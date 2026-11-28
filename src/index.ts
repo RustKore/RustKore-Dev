@@ -194,15 +194,15 @@ async function githubOrganizationRequest(path: string, env: Env): Promise<{ stat
 async function organizationTeams(env: Env) {
 	const result = await githubOrganizationRequest("/orgs/RustKore/teams?per_page=100", env);
 	if (result.status !== 200 || !Array.isArray(result.value)) throw new AuthorizationUnavailable();
-	const wanted = new Map<string, { id: number }>();
+	const wanted = new Map<string, { id: number }>(), ambiguous = new Set<string>();
 	for (const team of result.value) {
 		if (typeof team.name === "string" && requiredTeams.includes(team.name)) {
-			if (wanted.has(team.name) || !Number.isSafeInteger(team.id) ||
-				(privilegedTeamIds[team.name] !== undefined && team.id !== privilegedTeamIds[team.name])) throw new AuthorizationUnavailable();
-			wanted.set(team.name, { id: team.id });
+			if (!Number.isSafeInteger(team.id) || team.id !== privilegedTeamIds[team.name] || wanted.has(team.name)) {
+				ambiguous.add(team.name);
+				wanted.delete(team.name);
+			} else if (!ambiguous.has(team.name)) wanted.set(team.name, { id: team.id });
 		}
 	}
-	if (requiredTeams.some((name) => !wanted.has(name))) throw new AuthorizationUnavailable();
 	return wanted;
 }
 
