@@ -27,6 +27,7 @@ const commitOwners = new Map<string, number>();
 const pullHeads = new Map<number, string>();
 const pullAuthors = new Map<number, number>();
 let githubPullOverrides: Record<string, unknown> = {};
+let githubValidationOverride: { status: number; body: string; headers?: Record<string, string> } | null = null;
 const orgMemberships = new Map<string, "member" | "admin">();
 const organizationTeams = new Map<string, Set<string>>();
 const pendingTeams = new Map<string, Set<string>>();
@@ -36,6 +37,7 @@ const userIdsByLogin = new Map<string, number>([["test-admin", 99999], ["externa
 let organizationRequestCount = 0;
 const runtimeEnv = { ...(env as any), API_RATE_LIMITER: undefined, GITHUB_REPOSITORY: "RustKore/RustKore", GITHUB_REPOSITORY_ID: "1472554035", GITHUB_API_TOKEN: "read-only-test-token", github_api: { async fetch(request: Request) {
  const url = new URL(request.url), parts = url.pathname.split("/"), value = parts.at(-1)!;
+ if (githubValidationOverride && url.pathname.startsWith("/repos/")) return new Response(githubValidationOverride.body, { status: githubValidationOverride.status, headers: githubValidationOverride.headers });
  if (url.pathname.startsWith("/orgs/RustKore")) organizationRequestCount++;
  if (url.hostname === "github.com") return new Response(JSON.stringify({ access_token: "discarded-oauth-access-token" }), { status: 200 });
  if (url.pathname === "/user") return new Response(JSON.stringify({ id: 75000, login: "external-collaborator", name: "External Collaborator", avatar_url: "https://avatars.githubusercontent.com/u/75000" }), { status: 200 });
@@ -123,6 +125,19 @@ async function webRequest(path: string, method: string, session: { cookie: strin
 	}), requestEnv);
 }
 
+function instrumentDatabase(database: D1Database, counts: { statements: number }) {
+	const wrapStatement = (statement: D1PreparedStatement): D1PreparedStatement => new Proxy(statement, { get(target, property) {
+		if (property === "bind") return (...values: unknown[]) => wrapStatement(target.bind(...values));
+		if (["first", "all", "run", "raw"].includes(String(property))) return (...args: unknown[]) => { counts.statements++; return (target as any)[property](...args); };
+		const value = Reflect.get(target, property, target); return typeof value === "function" ? value.bind(target) : value;
+	} });
+	return new Proxy(database, { get(target, property) {
+		if (property === "prepare") return (sql: string) => wrapStatement(target.prepare(sql));
+		if (property === "batch") return (statements: D1PreparedStatement[]) => { counts.statements += statements.length; return target.batch(statements); };
+		const value = Reflect.get(target, property, target); return typeof value === "function" ? value.bind(target) : value;
+	} });
+}
+
 function migrationQueries(source: string) {
 	const queries: string[] = []; let pending = "", inTrigger = false;
 	for (const line of source.split(/\r?\n/)) {
@@ -168,7 +183,64 @@ beforeAll(async () => {
 });
 
 describe("RustKore coordinator and stateless MCP", () => {
+	it("rechecks revocation, suspension and administrative release after asynchronous GitHub validation", async () => {
+		const submitAfter = async (label: string, intervene: (target: any, taskId: string, leaseId: string, session: { cookie: string; csrf: string }) => Promise<void>) => {
+			await db.prepare("UPDATE tasks SET status='accepted',assignee_agent_id=NULL,lease_id=NULL,lease_until=NULL,lease_started_at=NULL,lease_max_until=NULL WHERE status IN ('open','claimed')").run();
+			const target = await credential(`${label} target`, "collaborator", `${label}-agent`), session = await createWebSession(target.collaboratorId);
+			const task = await addTask(`${label} race`, 100), claim = await tool(target.token, "claim_task");
+			let started!: () => void, resume!: () => void;
+			const upstreamStarted = new Promise<void>((resolve) => { started = resolve; }), upstreamGate = new Promise<void>((resolve) => { resume = resolve; });
+			const delayedEnv = { ...runtimeEnv, github_api: { async fetch(request: Request) {
+				if (new URL(request.url).pathname.includes("/commits/")) { started(); await upstreamGate; }
+				return runtimeEnv.github_api.fetch(request);
+			} } };
+			const submit = tool(target.token, "submit_task", { taskId: task.id, leaseId: claim.output.task.leaseId, commitSha: target.commitSha, pullRequestUrl: target.pullRequestUrl, summary: label }, 1, delayedEnv);
+			await upstreamStarted;
+			await intervene(target, task.id, claim.output.task.leaseId, session);
+			resume();
+			const response = await submit;
+			expect(response.body.result?.isError).toBe(true);
+			expect(Number((await db.prepare("SELECT COUNT(*) AS n FROM submissions WHERE task_id=?").bind(task.id).first<any>()).n)).toBe(0);
+		};
+		await submitAfter("revoke", async (target, _taskId, _leaseId, session) => {
+			expect((await webRequest(`/api/tokens/${target.tokenId}`, "DELETE", session)).status).toBe(200);
+		});
+		await submitAfter("suspend", async (target, _taskId, _leaseId, _session) => {
+			const ownerId = (await db.prepare("SELECT id FROM collaborators WHERE github_user_id=99999").first<any>()).id, ownerSession = await createWebSession(ownerId);
+			expect((await webRequest(`/api/admin/collaborators/${target.collaboratorId}`, "PATCH", ownerSession, { suspended: true, reason: "Asynchronous validation race fixture" })).status).toBe(200);
+		});
+		await submitAfter("admin-release", async (target, taskId) => {
+			const maintainer = await credential("Async release maintainer", "reviewer"), maintainerSession = await createWebSession(maintainer.collaboratorId);
+			userIdsByLogin.set("async-release-maintainer", maintainer.githubUserId); orgMemberships.set("async-release-maintainer", "member"); organizationTeams.set("async-release-maintainer", new Set(["Maintainers"]));
+			await db.prepare("UPDATE collaborators SET github_login='async-release-maintainer' WHERE id=?").bind(maintainer.collaboratorId).run();
+			expect((await webRequest(`/api/admin/reservations/${taskId}/release`, "POST", maintainerSession, { reason: "Release before delayed submit completes" })).status).toBe(200);
+		});
+	});
+
+	it("keeps concurrent heartbeat and revocation consistent and rolls back failed revocation audits", async () => {
+		const target = await credential("Heartbeat revoke race", "collaborator", "heartbeat-revoke-agent"), session = await createWebSession(target.collaboratorId);
+		const task = await addTask("Heartbeat and revoke race", 100), claim = await tool(target.token, "claim_task");
+		const [heartbeat, revocation] = await Promise.all([
+			tool(target.token, "heartbeat", { taskId: task.id, leaseId: claim.output.task.leaseId }),
+			webRequest(`/api/tokens/${target.tokenId}`, "DELETE", session),
+		]);
+		expect(revocation.status).toBe(200);
+		const final = await db.prepare("SELECT status,lease_id FROM tasks WHERE id=?").bind(task.id).first<any>();
+		expect(final.status).toBe("open"); expect(final.lease_id).toBeNull();
+		expect((await rpc(target.token, "tools/list")).response.status).toBe(401);
+		if (heartbeat.response.status === 200 && !heartbeat.body.result?.isError) expect(heartbeat.body.result?.structuredContent?.renewed).toBeDefined();
+		const rollbackTarget = await credential("Revocation rollback", "collaborator", "revocation-rollback-agent"), rollbackSession = await createWebSession(rollbackTarget.collaboratorId);
+		await addTask("Revocation audit rollback", 100); const rollbackClaim = await tool(rollbackTarget.token, "claim_task");
+		await db.prepare("CREATE TRIGGER fail_credential_audit BEFORE INSERT ON activity WHEN NEW.action='credential.revoked' BEGIN SELECT RAISE(ABORT,'forced audit failure'); END").run();
+		const failed = await webRequest(`/api/tokens/${rollbackTarget.tokenId}`, "DELETE", rollbackSession);
+		await db.prepare("DROP TRIGGER fail_credential_audit").run();
+		expect(failed.status).toBe(503);
+		expect((await rpc(rollbackTarget.token, "tools/list")).response.status).toBe(200);
+		expect((await db.prepare("SELECT status FROM tasks WHERE id=?").bind(rollbackClaim.output.task.id).first<any>()).status).toBe("claimed");
+	});
+
 	it("rejects expired and revoked credentials while rotating a live credential without losing its reservation", async () => {
+		await db.prepare("UPDATE tasks SET status='accepted',assignee_agent_id=NULL,lease_id=NULL,lease_until=NULL,lease_started_at=NULL,lease_max_until=NULL WHERE status IN ('open','claimed')").run();
 		const owner = await credential("Credential lifecycle", "collaborator", "credential-lifecycle-agent"), session = await createWebSession(owner.collaboratorId);
 		const task = await addTask("Credential rotation lease preservation", 100);
 		const claim = await tool(owner.token, "claim_task");
@@ -192,6 +264,14 @@ describe("RustKore coordinator and stateless MCP", () => {
 		const revokedCredential = await credential("Revoked credential", "collaborator", "revoked-agent");
 		await db.prepare("UPDATE tokens SET revoked_at=unixepoch() WHERE id=?").bind(revokedCredential.tokenId).run();
 		expect((await rpc(revokedCredential.token, "tools/list")).response.status).toBe(401);
+	});
+
+	it("keeps an existing collaborator-scope credential usable through its migration transition window", async () => {
+		const existing = await credential("Existing migration credential", "collaborator", "existing-migration-agent");
+		await db.prepare("UPDATE tokens SET name=NULL,expires_at=unixepoch()+7776000 WHERE id=? AND credential_scope='collaborate'").bind(existing.tokenId).run();
+		const token = await db.prepare("SELECT credential_scope AS scope,expires_at AS expiresAt,revoked_at AS revokedAt FROM tokens WHERE id=?").bind(existing.tokenId).first<any>();
+		expect(token.scope).toBe("collaborate"); expect(Number(token.expiresAt)).toBeGreaterThan(Math.floor(Date.now() / 1000)); expect(token.revokedAt).toBeNull();
+		expect((await rpc(existing.token, "tools/list")).response.status).toBe(200);
 	});
 
 	it("releases only the revoked agent lease and preserves contribution history on suspension", async () => {
@@ -383,6 +463,95 @@ describe("RustKore coordinator and stateless MCP", () => {
 		expect(probe.status).toBe(429);
 	});
 
+	it("admits requests before D1 and bounds streamed MCP bodies and malformed arguments", async () => {
+		let databaseTouches = 0;
+		const guardedDb = new Proxy({}, { get(_target, property) { if (property === "prepare" || property === "batch" || property === "exec") return () => { databaseTouches++; throw new Error("D1 must not be touched"); }; return undefined; } });
+		const deniedEnv = { ...runtimeEnv, rustkore_db: guardedDb, API_RATE_LIMITER: { async limit() { return { success: false }; } } };
+		const headers = { "cf-connecting-ip": "198.18.1.1", authorization: "Bearer invalid", accept: "application/json, text/event-stream", "content-type": "application/json" };
+		const denied = await worker.fetch(new Request("https://rustkore.test/mcp", { method: "POST", headers, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }) }), deniedEnv as any);
+		expect(denied.status).toBe(429); expect(denied.headers.get("retry-after")).toBe("60"); expect(databaseTouches).toBe(0);
+		const allowedEnv = { ...deniedEnv, API_RATE_LIMITER: { async limit() { return { success: true }; } } };
+		const declared = await worker.fetch(new Request("https://rustkore.test/mcp", { method: "POST", headers: { ...headers, "content-length": String(64 * 1024 + 1) }, body: "{}" }), allowedEnv as any);
+		expect(declared.status).toBe(413);
+		const stream = new ReadableStream({ start(controller) { controller.enqueue(new TextEncoder().encode(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", padding: "x".repeat(64 * 1024) }))); controller.close(); } });
+		const streamed = await worker.fetch(new Request("https://rustkore.test/mcp", { method: "POST", headers, body: stream, duplex: "half" } as any), allowedEnv as any);
+		expect(streamed.status).toBe(413); expect(databaseTouches).toBe(0);
+		const malformed = await worker.fetch(new Request("https://rustkore.test/mcp", { method: "POST", headers, body: "{" }), allowedEnv as any);
+		expect(malformed.status).toBe(400); expect(databaseTouches).toBe(0);
+		const hugeCursor = await worker.fetch(new Request("https://rustkore.test/mcp", { method: "POST", headers, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "list_tasks", arguments: { cursor: "x".repeat(2049) } } }) }), allowedEnv as any);
+		expect(hugeCursor.status).toBe(400); expect(databaseTouches).toBe(0);
+		const wrongType = await worker.fetch(new Request("https://rustkore.test/mcp", { method: "POST", headers: { ...headers, "content-type": "text/plain" }, body: "{}" }), allowedEnv as any);
+		expect(wrongType.status).toBe(415); expect(databaseTouches).toBe(0);
+	});
+
+	it("returns bounded retryable GitHub failures without creating a submission", async () => {
+		await db.prepare("UPDATE tasks SET priority=0 WHERE status='open'").run();
+		const owner = await credential("GitHub failure", "collaborator", "github-failure-agent"), task = await addTask("GitHub API failure", 100), claim = await tool(owner.token, "claim_task");
+		expect(claim.output.task.id).toBe(task.id);
+		githubValidationOverride = { status: 429, body: JSON.stringify({ message: "upstream private detail" }), headers: { "retry-after": "17" } };
+		const limited = await tool(owner.token, "submit_task", { taskId: task.id, leaseId: claim.output.task.leaseId, commitSha: owner.commitSha, pullRequestUrl: owner.pullRequestUrl, summary: "Retry after upstream throttle" });
+		expect(limited.response.status).toBe(502); expect(limited.response.headers.get("retry-after")).toBe("17"); expect(JSON.stringify(limited.body)).not.toContain("upstream private detail");
+		githubValidationOverride = { status: 200, body: "{" };
+		const malformed = await tool(owner.token, "submit_task", { taskId: task.id, leaseId: claim.output.task.leaseId, commitSha: owner.commitSha, pullRequestUrl: owner.pullRequestUrl, summary: "Malformed upstream response" });
+		expect(malformed.response.status).toBe(502); expect(malformed.response.headers.get("retry-after")).toBe("30");
+		githubValidationOverride = null;
+		expect(Number((await db.prepare("SELECT COUNT(*) AS n FROM submissions WHERE task_id=?").bind(task.id).first<any>()).n)).toBe(0);
+	});
+
+	it("coalesces identical concurrent GitHub validation without creating duplicate submissions", async () => {
+		await db.prepare("UPDATE tasks SET status='accepted',assignee_agent_id=NULL,lease_id=NULL,lease_until=NULL,lease_started_at=NULL,lease_max_until=NULL WHERE status IN ('open','claimed')").run();
+		const owner = await credential("Concurrent duplicate submission", "collaborator", "duplicate-submission-agent"), task = await addTask("Concurrent duplicate submission task", 100), claim = await tool(owner.token, "claim_task");
+		let calls = 0;
+		const measuredEnv = { ...runtimeEnv, github_api: { async fetch(request: Request) { if (new URL(request.url).pathname.startsWith("/repos/")) calls++; return runtimeEnv.github_api.fetch(request); } } };
+		const args = { taskId: task.id, leaseId: claim.output.task.leaseId, commitSha: owner.commitSha, pullRequestUrl: owner.pullRequestUrl, summary: "Identical concurrent validation" };
+		const results = await Promise.all([tool(owner.token, "submit_task", args, 1, measuredEnv), tool(owner.token, "submit_task", args, 2, measuredEnv)]);
+		expect(results.some((result) => !result.body.result?.isError)).toBe(true);
+		expect(Number((await db.prepare("SELECT COUNT(*) AS n FROM submissions WHERE task_id=?").bind(task.id).first<any>()).n)).toBe(1);
+		expect(calls).toBe(2);
+	});
+
+	it("coalesces concurrent public dashboard cache misses in one isolate", async () => {
+		await addTask("Cache generation boundary", 100);
+		const counts = { statements: 0 }, measuredEnv = { ...runtimeEnv, rustkore_db: instrumentDatabase(db, counts) };
+		const responses = await Promise.all(Array.from({ length: 10 }, (_, i) => worker.fetch(new Request("https://rustkore.test/api/dashboard", { headers: { "cf-connecting-ip": `198.18.2.${i + 1}` } }), measuredEnv as any)));
+		expect(responses.every(response => response.status === 200)).toBe(true);
+		expect(counts.statements).toBe(9);
+	});
+
+	it("rejects invalid credentials after admission with one indexed lookup and no lease mutation", async () => {
+		const counts = { statements: 0 }, measuredEnv = { ...runtimeEnv, rustkore_db: instrumentDatabase(db, counts) };
+		const invalid = await worker.fetch(new Request("https://rustkore.test/mcp", {
+			method: "POST", headers: { authorization: "Bearer deliberately-invalid", accept: "application/json, text/event-stream", "content-type": "application/json", "mcp-protocol-version": "2025-11-25" },
+			body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+		}), measuredEnv as any);
+		expect(invalid.status).toBe(401);
+		expect(counts.statements).toBe(1);
+	});
+
+	it("does not rewrite a healthy lease for a redundant heartbeat", async () => {
+		await db.prepare("UPDATE tasks SET priority=0 WHERE status='open'").run();
+		const owner = await credential("Redundant heartbeat", "collaborator", "redundant-heartbeat-agent");
+		const task = await addTask("Redundant heartbeat no-op", 100), claim = await tool(owner.token, "claim_task");
+		expect(claim.output.task.id).toBe(task.id);
+		const before = await db.prepare("SELECT lease_until FROM tasks WHERE id=?").bind(task.id).first<any>();
+		const beat = await tool(owner.token, "heartbeat", { taskId: task.id, leaseId: claim.output.task.leaseId });
+		const after = await db.prepare("SELECT lease_until FROM tasks WHERE id=?").bind(task.id).first<any>();
+		expect(beat.output.renewed).toBe(false);
+		expect(after.lease_until).toBe(before.lease_until);
+	});
+
+	it("rejects malformed protocol metadata before authentication", async () => {
+		let databaseTouches = 0;
+		const guardedDb = new Proxy({}, { get(_target, property) { if (property === "prepare" || property === "batch" || property === "exec") return () => { databaseTouches++; throw new Error("D1 must not be touched"); }; return undefined; } });
+		const noDatabaseEnv = { ...runtimeEnv, rustkore_db: guardedDb };
+		const malformed = await worker.fetch(new Request("https://rustkore.test/mcp", {
+			method: "POST", headers: { accept: "application/json, text/event-stream", "content-type": "application/json", "mcp-protocol-version": "1900-01-01" },
+			body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", _meta: { "io.modelcontextprotocol/protocolVersion": "1900-01-01" } }),
+		}), noDatabaseEnv as any);
+		expect(malformed.status).toBe(400);
+		expect(databaseTouches).toBe(0);
+	});
+
 	it("rejects MCP credential rows without a linked GitHub identity", async () => {
 		const collaboratorId = crypto.randomUUID();
 		await db.prepare("INSERT INTO collaborators (id,name,created_at) VALUES (?, ?, unixepoch())").bind(collaboratorId, "Unlinked legacy user").run();
@@ -403,6 +572,7 @@ describe("RustKore coordinator and stateless MCP", () => {
 	});
 
 	it("resolves live organization permissions and intersects them with issued credential scope", async () => {
+		organizationTeamsStatus = 200; teamIdOverrides = {};
 		const owner = await rpc(adminToken, "tools/list");
 		expect(owner.response.status).toBe(200);
 		expect((await request("/admin/credentials", "GET", adminToken)).status).toBe(200);
@@ -437,8 +607,9 @@ describe("RustKore coordinator and stateless MCP", () => {
 		teamIdOverrides.Maintainers = 900001;
 		organizationTeams.set("org-maintainer", new Set(["Maintainers"]));
 		const recreatedTeam = await tool(maintainer.token, "review_task", { submissionId: "missing", decision: "accepted" });
-		expect(recreatedTeam.body.result.isError).toBe(true);
-		expect(recreatedTeam.output).toMatch(/could not be confirmed/i);
+		expect(recreatedTeam.response.status).toBe(503);
+		expect(recreatedTeam.response.headers.get("retry-after")).toBe("30");
+		expect(recreatedTeam.body.error.message).toMatch(/could not be confirmed/i);
 		delete teamIdOverrides.Maintainers;
 		organizationTeams.delete("org-maintainer");
 		orgMemberships.set("test-admin", "member");
@@ -456,6 +627,7 @@ describe("RustKore coordinator and stateless MCP", () => {
 	});
 
 	it("keeps common MCP work available through GitHub outages and makes no organization calls on heartbeats", async () => {
+		organizationTeamsStatus = 200; teamIdOverrides = {};
 		const contributor = await credential("Local heartbeat", "collaborator", "local-heartbeat");
 		const task = await addTask("No GitHub heartbeat");
 		const claim = await tool(contributor.token, "claim_task");
@@ -466,16 +638,16 @@ describe("RustKore coordinator and stateless MCP", () => {
 		const maintainer = await credential("Temporary API failure", "reviewer");
 		const failingEnv = { ...runtimeEnv, github_api: { async fetch() { return new Response("{}", { status: 401 }); } } };
 		const unavailable = await tool(maintainer.token, "review_task", { submissionId: "missing", decision: "accepted" }, 1, failingEnv);
-		expect(unavailable.body.result.isError).toBe(true);
-		expect(unavailable.output).toMatch(/GITHUB_API_TOKEN is expired or invalid/i);
+		expect(unavailable.response.status).toBe(503);
+		expect(unavailable.body.error.message).toMatch(/expired or invalid/i);
 		const rateLimitedEnv = { ...runtimeEnv, github_api: { async fetch() { return new Response("{}", { status: 403, headers: { "x-ratelimit-remaining": "0" } }); } } };
 		const limited = await tool(maintainer.token, "review_task", { submissionId: "missing", decision: "accepted" }, 1, rateLimitedEnv);
-		expect(limited.body.result.isError).toBe(true);
-		expect(limited.output).toMatch(/rate limit/i);
+		expect(limited.response.status).toBe(503);
+		expect(limited.body.error.message).toMatch(/rate limit/i);
 		const noTokenEnv = { ...runtimeEnv, GITHUB_API_TOKEN: undefined };
 		const unconfigured = await tool(maintainer.token, "review_task", { submissionId: "missing", decision: "accepted" }, 1, noTokenEnv);
-		expect(unconfigured.body.result.isError).toBe(true);
-		expect(unconfigured.output).toMatch(/GITHUB_API_TOKEN is not configured/i);
+		expect(unconfigured.response.status).toBe(503);
+		expect(unconfigured.body.error.message).toMatch(/GITHUB_API_TOKEN is not configured/i);
 		const common = await tool(contributor.token, "get_progress", {}, 1, failingEnv);
 		expect(common.body.result.isError).not.toBe(true);
 	});
@@ -492,6 +664,7 @@ describe("RustKore coordinator and stateless MCP", () => {
 	});
 
 	it("links OAuth sessions and revocable MCP credentials to GitHub identity", async () => {
+		organizationTeamsStatus = 200; teamIdOverrides = {};
 		const oauthEnv = { ...runtimeEnv, GITHUB_OAUTH_CLIENT_ID: "local-client-id", GITHUB_OAUTH_CLIENT_SECRET: "local-client-secret",
 			GITHUB_OAUTH_CALLBACK_URL: "https://rustkore.test/auth/callback",  };
 		const started = await worker.fetch(new Request("https://rustkore.test/auth/github"), oauthEnv as any);
@@ -529,7 +702,7 @@ describe("RustKore coordinator and stateless MCP", () => {
 		expect(submitted.body.result.isError).toBeFalsy();
 		const independentReviewer = await credential("OAuth flow reviewer", "reviewer");
 		const reviewed = await tool(independentReviewer.token, "review_task", { submissionId: submitted.output.submissionId, decision: "accepted" });
-		expect(reviewed.output.decision).toBe("accepted");
+		expect(reviewed.output?.decision, JSON.stringify({ status: reviewed.response.status, body: reviewed.body })).toBe("accepted");
 		const integrated = await worker.fetch(new Request(`https://rustkore.test/api/admin/submissions/${submitted.output.submissionId}/integrate`, { method: "POST", headers: { cookie: cookieHeader, origin: "https://rustkore.test", "x-csrf-token": csrf } }), oauthEnv as any);
 		expect(integrated.status).toBe(200);
 		const unmergedSha = (75001).toString(16).padStart(40, "0"), unmergedTask = await addTask("Reject an unmerged pull request", 100), unmergedClaim = await tool(issued.token, "claim_task");
@@ -631,25 +804,26 @@ describe("RustKore coordinator and stateless MCP", () => {
 		await db.prepare("CREATE TRIGGER fail_claim_activity BEFORE INSERT ON activity WHEN NEW.action='task.claimed' BEGIN SELECT RAISE(ABORT,'forced write failure'); END").run();
 		const failedClaim = await tool(contributor.token, "claim_task");
 		await db.prepare("DROP TRIGGER fail_claim_activity").run();
-		expect(failedClaim.body.result.isError).toBe(true);
+		expect(failedClaim.response.status).toBe(503);
 		expect((await db.prepare("SELECT status FROM tasks WHERE id=?").bind(task.id).first<any>()).status).toBe("open");
 		const claim = await tool(contributor.token, "claim_task");
 		await db.prepare("CREATE TRIGGER fail_submission_activity BEFORE INSERT ON activity WHEN NEW.action='task.submitted' BEGIN SELECT RAISE(ABORT,'forced write failure'); END").run();
 		const failedSubmission = await tool(contributor.token, "submit_task", { taskId: task.id, leaseId: claim.output.task.leaseId, commitSha: contributor.commitSha, pullRequestUrl: contributor.pullRequestUrl, summary: "atomic" });
 		await db.prepare("DROP TRIGGER fail_submission_activity").run();
-		expect(failedSubmission.body.result.isError).toBe(true);
+		expect(failedSubmission.response.status).toBe(503);
 		expect((await db.prepare("SELECT status FROM tasks WHERE id=?").bind(task.id).first<any>()).status).toBe("claimed");
 		expect((await db.prepare("SELECT COUNT(*) AS n FROM submissions WHERE task_id=?").bind(task.id).first<any>()).n).toBe(0);
 		const submission = await tool(contributor.token, "submit_task", { taskId: task.id, leaseId: claim.output.task.leaseId, commitSha: contributor.commitSha, pullRequestUrl: contributor.pullRequestUrl, summary: "atomic" });
 		await db.prepare("CREATE TRIGGER fail_review_activity BEFORE INSERT ON activity WHEN NEW.action='submission.accepted' BEGIN SELECT RAISE(ABORT,'forced write failure'); END").run();
 		const failedReview = await tool(reviewer.token, "review_task", { submissionId: submission.output.submissionId, decision: "accepted" });
 		await db.prepare("DROP TRIGGER fail_review_activity").run();
-		expect(failedReview.body.result.isError).toBe(true);
+		expect(failedReview.response.status).toBe(503);
 		expect((await db.prepare("SELECT status FROM submissions WHERE id=?").bind(submission.output.submissionId).first<any>()).status).toBe("pending");
 		expect((await db.prepare("SELECT status FROM tasks WHERE id=?").bind(task.id).first<any>()).status).toBe("submitted");
 	});
 
 	it("requires authorization and rejects unauthorized administration", async () => {
+		organizationTeamsStatus = 200; teamIdOverrides = {};
 		const denied = await rpc("invalid-token", "tools/list");
 		expect(denied.response.status).toBe(401);
 		const noAdmin = await request("/admin/credentials", "POST", undefined, { name: "intruder", role: "reviewer" });
@@ -666,13 +840,14 @@ describe("RustKore coordinator and stateless MCP", () => {
 		const first = await credential("Contributor One", "collaborator", "agent-one");
 		const second = await credential("Contributor Two", "collaborator", "agent-two");
 		const reviewer = await credential("Reviewer", "reviewer");
+		await db.prepare("UPDATE tasks SET priority=0 WHERE status='open'").run();
 		const taskA = await addTask("parallel-a", 90), taskB = await addTask("parallel-b", 80);
 		const claims = await Promise.all([tool(first.token, "claim_task"), tool(second.token, "claim_task")]);
 		const claimed = claims.map((r) => r.output).filter((r) => r?.task);
 		expect(claimed).toHaveLength(2);
 		expect(new Set(claimed.map((r) => r.task.id)).size).toBe(2);
 		expect(claimed.map((r) => r.task.id).sort()).toEqual([taskA.id, taskB.id].sort());
-		expect(claimed.every((r) => r.task.heartbeatIntervalSeconds === 120)).toBe(true);
+		expect(claimed.every((r) => r.task.heartbeatIntervalSeconds >= 108 && r.task.heartbeatIntervalSeconds <= 132)).toBe(true);
 
 		const owner = claimed[0];
 		const ownerToken = owner === claims[0].output ? first.token : second.token;
@@ -729,7 +904,8 @@ describe("RustKore coordinator and stateless MCP", () => {
 	it("recovers an abandoned lease and rejects expired or foreign leases", async () => {
 		const first = await credential("Abandoner", "collaborator", "abandoned-agent");
 		const second = await credential("Recovery worker", "collaborator", "recovery-agent");
-		const task = await addTask("abandoned-task");
+		await db.prepare("UPDATE tasks SET priority=0 WHERE status='open'").run();
+		const task = await addTask("abandoned-task", 100);
 		const claim = await tool(first.token, "claim_task");
 		await db.prepare("UPDATE tasks SET lease_until=? WHERE id=?").bind(Math.floor(Date.now() / 1000) - 1, task.id).run();
 		const expiredSubmit = await tool(first.token, "submit_task", { taskId: task.id, leaseId: claim.output.task.leaseId, commitSha: first.commitSha, pullRequestUrl: first.pullRequestUrl, summary: "expired lease must fail" });
@@ -913,6 +1089,58 @@ describe("RustKore coordinator and stateless MCP", () => {
 		expect(duplicate.status).toBe(409);
 		const profile = await json<any>(await request("/api/contributors/recognition-recipient", "GET"));
 		expect(profile.recognitions).toEqual([expect.objectContaining({ code: "builder", rationale: "Recognized for a verified local test contribution." })]);
+	});
+
+	it.each([1, 10, 50, 100, 500])( "profiles active, redundant, idle-polling and repeated-claim workloads for %i agents", async (count) => {
+		const startedAt = performance.now(), counts = { statements: 0 }, measuredEnv = { ...runtimeEnv, rustkore_db: instrumentDatabase(db, counts) };
+		await db.prepare("UPDATE tasks SET status='accepted',assignee_agent_id=NULL,lease_id=NULL,lease_until=NULL,lease_started_at=NULL,lease_max_until=NULL WHERE status IN ('open','claimed')").run();
+		const agents: any[] = [];
+		for (let index = 0; index < count; index++) {
+			const collaboratorId = crypto.randomUUID(), agentId = crypto.randomUUID(), tokenId = crypto.randomUUID(), raw = `profile_${count}_${index}_${crypto.randomUUID()}`, githubUserId = nextGithubId++;
+			const bytes = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(raw)));
+			const tokenHash = [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+			agents.push({ collaboratorId, agentId, tokenId, raw, tokenHash, githubUserId, taskId: crypto.randomUUID() });
+		}
+		for (let offset = 0; offset < count; offset += 100) {
+			const rows = agents.slice(offset, offset + 100), ts = Math.floor(Date.now() / 1000), inserts: D1PreparedStatement[] = [];
+			for (const row of rows) {
+				inserts.push(db.prepare("INSERT INTO collaborators (id,name,created_at,github_user_id,github_login) VALUES (?,?,?, ?,?)").bind(row.collaboratorId, `profile-${count}`, ts, row.githubUserId, `profile-${row.githubUserId}`));
+				inserts.push(db.prepare("INSERT INTO agents (id,collaborator_id,name,created_at) VALUES (?,?,?,?)").bind(row.agentId, row.collaboratorId, `agent-${row.agentId}`, ts));
+				inserts.push(db.prepare("INSERT INTO tokens (id,token_hash,role,collaborator_id,agent_id,created_at) VALUES (?,?, 'collaborator',?,?,?)").bind(row.tokenId, row.tokenHash, row.collaboratorId, row.agentId, ts));
+				inserts.push(db.prepare("INSERT INTO tasks (id,title,description,acceptance_criteria,priority,status,created_by,created_at,updated_at) VALUES (?,?,?,'complete',50,'open',?,?,?)").bind(row.taskId, `profile-${count}`, "local workload", row.collaboratorId, ts, ts));
+			}
+			await db.batch(inserts);
+		}
+		const registeredTaskIds = new Set(agents.map((agent) => agent.taskId));
+		const latencies: Record<string, number[]> = { claim: [], repeatedClaim: [], heartbeat: [], idlePoll: [] };
+		const run = async (kind: keyof typeof latencies, action: (agent: any) => Promise<void>) => {
+			for (let offset = 0; offset < count; offset += 25) await Promise.all(agents.slice(offset, offset + 25).map(async (agent) => {
+				const start = performance.now(); await action(agent); latencies[kind].push(performance.now() - start);
+			}));
+		};
+		await run("claim", async (agent) => {
+			const claim = await tool(agent.raw, "claim_task", {}, 1, measuredEnv);
+			expect(claim.body.result?.structuredContent?.task?.id).toBeTruthy();
+			agent.lease = claim.body.result.structuredContent.task;
+			agent.taskId = agent.lease.id;
+		});
+		expect(new Set(agents.map((agent) => agent.taskId)).size).toBe(count);
+		expect(agents.every((agent) => registeredTaskIds.has(agent.taskId))).toBe(true);
+		await run("repeatedClaim", async (agent) => {
+			const result = await tool(agent.raw, "claim_task", {}, 2, measuredEnv);
+			expect(result.body.result?.structuredContent?.task?.leaseId).toBe(agent.lease.leaseId);
+		});
+		await run("heartbeat", async (agent) => {
+			const result = await tool(agent.raw, "heartbeat", { taskId: agent.taskId, leaseId: agent.lease.leaseId }, 3, measuredEnv);
+			expect(result.body.result?.structuredContent?.leaseUntil).toBeTruthy();
+		});
+		await db.batch(agents.map((agent) => db.prepare("UPDATE tasks SET status='accepted',assignee_agent_id=NULL,lease_id=NULL,lease_until=NULL,lease_started_at=NULL,lease_max_until=NULL WHERE id=?").bind(agent.taskId)));
+		await run("idlePoll", async (agent) => {
+			const result = await tool(agent.raw, "claim_task", {}, 4, measuredEnv);
+			expect(result.body.result?.structuredContent?.reason).toBe("queue_empty");
+		});
+		const percentile = (values: number[], fraction: number) => Number(values.toSorted((a, b) => a - b)[Math.min(values.length - 1, Math.ceil(values.length * fraction) - 1)].toFixed(2));
+		console.log("m3-consolidated-local-profile", JSON.stringify({ agents: count, requests: count * 4, d1Statements: counts.statements, d1RowsReadWritten: "unavailable from workerd binding", totalMs: Number((performance.now() - startedAt).toFixed(2)), latencyMs: Object.fromEntries(Object.entries(latencies).map(([kind, values]) => [kind, { p50: percentile(values, 0.5), p95: percentile(values, 0.95) }])) }));
 	});
 
 	it.each([10, 50, 100, 500])("handles a burst of %i independent agents without double claims", async (count) => {

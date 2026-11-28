@@ -19,13 +19,14 @@
 		"GITHUB_REPOSITORY_ID": "1472554035"
 	},
 	"observability": {
-		"enabled": true
+		"enabled": true,
+		"head_sampling_rate": 0.05
 	},
 	"ratelimits": [
 		{
 			"name": "API_RATE_LIMITER",
 			"namespace_id": "938501",
-			"simple": { "limit": 120, "period": 60 }
+			"simple": { "limit": 2400, "period": 60 }
 		}
 	],
 	"upload_source_maps": true,

@@ -504,9 +504,9 @@ $("#activity-older").addEventListener("click",()=>moveHistory("activity","older"
 $$('[data-copy]').forEach(button => button.addEventListener("click", () => copyText(button.dataset.copy)));
 $$('[data-copy-target]').forEach(button => button.addEventListener("click", () => copyText($("#" + button.dataset.copyTarget).textContent)));
 $("#token-form").addEventListener("submit", async event => {
- event.preventDefault(); const form = new FormData(event.currentTarget), button = $("button[type=submit]", event.currentTarget); button.disabled = true;
- try { const token = await api("/api/tokens", { method: "POST", body: JSON.stringify({ name: form.get("name"), scope: form.get("scope") }) }), box = $("#new-token");
-  box.replaceChildren(el("p", "", `Credential “${token.name}” created. Copy it now; it will not be shown again.`), el("code", "mono", token.token)); const copy = el("button", "button button-quiet", "Copy token"); copy.type = "button"; copy.addEventListener("click", () => copyText(token.token)); box.append(copy); box.hidden = false; event.currentTarget.reset(); await loadSession();
+	 event.preventDefault(); const formElement = event.currentTarget, form = new FormData(formElement), button = $("button[type=submit]", formElement); button.disabled = true;
+ try { const token = await api("/api/tokens", { method: "POST", body: JSON.stringify({ name: form.get("name"), scope: form.get("scope") }) });
+  showNewToken(token); notice(`Credential “${token.name}” created.`); formElement.reset(); await loadSession();
  } catch (error) { notice(error.message); } finally { button.disabled = false; }
 });
 $("#logout-button").addEventListener("click", async () => { try { await api("/api/logout", { method: "POST" }); location.reload(); } catch (error) { notice(error.message); } });

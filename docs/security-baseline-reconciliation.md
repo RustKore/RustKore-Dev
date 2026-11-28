@@ -9,7 +9,7 @@ This file records the migration and policy decisions needed to operate the conso
 | Organization and repository identity; capability intersection; OAuth and host protections | Organization/domain baseline | Existing centralized GitHub capability and host validation paths | Organization membership, owner, capability, canonical/legacy host tests |
 | Atomic agent claim; no lease extension on repeated claim; integration-gated dependencies; PR target and revision integrity | M1 | `claim_task`, submission validation, migration 0015 trigger | Claim concurrency, lease stability, dependencies, URL/revision and target tests |
 | Credential expiry, rotation, last-use tracking, revocation and suspension; per-collaborator cap; bounded leases; admin lease controls | M2 | Migration 0016 and credential/reservation paths in `src/index.ts` | Credential lifecycle, shared-agent cap, bounded heartbeat, admin release and suspension tests |
-| Early request/rate protections, bounded input, heartbeat coalescing, query and cache protections, upstream resilience | M3 | Existing request, cache, rate, GitHub and error paths retained from the consolidated source | Request admission, rate, cache, GitHub failure and 10/50/100/500-agent tests |
+| Early request/rate protections, bounded input, heartbeat efficiency, query and cache protections, upstream resilience | M3 | `handleFetch`, MCP admission, collaborator-keyed rate buckets, bounded caches and upstream validation paths in `src/index.ts`; no M3 schema migration | Adversarial admission/error tests, no-op heartbeat and dashboard coalescing tests, 1/10/50/100/500 local workload profiles and independent claim bursts |
 
 ## Credential policy
 
@@ -32,3 +32,5 @@ Migration 0014 is deployed and immutable. Apply only forward migrations 0015 and
 The Worker code depends on the new columns and trigger, so a code-only rollback to the pre-0015 Worker is not a complete rollback after applying these migrations. Keep the forward schema in place and restore the previous Worker version only if it is compatible with the added columns and trigger. If a migration itself fails, D1 migration application must be confirmed as rolled back before any retry; do not manually drop or rewrite production objects. Reconcile forward with a new migration. This repository contains no automatic destructive rollback migration.
 
 Production migration, deployment, OAuth configuration, and credential changes remain pending separate authorization and operational verification.
+
+The endpoint statement inventory, local workload measurements, Cloudflare limits and measurement limitations are recorded in [the M3 cost inventory](m3-cost-inventory.md). It explicitly distinguishes local measurements from production capacity evidence.

@@ -2,7 +2,7 @@ type Role = "admin" | "collaborator" | "reviewer";
 type CredentialScope = "collaborate" | "review" | "maintain" | "release" | "admin";
 type Capability = CredentialScope;
 type OrganizationPermissions = { capabilities: Capability[]; teams: string[]; expiresAt: number };
-type Env = { rustkore_db: D1Database; ASSETS?: { fetch(request: Request): Promise<Response> }; API_RATE_LIMITER?: { limit(input: { key: string }): Promise<{ success: boolean }> }; GITHUB_REPOSITORY?: string; GITHUB_REPOSITORY_ID?: string; GITHUB_API_TOKEN?: string; GITHUB_OAUTH_CLIENT_ID?: string; GITHUB_OAUTH_CLIENT_SECRET?: string; GITHUB_OAUTH_CALLBACK_URL?: string; github_api?: { fetch(request: Request): Promise<Response> }; HEARTBEAT_INTERVAL_SECONDS?: string; LEASE_DURATION_SECONDS?: string; MAX_RESERVATIONS_PER_COLLABORATOR?: string; CREDENTIAL_TTL_COLLABORATOR_SECONDS?: string; CREDENTIAL_TTL_REVIEWER_SECONDS?: string; CREDENTIAL_TTL_ADMIN_SECONDS?: string; LEASE_MAX_SMALL_SECONDS?: string; LEASE_MAX_MEDIUM_SECONDS?: string; LEASE_MAX_LARGE_SECONDS?: string; LEASE_MAX_EXTRA_LARGE_SECONDS?: string };
+type Env = { rustkore_db: D1Database; ASSETS?: { fetch(request: Request): Promise<Response> }; API_RATE_LIMITER?: { limit(input: { key: string; delta?: number }): Promise<{ success: boolean }> }; GITHUB_REPOSITORY?: string; GITHUB_REPOSITORY_ID?: string; GITHUB_API_TOKEN?: string; GITHUB_OAUTH_CLIENT_ID?: string; GITHUB_OAUTH_CLIENT_SECRET?: string; GITHUB_OAUTH_CALLBACK_URL?: string; github_api?: { fetch(request: Request): Promise<Response> }; HEARTBEAT_INTERVAL_SECONDS?: string; LEASE_DURATION_SECONDS?: string; MAX_RESERVATIONS_PER_COLLABORATOR?: string; CREDENTIAL_TTL_COLLABORATOR_SECONDS?: string; CREDENTIAL_TTL_REVIEWER_SECONDS?: string; CREDENTIAL_TTL_ADMIN_SECONDS?: string; LEASE_MAX_SMALL_SECONDS?: string; LEASE_MAX_MEDIUM_SECONDS?: string; LEASE_MAX_LARGE_SECONDS?: string; LEASE_MAX_EXTRA_LARGE_SECONDS?: string };
 type Identity = { id: string; role: Role; credentialScope: CredentialScope; collaboratorId: string; agentId: string | null; name: string; githubUserId: number; githubLogin: string; expiresAt: number | null };
 type WebIdentity = { collaboratorId: string; githubUserId: number; githubLogin: string; name: string; avatarUrl: string | null; sessionHash: string };
 
@@ -15,8 +15,11 @@ const rateWindows = new Map<string, { start: number; count: number }>();
 let cachedContext: { content: string; updatedAt: number; expires: number } | null = null;
 let cachedDashboard: { content: any; expires: number } | null = null;
 let cachedRoadmap: { content: any; expires: number } | null = null;
+let contextBuild: Promise<any> | null = null, dashboardBuild: Promise<any> | null = null, roadmapBuild: Promise<any> | null = null;
+let contextGeneration = 0, dashboardGeneration = 0, roadmapGeneration = 0;
 const organizationPermissionCache = new Map<number, OrganizationPermissions>();
 const lastUseWrites = new Map<string, number>();
+const githubValidationInflight = new Map<string, Promise<any>>();
 
 const json = (body: unknown, status = 200, extraHeaders?: HeadersInit) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json; charset=utf-8", ...Object.fromEntries(new Headers(extraHeaders).entries()) } });
 const id = () => crypto.randomUUID();
@@ -41,7 +44,9 @@ const taskDashboardStateSql = (alias: string) => `CASE
 	WHEN ${taskClaimEligibleSql(alias)} THEN 'available'
 	ELSE 'blocked'
 END`;
-const invalidateDashboard = () => { cachedDashboard = null; };
+const invalidateDashboard = () => { cachedDashboard = null; dashboardGeneration++; dashboardBuild = null; };
+const invalidateRoadmap = () => { cachedRoadmap = null; roadmapGeneration++; roadmapBuild = null; };
+const invalidateContext = () => { cachedContext = null; contextGeneration++; contextBuild = null; };
 
 async function sha256(value: string) {
 	const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
@@ -144,7 +149,16 @@ function cookie(name: string, value: string, request: Request, maxAge: number, p
 
 async function githubFetch(request: Request, env: Env) {
 	try { return env.github_api ? await env.github_api.fetch(request) : await fetch(request); }
-	catch { throw new Error("GitHub authentication or validation is temporarily unavailable"); }
+	catch { throw new RetryableServiceError("GitHub validation is temporarily unavailable", 30, 502); }
+}
+
+class RetryableServiceError extends Error {
+	constructor(message: string, readonly retryAfterSeconds: number, readonly status = 503) { super(message); }
+}
+function isStorageError(error: unknown) {
+	const message = error instanceof Error ? error.message : "";
+	const expectedConflict = /commit has already been submitted|pull request has already been submitted|pull request already belongs to another task|active token limit reached|task dependency cycle|submission requires a current unexpired lease|integration requires an accepted matching submission/i.test(message);
+	return !expectedConflict && /D1_ERROR|SQLITE|database is locked|no such table|too many SQL variables/i.test(message);
 }
 
 class AuthorizationUnavailable extends Error {
@@ -341,21 +355,41 @@ function setting(value: string | undefined, fallback: number, minimum: number, m
 	const parsed = Number(value);
 	return Number.isInteger(parsed) ? Math.max(minimum, Math.min(maximum, parsed)) : fallback;
 }
+function jitteredHeartbeatInterval(base: number) {
+	const spread = Math.max(1, Math.floor(base * 0.1));
+	return Math.max(30, base - spread + Math.floor(Math.random() * (spread * 2 + 1)));
+}
 
-async function rateLimited(identity: Identity, method: string, env: Env) {
-	if (env.API_RATE_LIMITER && !(await env.API_RATE_LIMITER.limit({ key: identity.id })).success) return true;
-	const mutating = new Set(["claim_task", "heartbeat", "release_task", "submit_task", "review_task"]);
-	const key = `${identity.id}:${method}`, ts = now(), max = mutating.has(method) ? 30 : 120;
+async function rateLimited(identity: Identity, method: string, env: Env): Promise<number | null> {
+	const bucket = method === "heartbeat" ? "heartbeat" : ["get_progress", "get_activity"].includes(method) ? "expensive-read" : ["claim_task", "release_task", "submit_task", "review_task"].includes(method) ? "mutation" : "read";
+	const delta = method === "get_progress" ? 8 : method === "get_activity" ? 4 : method === "get_task" ? 3 : 1;
+	return takeRateLimit(identity.collaboratorId, bucket, delta, bucket === "heartbeat" ? 60 : bucket === "mutation" ? 30 : bucket === "expensive-read" ? 120 : 120, env);
+}
+
+async function takeRateLimit(ownerId: string, bucket: string, delta: number, max: number, env: Env): Promise<number | null> {
+	if (env.API_RATE_LIMITER && !(await env.API_RATE_LIMITER.limit({ key: `${ownerId}:${bucket}`, delta })).success) return 60;
+	const key = `${ownerId}:${bucket}`, ts = now();
 	let state = rateWindows.get(key);
-	if (!state || ts - state.start >= 60) { state = { start: ts, count: 0 }; rateWindows.set(key, state); }
-	state.count++;
-	if (rateWindows.size > 10_000) for (const [k, v] of rateWindows) if (ts - v.start >= 120) rateWindows.delete(k);
-	return state.count > max;
+	if (!state || ts - state.start >= 60) { state = { start: ts, count: 0 }; rateWindows.delete(key); rateWindows.set(key, state); }
+	if (state.count + delta > max) return Math.max(1, state.start + 60 - ts);
+	state.count += delta;
+	if (rateWindows.size > 10_000) { for (const [candidate, value] of rateWindows) if (ts - value.start >= 120) rateWindows.delete(candidate); while (rateWindows.size > 9_000) rateWindows.delete(rateWindows.keys().next().value!); }
+	return null;
 }
 
 async function anonymousRateLimited(request: Request, env: Env, bucket: string) {
 	const ip = request.headers.get("cf-connecting-ip") ?? "unknown";
 	return Boolean(env.API_RATE_LIMITER && !(await env.API_RATE_LIMITER.limit({ key: `${bucket}:${ip}` })).success);
+}
+
+async function requestAdmission(request: Request, env: Env, bucket: string) {
+	const ip = request.headers.get("cf-connecting-ip") ?? "unknown";
+	try { return !env.API_RATE_LIMITER || (await env.API_RATE_LIMITER.limit({ key: `${bucket}:${ip}`, delta: 1 })).success; }
+	catch { return false; }
+}
+async function webRateLimit(identity: WebIdentity, method: string, path: string, env: Env) {
+	const mutation = ["POST", "PUT", "PATCH", "DELETE"].includes(method), expensive = path.includes("/roadmap/catalog") || path.includes("/roadmap/import") || path.includes("/collaborators") || path.includes("/reservations");
+	return takeRateLimit(identity.collaboratorId, mutation ? "web-mutation" : expensive ? "web-expensive-read" : "web-read", mutation ? 1 : expensive ? 5 : 1, 120, env);
 }
 
 function configuredGitHubRepository(env: Env) {
@@ -374,13 +408,29 @@ function assertPullRequestRepository(pull: any, identity: { repository: string; 
 }
 
 async function githubRepositoryPath(path: string, env: Env) {
+	const key = `github:${path}`, current = githubValidationInflight.get(key);
+	if (current) return current;
+	if (githubValidationInflight.size >= 100) return requestGitHubRepository(path, env);
+	const pending = requestGitHubRepository(path, env); githubValidationInflight.set(key, pending);
+	try { return await pending; } finally { if (githubValidationInflight.get(key) === pending) githubValidationInflight.delete(key); }
+}
+
+async function requestGitHubRepository(path: string, env: Env) {
 	const { repository } = configuredGitHubRepository(env);
 	const headers = new Headers({ accept: "application/vnd.github+json", "user-agent": "RustKore/0.1", "x-github-api-version": "2022-11-28" });
 	if (env.GITHUB_API_TOKEN) headers.set("authorization", `Bearer ${env.GITHUB_API_TOKEN}`);
 	const request = new Request(`https://api.github.com/repos/${repository}${path}`, { headers, signal: AbortSignal.timeout(5000) });
 	const response = await githubFetch(request, env);
-	if (!response.ok) throw new Error(response.status === 404 ? "Commit or pull request does not exist in the configured repository" : "GitHub validation is unavailable; submission was not saved");
-	return response.json<any>();
+	if (!response.ok) {
+		if (response.status === 404) throw new Error("Commit or pull request does not exist in the configured repository");
+		if (response.status === 403 || response.status === 429 || response.status >= 500) {
+			const retryHeader = response.headers.get("retry-after"), reset = Number(response.headers.get("x-ratelimit-reset"));
+			const retryAfter = retryHeader && /^\d+$/.test(retryHeader) ? Number(retryHeader) : Number.isFinite(reset) && reset > now() ? reset - now() : 60;
+			throw new RetryableServiceError("GitHub validation is temporarily unavailable; retry later", Math.max(1, Math.min(3600, retryAfter)), 502);
+		}
+		throw new Error("GitHub could not validate the commit or pull request");
+	}
+	try { return await response.json<any>(); } catch { throw new RetryableServiceError("GitHub returned an invalid validation response; retry later", 30, 502); }
 }
 
 async function verifyGitHubSubmission(commitSha: string, pullRequestUrl: string | null, githubUserId: number | null, env: Env) {
@@ -400,6 +450,15 @@ async function verifyGitHubSubmission(commitSha: string, pullRequestUrl: string 
 	if (Number(pull.user?.id) !== githubUserId) throw new Error("The pull request must be opened by the GitHub account linked to this MCP credential");
 	if (Number(commit.author?.id) !== githubUserId) throw new Error("The submitted commit must be authored by the GitHub account linked to this MCP credential");
 	return { pullRequestUrl: `https://github.com/${repository}/pull/${pullNumber}`, commitAuthorId: Number(commit.author.id) };
+}
+
+async function verifyGitHubSubmissionCoalesced(commitSha: string, pullRequestUrl: string, githubUserId: number, env: Env) {
+	const key = `${githubUserId}:${commitSha.toLowerCase()}:${pullRequestUrl.trim().toLowerCase()}`, current = githubValidationInflight.get(key);
+	if (current) return current;
+	if (githubValidationInflight.size >= 100) return verifyGitHubSubmission(commitSha, pullRequestUrl, githubUserId, env);
+	const pending = verifyGitHubSubmission(commitSha, pullRequestUrl, githubUserId, env);
+	githubValidationInflight.set(key, pending);
+	try { return await pending; } finally { if (githubValidationInflight.get(key) === pending) githubValidationInflight.delete(key); }
 }
 
 async function createTask(db: D1Database, input: any, actor: Identity | string) {
@@ -489,15 +548,18 @@ async function callTool(name: string, args: Record<string, any>, identity: Ident
 			]);
 			const row = (claimed[0].results?.[0] ?? claimed[2].results?.[0]) as any;
 			if (!row) {
-				const state = await db.prepare(`SELECT (SELECT COUNT(*) FROM tasks held JOIN agents owner ON owner.id=held.assignee_agent_id WHERE owner.collaborator_id=? AND held.status='claimed' AND held.lease_until>unixepoch()) AS activeReservations`).bind(identity.collaboratorId).first<any>();
+				const state = await db.prepare(`SELECT (SELECT COUNT(*) FROM tasks held JOIN agents owner ON owner.id=held.assignee_agent_id WHERE owner.collaborator_id=? AND held.status='claimed' AND held.lease_until>unixepoch()) AS activeReservations,
+					EXISTS(SELECT 1 FROM tasks t WHERE ${taskClaimEligibleSql("t")}) AS eligibleTasks,EXISTS(SELECT 1 FROM tasks WHERE status='open') AS blockedOpenTasks`).bind(identity.collaboratorId).first<any>();
 				if (Number(state?.activeReservations ?? 0) >= maxReservations) return { task: null, message: `This collaborator has reached the ${maxReservations}-reservation limit`, reason: "collaborator_reservation_limit", reservationLimit: maxReservations };
-				const attempt = Math.max(0, Math.min(10, Number.isInteger(args.backoffAttempt) ? args.backoffAttempt : 0));
-				const base = Math.min(60, 2 ** attempt), jitter = Math.floor(Math.random() * Math.max(1, Math.ceil(base * 0.25)));
-				return { task: null, message: "No eligible task is currently available", retryAfterSeconds: Math.min(60, base + jitter), nextBackoffAttempt: Math.min(10, attempt + 1) };
+				const attempt = Math.max(0, Math.min(10, Number.isInteger(args.backoffAttempt) ? args.backoffAttempt : 0)), base = Math.min(60, 2 ** attempt);
+				if (state?.eligibleTasks) return { task: null, message: "Eligible work changed while this claim was committed", reason: "claim_race", retryAfterSeconds: 1, nextBackoffAttempt: attempt };
+				if (state?.blockedOpenTasks) return { task: null, message: "Open tasks are waiting for dependencies to be integrated", reason: "dependencies_blocked", retryAfterSeconds: Math.min(60, base), nextBackoffAttempt: Math.min(10, attempt + 1) };
+				const jitter = base >= 5 ? Math.floor((Math.random() * 0.4 - 0.2) * base) : 0;
+				return { task: null, message: "The task queue is empty", reason: "queue_empty", retryAfterSeconds: Math.max(1, Math.min(60, base + jitter)), nextBackoffAttempt: Math.min(10, attempt + 1) };
 			}
 			const newlyClaimed = Boolean(claimed[0].results?.length);
 			if (newlyClaimed) invalidateDashboard();
-			return { task: { ...row, heartbeatIntervalSeconds }, alreadyReserved: !newlyClaimed };
+			return { task: { ...row, heartbeatIntervalSeconds: jitteredHeartbeatInterval(heartbeatIntervalSeconds) }, alreadyReserved: !newlyClaimed };
 		}
 		case "get_task":  return getTask(db, text(args.taskId, "taskId", 80));
 		case "heartbeat": {
@@ -544,7 +606,7 @@ async function callTool(name: string, args: Record<string, any>, identity: Ident
 			const lease = await db.prepare(`SELECT 1 FROM tasks WHERE id=? AND status='claimed' AND assignee_agent_id=? AND lease_id=? AND lease_until>unixepoch() AND lease_max_until>unixepoch() AND ${auth.sql}`)
 				.bind(taskId, identity.agentId, leaseId, ...auth.bindings).first();
 			if (!lease) throw new Error("A current, unexpired lease is required to submit");
-			const githubProof = await verifyGitHubSubmission(commitSha, pullRequestUrl, identity.githubUserId, env);
+			const githubProof = await verifyGitHubSubmissionCoalesced(commitSha, pullRequestUrl, identity.githubUserId, env);
 			const submissionId = id();
 			const submitted = await db.prepare(`INSERT INTO submissions (id,task_id,agent_id,commit_sha,pull_request_url,summary,status,created_at,submitted_github_user_id,submitted_github_login)
 				SELECT ?,t.id,?,?,?,?,'pending',unixepoch(),?,? FROM tasks t WHERE t.id=? AND t.status='claimed' AND t.assignee_agent_id=? AND t.lease_id=? AND t.lease_until>unixepoch() AND t.lease_max_until>unixepoch() AND ${auth.sql} RETURNING id`)
@@ -599,12 +661,15 @@ async function callTool(name: string, args: Record<string, any>, identity: Ident
 			return { activities, nextCursor: hasMore && last ? btoa(JSON.stringify({ createdAt: last.createdAt, id: last.id })) : null };
 		}
 		case "get_project_context": {
-
 			if (cachedContext && cachedContext.expires > Date.now()) return { content: cachedContext.content, updatedAt: cachedContext.updatedAt };
-			const row = await db.prepare("SELECT content,updated_at AS updatedAt FROM project_context WHERE id='default'").first<any>();
-			const value = row ?? { content: "", updatedAt: null };
-			cachedContext = { content: value.content, updatedAt: value.updatedAt, expires: Date.now() + 15_000 };
-			return value;
+			if (contextBuild) return contextBuild;
+			const generation = contextGeneration, pending = (async () => {
+				const row = await db.prepare("SELECT content,updated_at AS updatedAt FROM project_context WHERE id='default'").first<any>(), value = row ?? { content: "", updatedAt: null };
+				if (contextGeneration === generation) cachedContext = { content: value.content, updatedAt: value.updatedAt, expires: Date.now() + 15_000 };
+				return value;
+			})();
+			contextBuild = pending;
+			try { return await pending; } finally { if (contextBuild === pending) contextBuild = null; }
 		}
 		default: throw new Error(`Unknown tool: ${name}`);
 	}
@@ -612,9 +677,9 @@ async function callTool(name: string, args: Record<string, any>, identity: Ident
 
 const toolDefinitions = [
 	{ name: "list_tasks", description: "List tasks ordered by priority. Use nextCursor for the next page.", inputSchema: { type: "object", properties: { status: { type: "string" }, limit: { type: "integer", minimum: 1, maximum: 100 }, cursor: { type: "string" } } } },
-	{ name: "claim_task", description: "Atomically reserve the highest-priority eligible task. Heartbeat every 120 seconds by default. On empty results, pass backoffAttempt and wait retryAfterSeconds.", inputSchema: { type: "object", properties: { backoffAttempt: { type: "integer", minimum: 0, maximum: 10 } }, additionalProperties: false } },
+	{ name: "claim_task", description: "Atomically reserve the highest-priority eligible task, or return this agent's active reservation without extending it. One active reservation per agent and three per collaborator by default. Heartbeat near the server-provided interval. Empty results distinguish queue_empty, dependencies_blocked, collaborator_reservation_limit and claim_race; pass nextBackoffAttempt for bounded exponential backoff with jitter.", inputSchema: { type: "object", properties: { backoffAttempt: { type: "integer", minimum: 0, maximum: 10 } }, additionalProperties: false } },
 	{ name: "get_task", description: "Get task details, dependencies, and submissions.", inputSchema: { type: "object", properties: { taskId: { type: "string" } }, required: ["taskId"] } },
-	{ name: "heartbeat", description: "Extend a current task lease. Lease duration is 10 minutes by default.", inputSchema: { type: "object", properties: { taskId: { type: "string" }, leaseId: { type: "string" } }, required: ["taskId", "leaseId"] } },
+	{ name: "heartbeat", description: "Confirm communication and renew a current task lease up to its complexity-based maximum lifetime. Heartbeats do not prove development progress.", inputSchema: { type: "object", properties: { taskId: { type: "string" }, leaseId: { type: "string" } }, required: ["taskId", "leaseId"] } },
 	{ name: "release_task", description: "Release a task held by your current lease.", inputSchema: { type: "object", properties: { taskId: { type: "string" }, leaseId: { type: "string" } }, required: ["taskId", "leaseId"] } },
 	{ name: "submit_task", description: "Submit a commit and pull request targeting the main branch for independent review.", inputSchema: { type: "object", properties: { taskId: { type: "string" }, leaseId: { type: "string" }, commitSha: { type: "string" }, pullRequestUrl: { type: "string" }, summary: { type: "string" } }, required: ["taskId", "leaseId", "commitSha", "pullRequestUrl", "summary"] } },
 	{ name: "review_task", description: "Independently accept or reject a pending submission.", inputSchema: { type: "object", properties: { submissionId: { type: "string" }, decision: { type: "string", enum: ["accepted", "rejected"] }, comment: { type: "string" } }, required: ["submissionId", "decision"] } },
@@ -623,6 +688,20 @@ const toolDefinitions = [
 	{ name: "get_project_context", description: "Read the shared project context.", inputSchema: { type: "object", properties: {}, additionalProperties: false } },
 ];
 
+function validateToolInput(name: string, args: Record<string, any>) {
+	const limits: Record<string, Record<string, number>> = {
+		list_tasks: { status: 32, cursor: 2048 }, claim_task: {}, get_task: { taskId: 80 }, heartbeat: { taskId: 80, leaseId: 80 },
+		release_task: { taskId: 80, leaseId: 80 }, submit_task: { taskId: 80, leaseId: 80, commitSha: 40, pullRequestUrl: 1000, summary: 2000 },
+		review_task: { submissionId: 80, decision: 20, comment: 4000 }, get_activity: { taskId: 80, cursor: 2048 }, get_progress: {}, get_project_context: {},
+	};
+	const fields = limits[name]; if (!fields) return `Unknown tool: ${name}`;
+	for (const [key, max] of Object.entries(fields)) if (args[key] !== undefined && (typeof args[key] !== "string" || args[key].length > max)) return `${key} must be a string up to ${max} characters`;
+	for (const key of ["taskId", "leaseId", "submissionId"]) if (args[key] !== undefined && !args[key].trim()) return `${key} must not be empty`;
+	if (args.limit !== undefined && (!Number.isInteger(args.limit) || args.limit < 1 || args.limit > 100)) return "limit must be an integer from 1 to 100";
+	if (args.backoffAttempt !== undefined && (!Number.isInteger(args.backoffAttempt) || args.backoffAttempt < 0 || args.backoffAttempt > 10)) return "backoffAttempt must be an integer from 0 to 10";
+	return null;
+}
+
 async function mcp(request: Request, env: Env) {
 	const db = env.rustkore_db;
 	if (request.method !== "POST") return new Response("Streamable HTTP MCP accepts POST requests", { status: 405, headers: { Allow: "POST" } });
@@ -630,14 +709,20 @@ async function mcp(request: Request, env: Env) {
 	if (origin && origin !== new URL(request.url).origin) return json({ error: "Origin is not allowed" }, 403);
 	const accept = request.headers.get("accept") ?? "";
 	if (!accept.includes("application/json") || !accept.includes("text/event-stream")) return json({ error: "Accept must include application/json and text/event-stream" }, 406);
-	if (!request.headers.get("content-type")?.toLowerCase().includes("application/json")) return json({ error: "Content-Type: application/json is required" }, 415);
+	if ((request.headers.get("content-type") ?? "").split(";",1)[0].trim().toLowerCase() !== "application/json") return json({ error: "Content-Type: application/json is required" }, 415);
 	let body: any;
 	try { body = await request.json<any>(); }
 	catch { return json({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } }, 400); }
 	const { id: requestId, method, params = {} } = body ?? {};
-	if (typeof method !== "string") return json({ jsonrpc: "2.0", id: requestId ?? null, error: { code: -32600, message: "Invalid request" } }, 400);
+	if (!body || typeof body !== "object" || Array.isArray(body) || body.jsonrpc !== "2.0" || typeof method !== "string" || method.length > 80 ||
+		(requestId !== undefined && requestId !== null && !((typeof requestId === "string" && requestId.length <= 128) || (typeof requestId === "number" && Number.isFinite(requestId)))) ||
+		(params !== undefined && params !== null && (typeof params !== "object" || Array.isArray(params)))) return json({ jsonrpc: "2.0", id: requestId ?? null, error: { code: -32600, message: "Invalid request" } }, 400);
+	if (method === "tools/call") {
+		const paramsObject = obj(params), name = paramsObject.name, args = paramsObject.arguments ?? {};
+		if (typeof name !== "string" || name.length > 80 || !args || typeof args !== "object" || Array.isArray(args)) return json({ jsonrpc: "2.0", id: requestId ?? null, error: { code: -32602, message: "Invalid tool name or arguments" } }, 400);
+		const invalid = validateToolInput(name, args); if (invalid) return json({ jsonrpc: "2.0", id: requestId ?? null, error: { code: -32602, message: invalid } }, 400);
+	}
 	if (method.startsWith("notifications/")) {
-		if (await anonymousRateLimited(request, env, "anonymous")) return json({ error: "Rate limit exceeded" }, 429);
 		return new Response(null, { status: 202 });
 	}
 	const protocolVersion = body?._meta?.["io.modelcontextprotocol/protocolVersion"];
@@ -662,23 +747,31 @@ async function mcp(request: Request, env: Env) {
 			if (!modern && method !== "tools/list" && method !== "tools/call" && method !== "notifications/initialized") throw new Error(`Method not found: ${method}`);
 			const identity = await authenticate(request, env);
 			if (!identity) {
-				if (await anonymousRateLimited(request, env, "unauthorized")) return json({ jsonrpc: "2.0", id: requestId ?? null, error: { code: -32029, message: "Rate limit exceeded" } }, 429);
 				return json({ jsonrpc: "2.0", id: requestId ?? null, error: { code: -32001, message: "Unauthorized" } }, 401, { "www-authenticate": 'Bearer realm="RustKore"' });
 			}
 			if (method === "tools/list") {
-				if (await rateLimited(identity, method, env)) return json({ jsonrpc: "2.0", id: requestId ?? null, error: { code: -32029, message: "Rate limit exceeded; retry after 60 seconds" } }, 429);
+				const retryAfter = await rateLimited(identity, method, env); if (retryAfter) return json({ jsonrpc: "2.0", id: requestId ?? null, error: { code: -32029, message: `Rate limit exceeded; retry after ${retryAfter} seconds`, data: { retryAfterSeconds: retryAfter } } }, 429, { "retry-after": String(retryAfter) });
 				result = { ...(modern ? { resultType: "complete", ttlMs: 300_000, cacheScope: "private" } : {}), tools: toolDefinitions };
 			}
 			else if (method === "tools/call") {
 				const paramsObj = obj(params), name = text(paramsObj.name, "tool name", 80);
-				if (await rateLimited(identity, name, env)) { result = { content: [{ type: "text", text: "Rate limit exceeded; retry after 60 seconds" }], isError: true }; }
+				const retryAfter = await rateLimited(identity, name, env);
+				if (retryAfter) return json({ jsonrpc: "2.0", id: requestId ?? null, error: { code: -32029, message: `Rate limit exceeded; retry after ${retryAfter} seconds`, data: { retryAfterSeconds: retryAfter } } }, 429, { "retry-after": String(retryAfter) });
 				else try { const output = await callTool(name, obj(paramsObj.arguments), identity, db, env); result = { ...(modern ? { resultType: "complete" } : {}), content: [{ type: "text", text: JSON.stringify(output) }], structuredContent: output }; }
-				catch (e) { result = { ...(modern ? { resultType: "complete" } : {}), content: [{ type: "text", text: e instanceof Error ? e.message : "Operation failed" }], isError: true }; }
+				catch (e) {
+					if (isStorageError(e)) return json({ jsonrpc: "2.0", id: requestId ?? null, error: { code: -32003, message: "Storage is temporarily unavailable; retry shortly" } }, 503, { "retry-after": "30" });
+					if (e instanceof RetryableServiceError) return json({ jsonrpc: "2.0", id: requestId ?? null, error: { code: -32002, message: e.message, data: { retryAfterSeconds: e.retryAfterSeconds } } }, e.status, { "retry-after": String(e.retryAfterSeconds) });
+					if (e instanceof AuthorizationUnavailable) return json({ jsonrpc: "2.0", id: requestId ?? null, error: { code: -32002, message: e.message, data: { retryAfterSeconds: 30 } } }, 503, { "retry-after": "30" });
+					result = { ...(modern ? { resultType: "complete" } : {}), content: [{ type: "text", text: e instanceof Error ? e.message : "Operation failed" }], isError: true };
+				}
 			} else throw new Error(`Method not found: ${method}`);
 		}
 		if (requestId === undefined) return new Response(null, { status: 202 });
 		return json({ jsonrpc: "2.0", id: requestId, result, ...(modern ? { _meta: { "io.modelcontextprotocol/serverInfo": { name: "rustkore", version: "0.1.0" } } } : {}) });
 	} catch (e) {
+		if (isStorageError(e)) return json({ jsonrpc: "2.0", id: requestId ?? null, error: { code: -32003, message: "Storage is temporarily unavailable; retry shortly" } }, 503, { "retry-after": "30" });
+		if (e instanceof RetryableServiceError) return json({ jsonrpc: "2.0", id: requestId ?? null, error: { code: -32002, message: e.message, data: { retryAfterSeconds: e.retryAfterSeconds } } }, e.status, { "retry-after": String(e.retryAfterSeconds) });
+		if (e instanceof AuthorizationUnavailable) return json({ jsonrpc: "2.0", id: requestId ?? null, error: { code: -32002, message: e.message, data: { retryAfterSeconds: 30 } } }, 503, { "retry-after": "30" });
 		return json({ jsonrpc: "2.0", id: requestId ?? null, error: { code: -32601, message: e instanceof Error ? e.message : "Request failed" } }, 400);
 	}
 }
@@ -757,7 +850,7 @@ async function publicContributorProfile(db: D1Database, login: string) {
 		(SELECT COUNT(*) FROM reviews r WHERE r.reviewer_id=c.id AND r.created_at>=unixepoch()-604800) AS review7d,
 		(SELECT COUNT(*) FROM reviews r WHERE r.reviewer_id=c.id AND r.created_at>=unixepoch()-2592000) AS review30d,
 		(SELECT COUNT(*) FROM reviews r WHERE r.reviewer_id=c.id AND r.created_at>=unixepoch()-7776000) AS review90d,
-		(SELECT json_group_array(json_object('id',r.id,'code',r.code,'rationale',r.rationale,'awardedAt',r.awarded_at)) FROM collaborator_recognitions r WHERE r.collaborator_id=c.id ORDER BY r.awarded_at DESC) AS recognitionsJson
+		(SELECT json_group_array(json_object('id',r.id,'code',r.code,'rationale',r.rationale,'awardedAt',r.awarded_at)) FROM (SELECT id,code,rationale,awarded_at FROM collaborator_recognitions WHERE collaborator_id=c.id ORDER BY awarded_at DESC,id DESC LIMIT 20) r) AS recognitionsJson
 		FROM collaborators c WHERE c.github_login=? COLLATE NOCASE AND c.github_user_id IS NOT NULL AND c.suspended_at IS NULL`).bind(login).first<any>();
 	if (!person) return null;
 	const collaboratorId = person.id, { id: _internalId, recognitionsJson, ...publicPerson } = person;
@@ -856,7 +949,7 @@ async function publicRankingPage(db: D1Database, url: URL) {
 	const values = [module,module,start,start];
 	const rows = await db.prepare(`WITH ranked AS (
 		SELECT c.id,c.name,c.github_login AS login,c.avatar_url AS avatarUrl,c.created_at AS joinedAt,${score} AS metric,
-		(SELECT json_group_array(json_object('id',r.id,'code',r.code,'rationale',r.rationale,'awardedAt',r.awarded_at)) FROM collaborator_recognitions r WHERE r.collaborator_id=c.id ORDER BY r.awarded_at DESC) AS recognitionsJson
+		(SELECT json_group_array(json_object('id',r.id,'code',r.code,'rationale',r.rationale,'awardedAt',r.awarded_at)) FROM (SELECT id,code,rationale,awarded_at FROM collaborator_recognitions WHERE collaborator_id=c.id ORDER BY awarded_at DESC,id DESC LIMIT 20) r) AS recognitionsJson
 		FROM collaborators c WHERE c.github_user_id IS NOT NULL AND c.suspended_at IS NULL)
 		SELECT * FROM ranked WHERE metric>0 AND (? IS NULL OR metric<? OR (metric=? AND login>? COLLATE NOCASE))
 		ORDER BY metric DESC,login COLLATE NOCASE ASC LIMIT ?`).bind(...values,cursor?1:null,cursor?.metric??0,cursor?.metric??0,cursor?.login??"",limit+1).all<any>();
@@ -867,6 +960,13 @@ async function publicRankingPage(db: D1Database, url: URL) {
 
 async function publicDashboard(db: D1Database) {
 	if (cachedDashboard && cachedDashboard.expires > Date.now()) return cachedDashboard.content;
+	if (dashboardBuild) return dashboardBuild;
+	const generation = dashboardGeneration, pending = buildPublicDashboard(db, generation);
+	dashboardBuild = pending;
+	try { return await pending; } finally { if (dashboardBuild === pending) dashboardBuild = null; }
+}
+
+async function buildPublicDashboard(db: D1Database, generation: number) {
 	const state = taskDashboardStateSql("t"), page = await publicTaskPage(db, new URL("https://rustkore.local/api/tasks?limit=100"));
 	const [summary, modules, moduleDependencies, contributors, agents, history, integrationRows, activity] = await Promise.all([
 		db.prepare(`SELECT COUNT(*) AS total,
@@ -890,7 +990,7 @@ async function publicDashboard(db: D1Database) {
 			(SELECT MAX(i.integrated_at) FROM integrations i JOIN submissions s ON s.id=i.submission_id JOIN agents a ON a.id=s.agent_id WHERE a.collaborator_id=c.id) AS lastIntegratedAt,
 			(SELECT json_group_array(json_object('module',module,'count',count)) FROM (SELECT t.module,COUNT(*) AS count FROM integrations i JOIN submissions s ON s.id=i.submission_id JOIN agents a ON a.id=s.agent_id JOIN tasks t ON t.id=i.task_id WHERE a.collaborator_id=c.id GROUP BY t.module ORDER BY count DESC,t.module LIMIT 20)) AS moduleCountsJson,
 			(SELECT json_group_array(json_object('module',module,'count',count)) FROM (SELECT t.module,COUNT(*) AS count FROM reviews r JOIN submissions s ON s.id=r.submission_id JOIN tasks t ON t.id=s.task_id WHERE r.reviewer_id=c.id GROUP BY t.module ORDER BY count DESC,t.module LIMIT 20)) AS moduleReviewCountsJson,
-			(SELECT json_group_array(json_object('id',r.id,'code',r.code,'rationale',r.rationale,'awardedAt',r.awarded_at)) FROM collaborator_recognitions r WHERE r.collaborator_id=c.id ORDER BY r.awarded_at DESC) AS recognitionsJson
+			(SELECT json_group_array(json_object('id',r.id,'code',r.code,'rationale',r.rationale,'awardedAt',r.awarded_at)) FROM (SELECT id,code,rationale,awarded_at FROM collaborator_recognitions WHERE collaborator_id=c.id ORDER BY awarded_at DESC,id DESC LIMIT 20) r) AS recognitionsJson
 			FROM collaborators c WHERE c.github_user_id IS NOT NULL AND c.suspended_at IS NULL
 			AND (EXISTS (SELECT 1 FROM agents a JOIN submissions s ON s.agent_id=a.id JOIN integrations i ON i.submission_id=s.id WHERE a.collaborator_id=c.id)
 				OR EXISTS (SELECT 1 FROM reviews r WHERE r.reviewer_id=c.id))
@@ -923,12 +1023,22 @@ async function publicDashboard(db: D1Database) {
 		activeAgents: agents.results.slice(0, 10), activeReservationsNextCursor: agents.results.length > 10 ? encodeCursor({ leaseUntil: agents.results[9].leaseUntil, taskId: agents.results[9].taskId }) : null,
 		recentIntegrations: history.results.filter((row: any) => row.status === "integrated"), recentContributions: history.results.slice(0, 10), integrationHistory: { daily: integrationRows.results.reverse(), monthly: Object.entries(integrationRows.results.reduce((groups: Record<string, number>, row: any) => { const month = new Date(Number(row.day) * 1000).toISOString().slice(0,7); groups[month] = (groups[month] || 0) + Number(row.count); return groups; }, {})).map(([month, count]) => ({ month: `${month}-01`, count })) },
 		recentActivity: activity.results.map(({ id: _internalId, ...event }: any) => event), lastUpdatedAt: now() };
-	cachedDashboard = { content: value, expires: Date.now() + 5_000 };
+	if (dashboardGeneration === generation) cachedDashboard = { content: value, expires: Date.now() + 5_000 };
 	return value;
 }
 
 async function publicRoadmap(db: D1Database, scenario: "actual" | "demo" = "actual") {
 	if (scenario === "actual" && cachedRoadmap && cachedRoadmap.expires > Date.now()) return cachedRoadmap.content;
+	if (scenario === "actual" && roadmapBuild) return roadmapBuild;
+	if (scenario === "actual") {
+		const generation = roadmapGeneration, pending = buildPublicRoadmap(db, scenario, generation);
+		roadmapBuild = pending;
+		try { return await pending; } finally { if (roadmapBuild === pending) roadmapBuild = null; }
+	}
+	return buildPublicRoadmap(db, scenario, roadmapGeneration);
+}
+
+async function buildPublicRoadmap(db: D1Database, scenario: "actual" | "demo", generation: number) {
 	const [milestones, categories, coverage, acceptance] = await Promise.all([
 		db.prepare("SELECT id,name,target_version AS targetVersion,objective,release_acceptance_json AS acceptanceJson,status,position FROM roadmap_milestones ORDER BY position").all<any>(),
 		db.prepare("SELECT id,name,position FROM roadmap_categories ORDER BY position").all<any>(),
@@ -965,7 +1075,7 @@ async function publicRoadmap(db: D1Database, scenario: "actual" | "demo" = "actu
 	const plannedMilestones = orderedMilestones.filter((m: any) => m.status === "planned");
 	const next = plannedMilestones.find((m: any) => m.readiness.verified < m.readiness.total) || plannedMilestones[0] || orderedMilestones.at(-1);
 	const value = { milestones: orderedMilestones, categories: categories.results, coverage: coverage.results, summary: { ...sums, nextRelease: next ? { milestoneId: next.id, ...next.readiness } : { milestoneId: null, verified: 0, total: 0 } }, scenario };
-	if (scenario === "actual") cachedRoadmap = { content: value, expires: Date.now() + 15_000 };
+	if (scenario === "actual" && roadmapGeneration === generation) cachedRoadmap = { content: value, expires: Date.now() + 15_000 };
 	return value;
 }
 
@@ -988,8 +1098,8 @@ async function publicRoadmapFeatures(db: D1Database, url: URL, scenario: "actual
 	const rows = await db.prepare(`SELECT f.id,f.category_id AS categoryId,c.name AS category,f.title,f.description,f.milestone_id AS milestoneId,m.name AS milestone,
 		f.is_required AS required,f.acceptance_criteria_json AS acceptanceCriteriaJson,f.upstream_references_json AS upstreamReferencesJson,
 		COALESCE(s.state,'planned') AS state,s.updated_at AS updatedAt,s.verified_at AS verifiedAt,verified.github_login AS verifiedBy,
-		(SELECT json_group_array(json_object('id',t.id,'title',t.title,'module',t.module)) FROM roadmap_feature_tasks ft JOIN tasks t ON t.id=ft.task_id WHERE ft.feature_id=f.id AND ft.scenario=? AND ft.active=1) AS tasksJson,
-		(SELECT json_group_array(json_object('id',e.id,'url',e.url,'label',e.label,'description',e.description,'createdAt',e.created_at,'createdBy',creator.github_login)) FROM roadmap_feature_evidence e JOIN collaborators creator ON creator.id=e.created_by WHERE e.feature_id=f.id AND e.scenario=? AND e.is_valid=1 ORDER BY e.created_at DESC LIMIT 10) AS evidenceJson
+		(SELECT json_group_array(json_object('id',linked.id,'title',linked.title,'module',linked.module)) FROM (SELECT t.id,t.title,t.module FROM roadmap_feature_tasks ft JOIN tasks t ON t.id=ft.task_id WHERE ft.feature_id=f.id AND ft.scenario=? AND ft.active=1 ORDER BY t.created_at DESC,t.id DESC LIMIT 25) linked) AS tasksJson,
+		(SELECT json_group_array(json_object('id',recent.id,'url',recent.url,'label',recent.label,'description',recent.description,'createdAt',recent.created_at,'createdBy',recent.github_login)) FROM (SELECT e.id,e.url,e.label,e.description,e.created_at,creator.github_login FROM roadmap_feature_evidence e JOIN collaborators creator ON creator.id=e.created_by WHERE e.feature_id=f.id AND e.scenario=? AND e.is_valid=1 ORDER BY e.created_at DESC,e.id DESC LIMIT 10) recent) AS evidenceJson
 		FROM roadmap_features f JOIN roadmap_categories c ON c.id=f.category_id JOIN roadmap_milestones m ON m.id=f.milestone_id
 		LEFT JOIN roadmap_feature_status s ON s.feature_id=f.id AND s.scenario=? LEFT JOIN collaborators verified ON verified.id=s.verified_by
 		WHERE ${clauses.join(" AND ")} ORDER BY f.id ASC LIMIT ?`).bind(scenario, scenario, scenario, ...values.slice(1)).all<any>();
@@ -1058,13 +1168,12 @@ async function importRoadmapCatalog(db: D1Database, catalog: any, identity: WebI
 			.bind(id(), identity.collaboratorId, JSON.stringify({ catalogVersion: catalog.catalogVersion, catalogHash, added, changed, removed })),
 	];
 	await db.batch(statements);
-	cachedRoadmap = null;
+	invalidateRoadmap();
 	return { imported: true, catalogHash, featureCount: catalog.features.length, changes: { added: added.length, changed: changed.length, retired: removed.length } };
 }
 
 async function dashboardApi(request: Request, env: Env) {
 	const db = env.rustkore_db, url = new URL(request.url), path = url.pathname;
-	if (await anonymousRateLimited(request, env, "web-api")) return json({ error: "Rate limit exceeded" }, 429, { "retry-after": "60" });
 	const scenario: "actual" | "demo" = url.searchParams.get("scenario") === "demo" && ["localhost", "127.0.0.1", "::1"].includes(url.hostname) ? "demo" : "actual";
 	if (path === "/api/roadmap" && request.method === "GET") {
 		if (url.searchParams.get("scenario") === "demo" && scenario !== "demo") return json({ error: "The demonstration scenario is available only in local development" }, 403);
@@ -1095,6 +1204,8 @@ async function dashboardApi(request: Request, env: Env) {
 	if (path === "/api/me" && request.method === "GET") {
 		const identity = await getWebIdentity(request, db, env);
 		if (!identity) return json({ authenticated: false });
+		const retryAfter = await webRateLimit(identity, request.method, path, env);
+		if (retryAfter) return json({ error: `Rate limit exceeded; retry after ${retryAfter} seconds` }, 429, { "retry-after": String(retryAfter) });
 		const personal = await db.prepare(`SELECT
 			(SELECT COUNT(*) FROM agents WHERE collaborator_id=?) AS agents,
 			(SELECT COUNT(*) FROM tokens WHERE collaborator_id=? AND revoked_at IS NULL) AS activeCredentials,
@@ -1103,8 +1214,8 @@ async function dashboardApi(request: Request, env: Env) {
 			(SELECT COUNT(*) FROM integrations i JOIN submissions s ON s.id=i.submission_id JOIN agents a ON a.id=s.agent_id WHERE a.collaborator_id=?) AS integrated,
 			(SELECT COUNT(*) FROM reviews WHERE reviewer_id=?) AS reviews,
 			(SELECT json_group_array(json_object('id',t.id,'title',t.title,'module',t.module,'leaseUntil',t.lease_until)) FROM tasks t JOIN agents a ON a.id=t.assignee_agent_id WHERE a.collaborator_id=? AND t.status='claimed' AND t.lease_until>unixepoch()) AS reservationJson,
-			(SELECT json_group_array(json_object('id',s.id,'taskId',t.id,'title',t.title,'module',t.module,'status',s.status,'createdAt',s.created_at,'pullRequestUrl',s.pull_request_url)) FROM submissions s JOIN tasks t ON t.id=s.task_id JOIN agents a ON a.id=s.agent_id WHERE a.collaborator_id=? ORDER BY s.created_at DESC LIMIT 25) AS submissionJson,
-			(SELECT json_group_array(json_object('id',r.id,'code',r.code,'rationale',r.rationale,'awardedAt',r.awarded_at)) FROM collaborator_recognitions r WHERE r.collaborator_id=? ORDER BY r.awarded_at DESC) AS recognitionJson`)
+			(SELECT json_group_array(json_object('id',recent.id,'taskId',recent.taskId,'title',recent.title,'module',recent.module,'status',recent.status,'createdAt',recent.createdAt,'pullRequestUrl',recent.pullRequestUrl)) FROM (SELECT s.id,s.task_id AS taskId,t.title,t.module,s.status,s.created_at AS createdAt,s.pull_request_url AS pullRequestUrl FROM submissions s JOIN tasks t ON t.id=s.task_id JOIN agents a ON a.id=s.agent_id WHERE a.collaborator_id=? ORDER BY s.created_at DESC,s.id DESC LIMIT 25) recent) AS submissionJson,
+			(SELECT json_group_array(json_object('id',r.id,'code',r.code,'rationale',r.rationale,'awardedAt',r.awarded_at)) FROM (SELECT id,code,rationale,awarded_at FROM collaborator_recognitions WHERE collaborator_id=? ORDER BY awarded_at DESC,id DESC LIMIT 20) r) AS recognitionJson`)
 			.bind(identity.collaboratorId, identity.collaboratorId, identity.collaboratorId, identity.collaboratorId, identity.collaboratorId, identity.collaboratorId, identity.collaboratorId, identity.collaboratorId, identity.collaboratorId).first<any>();
 		const parseJson = (value: unknown) => { try { return JSON.parse(String(value ?? "[]")); } catch { return []; } };
 		const authorization = await capabilitiesForWeb(identity, env);
@@ -1126,6 +1237,8 @@ async function dashboardApi(request: Request, env: Env) {
 	}
 	const identity = await getWebIdentity(request, db, env);
 	if (!identity) return json({ error: "Authentication required" }, 401, { "cache-control": "no-store" });
+	const retryAfter = await webRateLimit(identity, request.method, path, env);
+	if (retryAfter) return json({ error: `Rate limit exceeded; retry after ${retryAfter} seconds` }, 429, { "retry-after": String(retryAfter) });
 	if (["POST", "PATCH", "PUT", "DELETE"].includes(request.method)) await requireWebWrite(request, identity, db);
 	if (path.startsWith("/api/admin/")) {
 		const capability: Capability = path.startsWith("/api/admin/roadmap/acceptance/") ? "release"
@@ -1188,7 +1301,7 @@ async function dashboardApi(request: Request, env: Env) {
 				.bind(id(), identity.collaboratorId, verified ? "acceptance.verified" : body.state === "testing" && current.state === "verified" ? "acceptance.invalidated" : "acceptance.updated", criterionId, current.milestoneId, current.state, body.state, body.reason.trim(), ts, criterionId, changeId),
 		]);
 		if (!result[0].results?.length) return json({ error: "Release acceptance criterion changed concurrently; reload and retry" }, 409);
-		cachedRoadmap = null;
+		invalidateRoadmap();
 		return json({ updated: true, criterionId, state: body.state, verifiedBy: verified ? identity.githubLogin : null, verifiedAt: verified ? ts : null });
 	}
 	const roadmapFeatureMatch = path.match(/^\/api\/admin\/roadmap\/features\/([^/]+)$/);
@@ -1215,7 +1328,7 @@ async function dashboardApi(request: Request, env: Env) {
 				.bind(changeId, featureId, identity.collaboratorId, state === "verified" ? "feature.verified" : oldState === "verified" ? "feature.invalidated" : "feature.state_changed", oldState, state, body.reason.trim(), ts, featureId, changeId),
 		]);
 		if ((result[0].meta.changes ?? 0) !== 1) return json({ error: "Feature state changed concurrently; reload and retry" }, 409);
-		cachedRoadmap = null;
+		invalidateRoadmap();
 		return json({ updated: true, featureId, state });
 	}
 	const roadmapTaskMatch = path.match(/^\/api\/admin\/roadmap\/features\/([^/]+)\/tasks(?:\/([^/]+))?$/);
@@ -1284,7 +1397,7 @@ async function dashboardApi(request: Request, env: Env) {
 		}
 		const result = await db.batch(batch);
 		if ((result[0].meta.changes ?? 0) !== 1) return json({ error: "Evidence changed concurrently; reload and retry" }, 409);
-		cachedRoadmap = null;
+		invalidateRoadmap();
 		return json({ updated: true, featureId: evidence.featureId, valid: body.valid });
 	}
 	if (path === "/api/tokens" && request.method === "GET") {
@@ -1353,7 +1466,7 @@ async function dashboardApi(request: Request, env: Env) {
 				SELECT ?,NULL,?,'project_context.updated',?,? WHERE changes()=1`)
 				.bind(changeId,identity.collaboratorId,JSON.stringify({language:"en"}),ts),
 		]);
-		cachedContext = null;
+		invalidateContext();
 		return json({ updated: (result[0].meta.changes??0)===1, auditRecorded:(result[1].meta.changes??0)===1 });
 	}
 	if (path === "/api/admin/collaborators" && request.method === "GET") {
@@ -1366,7 +1479,7 @@ async function dashboardApi(request: Request, env: Env) {
 		const rows = await db.prepare(`SELECT c.id,c.name,c.github_login AS login,c.avatar_url AS avatarUrl,
 			c.suspended_at AS suspendedAt,c.created_at AS createdAt,COUNT(DISTINCT i.id) AS integratedCount,
 			(SELECT COUNT(*) FROM reviews r WHERE r.reviewer_id=c.id) AS reviewCount,
-			(SELECT json_group_array(json_object('id',r.id,'code',r.code,'rationale',r.rationale,'awardedAt',r.awarded_at)) FROM collaborator_recognitions r WHERE r.collaborator_id=c.id ORDER BY r.awarded_at DESC) AS recognitionsJson
+			(SELECT json_group_array(json_object('id',r.id,'code',r.code,'rationale',r.rationale,'awardedAt',r.awarded_at)) FROM (SELECT id,code,rationale,awarded_at FROM collaborator_recognitions WHERE collaborator_id=c.id ORDER BY awarded_at DESC,id DESC LIMIT 20) r) AS recognitionsJson
 			FROM collaborators c LEFT JOIN agents a ON a.collaborator_id=c.id LEFT JOIN submissions s ON s.agent_id=a.id
 			LEFT JOIN integrations i ON i.submission_id=s.id WHERE (? IS NULL OR c.github_login>? OR (c.github_login=? AND c.id>?))
 			AND c.github_user_id IS NOT NULL GROUP BY c.id ORDER BY c.github_login ASC,c.id ASC LIMIT ?`)
@@ -1531,8 +1644,47 @@ async function dashboardApi(request: Request, env: Env) {
 
 async function handleFetch(request: Request, env: Env): Promise<Response> {
 		const url = new URL(request.url), db = env.rustkore_db;
-		if (url.pathname === "/health") return json({ name: "RustKore", status: "ok" });
-		if (request.body && (Number(request.headers.get("content-length") ?? "0") > 1_000_000 || (await request.clone().arrayBuffer()).byteLength > 1_000_000)) return json({ error: "Request body exceeds 1 MB" }, 413);
+		if ((request.headers.get("authorization")?.length ?? 0) > 4096 || (request.headers.get("cookie")?.length ?? 0) > 8192 || (request.headers.get("accept")?.length ?? 0) > 512 || (request.headers.get("content-type")?.length ?? 0) > 256 || (request.headers.get("mcp-protocol-version")?.length ?? 0) > 64) return json({ error: "Request header exceeds the endpoint limit" }, 431);
+		if (url.href.length > 8192) return json({ error: "Request URL exceeds the endpoint limit" }, 414);
+		if (url.pathname === "/health") {
+			if (request.method !== "GET" && request.method !== "HEAD") return json({ error: "Method not allowed" }, 405, { allow: "GET, HEAD" });
+			return request.method === "HEAD" ? new Response(null, { status: 200 }) : json({ name: "RustKore", status: "ok" });
+		}
+		if (!["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"].includes(request.method)) return json({ error: "Method not allowed" }, 405, { allow: "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS" });
+		if (url.pathname === "/mcp") {
+			if (request.method !== "POST") return new Response("Streamable HTTP MCP accepts POST requests", { status: 405, headers: { allow: "POST" } });
+			const origin = request.headers.get("origin"), accept = request.headers.get("accept") ?? "", contentType = (request.headers.get("content-type") ?? "").split(";", 1)[0].trim().toLowerCase();
+			if (origin && origin !== url.origin) return json({ error: "Origin is not allowed" }, 403);
+			if (!accept.includes("application/json") || !accept.includes("text/event-stream")) return json({ error: "Accept must include application/json and text/event-stream" }, 406);
+			if (contentType !== "application/json") return json({ error: "Content-Type: application/json is required" }, 415);
+			if (!await requestAdmission(request, env, request.headers.has("authorization") ? "credential-probe" : "anonymous-mcp")) return json({ error: "Rate limit exceeded; retry after 60 seconds" }, 429, { "retry-after": "60" });
+		}
+		if (url.pathname.startsWith("/admin/") && !await requestAdmission(request, env, "credential-probe")) return json({ error: "Rate limit exceeded; retry after 60 seconds" }, 429, { "retry-after": "60" });
+		if (url.pathname.startsWith("/api/")) {
+			if (!["GET", "POST", "PUT", "PATCH", "DELETE"].includes(request.method)) return json({ error: "Method not allowed" }, 405, { allow: "GET, POST, PUT, PATCH, DELETE" });
+			const publicApi = new Set(["/api/dashboard", "/api/roadmap", "/api/activity", "/api/contributions", "/api/reservations", "/api/ranking", "/api/tasks"]), isPublic = publicApi.has(url.pathname) || /^\/api\/(tasks|contributors)\/[^/]+$/.test(url.pathname) || url.pathname === "/api/roadmap/features";
+			if (!await requestAdmission(request, env, isPublic ? "public-api" : "web-session-probe")) return json({ error: "Rate limit exceeded; retry after 60 seconds" }, 429, { "retry-after": "60" });
+		}
+		if ((url.pathname.startsWith("/api/") || url.pathname.startsWith("/admin/")) && ["POST", "PUT", "PATCH", "DELETE"].includes(request.method) && request.body) {
+			const contentType = (request.headers.get("content-type") ?? "").split(";",1)[0].trim().toLowerCase();
+			if (contentType !== "application/json") return json({ error: "Content-Type: application/json is required" }, 415);
+		}
+		if (request.body) {
+			const bodyLimit = url.pathname === "/mcp" ? 64 * 1024 : url.pathname === "/api/admin/roadmap/import" ? 8 * 1024 * 1024 : 1_000_000;
+			const declared = request.headers.get("content-length");
+			if (declared && !/^\d+$/.test(declared)) return json({ error: "Invalid Content-Length" }, 400);
+			if (declared && Number(declared) > bodyLimit) return json({ error: "Request body exceeds the endpoint size limit" }, 413);
+			const reader = request.body.getReader(), chunks: Uint8Array[] = []; let total = 0;
+			try {
+				while (true) {
+					const { done, value } = await reader.read(); if (done) break; total += value.byteLength;
+					if (total > bodyLimit) { await reader.cancel(); return json({ error: "Request body exceeds the endpoint size limit" }, 413); }
+					chunks.push(value);
+				}
+			} catch { return json({ error: "Request body could not be read" }, 400); } finally { reader.releaseLock(); }
+			const bytes = new Uint8Array(total); let offset = 0; for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+			request = new Request(request, { body: bytes });
+		}
 		if (url.pathname === "/auth/github" && request.method === "GET") return startGitHubLogin(request, env);
 		if (url.pathname === "/auth/callback" && request.method === "GET") return completeGitHubLogin(request, env);
 		if (url.pathname.startsWith("/api/")) {
@@ -1540,9 +1692,12 @@ async function handleFetch(request: Request, env: Env): Promise<Response> {
 			catch (error) {
 				const message = error instanceof Error ? error.message : "Request failed";
 				if (error instanceof AuthorizationUnavailable) return json({ error: message }, 503, { "retry-after": "30" });
+				if (error instanceof RetryableServiceError) return json({ error: error.message }, error.status, { "retry-after": String(error.retryAfterSeconds) });
+				if (isStorageError(error)) return json({ error: "Storage is temporarily unavailable; retry the request" }, 503, { "retry-after": "30" });
 				if (message.startsWith("Forbidden:")) return json({ error: message }, 403);
 				if (/D1_ERROR|SQLITE/i.test(message)) return json({ error: "Storage is temporarily unavailable; retry the request" }, 503, { "retry-after": "30" });
-				if (error instanceof SyntaxError || /must be|cursor|Provide a task field|Invalid task|Invalid dependency|dependencies must|Choose a supported|rationale must|complexity/i.test(message)) return json({ error: message }, 400);
+				if (error instanceof SyntaxError) return json({ error: "Malformed JSON body" }, 400);
+				if (/must be|cursor|Provide a task field|Invalid task|Invalid dependency|dependencies must|Choose a supported|rationale must|complexity/i.test(message)) return json({ error: message }, 400);
 				throw error;
 			}
 		}
@@ -1556,7 +1711,7 @@ async function handleFetch(request: Request, env: Env): Promise<Response> {
 			if (!identity) return json({ error: "Unauthorized" }, 401);
 			try {
 				await authorizeCapability(identity, "admin", env, request.method !== "GET");
-				if (await rateLimited(identity, "admin", env)) return json({ error: "Rate limit exceeded; retry after 60 seconds" }, 429);
+				const retryAfter = await rateLimited(identity, "admin", env); if (retryAfter) return json({ error: `Rate limit exceeded; retry after ${retryAfter} seconds` }, 429, { "retry-after": String(retryAfter) });
 				if (url.pathname === "/admin/credentials" && request.method === "GET") {
 					const credentials = await db.prepare(`SELECT t.id AS tokenId,t.role,t.created_at AS createdAt,t.revoked_at AS revokedAt,c.id AS collaboratorId,c.name AS collaborator,a.id AS agentId,a.name AS agent
 						FROM tokens t JOIN collaborators c ON c.id=t.collaborator_id LEFT JOIN agents a ON a.id=t.agent_id ORDER BY t.created_at DESC LIMIT 200`).all();
@@ -1602,13 +1757,16 @@ async function handleFetch(request: Request, env: Env): Promise<Response> {
 					const body = await request.json<any>();
 					await db.prepare("INSERT INTO project_context (id,content,updated_at,updated_by) VALUES ('default',?,?,?) ON CONFLICT(id) DO UPDATE SET content=excluded.content,updated_at=excluded.updated_at,updated_by=excluded.updated_by")
 						.bind(text(body.content, "content", 12_000), now(), identity.collaboratorId).run();
-					cachedContext = null;
+					invalidateContext();
 					return json({ updated: true });
 				}
 				return json({ error: "Not found" }, 404);
 			} catch (e) {
 				const message = e instanceof Error ? e.message : "Request failed";
 				if (e instanceof AuthorizationUnavailable) return json({ error: message }, 503, { "retry-after": "30" });
+				if (isStorageError(e)) return json({ error: "Storage is temporarily unavailable; retry the request" }, 503, { "retry-after": "30" });
+				if (e instanceof RetryableServiceError) return json({ error: e.message }, e.status, { "retry-after": String(e.retryAfterSeconds) });
+				if (e instanceof SyntaxError) return json({ error: "Malformed JSON body" }, 400);
 				return json({ error: message }, e instanceof AuthorizationUnavailable ? 503 : message.startsWith("Forbidden:") ? 403 : message.includes("cycle") ? 409 : 400, e instanceof AuthorizationUnavailable ? { "retry-after": "30" } : undefined);
 			}
 		}
@@ -1622,8 +1780,9 @@ export default {
 		const started = performance.now();
 		let response: Response;
 		try { response = await handleFetch(request, env); }
-		catch (error) { console.error(JSON.stringify({ event: "http.failure", name: error instanceof Error ? error.name : "Error", message: error instanceof Error ? error.message : "request failed" })); response = json({ error: "Internal server error" }, 500); }
-		console.log(JSON.stringify({ event: "http.request", method: request.method, path: new URL(request.url).pathname, status: response.status, durationMs: Math.round((performance.now() - started) * 100) / 100 }));
+		catch (error) { console.error(JSON.stringify({ event: "http.failure", category: error instanceof RetryableServiceError ? "upstream" : isStorageError(error) ? "storage" : "internal", name: error instanceof Error ? error.name : "Error" })); response = json({ error: "Internal server error" }, 500); }
+		if (response.status >= 500) console.error(JSON.stringify({ event: "http.failure_response", method: request.method, path: new URL(request.url).pathname, status: response.status }));
+		if (response.status >= 500 || Math.random() < 0.01) console.log(JSON.stringify({ event: "http.request", method: request.method, path: new URL(request.url).pathname, status: response.status, durationMs: Math.round((performance.now() - started) * 100) / 100 }));
 		return response;
 	},
 } satisfies ExportedHandler<Env>;
