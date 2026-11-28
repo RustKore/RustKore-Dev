@@ -30,9 +30,15 @@ let githubPullOverrides: Record<string, unknown> = {};
 let githubValidationOverride: { status: number; body: string; headers?: Record<string, string> } | null = null;
 const orgMemberships = new Map<string, "member" | "admin">();
 const organizationTeams = new Map<string, Set<string>>();
+const inheritedOrganizationTeams = new Map<string, Set<string>>();
 const pendingTeams = new Map<string, Set<string>>();
+const omitInheritedMembershipMetadata = new Set<string>();
+const teamMembershipStatusOverrides = new Map<string, number>();
 let organizationTeamsStatus = 200;
 let teamIdOverrides: Record<string, number> = {};
+let teamPrivacyOverrides: Record<string, string> = {};
+let teamParentOverrides: Record<string, unknown> = {};
+const omittedTeamMetadata = new Set<string>();
 const userIdsByLogin = new Map<string, number>([["test-admin", 99999], ["external-collaborator", 75000]]);
 let organizationRequestCount = 0;
 const runtimeEnv = { ...(env as any), API_RATE_LIMITER: undefined, GITHUB_REPOSITORY: "RustKore/RustKore", GITHUB_REPOSITORY_ID: "1472554035", GITHUB_API_TOKEN: "read-only-test-token", github_api: { async fetch(request: Request) {
@@ -43,9 +49,9 @@ const runtimeEnv = { ...(env as any), API_RATE_LIMITER: undefined, GITHUB_REPOSI
  if (url.pathname === "/user") return new Response(JSON.stringify({ id: 75000, login: "external-collaborator", name: "External Collaborator", avatar_url: "https://avatars.githubusercontent.com/u/75000" }), { status: 200 });
  if (url.pathname === "/orgs/RustKore") return new Response(JSON.stringify({ id: 361817169, login: "RustKore" }), { status: 200 });
  if (url.pathname === "/orgs/RustKore/teams") return new Response(JSON.stringify([
-  { id: teamIdOverrides.Maintainers ?? 20908865, name: "Maintainers", slug: "maintainers", privacy: "closed", parent: null },
+  { id: teamIdOverrides.Maintainers ?? 20908865, name: "Maintainers", slug: "maintainers", ...(!omittedTeamMetadata.has("Maintainers:privacy") ? { privacy: teamPrivacyOverrides.Maintainers ?? "closed" } : {}), ...(!omittedTeamMetadata.has("Maintainers:parent") ? { parent: teamParentOverrides.Maintainers ?? null } : {}) },
   { id: 8002, name: "Developers", slug: "developers", privacy: "closed", parent: null },
-  { id: teamIdOverrides["Release Managers"] ?? 20908882, name: "Release Managers", slug: "release-managers", privacy: "closed", parent: null },
+  { id: teamIdOverrides["Release Managers"] ?? 20908882, name: "Release Managers", slug: "release-managers", ...(!omittedTeamMetadata.has("Release Managers:privacy") ? { privacy: teamPrivacyOverrides["Release Managers"] ?? "closed" } : {}), ...(!omittedTeamMetadata.has("Release Managers:parent") ? { parent: teamParentOverrides["Release Managers"] ?? null } : {}) },
   { id: 987654, name: "Unrelated team", slug: "unrelated-team", privacy: "secret", parent: { id: 987653 } },
  ]), { status: organizationTeamsStatus });
  if (parts[1] === "orgs" && parts[2] === "RustKore" && parts[3] === "memberships") {
@@ -59,7 +65,19 @@ const runtimeEnv = { ...(env as any), API_RATE_LIMITER: undefined, GITHUB_REPOSI
    { id: 8002, name: "Developers" },
    { id: teamIdOverrides["Release Managers"] ?? 20908882, name: "Release Managers" },
   ] as any[]).find(item => item.id === teamId);
-  if (!team || (!organizationTeams.get(login)?.has(team.name) && !pendingTeams.get(login)?.has(team.name))) return new Response("{}", { status: 404 });
+  if (parts[5] === "members") {
+   if (!team) return new Response("{}", { status: 404 });
+   if (teamMembershipStatusOverrides.has(team.name)) return new Response("{}", { status: teamMembershipStatusOverrides.get(team.name) });
+   const members = [...new Set([...organizationTeams.keys(), ...inheritedOrganizationTeams.keys()])].flatMap(memberLogin => {
+    const direct = organizationTeams.get(memberLogin)?.has(team.name) ?? false, inherited = inheritedOrganizationTeams.get(memberLogin)?.has(team.name) ?? false;
+    if (!direct && !inherited) return [];
+    return [{ id: userIdsByLogin.get(memberLogin) ?? 0, login: memberLogin, role: "member", ...(omitInheritedMembershipMetadata.has(`${memberLogin}:${team.name}`) ? {} : { inherited: !direct && inherited }) }];
+   });
+   const page = Number(url.searchParams.get("page") ?? 1), start = (page - 1) * 100;
+   return new Response(JSON.stringify(members.slice(start, start + 100)), { status: 200 });
+  }
+  if (team && teamMembershipStatusOverrides.has(team.name)) return new Response("{}", { status: teamMembershipStatusOverrides.get(team.name) });
+  if (!team || (!organizationTeams.get(login)?.has(team.name) && !inheritedOrganizationTeams.get(login)?.has(team.name) && !pendingTeams.get(login)?.has(team.name))) return new Response("{}", { status: 404 });
   return new Response(JSON.stringify({ url: `https://api.github.com/teams/${teamId}/memberships/${login}`, role: "member", state: pendingTeams.get(login)?.has(team.name) ? "pending" : "active" }), { status: 200 });
  }
  if (url.pathname.includes("/pulls/")) return new Response(JSON.stringify({ user: { id: pullAuthors.get(Number(value)) ?? Number(value) }, base: { ref: "main", repo: { id: 1472554035, full_name: "RustKore/RustKore" } }, head: { sha: githubHeadSha ?? pullHeads.get(Number(value)) ?? "" }, merged: true, merge_commit_sha: "f".repeat(40), ...githubPullOverrides }), { status: 200 });
@@ -654,6 +672,79 @@ describe("RustKore coordinator and stateless MCP", () => {
 		const response = await webRequest("/api/admin/context", "PUT", session, { content: "Owner access without team directory" }, { ...runtimeEnv, API_RATE_LIMITER: undefined });
 		expect(response.status).toBe(200);
 		organizationTeamsStatus = 200;
+	});
+
+	it("denies team-derived capabilities when a privileged team is hidden or nested", async () => {
+		organizationTeamsStatus = 200; teamIdOverrides = {}; teamPrivacyOverrides = {}; teamParentOverrides = {};
+		const hidden = await credential("Hidden Maintainers", "reviewer");
+		orgMemberships.set("hidden-maintainers", "member");
+		organizationTeams.set("hidden-maintainers", new Set(["Maintainers", "Release Managers"]));
+		teamPrivacyOverrides.Maintainers = "secret";
+		const hiddenSession = await createWebSession(hidden.collaboratorId);
+		const hiddenMe = await json<any>(await webRequest("/api/me", "GET", hiddenSession, undefined, { ...runtimeEnv, API_RATE_LIMITER: undefined }));
+		expect(hiddenMe.capabilities).not.toContain("maintain");
+		expect(hiddenMe.capabilities).toContain("release");
+
+		teamPrivacyOverrides = {};
+		const nested = await credential("Nested Maintainers", "reviewer");
+		orgMemberships.set("nested-maintainers", "member");
+		organizationTeams.set("nested-maintainers", new Set(["Maintainers", "Release Managers"]));
+		teamParentOverrides.Maintainers = { id: 12345 };
+		const nestedSession = await createWebSession(nested.collaboratorId);
+		const nestedMe = await json<any>(await webRequest("/api/me", "GET", nestedSession, undefined, { ...runtimeEnv, API_RATE_LIMITER: undefined }));
+		expect(nestedMe.capabilities).not.toContain("maintain");
+		expect(nestedMe.capabilities).toContain("release");
+		teamPrivacyOverrides = {}; teamParentOverrides = {};
+	});
+
+	it("denies a team capability when required team metadata is missing", async () => {
+		organizationTeamsStatus = 200; teamIdOverrides = {}; teamPrivacyOverrides = {}; teamParentOverrides = {};
+		const member = await credential("Missing privileged team metadata", "reviewer");
+		orgMemberships.set("missing-privileged-team-metadata", "member");
+		organizationTeams.set("missing-privileged-team-metadata", new Set(["Maintainers", "Release Managers"]));
+		omittedTeamMetadata.add("Maintainers:privacy");
+		omittedTeamMetadata.add("Maintainers:parent");
+		const session = await createWebSession(member.collaboratorId);
+		const me = await json<any>(await webRequest("/api/me", "GET", session, undefined, { ...runtimeEnv, API_RATE_LIMITER: undefined }));
+		expect(me.capabilities).not.toContain("maintain");
+		expect(me.capabilities).toContain("release");
+		omittedTeamMetadata.delete("Maintainers:privacy");
+		omittedTeamMetadata.delete("Maintainers:parent");
+		organizationTeams.delete("missing-privileged-team-metadata");
+	});
+
+	it("does not inherit privileged capabilities from child-team membership", async () => {
+		organizationTeamsStatus = 200; teamIdOverrides = {}; teamPrivacyOverrides = {}; teamParentOverrides = {};
+		const inheritedMaintainer = await credential("Inherited Maintainers child", "reviewer");
+		orgMemberships.set("inherited-maintainers-child", "member");
+		inheritedOrganizationTeams.set("inherited-maintainers-child", new Set(["Maintainers"]));
+		organizationTeams.set("inherited-maintainers-child", new Set(["Release Managers"]));
+		const session = await createWebSession(inheritedMaintainer.collaboratorId);
+		const me = await json<any>(await webRequest("/api/me", "GET", session, undefined, { ...runtimeEnv, API_RATE_LIMITER: undefined }));
+		expect(me.capabilities).not.toContain("maintain");
+		expect(me.capabilities).toContain("collaborate");
+		expect(me.capabilities).toContain("release");
+		inheritedOrganizationTeams.delete("inherited-maintainers-child");
+		organizationTeams.delete("inherited-maintainers-child");
+	});
+
+	it("fails closed per privileged team when membership metadata or one lookup is incomplete", async () => {
+		organizationTeamsStatus = 200; teamIdOverrides = {}; teamPrivacyOverrides = {}; teamParentOverrides = {};
+		const member = await credential("Partial team verification", "reviewer");
+		orgMemberships.set("partial-team-verification", "member");
+		organizationTeams.set("partial-team-verification", new Set(["Maintainers", "Release Managers"]));
+		omitInheritedMembershipMetadata.add("partial-team-verification:Maintainers");
+		const session = await createWebSession(member.collaboratorId);
+		const partial = await json<any>(await webRequest("/api/me", "GET", session, undefined, { ...runtimeEnv, API_RATE_LIMITER: undefined }));
+		expect(partial.capabilities).not.toContain("maintain");
+		expect(partial.capabilities).toContain("release");
+		omitInheritedMembershipMetadata.delete("partial-team-verification:Maintainers");
+		teamMembershipStatusOverrides.set("Maintainers", 503);
+		const unavailable = await json<any>(await webRequest("/api/me", "GET", session, undefined, { ...runtimeEnv, API_RATE_LIMITER: undefined }));
+		expect(unavailable.capabilities).not.toContain("maintain");
+		expect(unavailable.capabilities).toContain("release");
+		teamMembershipStatusOverrides.delete("Maintainers");
+		organizationTeams.delete("partial-team-verification");
 	});
 
 	it("keeps common MCP work available through GitHub outages and makes no organization calls on heartbeats", async () => {

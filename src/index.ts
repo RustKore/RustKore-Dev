@@ -197,13 +197,29 @@ async function organizationTeams(env: Env) {
 	const wanted = new Map<string, { id: number }>(), ambiguous = new Set<string>();
 	for (const team of result.value) {
 		if (typeof team.name === "string" && requiredTeams.includes(team.name)) {
-			if (!Number.isSafeInteger(team.id) || team.id !== privilegedTeamIds[team.name] || wanted.has(team.name)) {
+			if (!Number.isSafeInteger(team.id) || team.id !== privilegedTeamIds[team.name] || team.privacy !== "closed" || team.parent !== null || wanted.has(team.name)) {
 				ambiguous.add(team.name);
 				wanted.delete(team.name);
 			} else if (!ambiguous.has(team.name)) wanted.set(team.name, { id: team.id });
 		}
 	}
 	return wanted;
+}
+
+async function isDirectTeamMember(teamId: number, githubUserId: number, githubLogin: string, env: Env) {
+	for (let page = 1; page <= 100; page++) {
+		const result = await githubOrganizationRequest(`/organizations/${organizationId}/team/${teamId}/members?per_page=100&page=${page}`, env);
+		if (result.status !== 200 || !Array.isArray(result.value)) throw new AuthorizationUnavailable();
+		const matches = result.value.filter((member: any) => Number(member?.id) === githubUserId);
+		if (matches.length) {
+			if (matches.length !== 1) throw new AuthorizationUnavailable();
+			const member = matches[0];
+			if (typeof member?.inherited !== "boolean" || String(member?.login ?? "").toLowerCase() !== githubLogin.toLowerCase() || !["member", "maintainer"].includes(member?.role)) throw new AuthorizationUnavailable();
+			return member.inherited === false;
+		}
+		if (result.value.length < 100) return false;
+	}
+	throw new AuthorizationUnavailable();
 }
 
 async function loadOrganizationPermissions(githubUserId: number, githubLogin: string, env: Env): Promise<OrganizationPermissions> {
@@ -221,11 +237,14 @@ async function loadOrganizationPermissions(githubUserId: number, githubLogin: st
 	const teams = await organizationTeams(env);
 	const activeTeams: string[] = [];
 	const teamResults = await Promise.all([...teams.entries()].map(async ([name, team]) => {
-		const result = await githubOrganizationRequest(`/organizations/${organizationId}/team/${team.id}/memberships/${encodeURIComponent(verifiedLogin)}`, env);
-		if (result.status === 404) return null;
-		if (result.status !== 200) throw new AuthorizationUnavailable();
-		if (!["member", "maintainer"].includes(result.value?.role)) throw new AuthorizationUnavailable();
-		return result.value?.state === "active" ? name : null;
+		try {
+			const result = await githubOrganizationRequest(`/organizations/${organizationId}/team/${team.id}/memberships/${encodeURIComponent(verifiedLogin)}`, env);
+			if (result.status === 404) return null;
+			if (result.status !== 200) throw new AuthorizationUnavailable();
+			if (!["member", "maintainer"].includes(result.value?.role)) throw new AuthorizationUnavailable();
+			if (result.value?.state !== "active") return null;
+			return await isDirectTeamMember(team.id, githubUserId, verifiedLogin, env) ? name : null;
+		} catch { return null; }
 	}));
 	for (const name of teamResults) if (name) activeTeams.push(name);
 	const capabilities: Capability[] = ["collaborate", ...(activeTeams.includes("Maintainers") ? ["review", "maintain"] as Capability[] : []), ...(activeTeams.includes("Release Managers") ? ["release"] as Capability[] : [])];
