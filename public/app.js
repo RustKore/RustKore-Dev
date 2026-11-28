@@ -285,7 +285,7 @@ function renderAccount(session) {
  scopeSelect.querySelector('[value="release"]').hidden = !(isOwner || caps.has("release"));
  scopeSelect.querySelector('[value="admin"]').hidden = !isOwner;
  $("#context-admin-block").hidden = !isOwner;
- $('[data-requires-owner]').forEach(tab => { tab.hidden = !isOwner; });
+ $$('[data-requires-owner]').forEach(tab => { tab.hidden = !isOwner; });
 }
 function renderPersonalList(selector, values, label, empty, onSelect) {
  const list = $(selector); list.replaceChildren();

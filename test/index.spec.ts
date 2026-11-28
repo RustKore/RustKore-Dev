@@ -42,16 +42,21 @@ const runtimeEnv = { ...(env as any), GITHUB_REPOSITORY: "RustKore/RustKore", GI
   { id: teamIdOverrides.Maintainers ?? 20908865, name: "Maintainers", slug: "maintainers", privacy: "closed", parent: null },
   { id: 8002, name: "Developers", slug: "developers", privacy: "closed", parent: null },
   { id: teamIdOverrides["Release Managers"] ?? 20908882, name: "Release Managers", slug: "release-managers", privacy: "closed", parent: null },
+  { id: 987654, name: "Unrelated team", slug: "unrelated-team", privacy: "secret", parent: { id: 987653 } },
  ]), { status: organizationTeamsStatus });
  if (parts[1] === "orgs" && parts[2] === "RustKore" && parts[3] === "memberships") {
   const login = decodeURIComponent(parts.at(-1)! ), role = orgMemberships.get(login);
   if (!role) return new Response("{}", { status: 404 });
-  return new Response(JSON.stringify({ state: "active", role, user: { id: userIdsByLogin.get(login) ?? 0 } }), { status: 200 });
+  return new Response(JSON.stringify({ state: "active", role, user: { id: userIdsByLogin.get(login) ?? 0, login } }), { status: 200 });
  }
- if (parts[1] === "orgs" && parts[2] === "RustKore" && parts[3] === "teams") {
-  const slug = parts[4], login = decodeURIComponent(parts.at(-1)! ), team = ({ maintainers: { id: teamIdOverrides.Maintainers ?? 20908865, name: "Maintainers", slug }, developers: { id: 8002, name: "Developers", slug }, "release-managers": { id: teamIdOverrides["Release Managers"] ?? 20908882, name: "Release Managers", slug } } as Record<string, any>)[slug];
+ if (parts[1] === "organizations" && parts[2] === "361817169" && parts[3] === "team") {
+  const teamId = Number(parts[4]), login = decodeURIComponent(parts.at(-1)! ), team = ([
+   { id: teamIdOverrides.Maintainers ?? 20908865, name: "Maintainers" },
+   { id: 8002, name: "Developers" },
+   { id: teamIdOverrides["Release Managers"] ?? 20908882, name: "Release Managers" },
+  ] as any[]).find(item => item.id === teamId);
   if (!team || (!organizationTeams.get(login)?.has(team.name) && !pendingTeams.get(login)?.has(team.name))) return new Response("{}", { status: 404 });
-  return new Response(JSON.stringify({ state: pendingTeams.get(login)?.has(team.name) ? "pending" : "active", user: { id: userIdsByLogin.get(login) ?? 0 }, team }), { status: 200 });
+  return new Response(JSON.stringify({ url: `https://api.github.com/teams/${teamId}/memberships/${login}`, role: "member", state: pendingTeams.get(login)?.has(team.name) ? "pending" : "active" }), { status: 200 });
  }
  if (url.pathname.includes("/pulls/")) return new Response(JSON.stringify({ user: { id: pullAuthors.get(Number(value)) ?? Number(value) }, base: { repo: { id: 1472554035, full_name: "RustKore/RustKore" } }, head: { sha: githubHeadSha ?? pullHeads.get(Number(value)) ?? "" }, merged: true, merge_commit_sha: "f".repeat(40), ...githubPullOverrides }), { status: 200 });
  return new Response(JSON.stringify({ sha: value, author: { id: commitOwners.get(value.toLowerCase()) ?? 1 } }), { status: 200 });

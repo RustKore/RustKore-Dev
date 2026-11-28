@@ -1,10 +1,10 @@
 import { readFile } from "node:fs/promises";
+import { githubApiGet } from "./github-api-request.mjs";
 
 const EXPECTED_ORG_ID = 361817169;
 const EXPECTED_REPOSITORY_ID = 1472554035;
-const EXPECTED_TEAMS = new Map([
+const EXPECTED_PRIVILEGED_TEAMS = new Map([
 	["Maintainers", 20908865],
-	["Developers", null],
 	["Release Managers", 20908882],
 ]);
 
@@ -30,12 +30,7 @@ const checks = [];
 async function get(path, label) {
 	let response;
 	try {
-		response = await fetch(`https://api.github.com${path}`, { headers: {
-			authorization: `Bearer ${token}`,
-			accept: "application/vnd.github+json",
-			"user-agent": "RustKore-org-access-verification",
-			"x-github-api-version": "2022-11-28",
-		}, signal: AbortSignal.timeout(8000) });
+		response = await githubApiGet(path, token);
 	} catch {
 		checks.push({ check: label, status: "unavailable" });
 		throw new Error("GitHub could not be reached; verification is inconclusive");
@@ -76,21 +71,19 @@ try {
 		pageUrl = pageData.length === 100 ? `/orgs/RustKore/teams?per_page=100&page=${nextPage}` : "";
 	}
 	if (pageUrl) throw new Error("Team directory exceeded the verification pagination limit");
-	const namedTeams = teams.filter((team) => EXPECTED_TEAMS.has(team.name));
-	requireCheck(teams.length === EXPECTED_TEAMS.size && namedTeams.length === EXPECTED_TEAMS.size && new Set(namedTeams.map((team) => team.name)).size === EXPECTED_TEAMS.size, "Exact required team names and no extra teams");
-	requireCheck(teams.every((team) => team.privacy === "closed" && team.parent == null), "All teams are Visible and independent");
-	for (const [name, expectedId] of EXPECTED_TEAMS) {
+	const namedTeams = teams.filter((team) => EXPECTED_PRIVILEGED_TEAMS.has(team.name));
+	requireCheck(namedTeams.length === EXPECTED_PRIVILEGED_TEAMS.size && new Set(namedTeams.map((team) => team.name)).size === EXPECTED_PRIVILEGED_TEAMS.size, "Required privileged team names are unique");
+	for (const [name, expectedId] of EXPECTED_PRIVILEGED_TEAMS) {
 		const team = namedTeams.find((item) => item.name === name);
-		requireCheck(Boolean(team) && (expectedId === null || Number(team.id) === expectedId), `${name} team ID`);
+		requireCheck(Boolean(team) && Number(team.id) === expectedId, `${name} team ID`);
 	}
-	requireCheck(!teams.some((team) => ["Administrators", "Contributors"].includes(String(team.name).toLowerCase())), "No legacy Administrators/Contributors teams");
 
 	const repository = await get("/repos/RustKore/RustKore", "official software repository access");
 	requireCheck(Number(repository.id) === EXPECTED_REPOSITORY_ID && repository.full_name === "RustKore/RustKore", "Software repository ID/name");
 	await get("/repos/RustKore/RustKore/contents?per_page=1", "repository Contents read access");
 	await get("/repos/RustKore/RustKore/pulls?state=all&per_page=1", "repository Pull requests read access");
 
-	console.log(JSON.stringify({ verification: "read-only", result: "passed", organization: { id: org.id, login: org.login }, patIdentity: { id: actor.id, login: actor.login }, owner: { id: owner.id, login: owner.login, membershipRole: membership.role, membershipState: membership.state }, teams: namedTeams.map(({ id, name, slug, privacy, parent }) => ({ id, name, slug, privacy, parent: parent?.name ?? null })), repository: { id: repository.id, fullName: repository.full_name }, checks }, null, 2));
+	console.log(JSON.stringify({ verification: "read-only", result: "passed", organization: { id: org.id, login: org.login }, patIdentity: { id: actor.id, login: actor.login }, owner: { id: owner.id, login: owner.login, membershipRole: membership.role, membershipState: membership.state }, teams: namedTeams.map(({ id, name, slug }) => ({ id, name, slug })), repository: { id: repository.id, fullName: repository.full_name }, checks }, null, 2));
 } catch (error) {
 	console.error(JSON.stringify({ verification: "read-only", result: "inconclusive-or-failed", reason: error instanceof Error ? error.message : "verification failed", checks }, null, 2));
 	process.exitCode = 1;

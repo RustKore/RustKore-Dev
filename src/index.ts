@@ -106,7 +106,7 @@ class AuthorizationUnavailable extends Error {
 }
 
 const organizationId = "361817169";
-const requiredTeams = ["Maintainers", "Developers", "Release Managers"];
+const requiredTeams = ["Maintainers", "Release Managers"];
 const privilegedTeamIds: Record<string, number> = { Maintainers: 20908865, "Release Managers": 20908882 };
 const credentialCapabilities: Record<CredentialScope, Capability[]> = {
 	collaborate: ["collaborate"], review: ["review"], maintain: ["collaborate", "review", "maintain"],
@@ -134,15 +134,13 @@ async function githubOrganizationRequest(path: string, env: Env): Promise<{ stat
 async function organizationTeams(env: Env) {
 	const result = await githubOrganizationRequest("/orgs/RustKore/teams?per_page=100", env);
 	if (result.status !== 200 || !Array.isArray(result.value)) throw new AuthorizationUnavailable();
-	const wanted = new Map<string, { id: number; slug: string }>();
+	const wanted = new Map<string, { id: number }>();
 	for (const team of result.value) {
-		if (team.privacy !== "closed" || team.parent != null) throw new AuthorizationUnavailable();
 		if (typeof team.name === "string" && requiredTeams.includes(team.name)) {
-			if (wanted.has(team.name) || !Number.isSafeInteger(team.id) || typeof team.slug !== "string" ||
+			if (wanted.has(team.name) || !Number.isSafeInteger(team.id) ||
 				(privilegedTeamIds[team.name] !== undefined && team.id !== privilegedTeamIds[team.name])) throw new AuthorizationUnavailable();
-			wanted.set(team.name, { id: team.id, slug: team.slug });
+			wanted.set(team.name, { id: team.id });
 		}
-		if (["administrators", "contributors"].includes(String(team.name).toLowerCase())) throw new AuthorizationUnavailable();
 	}
 	if (requiredTeams.some((name) => !wanted.has(name))) throw new AuthorizationUnavailable();
 	return wanted;
@@ -158,13 +156,15 @@ async function loadOrganizationPermissions(githubUserId: number, githubLogin: st
 	if (membership.status !== 200 || Number(membership.value?.user?.id) !== githubUserId) throw new AuthorizationUnavailable();
 	if (membership.value?.state !== "active") return empty;
 	if (membership.value?.role === "admin") return { capabilities: ["collaborate", "review", "maintain", "release", "admin"], teams: ["Organization Owners"], expiresAt: Date.now() + 60_000 };
+	const verifiedLogin = String(membership.value?.user?.login ?? "");
+	if (!verifiedLogin) throw new AuthorizationUnavailable();
 	const teams = await organizationTeams(env);
 	const activeTeams: string[] = [];
 	const teamResults = await Promise.all([...teams.entries()].map(async ([name, team]) => {
-		const result = await githubOrganizationRequest(`/orgs/RustKore/teams/${encodeURIComponent(team.slug)}/memberships/${username}`, env);
+		const result = await githubOrganizationRequest(`/organizations/${organizationId}/team/${team.id}/memberships/${encodeURIComponent(verifiedLogin)}`, env);
 		if (result.status === 404) return null;
 		if (result.status !== 200) throw new AuthorizationUnavailable();
-		if (Number(result.value?.user?.id) !== githubUserId || Number(result.value?.team?.id) !== team.id) throw new AuthorizationUnavailable();
+		if (!["member", "maintainer"].includes(result.value?.role)) throw new AuthorizationUnavailable();
 		return result.value?.state === "active" ? name : null;
 	}));
 	for (const name of teamResults) if (name) activeTeams.push(name);
