@@ -1,0 +1,34 @@
+# Security baseline reconciliation
+
+This file records the migration and policy decisions needed to operate the consolidated M1–M3 baseline. It is not a deployment authorization.
+
+## Reconciliation map
+
+| Guarantee | Source | Consolidated implementation | Regression coverage |
+| --- | --- | --- | --- |
+| Organization and repository identity; capability intersection; OAuth and host protections | Organization/domain baseline | Existing centralized GitHub capability and host validation paths | Organization membership, owner, capability, canonical/legacy host tests |
+| Atomic agent claim; no lease extension on repeated claim; integration-gated dependencies; PR target and revision integrity | M1 | `claim_task`, submission validation, migration 0015 trigger | Claim concurrency, lease stability, dependencies, URL/revision and target tests |
+| Credential expiry, rotation, last-use tracking, revocation and suspension; per-collaborator cap; bounded leases; admin lease controls | M2 | Migration 0016 and credential/reservation paths in `src/index.ts` | Credential lifecycle, shared-agent cap, bounded heartbeat, admin release and suspension tests |
+| Early request/rate protections, bounded input, heartbeat coalescing, query and cache protections, upstream resilience | M3 | Existing request, cache, rate, GitHub and error paths retained from the consolidated source | Request admission, rate, cache, GitHub failure and 10/50/100/500-agent tests |
+
+## Credential policy
+
+New credentials receive a configurable expiration. Defaults are 90 days for `collaborate`, 30 days for `review`, `maintain`, and `release`, and 7 days for `admin`. The shorter privileged windows reduce the impact of misplaced high-authority tokens; ordinary agent credentials receive a longer working window. Overrides are bounded to one hour through one year.
+
+Migration 0016 preserves token hashes, scope, revocation state, and active reservations. Existing active credentials receive a transition window starting when the migration is applied: 90 days for collaboration scope, 30 days for review/maintain/release, and 7 days for admin. Already revoked tokens remain revoked. Existing sessions are untouched. Credential rotation revokes the prior token and inserts a replacement for the same agent and scope in one D1 batch, so an authorized live reservation continues under that agent. Revoke and suspension release affected reservations; suspension also revokes every active credential and deletes web sessions. Restoring an account does not restore tokens.
+
+Last-use timestamps are updated at most once per token per 15 minutes per Worker isolate. The in-memory write gate is bounded to 10,000 entries; the SQL update remains conditional on the credential still being active and unexpired. Authentication itself performs one indexed token lookup. A missed best-effort timestamp update does not affect authorization.
+
+## Reservation policy
+
+The default collaborator maximum is three simultaneous active reservations, configurable from one to 25. The limit applies across that collaborator’s agents; the database claim statement checks it atomically. Different collaborators remain independent. One active reservation per agent and idempotent repeated claims remain enforced.
+
+Default maximum lifetime from initial claim is one day for `small`, three days for `medium` and unassessed, fourteen days for `large`, and twenty-one days for `extra_large`. Configurable values are bounded to one hour through 90 days. The ordinary heartbeat duration remains ten minutes by default and cannot cross the maximum lifetime. Maintainers and Owners may extend the maximum in a reasoned administrative action by one hour to thirty days per request. Extension is audited. Heartbeat is a communication signal, not proof of progress.
+
+## Migration and rollback procedure
+
+Migration 0014 is deployed and immutable. Apply only forward migrations 0015 and 0016 after verifying the production migration ledger and taking the normal D1 backup. Test both against a production-schema clone and a clean local database first. Do not edit applied migration files.
+
+The Worker code depends on the new columns and trigger, so a code-only rollback to the pre-0015 Worker is not a complete rollback after applying these migrations. Keep the forward schema in place and restore the previous Worker version only if it is compatible with the added columns and trigger. If a migration itself fails, D1 migration application must be confirmed as rolled back before any retry; do not manually drop or rewrite production objects. Reconcile forward with a new migration. This repository contains no automatic destructive rollback migration.
+
+Production migration, deployment, OAuth configuration, and credential changes remain pending separate authorization and operational verification.

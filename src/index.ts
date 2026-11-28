@@ -2,9 +2,9 @@ type Role = "admin" | "collaborator" | "reviewer";
 type CredentialScope = "collaborate" | "review" | "maintain" | "release" | "admin";
 type Capability = CredentialScope;
 type OrganizationPermissions = { capabilities: Capability[]; teams: string[]; expiresAt: number };
-type Env = { rustkore_db: D1Database; ASSETS?: { fetch(request: Request): Promise<Response> }; API_RATE_LIMITER?: { limit(input: { key: string }): Promise<{ success: boolean }> }; GITHUB_REPOSITORY?: string; GITHUB_REPOSITORY_ID?: string; GITHUB_API_TOKEN?: string; GITHUB_OAUTH_CLIENT_ID?: string; GITHUB_OAUTH_CLIENT_SECRET?: string; GITHUB_OAUTH_CALLBACK_URL?: string; github_api?: { fetch(request: Request): Promise<Response> }; HEARTBEAT_INTERVAL_SECONDS?: string; LEASE_DURATION_SECONDS?: string };
-type Identity = { id: string; role: Role; credentialScope: CredentialScope; collaboratorId: string; agentId: string | null; name: string; githubUserId: number; githubLogin: string };
-type WebIdentity = { collaboratorId: string; githubUserId: number; githubLogin: string; name: string; avatarUrl: string | null };
+type Env = { rustkore_db: D1Database; ASSETS?: { fetch(request: Request): Promise<Response> }; API_RATE_LIMITER?: { limit(input: { key: string }): Promise<{ success: boolean }> }; GITHUB_REPOSITORY?: string; GITHUB_REPOSITORY_ID?: string; GITHUB_API_TOKEN?: string; GITHUB_OAUTH_CLIENT_ID?: string; GITHUB_OAUTH_CLIENT_SECRET?: string; GITHUB_OAUTH_CALLBACK_URL?: string; github_api?: { fetch(request: Request): Promise<Response> }; HEARTBEAT_INTERVAL_SECONDS?: string; LEASE_DURATION_SECONDS?: string; MAX_RESERVATIONS_PER_COLLABORATOR?: string; CREDENTIAL_TTL_COLLABORATOR_SECONDS?: string; CREDENTIAL_TTL_REVIEWER_SECONDS?: string; CREDENTIAL_TTL_ADMIN_SECONDS?: string; LEASE_MAX_SMALL_SECONDS?: string; LEASE_MAX_MEDIUM_SECONDS?: string; LEASE_MAX_LARGE_SECONDS?: string; LEASE_MAX_EXTRA_LARGE_SECONDS?: string };
+type Identity = { id: string; role: Role; credentialScope: CredentialScope; collaboratorId: string; agentId: string | null; name: string; githubUserId: number; githubLogin: string; expiresAt: number | null };
+type WebIdentity = { collaboratorId: string; githubUserId: number; githubLogin: string; name: string; avatarUrl: string | null; sessionHash: string };
 
 const DEFAULT_HEARTBEAT_SECONDS = 120;
 const DEFAULT_LEASE_SECONDS = 600;
@@ -16,6 +16,7 @@ let cachedContext: { content: string; updatedAt: number; expires: number } | nul
 let cachedDashboard: { content: any; expires: number } | null = null;
 let cachedRoadmap: { content: any; expires: number } | null = null;
 const organizationPermissionCache = new Map<number, OrganizationPermissions>();
+const lastUseWrites = new Map<string, number>();
 
 const json = (body: unknown, status = 200, extraHeaders?: HeadersInit) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json; charset=utf-8", ...Object.fromEntries(new Headers(extraHeaders).entries()) } });
 const id = () => crypto.randomUUID();
@@ -51,26 +52,71 @@ async function authenticate(request: Request, env: Env): Promise<Identity | null
 	const token = authHeader(request);
 	if (!token) return null;
 	const hash = await sha256(token);
-	const identity = await env.rustkore_db.prepare(`SELECT t.id, t.role,t.credential_scope AS credentialScope,t.collaborator_id AS collaboratorId, t.agent_id AS agentId,
-		COALESCE(a.name, c.name) AS name,c.github_user_id AS githubUserId,c.github_login AS githubLogin FROM tokens t JOIN collaborators c ON c.id=t.collaborator_id
-		LEFT JOIN agents a ON a.id=t.agent_id WHERE t.token_hash=? AND t.revoked_at IS NULL AND c.suspended_at IS NULL`)
+	const identity = await env.rustkore_db.prepare(`SELECT t.id, t.role,t.credential_scope AS credentialScope,t.collaborator_id AS collaboratorId, t.agent_id AS agentId,t.expires_at AS expiresAt,
+		COALESCE(a.name,t.name,c.name) AS name,c.github_user_id AS githubUserId,c.github_login AS githubLogin FROM tokens t JOIN collaborators c ON c.id=t.collaborator_id
+		LEFT JOIN agents a ON a.id=t.agent_id WHERE t.token_hash=? AND t.revoked_at IS NULL AND (t.expires_at IS NULL OR t.expires_at>unixepoch()) AND c.suspended_at IS NULL`)
 		.bind(hash).first<Identity>();
 	if (!identity) return null;
 	if (!Number.isSafeInteger(Number(identity.githubUserId)) || Number(identity.githubUserId) <= 0 || !identity.githubLogin) return null;
 	identity.githubUserId = Number(identity.githubUserId);
+	const current = now(), last = lastUseWrites.get(identity.id) ?? 0;
+	if (current - last >= 900) {
+		lastUseWrites.set(identity.id, current);
+		if (lastUseWrites.size > 10_000) { for (const [key, timestamp] of lastUseWrites) if (current - timestamp > 86_400) lastUseWrites.delete(key); while (lastUseWrites.size > 9_000) lastUseWrites.delete(lastUseWrites.keys().next().value!); }
+		void env.rustkore_db.prepare("UPDATE tokens SET last_used_at=? WHERE id=? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>unixepoch())").bind(current, identity.id).run().catch(() => {});
+	}
 	return identity;
 }
 
-async function issueAgentCredential(db: D1Database, collaboratorId: string, name: string, scope: CredentialScope) {
+function credentialTtl(scope: CredentialScope, env: Env) {
+	const key = scope === "admin" ? env.CREDENTIAL_TTL_ADMIN_SECONDS : scope === "collaborate" ? env.CREDENTIAL_TTL_COLLABORATOR_SECONDS : env.CREDENTIAL_TTL_REVIEWER_SECONDS;
+	return setting(key, scope === "admin" ? 604800 : scope === "collaborate" ? 7776000 : 2592000, 3600, 31536000);
+}
+function leaseLifetimeSeconds(complexity: unknown, env: Env) {
+	const kind = typeof complexity === "string" ? complexity : "medium";
+	const [key, fallback] = kind === "small" ? [env.LEASE_MAX_SMALL_SECONDS, 86400] : kind === "large" ? [env.LEASE_MAX_LARGE_SECONDS, 1209600] : kind === "extra_large" ? [env.LEASE_MAX_EXTRA_LARGE_SECONDS, 1814400] : [env.LEASE_MAX_MEDIUM_SECONDS, 259200];
+	return setting(key, fallback, 3600, 7776000);
+}
+
+function credentialCommitGuard(identity: Identity) {
+	return { sql: `EXISTS (SELECT 1 FROM tokens auth JOIN collaborators owner ON owner.id=auth.collaborator_id
+		WHERE auth.id=? AND auth.credential_scope=? AND auth.collaborator_id=? AND auth.revoked_at IS NULL
+		AND (auth.expires_at IS NULL OR auth.expires_at>unixepoch()) AND owner.suspended_at IS NULL)`,
+		bindings: [identity.id, identity.credentialScope, identity.collaboratorId] };
+}
+function webCommitGuard(identity: WebIdentity) {
+	return { sql: `EXISTS (SELECT 1 FROM web_sessions auth JOIN collaborators owner ON owner.id=auth.collaborator_id
+		WHERE auth.session_hash=? AND auth.collaborator_id=? AND auth.expires_at>unixepoch() AND owner.suspended_at IS NULL)`,
+		bindings: [identity.sessionHash, identity.collaboratorId] };
+}
+
+async function issueAgentCredential(db: D1Database, collaboratorId: string, name: string | null, scope: CredentialScope, env: Env, actor: WebIdentity) {
 	const role: Role = scope === "collaborate" ? "collaborator" : scope === "admin" ? "admin" : "reviewer";
-	const agentId = role === "collaborator" ? id() : null, tokenId = id();
+	const agentId = scope === "collaborate" ? id() : null, tokenId = id(), displayName = name ?? `${scope} ${tokenId.slice(0, 8)}`;
 	const token = `rk_${randomSecret(48)}`;
-	const statements: D1PreparedStatement[] = [];
-	if (agentId) statements.push(db.prepare("INSERT INTO agents (id,collaborator_id,name,created_at) VALUES (?,?,?,unixepoch())").bind(agentId, collaboratorId, name));
-	statements.push(db.prepare("INSERT INTO tokens (id,token_hash,role,credential_scope,collaborator_id,agent_id,created_at) VALUES (?,?,?,?,?,?,unixepoch())")
-		.bind(tokenId, await sha256(token), role, scope, collaboratorId, agentId));
-	await db.batch(statements);
-	return { token, tokenId, role, scope, agentId, name };
+	const guard = webCommitGuard(actor), statements: D1PreparedStatement[] = [];
+	if (agentId) statements.push(db.prepare(`INSERT INTO agents (id,collaborator_id,name,created_at) SELECT ?,id,?,unixepoch() FROM collaborators WHERE id=? AND suspended_at IS NULL AND ${guard.sql}`)
+		.bind(agentId, displayName, collaboratorId, ...guard.bindings));
+	statements.push(db.prepare(`INSERT INTO tokens (id,token_hash,role,credential_scope,collaborator_id,agent_id,name,expires_at,created_at)
+		SELECT ?,?,?,?,?,?,?,unixepoch()+?,unixepoch() FROM collaborators WHERE id=? AND suspended_at IS NULL AND ${guard.sql}`)
+		.bind(tokenId, await sha256(token), role, scope, collaboratorId, agentId, name, credentialTtl(scope, env), collaboratorId, ...guard.bindings));
+	const result = await db.batch(statements);
+	if ((result.at(-1)?.meta.changes ?? 0) !== 1) throw new Error("Credential issuance was not authorized at commit time");
+	return { token, tokenId, role, scope, agentId, name: displayName, expiresAt: now() + credentialTtl(scope, env) };
+}
+
+async function revokeCredential(db: D1Database, tokenId: string, actorId: string, reason: string, ownerId: string | null, guard: { sql: string; bindings: unknown[] }) {
+	const ts = now(), marker = `released:${id()}`, event = id(), ownerClause = ownerId === null ? "" : "AND collaborator_id=?", ownerBindings = ownerId === null ? [] : [ownerId];
+	const result = await db.batch([
+		db.prepare(`UPDATE tokens SET revoked_at=? WHERE id=? ${ownerClause} AND revoked_at IS NULL AND ${guard.sql}`).bind(ts, tokenId, ...ownerBindings, ...guard.bindings),
+		db.prepare(`INSERT INTO activity (id,task_id,actor_id,action,details_json,created_at) SELECT ?,NULL,?,'credential.revoked',json_object('tokenId',?,'reason',?),? WHERE changes()=1`).bind(event, actorId, tokenId, reason, ts),
+		db.prepare(`UPDATE tasks SET status='open',assignee_agent_id=NULL,lease_id=?,lease_until=NULL,lease_started_at=NULL,lease_max_until=NULL,updated_at=?
+			WHERE status='claimed' AND assignee_agent_id=(SELECT agent_id FROM tokens WHERE id=? AND role='collaborator') AND EXISTS(SELECT 1 FROM activity WHERE id=?)
+			AND NOT EXISTS(SELECT 1 FROM tokens active JOIN collaborators c ON c.id=active.collaborator_id WHERE active.agent_id=tasks.assignee_agent_id AND active.revoked_at IS NULL AND (active.expires_at IS NULL OR active.expires_at>unixepoch()) AND c.suspended_at IS NULL) RETURNING id`).bind(marker, ts, tokenId, event),
+		db.prepare(`INSERT INTO activity (id,task_id,actor_id,action,details_json,created_at) SELECT ?,id,?,'reservation.released',json_object('credentialId',?,'reason',?),? FROM tasks WHERE lease_id=?`).bind(id(), actorId, tokenId, reason, ts, marker),
+		db.prepare("UPDATE tasks SET lease_id=NULL WHERE status='open' AND lease_id=?").bind(marker),
+	]);
+	return (result[0].meta.changes ?? 0) === 1;
 }
 
 function base64url(bytes: Uint8Array) {
@@ -205,14 +251,15 @@ async function capabilitiesForWeb(identity: WebIdentity, env: Env) {
 async function getWebIdentity(request: Request, db: D1Database, env: Env): Promise<WebIdentity | null> {
 	const session = parseCookies(request).rk_session;
 	if (!session) return null;
+	const sessionHash = await sha256(session);
 	const row = await db.prepare(`SELECT s.csrf_hash AS csrfHash,c.id AS collaboratorId,c.github_user_id AS githubUserId,
 		c.github_login AS githubLogin,c.name,c.avatar_url AS avatarUrl
 		FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id
 		WHERE s.session_hash=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL`)
-		.bind(await sha256(session)).first<any>();
+		.bind(sessionHash).first<any>();
 	if (!row || !row.githubUserId) return null;
 	const githubUserId = Number(row.githubUserId);
-	return { ...row, csrfHash: row.csrfHash, githubUserId } as WebIdentity & { csrfHash: string };
+	return { ...row, csrfHash: row.csrfHash, githubUserId, sessionHash } as WebIdentity & { csrfHash: string };
 }
 
 async function requireWebWrite(request: Request, identity: WebIdentity, db: D1Database) {
@@ -418,23 +465,32 @@ async function callTool(name: string, args: Record<string, any>, identity: Ident
 			return { tasks: page, nextCursor: hasMore && last ? btoa(JSON.stringify({ priority: last.priority, createdAt: last.createdAt, id: last.id })) : null };
 		}
 		case "claim_task": {
+			if (!credentialCapabilities[identity.credentialScope].includes("collaborate")) throw new Error("This credential scope cannot reserve tasks");
 			requireAgent(identity);
-			const leaseId = id(), heartbeatIntervalSeconds = setting(env.HEARTBEAT_INTERVAL_SECONDS, DEFAULT_HEARTBEAT_SECONDS, 30, 600), leaseDurationSeconds = setting(env.LEASE_DURATION_SECONDS, Math.max(DEFAULT_LEASE_SECONDS, heartbeatIntervalSeconds + 30), heartbeatIntervalSeconds + 30, 3600);
+			const leaseId = id(), heartbeatIntervalSeconds = setting(env.HEARTBEAT_INTERVAL_SECONDS, DEFAULT_HEARTBEAT_SECONDS, 30, 600), leaseDurationSeconds = setting(env.LEASE_DURATION_SECONDS, Math.max(DEFAULT_LEASE_SECONDS, heartbeatIntervalSeconds + 30), heartbeatIntervalSeconds + 30, 3600), maxReservations = setting(env.MAX_RESERVATIONS_PER_COLLABORATOR, 3, 1, 25), auth = credentialCommitGuard(identity);
 			const claimed = await db.batch([
-				db.prepare(`UPDATE tasks SET status='claimed', assignee_agent_id=?, lease_id=?, lease_until=unixepoch()+?, updated_at=unixepoch()
+				db.prepare(`UPDATE tasks SET status='claimed', assignee_agent_id=?, lease_id=?, lease_started_at=unixepoch(),
+				lease_max_until=unixepoch()+CASE complexity WHEN 'small' THEN ? WHEN 'medium' THEN ? WHEN 'large' THEN ? WHEN 'extra_large' THEN ? ELSE ? END,
+				lease_until=unixepoch()+MIN(?,CASE complexity WHEN 'small' THEN ? WHEN 'medium' THEN ? WHEN 'large' THEN ? WHEN 'extra_large' THEN ? ELSE ? END), updated_at=unixepoch()
 				WHERE id=(SELECT t.id FROM tasks t WHERE ${taskClaimEligibleSql("t")}
 				AND NOT EXISTS (SELECT 1 FROM tasks held WHERE held.assignee_agent_id=? AND held.status='claimed' AND held.lease_until>unixepoch())
+				AND (SELECT COUNT(*) FROM tasks held JOIN agents owner ON owner.id=held.assignee_agent_id WHERE owner.collaborator_id=? AND held.status='claimed' AND held.lease_until>unixepoch())<?
+				AND ${auth.sql}
 				ORDER BY t.priority DESC,t.created_at ASC,t.id ASC LIMIT 1)
-				AND (status='open' OR (status='claimed' AND lease_until<=unixepoch())) RETURNING id,title,description,acceptance_criteria AS acceptanceCriteria,priority,lease_id AS leaseId,lease_until AS leaseUntil`)
-					.bind(identity.agentId, leaseId, leaseDurationSeconds, identity.agentId),
+				AND (status='open' OR (status='claimed' AND lease_until<=unixepoch())) RETURNING id,title,description,acceptance_criteria AS acceptanceCriteria,priority,lease_id AS leaseId,lease_until AS leaseUntil,lease_max_until AS leaseMaxUntil`)
+					.bind(identity.agentId, leaseId, leaseLifetimeSeconds("small", env), leaseLifetimeSeconds("medium", env), leaseLifetimeSeconds("large", env), leaseLifetimeSeconds("extra_large", env), leaseLifetimeSeconds(null, env),
+						leaseDurationSeconds, leaseLifetimeSeconds("small", env), leaseLifetimeSeconds("medium", env), leaseLifetimeSeconds("large", env), leaseLifetimeSeconds("extra_large", env), leaseLifetimeSeconds(null, env),
+						identity.agentId, identity.collaboratorId, maxReservations, ...auth.bindings),
 				db.prepare(`INSERT INTO activity (id,task_id,actor_id,action,details_json,created_at)
 					SELECT ?,id,?,'task.claimed',?,unixepoch() FROM tasks WHERE lease_id=? AND status='claimed'`).bind(id(), identity.collaboratorId, JSON.stringify({ agentId: identity.agentId }), leaseId),
-				db.prepare(`SELECT id,title,description,acceptance_criteria AS acceptanceCriteria,priority,lease_id AS leaseId,lease_until AS leaseUntil
-					FROM tasks WHERE assignee_agent_id=? AND status='claimed' AND lease_until>unixepoch()
-					ORDER BY lease_until DESC,id ASC LIMIT 1`).bind(identity.agentId),
+				db.prepare(`SELECT id,title,description,acceptance_criteria AS acceptanceCriteria,priority,lease_id AS leaseId,lease_until AS leaseUntil,lease_max_until AS leaseMaxUntil
+					FROM tasks WHERE assignee_agent_id=? AND status='claimed' AND lease_until>unixepoch() AND ${auth.sql}
+					ORDER BY lease_until DESC,id ASC LIMIT 1`).bind(identity.agentId, ...auth.bindings),
 			]);
 			const row = (claimed[0].results?.[0] ?? claimed[2].results?.[0]) as any;
 			if (!row) {
+				const state = await db.prepare(`SELECT (SELECT COUNT(*) FROM tasks held JOIN agents owner ON owner.id=held.assignee_agent_id WHERE owner.collaborator_id=? AND held.status='claimed' AND held.lease_until>unixepoch()) AS activeReservations`).bind(identity.collaboratorId).first<any>();
+				if (Number(state?.activeReservations ?? 0) >= maxReservations) return { task: null, message: `This collaborator has reached the ${maxReservations}-reservation limit`, reason: "collaborator_reservation_limit", reservationLimit: maxReservations };
 				const attempt = Math.max(0, Math.min(10, Number.isInteger(args.backoffAttempt) ? args.backoffAttempt : 0));
 				const base = Math.min(60, 2 ** attempt), jitter = Math.floor(Math.random() * Math.max(1, Math.ceil(base * 0.25)));
 				return { task: null, message: "No eligible task is currently available", retryAfterSeconds: Math.min(60, base + jitter), nextBackoffAttempt: Math.min(10, attempt + 1) };
@@ -445,25 +501,28 @@ async function callTool(name: string, args: Record<string, any>, identity: Ident
 		}
 		case "get_task":  return getTask(db, text(args.taskId, "taskId", 80));
 		case "heartbeat": {
+			if (!credentialCapabilities[identity.credentialScope].includes("collaborate")) throw new Error("This credential scope cannot maintain reservations");
 			requireAgent(identity);
-			const heartbeatIntervalSeconds = setting(env.HEARTBEAT_INTERVAL_SECONDS, DEFAULT_HEARTBEAT_SECONDS, 30, 600);
-			const ts = now(), until = ts + setting(env.LEASE_DURATION_SECONDS, Math.max(DEFAULT_LEASE_SECONDS, heartbeatIntervalSeconds + 30), heartbeatIntervalSeconds + 30, 3600), taskId = text(args.taskId, "taskId", 80), leaseId = text(args.leaseId, "leaseId", 80);
-			const duration = setting(env.LEASE_DURATION_SECONDS, Math.max(DEFAULT_LEASE_SECONDS, heartbeatIntervalSeconds + 30), heartbeatIntervalSeconds + 30, 3600);
-			const row = await db.prepare("UPDATE tasks SET lease_until=unixepoch()+?,updated_at=unixepoch() WHERE id=? AND status='claimed' AND assignee_agent_id=? AND lease_id=? AND lease_until>unixepoch() RETURNING id,lease_until AS leaseUntil")
-				.bind(duration, taskId, identity.agentId, leaseId).first();
-			if (row) { invalidateDashboard(); return row; }
-			const current = await db.prepare("SELECT id,lease_until AS leaseUntil FROM tasks WHERE id=? AND status='claimed' AND assignee_agent_id=? AND lease_id=? AND lease_until>unixepoch() AND lease_until>=unixepoch()+?")
-				.bind(taskId, identity.agentId, leaseId, duration).first();
+			const heartbeatIntervalSeconds = setting(env.HEARTBEAT_INTERVAL_SECONDS, DEFAULT_HEARTBEAT_SECONDS, 30, 600), duration = setting(env.LEASE_DURATION_SECONDS, Math.max(DEFAULT_LEASE_SECONDS, heartbeatIntervalSeconds + 30), heartbeatIntervalSeconds + 30, 3600), threshold = Math.max(heartbeatIntervalSeconds * 2, Math.floor(duration / 2)), taskId = text(args.taskId, "taskId", 80), leaseId = text(args.leaseId, "leaseId", 80), auth = credentialCommitGuard(identity);
+			const row = await db.prepare(`UPDATE tasks SET lease_until=MIN(lease_max_until,unixepoch()+?),updated_at=unixepoch()
+				WHERE id=? AND status='claimed' AND assignee_agent_id=? AND lease_id=? AND lease_until>unixepoch() AND lease_max_until>unixepoch()
+				AND lease_until<=unixepoch()+? AND lease_until<MIN(lease_max_until,unixepoch()+?) AND ${auth.sql}
+				RETURNING id,lease_until AS leaseUntil,lease_max_until AS leaseMaxUntil`)
+				.bind(duration, taskId, identity.agentId, leaseId, threshold, duration, ...auth.bindings).first<any>();
+			if (row) { invalidateDashboard(); return { ...row, renewed: true, maxLifetimeReached: row.leaseUntil >= row.leaseMaxUntil }; }
+			const current = await db.prepare(`SELECT id,lease_until AS leaseUntil,lease_max_until AS leaseMaxUntil FROM tasks WHERE id=? AND status='claimed' AND assignee_agent_id=? AND lease_id=? AND lease_until>unixepoch() AND ${auth.sql}`)
+				.bind(taskId, identity.agentId, leaseId, ...auth.bindings).first<any>();
 			if (!current) throw new Error("Lease is missing, expired, or belongs to another agent");
-			return current;
+			return { ...current, renewed: false, maxLifetimeReached: current.leaseUntil >= current.leaseMaxUntil };
 		}
 		case "release_task": {
+			if (!credentialCapabilities[identity.credentialScope].includes("collaborate")) throw new Error("This credential scope cannot release reservations");
 			requireAgent(identity);
-			const ts = now();
+			const ts = now(), auth = credentialCommitGuard(identity);
 			const taskId = text(args.taskId, "taskId", 80), leaseId = text(args.leaseId, "leaseId", 80), releaseMarker = `released:${id()}`;
 			const released = await db.batch([
-				db.prepare("UPDATE tasks SET status='open',assignee_agent_id=NULL,lease_id=?,lease_until=NULL,updated_at=unixepoch() WHERE id=? AND status='claimed' AND assignee_agent_id=? AND lease_id=? AND lease_until>unixepoch() RETURNING id")
-					.bind(releaseMarker, taskId, identity.agentId, leaseId),
+				db.prepare(`UPDATE tasks SET status='open',assignee_agent_id=NULL,lease_id=?,lease_until=NULL,lease_started_at=NULL,lease_max_until=NULL,updated_at=unixepoch() WHERE id=? AND status='claimed' AND assignee_agent_id=? AND lease_id=? AND lease_until>unixepoch() AND ${auth.sql} RETURNING id`)
+					.bind(releaseMarker, taskId, identity.agentId, leaseId, ...auth.bindings),
 				db.prepare(`INSERT INTO activity (id,task_id,actor_id,action,details_json,created_at)
 					SELECT ?,id,?,'task.released','{}',? FROM tasks WHERE id=? AND status='open' AND lease_id=?`)
 					.bind(id(), identity.collaboratorId, ts, taskId, releaseMarker),
@@ -475,19 +534,21 @@ async function callTool(name: string, args: Record<string, any>, identity: Ident
 			return { released: true };
 		}
 		case "submit_task": {
+			if (!credentialCapabilities[identity.credentialScope].includes("collaborate")) throw new Error("This credential scope cannot submit work");
 			requireAgent(identity);
 			const taskId = text(args.taskId, "taskId", 80), leaseId = text(args.leaseId, "leaseId", 80);
 			const commitSha = text(args.commitSha, "commitSha", 40);
 			if (!/^[0-9a-f]{40}$/i.test(commitSha)) throw new Error("commitSha must be a full 40-character Git commit SHA");
 			const pullRequestUrl = text(args.pullRequestUrl, "pullRequestUrl", 1000);
-			const lease = await db.prepare("SELECT 1 FROM tasks WHERE id=? AND status='claimed' AND assignee_agent_id=? AND lease_id=? AND lease_until>unixepoch()")
-				.bind(taskId, identity.agentId, leaseId).first();
+			const auth = credentialCommitGuard(identity);
+			const lease = await db.prepare(`SELECT 1 FROM tasks WHERE id=? AND status='claimed' AND assignee_agent_id=? AND lease_id=? AND lease_until>unixepoch() AND lease_max_until>unixepoch() AND ${auth.sql}`)
+				.bind(taskId, identity.agentId, leaseId, ...auth.bindings).first();
 			if (!lease) throw new Error("A current, unexpired lease is required to submit");
 			const githubProof = await verifyGitHubSubmission(commitSha, pullRequestUrl, identity.githubUserId, env);
 			const submissionId = id();
 			const submitted = await db.prepare(`INSERT INTO submissions (id,task_id,agent_id,commit_sha,pull_request_url,summary,status,created_at,submitted_github_user_id,submitted_github_login)
-				SELECT ?,t.id,?,?,?,?,'pending',unixepoch(),?,? FROM tasks t WHERE t.id=? AND t.status='claimed' AND t.assignee_agent_id=? AND t.lease_id=? AND t.lease_until>unixepoch() RETURNING id`)
-				.bind(submissionId, identity.agentId, commitSha.toLowerCase(), githubProof.pullRequestUrl, text(args.summary, "summary", 2000), identity.githubUserId, identity.githubLogin, taskId, identity.agentId, leaseId).first();
+				SELECT ?,t.id,?,?,?,?,'pending',unixepoch(),?,? FROM tasks t WHERE t.id=? AND t.status='claimed' AND t.assignee_agent_id=? AND t.lease_id=? AND t.lease_until>unixepoch() AND t.lease_max_until>unixepoch() AND ${auth.sql} RETURNING id`)
+				.bind(submissionId, identity.agentId, commitSha.toLowerCase(), githubProof.pullRequestUrl, text(args.summary, "summary", 2000), identity.githubUserId, identity.githubLogin, taskId, identity.agentId, leaseId, ...auth.bindings).first();
 			if (!submitted) throw new Error("A current, unexpired lease is required to submit");
 			invalidateDashboard();
 			return { submissionId, status: "pending" };
@@ -501,15 +562,17 @@ async function callTool(name: string, args: Record<string, any>, identity: Ident
 			if (!submission) throw new Error("Pending submission not found");
 			if (submission.collaboratorId === identity.collaboratorId) throw new Error("Independent review required: submitters cannot review their own work");
 			const reviewId = id();
-			await db.batch([
-				db.prepare("INSERT INTO reviews (id,submission_id,reviewer_id,decision,comment,created_at) VALUES (?,?,?,?,?,?)")
-					.bind(reviewId, submissionId, identity.collaboratorId, decision, optText(args.comment, 4000), ts),
-				db.prepare("UPDATE submissions SET status=? WHERE id=? AND status='pending'").bind(decision, submissionId),
-				db.prepare("UPDATE tasks SET status=?,assignee_agent_id=NULL,lease_id=NULL,lease_until=NULL,updated_at=? WHERE id=? AND status='submitted'")
+			const auth = credentialCommitGuard(identity);
+			const results = await db.batch([
+				db.prepare(`INSERT INTO reviews (id,submission_id,reviewer_id,decision,comment,created_at) SELECT ?,s.id,?,?,?,? FROM submissions s WHERE s.id=? AND s.status='pending' AND ${auth.sql}`)
+					.bind(reviewId, identity.collaboratorId, decision, optText(args.comment, 4000), ts, submissionId, ...auth.bindings),
+				db.prepare("UPDATE submissions SET status=? WHERE id=? AND status='pending' AND changes()=1").bind(decision, submissionId),
+				db.prepare("UPDATE tasks SET status=?,assignee_agent_id=NULL,lease_id=NULL,lease_until=NULL,lease_started_at=NULL,lease_max_until=NULL,updated_at=? WHERE id=? AND status='submitted' AND changes()=1")
 					.bind(decision === "accepted" ? "accepted" : "open", ts, submission.taskId),
 				db.prepare(`INSERT INTO activity (id,task_id,actor_id,action,details_json,created_at)
 					SELECT ?,s.task_id,?,?,?,? FROM reviews r JOIN submissions s ON s.id=r.submission_id WHERE r.id=?`).bind(id(), identity.collaboratorId, `submission.${decision}`, JSON.stringify({ submissionId, comment: args.comment ?? null }), ts, reviewId),
 			]);
+			if ((results[0].meta.changes ?? 0) !== 1 || (results[1].meta.changes ?? 0) !== 1) throw new Error("Submission or reviewer authorization changed before review was committed");
 			invalidateDashboard();
 			return { reviewId, decision };
 		}
@@ -1066,7 +1129,7 @@ async function dashboardApi(request: Request, env: Env) {
 	if (["POST", "PATCH", "PUT", "DELETE"].includes(request.method)) await requireWebWrite(request, identity, db);
 	if (path.startsWith("/api/admin/")) {
 		const capability: Capability = path.startsWith("/api/admin/roadmap/acceptance/") ? "release"
-			: path.startsWith("/api/admin/roadmap/") || path.startsWith("/api/admin/tasks") || path.startsWith("/api/admin/submissions") ? "maintain" : "admin";
+			: path.startsWith("/api/admin/roadmap/") || path.startsWith("/api/admin/tasks") || path.startsWith("/api/admin/submissions") || path.startsWith("/api/admin/reservations") ? "maintain" : "admin";
 		try { await authorizeCapability(identity, capability, env, ["POST", "PATCH", "PUT", "DELETE"].includes(request.method)); }
 		catch (error) {
 			if (error instanceof AuthorizationUnavailable) return json({ error: error.message }, 503, { "retry-after": "30" });
@@ -1225,7 +1288,7 @@ async function dashboardApi(request: Request, env: Env) {
 		return json({ updated: true, featureId: evidence.featureId, valid: body.valid });
 	}
 	if (path === "/api/tokens" && request.method === "GET") {
-		const rows = await db.prepare(`SELECT t.id AS tokenId,t.role,t.credential_scope AS scope,t.created_at AS createdAt,t.revoked_at AS revokedAt,a.name AS agentName
+		const rows = await db.prepare(`SELECT t.id AS tokenId,t.role,t.credential_scope AS scope,t.name,t.created_at AS createdAt,t.revoked_at AS revokedAt,t.expires_at AS expiresAt,t.last_used_at AS lastUsedAt,a.name AS agentName
 			FROM tokens t LEFT JOIN agents a ON a.id=t.agent_id WHERE t.collaborator_id=? ORDER BY t.created_at DESC LIMIT 100`).bind(identity.collaboratorId).all();
 		return json({ tokens: rows.results }, 200, { "cache-control": "no-store" });
 	}
@@ -1239,21 +1302,40 @@ async function dashboardApi(request: Request, env: Env) {
 				return json({ error: error instanceof Error ? error.message : "Credential scope is not allowed" }, 403);
 			}
 		}
-		const count = await db.prepare("SELECT COUNT(*) AS count FROM tokens WHERE collaborator_id=? AND revoked_at IS NULL").bind(identity.collaboratorId).first<any>();
+		const count = await db.prepare("SELECT COUNT(*) AS count FROM tokens WHERE collaborator_id=? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>unixepoch())").bind(identity.collaboratorId).first<any>();
 		if (Number(count?.count ?? 0) >= 20) return json({ error: "Revoke an unused token before creating another (limit: 20 active tokens)" }, 409);
 		try {
-			const created = await issueAgentCredential(db, identity.collaboratorId, text(body.name, "name", 120), scope);
+			const created = await issueAgentCredential(db, identity.collaboratorId, optText(body.name, 120), scope, env, identity);
 			return json(created, 201, { "cache-control": "no-store" });
 		} catch (error) {
 			const message = error instanceof Error ? error.message : "";
 			return /UNIQUE|unique constraint|active token limit/i.test(message) ? json({ error: "The agent name is in use or the 20 active-token limit was reached" }, 409) : json({ error: "Credential storage is temporarily unavailable; retry the request" }, 503, { "retry-after": "30" });
 		}
 	}
+	const rotateMatch = path.match(/^\/api\/tokens\/([^/]+)\/rotate$/);
+	if (rotateMatch && request.method === "POST") {
+		const tokenId = decodeURIComponent(rotateMatch[1]), guard = webCommitGuard(identity), nextId = id(), raw = `rk_${randomSecret(48)}`, nextHash = await sha256(raw), ts = now();
+		const existing = await db.prepare(`SELECT role,credential_scope AS scope,agent_id AS agentId,name FROM tokens WHERE id=? AND collaborator_id=? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>unixepoch())`).bind(tokenId, identity.collaboratorId).first<any>();
+		if (!existing) return json({ error: "Credential is missing, expired, revoked, or belongs to another account" }, 404);
+		if (existing.scope !== "collaborate") {
+			try { await authorizeCapability(identity, existing.scope, env, true); }
+			catch (error) { if (error instanceof AuthorizationUnavailable) return json({ error: error.message }, 503, { "retry-after": "30" }); return json({ error: "Current GitHub capability does not allow rotating this credential" }, 403); }
+		}
+		const rotated = await db.batch([
+			db.prepare(`UPDATE tokens SET revoked_at=? WHERE id=? AND collaborator_id=? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>unixepoch()) AND ${guard.sql}`).bind(ts, tokenId, identity.collaboratorId, ...guard.bindings),
+			db.prepare(`INSERT INTO tokens (id,token_hash,role,credential_scope,collaborator_id,agent_id,name,expires_at,created_at)
+				SELECT ?,?,role,credential_scope,collaborator_id,agent_id,name,unixepoch()+?,? FROM tokens WHERE id=? AND collaborator_id=? AND revoked_at=? AND changes()=1 AND EXISTS(SELECT 1 FROM web_sessions WHERE session_hash=? AND collaborator_id=? AND expires_at>unixepoch())`)
+				.bind(nextId, nextHash, credentialTtl(existing.scope, env), ts, tokenId, identity.collaboratorId, ts, identity.sessionHash, identity.collaboratorId),
+			db.prepare(`INSERT INTO activity (id,task_id,actor_id,action,details_json,created_at) SELECT ?,NULL,?,'credential.rotated',json_object('previousTokenId',?,'tokenId',?),? WHERE changes()=1`)
+				.bind(id(), identity.collaboratorId, tokenId, nextId, ts),
+		]);
+		if ((rotated[1].meta.changes ?? 0) !== 1) return json({ error: "Credential changed concurrently; reload and retry" }, 409);
+		return json({ token: raw, tokenId: nextId, role: existing.role, scope: existing.scope, agentId: existing.agentId, name: existing.name, expiresAt: ts + credentialTtl(existing.scope, env) }, 201, { "cache-control": "no-store" });
+	}
 	const tokenMatch = path.match(/^\/api\/tokens\/([^/]+)$/);
 	if (tokenMatch && request.method === "DELETE") {
-		const result = await db.prepare("UPDATE tokens SET revoked_at=unixepoch() WHERE id=? AND collaborator_id=? AND revoked_at IS NULL")
-			.bind(decodeURIComponent(tokenMatch[1]), identity.collaboratorId).run();
-		return json({ revoked: (result.meta.changes ?? 0) === 1 });
+		const revoked = await revokeCredential(db, decodeURIComponent(tokenMatch[1]), identity.collaboratorId, "Credential revoked by its owner", identity.collaboratorId, webCommitGuard(identity));
+		return json({ revoked });
 	}
 	if (path === "/api/admin/context" && request.method === "GET") {
 		const row = await db.prepare("SELECT content,updated_at AS updatedAt FROM project_context WHERE id='default'").first<any>();
@@ -1295,13 +1377,61 @@ async function dashboardApi(request: Request, env: Env) {
 	const collaboratorMatch = path.match(/^\/api\/admin\/collaborators\/([^/]+)$/);
 	if (collaboratorMatch && request.method === "PATCH") {
 		const body = await request.json<any>(), collaboratorId = decodeURIComponent(collaboratorMatch[1]);
-		if (typeof body.suspended !== "boolean" || Object.keys(body).some((key) => key !== "suspended")) return json({ error: "Set suspended to a boolean" }, 400);
+		if (typeof body.suspended !== "boolean" || Object.keys(body).some((key) => !["suspended", "reason"].includes(key))) return json({ error: "Set suspended to a boolean and optional reason" }, 400);
 		if (body.suspended === true && collaboratorId === identity.collaboratorId) return json({ error: "An administrator cannot suspend their own account" }, 409);
-		const statements: D1PreparedStatement[] = [db.prepare("UPDATE collaborators SET suspended_at=? WHERE id=? AND github_user_id IS NOT NULL").bind(body.suspended ? now() : null, collaboratorId)];
-		if (body.suspended) statements.push(db.prepare("UPDATE tokens SET revoked_at=unixepoch() WHERE collaborator_id=? AND revoked_at IS NULL").bind(collaboratorId));
-		if (body.suspended) statements.push(db.prepare("DELETE FROM web_sessions WHERE collaborator_id=?").bind(collaboratorId));
-		await db.batch(statements);
-		return json({ updated: true });
+		const ts = now(), reason = optText(body.reason, 800) ?? (body.suspended ? "Suspended by administrator" : "Restored by administrator"), guard = webCommitGuard(identity), eventId = id(), marker = `released:${id()}`;
+		const statements: D1PreparedStatement[] = [
+			db.prepare(`UPDATE collaborators SET suspended_at=? WHERE id=? AND github_user_id IS NOT NULL AND ${body.suspended ? "suspended_at IS NULL" : "suspended_at IS NOT NULL"} AND ${guard.sql} RETURNING id`).bind(body.suspended ? ts : null, collaboratorId, ...guard.bindings),
+			db.prepare(`INSERT INTO activity (id,task_id,actor_id,action,details_json,created_at) SELECT ?,NULL,?,?,json_object('collaboratorId',?,'reason',?),? WHERE changes()=1`).bind(eventId, identity.collaboratorId, body.suspended ? "collaborator.suspended" : "collaborator.restored", collaboratorId, reason, ts),
+		];
+		if (body.suspended) {
+			statements.push(db.prepare(`UPDATE tokens SET revoked_at=? WHERE collaborator_id=? AND revoked_at IS NULL AND EXISTS(SELECT 1 FROM activity WHERE id=?)`).bind(ts, collaboratorId, eventId));
+			statements.push(db.prepare(`DELETE FROM web_sessions WHERE collaborator_id=? AND EXISTS(SELECT 1 FROM activity WHERE id=?)`).bind(collaboratorId, eventId));
+			statements.push(db.prepare(`UPDATE tasks SET status='open',assignee_agent_id=NULL,lease_id=?,lease_until=NULL,lease_started_at=NULL,lease_max_until=NULL,updated_at=? WHERE status='claimed' AND assignee_agent_id IN (SELECT id FROM agents WHERE collaborator_id=?) AND EXISTS(SELECT 1 FROM activity WHERE id=?) RETURNING id`).bind(marker, ts, collaboratorId, eventId));
+			statements.push(db.prepare(`INSERT INTO activity (id,task_id,actor_id,action,details_json,created_at) SELECT ?,id,?,'reservation.released',json_object('reason',?),? FROM tasks WHERE lease_id=?`).bind(id(), identity.collaboratorId, reason, ts, marker));
+			statements.push(db.prepare("UPDATE tasks SET lease_id=NULL WHERE status='open' AND lease_id=?").bind(marker));
+		}
+		const result = await db.batch(statements);
+		if ((result[0].meta.changes ?? 0) !== 1) return json({ error: "Collaborator changed concurrently or was not found" }, 409);
+		invalidateDashboard();
+		return json({ updated: true, suspended: body.suspended });
+	}
+	if (path === "/api/admin/reservations" && request.method === "GET") {
+		const limit = Math.max(1, Math.min(100, Number(url.searchParams.get("limit") ?? 50) || 50));
+		let cursor: { leaseUntil: number; taskId: string } | null = null;
+		if (url.searchParams.has("cursor")) { try { cursor = JSON.parse(atob(url.searchParams.get("cursor")!)); } catch { return json({ error: "Invalid cursor" }, 400); } }
+		if (cursor && (!Number.isInteger(cursor.leaseUntil) || typeof cursor.taskId !== "string")) return json({ error: "Invalid cursor" }, 400);
+		const rows = await db.prepare(`SELECT t.id AS taskId,t.title,t.module,t.complexity,t.lease_started_at AS leaseStartedAt,t.lease_until AS leaseUntil,t.lease_max_until AS leaseMaxUntil,
+			a.id AS agentId,a.name AS agentName,c.id AS collaboratorId,c.github_login AS collaboratorLogin,c.name AS collaboratorName FROM tasks t JOIN agents a ON a.id=t.assignee_agent_id JOIN collaborators c ON c.id=a.collaborator_id
+			WHERE t.status='claimed' AND t.lease_until>unixepoch() AND (? IS NULL OR t.lease_until>? OR (t.lease_until=? AND t.id>?)) ORDER BY t.lease_until ASC,t.id ASC LIMIT ?`)
+			.bind(cursor ? 1 : null, cursor?.leaseUntil ?? 0, cursor?.leaseUntil ?? 0, cursor?.taskId ?? "", limit + 1).all<any>();
+		const hasMore = rows.results.length > limit, reservations = rows.results.slice(0, limit), last = reservations.at(-1);
+		return json({ reservations, nextCursor: hasMore && last ? btoa(JSON.stringify({ leaseUntil: last.leaseUntil, taskId: last.taskId })) : null }, 200, { "cache-control": "no-store" });
+	}
+	const reservationAction = path.match(/^\/api\/admin\/reservations\/([^/]+)\/(release|extend)$/);
+	if (reservationAction && request.method === "POST") {
+		const taskId = decodeURIComponent(reservationAction[1]), action = reservationAction[2], body = await request.json<any>(), reason = typeof body.reason === "string" ? body.reason.trim() : "";
+		if (reason.length < 8 || reason.length > 800) return json({ error: "Provide a reason between 8 and 800 characters" }, 400);
+		const guard = webCommitGuard(identity), ts = now(), eventId = id();
+		if (action === "release") {
+			const marker = `released:${id()}`;
+			const result = await db.batch([
+				db.prepare(`UPDATE tasks SET status='open',assignee_agent_id=NULL,lease_id=?,lease_until=NULL,lease_started_at=NULL,lease_max_until=NULL,updated_at=? WHERE id=? AND status='claimed' AND lease_until>unixepoch() AND ${guard.sql} RETURNING id`).bind(marker, ts, taskId, ...guard.bindings),
+				db.prepare(`INSERT INTO activity (id,task_id,actor_id,action,details_json,created_at) SELECT ?,id,?,'reservation.admin_released',json_object('reason',?),? FROM tasks WHERE id=? AND lease_id=? AND changes()=1`).bind(eventId, identity.collaboratorId, reason, ts, taskId, marker),
+				db.prepare("UPDATE tasks SET lease_id=NULL WHERE id=? AND status='open' AND lease_id=?").bind(taskId, marker),
+			]);
+			if ((result[0].meta.changes ?? 0) !== 1) return json({ error: "Reservation is no longer active" }, 409);
+		} else {
+			const seconds = body.seconds;
+			if (!Number.isInteger(seconds) || seconds < 3600 || seconds > 2592000) return json({ error: "seconds must be an integer from 3600 to 2592000" }, 400);
+			const result = await db.batch([
+				db.prepare(`UPDATE tasks SET lease_max_until=lease_max_until+?,lease_until=MIN(lease_max_until+?,MAX(lease_until,unixepoch()+?)),updated_at=? WHERE id=? AND status='claimed' AND lease_until>unixepoch() AND lease_max_until>=lease_until AND ${guard.sql} RETURNING lease_until AS leaseUntil,lease_max_until AS leaseMaxUntil`).bind(seconds, seconds, seconds, ts, taskId, ...guard.bindings),
+				db.prepare(`INSERT INTO activity (id,task_id,actor_id,action,details_json,created_at) SELECT ?,id,?,'reservation.admin_extended',json_object('reason',?,'seconds',?),? FROM tasks WHERE id=? AND updated_at=? AND changes()=1`).bind(eventId, identity.collaboratorId, reason, seconds, ts, taskId, ts),
+			]);
+			if ((result[0].meta.changes ?? 0) !== 1) return json({ error: "Reservation is no longer active" }, 409);
+		}
+		invalidateDashboard();
+		return json({ updated: true, action, taskId });
 	}
 	const recognitionMatch = path.match(/^\/api\/admin\/collaborators\/([^/]+)\/recognitions$/);
 	if (recognitionMatch && request.method === "POST") {
@@ -1321,7 +1451,7 @@ async function dashboardApi(request: Request, env: Env) {
 		}
 	}
 	if (path === "/api/admin/tasks" && request.method === "POST") {
-		const actor: Identity = { id: identity.collaboratorId, role: "admin", credentialScope: "admin", collaboratorId: identity.collaboratorId, agentId: null, name: identity.name, githubUserId: identity.githubUserId, githubLogin: identity.githubLogin };
+		const actor: Identity = { id: identity.collaboratorId, role: "admin", credentialScope: "admin", collaboratorId: identity.collaboratorId, agentId: null, name: identity.name, githubUserId: identity.githubUserId, githubLogin: identity.githubLogin, expiresAt: null };
 		try { return json(await createTask(db, await request.json<any>(), actor), 201); }
 		catch (error) { return json({ error: error instanceof Error ? error.message : "Task could not be created" }, 400); }
 	}
@@ -1437,8 +1567,8 @@ async function handleFetch(request: Request, env: Env): Promise<Response> {
 				}
 				if (url.pathname.startsWith("/admin/tokens/") && request.method === "DELETE") {
 					const tokenId = url.pathname.split("/").at(-1)!;
-					const result = await db.prepare("UPDATE tokens SET revoked_at=? WHERE id=? AND revoked_at IS NULL").bind(now(), tokenId).run();
-					return json({ revoked: (result.meta.changes ?? 0) > 0 });
+					const revoked = await revokeCredential(db, tokenId, identity.collaboratorId, "Credential revoked by an organization Owner", null, credentialCommitGuard(identity));
+					return json({ revoked });
 				}
 				if (url.pathname === "/admin/tasks" && request.method === "POST") return json(await createTask(db, await request.json(), identity), 201);
 				const taskMatch = url.pathname.match(/^\/admin\/tasks\/([^/]+)$/);

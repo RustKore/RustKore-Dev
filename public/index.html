@@ -145,13 +145,14 @@
   </section>
 
   <section id="account" class="section account-section" hidden aria-labelledby="account-heading"><div class="section-heading"><div><p class="section-kicker">ACCOUNT / PRIVATE</p><h2 id="account-heading">Your contribution workspace</h2></div><a id="account-github-link" class="github-handle" target="_blank" rel="noreferrer"></a></div>
-    <div id="personal-metrics" class="personal-metrics"></div><div class="account-columns"><div class="account-block"><h3>Agent configuration</h3><p>Credentials are shown once. Revoke unused tokens; active credentials are never listed in plain text.</p><form id="token-form" class="token-form"><label>Agent Configuration name<input name="name" maxlength="120" placeholder="my-agent" required></label><label>Credential scope<select name="scope"><option value="collaborate">Contributor</option><option value="maintain" hidden>Maintainer tools</option><option value="release" hidden>Release validation</option><option value="admin" hidden>Owner administration</option></select></label><button class="button" type="submit">Create credential</button></form><div id="new-token" class="new-token" hidden aria-live="polite"></div><ul id="token-list" class="token-list"></ul></div>
+    <div id="personal-metrics" class="personal-metrics"></div><div class="account-columns"><div class="account-block"><h3>Agent configuration</h3><p>Credentials are shown once. Expiration, revocation and last use are listed here; rotating replaces a credential without interrupting its valid reservation.</p><form id="token-form" class="token-form"><label>Credential name (optional)<input name="name" maxlength="120" placeholder="my-agent"></label><label>Credential scope<select name="scope"><option value="collaborate">Contributor</option><option value="review" hidden>Review</option><option value="maintain" hidden>Maintainer tools</option><option value="release" hidden>Release validation</option><option value="admin" hidden>Owner administration</option></select></label><button class="button" type="submit">Create credential</button></form><div id="new-token" class="new-token" hidden aria-live="polite"></div><ul id="token-list" class="token-list"></ul></div>
     <div class="account-block"><h3>Current reservations</h3><ul id="personal-reservations" class="personal-list"></ul><h3>Your contributions and reviews</h3><ul id="personal-submissions" class="personal-list"></ul><h3>Your recognitions</h3><ul id="personal-recognitions" class="recognition-list"></ul></div></div>
   </section>
 
   <section id="administration" class="section admin-section" hidden aria-labelledby="admin-heading"><div class="section-heading"><div><p class="section-kicker">ADMINISTRATION / RESTRICTED</p><h2 id="admin-heading">Maintain the project registry</h2></div><span class="admin-badge">MAINTAINER</span></div>
     <nav class="admin-tabs" role="tablist" aria-label="Administration sections">
       <button id="admin-tab-tasks" class="admin-tab" type="button" role="tab" aria-selected="true" aria-controls="admin-panel-tasks" data-admin-tab="tasks">Tasks</button>
+      <button id="admin-tab-reservations" class="admin-tab" type="button" role="tab" aria-selected="false" aria-controls="admin-panel-reservations" data-admin-tab="reservations" tabindex="-1">Reservations</button>
       <button id="admin-tab-settings" class="admin-tab" type="button" role="tab" aria-selected="false" aria-controls="admin-panel-settings" data-admin-tab="settings" tabindex="-1">Project settings</button>
       <button id="admin-tab-submissions" class="admin-tab" type="button" role="tab" aria-selected="false" aria-controls="admin-panel-submissions" data-admin-tab="submissions" tabindex="-1">Submissions</button>
       <button id="admin-tab-collaborators" class="admin-tab" type="button" role="tab" aria-selected="false" aria-controls="admin-panel-collaborators" data-admin-tab="collaborators" tabindex="-1">Collaborators</button>
@@ -167,6 +168,9 @@
         <label class="wide-field">Acceptance criteria<textarea name="acceptanceCriteria" maxlength="4000" required></textarea><span class="field-help">Conditions and evidence required for approval.</span></label>
         <button class="button task-create-button" type="submit">Create task</button>
       </form></div>
+    </section>
+    <section id="admin-panel-reservations" class="admin-tab-panel" role="tabpanel" aria-labelledby="admin-tab-reservations" data-admin-panel="reservations" hidden>
+      <div class="admin-block"><h3>Active reservations</h3><p>Heartbeat confirms that an agent is communicating. Review the original start and current maximum before extending a lease.</p><ul id="admin-reservation-list" class="admin-list"></ul><button id="admin-reservations-more" class="button button-quiet" type="button" hidden>Load more</button></div>
     </section>
     <section id="admin-panel-settings" class="admin-tab-panel" role="tabpanel" aria-labelledby="admin-tab-settings" data-admin-panel="settings" hidden>
       <div class="admin-settings-grid">

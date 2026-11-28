@@ -16,6 +16,7 @@ import refinedRoadmapMigration from "../migrations/0012_feature_roadmap_refined_
 import releaseAcceptanceMigration from "../migrations/0013_release_acceptance_status.sql?raw";
 import organizationAuthorizationMigration from "../migrations/0014_github_organization_authorization.sql?raw";
 import reservationContributionIntegrityMigration from "../migrations/0015_reservation_contribution_integrity.sql?raw";
+import credentialLeaseSecurityMigration from "../migrations/0016_credential_lease_security.sql?raw";
 import roadmapCatalogFixture from "./fixtures/feature-roadmap-import.json";
 import roadmapMigrationReference from "./fixtures/feature-roadmap-migration-reference.json";
 
@@ -33,7 +34,7 @@ let organizationTeamsStatus = 200;
 let teamIdOverrides: Record<string, number> = {};
 const userIdsByLogin = new Map<string, number>([["test-admin", 99999], ["external-collaborator", 75000]]);
 let organizationRequestCount = 0;
-const runtimeEnv = { ...(env as any), GITHUB_REPOSITORY: "RustKore/RustKore", GITHUB_REPOSITORY_ID: "1472554035", GITHUB_API_TOKEN: "read-only-test-token", github_api: { async fetch(request: Request) {
+const runtimeEnv = { ...(env as any), API_RATE_LIMITER: undefined, GITHUB_REPOSITORY: "RustKore/RustKore", GITHUB_REPOSITORY_ID: "1472554035", GITHUB_API_TOKEN: "read-only-test-token", github_api: { async fetch(request: Request) {
  const url = new URL(request.url), parts = url.pathname.split("/"), value = parts.at(-1)!;
  if (url.pathname.startsWith("/orgs/RustKore")) organizationRequestCount++;
  if (url.hostname === "github.com") return new Response(JSON.stringify({ access_token: "discarded-oauth-access-token" }), { status: 200 });
@@ -154,6 +155,7 @@ beforeAll(async () => {
 		{ name: "0013_release_acceptance_status.sql", queries: migrationQueries(releaseAcceptanceMigration) },
 		{ name: "0014_github_organization_authorization.sql", queries: migrationQueries(organizationAuthorizationMigration) },
 		{ name: "0015_reservation_contribution_integrity.sql", queries: migrationQueries(reservationContributionIntegrityMigration) },
+		{ name: "0016_credential_lease_security.sql", queries: migrationQueries(credentialLeaseSecurityMigration) },
 	]);
 	const collaboratorId = crypto.randomUUID(), tokenId = crypto.randomUUID();
 	adminToken = `local-admin-token-${crypto.randomUUID()}`;
@@ -166,6 +168,102 @@ beforeAll(async () => {
 });
 
 describe("RustKore coordinator and stateless MCP", () => {
+	it("rejects expired and revoked credentials while rotating a live credential without losing its reservation", async () => {
+		const owner = await credential("Credential lifecycle", "collaborator", "credential-lifecycle-agent"), session = await createWebSession(owner.collaboratorId);
+		const task = await addTask("Credential rotation lease preservation", 100);
+		const claim = await tool(owner.token, "claim_task");
+		expect(claim.output.task.id).toBe(task.id);
+		const rotate = await webRequest(`/api/tokens/${owner.tokenId}/rotate`, "POST", session, {});
+		expect(rotate.status).toBe(201);
+		const replacement = await json<any>(rotate);
+		expect(replacement.scope).toBe("collaborate");
+		const repeated = await tool(replacement.token, "claim_task");
+		expect(repeated.output.alreadyReserved).toBe(true);
+		expect(repeated.output.task.leaseId).toBe(claim.output.task.leaseId);
+		expect(repeated.output.task.leaseUntil).toBe(claim.output.task.leaseUntil);
+		const replacementRow = await db.prepare("SELECT expires_at FROM tokens WHERE id=?").bind(replacement.tokenId).first<any>();
+		expect(Number(replacementRow.expires_at)).toBeGreaterThan(Math.floor(Date.now() / 1000));
+		const oldToken = await db.prepare("SELECT revoked_at FROM tokens WHERE id=?").bind(owner.tokenId).first<any>();
+		expect(oldToken.revoked_at).not.toBeNull();
+		const preservedLease = await db.prepare("SELECT lease_id FROM tasks WHERE id=?").bind(task.id).first<any>();
+		expect(preservedLease.lease_id).toBe(claim.output.task.leaseId);
+		await db.prepare("UPDATE tokens SET expires_at=unixepoch()-1 WHERE id=?").bind(replacement.tokenId).run();
+		expect((await rpc(replacement.token, "tools/list")).response.status).toBe(401);
+		const revokedCredential = await credential("Revoked credential", "collaborator", "revoked-agent");
+		await db.prepare("UPDATE tokens SET revoked_at=unixepoch() WHERE id=?").bind(revokedCredential.tokenId).run();
+		expect((await rpc(revokedCredential.token, "tools/list")).response.status).toBe(401);
+	});
+
+	it("releases only the revoked agent lease and preserves contribution history on suspension", async () => {
+		const collaborator = await credential("Revocation target", "collaborator", "revocation-agent"), session = await createWebSession(collaborator.collaboratorId);
+		await addTask("Revocation releases active lease", 100);
+		const claim = await tool(collaborator.token, "claim_task"), taskId = claim.output.task.id;
+		const revoked = await webRequest(`/api/tokens/${collaborator.tokenId}`, "DELETE", session);
+		expect(revoked.status).toBe(200);
+		const taskAfter = await db.prepare("SELECT status,lease_id FROM tasks WHERE id=?").bind(taskId).first<any>();
+		expect(taskAfter.status).toBe("open"); expect(taskAfter.lease_id).toBeNull();
+		const suspensionTarget = await credential("Suspension target", "collaborator", "suspension-agent"), targetSession = await createWebSession(suspensionTarget.collaboratorId);
+		const ownerId = (await db.prepare("SELECT id FROM collaborators WHERE github_user_id=99999").first<any>()).id, adminSession = await createWebSession(ownerId);
+		await addTask("Suspension releases active lease", 100);
+		const active = await tool(suspensionTarget.token, "claim_task"), suspendedTaskId = active.output.task.id;
+		const suspension = await webRequest(`/api/admin/collaborators/${suspensionTarget.collaboratorId}`, "PATCH", adminSession, { suspended: true, reason: "Account abuse confirmed in local fixture" });
+		expect(suspension.status).toBe(200);
+		expect((await tool(suspensionTarget.token, "heartbeat", { taskId: suspendedTaskId, leaseId: active.output.task.leaseId })).response.status).toBe(401);
+		const released = await db.prepare("SELECT status FROM tasks WHERE id=?").bind(suspendedTaskId).first<any>();
+		expect(released.status).toBe("open");
+		expect((await webRequest("/api/me", "GET", targetSession)).status).toBe(200);
+		const stillSuspended = await json<any>(await webRequest("/api/me", "GET", targetSession));
+		expect(stillSuspended.authenticated).toBe(false);
+		const restore = await webRequest(`/api/admin/collaborators/${suspensionTarget.collaboratorId}`, "PATCH", adminSession, { suspended: false, reason: "Manual restoration for lifecycle test" });
+		expect(restore.status).toBe(200);
+		expect((await rpc(suspensionTarget.token, "tools/list")).response.status).toBe(401);
+	});
+
+	it("enforces collaborator reservation limits across multiple agents and bounds heartbeat lifetime", async () => {
+		await db.prepare("UPDATE tasks SET status='open',assignee_agent_id=NULL,lease_id=NULL,lease_until=NULL,lease_started_at=NULL,lease_max_until=NULL WHERE status='claimed'").run();
+		const first = await credential("Shared reservation owner", "collaborator", "shared-agent-1"), clients = [first];
+		for (let i = 2; i <= 4; i++) {
+			const agentId = crypto.randomUUID(), tokenId = crypto.randomUUID(), raw = `local-agent-token-${crypto.randomUUID()}`, hashBytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(raw)), tokenHash = [...new Uint8Array(hashBytes)].map(byte => byte.toString(16).padStart(2, "0")).join("");
+			await db.batch([
+				db.prepare("INSERT INTO agents (id,collaborator_id,name,created_at) VALUES (?,?,?,unixepoch())").bind(agentId, first.collaboratorId, `shared-agent-${i}`),
+				db.prepare("INSERT INTO tokens (id,token_hash,role,credential_scope,collaborator_id,agent_id,created_at) VALUES (?,?, 'collaborator','collaborate',?,?,unixepoch())").bind(tokenId, tokenHash, first.collaboratorId, agentId),
+			]);
+			clients.push({ ...first, token: raw, agentId });
+		}
+		for (let i = 0; i < 4; i++) await addTask(`Shared reservation ${i}`, 100);
+		const results = await Promise.all(clients.map(client => tool(client.token, "claim_task")));
+		expect(results.slice(0, 3).every(result => Boolean(result.output.task))).toBe(true);
+		expect(results[3].output.task).toBeNull();
+		expect(results[3].output.reason).toBe("collaborator_reservation_limit");
+		const active = await db.prepare("SELECT COUNT(*) AS count FROM tasks t JOIN agents a ON a.id=t.assignee_agent_id WHERE a.collaborator_id=? AND t.status='claimed' AND t.lease_until>unixepoch()").bind(first.collaboratorId).first<any>();
+		expect(Number(active.count)).toBe(3);
+		const task = results[0].output.task;
+		await db.prepare("UPDATE tasks SET lease_until=unixepoch()+1,lease_max_until=unixepoch()+2 WHERE id=?").bind(task.id).run();
+		const heartbeat = await tool(clients[0].token, "heartbeat", { taskId: task.id, leaseId: task.leaseId });
+		expect(Number(heartbeat.output.leaseUntil)).toBeLessThanOrEqual(Number(heartbeat.output.leaseMaxUntil));
+	});
+
+	it("lets Maintainers manage leases, prevents Release Manager access, and invalidates a forced release", async () => {
+		const owner = await credential("Lease owner", "collaborator", "lease-owner-agent"); await addTask("Administrative lease release", 100); const claim = await tool(owner.token, "claim_task"), taskId = claim.output.task.id;
+		const maintainer = await credential("Lease maintainer", "reviewer"), maintainerSession = await createWebSession(maintainer.collaboratorId);
+		const listed = await webRequest("/api/admin/reservations", "GET", maintainerSession);
+		expect(listed.status).toBe(200);
+		const extension = await webRequest(`/api/admin/reservations/${taskId}/extend`, "POST", maintainerSession, { seconds: 3600, reason: "Additional time for controlled validation" });
+		expect(extension.status).toBe(200);
+		const release = await webRequest(`/api/admin/reservations/${taskId}/release`, "POST", maintainerSession, { reason: "Work needs reassignment after review" });
+		expect(release.status).toBe(200);
+		const staleHeartbeat = await tool(owner.token, "heartbeat", { taskId, leaseId: claim.output.task.leaseId });
+		expect(staleHeartbeat.body.result.isError).toBe(true);
+		const audit = await db.prepare("SELECT COUNT(*) AS count FROM activity WHERE task_id=? AND action IN ('reservation.admin_extended','reservation.admin_released')").bind(taskId).first<any>();
+		expect(Number(audit.count)).toBe(2);
+		const releaseManager = await credential("Release-only manager", "reviewer"), login = "release-only-manager";
+		userIdsByLogin.set(login, releaseManager.githubUserId);
+		orgMemberships.set(login, "member"); organizationTeams.set(login, new Set(["Release Managers"]));
+		await db.prepare("UPDATE collaborators SET github_login=? WHERE id=?").bind(login, releaseManager.collaboratorId).run();
+		const releaseSession = await createWebSession(releaseManager.collaboratorId);
+		expect((await webRequest("/api/admin/reservations", "GET", releaseSession)).status).toBe(403);
+	});
+
 	it("normalizes legacy and canonical PR URLs while allowing only rejected same-task revision replacement", async () => {
 		const collaboratorId = crypto.randomUUID(), agentId = crypto.randomUUID(), taskId = crypto.randomUUID(), otherTaskId = crypto.randomUUID();
 		await db.batch([
@@ -1118,7 +1216,7 @@ describe("RustKore coordinator and stateless MCP", () => {
 		const resetCache = await webRequest(`/api/admin/roadmap/features/${features.results[0].id}`, "PATCH", session, { state: "testing", reason: "Refresh the local release gate cache." }, noRateLimitEnv);
 		expect(resetCache.status).toBe(200);
 		await db.prepare("UPDATE roadmap_feature_status SET state='verified',verified_by=?,verified_at=unixepoch() WHERE feature_id=? AND scenario='actual'").bind(adminId, features.results[0].id).run();
-		const beforeCriteria = await json<any>(await worker.fetch(new Request("https://rustkore.test/api/roadmap"), runtimeEnv as any));
+		const beforeCriteria = await json<any>(await worker.fetch(new Request("https://rustkore.test/api/roadmap"), noRateLimitEnv as any));
 		expect(beforeCriteria.milestones[1].readiness.verified).toBe(beforeCriteria.milestones[1].readiness.total);
 		expect(beforeCriteria.milestones[1].complete).toBe(false);
 		const criteria = (await db.prepare("SELECT id FROM release_acceptance_criteria WHERE milestone_id IN ('foundation','prototype') ORDER BY milestone_id,id").all<any>()).results;
@@ -1126,13 +1224,13 @@ describe("RustKore coordinator and stateless MCP", () => {
 		const refreshAcceptance = await webRequest(`/api/admin/roadmap/acceptance/${criteria[0].id}`, "PATCH", session, { state: "testing", reason: "Refresh the local acceptance gate cache." }, noRateLimitEnv);
 		expect(refreshAcceptance.status).toBe(200);
 		await db.prepare("UPDATE release_acceptance_criteria SET state='verified',evidence_url='https://example.org/prototype-integrated-fixture',verified_by=?,verified_at=unixepoch() WHERE id=?").bind(adminId, criteria[0].id).run();
-		const complete = await json<any>(await worker.fetch(new Request("https://rustkore.test/api/roadmap"), runtimeEnv as any));
+		const complete = await json<any>(await worker.fetch(new Request("https://rustkore.test/api/roadmap"), noRateLimitEnv as any));
 		expect(complete.milestones[1].acceptanceReadiness.verified).toBe(complete.milestones[1].acceptanceReadiness.total);
 		expect(complete.milestones[1].complete).toBe(true);
 		const blockedCriterion = criteria.at(-1)!;
 		const invalidateAcceptance = await webRequest(`/api/admin/roadmap/acceptance/${blockedCriterion.id}`, "PATCH", session, { state: "testing", reason: "Integration evidence has been withdrawn." }, noRateLimitEnv);
 		expect(invalidateAcceptance.status).toBe(200);
-		const noLongerComplete = await json<any>(await worker.fetch(new Request("https://rustkore.test/api/roadmap"), runtimeEnv as any));
+		const noLongerComplete = await json<any>(await worker.fetch(new Request("https://rustkore.test/api/roadmap"), noRateLimitEnv as any));
 		expect(noLongerComplete.milestones[1].complete).toBe(false);
 	});
 
