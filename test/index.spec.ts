@@ -79,15 +79,15 @@ async function request(path: string, method: string, token?: string, body?: unkn
 	}), runtimeEnv as any);
 }
 async function json<T = any>(response: Response): Promise<T> { return response.json() as Promise<T>; }
-async function rpc(token: string, method: string, params: any = {}, requestId = 1, requestEnv: any = runtimeEnv) {
+async function rpc(token: string, method: string, params: any = {}, requestId = 1, requestEnv: any = runtimeEnv, requestIp = "198.18.0.1") {
 	const response = await worker.fetch(new Request("https://rustkore.test/mcp", {
-		method: "POST", headers: { authorization: `Bearer ${token}`, accept: "application/json, text/event-stream", "content-type": "application/json", "mcp-protocol-version": "2025-11-25" },
+		method: "POST", headers: { authorization: `Bearer ${token}`, accept: "application/json, text/event-stream", "content-type": "application/json", "mcp-protocol-version": "2025-11-25", "cf-connecting-ip": requestIp },
 		body: JSON.stringify({ jsonrpc: "2.0", id: requestId, method, params }),
 	}), requestEnv);
 	const body = await json<any>(response);
 	return { response, body, output: body.result?.structuredContent ?? body.result?.content?.[0]?.text };
 }
-async function tool(token: string, name: string, args: any = {}, requestId = 1, requestEnv: any = runtimeEnv) { return rpc(token, "tools/call", { name, arguments: args }, requestId, requestEnv); }
+async function tool(token: string, name: string, args: any = {}, requestId = 1, requestEnv: any = runtimeEnv, requestIp?: string) { return rpc(token, "tools/call", { name, arguments: args }, requestId, requestEnv, requestIp); }
 async function credential(name: string, role: "collaborator" | "reviewer", agentName?: string) {
 	const githubUserId = nextGithubId++, collaboratorId = crypto.randomUUID(), agentId = role === "collaborator" ? crypto.randomUUID() : null;
 	const tokenId = crypto.randomUUID(), token = `local-agent-token-${crypto.randomUUID()}`, digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token));
@@ -125,15 +125,32 @@ async function webRequest(path: string, method: string, session: { cookie: strin
 	}), requestEnv);
 }
 
-function instrumentDatabase(database: D1Database, counts: { statements: number }) {
-	const wrapStatement = (statement: D1PreparedStatement): D1PreparedStatement => new Proxy(statement, { get(target, property) {
-		if (property === "bind") return (...values: unknown[]) => wrapStatement(target.bind(...values));
-		if (["first", "all", "run", "raw"].includes(String(property))) return (...args: unknown[]) => { counts.statements++; return (target as any)[property](...args); };
-		const value = Reflect.get(target, property, target); return typeof value === "function" ? value.bind(target) : value;
-	} });
+function instrumentDatabase(database: D1Database, counts: { statements: number; reads?: number; writes?: number; sql?: Record<string, number> }) {
+	const statementSql = new WeakMap<object, string>();
+	const note = (sql: string, method: string) => {
+		counts.statements++;
+		const verb = sql.trimStart().match(/^[A-Za-z]+/)?.[0]?.toUpperCase() ?? "UNKNOWN";
+		const mutation = /\b(INSERT|UPDATE|DELETE|REPLACE)\b/i.test(sql);
+		if (mutation) counts.writes = (counts.writes ?? 0) + 1;
+		else if (method === "first" || method === "all" || method === "raw" || verb === "SELECT" || verb === "WITH" || verb === "EXPLAIN") counts.reads = (counts.reads ?? 0) + 1;
+		else counts.writes = (counts.writes ?? 0) + 1;
+		if (counts.sql) { const key = `${method}:${verb}`; counts.sql[key] = (counts.sql[key] ?? 0) + 1; }
+	};
+	const wrapStatement = (statement: D1PreparedStatement, sql: string): D1PreparedStatement => {
+		const wrapped = new Proxy(statement, { get(target, property) {
+			if (property === "bind") return (...values: unknown[]) => wrapStatement(target.bind(...values), sql);
+			if (["first", "all", "run", "raw"].includes(String(property))) return (...args: unknown[]) => { note(sql, String(property)); return (target as any)[property](...args); };
+			const value = Reflect.get(target, property, target); return typeof value === "function" ? value.bind(target) : value;
+		} });
+		statementSql.set(wrapped, sql);
+		return wrapped;
+	};
 	return new Proxy(database, { get(target, property) {
-		if (property === "prepare") return (sql: string) => wrapStatement(target.prepare(sql));
-		if (property === "batch") return (statements: D1PreparedStatement[]) => { counts.statements += statements.length; return target.batch(statements); };
+		if (property === "prepare") return (sql: string) => wrapStatement(target.prepare(sql), sql);
+		if (property === "batch") return (statements: D1PreparedStatement[]) => {
+			for (const statement of statements) { const sql = statementSql.get(statement as object) ?? ""; note(sql, "batch"); }
+			return target.batch(statements);
+		};
 		const value = Reflect.get(target, property, target); return typeof value === "function" ? value.bind(target) : value;
 	} });
 }
@@ -1141,6 +1158,163 @@ describe("RustKore coordinator and stateless MCP", () => {
 		});
 		const percentile = (values: number[], fraction: number) => Number(values.toSorted((a, b) => a - b)[Math.min(values.length - 1, Math.ceil(values.length * fraction) - 1)].toFixed(2));
 		console.log("m3-consolidated-local-profile", JSON.stringify({ agents: count, requests: count * 4, d1Statements: counts.statements, d1RowsReadWritten: "unavailable from workerd binding", totalMs: Number((performance.now() - startedAt).toFixed(2)), latencyMs: Object.fromEntries(Object.entries(latencies).map(([kind, values]) => [kind, { p50: percentile(values, 0.5), p95: percentile(values, 0.95) }])) }));
+	});
+
+	it.each([1, 10, 50, 100, 500])( "measures sustained mixed traffic and failure isolation for %i agents", async (count) => {
+		const startedAt = performance.now(), nowMs = () => Date.now(), limitWindows = new Map<string, { start: number; count: number }>(), githubCalls: Record<string, number> = {};
+		const limiter = { async limit({ key, delta = 1 }: { key: string; delta?: number }) {
+			const ts = nowMs(), entry = limitWindows.get(key);
+			if (!entry || ts - entry.start >= 60_000) limitWindows.set(key, { start: ts, count: 0 });
+			const current = limitWindows.get(key)!; current.count += delta; return { success: current.count <= 2400 };
+		} };
+		const measure = async (operation: string, action: (requestEnv: any, ip: string) => Promise<{ status: number; retryable?: boolean; rejected?: boolean; detail?: string }>, ip = "198.18.254.1") => {
+			const statements = { statements: 0, reads: 0, writes: 0 }, requestEnv = { ...runtimeEnv, API_RATE_LIMITER: limiter,
+				rustkore_db: instrumentDatabase(db, statements), github_api: { async fetch(request: Request) {
+					const path = new URL(request.url).pathname;
+					const category = path.includes("/orgs/RustKore/teams/") ? "team_membership" : path.endsWith("/teams") ? "team_directory" : path.includes("/orgs/RustKore/memberships/") ? "organization_membership" : path.includes("/commits/") ? "repository_commit" : path.includes("/pulls/") ? "repository_pull" : "other";
+					githubCalls[category] = (githubCalls[category] ?? 0) + 1; return runtimeEnv.github_api.fetch(request);
+				} } };
+			const before = performance.now(), result = await action(requestEnv, ip), durationMs = performance.now() - before;
+			const samples = measurements[operation] ??= []; samples.push({ durationMs, status: result.status, statements: statements.statements, reads: statements.reads ?? 0, writes: statements.writes ?? 0, retryable: Boolean(result.retryable), rejected: Boolean(result.rejected), detail: result.detail });
+		};
+		const measurements: Record<string, { durationMs: number; status: number; statements: number; reads: number; writes: number; retryable: boolean; rejected: boolean; detail?: string }[]> = {};
+		const measuredTool = async (agent: any, name: string, args: any, op: string, sequence: number) => measure(op, async (requestEnv, ip) => {
+			const result = await tool(agent.raw, name, args, sequence, requestEnv, ip), retryable = result.response.status === 429 || result.response.status >= 500;
+			return { status: result.response.status, retryable, rejected: Boolean(result.body.result?.isError) || result.response.status === 429, detail: result.body.result?.content?.[0]?.text ?? result.body.error?.message };
+		}, agent.ip);
+		await db.prepare("UPDATE tasks SET status='accepted',assignee_agent_id=NULL,lease_id=NULL,lease_until=NULL,lease_started_at=NULL,lease_max_until=NULL WHERE status IN ('open','claimed')").run();
+		organizationTeamsStatus = 200; teamIdOverrides = {}; githubPullOverrides = {}; githubValidationOverride = null;
+		const ownerId = String((await db.prepare("SELECT id FROM collaborators WHERE github_user_id=99999").first<any>()).id), createdAt = Math.floor(Date.now() / 1000), agents: any[] = [], collaboratorIds = Array.from({ length: Math.ceil(count / 2) }, () => crypto.randomUUID()), collaboratorGithubIds = Array.from({ length: Math.ceil(count / 2) }, () => nextGithubId++);
+		for (let index = 0; index < count; index++) {
+			const collaboratorIndex = Math.floor(index / 2), collaboratorId = collaboratorIds[collaboratorIndex];
+			const agentId = crypto.randomUUID(), tokenId = crypto.randomUUID(), taskId = crypto.randomUUID(), githubUserId = collaboratorGithubIds[collaboratorIndex], pullNumber = nextGithubId++, raw = `mixed_${count}_${index}_${crypto.randomUUID()}`;
+			const bytes = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(raw))), tokenHash = [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+			agents.push({ collaboratorIndex, collaboratorId, agentId, tokenId, taskId, raw, tokenHash, githubUserId, ip: `198.18.${Math.floor(index / 250)}.${(index % 250) + 1}`, lease: null, commitSha: (githubUserId * 1000 + index).toString(16).padStart(40, "0"), pullNumber });
+		}
+		const collaborators = new Map<number, { id: string; session?: { cookie: string; csrf: string } }>();
+		for (const agent of agents) {
+			let collaborator = collaborators.get(agent.collaboratorIndex);
+			if (!collaborator) { collaborator = { id: agent.collaboratorId }; collaborators.set(agent.collaboratorIndex, collaborator); }
+		}
+		const inserts: D1PreparedStatement[] = [];
+		for (const [index, collaborator] of collaborators) {
+			const firstAgent = agents[index * 2] ?? agents[index * 2 - 1];
+			inserts.push(db.prepare("INSERT INTO collaborators (id,name,created_at,github_user_id,github_login) VALUES (?,?,?, ?,?)").bind(collaborator.id, `Mixed workload ${count}-${index}`, createdAt, firstAgent.githubUserId, `mixed-${count}-${index}`));
+		}
+		for (const agent of agents) {
+			inserts.push(db.prepare("INSERT INTO agents (id,collaborator_id,name,created_at) VALUES (?,?,?,?)").bind(agent.agentId, agent.collaboratorId, `mixed-agent-${agent.agentId}`, createdAt));
+			inserts.push(db.prepare("INSERT INTO tokens (id,token_hash,role,credential_scope,collaborator_id,agent_id,expires_at,created_at) VALUES (?,?, 'collaborator','collaborate',?,?,?,?)").bind(agent.tokenId, agent.tokenHash, agent.collaboratorId, agent.agentId, createdAt + 7776000, createdAt));
+			inserts.push(db.prepare("INSERT INTO tasks (id,title,description,acceptance_criteria,priority,status,created_by,created_at,updated_at) VALUES (?,?,?,'reviewed',50,'open',?,?,?)").bind(agent.taskId, `mixed-${count}-${agent.agentId}`, "sustained mixed local workload", ownerId, createdAt, createdAt));
+			const commit = agent.commitSha; commitOwners.set(commit, agent.githubUserId); pullHeads.set(agent.pullNumber, commit); pullAuthors.set(agent.pullNumber, agent.githubUserId); userIdsByLogin.set(`mixed-${count}-${agent.collaboratorIndex}`, agent.githubUserId);
+		}
+		for (let offset = 0; offset < inserts.length; offset += 100) await db.batch(inserts.slice(offset, offset + 100));
+		for (const [index, collaborator] of collaborators) {
+			const session = `mixed-session-${count}-${index}-${crypto.randomUUID()}`, csrf = `mixed-csrf-${count}-${index}-${crypto.randomUUID()}`;
+			const digest = async (value: string) => [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value)))].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+			await db.prepare("INSERT INTO web_sessions (session_hash,csrf_hash,collaborator_id,expires_at,created_at) VALUES (?,?,?,unixepoch()+3600,unixepoch())").bind(await digest(session), await digest(csrf), collaborator.id).run();
+			collaborator.session = { cookie: `rk_session=${session}; rk_csrf=${csrf}`, csrf };
+		}
+		const initial = agents.filter((agent, index) => index % 4 !== 3), startMeasured = performance.now();
+		await Promise.all(initial.map((agent) => measuredTool(agent, "claim_task", {}, "initial_claim", 10)));
+		expect(measurements.initial_claim?.length).toBe(initial.length);
+		expect(measurements.initial_claim?.every((item) => item.status === 200 && !item.rejected)).toBe(true);
+		for (const agent of initial) {
+			const row = await db.prepare("SELECT id,lease_id AS leaseId FROM tasks WHERE assignee_agent_id=? AND status='claimed' AND lease_until>unixepoch()").bind(agent.agentId).first<any>();
+			if (row) agent.lease = { id: row.id, leaseId: row.leaseId };
+		}
+		const reviewer = await credential(`Mixed workload reviewer ${count}`, "reviewer");
+		const reviewerIp = "198.18.255.1";
+		for (let cycle = 0; cycle < 3; cycle++) {
+			for (let offset = 0; offset < agents.length; offset += 25) {
+				const jobs: Promise<void>[] = [];
+				for (const [relativeIndex, agent] of agents.slice(offset, offset + 25).entries()) {
+				const index = offset + relativeIndex;
+				const operation = index % 8 === 0 ? "lease_churn" : index % 4 === 3 && !agent.lease ? "idle_poll" : cycle === 1 && index % 8 === 1 ? "repeated_claim" : agent.lease ? "heartbeat" : "idle_poll";
+				jobs.push((async () => {
+					if (operation === "lease_churn" && agent.lease) {
+						await measuredTool(agent, "release_task", { taskId: agent.lease.id, leaseId: agent.lease.leaseId }, "release", 20 + cycle);
+						agent.lease = null;
+						await measuredTool(agent, "claim_task", {}, "reacquire", 30 + cycle);
+					} else if (operation === "heartbeat" && agent.lease) await measuredTool(agent, "heartbeat", { taskId: agent.lease.id, leaseId: agent.lease.leaseId }, "heartbeat", 40 + cycle);
+					else if (operation === "repeated_claim" && agent.lease) await measuredTool(agent, "claim_task", {}, "repeated_claim", 50 + cycle);
+					else await measuredTool(agent, "claim_task", { backoffAttempt: cycle }, "idle_poll", 60 + cycle);
+					if (!agent.lease) {
+						const row = await db.prepare("SELECT id,lease_id AS leaseId FROM tasks WHERE assignee_agent_id=? AND status='claimed' AND lease_until>unixepoch()").bind(agent.agentId).first<any>();
+						if (row) agent.lease = { id: row.id, leaseId: row.leaseId };
+					}
+				})());
+				if (index % 2 === 0) {
+					const collaborator = collaborators.get(agent.collaboratorIndex)!;
+					jobs.push(measure("public_dashboard", async (requestEnv) => {
+						const response = await worker.fetch(new Request("https://rustkore.test/api/dashboard", { headers: { "cf-connecting-ip": agent.ip } }), requestEnv);
+						return { status: response.status, retryable: response.status === 429 || response.status >= 500, rejected: response.status >= 400 };
+					}, agent.ip));
+					jobs.push(measure("public_roadmap", async (requestEnv) => {
+						const response = await worker.fetch(new Request("https://rustkore.test/api/roadmap", { headers: { "cf-connecting-ip": agent.ip } }), requestEnv);
+						return { status: response.status, retryable: response.status === 429 || response.status >= 500, rejected: response.status >= 400 };
+					}, agent.ip));
+					if (index % 20 === 0) jobs.push(measure("authenticated_account", async (requestEnv) => {
+						const response = await worker.fetch(new Request("https://rustkore.test/api/me", { headers: { cookie: collaborator.session!.cookie, "cf-connecting-ip": agent.ip } }), requestEnv);
+						return { status: response.status, retryable: response.status === 429 || response.status >= 500, rejected: response.status >= 400 };
+					}, agent.ip));
+				}
+				}
+				await Promise.all(jobs);
+			}
+			// Shortening expiry is a deterministic simulated elapsed interval. Request latency remains wall-clock measured.
+			await db.prepare("UPDATE tasks SET lease_until=unixepoch()+10 WHERE status='claimed' AND lease_until>unixepoch()+10").run();
+		}
+		const activeAgents = agents.filter((agent) => agent.lease);
+		const abuseGroup = Array.from(collaborators.keys()).map((group) => agents.filter((agent) => agent.collaboratorIndex === group && agent.lease)).find((group) => group.length === 2);
+		const abuser = abuseGroup?.[1], sibling = abuseGroup?.[0], abuseCollaboratorId = abuseGroup?.[0].collaboratorId;
+		const eligibleSubmissions = activeAgents.filter((agent) => agent.collaboratorId !== abuseCollaboratorId);
+		const targetAgents = eligibleSubmissions.filter((_, index) => index % Math.max(1, Math.floor(eligibleSubmissions.length / 5)) === 0).slice(0, 5);
+		for (const agent of targetAgents) {
+			githubValidationOverride = { status: 429, body: JSON.stringify({ message: "secondary rate limit" }), headers: { "retry-after": "2" } };
+			await measure("submission_upstream_failure", async (requestEnv, ip) => {
+				const result = await tool(agent.raw, "submit_task", { taskId: agent.lease.id, leaseId: agent.lease.leaseId, commitSha: agent.commitSha, pullRequestUrl: `https://github.com/RustKore/RustKore/pull/${agent.pullNumber}`, summary: "Controlled mixed workload submission" }, 70, requestEnv, ip);
+				return { status: result.response.status, retryable: result.response.status === 429 || result.response.status >= 500, rejected: Boolean(result.body.result?.isError), detail: result.body.result?.content?.[0]?.text };
+			}, agent.ip);
+			githubValidationOverride = null;
+			await measure("submission_recovery", async (requestEnv, ip) => {
+				const result = await tool(agent.raw, "submit_task", { taskId: agent.lease.id, leaseId: agent.lease.leaseId, commitSha: agent.commitSha, pullRequestUrl: `https://github.com/RustKore/RustKore/pull/${agent.pullNumber}`, summary: "Controlled mixed workload submission" }, 71, requestEnv, ip);
+				return { status: result.response.status, retryable: result.response.status === 429 || result.response.status >= 500, rejected: Boolean(result.body.result?.isError), detail: result.body.result?.content?.[0]?.text };
+			}, agent.ip);
+			const submission = await db.prepare("SELECT id FROM submissions WHERE task_id=? ORDER BY created_at DESC LIMIT 1").bind(agent.lease.id).first<any>();
+			if (submission) await measure("review", async (requestEnv, ip) => {
+				const result = await tool(reviewer.token, "review_task", { submissionId: submission.id, decision: "accepted", rationale: "Controlled mixed workload review." }, 72, requestEnv, ip);
+				return { status: result.response.status, retryable: result.response.status === 429 || result.response.status >= 500, rejected: Boolean(result.body.result?.isError), detail: result.body.result?.content?.[0]?.text };
+			}, reviewerIp);
+		}
+		if (abuser && sibling?.lease) {
+			const failuresBefore = measurements.abusive_poll?.length ?? 0;
+			await Promise.all(Array.from({ length: 20 }, (_, index) => measuredTool(abuser, "get_progress", {}, "abusive_poll", 100 + index)));
+			await measuredTool(sibling, "heartbeat", { taskId: sibling.lease.id, leaseId: sibling.lease.leaseId }, "heartbeat_during_abuse", 121);
+			expect((measurements.abusive_poll?.slice(failuresBefore) ?? []).filter((item) => item.status === 429)).toHaveLength(5);
+			expect(measurements.heartbeat_during_abuse?.at(-1)).toMatchObject({ status: 200, rejected: false, retryable: false });
+		}
+		const durationMs = performance.now() - startedAt, mixedDurationMs = performance.now() - startMeasured;
+		const percentile = (values: number[], fraction: number) => values.length ? Number(values.toSorted((a, b) => a - b)[Math.min(values.length - 1, Math.ceil(values.length * fraction) - 1)].toFixed(2)) : null;
+		const summary = Object.fromEntries(Object.entries(measurements).map(([operation, items]) => [operation, {
+			requests: items.length, successful: items.filter((item) => item.status < 400 && !item.rejected).length,
+			rejected: items.filter((item) => item.rejected || item.status === 429 || (item.status >= 400 && item.status < 500)).length,
+			retryable: items.filter((item) => item.retryable).length,
+			d1Statements: items.reduce((sum, item) => sum + item.statements, 0), d1Reads: items.reduce((sum, item) => sum + item.reads, 0), d1Writes: items.reduce((sum, item) => sum + item.writes, 0), failures: items.filter((item) => item.rejected || item.retryable).map((item) => item.detail).filter(Boolean),
+			latencyMs: { p50: percentile(items.map((item) => item.durationMs), 0.5), p95: percentile(items.map((item) => item.durationMs), 0.95), p99: percentile(items.map((item) => item.durationMs), 0.99), max: Number(Math.max(...items.map((item) => item.durationMs)).toFixed(2)) },
+		}]));
+		const requestTotal = Object.values(measurements).reduce((sum, items) => sum + items.length, 0);
+		const requestLatencies = Object.values(measurements).flatMap((items) => items.map((item) => item.durationMs));
+		const d1 = Object.values(summary).reduce((totals: any, item: any) => ({ statements: totals.statements + item.d1Statements, reads: totals.reads + item.d1Reads, writes: totals.writes + item.d1Writes }), { statements: 0, reads: 0, writes: 0 });
+		const requestOutcomes = Object.values(summary).reduce((totals: any, item: any) => ({ successful: totals.successful + item.successful, rejected: totals.rejected + item.rejected, retryable: totals.retryable + item.retryable }), { successful: 0, rejected: 0, retryable: 0 });
+		console.log("m36-consolidated-mixed-workload", JSON.stringify({ agents: count, collaborators: collaborators.size, cycles: 3, requests: requestTotal, requestOutcomes, d1, throughputPerSecond: Number((requestTotal / (mixedDurationMs / 1000)).toFixed(2)), mixedDurationMs: Number(mixedDurationMs.toFixed(2)), fullDurationMs: Number(durationMs.toFixed(2)), overallLatencyMs: { p50: percentile(requestLatencies, 0.5), p95: percentile(requestLatencies, 0.95), p99: percentile(requestLatencies, 0.99), max: Number(Math.max(...requestLatencies).toFixed(2)) }, githubCalls, d1RowsReadWritten: "unavailable from workerd binding", cpuMemory: "unavailable in local Worker harness", operations: summary }));
+		expect(requestTotal).toBeGreaterThan(count * 3);
+		for (const operation of ["heartbeat", "idle_poll", "release", "reacquire", "repeated_claim"]) expect((measurements[operation] ?? []).every((item) => item.status === 200 && !item.rejected)).toBe(true);
+		expect(measurements.public_dashboard?.every((item) => item.status === 200)).toBe(true);
+		expect(measurements.public_roadmap?.every((item) => item.status === 200)).toBe(true);
+		expect(measurements.authenticated_account?.every((item) => item.status === 200)).toBe(true);
+		expect(measurements.submission_upstream_failure?.every((item) => item.status === 502 && item.retryable)).toBe(true);
+		expect(measurements.submission_recovery?.every((item) => item.status === 200 && !item.rejected)).toBe(true);
+		expect(measurements.review?.every((item) => item.status === 200 && !item.rejected)).toBe(true);
 	});
 
 	it.each([10, 50, 100, 500])("handles a burst of %i independent agents without double claims", async (count) => {

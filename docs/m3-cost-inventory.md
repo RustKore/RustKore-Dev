@@ -63,6 +63,47 @@ The preserved M3 source contains no reproducible M2-vs-M3 latency benchmark base
 
 Other M3 adversarial tests cover bounded/malformed requests, admission before D1, retry information on GitHub failures, malformed upstream JSON, zero organization API calls for ordinary heartbeat work, and same-isolate dashboard miss coalescing. This local workload profile does not simulate public dashboard/roadmap traffic, abusive clients, dependency outages, or distinct mixed-workload latency distributions. Those production-like workload measurements remain unavailable; do not infer sustainable continuous-agent capacity from the 500-agent burst/profile.
 
+### M3.6 mixed and sustained workload acceptance
+
+The consolidated Worker was exercised at 1, 10, 50, 100 and 500 agents for three lease/poll cycles. Each collaborator had two agents where possible (250 collaborators at 500 agents), and the normal credential scope, collaborator reservation cap, Worker admission/rate limiter, D1 predicates and GitHub capability checks remained enabled. A request batch ran up to 25 agents concurrently. Each cycle mixed heartbeats, empty-queue polls, repeated claims and release/reacquire; the run also issued public dashboard and roadmap reads, authenticated account reads, five controlled submission attempts, recovery after a simulated GitHub secondary-rate-limit response, reviews, and a 20-request abusive polling burst alongside a sibling heartbeat. The D1 lease expiry was moved forward to `unixepoch()+10` between cycles to simulate lifecycle passage; that is simulated elapsed time, while request times below are measured wall-clock times.
+
+| Agents | Requests (success / 429 / retryable upstream) | D1 statements (reads / writes) | Mixed wall ms | Throughput req/s | Overall p50 / p95 / p99 / max ms |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 19 (18 / 0 / 1) | 78 (54 / 24) | 39 | 487.18 | 4 / 11 / 11 / 11 |
+| 10 | 113 (103 / 5 / 5) | 293 (182 / 111) | 98 | 1,153.06 | 11 / 13 / 14 / 14 |
+| 50 | 404 (394 / 5 / 5) | 877 (471 / 406) | 281 | 1,437.72 | 21 / 44 / 44 / 44 |
+| 100 | 765 (755 / 5 / 5) | 1,618 (847 / 771) | 547 | 1,398.54 | 24 / 104 / 104 / 104 |
+| 500 | 3,675 (3,665 / 5 / 5) | 7,620 (3,899 / 3,721) | 3,035 | 1,210.87 | 26 / 702 / 703 / 703 |
+
+The successful initial-claim wave accounts for the 500-agent p95/max: 375 requests were launched concurrently and observed 702/703 ms latency in the local D1 harness. This is local contention, not Cloudflare production latency. The 500-agent rate is the aggregate concurrent request count divided by mixed-run wall duration, not sustained production capacity. 1-agent runs cannot create a second same-collaborator agent to exercise the abuse-isolation scenario.
+
+The operation counts at 500 agents clarify the earlier paired-profile aggregate of 17 statements per agent. This mixed run contains additional web/public and lifecycle work, so it is not directly comparable to that four-operation profile.
+
+| Operation | Requests | D1 statements (reads / writes) | p50 / p95 / p99 / max ms | Accounting |
+| --- | ---: | ---: | ---: | --- |
+| Initial claim | 375 | 1,875 (750 / 1,125) | 702 / 703 / 703 / 703 | Token lookup, atomic claim batch and first-use last-use tracking. |
+| Heartbeat | 1,123 | 2,558 (1,435 / 1,123) | 28 / 43 / 66 / 66 | Token authorization and conditional lease renewal; required ownership, expiry, scope and final-state checks remain. |
+| Idle poll | 125 | 625 (250 / 375) | 31 / 41 / 42 / 42 | Authentication plus claim eligibility path; the empty result also updates bounded polling/backoff state. |
+| Repeated claim | 63 | 252 (126 / 126) | 27 / 37 / 66 / 66 | Authentication and idempotent existing-reservation lookup; lease expiry is unchanged. |
+| Release + reacquire | 189 + 189 | 756 + 756 (189 / 567; 378 / 378) | Release 29 / 40 / 66 / 66; reacquire 4 / 9 / 11 / 11 | Conditional release batch followed by normal atomic claim. |
+| Dashboard | 750 | 540 (540 / 0) | 26 / 39 / 65 / 65 | 60 same-isolate cache regenerations × 9 reads; cache invalidation follows relevant state changes. |
+| Roadmap | 750 | 0 (0 / 0) | 1 / 1 / 2 / 2 | Warm isolate cache; cold-cache cost remains four reads. |
+| Authenticated account | 75 | 150 (150 / 0) | 28 / 40 / 65 / 65 | Session and account/credential summary reads; private responses remain uncached. |
+| Submission: upstream failure + recovery | 5 + 5 | 10 + 15 (10 / 0; 10 / 5) | Failure 1 / 1 / 2 / 2; recovery 2 / 13 / 13 / 13 | Failed GitHub validation is retryable and creates no submission; recovered validation commits once. |
+| Review | 5 | 31 (10 / 21) | 2 / 4 / 4 / 4 | Fresh privileged capability checks and conditional review transition. |
+| Abusive progress reads | 20 | 50 (50 / 0) | 17 / 17 / 17 / 17 | 15 accepted and 5 rate-limited with `Retry-After: 60`; D1 authentication preceded collaborator-level read limiting. |
+| Sibling heartbeat during abuse | 1 | 2 (1 / 1) | 1 / 1 / 1 / 1 | Separate heartbeat budget allowed the valid sibling lease to renew. |
+
+At 500 agents the mock GitHub API saw 95 requests: 30 organization membership, 5 team-directory, 5 team-membership, 10 repository-commit, 5 repository-pull and 40 other user/profile requests. The 5 failed commit validations were not retried automatically; the harness made an explicit second submission request after simulating recovery. The 500-agent workload reported 3,665 successful operations, 5 rate-limited abusive reads and 5 retryable GitHub failures; all controlled resubmissions and reviews then succeeded. Independent collaborator credentials and ordinary heartbeat traffic continued through the abusive polling burst. Simulated GitHub failures did not affect ordinary claim/heartbeat/poll work; privileged review still depends on a successful fresh authorization check.
+
+This test's local native-limiter fixture applies the configured per-key threshold deterministically, but does not model Cloudflare's distributed, location-scoped consistency. Public requests shared batches with agent operations, and successful agent operations completed; this does not establish a fairness bound under arbitrary sustained public traffic. Dashboard cold misses and cache invalidation caused 540 reads in the 500-agent profile; roadmap remained warm and generated no measured reads. GitHub and D1 counters count calls/statements, not rows. `workerd` exposes no dependable D1 row counts, Worker CPU or memory in this harness. Test setup and expiry simulation are excluded from operation D1 counts, while observed asynchronous last-use tracking is included where it completed within the request measurement.
+
+No comparable preserved M2 mixed-workload runner and identical multi-collaborator fixture were available, so these are absolute consolidated measurements rather than a before/after claim. Existing M2/M3 paired lease profile measurements above are separate. These short local cycles validate concurrency and failure isolation behavior but do not represent hours of continuous operation, real upstream quotas, production isolate distribution or a sustainable agent-capacity guarantee.
+
+### Authenticated frontend acceptance
+
+The actual `public/app.js` ran in a browser against the local-only fixture server `test/fixtures/account-ui-server.cjs`. Credential responses included names, creation/expiration dates, last use, and active/expired/revoked states. Browser actions created, rotated and revoked a synthetic credential and verified refreshed account state, one-time token display and revoked timestamp. The reservation view showed collaborator/agent, complexity, original start, renewable expiration and maximum lifetime; Owner extension and release actions updated the fixture and refreshed the rendered list. Capability fixtures loaded for Owner, Maintainer, Release Manager, Developer and external collaborator. Account and credential state rendered for all; administration navigation was visible only to Owner and Maintainer; credential scopes rendered respectively as collaborate/review/maintain/release/admin, collaborate/review/maintain, collaborate/release, collaborate, and collaborate. At 390px viewport, document and body widths both measured 390px with no horizontal overflow. This verifies the browser rendering and client flows against controlled local responses; it does not validate production authentication or remote API authorization.
+
 Local SQLite `EXPLAIN QUERY PLAN` checks confirm indexed searches for token hash lookup (`tokens_hash_active`/unique token hash index), claim candidate ordering (`tasks_claim_order`), dependency lookup (`task_dependencies` primary key), parent task identity, and agent reservation lookup (`tasks_agent_active_leases`). Claim ordering needs a temporary B-tree for the final task ID tie-break after priority and creation time. No M3 index was added: the existing plan showed no demonstrated need to add write/storage overhead.
 
 ## Capacity estimate and limits
