@@ -15,6 +15,7 @@ import featureRoadmapMigration from "../migrations/0011_feature_roadmap.sql?raw"
 import refinedRoadmapMigration from "../migrations/0012_feature_roadmap_refined_catalog.sql?raw";
 import releaseAcceptanceMigration from "../migrations/0013_release_acceptance_status.sql?raw";
 import organizationAuthorizationMigration from "../migrations/0014_github_organization_authorization.sql?raw";
+import reservationContributionIntegrityMigration from "../migrations/0015_reservation_contribution_integrity.sql?raw";
 import roadmapCatalogFixture from "./fixtures/feature-roadmap-import.json";
 import roadmapMigrationReference from "./fixtures/feature-roadmap-migration-reference.json";
 
@@ -58,7 +59,7 @@ const runtimeEnv = { ...(env as any), GITHUB_REPOSITORY: "RustKore/RustKore", GI
   if (!team || (!organizationTeams.get(login)?.has(team.name) && !pendingTeams.get(login)?.has(team.name))) return new Response("{}", { status: 404 });
   return new Response(JSON.stringify({ url: `https://api.github.com/teams/${teamId}/memberships/${login}`, role: "member", state: pendingTeams.get(login)?.has(team.name) ? "pending" : "active" }), { status: 200 });
  }
- if (url.pathname.includes("/pulls/")) return new Response(JSON.stringify({ user: { id: pullAuthors.get(Number(value)) ?? Number(value) }, base: { repo: { id: 1472554035, full_name: "RustKore/RustKore" } }, head: { sha: githubHeadSha ?? pullHeads.get(Number(value)) ?? "" }, merged: true, merge_commit_sha: "f".repeat(40), ...githubPullOverrides }), { status: 200 });
+ if (url.pathname.includes("/pulls/")) return new Response(JSON.stringify({ user: { id: pullAuthors.get(Number(value)) ?? Number(value) }, base: { ref: "main", repo: { id: 1472554035, full_name: "RustKore/RustKore" } }, head: { sha: githubHeadSha ?? pullHeads.get(Number(value)) ?? "" }, merged: true, merge_commit_sha: "f".repeat(40), ...githubPullOverrides }), { status: 200 });
  return new Response(JSON.stringify({ sha: value, author: { id: commitOwners.get(value.toLowerCase()) ?? 1 } }), { status: 200 });
 } } };
 orgMemberships.set("test-admin", "admin");
@@ -152,6 +153,7 @@ beforeAll(async () => {
 		{ name: "0012_feature_roadmap_refined_catalog.sql", queries: migrationQueries(refinedRoadmapMigration) },
 		{ name: "0013_release_acceptance_status.sql", queries: migrationQueries(releaseAcceptanceMigration) },
 		{ name: "0014_github_organization_authorization.sql", queries: migrationQueries(organizationAuthorizationMigration) },
+		{ name: "0015_reservation_contribution_integrity.sql", queries: migrationQueries(reservationContributionIntegrityMigration) },
 	]);
 	const collaboratorId = crypto.randomUUID(), tokenId = crypto.randomUUID();
 	adminToken = `local-admin-token-${crypto.randomUUID()}`;
@@ -164,11 +166,33 @@ beforeAll(async () => {
 });
 
 describe("RustKore coordinator and stateless MCP", () => {
+	it("normalizes legacy and canonical PR URLs while allowing only rejected same-task revision replacement", async () => {
+		const collaboratorId = crypto.randomUUID(), agentId = crypto.randomUUID(), taskId = crypto.randomUUID(), otherTaskId = crypto.randomUUID();
+		await db.batch([
+			db.prepare("INSERT INTO collaborators (id,name,created_at) VALUES (?,? ,unixepoch())").bind(collaboratorId, "PR identity fixture"),
+			db.prepare("INSERT INTO agents (id,collaborator_id,name,created_at) VALUES (?,?,?,unixepoch())").bind(agentId, collaboratorId, "PR identity agent"),
+			db.prepare("INSERT INTO tasks (id,title,description,acceptance_criteria,created_by,created_at,updated_at) VALUES (?,?,?,?,?,unixepoch(),unixepoch())")
+				.bind(taskId, "Rejected revision task", "fixture", "fixture", collaboratorId),
+			db.prepare("INSERT INTO tasks (id,title,description,acceptance_criteria,created_by,created_at,updated_at) VALUES (?,?,?,?,?,unixepoch(),unixepoch())")
+				.bind(otherTaskId, "Unrelated task", "fixture", "fixture", collaboratorId),
+		]);
+		const legacyPr = "https://github.com/boscv/RustKore/pull/773001";
+		await db.prepare("INSERT INTO submissions (id,task_id,agent_id,commit_sha,pull_request_url,summary,status,created_at) VALUES (?,?,?,?,?,?,'rejected',unixepoch())")
+			.bind(crypto.randomUUID(), taskId, agentId, "1".repeat(40), legacyPr, "original rejected revision").run();
+		await db.prepare("INSERT INTO submissions (id,task_id,agent_id,commit_sha,pull_request_url,summary,status,created_at) VALUES (?,?,?,?,?,?,'rejected',unixepoch())")
+			.bind(crypto.randomUUID(), taskId, agentId, "2".repeat(40), "https://github.com/RustKore/RustKore/pull/773001", "corrected rejected revision").run();
+		await expect(db.prepare("INSERT INTO submissions (id,task_id,agent_id,commit_sha,pull_request_url,summary,status,created_at) VALUES (?,?,?,?,?,?,'rejected',unixepoch())")
+			.bind(crypto.randomUUID(), otherTaskId, agentId, "3".repeat(40), legacyPr, "cross-task PR reuse").run()).rejects.toThrow(/pull request already belongs/i);
+		await expect(db.prepare("INSERT INTO submissions (id,task_id,agent_id,commit_sha,pull_request_url,summary,status,created_at) VALUES (?,?,?,?,?,?,'rejected',unixepoch())")
+			.bind(crypto.randomUUID(), taskId, agentId, "2".repeat(40), "https://github.com/RustKore/RustKore/pull/773002", "duplicate commit").run()).rejects.toThrow(/commit has already been submitted/i);
+	});
+
 	it("rejects repository identity, base repository, and commit SHA mismatches before creating submissions", async () => {
 		const owner = await credential("Repository identity adversary", "collaborator", "repository-identity-adversary");
 		const cases: Array<{ label: string; env?: any; override?: Record<string, unknown>; shaOverride?: string; pullUrl?: string }> = [
 			{ label: "platform PR URL", pullUrl: "https://github.com/RustKore/RustKore-Dev/pull/99000" },
 			{ label: "platform repository", override: { base: { repo: { id: 1472413946, full_name: "RustKore/RustKore-Dev" } } } },
+			{ label: "non-main target branch", override: { base: { ref: "develop", repo: { id: 1472554035, full_name: "RustKore/RustKore" } } } },
 			{ label: "wrong repository ID", override: { base: { repo: { id: 1472413946, full_name: "RustKore/RustKore" } } } },
 			{ label: "wrong repository name", override: { base: { repo: { id: 1472554035, full_name: "RustKore/RustKore-Dev" } } } },
 			{ label: "missing repository ID in response", override: { base: { repo: { full_name: "RustKore/RustKore" } } } },
@@ -189,8 +213,9 @@ describe("RustKore coordinator and stateless MCP", () => {
 	});
 
 	it("validates and normalizes old-owner pull request URLs against the immutable software repository ID", async () => {
+		await db.prepare("UPDATE tasks SET status='accepted',assignee_agent_id=NULL,lease_id=NULL,lease_until=NULL WHERE status IN ('open','claimed','submitted')").run();
 		const contributor = await credential("Legacy URL contribution", "collaborator", "legacy-url-agent");
-		const task = await addTask("Legacy URL compatibility"), claim = await tool(contributor.token, "claim_task");
+		const task = await addTask("Legacy URL compatibility", 100), claim = await tool(contributor.token, "claim_task");
 		const oldUrl = contributor.pullRequestUrl.replace("RustKore/RustKore", "boscv/RustKore");
 		const submitted = await tool(contributor.token, "submit_task", { taskId: task.id, leaseId: claim.output.task.leaseId, commitSha: contributor.commitSha, pullRequestUrl: oldUrl, summary: "legacy stored link" });
 		expect(submitted.body.result.isError).not.toBe(true);
@@ -222,10 +247,11 @@ describe("RustKore coordinator and stateless MCP", () => {
 			body: JSON.stringify({ jsonrpc: "2.0", id: 3, method: "initialize", params: { protocolVersion: "1900-01-01" } }),
 		}), runtimeEnv as any);
 		expect((await json<any>(unsupported)).error.code).toBe(-32022);
+		await db.prepare("UPDATE tasks SET status='accepted',assignee_agent_id=NULL,lease_id=NULL,lease_until=NULL WHERE status IN ('open','claimed','submitted')").run();
 		const contributor = await credential("Commit validator", "collaborator", "commit-validator");
-		const task = await addTask("invalid commit blocked");
+		const task = await addTask("invalid commit blocked", 100);
 		const claim = await tool(contributor.token, "claim_task");
-		const invalid = await tool(contributor.token, "submit_task", { taskId: task.id, leaseId: claim.output.task.leaseId, commitSha: "not-a-real-sha", summary: "spoof" });
+		const invalid = await tool(contributor.token, "submit_task", { taskId: task.id, leaseId: claim.output.task.leaseId, commitSha: "not-a-real-sha", pullRequestUrl: contributor.pullRequestUrl, summary: "spoof" });
 		expect(invalid.body.result.isError).toBe(true);
 		expect((await db.prepare("SELECT COUNT(*) AS n FROM submissions WHERE task_id=?").bind(task.id).first<any>()).n).toBe(0);
 		pullAuthors.set(contributor.githubUserId, contributor.githubUserId + 1);
@@ -584,6 +610,24 @@ describe("RustKore coordinator and stateless MCP", () => {
 		expect(secondTask.output.status).toBe("accepted");
 	});
 
+	it("makes concurrent repeated claims by one agent idempotent without renewing or taking a second task", async () => {
+		const client = await credential("Idempotent claim client", "collaborator", "idempotent-agent");
+		const firstTask = await addTask("Idempotent claim first", 100), secondTask = await addTask("Idempotent claim second", 90);
+		const claims = await Promise.all([tool(client.token, "claim_task"), tool(client.token, "claim_task")]);
+		expect(claims.every((result) => result.body.result.isError !== true)).toBe(true);
+		expect(claims[0].output.task.id).toBe(firstTask.id);
+		expect(claims[1].output.task.id).toBe(firstTask.id);
+		expect(claims[0].output.task.leaseId).toBe(claims[1].output.task.leaseId);
+		expect(claims.filter((result) => result.output.alreadyReserved)).toHaveLength(1);
+		const leaseUntil = Number((await db.prepare("SELECT lease_until FROM tasks WHERE id=?").bind(firstTask.id).first<any>()).lease_until);
+		const repeat = await tool(client.token, "claim_task");
+		expect(repeat.output.task.id).toBe(firstTask.id);
+		expect(repeat.output.task.leaseId).toBe(claims[0].output.task.leaseId);
+		expect(Number((await db.prepare("SELECT lease_until FROM tasks WHERE id=?").bind(firstTask.id).first<any>()).lease_until)).toBe(leaseUntil);
+		expect((await db.prepare("SELECT status FROM tasks WHERE id=?").bind(secondTask.id).first<any>()).status).toBe("open");
+		expect((await db.prepare("SELECT COUNT(*) AS n FROM tasks WHERE assignee_agent_id=? AND status='claimed' AND lease_until>unixepoch()").bind(client.agentId).first<any>()).n).toBe(1);
+	});
+
 	it("recovers an abandoned lease and rejects expired or foreign leases", async () => {
 		const first = await credential("Abandoner", "collaborator", "abandoned-agent");
 		const second = await credential("Recovery worker", "collaborator", "recovery-agent");
@@ -614,12 +658,21 @@ describe("RustKore coordinator and stateless MCP", () => {
 		expect(next.output.tasks.some((item: any) => item.id === child.id)).toBe(true);
 		const claim = await tool(client.token, "claim_task");
 		expect(claim.output.task.id).toBe(parent.id);
+		await tool(client.token, "release_task", { taskId: parent.id, leaseId: claim.output.task.leaseId });
+		await db.prepare("UPDATE tasks SET status='accepted' WHERE id=?").bind(parent.id).run();
 		const blocked = await tool(client.token, "claim_task", { backoffAttempt: 1 });
 		expect(blocked.output.task).toBeNull();
 		expect(blocked.output.retryAfterSeconds).toBeGreaterThanOrEqual(2);
 		expect(blocked.output.retryAfterSeconds).toBeLessThanOrEqual(3);
 		expect(blocked.output.nextBackoffAttempt).toBe(2);
-		await tool(client.token, "release_task", { taskId: parent.id, leaseId: claim.output.task.leaseId });
+		const parentSubmissionId = crypto.randomUUID(), mergeSha = "d".repeat(40);
+		await db.prepare("INSERT INTO submissions (id,task_id,agent_id,commit_sha,pull_request_url,summary,status,created_at) VALUES (?,?,?,?,?,?,'accepted',unixepoch())")
+			.bind(parentSubmissionId, parent.id, client.agentId, "c".repeat(40), "https://github.com/RustKore/RustKore/pull/773100", "verified dependency fixture").run();
+		const ownerId = (await db.prepare("SELECT id FROM collaborators WHERE github_login='test-admin'").first<any>()).id;
+		await db.prepare("INSERT INTO integrations (id,task_id,submission_id,submitted_commit_sha,merge_commit_sha,integrated_by,integrated_at) VALUES (?,?,?,?,?,?,unixepoch())")
+			.bind(crypto.randomUUID(), parent.id, parentSubmissionId, "c".repeat(40), mergeSha, ownerId).run();
+		const childClaim = await tool(client.token, "claim_task");
+		expect(childClaim.output.task.id).toBe(child.id);
 		const cycle = await request(`/admin/tasks/${parent.id}`, "PATCH", adminToken, { dependencies: [child.id] });
 		expect(cycle.status).toBe(409);
 		const activity = await tool(client.token, "get_activity", { taskId: parent.id });
