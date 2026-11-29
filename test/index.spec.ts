@@ -179,7 +179,7 @@ function instrumentDatabase(database: D1Database, counts: { statements: number; 
 function migrationQueries(source: string) {
 	const queries: string[] = []; let pending = "", inTrigger = false;
 	for (const line of source.split(/\r?\n/)) {
-		if (!pending.trim() && /^\s*CREATE TRIGGER/i.test(line)) inTrigger = true;
+		if (/^\s*CREATE TRIGGER/i.test(line) && pending.split(/\r?\n/).every((part) => !part.trim() || part.trimStart().startsWith("--"))) inTrigger = true;
 		pending += `${line}\n`;
 		if ((inTrigger && /^\s*END;\s*$/.test(line)) || (!inTrigger && /;\s*$/.test(line))) { queries.push(pending.trim().replace(/;\s*$/, "")); pending = ""; inTrigger = false; }
 	}
@@ -221,6 +221,55 @@ beforeAll(async () => {
 });
 
 describe("RustKore coordinator and stateless MCP", () => {
+	it("bounds legacy Worker credential and lease writes on the post-0016 schema", async () => {
+		const target = await credential("Legacy schema compatibility", "collaborator", "legacy-schema-agent");
+		const adminTokenId = crypto.randomUUID(), revokedTokenId = crypto.randomUUID();
+		await db.batch([
+			db.prepare("INSERT INTO tokens (id,token_hash,role,collaborator_id,agent_id,created_at) VALUES (?,?,'admin',?,NULL,unixepoch())")
+				.bind(adminTokenId, "a".repeat(64), target.collaboratorId),
+			db.prepare("INSERT INTO tokens (id,token_hash,role,collaborator_id,agent_id,created_at,revoked_at) VALUES (?,?,'reviewer',?,NULL,unixepoch(),unixepoch())")
+				.bind(revokedTokenId, "b".repeat(64), target.collaboratorId),
+		]);
+		const legacyAdmin = await db.prepare("SELECT credential_scope AS scope,expires_at-created_at AS lifetime,revoked_at AS revokedAt,(expires_at IS NULL OR expires_at>unixepoch()) AS accepted FROM tokens WHERE id=?")
+			.bind(adminTokenId).first<any>();
+		expect(legacyAdmin).toMatchObject({ scope: "admin", lifetime: 604800, revokedAt: null, accepted: 1 });
+		const revoked = await db.prepare("SELECT expires_at AS expiresAt,revoked_at AS revokedAt FROM tokens WHERE id=?").bind(revokedTokenId).first<any>();
+		expect(revoked.revokedAt).not.toBeNull();
+		expect(revoked.expiresAt).toBeNull();
+
+		const task = await addTask("Legacy schema lease compatibility", 100);
+		await db.prepare("UPDATE tasks SET complexity='small' WHERE id=?").bind(task.id).run();
+		const legacyLeaseId = `legacy-${crypto.randomUUID()}`;
+		await db.prepare(`UPDATE tasks SET status='claimed',assignee_agent_id=?,lease_id=?,lease_until=unixepoch()+600,updated_at=unixepoch()
+			WHERE id=? AND status='open'`).bind(target.agentId, legacyLeaseId, task.id).run();
+		let lease = await db.prepare("SELECT lease_until AS leaseUntil,lease_started_at AS startedAt,lease_max_until AS maxUntil FROM tasks WHERE id=?")
+			.bind(task.id).first<any>();
+		expect(Number(lease.startedAt)).toBeGreaterThan(0);
+		expect(Number(lease.maxUntil) - Number(lease.startedAt)).toBe(86400);
+
+		// Model a legacy heartbeat near the maximum; the trigger must cap its write.
+		await db.prepare("UPDATE tasks SET lease_max_until=unixepoch()+5 WHERE id=?").bind(task.id).run();
+		await db.prepare("UPDATE tasks SET lease_until=unixepoch()+600,updated_at=unixepoch() WHERE id=? AND status='claimed' AND lease_id=? AND lease_until>unixepoch()")
+			.bind(task.id, legacyLeaseId).run();
+		lease = await db.prepare("SELECT lease_until AS leaseUntil,lease_started_at AS startedAt,lease_max_until AS maxUntil FROM tasks WHERE id=?")
+			.bind(task.id).first<any>();
+		expect(lease.leaseUntil).toBe(lease.maxUntil);
+
+		const previousStart = Number(lease.startedAt), replacementLeaseId = `legacy-${crypto.randomUUID()}`;
+		await db.prepare("UPDATE tasks SET lease_until=unixepoch()-1 WHERE id=? AND status='claimed' AND lease_id=?").bind(task.id, legacyLeaseId).run();
+		await db.prepare(`UPDATE tasks SET lease_id=?,lease_until=unixepoch()+600,updated_at=unixepoch()
+			WHERE id=? AND status='claimed' AND lease_until<=unixepoch()`).bind(replacementLeaseId, task.id).run();
+		lease = await db.prepare("SELECT lease_until AS leaseUntil,lease_started_at AS startedAt,lease_max_until AS maxUntil FROM tasks WHERE id=?")
+			.bind(task.id).first<any>();
+		expect(Number(lease.startedAt)).toBeGreaterThanOrEqual(previousStart);
+		expect(Number(lease.maxUntil) - Number(lease.startedAt)).toBe(86400);
+
+		await db.prepare("UPDATE tasks SET status='open',assignee_agent_id=NULL,lease_id=NULL,lease_until=NULL,updated_at=unixepoch() WHERE id=? AND status='claimed' AND lease_id=?")
+			.bind(task.id, replacementLeaseId).run();
+		lease = await db.prepare("SELECT lease_started_at AS startedAt,lease_max_until AS maxUntil FROM tasks WHERE id=?").bind(task.id).first<any>();
+		expect(lease).toEqual({ startedAt: null, maxUntil: null });
+	});
+
 	it("rechecks revocation, suspension and administrative release after asynchronous GitHub validation", async () => {
 		const submitAfter = async (label: string, intervene: (target: any, taskId: string, leaseId: string, session: { cookie: string; csrf: string }) => Promise<void>) => {
 			await db.prepare("UPDATE tasks SET status='accepted',assignee_agent_id=NULL,lease_id=NULL,lease_until=NULL,lease_started_at=NULL,lease_max_until=NULL WHERE status IN ('open','claimed')").run();
