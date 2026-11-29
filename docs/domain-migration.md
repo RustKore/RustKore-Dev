@@ -57,13 +57,6 @@ The existing production MCP credential returned HTTP 200 for `tools/list` and th
 
 The full mutation sequence was exercised locally through the canonical `/mcp` request URL with an isolated Vitest D1 database, a test-only credential, and mocked GitHub PR verification. One synthetic local task exercised claim → heartbeat → release; a second exercised claim → heartbeat → submission. The submitted row existed only in the isolated test database. Release and submission are alternative terminal paths for a task, so the test does not try to release a task after it has been submitted. The production MCP token and D1 were not changed by this validation.
 
-## Rollback
+## Recovery after the baseline migrations
 
-Rollback is a code/configuration deployment, not a database restore:
-
-1. Keep both domain bindings and both OAuth callback entries in place.
-2. Set `GITHUB_OAUTH_CALLBACK_URL` in `wrangler.jsonc` and the active Worker configuration back to `https://rustkore.boscv.workers.dev/auth/callback`, then deploy the previous known-good Worker version or the reverted code.
-3. If reverting code through Git, retain `routes: [{ "pattern": "rustkore.dev", "custom_domain": true }]`, `workers_dev: true`, and `preview_urls: false` so rollback does not detach the canonical domain, disable the legacy host, or reopen public Version URLs.
-4. Verify `/health` on both hostnames and start one OAuth login on the legacy hostname. Keep both callback URLs registered until the migration is intentionally retired.
-
-Do not restore or rewrite D1. This migration does not change D1 rows, sessions, token hashes/scopes, task leases, submissions, or contribution history.
+The earlier domain-only rollback instructions applied before migrations 0015 and 0016. Once 0016 is applied, do not deploy an earlier Worker automatically, even if it accepts the new schema. The previous authentication code does not check credential expiration, and the previous authorization code can use obsolete allowlists. The current production bundle has no proven source SHA and is not a validated rollback target. Keep D1 and both hostnames in the recovery inventory; use the [M4.4.1 runbook](m4-4-1-publication-runbook.md) for forward recovery or fail-closed containment. Full D1 restore or Time Travel requires a separate disaster-recovery decision.

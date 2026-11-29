@@ -38,9 +38,11 @@ Ordinary MCP operations, including claims, reads, and heartbeats, authenticate l
 
 The Cloudflare secret used for GitHub API calls is the existing `GITHUB_API_TOKEN`, with organization Members read access and the existing repository Contents, Pull requests, and Metadata read access. Do not add write, administration, or OAuth user scopes. Preserve the existing `GITHUB_OAUTH_CLIENT_ID`, `GITHUB_OAUTH_CLIENT_SECRET`, and `GITHUB_OAUTH_CALLBACK_URL`. The Worker name/domain and OAuth callback remain unchanged by design. Set `GITHUB_REPOSITORY=RustKore/RustKore` and `GITHUB_REPOSITORY_ID=1472554035` as non-secret Worker variables.
 
-The Owner completed authenticated production validation: `/api/me` returned all five capabilities and `teams: ["Organization Owners"]`, and `GET /api/admin/collaborators?limit=1` returned collaborator data. After that confirmation, this cleanup removes `RUSTKORE_ADMIN_GITHUB_IDS` and `RUSTKORE_REVIEWER_GITHUB_IDS` from active Cloudflare/project configuration. The Worker has no legacy allowlist or `reviewer_enabled` authorization fallback. Prior configuration remains available in the earlier Worker deployment and repository history for rollback.
+The Owner completed authenticated production validation: `/api/me` returned all five capabilities and `teams: ["Organization Owners"]`, and `GET /api/admin/collaborators?limit=1` returned collaborator data. After that confirmation, this cleanup removes `RUSTKORE_ADMIN_GITHUB_IDS` and `RUSTKORE_REVIEWER_GITHUB_IDS` from active Cloudflare/project configuration. The Worker has no legacy allowlist or `reviewer_enabled` authorization fallback. Prior configuration remains in deployment and repository history solely for historical analysis; it is not an approved rollback policy after 0016.
 
 ## Migration and rollback
+
+The numbered steps below are a historical record of the completed 0014 rollout. **Do not execute them against the current repository or production database.** The current publication and recovery procedure is [M4.4.1](m4-4-1-publication-runbook.md).
 
 The initial migration and Worker deployment are complete. Before this cleanup, the active Worker version was `cc1efa2f-9429-4e04-b3a8-455ecf223fb5`; the previous pre-migration Worker version is `d2b09e39-9e80-4ae1-9dab-bb3d6bb516cd`. The Owner confirmed the production capabilities before the legacy configuration was removed. The cleanup deployment is `7bf42478-d41b-474d-b447-f204cb04bb9e`.
 
@@ -52,7 +54,7 @@ The initial migration and Worker deployment are complete. Before this cleanup, t
    npx wrangler d1 export rustkore-db --remote --output=/private/tmp/rustkore-deploy-backup/rustkore-db-pre-0014.sql
    ```
 
-   Also save the current `wrangler.jsonc` and record the active Worker deployment version. Keep the current OAuth settings and old allowlist values available for rollback. Treat the SQL export as sensitive data; retain it only in approved protected storage.
+   Also save the current `wrangler.jsonc` and record the active Worker deployment version. Treat the SQL export as sensitive data; retain it only in approved protected storage. Historical allowlists are evidence of the former policy, not rollback credentials to reactivate.
 
 2. Confirm the existing **secret** `GITHUB_API_TOKEN` has Members read access for `RustKore` and the existing repository Contents, Pull requests, and Metadata read permissions. Do not broaden permissions. Use the read-only check below to confirm effective endpoint access and the organization/team identity before deployment.
 
@@ -73,7 +75,7 @@ The initial migration and Worker deployment are complete. Before this cleanup, t
 
 7. After the Owner checks and team-ID mapping pass, remove `RUSTKORE_ADMIN_GITHUB_IDS` and any configured `RUSTKORE_REVIEWER_GITHUB_IDS` from Cloudflare and all active project configuration; then deploy that cleanup configuration. **Completed:** version `7bf42478-d41b-474d-b447-f204cb04bb9e` has no allowlists in its active configuration. The code has no fallback to these values. Do not restore them as an authorization bypass if GitHub is unavailable.
 
-Rollback: use Cloudflare's deployment history to restore the pre-cleanup Worker version `cc1efa2f-9429-4e04-b3a8-455ecf223fb5`. It contains the verified organization authorization code and the previous configuration snapshot; keep the active OAuth settings, PAT, D1, sessions, and token rows intact. To return to the pre-migration implementation instead, the recorded previous version is `d2b09e39-9e80-4ae1-9dab-bb3d6bb516cd`, whose historical configuration included the old repository owner and allowlist. Leave migration `0014` and D1 data in place: the old Worker ignores `credential_scope`, and the canonicalizing trigger is backward-compatible. The compatibility trigger maps legacy `admin` and `reviewer` inserts during a rollback window. Do not import the full backup over the live database for a code rollback, because that would discard newer writes. Restore a database backup only as a separately approved disaster-recovery action after assessing intervening writes.
+Historical rollback instructions above applied to the 0014 rollout only. After 0016, **do not restore** `cc1efa2f-9429-4e04-b3a8-455ecf223fb5`, `d2b09e39-9e80-4ae1-9dab-bb3d6bb516cd`, or any other earlier version automatically. Schema compatibility and the 0016 triggers do not prove equivalent authentication or authorization: the pre-baseline `authenticate()` ignores `expires_at`, and the pre-organization Worker uses historical allowlists or `reviewer_enabled`. An earlier version is eligible only after its actual bundle and configuration have been shown to enforce the baseline's current security guarantees against schema 0016. The currently deployed bundle has no proven Git SHA and is not a validated rollback target. Preserve D1 and recover forward; if that is unavailable, follow the fail-closed containment procedure in [M4.4.1](m4-4-1-publication-runbook.md). Time Travel or full database restore requires an explicit disaster-recovery decision and reconciliation of intervening writes.
 
 ### Non-destructive PAT verification
 
