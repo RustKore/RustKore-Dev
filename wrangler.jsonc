@@ -20,13 +20,21 @@
 	},
 	"observability": {
 		"enabled": true,
-		"head_sampling_rate": 0.05
+		"redact_query_string": true,
+		"logs": {
+			"enabled": true,
+			"invocation_logs": false,
+			"head_sampling_rate": 0.05
+		},
+		"traces": {
+			"enabled": false
+		}
 	},
 	"ratelimits": [
 		{
 			"name": "API_RATE_LIMITER",
 			"namespace_id": "938501",
-			"simple": { "limit": 2400, "period": 60 }
+			"simple": { "limit": 120, "period": 60 }
 		}
 	],
 	"upload_source_maps": true,

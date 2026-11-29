@@ -34,3 +34,15 @@ The Worker code depends on the new columns and trigger, so a code-only rollback 
 Production migration, deployment, OAuth configuration, and credential changes remain pending separate authorization and operational verification.
 
 The endpoint statement inventory, local workload measurements, Cloudflare limits and measurement limitations are recorded in [the M3 cost inventory](m3-cost-inventory.md). It explicitly distinguishes local measurements from production capacity evidence.
+
+## M4.1 continuation notes
+
+The candidate restores the native IP-keyed rate limit to 120 requests per 60 seconds and adds a local shared-IP regression fixture. The fixture establishes a synchronized 65-agent burst can produce legitimate heartbeat 429s and that a 60-second retry can outlive a lease at the latest ordinary heartbeat jitter. This is peak-case local evidence, not a sustained Cloudflare capacity measurement; a later change may split pre-auth IP admission from the already-existing collaborator-keyed authenticated buckets, but must preserve rejection before expensive or unbounded work.
+
+Wrangler Workers Logs remain enabled with 5% head sampling and traces disabled. Query-string redaction is enabled, but invocation logs are disabled because Cloudflare documents automatic request-header capture and the Wrangler schema has no matching sensitive-header redaction option. Sanitized application logs contain only method, pathname, status, duration, and coarse error category/name. Neither observability stream replaces the persistent D1 administrative audit records.
+
+## M4.2 follow-up
+
+- Validate the production GitHub API endpoints used by direct team-membership checks against a real organization and repository, read-only where possible.
+- Confirm returned membership fields (`id`, `login`, `inherited`, and role/state fields) against the API version in use and fail-closed behavior for missing or changed fields.
+- Measure pagination cost and behavior at realistic team sizes, including page boundaries, renamed users, and partial API failures; record request count and latency without changing authorization policy absent evidence.
