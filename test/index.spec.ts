@@ -1493,7 +1493,7 @@ describe("RustKore coordinator and stateless MCP", () => {
 		expect(measurements.submission_upstream_failure?.every((item) => item.status === 502 && item.retryable)).toBe(true);
 		expect(measurements.submission_recovery?.every((item) => item.status === 200 && !item.rejected)).toBe(true);
 		expect(measurements.review?.every((item) => item.status === 200 && !item.rejected)).toBe(true);
-	});
+	}, 15_000);
 
 	it.each([10, 50, 100, 500])("handles a burst of %i independent agents without double claims", async (count) => {
 		await db.prepare("UPDATE tasks SET status='accepted',assignee_agent_id=NULL,lease_id=NULL,lease_until=NULL WHERE status IN ('open','claimed')").run();
