@@ -55,7 +55,8 @@ Migration `0016` is an additive schema change, but the original version was **no
 
 ## Validation commands
 
-- `npm test` — **104/104 passed** (5 files).
+- `npm test` — **104/104 Vitest passed** (5 files), followed by **3/3 Node filesystem regression cases passed**.
+- The Node regressions are deliberately run outside the Cloudflare Vitest runtime, which does not expose host filesystem mode/symlink semantics.
 - `npx tsc --noEmit` — passed.
 - `npm audit --audit-level=moderate` — 0 vulnerabilities.
 - `npx wrangler deploy --dry-run` — passed; no deployment performed.
@@ -76,6 +77,12 @@ No production backup, restore, or migration was performed as part of M4.3. Befor
 
 ## Status and remaining gates
 
-The source changes are limited to the pending `0016` migration's compatibility triggers, one migration-test parser fix, a regression test, and sanitized M4.2/M4.3 evidence. Production D1, Worker deployment, and migration ledger were not changed. CI and CodeQL results for the final published SHA must be recorded after publication.
+The source changes are limited to the pending `0016` migration's compatibility triggers, one migration-test parser fix, regression tests, a race-safe local token-file reader, and sanitized M4.2/M4.3 evidence. Production D1, Worker deployment, and migration ledger were not changed.
+
+## CodeQL follow-up on the published candidate
+
+CodeQL on remote SHA `70049d2694e343310db914898d4920f7c84b207d` reported one new high-severity alert at `scripts/verify-github-organization.mjs:442`: the CLI checked `.dev.vars` with `lstat` and then reopened it by path, leaving a symlink time-of-check/time-of-use window before reading the GitHub token. This is a confirmed local filesystem race in the authenticated verifier. The minimal fix opens with `O_NOFOLLOW`, checks permissions on that open file descriptor, and reads from the same descriptor; it fails closed where `O_NOFOLLOW` is unavailable. The regression covers private regular files, symlink rejection, and broad permissions. No token value is included in test output.
+
+This security follow-up is outside D1 migration behavior but is within the published baseline's security scope. Local checks passed after the fix; a new remote SHA must receive fresh CI and CodeQL results before this report can be considered complete. The previous CodeQL failure remains the result for SHA `70049d2694e343310db914898d4920f7c84b207d`, and must not be treated as cleared by the local fix.
 
 M4.1's independent review and the manual PAT grant confirmation remain separate pre-merge requirements. The deployed Worker bundle SHA remains unknown; validate future rollback against a traceable artifact before treating its bundle as reproduced. Do not interpret this report as a production deployment validation.

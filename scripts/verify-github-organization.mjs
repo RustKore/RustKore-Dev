@@ -1,4 +1,5 @@
-import { lstat, readFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import { open } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 import { githubApiGet } from "./github-api-request.mjs";
 
@@ -433,17 +434,28 @@ function parseEnvFile(source) {
 	return "";
 }
 
-async function tokenFromRestrictedDevVars() {
-	const path = new URL("../.dev.vars", import.meta.url);
+export async function readTokenFromRestrictedFile(path) {
+	let file;
 	try {
-		const metadata = await lstat(path);
-		if (!metadata.isFile() || metadata.isSymbolicLink()) throw new Error(".dev.vars must be a regular, non-symlink file");
+		if (!Number.isInteger(constants.O_NOFOLLOW) || constants.O_NOFOLLOW === 0) {
+			throw new Error("this platform cannot safely open .dev.vars without following symlinks");
+		}
+		file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+		const metadata = await file.stat();
+		if (!metadata.isFile()) throw new Error(".dev.vars must be a regular, non-symlink file");
 		if ((metadata.mode & 0o077) !== 0) throw new Error(".dev.vars permissions are too broad; use chmod 600 .dev.vars");
-		return parseEnvFile(await readFile(path, "utf8"));
+		return parseEnvFile(await file.readFile("utf8"));
 	} catch (error) {
 		if (error?.code === "ENOENT") return "";
+		if (error?.code === "ELOOP") throw new Error(".dev.vars must be a regular, non-symlink file");
 		throw error;
+	} finally {
+		await file?.close();
 	}
+}
+
+async function tokenFromRestrictedDevVars() {
+	return readTokenFromRestrictedFile(new URL("../.dev.vars", import.meta.url));
 }
 
 export async function runCli(env = process.env) {
