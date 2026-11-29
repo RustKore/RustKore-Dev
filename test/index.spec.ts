@@ -1343,7 +1343,7 @@ describe("RustKore coordinator and stateless MCP", () => {
 		const limiter = { async limit({ key, delta = 1 }: { key: string; delta?: number }) {
 			const ts = nowMs(), entry = limitWindows.get(key);
 			if (!entry || ts - entry.start >= 60_000) limitWindows.set(key, { start: ts, count: 0 });
-			const current = limitWindows.get(key)!; current.count += delta; return { success: current.count <= 2400 };
+			const current = limitWindows.get(key)!; current.count += delta; return { success: current.count <= 120 };
 		} };
 		const measure = async (operation: string, action: (requestEnv: any, ip: string) => Promise<{ status: number; retryable?: boolean; rejected?: boolean; detail?: string }>, ip = "198.18.254.1") => {
 			const statements = { statements: 0, reads: 0, writes: 0 }, requestEnv = { ...runtimeEnv, API_RATE_LIMITER: limiter,
