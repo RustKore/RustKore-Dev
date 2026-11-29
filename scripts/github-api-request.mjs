@@ -14,6 +14,7 @@ export function githubApiUrl(path) {
 export function githubApiRequest(path, token) {
 	if (typeof token !== "string" || !token.trim()) throw new TypeError("GitHub API token is required");
 	return new Request(githubApiUrl(path), {
+		method: "GET",
 		headers: {
 			authorization: `Bearer ${token}`,
 			accept: "application/vnd.github+json",

@@ -77,19 +77,22 @@ Rollback: use Cloudflare's deployment history to restore the pre-cleanup Worker 
 
 ### Non-destructive PAT verification
 
-The script `scripts/verify-github-organization.mjs` performs only GitHub `GET` requests. It checks the organization ID, an Owner's stable user ID plus active `admin` membership, all team names/IDs/slugs/visibility/parent fields, the software repository ID, and effective read access to metadata, contents, and pull requests. It prints only identity and authorization metadata, never the PAT. GitHub's `X-Accepted-GitHub-Permissions` header describes the permission required by an endpoint; successful read requests confirm effective read access but do not prove the token lacks unrelated write grants. Confirm the token's configured grant list in GitHub's PAT settings and leave it read-only.
+`scripts/verify-github-organization.mjs` sends only `GET` requests to `api.github.com`, refuses redirects, and prints a sanitized report. The report includes the exact organization/team/repository metadata required by the Worker, membership response fields, direct versus inherited membership, endpoint statuses, required permissions reported by GitHub, call count, page count, latency, and rate-limit counters. It omits user logins and IDs from the identity matrix, response bodies, and all request headers. Exit code `0` means every check passed; `1` means a check failed; `2` means a required identity, permission fact, or API response was inconclusive.
 
-To make the PAT available locally without putting it in chat, logs, or tracked files, create the ignored `.dev.vars` file with restrictive permissions and edit it locally:
+For Owner/Maintainer/Release Manager/Developer samples, set the corresponding optional login variables: `RUSTKORE_OWNER_GITHUB_LOGIN`, `RUSTKORE_MAINTAINER_GITHUB_LOGIN`, `RUSTKORE_RELEASE_MANAGER_GITHUB_LOGIN`, and `RUSTKORE_DEVELOPER_GITHUB_LOGIN`. `RUSTKORE_INHERITED_GITHUB_LOGIN` can name an identity expected to be an active inherited member of Maintainers, to verify that inherited membership is denied the team-derived capability. If no Owner login is supplied, the tool checks the PAT actor and marks the Owner check inconclusive when that actor is not an Owner.
+
+To provide the existing read-only PAT locally without placing it in command history, chat, or tracked files, create the ignored `.dev.vars` with restrictive permissions and edit it locally:
 
 ```sh
-cd /Users/juanbosca/Documents/GitHub/RustKore-DEV
 umask 077
 touch .dev.vars
 chmod 600 .dev.vars
-nano .dev.vars
+${EDITOR:-vi} .dev.vars
 ```
 
-Add `GITHUB_API_TOKEN=<PAT>` and, if the token belongs to a different account than the Owner being checked, `RUSTKORE_OWNER_GITHUB_LOGIN=<owner-login>`. Do not paste the PAT into a command line, chat, or issue. Run `node scripts/verify-github-organization.mjs`; it reads the secret locally without echoing it. Remove the PAT line and delete `.dev.vars` after verification if the file is no longer needed. The PAT must remain the existing read-only token; no write or admin permission is required by this script.
+Add `GITHUB_API_TOKEN=<PAT>` and the identity login variables for samples available to validate. The tool refuses `.dev.vars` if it is a symlink or has group/other permissions. Run `node scripts/verify-github-organization.mjs`; remove the PAT line and file when done. Do not obtain the token from Cloudflare or paste it into a command line. No write or administration permission is needed.
+
+Successful endpoint calls establish effective access to those read endpoints. `X-Accepted-GitHub-Permissions` reports endpoint requirements, not the token's complete grant list. `X-OAuth-Scopes`, when returned, is reported only as scope names for classic tokens. Fine-grained PAT grants are not exposed by these REST responses; inspect the PAT's configured grants in GitHub settings and confirm they are read-only: organization Members read, and repository Contents/Pull requests/Metadata read. Do not add write or administration permissions.
 
 ## External contributions
 

@@ -16,6 +16,7 @@ describe("GitHub verification API request boundary", () => {
 		const request = fetcher.mock.calls[0][0] as unknown as Request;
 		expect(new URL(request.url).origin).toBe("https://api.github.com");
 		expect(request.headers.get("authorization")).toBe("Bearer synthetic-test-token");
+		expect(request.method).toBe("GET");
 		expect(request.redirect).toBe("manual");
 		expect(() => githubApiRequest("https://attacker.test", "synthetic-test-token")).toThrow();
 		await expect(githubApiGet("/user", "synthetic-test-token", async () => new Response(null, { status: 302, headers: { location: "https://attacker.test/collect" } }))).rejects.toThrow("redirect refused");
