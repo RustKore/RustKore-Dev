@@ -143,7 +143,7 @@ async function webRequest(path: string, method: string, session: { cookie: strin
 	}), requestEnv);
 }
 
-function instrumentDatabase(database: D1Database, counts: { statements: number; reads?: number; writes?: number; sql?: Record<string, number> }) {
+function instrumentDatabase(database: D1Database, counts: { statements: number; reads?: number; writes?: number; sql?: Record<string, number> }, virtualClock?: { now: number }) {
 	const statementSql = new WeakMap<object, string>();
 	const note = (sql: string, method: string) => {
 		counts.statements++;
@@ -164,7 +164,10 @@ function instrumentDatabase(database: D1Database, counts: { statements: number; 
 		return wrapped;
 	};
 	return new Proxy(database, { get(target, property) {
-		if (property === "prepare") return (sql: string) => wrapStatement(target.prepare(sql), sql);
+		if (property === "prepare") return (sql: string) => {
+			const effectiveSql = virtualClock ? sql.replace(/\bunixepoch\(\)/g, String(virtualClock.now)) : sql;
+			return wrapStatement(target.prepare(effectiveSql), effectiveSql);
+		};
 		if (property === "batch") return (statements: D1PreparedStatement[]) => {
 			for (const statement of statements) { const sql = statementSql.get(statement as object) ?? ""; note(sql, "batch"); }
 			return target.batch(statements);
@@ -512,16 +515,19 @@ describe("RustKore coordinator and stateless MCP", () => {
 		} finally { log.mockRestore(); random.mockRestore(); }
 	});
 
-	it("models shared-IP bursts for legitimate agents and shows late heartbeat expiry risk at the 120/minute native limit", async () => {
+	it("recovers default leases through shared-IP polling bursts and transient 429s", async () => {
 		await db.prepare("DELETE FROM activity WHERE task_id IN (SELECT id FROM tasks WHERE title LIKE 'Shared IP lease %' OR title='shared-ip test cache invalidation')").run();
 		await db.prepare("DELETE FROM tasks WHERE title LIKE 'Shared IP lease %' OR title='shared-ip test cache invalidation'").run();
 		await db.prepare("UPDATE tasks SET status='accepted',assignee_agent_id=NULL,lease_id=NULL,lease_until=NULL,lease_started_at=NULL,lease_max_until=NULL WHERE status IN ('open','claimed')").run();
-		const counters = new Map<string, number>(), sharedIp = "198.18.120.1";
+		const sharedIp = "198.18.120.1", clock = { now: Number((await db.prepare("SELECT unixepoch() AS now").first<any>()).now) };
+		const counters = new Map<string, { start: number; count: number }>(); let rejectNext = 0;
 		const ownerId = String((await db.prepare("SELECT id FROM collaborators WHERE github_user_id=99999").first<any>()).id);
-		const limiterEnv = { ...runtimeEnv, HEARTBEAT_INTERVAL_SECONDS: "120", LEASE_DURATION_SECONDS: "180", API_RATE_LIMITER: { async limit({ key, delta = 1 }: { key: string; delta?: number }) {
-			const used = counters.get(key) ?? 0;
-			if (used + delta > 120) return { success: false };
-			counters.set(key, used + delta); return { success: true };
+		const counts = { statements: 0 }, limiterEnv = { ...runtimeEnv, rustkore_db: instrumentDatabase(db, counts, clock), API_RATE_LIMITER: { async limit({ key, delta = 1 }: { key: string; delta?: number }) {
+			if (rejectNext) { rejectNext--; return { success: false }; }
+			const entry = counters.get(key);
+			if (!entry || clock.now - entry.start >= 60) counters.set(key, { start: clock.now, count: 0 });
+			const current = counters.get(key)!; if (current.count + delta > 120) return { success: false };
+			current.count += delta; return { success: true };
 		} } };
 		const agents: { token: string; agentId: string; taskId: string; leaseId?: string }[] = [], inserts: D1PreparedStatement[] = [];
 		for (let index = 0; index < 65; index++) {
@@ -536,40 +542,146 @@ describe("RustKore coordinator and stateless MCP", () => {
 			agents.push({ token: raw, agentId, taskId });
 		}
 		for (let offset = 0; offset < inserts.length; offset += 100) await db.batch(inserts.slice(offset, offset + 100));
-		const claims = await Promise.all(agents.map(agent => tool(agent.token, "claim_task", {}, 1, limiterEnv, sharedIp)));
-		expect(claims.every(claim => claim.response.status === 200 && claim.output.task)).toBe(true);
-		agents.forEach((agent, index) => { agent.taskId = claims[index].output.task.id; agent.leaseId = claims[index].output.task.leaseId; });
-		const heartbeats = await Promise.all(agents.map(agent => tool(agent.token, "heartbeat", { taskId: agent.taskId, leaseId: agent.leaseId }, 2, limiterEnv, sharedIp)));
-		const accepted = heartbeats.filter(result => result.response.status === 200 && !result.body.result?.isError), limited = heartbeats.filter(result => result.response.status === 429);
-		expect(accepted).toHaveLength(55);
-		expect(limited).toHaveLength(10);
-		expect(limited.every(result => result.response.headers.get("retry-after") === "60")).toBe(true);
-		const idlePoller = await credential("Shared IP idle poller", "collaborator", "shared-ip-idle-poller");
-		const blockedPoll = await tool(idlePoller.token, "claim_task", {}, 3, limiterEnv, sharedIp);
-		expect(blockedPoll.response.status).toBe(429);
-		expect(blockedPoll.response.headers.get("retry-after")).toBe("60");
-		counters.set(`credential-probe:${sharedIp}`, 0); // controlled passage of the native window and Retry-After
-		const poll1 = await tool(idlePoller.token, "claim_task", { backoffAttempt: 0 }, 4, limiterEnv, sharedIp);
-		const poll2 = await tool(idlePoller.token, "claim_task", { backoffAttempt: 1 }, 5, limiterEnv, sharedIp);
-		const poll3 = await tool(idlePoller.token, "claim_task", { backoffAttempt: 2 }, 6, limiterEnv, sharedIp);
-		expect(poll1.output).toMatchObject({ task: null, reason: "queue_empty", retryAfterSeconds: 1, nextBackoffAttempt: 1 });
-		expect(poll2.output.task).toBeNull(); expect(poll2.output.retryAfterSeconds).toBeGreaterThanOrEqual(2); expect(poll2.output.retryAfterSeconds).toBeLessThanOrEqual(3); expect(poll2.output.nextBackoffAttempt).toBe(2);
-		expect(poll3.output.task).toBeNull(); expect(poll3.output.retryAfterSeconds).toBeGreaterThanOrEqual(4); expect(poll3.output.retryAfterSeconds).toBeLessThanOrEqual(7); expect(poll3.output.nextBackoffAttempt).toBe(3);
-		const rejectedAgents = agents.slice(-10);
-		await db.batch(rejectedAgents.map(agent => db.prepare("UPDATE tasks SET lease_until=unixepoch()+48 WHERE id=? AND lease_id=?").bind(agent.taskId, agent.leaseId)));
-		const remaining = await db.prepare("SELECT MIN(lease_until-unixepoch()) AS seconds FROM tasks WHERE id IN (" + rejectedAgents.map(() => "?").join(",") + ")").bind(...rejectedAgents.map(agent => agent.taskId)).first<any>();
-		expect(Number(remaining.seconds)).toBeLessThanOrEqual(48);
-		// At the latest normal heartbeat jitter (132s) plus the limiter's 60s retry, the 180s lease is already expired.
-		expect(132 + 60).toBeGreaterThan(180);
-		await db.batch(rejectedAgents.map(agent => db.prepare("UPDATE tasks SET lease_until=unixepoch()-12 WHERE id=? AND lease_id=?").bind(agent.taskId, agent.leaseId)));
-		counters.set(`credential-probe:${sharedIp}`, 0); // controlled expiry of the native 60-second window
-		const expiredRetries = await Promise.all(rejectedAgents.map(agent => tool(agent.token, "heartbeat", { taskId: agent.taskId, leaseId: agent.leaseId }, 3, limiterEnv, sharedIp)));
-		expect(expiredRetries.every(result => result.response.status === 200 && result.body.result?.isError === true && result.body.result.content[0].text.includes("Lease is missing, expired"))).toBe(true);
+		const pollers = await Promise.all(Array.from({ length: 65 }, (_, index) => credential(`Shared IP idle poller ${index}`, "collaborator", `shared-ip-poller-${index}`)));
+		const stableRandom = vi.spyOn(Math, "random").mockReturnValue(0.5);
+		try {
+			const start = clock.now, claims = await Promise.all(agents.map(agent => tool(agent.token, "claim_task", {}, 1, limiterEnv, sharedIp)));
+			expect(claims.every(claim => claim.response.status === 200 && claim.output.task)).toBe(true);
+			agents.forEach((agent, index) => { agent.taskId = claims[index].output.task.id; agent.leaseId = claims[index].output.task.leaseId; });
+			const leaseRows = await Promise.all(agents.map(agent => db.prepare("SELECT lease_started_at,lease_until,lease_max_until FROM tasks WHERE id=?").bind(agent.taskId).first<any>()));
+			expect(leaseRows.every(row => Number(row.lease_until) - Number(row.lease_started_at) === 600)).toBe(true);
+			const firstRenewalSlack = (interval: number) => 600 - Math.ceil((600 - 300) / interval) * interval;
+			expect(Math.min(...Array.from({ length: 25 }, (_, index) => firstRenewalSlack(108 + index)))).toBe(204);
+			expect(Math.min(...Array.from({ length: 25 }, (_, index) => firstRenewalSlack(108 + index) - 60))).toBe(144);
+			expect(claims.every(claim => claim.output.task.heartbeatIntervalSeconds === 120)).toBe(true);
+
+			clock.now = start + 61;
+			const firstPolls = await Promise.all(pollers.map(poller => tool(poller.token, "claim_task", { backoffAttempt: 0 }, 1, limiterEnv, sharedIp)));
+		expect(firstPolls.every(poll => poll.response.status === 200 && poll.output.reason === "queue_empty" && poll.output.nextBackoffAttempt === 1)).toBe(true);
+			clock.now = start + 62;
+			const secondPolls = await Promise.all(pollers.map(poller => tool(poller.token, "claim_task", { backoffAttempt: firstPolls[0].output.nextBackoffAttempt }, 2, limiterEnv, sharedIp)));
+			expect(secondPolls.filter(poll => poll.response.status === 200)).toHaveLength(55);
+			expect(secondPolls.filter(poll => poll.response.status === 429 && poll.response.headers.get("retry-after") === "60")).toHaveLength(10);
+			clock.now = start + 65;
+			const concurrentPollRetries = await Promise.all(pollers.slice(0, 55).map(poller => tool(poller.token, "claim_task", { backoffAttempt: 2 }, 3, limiterEnv, sharedIp)));
+			expect(concurrentPollRetries.every(poll => poll.response.status === 429)).toBe(true);
+
+			// At t=120 the shared IP window remains full from the polling burst; these valid heartbeats are denied before D1.
+			counts.statements = 0; clock.now = start + 120;
+			const firstHeartbeats = await Promise.all(agents.map(agent => tool(agent.token, "heartbeat", { taskId: agent.taskId, leaseId: agent.leaseId }, 2, limiterEnv, sharedIp)));
+			expect(firstHeartbeats.every(beat => beat.response.status === 429 && beat.response.headers.get("retry-after") === "60")).toBe(true);
+			expect(counts.statements).toBe(0);
+
+			// Pollers honor Retry-After, preserve the last backoff attempt, and continue serially after the window resets.
+			clock.now = start + 125;
+			const pollRecoveries = await Promise.all(pollers.map((poller, index) => tool(poller.token, "claim_task", { backoffAttempt: index < 10 ? 1 : 2 }, 4, limiterEnv, sharedIp)));
+			expect(pollRecoveries.every(poll => poll.response.status === 200 && poll.output.reason === "queue_empty")).toBe(true);
+			expect(pollRecoveries.slice(0, 10).every(poll => poll.output.nextBackoffAttempt === 2)).toBe(true);
+			expect(pollRecoveries.slice(10).every(poll => poll.output.nextBackoffAttempt === 3)).toBe(true);
+
+			clock.now = start + 180;
+			const secondHeartbeats = await Promise.all(agents.map(agent => tool(agent.token, "heartbeat", { taskId: agent.taskId, leaseId: agent.leaseId }, 3, limiterEnv, sharedIp)));
+			expect(secondHeartbeats.filter(beat => beat.response.status === 200 && !beat.body.result?.isError)).toHaveLength(55);
+			expect(secondHeartbeats.filter(beat => beat.response.status === 429 && beat.response.headers.get("retry-after") === "60")).toHaveLength(10);
+			clock.now = start + 240;
+			const delayedHeartbeats = await Promise.all(agents.filter((_, index) => secondHeartbeats[index].response.status === 429).map(agent => tool(agent.token, "heartbeat", { taskId: agent.taskId, leaseId: agent.leaseId }, 4, limiterEnv, sharedIp)));
+			expect(delayedHeartbeats.every(beat => beat.response.status === 200 && !beat.body.result?.isError)).toBe(true);
+
+			// Normal renewal occurs when 600 seconds remaining reaches the 300-second threshold: fixed 120s cadence renews at t=360.
+			clock.now = start + 360; rejectNext = 1;
+			const renewalWave = await Promise.all(agents.map(agent => tool(agent.token, "heartbeat", { taskId: agent.taskId, leaseId: agent.leaseId }, 5, limiterEnv, sharedIp)));
+			const transient = renewalWave.filter(beat => beat.response.status === 429);
+			expect(transient).toHaveLength(1); expect(transient[0].response.headers.get("retry-after")).toBe("60");
+			expect(renewalWave.filter(beat => beat.response.status === 200 && beat.output.renewed)).toHaveLength(64);
+			clock.now = start + 420;
+			const recoveredRenewal = await tool(agents[renewalWave.findIndex(beat => beat.response.status === 429)].token, "heartbeat", {
+				taskId: agents[renewalWave.findIndex(beat => beat.response.status === 429)].taskId,
+				leaseId: agents[renewalWave.findIndex(beat => beat.response.status === 429)].leaseId,
+			}, 6, limiterEnv, sharedIp);
+			expect(recoveredRenewal.response.status).toBe(200);
+			expect(recoveredRenewal.output.renewed).toBe(true);
+			expect(Number(recoveredRenewal.output.leaseUntil)).toBe(start + 1020);
+			const remaining = await db.prepare("SELECT COUNT(*) AS count FROM tasks WHERE id IN (" + agents.map(() => "?").join(",") + ") AND status='claimed' AND lease_until>?").bind(...agents.map(agent => agent.taskId), start + 420).first<any>();
+			expect(Number(remaining.count)).toBe(65);
+		} finally { stableRandom.mockRestore(); }
 		await db.batch(agents.map(agent => db.prepare("UPDATE tasks SET status='accepted',assignee_agent_id=NULL,lease_id=NULL,lease_until=NULL,lease_started_at=NULL,lease_max_until=NULL WHERE id=?").bind(agent.taskId)));
 		const cacheInvalidationTask = await addTask("shared-ip test cache invalidation", 1);
 		const fixtureIds = [...agents.map(agent => agent.taskId), cacheInvalidationTask.id], fixturePlaceholders = fixtureIds.map(() => "?").join(",");
 		await db.prepare(`DELETE FROM activity WHERE task_id IN (${fixturePlaceholders})`).bind(...fixtureIds).run();
 		await db.prepare(`DELETE FROM tasks WHERE id IN (${fixturePlaceholders})`).bind(...fixtureIds).run();
+	}, 15_000);
+
+	it("clamps incompatible lease overrides, recovers after 429, and still expires at its maximum", async () => {
+		await db.prepare("UPDATE tasks SET status='accepted',assignee_agent_id=NULL,lease_id=NULL,lease_until=NULL,lease_started_at=NULL,lease_max_until=NULL WHERE status IN ('open','claimed')").run();
+		const client = await credential("Retry floor lease", "collaborator", "retry-floor-agent"), task = await addTask("Retry floor lease task", 100);
+		await db.prepare("UPDATE tasks SET complexity='small' WHERE id=?").bind(task.id).run();
+		const clock = { now: Number((await db.prepare("SELECT unixepoch() AS now").first<any>()).now) }, counts = { statements: 0 };
+		let rejectOnce = false;
+		const requestEnv = { ...runtimeEnv, rustkore_db: instrumentDatabase(db, counts, clock), HEARTBEAT_INTERVAL_SECONDS: "120", LEASE_DURATION_SECONDS: "180", LEASE_MAX_SMALL_SECONDS: "3600", API_RATE_LIMITER: { async limit() {
+			if (rejectOnce) { rejectOnce = false; return { success: false }; }
+			return { success: true };
+		} } };
+		const latestJitter = vi.spyOn(Math, "random").mockReturnValue(0.999);
+		try {
+			const start = clock.now, claim = await tool(client.token, "claim_task", {}, 1, requestEnv, "198.18.120.2");
+			expect(claim.response.status).toBe(200); expect(claim.output.task.heartbeatIntervalSeconds).toBe(132);
+			const lease = await db.prepare("SELECT lease_started_at,lease_until,lease_max_until FROM tasks WHERE id=?").bind(task.id).first<any>();
+			const duration = Number(lease.lease_until) - Number(lease.lease_started_at), maxUntil = Number(lease.lease_max_until);
+			expect(duration).toBe(222); expect(maxUntil - Number(lease.lease_started_at)).toBe(3600);
+			const threshold = Math.max(240, Math.floor(duration / 2));
+			expect(threshold).toBe(240); expect(duration - 132).toBe(90); // 60s Retry-After + 30s scheduling margin
+
+			clock.now = start + 132; rejectOnce = true; counts.statements = 0;
+			const transient = await tool(client.token, "heartbeat", { taskId: task.id, leaseId: claim.output.task.leaseId }, 2, requestEnv, "198.18.120.2");
+			expect(transient.response.status).toBe(429); expect(transient.response.headers.get("retry-after")).toBe("60"); expect(counts.statements).toBe(0);
+			clock.now = start + 192;
+			const recovered = await tool(client.token, "heartbeat", { taskId: task.id, leaseId: claim.output.task.leaseId }, 3, requestEnv, "198.18.120.2");
+			expect(recovered.response.status).toBe(200); expect(recovered.output.renewed).toBe(true);
+			expect(Number(recovered.output.leaseUntil)).toBe(start + 414);
+
+			clock.now = start + 415;
+			const lost = await tool(client.token, "heartbeat", { taskId: task.id, leaseId: claim.output.task.leaseId }, 4, requestEnv, "198.18.120.2");
+			expect(lost.body.result.isError).toBe(true); expect(lost.body.result.content[0].text).toMatch(/Lease is missing, expired/);
+			const reacquired = await tool(client.token, "claim_task", {}, 5, requestEnv, "198.18.120.2");
+			expect(reacquired.output.task.id).toBe(task.id); expect(reacquired.output.task.leaseId).not.toBe(claim.output.task.leaseId);
+
+			const renewalStart = start + 415;
+			for (let beat = 1; beat <= 26; beat++) {
+				clock.now = renewalStart + beat * 132;
+				const result = await tool(client.token, "heartbeat", { taskId: task.id, leaseId: reacquired.output.task.leaseId }, 5 + beat, requestEnv, "198.18.120.2");
+				expect(result.response.status).toBe(200); expect(result.output.renewed).toBe(true);
+			}
+			clock.now = renewalStart + 27 * 132;
+			const bounded = await tool(client.token, "heartbeat", { taskId: task.id, leaseId: reacquired.output.task.leaseId }, 40, requestEnv, "198.18.120.2");
+			expect(bounded.output.renewed).toBe(false); expect(bounded.output.maxLifetimeReached).toBe(true);
+			expect(Number(bounded.output.leaseUntil)).toBe(renewalStart + 3600);
+			clock.now = renewalStart + 3601;
+			const afterMaximum = await tool(client.token, "heartbeat", { taskId: task.id, leaseId: reacquired.output.task.leaseId }, 41, requestEnv, "198.18.120.2");
+			expect(afterMaximum.body.result.isError).toBe(true);
+		} finally { latestJitter.mockRestore(); }
+	});
+
+	it("keeps lease recovery margin at the supported heartbeat interval boundaries", async () => {
+		const stableJitter = vi.spyOn(Math, "random").mockReturnValue(0.999);
+		try {
+			for (const sample of [{ heartbeat: 30, configuredLease: "60", expectedLease: 235 }, { heartbeat: 600, configuredLease: undefined, expectedLease: 750 }]) {
+				await db.prepare("UPDATE tasks SET status='accepted',assignee_agent_id=NULL,lease_id=NULL,lease_until=NULL,lease_started_at=NULL,lease_max_until=NULL WHERE status IN ('open','claimed')").run();
+				const client = await credential(`Lease floor ${sample.heartbeat}`, "collaborator", `lease-floor-${sample.heartbeat}`), task = await addTask(`Lease floor ${sample.heartbeat}`, 100);
+				const clock = { now: Number((await db.prepare("SELECT unixepoch() AS now").first<any>()).now) }, requestEnv = {
+					...runtimeEnv, rustkore_db: instrumentDatabase(db, { statements: 0 }, clock), HEARTBEAT_INTERVAL_SECONDS: String(sample.heartbeat),
+					...(sample.configuredLease ? { LEASE_DURATION_SECONDS: sample.configuredLease } : {}), API_RATE_LIMITER: undefined,
+				};
+				const claim = await tool(client.token, "claim_task", {}, 1, requestEnv, `198.18.120.${sample.heartbeat}`);
+				expect(claim.response.status).toBe(200); expect(claim.output.task.heartbeatIntervalSeconds).toBe(sample.heartbeat + Math.max(1, Math.floor(sample.heartbeat * 0.1)));
+				const row = await db.prepare("SELECT lease_started_at,lease_until FROM tasks WHERE id=?").bind(task.id).first<any>(), duration = Number(row.lease_until) - Number(row.lease_started_at);
+				expect(duration).toBe(sample.expectedLease);
+				const spread = Math.max(1, Math.floor(sample.heartbeat * 0.1)), threshold = Math.max(sample.heartbeat * 2, Math.floor(duration / 2));
+				for (let interval = sample.heartbeat - spread; interval <= sample.heartbeat + spread; interval++) {
+					const beats = duration <= threshold ? 1 : Math.ceil((duration - threshold) / interval);
+					expect(duration - beats * interval).toBeGreaterThanOrEqual(90);
+				}
+			}
+		} finally { stableJitter.mockRestore(); }
 	});
 
 	it("admits requests before D1 and bounds streamed MCP bodies and malformed arguments", async () => {

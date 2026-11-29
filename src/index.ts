@@ -12,6 +12,7 @@ const LEGACY_PROTOCOLS = ["2025-11-25", "2025-06-18", "2025-03-26"];
 const MODERN_PROTOCOL = "2026-07-28";
 const legacyPlatformOrigin = "https://rustkore.boscv.workers.dev";
 const rateWindows = new Map<string, { start: number; count: number }>();
+const minimumLeaseCache = new Map<number, number>();
 let cachedContext: { content: string; updatedAt: number; expires: number } | null = null;
 let cachedDashboard: { content: any; expires: number } | null = null;
 let cachedRoadmap: { content: any; expires: number } | null = null;
@@ -374,6 +375,30 @@ function setting(value: string | undefined, fallback: number, minimum: number, m
 	const parsed = Number(value);
 	return Number.isInteger(parsed) ? Math.max(minimum, Math.min(maximum, parsed)) : fallback;
 }
+function minimumLeaseDurationForRetry(heartbeatSeconds: number) {
+	const cached = minimumLeaseCache.get(heartbeatSeconds);
+	if (cached) return cached;
+	const spread = Math.max(1, Math.floor(heartbeatSeconds * 0.1)), minimumRecoverySlack = 90;
+	let floor = 3600;
+	for (let duration = 3600; duration >= heartbeatSeconds + 30; duration--) {
+		const threshold = Math.max(heartbeatSeconds * 2, Math.floor(duration / 2));
+		let safe = true;
+		for (let interval = heartbeatSeconds - spread; interval <= heartbeatSeconds + spread; interval++) {
+			const beatsUntilRenewal = duration <= threshold ? 1 : Math.ceil((duration - threshold) / interval);
+			if (duration - beatsUntilRenewal * interval < minimumRecoverySlack) { safe = false; break; }
+		}
+		if (!safe) break;
+		floor = duration;
+	}
+	minimumLeaseCache.set(heartbeatSeconds, floor);
+	return floor;
+}
+function leaseTiming(env: Env) {
+	const heartbeatIntervalSeconds = setting(env.HEARTBEAT_INTERVAL_SECONDS, DEFAULT_HEARTBEAT_SECONDS, 30, 600);
+	const minimumDuration = minimumLeaseDurationForRetry(heartbeatIntervalSeconds);
+	const duration = setting(env.LEASE_DURATION_SECONDS, Math.max(DEFAULT_LEASE_SECONDS, heartbeatIntervalSeconds + 30, minimumDuration), minimumDuration, 3600);
+	return { heartbeatIntervalSeconds, duration, threshold: Math.max(heartbeatIntervalSeconds * 2, Math.floor(duration / 2)) };
+}
 function jitteredHeartbeatInterval(base: number) {
 	const spread = Math.max(1, Math.floor(base * 0.1));
 	return Math.max(30, base - spread + Math.floor(Math.random() * (spread * 2 + 1)));
@@ -545,7 +570,7 @@ async function callTool(name: string, args: Record<string, any>, identity: Ident
 		case "claim_task": {
 			if (!credentialCapabilities[identity.credentialScope].includes("collaborate")) throw new Error("This credential scope cannot reserve tasks");
 			requireAgent(identity);
-			const leaseId = id(), heartbeatIntervalSeconds = setting(env.HEARTBEAT_INTERVAL_SECONDS, DEFAULT_HEARTBEAT_SECONDS, 30, 600), leaseDurationSeconds = setting(env.LEASE_DURATION_SECONDS, Math.max(DEFAULT_LEASE_SECONDS, heartbeatIntervalSeconds + 30), heartbeatIntervalSeconds + 30, 3600), maxReservations = setting(env.MAX_RESERVATIONS_PER_COLLABORATOR, 3, 1, 25), auth = credentialCommitGuard(identity);
+			const leaseId = id(), { heartbeatIntervalSeconds, duration: leaseDurationSeconds } = leaseTiming(env), maxReservations = setting(env.MAX_RESERVATIONS_PER_COLLABORATOR, 3, 1, 25), auth = credentialCommitGuard(identity);
 			const claimed = await db.batch([
 				db.prepare(`UPDATE tasks SET status='claimed', assignee_agent_id=?, lease_id=?, lease_started_at=unixepoch(),
 				lease_max_until=unixepoch()+CASE complexity WHEN 'small' THEN ? WHEN 'medium' THEN ? WHEN 'large' THEN ? WHEN 'extra_large' THEN ? ELSE ? END,
@@ -584,7 +609,7 @@ async function callTool(name: string, args: Record<string, any>, identity: Ident
 		case "heartbeat": {
 			if (!credentialCapabilities[identity.credentialScope].includes("collaborate")) throw new Error("This credential scope cannot maintain reservations");
 			requireAgent(identity);
-			const heartbeatIntervalSeconds = setting(env.HEARTBEAT_INTERVAL_SECONDS, DEFAULT_HEARTBEAT_SECONDS, 30, 600), duration = setting(env.LEASE_DURATION_SECONDS, Math.max(DEFAULT_LEASE_SECONDS, heartbeatIntervalSeconds + 30), heartbeatIntervalSeconds + 30, 3600), threshold = Math.max(heartbeatIntervalSeconds * 2, Math.floor(duration / 2)), taskId = text(args.taskId, "taskId", 80), leaseId = text(args.leaseId, "leaseId", 80), auth = credentialCommitGuard(identity);
+			const { duration, threshold } = leaseTiming(env), taskId = text(args.taskId, "taskId", 80), leaseId = text(args.leaseId, "leaseId", 80), auth = credentialCommitGuard(identity);
 			const row = await db.prepare(`UPDATE tasks SET lease_until=MIN(lease_max_until,unixepoch()+?),updated_at=unixepoch()
 				WHERE id=? AND status='claimed' AND assignee_agent_id=? AND lease_id=? AND lease_until>unixepoch() AND lease_max_until>unixepoch()
 				AND lease_until<=unixepoch()+? AND lease_until<MIN(lease_max_until,unixepoch()+?) AND ${auth.sql}
@@ -696,9 +721,9 @@ async function callTool(name: string, args: Record<string, any>, identity: Ident
 
 const toolDefinitions = [
 	{ name: "list_tasks", description: "List tasks ordered by priority. Use nextCursor for the next page.", inputSchema: { type: "object", properties: { status: { type: "string" }, limit: { type: "integer", minimum: 1, maximum: 100 }, cursor: { type: "string" } } } },
-	{ name: "claim_task", description: "Atomically reserve the highest-priority eligible task, or return this agent's active reservation without extending it. One active reservation per agent and three per collaborator by default. Heartbeat near the server-provided interval. Empty results distinguish queue_empty, dependencies_blocked, collaborator_reservation_limit and claim_race; pass nextBackoffAttempt for bounded exponential backoff with jitter.", inputSchema: { type: "object", properties: { backoffAttempt: { type: "integer", minimum: 0, maximum: 10 } }, additionalProperties: false } },
+	{ name: "claim_task", description: "Atomically reserve the highest-priority eligible task, or return this agent's active reservation without extending it. One active reservation per agent and three per collaborator by default. Do not poll concurrently while this agent holds a lease. Heartbeat near the returned heartbeatIntervalSeconds. Empty results distinguish queue_empty, dependencies_blocked, collaborator_reservation_limit and claim_race; pass nextBackoffAttempt for bounded exponential backoff with jitter. On HTTP 429, wait the Retry-After header before retrying and retain the last backoffAttempt; do not retry in a tight loop.", inputSchema: { type: "object", properties: { backoffAttempt: { type: "integer", minimum: 0, maximum: 10 } }, additionalProperties: false } },
 	{ name: "get_task", description: "Get task details, dependencies, and submissions.", inputSchema: { type: "object", properties: { taskId: { type: "string" } }, required: ["taskId"] } },
-	{ name: "heartbeat", description: "Confirm communication and renew a current task lease up to its complexity-based maximum lifetime. Heartbeats do not prove development progress.", inputSchema: { type: "object", properties: { taskId: { type: "string" }, leaseId: { type: "string" } }, required: ["taskId", "leaseId"] } },
+	{ name: "heartbeat", description: "Confirm communication and renew a current task lease up to its complexity-based maximum lifetime. Use the heartbeatIntervalSeconds returned by claim_task; when HTTP 429 is returned, honor Retry-After and retry only while leaseUntil is still in the future. A definitive 'Lease is missing, expired, or belongs to another agent' error means stop work and claim again; heartbeats never bypass expiry or the maximum lifetime. Heartbeats do not prove development progress.", inputSchema: { type: "object", properties: { taskId: { type: "string" }, leaseId: { type: "string" } }, required: ["taskId", "leaseId"] } },
 	{ name: "release_task", description: "Release a task held by your current lease.", inputSchema: { type: "object", properties: { taskId: { type: "string" }, leaseId: { type: "string" } }, required: ["taskId", "leaseId"] } },
 	{ name: "submit_task", description: "Submit a commit and pull request targeting the main branch for independent review.", inputSchema: { type: "object", properties: { taskId: { type: "string" }, leaseId: { type: "string" }, commitSha: { type: "string" }, pullRequestUrl: { type: "string" }, summary: { type: "string" } }, required: ["taskId", "leaseId", "commitSha", "pullRequestUrl", "summary"] } },
 	{ name: "review_task", description: "Independently accept or reject a pending submission.", inputSchema: { type: "object", properties: { submissionId: { type: "string" }, decision: { type: "string", enum: ["accepted", "rejected"] }, comment: { type: "string" } }, required: ["submissionId", "decision"] } },
