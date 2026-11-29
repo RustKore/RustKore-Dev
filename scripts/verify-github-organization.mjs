@@ -19,8 +19,8 @@ const ROLE_ENV = Object.freeze({
 	inherited: "RUSTKORE_INHERITED_GITHUB_LOGIN",
 });
 
-function statusForHttp(status) {
-	if (status === 429 || status >= 500) return "inconclusive";
+function statusForHttp(status, response) {
+	if (status === 429 || status >= 500 || status === 403 && (response?.headers.get("x-ratelimit-remaining") === "0" || response?.headers.has("retry-after"))) return "inconclusive";
 	return "failed";
 }
 
@@ -112,8 +112,9 @@ export async function verifyGithubOrganization({
 			return { outcome: "not_found", data: null, response };
 		}
 		if (!response.ok) {
-			addCheck(name, statusForHttp(response.status), { endpoint: cleanEndpoint(path), httpStatus: response.status, detail: response.status === 401 ? "token invalid or expired" : response.status === 403 ? "GitHub denied access or required permission is missing" : "GitHub did not return a successful response" });
-			return { outcome: statusForHttp(response.status), data: null, response };
+			const httpOutcome = statusForHttp(response.status, response);
+			addCheck(name, httpOutcome, { endpoint: cleanEndpoint(path), httpStatus: response.status, detail: response.status === 401 ? "token invalid or expired" : httpOutcome === "inconclusive" ? "temporary rate limit or GitHub service failure" : response.status === 403 ? "GitHub denied access or required permission is missing" : "GitHub did not return a successful response" });
+			return { outcome: httpOutcome, data: null, response };
 		}
 		let data;
 		try { data = await response.json(); }
@@ -311,14 +312,20 @@ export async function verifyGithubOrganization({
 					for (const team of privilegedTeamList) {
 						const capMembership = await get(`/organizations/${EXPECTED_ORG_ID}/team/${team.id}/memberships/${encodeURIComponent(identity.login)}`, `Developer exclusion from ${team.name}`, { allowNotFound: true });
 						if (capMembership.outcome === "passed") {
-							const direct = await getPagedMembers(team.id, identity, `Developer ${team.name}`);
-							if (direct.outcome === "passed" && direct.match) {
-								const inherited = direct.match.inherited === true;
-								semantic(`Developer ${team.name} membership classification`, true, inherited ? "membership is inherited and grants no team capability" : "direct membership is an additional valid source of team capability");
-								if (!inherited) directPrivilegedTeams.push(team.name);
-								if (inherited) realInheritedMembershipObserved = true;
-							} else if (direct.outcome === "passed") {
-								semantic(`Developer has no ${team.name} capability`, false, "membership endpoint says member but paginated member list did not contain identity");
+							const teamMembership = capMembership.data;
+							const membershipFieldsValid = ["member", "maintainer"].includes(teamMembership?.role) && ["active", "pending"].includes(teamMembership?.state);
+							semantic(`Developer ${team.name} membership fields`, membershipFieldsValid, "requires a known role and active|pending state");
+							if (membershipFieldsValid && teamMembership.state === "pending") semantic(`Developer ${team.name} pending membership`, true, "pending invitation grants no team capability");
+							else if (membershipFieldsValid) {
+								const direct = await getPagedMembers(team.id, identity, `Developer ${team.name}`);
+								if (direct.outcome === "passed" && direct.match) {
+									const inherited = direct.match.inherited === true;
+									semantic(`Developer ${team.name} membership classification`, true, inherited ? "membership is inherited and grants no team capability" : "direct membership is an additional valid source of team capability");
+									if (!inherited) directPrivilegedTeams.push(team.name);
+									if (inherited) realInheritedMembershipObserved = true;
+								} else if (direct.outcome === "passed") {
+									semantic(`Developer ${team.name} membership classification`, false, "active membership response did not match paginated member list");
+								}
 							}
 						}
 					}
@@ -401,7 +408,7 @@ export async function verifyGithubOrganization({
 		repository: repo ? { id: repo.id, fullName: repo.full_name } : null,
 		teams: Object.values(teams),
 		identities: {
-							owner: ownerResult ? { status: "validated", membershipRole: "admin", membershipState: "active" } : { status: "not validated" },
+			owner: ownerResult ? { status: "validated", membershipRole: "admin", membershipState: "active" } : { status: "not validated" },
 			maintainer: roleResults.maintainer ? { status: roleResults.maintainer.direct ? "direct" : "not direct", membershipRole: roleResults.maintainer.role, membershipState: roleResults.maintainer.state, pages: roleResults.maintainer.pages } : { status: "not validated" },
 			releaseManager: roleResults.releaseManager ? { status: roleResults.releaseManager.direct ? "direct" : "not direct", membershipRole: roleResults.releaseManager.role, membershipState: roleResults.releaseManager.state, pages: roleResults.releaseManager.pages } : { status: "not validated" },
 			developer: roleResults.developer ?? { status: "not validated" },

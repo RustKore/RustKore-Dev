@@ -16,7 +16,7 @@ function team(id: number, name: string, slug: string) {
 	return { id, name, slug, privacy: "closed", parent: null };
 }
 
-function baseGitHubMock(options: { badInheritedField?: boolean; badSlug?: boolean; missingMembershipRole?: boolean; omitScopeHeader?: boolean } = {}) {
+function baseGitHubMock(options: { badInheritedField?: boolean; badSlug?: boolean; missingMembershipRole?: boolean; omitScopeHeader?: boolean; pendingReleaseForDeveloper?: boolean } = {}) {
 	const teams = [
 		team(20908865, "Maintainers", options.badSlug ? "maintainers-renamed" : "maintainers"),
 		team(20908882, "Release Managers", "release-managers"),
@@ -65,6 +65,7 @@ function baseGitHubMock(options: { badInheritedField?: boolean; badSlug?: boolea
 			if (id === 20908865 && login === "person-maintainer-002") return response({ state: "active", role: "maintainer" });
 			if (id === 20908865 && login === "person-developer-004") return response({ state: "active", ...(options.missingMembershipRole ? {} : { role: "member" }) });
 			if (id === 20908882 && login === "person-release-003") return response({ state: "active", role: "member" });
+			if (id === 20908882 && login === "person-developer-004" && options.pendingReleaseForDeveloper) return response({ state: "pending", role: "member" });
 			if (id === 1234567 && login === "person-developer-004") return response({ state: "active", ...(options.missingMembershipRole ? {} : { role: "member" }) });
 			return response({ message: "Not Found" }, 404);
 		}
@@ -148,5 +149,20 @@ describe("read-only GitHub organization authorization verifier", () => {
 		const report = await verifyGithubOrganization({ token, identities, fetcher: unavailable, pageSize: 2 });
 		expect(report.result).toBe("inconclusive");
 		expect(report.checks).toContainEqual(expect.objectContaining({ name: "organization teams page 1", status: "inconclusive", httpStatus: 503 }));
+	});
+
+	it("treats 403 rate limits as inconclusive and pending team invitations as non-privileged", async () => {
+		const baseline = baseGitHubMock({ pendingReleaseForDeveloper: true });
+		const limited = async (request: Request) => new URL(request.url).pathname === "/orgs/RustKore/teams"
+			? response({ message: "rate limited" }, 403, { "x-ratelimit-remaining": "0" })
+			: baseline.fetcher(request);
+		const unavailable = await verifyGithubOrganization({ token, identities, fetcher: limited, pageSize: 2 });
+		expect(unavailable.result).toBe("inconclusive");
+		expect(unavailable.checks).toContainEqual(expect.objectContaining({ name: "organization teams page 1", status: "inconclusive", httpStatus: 403 }));
+
+		const pending = await verifyGithubOrganization({ token, identities, fetcher: baseline.fetcher, pageSize: 2 });
+		expect(pending.result).toBe("passed");
+		expect(pending.checks).toContainEqual(expect.objectContaining({ name: "Developer Release Managers pending membership", status: "passed" }));
+		expect(pending.identities.developer.directPrivilegedTeams).toEqual([]);
 	});
 });
