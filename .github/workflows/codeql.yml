@@ -14,7 +14,7 @@ permissions:
 jobs:
   analyze-pull-request:
     if: github.event_name == 'pull_request'
-    name: Analyze PR (${{ matrix.language }})
+    name: Analyze PR renamed-test (${{ matrix.language }})
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
