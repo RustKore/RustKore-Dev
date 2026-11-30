@@ -190,6 +190,12 @@ async function addTask(title: string, priority = 50, dependencies?: string[], mo
 	if (response.status !== 201) throw new Error(`Task creation failed: ${await response.text()}`);
 	return json<any>(response);
 }
+async function insertActivity(actorId: string, action: string, details: Record<string, unknown>, taskId: string | null = null, createdAt = 2_000_000_000) {
+	const eventId = crypto.randomUUID();
+	await db.prepare("INSERT INTO activity (id,task_id,actor_id,action,details_json,created_at) VALUES (?,?,?,?,?,?)")
+		.bind(eventId, taskId, actorId, action, JSON.stringify(details), createdAt).run();
+	return eventId;
+}
 
 beforeAll(async () => {
 	await applyD1Migrations(db, [
@@ -1307,6 +1313,96 @@ describe("RustKore coordinator and stateless MCP", () => {
 		expect(cycle.status).toBe(409);
 		const activity = await tool(client.token, "get_activity", { taskId: parent.id });
 		expect(activity.output.activities.some((item: any) => item.action === "task.created")).toBe(true);
+	});
+
+	it("keeps the synthetic baseline activity exploit private while preserving allowlisted task history", async () => {
+		const client = await credential("M6.2 activity visibility", "collaborator", "activity-visibility-agent");
+		const task = await addTask("M6.2 activity visibility task");
+		const marker = "synthetic-private-admin-reason";
+		const adminEvents = [
+			["collaborator.suspended", null, { collaboratorId: "synthetic-target", reason: marker }],
+			["collaborator.restored", null, { collaboratorId: "synthetic-target", reason: marker }],
+			["credential.revoked", null, { tokenId: "synthetic-token-id", reason: marker }],
+			["credential.rotated", null, { previousTokenId: "synthetic-old-token", tokenId: "synthetic-new-token" }],
+			["reservation.released", task.id, { credentialId: "synthetic-credential-id", reason: marker }],
+			["reservation.admin_released", task.id, { reason: marker }],
+			["reservation.admin_extended", task.id, { reason: marker, seconds: 300 }],
+		] as const;
+		const adminIds = new Set<string>();
+		for (const [index, [action, taskId, details]] of adminEvents.entries()) adminIds.add(await insertActivity(client.collaboratorId, action, details, taskId, 2_000_000_100 + index));
+		const unknownId = await insertActivity(client.collaboratorId, "future.admin.event", { secret: marker, tokenId: "synthetic-future-token" }, task.id, 2_000_000_120);
+		const operational = [
+			["task.created", { title: "Visible task title", priority: 42, dependencies: ["synthetic-parent"], tokenId: "synthetic-should-not-leak" }],
+			["task.claimed", { agentId: "synthetic-agent-id", tokenId: "synthetic-should-not-leak" }],
+			["task.released", { credentialId: "synthetic-should-not-leak", reason: marker }],
+			["task.submitted", { submissionId: "synthetic-submission", commitSha: "a".repeat(40), pullRequestUrl: "https://github.com/RustKore/RustKore/pull/123", tokenId: "synthetic-should-not-leak" }],
+			["submission.rejected", { submissionId: "synthetic-submission", comment: "Please address the test failure.", tokenId: "synthetic-should-not-leak" }],
+			["task.integrated", { submissionId: "synthetic-submission", commitSha: "b".repeat(40), mergeCommitSha: "c".repeat(40), tokenId: "synthetic-should-not-leak" }],
+			["task.updated", { fields: ["title", "priority", "unknown-private-field"], reason: marker }],
+		] as const;
+		const operationalIds = new Set<string>();
+		for (const [index, [action, details]] of operational.entries()) operationalIds.add(await insertActivity(client.collaboratorId, action, details, task.id, 2_000_000_130 + index));
+
+		const allEvents = await tool(client.token, "get_activity", { limit: 100 });
+		const taskEvents = await tool(client.token, "get_activity", { taskId: task.id, limit: 100 });
+		for (const result of [allEvents, taskEvents]) {
+			const returned = result.output.activities;
+			for (const id of adminIds) expect(returned.some((event: any) => event.id === id)).toBe(false);
+			expect(returned.some((event: any) => event.id === unknownId)).toBe(false);
+			for (const event of returned) {
+				expect(JSON.stringify(event)).not.toContain(marker);
+				expect(JSON.stringify(event)).not.toContain("synthetic-token");
+				expect(event).not.toHaveProperty("details.tokenId");
+				expect(event).not.toHaveProperty("details.credentialId");
+				expect(event).not.toHaveProperty("details.collaboratorId");
+			}
+		}
+		const visible = taskEvents.output.activities.filter((event: any) => operationalIds.has(event.id));
+		expect(new Set(visible.map((event: any) => event.action))).toEqual(new Set(operational.map(([action]) => action)));
+		expect(visible.find((event: any) => event.action === "task.created").details).toEqual({ title: "Visible task title", priority: 42, dependencies: ["synthetic-parent"] });
+		expect(visible.find((event: any) => event.action === "task.submitted").details).toEqual({ submissionId: "synthetic-submission", commitSha: "a".repeat(40), pullRequestUrl: "https://github.com/RustKore/RustKore/pull/123" });
+		expect(visible.find((event: any) => event.action === "submission.rejected").details.comment).toBe("Please address the test failure.");
+		expect(visible.find((event: any) => event.action === "task.updated").details).toEqual({ fields: ["title", "priority"] });
+		const preserved = await db.prepare("SELECT action,details_json AS details FROM activity WHERE id=?").bind([...adminIds][0]).first<any>();
+		expect(preserved.action).toBe("collaborator.suspended");
+		expect(JSON.parse(preserved.details).reason).toBe(marker);
+	});
+
+	it("filters interleaved administrative events before applying activity pagination", async () => {
+		const client = await credential("M6.2 activity pagination", "collaborator", "activity-pagination-agent");
+		const task = await addTask("M6.2 activity pagination task");
+		const originalCreatedId = (await db.prepare("SELECT id FROM activity WHERE task_id=? AND action='task.created'").bind(task.id).first<any>()).id;
+		const allowedIds: string[] = [];
+		for (let index = 0; index < 5; index++) {
+			allowedIds.push(await insertActivity(client.collaboratorId, "task.released", {}, task.id, 2_000_000_200 + index * 2));
+			await insertActivity(client.collaboratorId, "reservation.admin_released", { reason: "synthetic pagination marker" }, task.id, 2_000_000_201 + index * 2);
+		}
+		const first = await tool(client.token, "get_activity", { taskId: task.id, limit: 2 });
+		expect(first.output.activities.map((event: any) => event.id)).toEqual(allowedIds.slice().reverse().slice(0, 2));
+		expect(first.output.nextCursor).toBeTruthy();
+		const second = await tool(client.token, "get_activity", { taskId: task.id, limit: 2, cursor: first.output.nextCursor });
+		expect(second.output.activities.map((event: any) => event.id)).toEqual(allowedIds.slice().reverse().slice(2, 4));
+		expect(second.output.nextCursor).toBeTruthy();
+		const third = await tool(client.token, "get_activity", { taskId: task.id, limit: 2, cursor: second.output.nextCursor });
+		expect(third.output.activities.map((event: any) => event.id)).toEqual([allowedIds[0], originalCreatedId]);
+		expect(third.output.nextCursor).toBeNull();
+	});
+
+	it("filters administrative events before the get_progress recent-500 window", async () => {
+		const client = await credential("M6.2 progress visibility", "collaborator", "progress-visibility-agent");
+		await insertActivity(client.collaboratorId, "task.claimed", { agentId: "synthetic-agent" }, null, 1_000);
+		await insertActivity(client.collaboratorId, "future.progress.event", { internal: "synthetic-future-field" }, null, 2_000_000_900);
+		for (let offset = 0; offset < 501; offset += 100) {
+			const statements = Array.from({ length: Math.min(100, 501 - offset) }, (_, index) => db.prepare(
+				"INSERT INTO activity (id,task_id,actor_id,action,details_json,created_at) VALUES (?,NULL,?,'collaborator.suspended',?,?)"
+			).bind(crypto.randomUUID(), client.collaboratorId, JSON.stringify({ collaboratorId: "synthetic-target", reason: "synthetic-progress-secret" }), 2_000_001_000 + offset + index));
+			await db.batch(statements);
+		}
+		const progress = await tool(client.token, "get_progress");
+		const summary = progress.output.recentActivitySummary;
+		expect(summary.some((event: any) => event.action === "task.claimed")).toBe(true);
+		expect(summary.some((event: any) => event.action === "collaborator.suspended")).toBe(false);
+		expect(summary.some((event: any) => event.action === "credential.revoked")).toBe(false);
 	});
 
 	it("shows claim eligibility and progress states consistently on the public dashboard", async () => {

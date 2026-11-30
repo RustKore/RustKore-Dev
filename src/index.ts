@@ -8,6 +8,13 @@ type WebIdentity = { collaboratorId: string; githubUserId: number; githubLogin: 
 
 const DEFAULT_HEARTBEAT_SECONDS = 120;
 const DEFAULT_LEASE_SECONDS = 600;
+const PUBLIC_TASK_ACTIVITY_ACTIONS = [
+	"task.created", "task.claimed", "task.released", "task.submitted",
+	"submission.accepted", "submission.rejected", "task.integrated", "task.updated",
+] as const;
+const PUBLIC_TIMELINE_ACTIVITY_ACTIONS = [
+	"task.claimed", "task.submitted", "submission.accepted", "submission.rejected", "task.integrated",
+] as const;
 const LEGACY_PROTOCOLS = ["2025-11-25", "2025-06-18", "2025-03-26"];
 const MODERN_PROTOCOL = "2026-07-28";
 const legacyPlatformOrigin = "https://rustkore.boscv.workers.dev";
@@ -543,6 +550,49 @@ function requireAgent(identity: Identity) {
 	if (!identity.agentId) throw new Error("This token is not bound to an agent");
 }
 function obj(value: unknown) { return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, any> : {}; }
+function visibleActivityDetails(action: string, rawDetails: unknown): Record<string, unknown> {
+	let details: Record<string, any> = {};
+	try { details = obj(typeof rawDetails === "string" ? JSON.parse(rawDetails) : rawDetails); } catch { return {}; }
+	switch (action) {
+		case "task.created": {
+			const result: Record<string, unknown> = {};
+			if (typeof details.title === "string") result.title = details.title.slice(0, 200);
+			if (Number.isInteger(details.priority)) result.priority = details.priority;
+			if (Array.isArray(details.dependencies)) result.dependencies = details.dependencies.filter((item: unknown) => typeof item === "string").slice(0, 100);
+			return result;
+		}
+		case "task.submitted":
+			return {
+				...(typeof details.submissionId === "string" ? { submissionId: details.submissionId } : {}),
+				...(typeof details.commitSha === "string" && /^[0-9a-f]{40}$/i.test(details.commitSha) ? { commitSha: details.commitSha } : {}),
+				...(typeof details.pullRequestUrl === "string" && /^https:\/\/github\.com\/[^/]+\/[^/]+\/pull\/\d+\/?$/i.test(details.pullRequestUrl) ? { pullRequestUrl: details.pullRequestUrl } : {}),
+			};
+		case "submission.accepted":
+		case "submission.rejected":
+			return {
+				...(typeof details.submissionId === "string" ? { submissionId: details.submissionId } : {}),
+				...(typeof details.comment === "string" ? { comment: details.comment.slice(0, 4000) } : {}),
+			};
+		case "task.integrated":
+			return {
+				...(typeof details.submissionId === "string" ? { submissionId: details.submissionId } : {}),
+				...(typeof details.commitSha === "string" && /^[0-9a-f]{40}$/i.test(details.commitSha) ? { commitSha: details.commitSha } : {}),
+				...(typeof details.mergeCommitSha === "string" && /^[0-9a-f]{40}$/i.test(details.mergeCommitSha) ? { mergeCommitSha: details.mergeCommitSha } : {}),
+			};
+		case "task.updated": {
+			const allowedFields = new Set(["title", "description", "acceptanceCriteria", "priority", "module", "complexity", "dependencies"]);
+			const fields = Array.isArray(details.fields)
+				? details.fields.filter((field: unknown) => typeof field === "string" && allowedFields.has(field)).slice(0, allowedFields.size)
+				: [];
+			return fields.length ? { fields } : {};
+		}
+		case "task.claimed":
+		case "task.released":
+			return {};
+		default:
+			return {};
+	}
+}
 
 async function callTool(name: string, args: Record<string, any>, identity: Identity, db: D1Database, env: Env) {
 	switch (name) {
@@ -688,7 +738,10 @@ async function callTool(name: string, args: Record<string, any>, identity: Ident
 			const rows = await db.prepare(`SELECT CASE state WHEN 'available' THEN 'open' WHEN 'blocked' THEN 'open'
 				WHEN 'reserved' THEN 'claimed' WHEN 'in_review' THEN 'submitted' WHEN 'approved' THEN 'accepted' ELSE state END AS status,
 				state,COUNT(*) AS count FROM (SELECT ${state} AS state FROM tasks t) GROUP BY state`).all();
-			const activity = await db.prepare("SELECT action,COUNT(*) AS count FROM (SELECT action FROM activity ORDER BY created_at DESC,id DESC LIMIT 500) GROUP BY action ORDER BY count DESC LIMIT 20").all();
+			const activity = await db.prepare(`SELECT action,COUNT(*) AS count FROM (
+				SELECT action FROM activity WHERE action IN (${PUBLIC_TASK_ACTIVITY_ACTIONS.map(() => "?").join(",")})
+				ORDER BY created_at DESC,id DESC LIMIT 500
+			) GROUP BY action ORDER BY count DESC LIMIT 20`).bind(...PUBLIC_TASK_ACTIVITY_ACTIONS).all();
 			return { tasks: rows.results, recentActivitySummary: activity.results };
 		}
 		case "get_activity": {
@@ -698,10 +751,14 @@ async function callTool(name: string, args: Record<string, any>, identity: Ident
 			if (args.cursor) { try { cursor = JSON.parse(atob(String(args.cursor))); } catch { throw new Error("cursor is invalid"); } }
 			if (cursor && (!Number.isInteger(cursor.createdAt) || typeof cursor.id !== "string")) throw new Error("cursor is invalid");
 			const rows = await db.prepare(`SELECT a.id,a.task_id AS taskId,c.name AS actor,a.action,a.details_json AS details,a.created_at AS createdAt
-				FROM activity a JOIN collaborators c ON c.id=a.actor_id WHERE (? IS NULL OR a.task_id=?)
+				FROM activity a JOIN collaborators c ON c.id=a.actor_id WHERE a.action IN (${PUBLIC_TASK_ACTIVITY_ACTIONS.map(() => "?").join(",")})
+				AND (? IS NULL OR a.task_id=?)
 				AND (? IS NULL OR a.created_at<? OR (a.created_at=? AND a.id<?))
-				ORDER BY a.created_at DESC,a.id DESC LIMIT ?`).bind(taskId, taskId, cursor ? 1 : null, cursor?.createdAt ?? 0, cursor?.createdAt ?? 0, cursor?.id ?? "", limit + 1).all<any>();
-			const hasMore = rows.results.length > limit, activities = rows.results.slice(0, limit).map((row) => ({ ...row, details: JSON.parse(row.details) })), last = activities.at(-1);
+				ORDER BY a.created_at DESC,a.id DESC LIMIT ?`).bind(...PUBLIC_TASK_ACTIVITY_ACTIONS, taskId, taskId, cursor ? 1 : null, cursor?.createdAt ?? 0, cursor?.createdAt ?? 0, cursor?.id ?? "", limit + 1).all<any>();
+			const hasMore = rows.results.length > limit, activities = rows.results.slice(0, limit).map((row) => ({
+				id: row.id, taskId: row.taskId, actor: row.actor, action: row.action,
+				details: visibleActivityDetails(row.action, row.details), createdAt: row.createdAt,
+			})), last = activities.at(-1);
 			return { activities, nextCursor: hasMore && last ? btoa(JSON.stringify({ createdAt: last.createdAt, id: last.id })) : null };
 		}
 		case "get_project_context": {
@@ -881,8 +938,8 @@ async function publicTaskDetail(db: D1Database, taskId: string) {
 			s.commit_sha AS commitSha,s.pull_request_url AS pullRequestUrl
 			FROM activity a JOIN collaborators c ON c.id=a.actor_id
 			LEFT JOIN submissions s ON s.id=json_extract(a.details_json,'$.submissionId')
-			WHERE a.task_id=? AND a.action IN ('task.created','task.claimed','task.released','task.submitted','submission.accepted','submission.rejected','task.integrated','task.updated')
-			ORDER BY a.created_at DESC,a.id DESC LIMIT 50`).bind(taskId).all<any>(),
+			WHERE a.task_id=? AND a.action IN (${PUBLIC_TASK_ACTIVITY_ACTIONS.map(() => "?").join(",")})
+			ORDER BY a.created_at DESC,a.id DESC LIMIT 50`).bind(taskId, ...PUBLIC_TASK_ACTIVITY_ACTIONS).all<any>(),
 	]);
 	return { ...task, dependencies: dependencies.results, dependents: dependents.results, submissions: submissions.results, activity: activity.results };
 }
@@ -924,7 +981,7 @@ function periodStart(value: string | null) {
 async function publicActivityPage(db: D1Database, url: URL) {
 	const limit = Math.max(1, Math.min(25, Number(url.searchParams.get("limit") ?? 25) || 25));
 	const cursor = pageCursor<{ createdAt: number; id: string }>(url);
-	const allowed = ["task.claimed", "task.submitted", "submission.accepted", "submission.rejected", "task.integrated"];
+	const allowed: readonly string[] = PUBLIC_TIMELINE_ACTIVITY_ACTIONS;
 	const eventType = optText(url.searchParams.get("type"), 40);
 	if (eventType && !allowed.includes(eventType)) throw new Error("Invalid activity type");
 	const contributor = optText(url.searchParams.get("contributor"), 80), module = optText(url.searchParams.get("module"), 100), start = periodStart(url.searchParams.get("period"));
@@ -1057,8 +1114,8 @@ async function buildPublicDashboard(db: D1Database, generation: number) {
 				COALESCE(json_extract(a.details_json,'$.agentName'),agent.name) AS agentName
 			FROM activity a JOIN tasks t ON t.id=a.task_id JOIN collaborators c ON c.id=a.actor_id
 			LEFT JOIN submissions s ON s.id=json_extract(a.details_json,'$.submissionId') LEFT JOIN agents agent ON agent.id=json_extract(a.details_json,'$.agentId')
-			WHERE a.action IN ('task.claimed','task.submitted','submission.accepted','submission.rejected','task.integrated')) x
-			ORDER BY createdAt DESC,id DESC LIMIT 10`).all<any>(),
+			WHERE a.action IN (${PUBLIC_TIMELINE_ACTIVITY_ACTIONS.map(() => "?").join(",")})) x
+			ORDER BY createdAt DESC,id DESC LIMIT 10`).bind(...PUBLIC_TIMELINE_ACTIVITY_ACTIONS).all<any>(),
 	]);
 	const parseJson = (value: unknown) => { try { return JSON.parse(String(value ?? "[]")); } catch { return []; } };
 	const value = { summary: summary ?? { total: 0, integrated: 0, available: 0, blocked: 0, reserved: 0, inReview: 0, approved: 0, contributors: 0, activeAgents: 0 },
