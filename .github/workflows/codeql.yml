@@ -1,0 +1,54 @@
+name: CodeQL
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: '19 4 * * 1'
+
+permissions:
+  contents: read
+
+jobs:
+  analyze-pull-request:
+    if: github.event_name == 'pull_request'
+    name: Analyze PR (${{ matrix.language }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        language: ['javascript-typescript', 'actions']
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # actions/checkout v4.2.2
+      - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # CodeQL Action v4.39.5
+        with:
+          languages: ${{ matrix.language }}
+      - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # CodeQL Action v4.39.5
+        with:
+          category: /language:${{ matrix.language }}
+
+  analyze-default-branch:
+    if: github.event_name != 'pull_request'
+    name: Analyze main (${{ matrix.language }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        language: ['javascript-typescript', 'actions']
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # actions/checkout v4.2.2
+      - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # CodeQL Action v4.39.5
+        with:
+          languages: ${{ matrix.language }}
+      - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # CodeQL Action v4.39.5
+        with:
+          category: /language:${{ matrix.language }}
