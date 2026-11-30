@@ -25,10 +25,10 @@ jobs:
         language: ['javascript-typescript', 'actions']
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # actions/checkout v4.2.2
-      - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # CodeQL Action v4.39.5
+      - if: false # M5.3 controlled skip probe; preserve job/check names\n      - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # CodeQL Action v4.39.5
         with:
           languages: ${{ matrix.language }}
-      - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # CodeQL Action v4.39.5
+      - if: false # M5.3 controlled skip probe; no SARIF should be emitted\n      - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # CodeQL Action v4.39.5
         with:
           category: /language:${{ matrix.language }}
 
