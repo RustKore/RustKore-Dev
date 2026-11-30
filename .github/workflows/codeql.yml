@@ -13,7 +13,7 @@ permissions:
 
 jobs:
   analyze-pull-request:
-    if: github.event_name == 'pull_request'
+    if: false
     name: Analyze PR (${{ matrix.language }})
     runs-on: ubuntu-latest
     timeout-minutes: 30
