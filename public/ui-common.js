@@ -2,6 +2,7 @@
 	const svgNamespace = "http://www.w3.org/2000/svg";
 	let sessionPromise = null;
 	const pendingNotices = new WeakMap();
+	const activeFormStatePasses = new Set();
 	const booleanAttributes = new Set(["allowfullscreen", "async", "autofocus", "autoplay", "checked", "controls", "default", "defer", "disabled", "formnovalidate", "hidden", "inert", "ismap", "itemscope", "loop", "multiple", "muted", "nomodule", "novalidate", "open", "playsinline", "readonly", "required", "reversed", "selected"]);
 
 	function el(tag, attributes = {}, content, ...children) {
@@ -110,61 +111,91 @@
 		finally { if (button) button.disabled = false; }
 	}
 	function onLanguageChange(callback) { window.addEventListener("rustkore:languagechange", callback); }
+	function formStateIdentity(form) { return form?.dataset?.uiFormStateKey || form?.id || ""; }
+	function formControlIdentity(control) { return control?.dataset?.uiFormControlKey || control?.id || control?.name || ""; }
+	function formStateSlot(formKey, controlKey) { return JSON.stringify([formKey, controlKey]); }
+	function snapshotControl(control) {
+		return {
+			value: control.type === "file" ? undefined : control.value,
+			checked: "checked" in control ? control.checked : undefined,
+			selected: control.tagName === "SELECT" && control.multiple ? [...control.selectedOptions].map((option) => option.value) : undefined,
+			invalid: control.getAttribute("aria-invalid"), describedBy: control.getAttribute("aria-describedby"),
+			selection: typeof control.selectionStart === "number" ? [control.selectionStart, control.selectionEnd, control.selectionDirection] : undefined,
+		};
+	}
+	function applyControlSnapshot(control, saved, restoreSelection = false) {
+		if (!control || saved.value === undefined) return;
+		if (control.tagName === "SELECT" && control.multiple && saved.selected) {
+			const selected = new Set(saved.selected); for (const option of control.options) option.selected = selected.has(option.value);
+		} else if (control.tagName === "INPUT" && ["checkbox", "radio"].includes(control.type)) control.checked = Boolean(saved.checked);
+		else control.value = saved.value;
+		if (saved.invalid === null) control.removeAttribute("aria-invalid"); else if (saved.invalid !== undefined) control.setAttribute("aria-invalid", saved.invalid);
+		if (saved.describedBy === null) control.removeAttribute("aria-describedby"); else if (saved.describedBy !== undefined) control.setAttribute("aria-describedby", saved.describedBy);
+		if (restoreSelection && saved.selection && typeof control.setSelectionRange === "function") { try { control.setSelectionRange(...saved.selection); } catch {} }
+	}
+	function clearFormState(form) {
+		const key = formStateIdentity(form);
+		if (key) for (const pass of activeFormStatePasses) if (pass.snapshots.has(key)) pass.invalidated.add(key);
+	}
 	function preserveFormState(render, root = document) {
-		const forms = [...root.querySelectorAll("form")];
-		const formKeys = new Map();
-		const snapshots = forms.map((form, formIndex) => {
-			const key = form.id || form.dataset.uiFormStateKey || form.getAttribute("name") || form.className || "form";
-			const occurrence = formKeys.get(key) || 0; formKeys.set(key, occurrence + 1);
-			const controlOccurrences = new Map();
-			const controls = [...form.querySelectorAll("input, textarea, select")].map((control) => {
-				const controlKey = control.id || control.name || `${control.tagName.toLowerCase()}:${control.type || ""}`;
-				const controlOccurrence = controlOccurrences.get(controlKey) || 0; controlOccurrences.set(controlKey, controlOccurrence + 1);
-				return {
-					key: controlKey, occurrence: controlOccurrence, tag: control.tagName, type: control.type,
-					value: control.type === "file" ? undefined : control.value,
-					checked: "checked" in control ? control.checked : undefined,
-					selected: control.tagName === "SELECT" && control.multiple ? [...control.selectedOptions].map((option) => option.value) : undefined,
-					invalid: control.getAttribute("aria-invalid"), describedBy: control.getAttribute("aria-describedby"),
-					selection: typeof control.selectionStart === "number" ? [control.selectionStart, control.selectionEnd, control.selectionDirection] : undefined,
-				};
-			});
-			const buttons = [...form.querySelectorAll("button")].map((button, index) => ({ index, disabled: button.disabled }));
-			const activeControls = [...form.querySelectorAll("input, textarea, select")];
-			const active = document.activeElement && form.contains(document.activeElement) ? activeControls.findIndex((control) => control === document.activeElement) : -1;
-			return { key, occurrence, formIndex, controls, active, buttons, busy: form.getAttribute("aria-busy"), details: [...form.querySelectorAll("details")].map((detail, index) => ({ index, open: detail.open })), messages: [...form.querySelectorAll('[role="alert"], [role="status"]')].map((message, index) => ({ index, text: message.textContent, hidden: message.hidden })) };
-		});
-		const restore = () => {
-			const currentForms = [...root.querySelectorAll("form")];
-			for (const snapshot of snapshots) {
-				const matches = currentForms.filter((form) => (form.id || form.dataset.uiFormStateKey || form.getAttribute("name") || form.className || "form") === snapshot.key);
-				const form = matches[snapshot.occurrence] || currentForms[snapshot.formIndex];
-				if (!form) continue;
-				form.setAttribute("aria-busy", snapshot.busy ?? "");
-				if (snapshot.busy === null) form.removeAttribute("aria-busy");
-				const controls = [...form.querySelectorAll("input, textarea, select")];
+		const forms = [...root.querySelectorAll("form")], formCounts = new Map();
+		for (const form of forms) { const key = formStateIdentity(form); if (key) formCounts.set(key, (formCounts.get(key) || 0) + 1); }
+		const pass = { snapshots: new Map(), latest: new Map(), touched: new Set(), invalidated: new Set(), focusChanged: false, restoringFocus: false };
+		for (const form of forms) {
+			const key = formStateIdentity(form); if (!key || formCounts.get(key) !== 1) continue;
+			const controls = [...form.querySelectorAll("input, textarea, select")], controlCounts = new Map();
+			for (const control of controls) { const controlKey = formControlIdentity(control); if (controlKey) controlCounts.set(controlKey, (controlCounts.get(controlKey) || 0) + 1); }
+			const savedControls = controls.filter(control => { const controlKey = formControlIdentity(control); return controlKey && controlCounts.get(controlKey) === 1; }).map(control => ({ key: formControlIdentity(control), tag: control.tagName, type: control.type, state: snapshotControl(control) }));
+			const detailCounts = new Map(); for (const detail of form.querySelectorAll("details")) { const detailKey = detail.dataset.uiFormControlKey || detail.id; if (detailKey) detailCounts.set(detailKey, (detailCounts.get(detailKey) || 0) + 1); }
+			const details = [...form.querySelectorAll("details")].filter(detail => { const detailKey = detail.dataset.uiFormControlKey || detail.id; return detailKey && detailCounts.get(detailKey) === 1; }).map(detail => ({ key: detail.dataset.uiFormControlKey || detail.id, open: detail.open }));
+			const activeControl = document.activeElement && form.contains(document.activeElement) ? formControlIdentity(document.activeElement) : "";
+			pass.snapshots.set(key, { key, controls: savedControls, activeControl, details });
+		}
+		const markControl = event => {
+			const control = event.target, formKey = formStateIdentity(control?.closest?.("form")), controlKey = formControlIdentity(control);
+			if (!formKey || !controlKey || !pass.snapshots.has(formKey)) return;
+			const slot = formStateSlot(formKey, controlKey); pass.touched.add(slot); pass.latest.set(slot, snapshotControl(control));
+		};
+		const markDetails = event => {
+			const detail = event.target, formKey = formStateIdentity(detail?.closest?.("form")), detailKey = detail?.dataset?.uiFormControlKey || detail?.id;
+			if (formKey && detailKey && pass.snapshots.has(formKey)) { const slot = formStateSlot(formKey, detailKey); pass.touched.add(slot); pass.latest.set(slot, { open: detail.open }); }
+		};
+		const markFocus = () => { if (!pass.restoringFocus) pass.focusChanged = true; };
+		root.addEventListener("input", markControl, true); root.addEventListener("change", markControl, true); root.addEventListener("toggle", markDetails, true); root.addEventListener("focusin", markFocus, true); activeFormStatePasses.add(pass);
+		const restore = late => {
+			const currentForms = [...root.querySelectorAll("form")], counts = new Map();
+			for (const form of currentForms) { const key = formStateIdentity(form); if (key) counts.set(key, (counts.get(key) || 0) + 1); }
+			for (const snapshot of pass.snapshots.values()) {
+				if (pass.invalidated.has(snapshot.key) || counts.get(snapshot.key) !== 1) continue;
+				const form = currentForms.find(candidate => formStateIdentity(candidate) === snapshot.key), controls = [...form.querySelectorAll("input, textarea, select")], controlCounts = new Map();
+				for (const control of controls) { const key = formControlIdentity(control); if (key) controlCounts.set(key, (controlCounts.get(key) || 0) + 1); }
 				for (const saved of snapshot.controls) {
-					const control = controls.find((candidate, index) => (candidate.id || candidate.name || `${candidate.tagName.toLowerCase()}:${candidate.type || ""}`) === saved.key && controls.slice(0, index).filter((prior) => (prior.id || prior.name || `${prior.tagName.toLowerCase()}:${prior.type || ""}`) === saved.key).length === saved.occurrence);
-					if (!control || control.tagName !== saved.tag || control.type !== saved.type || saved.value === undefined) continue;
-					if (control.tagName === "SELECT" && control.multiple && saved.selected) {
-						const selected = new Set(saved.selected); for (const option of control.options) option.selected = selected.has(option.value);
-					} else if (control.tagName === "INPUT" && ["checkbox", "radio"].includes(control.type)) control.checked = Boolean(saved.checked);
-					else control.value = saved.value;
-					if (saved.invalid === null) control.removeAttribute("aria-invalid"); else control.setAttribute("aria-invalid", saved.invalid);
-					if (saved.describedBy === null) control.removeAttribute("aria-describedby"); else control.setAttribute("aria-describedby", saved.describedBy);
-					if (saved.selection && typeof control.setSelectionRange === "function") { try { control.setSelectionRange(...saved.selection); } catch {} }
+					if (controlCounts.get(saved.key) !== 1) continue;
+					const control = controls.find(candidate => formControlIdentity(candidate) === saved.key);
+					if (!control || control.tagName !== saved.tag || control.type !== saved.type) continue;
+					const slot = formStateSlot(snapshot.key, saved.key), latest = pass.latest.get(slot) || saved.state;
+					applyControlSnapshot(control, latest, snapshot.activeControl === saved.key && (!late || !pass.focusChanged));
 				}
-				[...form.querySelectorAll("button")].forEach((button, index) => { const saved = snapshot.buttons.find((entry) => entry.index === index); if (saved) button.disabled = saved.disabled; });
-				[...form.querySelectorAll("details")].forEach((detail, index) => { const saved = snapshot.details.find((entry) => entry.index === index); if (saved) detail.open = saved.open; });
-				[...form.querySelectorAll('[role="alert"], [role="status"]')].forEach((message, index) => { const saved = snapshot.messages.find((entry) => entry.index === index); if (saved) { message.textContent = saved.text; message.hidden = saved.hidden; } });
-				if (snapshot.active >= 0) [...form.querySelectorAll("input, textarea, select")][snapshot.active]?.focus({ preventScroll: true });
+				for (const saved of snapshot.details) {
+					const slot = formStateSlot(snapshot.key, saved.key), detail = [...form.querySelectorAll("details")].find(candidate => (candidate.dataset.uiFormControlKey || candidate.id) === saved.key);
+					if (!detail) continue;
+					detail.open = (pass.latest.get(slot) || saved).open;
+				}
+				if (snapshot.activeControl && !pass.focusChanged) {
+					const active = controls.find(control => formControlIdentity(control) === snapshot.activeControl);
+					if (active && (late || !document.activeElement || !form.contains(document.activeElement))) {
+						pass.restoringFocus = true; active.focus({ preventScroll: true }); pass.restoringFocus = false;
+					}
+				}
 			}
 		};
+		const cleanup = () => { root.removeEventListener("input", markControl, true); root.removeEventListener("change", markControl, true); root.removeEventListener("toggle", markDetails, true); root.removeEventListener("focusin", markFocus, true); activeFormStatePasses.delete(pass); };
 		let result;
-		try { result = render(); } catch (error) { restore(); throw error; }
-		if (result && typeof result.then === "function") return Promise.resolve(result).finally(restore);
-		restore(); return result;
+		try { result = render(); } catch (error) { restore(false); cleanup(); throw error; }
+		restore(false);
+		if (result && typeof result.then === "function") return Promise.resolve(result).finally(() => { restore(true); cleanup(); });
+		cleanup(); return result;
 	}
 
-	window.RustKoreUI = { el, svg, option, request, getSession, resetSession, notice, copy, withSubmitButton, onLanguageChange, preserveFormState };
+	window.RustKoreUI = { el, svg, option, request, getSession, resetSession, notice, copy, withSubmitButton, onLanguageChange, preserveFormState, clearFormState };
 })();

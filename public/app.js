@@ -10,9 +10,16 @@ const ACTIVITY = { "task.claimed": "overview.reservedTask", "task.submitted": "o
 let dashboard = null, csrf = "", account = null, catalog = [], catalogCursor = null, catalogRequest = 0, range = "90", refreshTimer = 0, refreshDelay = 60_000, lastFingerprint = "", lastCatalogQuery = "";
 let rankingCursor = null, rankingItems = [], rankingQuery = "", activityCursor = null, activityStack = [], activityRequestSeq = 0, contributionCursor = null, contributionStack = [], contributionRequestSeq = 0, moduleSort = "module", moduleSortDirection = 1;
 let taskDependencyPicker = null;
+const taskDependencyDrafts = new Map();
+const taskDependencyQueries = new Map();
+let newlyIssuedCredential = null;
 
 function notice(message) {
  ui.notice(message, $("#notice"));
+}
+function credentialScopeLabel(scope) {
+ const key = ({ collaborate: "contributor", review: "review", maintain: "maintain", release: "release", admin: "admin" })[scope];
+ return key ? t(`account.scope.${key}`) : String(scope || t("account.credentialScope"));
 }
 async function api(path, options = {}) {
  return ui.request(path, options, { csrfToken: csrf, csrfHeader: "x-csrf-token", includeOrigin: true });
@@ -254,7 +261,7 @@ window.addEventListener("rustkore:languagechange", () => ui.preserveFormState(as
 	const hash = location.hash.slice(1), taskMatch = hash.match(/^task\/(.+)$/), contributorMatch = hash.match(/^contributor\/(.+)$/);
 	if (account) {
 		renderAccount(account);
-		try { await loadTokens(); if (account.capabilities?.some(capability => ["maintain", "admin"].includes(capability))) await loadAdmin(); }
+		try { await loadTokens(); if (newlyIssuedCredential) showNewToken(newlyIssuedCredential); if (account.capabilities?.some(capability => ["maintain", "admin"].includes(capability))) await loadAdmin(); }
 		catch (error) { notice(error.message); }
 	}
 	if (taskMatch) await openTask(decodeURIComponent(taskMatch[1]));
@@ -314,19 +321,39 @@ function renderAward(award) {
  if (award.awardedAt) item.append(el("time", "activity-time", dateTime(award.awardedAt))); return item;
 }
 async function loadTokens() {
- const result = await api("/api/tokens"), list = $("#token-list"); list.replaceChildren();
- if (!result.tokens.length) list.append(el("li", "empty-state", t("account.credentialsEmpty")));
- result.tokens.forEach(token => {
-  const expired=token.expiresAt!=null&&Number(token.expiresAt)<=Math.floor(Date.now()/1000),item = el("li", "token-row"), info = el("div", "token-info"), expiry=token.expiresAt?t(expired?"account.expiredAt":"account.expiresAt",{date:dateTime(token.expiresAt)}):t("account.noExpiry"),revoked=token.revokedAt?` · ${t("account.revokedAt",{date:dateTime(token.revokedAt)})}`:"",scope=t(`account.scope.${token.scope}`);
-  info.append(el("strong", "token-name", token.name||token.agentName||scope), el("span", "token-meta", `${scope} · ${t("account.createdAt",{date:timeAgo(token.createdAt)})} · ${expiry}${revoked}${token.lastUsedAt?` · ${t("account.lastUsedAt",{date:timeAgo(token.lastUsedAt)})}`:` · ${t("account.notUsed")}`}`)); item.append(info);
-  if (!token.revokedAt && !expired) { const actions=el("div","token-actions"),rotate=el("button", "button button-quiet", t("account.rotate")),revoke = el("button", "button button-quiet", t("account.revoke")); rotate.type=revoke.type = "button";
-   rotate.addEventListener("click", async () => { if(!confirm(t("account.rotateConfirm",{name:token.name||token.agentName||scope})))return;rotate.disabled=true;try{const replacement=await api(`/api/tokens/${encodeURIComponent(token.tokenId)}/rotate`,{method:"POST",body:JSON.stringify({})});showNewToken(replacement);notice(t("account.rotateSuccess"));await loadSession();}catch(error){notice(error.message);rotate.disabled=false;} });
-   revoke.addEventListener("click", async () => { revoke.disabled = true; try { await api(`/api/tokens/${encodeURIComponent(token.tokenId)}`, { method: "DELETE" }); notice(t("account.revokeSuccess")); await loadSession(); } catch (error) { notice(error.message); revoke.disabled = false; } }); actions.append(rotate,revoke);item.append(actions); }
-  else item.classList.add("revoked"); list.append(item);
- });
+	const result = await api("/api/tokens"), activeList = $("#token-list"), expiredList = $("#token-expired-list"), revokedList = $("#token-revoked-list");
+	const active = [], expired = [], revoked = [], now = Math.floor(Date.now() / 1000);
+	for (const token of result.tokens || []) {
+		if (token.revokedAt) revoked.push(token);
+		else if (token.expiresAt != null && Number(token.expiresAt) <= now) expired.push(token);
+		else active.push(token);
+	}
+	const renderList = (list, tokens, status, emptyKey) => {
+		list.replaceChildren();
+		if (!tokens.length) { list.append(el("li", "empty-state", t(emptyKey))); return; }
+		tokens.forEach(token => {
+			const item = el("li", "token-row"), info = el("div", "token-info"), nameLine = el("div", "token-name-line"), scope = credentialScopeLabel(token.scope);
+			nameLine.append(el("strong", "token-name", token.name || token.agentName || scope), el("span", `credential-status credential-status-${status}`, t(`account.credentialStatus.${status}`)));
+			const expiry = token.expiresAt != null ? t(status === "expired" ? "account.expiredAt" : "account.expiresAt", { date: dateTime(token.expiresAt) }) : t("account.noExpiry");
+			const revokedAt = token.revokedAt ? ` · ${t("account.revokedAt", { date: dateTime(token.revokedAt) })}` : "";
+			const lastUsed = token.lastUsedAt ? t("account.lastUsedAt", { date: timeAgo(token.lastUsedAt) }) : t("account.notUsed");
+			info.append(nameLine, el("span", "token-meta", `${scope} · ${t("account.createdAt", { date: timeAgo(token.createdAt) })} · ${expiry}${revokedAt} · ${lastUsed}`)); item.append(info);
+			if (status === "active") {
+				const actions = el("div", "token-actions"), rotate = el("button", "button button-quiet", t("account.rotate")), revoke = el("button", "button button-quiet", t("account.revoke")); rotate.type = revoke.type = "button";
+				rotate.addEventListener("click", async () => { if (!confirm(t("account.rotateConfirm", { name: token.name || token.agentName || scope }))) return; rotate.disabled = true; try { const replacement = await api(`/api/tokens/${encodeURIComponent(token.tokenId)}/rotate`, { method: "POST", body: JSON.stringify({}) }); showNewToken(replacement); notice(t("account.rotateSuccess")); await loadSession(); } catch (error) { notice(error.message); rotate.disabled = false; } });
+				revoke.addEventListener("click", async () => { revoke.disabled = true; try { await api(`/api/tokens/${encodeURIComponent(token.tokenId)}`, { method: "DELETE" }); notice(t("account.revokeSuccess")); await loadSession(); } catch (error) { notice(error.message); revoke.disabled = false; } }); actions.append(rotate, revoke); item.append(actions);
+			} else item.classList.add("revoked");
+			list.append(item);
+		});
+	};
+	renderList(activeList, active, "active", "account.activeCredentialsEmpty");
+	renderList(expiredList, expired, "expired", "account.expiredCredentialsEmpty");
+	renderList(revokedList, revoked, "revoked", "account.revokedCredentialsEmpty");
+	$("#token-history").hidden = expired.length + revoked.length === 0;
 }
 function showNewToken(token) {
- const box=$("#new-token");box.hidden=false;const scope=t(`account.scope.${token.scope||token.role}`);box.replaceChildren(el("strong","",t("account.copyCredentialNow")),el("p","field-help",t("account.credentialExpiresOnce",{scope,date:dateTime(token.expiresAt)})));const value=el("code","new-token-value",token.token);box.append(value);const copy=el("button","button button-quiet",t("account.copyCredential"));copy.type="button";copy.addEventListener("click",()=>copyText(token.token));box.append(copy);
+	newlyIssuedCredential = token;
+ const box=$("#new-token");box.hidden=false;const scope=credentialScopeLabel(token.scope||token.role);box.replaceChildren(el("strong","",t("account.copyCredentialNow")),el("p","field-help",t("account.credentialExpiresOnce",{scope,date:dateTime(token.expiresAt)})));const value=el("code","new-token-value",token.token);box.append(value);const copy=el("button","button button-quiet",t("account.copyCredential"));copy.type="button";copy.addEventListener("click",()=>copyText(token.token));box.append(copy);
 }
 async function loadAdminReservations(cursor=null, append=false) {
  const list=$("#admin-reservation-list"),more=$("#admin-reservations-more");if(!append){list.replaceChildren(el("li","empty-state",t("admin.dynamic.loadingReservations")));}
@@ -338,18 +365,22 @@ async function loadAdminReservations(cursor=null, append=false) {
  }catch(error){if(!append)list.replaceChildren(el("li","error-state",error.message));more.hidden=true;}
 }
 function createDependencyPicker(root, initial = [], excludeTaskId = null) {
- const selected=new Map(initial.filter(item=>item?.id&&item.id!==excludeTaskId).map(item=>[item.id,item]));let query="",cursor=null,request=0;
- const searchLabel=el("label","dependency-search-label",t("admin.dynamic.searchByTask"));const search=el("input","dependency-search-input");search.type="search";search.maxLength=100;search.placeholder=t("admin.dynamic.searchTasks");searchLabel.append(search);
+	const draftKey = excludeTaskId || null, selected = new Map(taskDependencyDrafts.get(draftKey) || initial.filter(item=>item?.id&&item.id!==excludeTaskId).map(item=>[item.id,item]));let query=draftKey?taskDependencyQueries.get(draftKey)||"":"",cursor=null,request=0;
+	const saveDraft = () => { if (draftKey) taskDependencyDrafts.set(draftKey, new Map(selected)); };
+	const searchLabel=el("label","dependency-search-label"),searchCopy=el("span","",t("admin.dynamic.searchByTask")),search=el("input","dependency-search-input");search.dataset.uiFormControlKey="dependency-search";search.type="search";search.maxLength=100;search.placeholder=t("admin.dynamic.searchTasks");search.value=query;searchLabel.append(searchCopy,search);
  const selectedBox=el("div","dependency-selected");selectedBox.setAttribute("aria-live","polite");
  const results=el("div","dependency-results");results.setAttribute("aria-label",t("admin.dynamic.dependencyResults"));
  const more=el("button","button button-quiet dependency-more",t("admin.dynamic.load20More"));more.type="button";more.hidden=true;
  root.replaceChildren(searchLabel,selectedBox,results,more);
- const renderSelected=()=>{selectedBox.replaceChildren();if(!selected.size){selectedBox.append(el("span","field-help",t("admin.dynamic.noDependencies")));return;}for(const [id,item]of selected){const chip=el("span","dependency-chip"),name=el("span","",`${id} · ${item.title||t("admin.dynamic.taskFallback")} · ${item.module||t("admin.dynamic.moduleFallback")}`),remove=el("button","dependency-remove",t("admin.dynamic.remove"));remove.type="button";remove.setAttribute("aria-label",t("admin.dynamic.removeDependency",{id}));remove.addEventListener("click",()=>{selected.delete(id);renderSelected();renderCurrentResults();});chip.append(name,remove);selectedBox.append(chip);}};
+	let renderedTasks=null,renderError=null;
+ const renderSelected=()=>{selectedBox.replaceChildren();if(!selected.size){selectedBox.append(el("span","field-help",t("admin.dynamic.noDependencies")));return;}for(const [id,item]of selected){const chip=el("span","dependency-chip"),name=el("span","",`${id} · ${item.title||t("admin.dynamic.taskFallback")} · ${item.module||t("admin.dynamic.moduleFallback")}`),remove=el("button","dependency-remove",t("admin.dynamic.remove"));remove.type="button";remove.setAttribute("aria-label",t("admin.dynamic.removeDependency",{id}));remove.addEventListener("click",()=>{selected.delete(id);saveDraft();renderSelected();renderCurrentResults();});chip.append(name,remove);selectedBox.append(chip);}};
  const renderCurrentResults=()=>{for(const row of results.querySelectorAll("[data-dependency-id]")){const checkbox=row.querySelector("input[type=checkbox]");checkbox.checked=selected.has(row.dataset.dependencyId);}};
- const renderPage=async (nextCursor=null,append=false)=>{const current=++request;if(!append){results.replaceChildren(el("p","field-help",t("admin.dynamic.searchingTasks")));cursor=null;}more.disabled=true;try{const params=new URLSearchParams({limit:"20"});if(query)params.set("q",query);if(nextCursor)params.set("cursor",nextCursor);const page=await api(`/api/tasks?${params}`);if(current!==request)return;const tasks=(page.tasks||[]).filter(task=>task.id!==excludeTaskId);if(!append)results.replaceChildren();if(!tasks.length&&!append)results.append(el("p","field-help",t("admin.dynamic.noMatchingTasks")));tasks.forEach(task=>{const row=el("label","dependency-result"),checkbox=document.createElement("input");row.dataset.dependencyId=task.id;checkbox.type="checkbox";checkbox.checked=selected.has(task.id);const details=el("span","dependency-result-copy"),title=el("strong","",task.title),meta=el("span","",`${task.id} · ${task.module}`);details.append(title,meta);checkbox.addEventListener("change",()=>{if(checkbox.checked)selected.set(task.id,task);else selected.delete(task.id);renderSelected();});row.append(checkbox,details);results.append(row);});cursor=page.nextCursor||null;more.hidden=!cursor;}catch(error){if(current===request)results.replaceChildren(el("p","error-state",error.message));more.hidden=true;}finally{if(current===request)more.disabled=false;}};
- let timer=0;search.addEventListener("input",()=>{clearTimeout(timer);query=search.value.trim();timer=setTimeout(()=>renderPage(),180);});more.addEventListener("click",()=>{if(cursor)renderPage(cursor,true);});
+	const renderPage=async (nextCursor=null,append=false)=>{const current=++request;if(!append){results.replaceChildren(el("p","field-help",t("admin.dynamic.searchingTasks")));cursor=null;renderedTasks=null;renderError=null;}more.disabled=true;try{const params=new URLSearchParams({limit:"20"});if(query)params.set("q",query);if(nextCursor)params.set("cursor",nextCursor);const page=await api(`/api/tasks?${params}`);if(current!==request)return;const tasks=(page.tasks||[]).filter(task=>task.id!==excludeTaskId);if(!append)results.replaceChildren();renderedTasks=tasks;if(!tasks.length&&!append)results.append(el("p","field-help",t("admin.dynamic.noMatchingTasks")));tasks.forEach(task=>{const row=el("label","dependency-result"),checkbox=document.createElement("input");row.dataset.dependencyId=task.id;checkbox.type="checkbox";checkbox.checked=selected.has(task.id);checkbox.dataset.uiFormControlKey=`dependency:${task.id}`;const details=el("span","dependency-result-copy"),title=el("strong","",task.title),meta=el("span","",`${task.id} · ${task.module}`);details.append(title,meta);checkbox.addEventListener("change",()=>{if(checkbox.checked)selected.set(task.id,task);else selected.delete(task.id);saveDraft();renderSelected();});row.append(checkbox,details);results.append(row);});cursor=page.nextCursor||null;more.hidden=!cursor;}catch(error){if(current===request){renderError=error;results.replaceChildren(el("p","error-state",error.message));}more.hidden=true;}finally{if(current===request)more.disabled=false;}};
+	const relocalize=()=>{if(!root.isConnected){window.removeEventListener("rustkore:languagechange",relocalize);return;}searchCopy.textContent=t("admin.dynamic.searchByTask");search.placeholder=t("admin.dynamic.searchTasks");selectedBox.setAttribute("aria-label",t("admin.dynamic.selectedDependencies"));results.setAttribute("aria-label",t("admin.dynamic.dependencyResults"));more.textContent=t("admin.dynamic.load20More");renderSelected();if(renderError)results.replaceChildren(el("p","error-state",renderError.message));else if(renderedTasks?.length===0)results.replaceChildren(el("p","field-help",t("admin.dynamic.noMatchingTasks")));};
+	ui.onLanguageChange(relocalize);
+ let timer=0;search.addEventListener("input",()=>{clearTimeout(timer);query=search.value.trim();if(draftKey)taskDependencyQueries.set(draftKey,query);timer=setTimeout(()=>renderPage(),180);});more.addEventListener("click",()=>{if(cursor)renderPage(cursor,true);});
  renderSelected();renderPage();
- return {getSelectedIds:()=>[...selected.keys()],clear:()=>{selected.clear();renderSelected();renderCurrentResults();},selected};
+ return {getSelectedIds:()=>[...selected.keys()],clear:()=>{selected.clear();if(draftKey){taskDependencyDrafts.delete(draftKey);taskDependencyQueries.delete(draftKey);}renderSelected();renderCurrentResults();},selected};
 }
 async function loadAdmin() {
  try {
@@ -468,6 +499,7 @@ function renderTaskActivity(items) {
 }
 function renderTaskEditor(task) {
  const section = el("section", "detail-section admin-edit-section"), form = document.createElement("form"); section.append(el("h3", "", t("admin.dynamic.editTaskRegistry"))); form.className = "admin-task-form task-edit-form";
+ form.dataset.uiFormStateKey = `admin:task-edit:${task.id}:${task.revision ?? task.updatedAt ?? "current"}`;
  const input = (labelText, name, value, type = "text") => { const classes={title:"task-title-field",module:"task-module-field",priority:"task-priority-field"};const label = el("label", classes[name]||"", labelText), field = document.createElement("input"); field.name = name; field.value = value ?? ""; field.maxLength = name === "title" ? 200 : 100; field.type = type; if (type === "number") { field.min = "0"; field.max = "100"; } label.append(field);if(name==="module")label.append(el("span","field-help",t("admin.moduleHelp")));if(name==="priority")label.append(el("span","field-help",t("admin.priorityHelp")));return label; };
  const title = input(t("admin.taskTitle"), "title", task.title), module = input(t("admin.taskModule"), "module", task.module), priority = input(t("admin.priority"), "priority", task.priority, "number"), complexity = el("label", "task-complexity-field", t("admin.complexity")), complexitySelect = document.createElement("select"); complexitySelect.name = "complexity"; [["", t("complexity.unassessed")], ...Object.entries(COMPLEXITY).map(([key, label]) => [key, t(label)])].forEach(([value, label]) => complexitySelect.add(ui.option(label, value, task.complexity === value))); complexity.append(complexitySelect,el("span","field-help",t("admin.complexityHelp")));
  const description = el("label", "wide-field", t("admin.description")), descriptionField = document.createElement("textarea"); descriptionField.name = "description"; descriptionField.maxLength = 4000; descriptionField.value = task.description || ""; description.append(descriptionField);
@@ -475,7 +507,7 @@ function renderTaskEditor(task) {
  const dependencies = el("div", "wide-field admin-field-group"), dependencyTitle=el("span","admin-field-label",t("admin.dependencies")), dependencyHelp=el("span","field-help",t("admin.dependenciesHelp")),dependencyRoot=el("div","dependency-picker");dependencyRoot.setAttribute("role","group");dependencyRoot.setAttribute("aria-label",t("admin.dynamic.taskDependencies"));dependencies.append(dependencyTitle,dependencyHelp,dependencyRoot);
  const save = el("button", "button task-create-button", t("admin.dynamic.saveTaskChanges")); save.type = "submit"; form.append(title, module, priority, complexity, dependencies, description, criteria, save);
  const picker=createDependencyPicker(dependencyRoot,task.dependencies||[],task.id);
- form.addEventListener("submit", async event => { event.preventDefault(); const data = new FormData(form); save.disabled = true; try { await api(`/api/admin/tasks/${encodeURIComponent(task.id)}`, { method: "PATCH", body: JSON.stringify({ title: data.get("title"), module: data.get("module"), priority: Number(data.get("priority")), complexity: data.get("complexity"), description: data.get("description"), acceptanceCriteria: data.get("acceptanceCriteria"), dependencies: picker.getSelectedIds() }) }); notice(t("admin.dynamic.taskUpdated")); await refreshDashboard(true); await openTask(task.id); } catch (error) { notice(error.message); save.disabled = false; } });
+ form.addEventListener("submit", async event => { event.preventDefault(); const data = new FormData(form); save.disabled = true; try { await api(`/api/admin/tasks/${encodeURIComponent(task.id)}`, { method: "PATCH", body: JSON.stringify({ title: data.get("title"), module: data.get("module"), priority: Number(data.get("priority")), complexity: data.get("complexity"), description: data.get("description"), acceptanceCriteria: data.get("acceptanceCriteria"), dependencies: picker.getSelectedIds() }) }); ui.clearFormState(form); taskDependencyDrafts.delete(task.id); taskDependencyQueries.delete(task.id); notice(t("admin.dynamic.taskUpdated")); await refreshDashboard(true); await openTask(task.id); } catch (error) { notice(error.message); save.disabled = false; } });
  section.append(form); return section;
 }
 async function openContributor(login) {
@@ -523,11 +555,11 @@ $$('[data-copy-target]').forEach(button => button.addEventListener("click", () =
 $("#token-form").addEventListener("submit", async event => {
 	 event.preventDefault(); const formElement = event.currentTarget, form = new FormData(formElement), button = $("button[type=submit]", formElement); button.disabled = true;
  try { const token = await api("/api/tokens", { method: "POST", body: JSON.stringify({ name: form.get("name"), scope: form.get("scope") }) });
-  showNewToken(token); notice(t("account.tokenCreated")); formElement.reset(); await loadSession();
+	 ui.clearFormState(formElement); showNewToken(token); notice(t("account.tokenCreated")); formElement.reset(); await loadSession();
  } catch (error) { notice(error.message); } finally { button.disabled = false; }
 });
 $("#task-form").addEventListener("submit", async event => { event.preventDefault(); const values = new FormData(event.currentTarget), button = $("button[type=submit]", event.currentTarget); button.disabled = true;
- try { await api("/api/admin/tasks", { method: "POST", body: JSON.stringify({ title: values.get("title"), module: values.get("module"), priority: Number(values.get("priority")), complexity: values.get("complexity"), dependencies: taskDependencyPicker?.getSelectedIds()||[], description: values.get("description"), acceptanceCriteria: values.get("acceptanceCriteria") }) }); event.currentTarget.reset(); taskDependencyPicker?.clear(); notice(t("admin.dynamic.taskRegistered")); await refreshDashboard(true); await loadAdmin(); }
+	try { await api("/api/admin/tasks", { method: "POST", body: JSON.stringify({ title: values.get("title"), module: values.get("module"), priority: Number(values.get("priority")), complexity: values.get("complexity"), dependencies: taskDependencyPicker?.getSelectedIds()||[], description: values.get("description"), acceptanceCriteria: values.get("acceptanceCriteria") }) }); ui.clearFormState(event.currentTarget); event.currentTarget.reset(); taskDependencyPicker?.clear(); notice(t("admin.dynamic.taskRegistered")); await refreshDashboard(true); await loadAdmin(); }
  catch (error) { notice(error.message); } finally { button.disabled = false; }
 });
 

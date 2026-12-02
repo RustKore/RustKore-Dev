@@ -80,6 +80,8 @@ describe("interface translations", () => {
     const { api } = loadI18n();
     api.setLocale("pt-BR");
     expect(api.t("admin.dynamic.searchByTask")).toBe("Pesquise por ID, título ou módulo");
+    expect(api.t("admin.modulePlaceholder")).toBe("Módulo conforme o escopo do projeto");
+    expect(indexHtml).toContain('data-i18n-placeholder="admin.modulePlaceholder"');
     expect(api.t("admin.dynamic.verifyIntegration")).toBe("Verificar integração");
     expect(api.t("admin.dynamic.saveTaskChanges")).toBe("Salvar alterações da tarefa");
     expect(api.t("architecture.recordSupersession")).toBe("Registrar substituição");
