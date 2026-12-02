@@ -366,7 +366,7 @@ describe("Architecture graph geometry", () => {
 		expect(inspectArchitectureGeometry(result).nodeOverlaps).toEqual([]);
 	});
 
-	it("keeps a larger cyclic model routable as elements and relationships are added or removed", async () => {
+	it("keeps a larger cyclic model routable through element and relationship changes", async () => {
 		const elements = Array.from({ length: 24 }, (_, index) => ({
 			...element(`component-${index}`, index === 3 ? "Configuration and dependency resolution with a deliberately long component name" : `Component ${String(index).padStart(2, "0")}`, index < 12 ? "group-a" : "group-b"),
 			parentName: index < 12 ? "Runtime group A" : "Runtime group B",
@@ -401,12 +401,22 @@ describe("Architecture graph geometry", () => {
 		expect(geometry.outOfBoundsLabels).toEqual([]);
 		// Dense cyclic graphs can need short shared junctions. Long shared runs make independent edges indistinguishable.
 		expect(geometry.sharedEdgeSegments.every(([, , length]: [string, string, number]) => length <= 24)).toBe(true);
-		const added = { ...element("component-added", "Newly added isolated component", "group-b"), parentName: "Runtime group B" };
-		const withAdded = await layoutArchitectureGraph([...elements, added], relationships);
-		expect(withAdded.layout.children.map((node: any) => node.id)).toContain(added.id);
-		const withoutAdded = await layoutArchitectureGraph(elements, relationships);
-		expect(withoutAdded.layout.children).toHaveLength(elements.length);
-		expect(withoutAdded.layout.edges.map((edge: any) => edge.id)).toEqual(relationships.map((relationship) => relationship.id));
+		const added = { ...element("component-added", "New component replacing a removed element", "group-b"), parentName: "Runtime group B" };
+		const changedElements = [...elements.filter((item) => item.id !== "component-0"), added];
+		const changedRelationships = [
+			...relationships.filter((relationship) => relationship.fromId !== "component-0" && relationship.toId !== "component-0"),
+			{ id: "added-link", fromId: added.id, toId: "component-1", kind: "structural", purpose: "Connects the replacement component" },
+		];
+		const changed = await layoutArchitectureGraph(changedElements, changedRelationships);
+		const changedNodeIds = changed.layout.children.map((node: any) => node.id);
+		const changedEdgeIds = changed.layout.edges.map((edge: any) => edge.id);
+		expect(changedNodeIds).toContain(added.id);
+		expect(changedNodeIds).not.toContain("component-0");
+		expect(changedNodeIds).toHaveLength(elements.length);
+		expect(changedEdgeIds).toContain("added-link");
+		expect(changedEdgeIds).not.toContain("chain-0");
+		expect(changedEdgeIds).not.toContain("cycle-b");
+		expect(changedEdgeIds).toEqual(changedRelationships.map((relationship) => relationship.id));
 	});
 
 	it("uses one canonical order for the C3 tree and diagram and keeps positions across relationship filters", async () => {
