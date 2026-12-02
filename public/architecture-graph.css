@@ -1,0 +1,124 @@
+/* Shared visual tokens and SVG composition rules for the architecture renderer. */
+.architecture-page {
+	--arch-canvas: #121416;
+	--arch-group-fill: #171a1d;
+	--arch-group-stroke: #505860;
+	--arch-group-title: #cbd2d8;
+	--arch-node-fill: #1b1e21;
+	--arch-node-stroke: #68727b;
+	--arch-node-text: #f2f4f6;
+	--arch-node-meta: #c0c7cd;
+	--arch-edge-width: 1.7px;
+	--arch-edge-related-width: 2.6px;
+	--arch-edge-structural: #c5a995;
+	--arch-edge-operational: #9cc6f2;
+	--arch-edge-other: #e0bf7d;
+	--arch-label-fill: #101315;
+	--arch-label-stroke: #65717b;
+	--arch-focus: #efa774;
+}
+
+.diagram-viewport {
+	position: relative;
+	flex: 1;
+	min-height: 360px;
+	overflow: hidden;
+	background-color: var(--arch-canvas);
+	background-image: radial-gradient(#45494e55 .7px, transparent .7px);
+	background-size: 18px 18px;
+	cursor: grab;
+	touch-action: none;
+}
+.diagram-viewport:active { cursor: grabbing; }
+.diagram-content { position: absolute; inset: 0; }
+.diagram-svg { display: block; width: 100%; height: 100%; overflow: visible; user-select: none; }
+
+.architecture-container-group {
+	fill: var(--arch-group-fill);
+	stroke: var(--arch-group-stroke);
+	stroke-width: 1.25px;
+	stroke-dasharray: 2 7;
+	vector-effect: non-scaling-stroke;
+}
+.architecture-container-header { fill: var(--arch-group-fill); }
+.architecture-container-name {
+	fill: var(--arch-group-title);
+	font: 600 12px Inter, ui-sans-serif, system-ui, sans-serif;
+	letter-spacing: .015em;
+}
+.architecture-container-parent {
+	fill: #aeb9c1;
+	font: 500 10px Inter, ui-sans-serif, system-ui, sans-serif;
+	letter-spacing: .015em;
+}
+
+.architecture-edge {
+	fill: none;
+	stroke: var(--arch-edge-other);
+	stroke-width: var(--arch-edge-width);
+	stroke-linecap: round;
+	stroke-linejoin: round;
+	vector-effect: non-scaling-stroke;
+	transition: opacity .12s ease, stroke-width .12s ease;
+}
+.architecture-edge[data-kind="structural"] { stroke: var(--arch-edge-structural); stroke-dasharray: 9 4; }
+.architecture-edge[data-kind="operational"] { stroke: var(--arch-edge-operational); }
+.architecture-edge[data-kind="contract"],
+.architecture-edge[data-kind="dependency"] { stroke: var(--arch-edge-other); stroke-dasharray: 2 4; }
+.architecture-edge[data-related="true"] { stroke-width: var(--arch-edge-related-width); }
+.architecture-edge[data-hover-related="true"] { stroke: #f5cba9; stroke-width: 2.8px; }
+.architecture-edge[data-related="false"] { opacity: .58; }
+
+.architecture-edge-caption { pointer-events: none; }
+.architecture-edge-label-pointer {
+	fill: none;
+	stroke: var(--arch-label-stroke);
+	stroke-width: 1.2px;
+	stroke-linecap: round;
+	vector-effect: non-scaling-stroke;
+}
+.architecture-edge-label-bg {
+	fill: var(--arch-label-fill);
+	stroke: var(--arch-label-stroke);
+	stroke-width: 1px;
+	vector-effect: non-scaling-stroke;
+}
+.architecture-edge-caption[data-related="false"] { opacity: .8; }
+.architecture-edge-caption[data-hover-related="true"] .architecture-edge-label-bg { stroke: #f5cba9; stroke-width: 1.5px; }
+.architecture-edge-label {
+	fill: #f4f6f8;
+	font: 600 12px Inter, ui-sans-serif, system-ui, sans-serif;
+	paint-order: normal;
+	stroke: none;
+}
+
+.architecture-node { cursor: pointer; outline: none; opacity: 1; }
+.architecture-node-box {
+	fill: var(--arch-node-fill);
+	stroke: var(--arch-node-stroke);
+	stroke-width: 1.5px;
+	vector-effect: non-scaling-stroke;
+}
+.architecture-node[data-type="component"] .architecture-node-box { fill: #1b2024; stroke: #697883; }
+.architecture-node[data-type="dataStore"] .architecture-node-box { fill: #202124; stroke: #777b80; }
+.architecture-node[data-selected="true"] .architecture-node-box {
+	fill: #292019;
+	stroke: var(--arch-focus);
+	stroke-width: 2.7px;
+}
+.architecture-node[data-related="true"]:not([data-selected="true"]) .architecture-node-box { stroke: #c7aa94; stroke-width: 2.1px; }
+.architecture-node[data-search-match="true"] .architecture-node-box { stroke: #9cc6f2; stroke-width: 2.1px; }
+.architecture-node:hover:not([data-selected="true"]) .architecture-node-box,
+.architecture-node[data-hover-neighbor="true"]:not([data-selected="true"]) .architecture-node-box { fill: #25221f; stroke: #d1a987; stroke-width: 1.8px; }
+.architecture-node:focus-visible .architecture-node-box { stroke: #f5cba9; stroke-width: 3px; }
+.architecture-node-name { fill: var(--arch-node-text); font: 600 15px Inter, ui-sans-serif, system-ui, sans-serif; }
+.architecture-node-type { fill: var(--arch-node-meta); font: 10px ui-monospace, SFMono-Regular, monospace; letter-spacing: .035em; }
+.architecture-node-state { fill: #e2ca84; font: 10px Inter, ui-sans-serif, system-ui, sans-serif; }
+.node-badge { fill: #29251d; stroke: #88744b; stroke-width: 1px; vector-effect: non-scaling-stroke; }
+.node-badge-text { fill: #ead18a; font: 9px ui-monospace, SFMono-Regular, monospace; }
+
+.diagram-empty { position: absolute; inset: 0; display: grid; place-items: center; padding: 24px; color: var(--muted); text-align: center; }
+.diagram-empty[hidden] { display: none; }
+
+@media (max-width: 760px) { .diagram-viewport { min-height: 480px; } }
+@media (prefers-reduced-motion: reduce) { .architecture-node, .architecture-edge { transition: none; } }

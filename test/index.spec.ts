@@ -17,6 +17,11 @@ import releaseAcceptanceMigration from "../migrations/0013_release_acceptance_st
 import organizationAuthorizationMigration from "../migrations/0014_github_organization_authorization.sql?raw";
 import reservationContributionIntegrityMigration from "../migrations/0015_reservation_contribution_integrity.sql?raw";
 import credentialLeaseSecurityMigration from "../migrations/0016_credential_lease_security.sql?raw";
+import architectureWorkspaceMigration from "../migrations/0017_architecture_workspace.sql?raw";
+import architectureDisplayOrderMigration from "../migrations/0018_architecture_display_order.sql?raw";
+import architectureProtocolContentMigration from "../migrations/0019_architecture_protocol_content.sql?raw";
+import architectureCommentVisibilityMigration from "../migrations/0020_architecture_comment_visibility.sql?raw";
+import architectureContextOwnershipMigration from "../migrations/0021_architecture_context_and_ownership.sql?raw";
 import roadmapCatalogFixture from "./fixtures/feature-roadmap-import.json";
 import roadmapMigrationReference from "./fixtures/feature-roadmap-migration-reference.json";
 
@@ -215,6 +220,11 @@ beforeAll(async () => {
 		{ name: "0014_github_organization_authorization.sql", queries: migrationQueries(organizationAuthorizationMigration) },
 		{ name: "0015_reservation_contribution_integrity.sql", queries: migrationQueries(reservationContributionIntegrityMigration) },
 		{ name: "0016_credential_lease_security.sql", queries: migrationQueries(credentialLeaseSecurityMigration) },
+		{ name: "0017_architecture_workspace.sql", queries: migrationQueries(architectureWorkspaceMigration) },
+		{ name: "0018_architecture_display_order.sql", queries: migrationQueries(architectureDisplayOrderMigration) },
+		{ name: "0019_architecture_protocol_content.sql", queries: migrationQueries(architectureProtocolContentMigration) },
+		{ name: "0020_architecture_comment_visibility.sql", queries: migrationQueries(architectureCommentVisibilityMigration) },
+		{ name: "0021_architecture_context_and_ownership.sql", queries: migrationQueries(architectureContextOwnershipMigration) },
 	]);
 	const collaboratorId = crypto.randomUUID(), tokenId = crypto.randomUUID();
 	adminToken = `local-admin-token-${crypto.randomUUID()}`;
@@ -224,6 +234,154 @@ beforeAll(async () => {
 		db.prepare("INSERT INTO collaborators (id,name,created_at,github_user_id,github_login) VALUES (?,?,unixepoch(),?,?)").bind(collaboratorId, "Test Admin", 99999, "test-admin"),
 		db.prepare("INSERT INTO tokens (id,token_hash,role,credential_scope,collaborator_id,created_at) VALUES (?,?,?,?,?,unixepoch())").bind(tokenId, tokenHash, "admin", "admin", collaboratorId),
 	]);
+});
+
+describe("persistent architecture workspace", () => {
+	async function webMember(login: string, team: "Developers" | "Maintainers" = "Developers") {
+		const member = await credential(login, "collaborator", `${login}-agent`);
+		orgMemberships.set(login, "member"); organizationTeams.set(login, new Set([team]));
+		await db.prepare("UPDATE collaborators SET github_login=? WHERE id=?").bind(login, member.collaboratorId).run();
+		return { ...member, session: await createWebSession(member.collaboratorId) };
+	}
+	async function responseJson<T>(response: Response): Promise<T> { return response.json() as Promise<T>; }
+
+	it("serves the selected C4 baseline from D1 with the original public decision identifiers", async () => {
+		const model = await responseJson<any>(await request("/api/architecture/model", "GET"));
+		const decisions = await responseJson<any>(await request("/api/architecture/decisions", "GET"));
+		expect(model.elements).toHaveLength(20); expect(model.relationships).toHaveLength(30);
+		expect(model.elements.find((element: any) => element.id === "cli-container")).toMatchObject({ name: "RustKore Headless Application", type: "container", definitionState: "proposed", implementationState: "not implemented" });
+		expect(model.elements.find((element: any) => element.id === "cli-presentation")).toMatchObject({ name: "CLI / Presentation", parentId: "cli-container", level: "C3" });
+		expect(model.elements.find((element: any) => element.id === "transport-protocol")).toMatchObject({ name: "Transport", parentId: "cli-container" });
+		expect(model.elements.find((element: any) => element.id === "protocol")).toMatchObject({ name: "Protocol", parentId: "cli-container", definitionState: "proposed", implementationState: "not implemented" });
+		expect(model.elements.some((element: any) => ["runtime-container", "resource-store", "observability-output"].includes(element.id))).toBe(false);
+		const communicationOrder = model.elements.filter((element: any) => ["session-gateway", "transport-protocol", "protocol", "world-state"].includes(element.id)).sort((a: any, b: any) => a.displayOrder - b.displayOrder).map((element: any) => element.id);
+		expect(communicationOrder).toEqual(["session-gateway", "transport-protocol", "protocol", "world-state"]);
+		expect(model.elements.filter((element: any) => element.level === "C3")).toHaveLength(15);
+		expect(model.relationships.find((relationship: any) => relationship.id === "runtime-transport")).toMatchObject({ fromId: "session-runtime", toId: "transport-protocol", kind: "contract" });
+		expect(model.relationships.find((relationship: any) => relationship.id === "runtime-protocol")).toMatchObject({ fromId: "session-runtime", toId: "protocol", kind: "contract" });
+		expect(model.relationships.find((relationship: any) => relationship.id === "transport-state")).toMatchObject({ fromId: "protocol", toId: "world-state", kind: "operational" });
+		expect(model.relationships.find((relationship: any) => relationship.id === "transport-protocol-inbound")).toMatchObject({ fromId: "transport-protocol", toId: "protocol" });
+		expect(model.relationships.find((relationship: any) => relationship.id === "protocol-transport-outbound")).toMatchObject({ fromId: "protocol", toId: "transport-protocol" });
+		expect(model.relationships.find((relationship: any) => relationship.id === "navigation-execution")).toMatchObject({ fromId: "scheduler", toId: "navigation" });
+		expect(model.relationships.find((relationship: any) => relationship.id === "navigation-progress")).toMatchObject({ fromId: "navigation", toId: "scheduler" });
+		for (const relationship of model.relationships) { expect(model.elements.some((element: any) => element.id === relationship.fromId)).toBe(true); expect(model.elements.some((element: any) => element.id === relationship.toId)).toBe(true); }
+		expect(decisions.decisions.map((decision: any) => decision.id)).toEqual(["D04","D06","D07","D14","D49","D50","D51","D52","D53","D54","D55","D56"]);
+		expect(decisions.decisions.find((decision: any) => decision.id === "D04").alternatives.map((alternative: any) => alternative.name)).toEqual(["Fixed tick","Pure events","Hybrid"]);
+	});
+
+	it("creates and preserves private proposals without exposing their content or links", async () => {
+		const author = await webMember("architecture-private-author"), reviewer = await webMember("architecture-private-reviewer", "Maintainers"), other = await webMember("architecture-private-other");
+		const marker = "synthetic-private-proposal-sentinel-7f4c";
+		const publicBefore = await responseJson<any>(await request("/api/architecture/decisions", "GET"));
+		expect(publicBefore.decisions).toHaveLength(12);
+		const firstBody = { title: `Synthetic proposal ${marker}`, class: "C", problem: `Synthetic question ${marker}`, motivation: "Synthetic test content", recommendation: `Synthetic recommendation ${marker}`, evidence: [`Synthetic evidence ${marker}`], visibility: "private", elementIds: ["protocol"], alternatives: [{ title: "Synthetic alternative", advantages: [`Synthetic advantage ${marker}`], disadvantages: ["Synthetic disadvantage"], tradeoffs: ["Synthetic trade-off"] }] };
+		const noSession = await request("/api/architecture/decisions", "POST", undefined, firstBody); expect(noSession.status).toBe(403);
+		const firstResponse = await webRequest("/api/architecture/decisions", "POST", author.session, firstBody); expect(firstResponse.status).toBe(201);
+		const first = await responseJson<any>(firstResponse);
+		const secondResponse = await webRequest("/api/architecture/decisions", "POST", author.session, { title: "Second synthetic private proposal", problem: "Synthetic linked question", visibility: "private" }); expect(secondResponse.status).toBe(201);
+		const second = await responseJson<any>(secondResponse);
+		await db.prepare("INSERT INTO architecture_decision_links(decision_id,related_decision_id,relation) VALUES(?,?,'related')").bind(first.id, second.id).run();
+		const detailBefore = await responseJson<any>(await webRequest(`/api/architecture/decisions/${first.id}`, "GET", author.session));
+		expect(detailBefore.decision.visibility).toBe("private"); expect(detailBefore.decision.status).toBe("draft");
+		expect(detailBefore.decision.elementIds).toContain("protocol"); expect(detailBefore.decision.related.map((link: any) => link.id)).toContain(second.id);
+		expect(detailBefore.decision.alternatives[0].advantages).toContain(`Synthetic advantage ${marker}`);
+		const privateComment = `Synthetic private comment ${marker}`;
+		expect((await webRequest(`/api/architecture/decisions/${first.id}/comments`, "POST", author.session, { body: privateComment })).status).toBe(201);
+		const reviewerView = await responseJson<any>(await webRequest(`/api/architecture/decisions/${first.id}`, "GET", reviewer.session));
+		expect(reviewerView.decision.comments.map((comment: any) => comment.body)).toContain(privateComment);
+		expect((await webRequest(`/api/architecture/decisions/${first.id}`, "GET", other.session)).status).toBe(404);
+		const publicList = await responseJson<any>(await request("/api/architecture/decisions", "GET"));
+		const publicModel = await responseJson<any>(await request("/api/architecture/model", "GET"));
+		expect(publicList.decisions).toHaveLength(12); expect(JSON.stringify(publicList)).not.toContain(marker); expect(JSON.stringify(publicList)).not.toContain(first.id); expect(JSON.stringify(publicList)).not.toContain(second.id);
+		expect(JSON.stringify(publicModel)).not.toContain(marker); expect(JSON.stringify(publicModel)).not.toContain(first.id); expect(JSON.stringify(publicModel)).not.toContain(second.id);
+		expect((await request(`/api/architecture/decisions/${first.id}`, "GET")).status).toBe(404);
+		expect((await request(`/api/architecture/decisions/${first.id}/history`, "GET")).status).toBe(404);
+
+		const published = await webRequest(`/api/architecture/decisions/${first.id}`, "PATCH", author.session, { expectedRevision: reviewerView.decision.revision, status: "discussion" }); expect(published.status).toBe(200);
+		const publicDetail = await responseJson<any>(await request(`/api/architecture/decisions/${first.id}`, "GET"));
+		expect(publicDetail.decision.visibility).toBe("public"); expect(publicDetail.decision.status).toBe("discussion");
+		expect(publicDetail.decision.related).toEqual([]); expect(publicDetail.decision.comments).toEqual([]);
+		expect(JSON.stringify(publicDetail)).not.toContain(privateComment);
+		const publicAfter = await responseJson<any>(await request("/api/architecture/decisions", "GET"));
+		expect(publicAfter.decisions).toHaveLength(13); expect(publicAfter.decisions.find((decision: any) => decision.id === first.id).commentCount).toBe(0);
+		expect(publicAfter.decisions.some((decision: any) => decision.id === second.id)).toBe(false);
+		const stillPrivate = await responseJson<any>(await webRequest(`/api/architecture/decisions/${second.id}`, "GET", author.session));
+		expect(stillPrivate.decision.visibility).toBe("private"); expect(stillPrivate.decision.status).toBe("draft");
+	});
+
+	it("discusses, approves a frozen change, applies it once, and creates an existing-catalog task atomically", async () => {
+		const contributor=await webMember("architecture-proposer"),maintainer=await webMember("architecture-reviewer","Maintainers");
+		const created=await responseJson<any>(await webRequest("/api/architecture/decisions","POST",contributor.session,{title:"Scheduler evaluation fixture",problem:"Choose an evaluation model",motivation:"Synthetic local validation",alternatives:[{title:"Hybrid",advantages:["Bounded work"],disadvantages:["More policy"],tradeoffs:["Timers plus events"]}],elementIds:["scheduler"]}));
+		const detailBefore=await responseJson<any>(await webRequest(`/api/architecture/decisions/${created.id}`,"GET",contributor.session));
+		await webRequest(`/api/architecture/decisions/${created.id}/comments`,"POST",contributor.session,{body:"We need burst and idle measurements."});
+		await webRequest(`/api/architecture/decisions/${created.id}/alternatives`,"POST",contributor.session,{expectedRevision:detailBefore.decision.revision,title:"Fixed tick",tradeoffs:["Predictable cadence"]});
+		const detail=await responseJson<any>(await webRequest(`/api/architecture/decisions/${created.id}`,"GET",maintainer.session));
+		const alternative=detail.decision.alternatives.find((entry:any)=>entry.name==="Hybrid");
+		const denied=await webRequest(`/api/architecture/decisions/${created.id}/approve`,"POST",contributor.session,{expectedRevision:detail.decision.revision,alternativeId:alternative.id,conclusion:"Not authorized",changes:{elements:[],relationships:[]}});expect(denied.status).toBe(403);
+		const approval=await webRequest(`/api/architecture/decisions/${created.id}/approve`,"POST",maintainer.session,{expectedRevision:detail.decision.revision,alternativeId:alternative.id,conclusion:"Select the hybrid approach for this synthetic test.",changes:{elements:[{op:"add",element:{id:"architecture-test-component",name:"Architecture test component",type:"component",parentId:"cli-container",description:"Synthetic local test component",responsibilities:["Exercise the architecture change flow."],boundaries:["Not production architecture."]}}],relationships:[{op:"add",relationship:{id:"architecture-test-relation",sourceId:"scheduler",targetId:"architecture-test-component",kind:"structural",purpose:"Coordinates test behavior",meaning:"The scheduler delegates bounded work."}}]}});expect(approval.status, await approval.clone().text()).toBe(200);
+		const approved=await responseJson<any>(await webRequest(`/api/architecture/decisions/${created.id}`,"GET",maintainer.session));expect(approved.decision.workflowStatus).toBe("approved");expect(approved.decision.frozen_snapshot_json).toContain("Select the hybrid approach");
+		const applied=await webRequest(`/api/architecture/decisions/${created.id}/apply`,"POST",maintainer.session,{expectedModelRevision:approved.decision.expectedModelRevision});expect(applied.status).toBe(200);
+		expect((await webRequest(`/api/architecture/decisions/${created.id}/apply`,"POST",maintainer.session,{expectedModelRevision:approved.decision.expectedModelRevision})).status).toBe(409);
+		const model=await responseJson<any>(await request("/api/architecture/model","GET"));expect(model.elements.some((entry:any)=>entry.id==="architecture-test-component")).toBe(true);expect(model.relationships.some((entry:any)=>entry.id==="architecture-test-relation")).toBe(true);
+		const task=await webRequest(`/api/architecture/decisions/${created.id}/task`,"POST",maintainer.session,{title:"Implement the tested scheduler choice",description:"Synthetic local task",acceptanceCriteria:"Reviewed evidence is linked"});expect(task.status).toBe(201);
+		expect((await webRequest(`/api/architecture/decisions/${created.id}/task`,"POST",maintainer.session,{title:"Duplicate",description:"Should not create",acceptanceCriteria:"No duplicate"})).status).toBe(409);
+		const history=await responseJson<any>(await webRequest(`/api/architecture/decisions/${created.id}/history`,"GET",maintainer.session));expect(history.history.some((event:any)=>event.operation==="approved")).toBe(true);
+	});
+
+	it("rejects stale proposal revisions and prevents Release Managers from architectural review", async () => {
+		const contributor=await webMember("architecture-concurrency-author"),release=await webMember("architecture-release-only","Developers");organizationTeams.set("architecture-release-only",new Set(["Release Managers"]));
+		const created=await responseJson<any>(await webRequest("/api/architecture/decisions","POST",contributor.session,{title:"Concurrent proposal",problem:"Avoid silent edits",alternatives:[{title:"Option"}]}));
+		const detail=await responseJson<any>(await webRequest(`/api/architecture/decisions/${created.id}`,"GET",contributor.session)),revision=detail.decision.revision;
+		const results=await Promise.all([webRequest(`/api/architecture/decisions/${created.id}`,"PATCH",contributor.session,{expectedRevision:revision,title:"First concurrent edit"}),webRequest(`/api/architecture/decisions/${created.id}`,"PATCH",contributor.session,{expectedRevision:revision,title:"Second concurrent edit"})]);
+		expect(results.map(result=>result.status).sort()).toEqual([200,409]);
+		const after=await responseJson<any>(await webRequest(`/api/architecture/decisions/${created.id}`,"GET",contributor.session));
+		const alternative=after.decision.alternatives[0],forbidden=await webRequest(`/api/architecture/decisions/${created.id}/approve`,"POST",release.session,{expectedRevision:after.decision.revision,alternativeId:alternative.id,conclusion:"Should be denied",changes:{elements:[],relationships:[]}});expect(forbidden.status).toBe(403);
+	});
+
+	it("preserves supersession as a linked review outcome", async () => {
+		const contributor=await webMember("architecture-supersession-author"),maintainer=await webMember("architecture-supersession-reviewer","Maintainers");
+		const created=await responseJson<any>(await webRequest("/api/architecture/decisions","POST",contributor.session,{title:"Superseded synthetic decision",problem:"Exercise successor history",alternatives:[{title:"Retired approach"}]}));
+		const detail=await responseJson<any>(await webRequest(`/api/architecture/decisions/${created.id}`,"GET",maintainer.session));
+		const result=await webRequest(`/api/architecture/decisions/${created.id}/resolve`,"POST",maintainer.session,{expectedRevision:detail.decision.revision,status:"superseded",supersededBy:"D06",conclusion:"A later public decision owns this question."});
+		expect(result.status).toBe(200);
+		const history=await responseJson<any>(await webRequest(`/api/architecture/decisions/${created.id}/history`,"GET",maintainer.session));
+		expect(history.history.some((entry:any)=>entry.operation==="superseded"&&entry.snapshot.supersededBy==="D06")).toBe(true);
+	});
+
+	it("validates element and relationship lifecycle, evidence, and links to existing work", async () => {
+		const maintainer = await webMember("architecture-model-maintainer", "Maintainers");
+		const created = await webRequest("/api/architecture/elements", "POST", maintainer.session, { id:"architecture-lifecycle-component", name:"Lifecycle fixture", type:"component", parentId:"cli-container", responsibilities:["Validate persistent edits."] });
+		expect(created.status).toBe(201);
+		const badParent = await webRequest("/api/architecture/elements", "POST", maintainer.session, { id:"architecture-invalid-child", name:"Invalid hierarchy", type:"component", parentId:"scheduler" });
+		expect(badParent.status).toBe(409);
+		const edit = await webRequest("/api/architecture/elements/architecture-lifecycle-component", "PATCH", maintainer.session, { expectedRevision:1, responsibilities:["Revised responsibility."] });
+		expect(edit.status).toBe(200);
+		const stale = await webRequest("/api/architecture/elements/architecture-lifecycle-component", "PATCH", maintainer.session, { expectedRevision:1, description:"Must not overwrite a newer revision." });
+		expect(stale.status).toBe(409);
+		const relationship = await webRequest("/api/architecture/relationships", "POST", maintainer.session, { id:"architecture-lifecycle-relation", sourceId:"scheduler", targetId:"architecture-lifecycle-component", kind:"dependency", stage:"decisions", purpose:"Validate relationship persistence", meaning:"Scheduler → lifecycle fixture" });
+		expect(relationship.status).toBe(201);
+		const blockedArchive = await webRequest("/api/architecture/elements/architecture-lifecycle-component", "PATCH", maintainer.session, { expectedRevision:2, archived:true });
+		expect(blockedArchive.status).toBe(409);
+		const relationshipArchive = await webRequest("/api/architecture/relationships/architecture-lifecycle-relation", "PATCH", maintainer.session, { expectedRevision:1, archived:true, reason:"Synthetic lifecycle cleanup" });
+		expect(relationshipArchive.status).toBe(200);
+		const elementArchive = await webRequest("/api/architecture/elements/architecture-lifecycle-component", "PATCH", maintainer.session, { expectedRevision:2, archived:true });
+		expect(elementArchive.status).toBe(200);
+		const history = await responseJson<any>(await webRequest("/api/architecture/elements/architecture-lifecycle-component/history", "GET", maintainer.session));
+		expect(history.history.map((entry:any)=>entry.operation)).toContain("archived");
+
+		const evidenceElement = await webRequest("/api/architecture/elements", "POST", maintainer.session, { id:"architecture-evidence-component", name:"Evidence fixture", type:"component", parentId:"cli-container" });
+		expect(evidenceElement.status).toBe(201);
+		const invalidEvidence = await webRequest("/api/architecture/elements/architecture-evidence-component/evidence", "POST", maintainer.session, { label:"Rejected insecure link", url:"http://example.invalid", implementationState:"implemented" });
+		expect(invalidEvidence.status).toBe(400);
+		const evidence = await webRequest("/api/architecture/elements/architecture-evidence-component/evidence", "POST", maintainer.session, { label:"Synthetic implementation evidence", url:"https://example.invalid/evidence", implementationState:"implemented" });
+		expect(evidence.status).toBe(201);
+		const model = await responseJson<any>(await request("/api/architecture/model", "GET"));
+		expect(model.elements.find((element:any)=>element.id==="architecture-evidence-component")).toMatchObject({ implementationState:"implemented" });
+
+		const task = await addTask("Architecture relationship task", 45);
+		const linked = await webRequest("/api/architecture/links", "POST", maintainer.session, { taskId:task.id, elementId:"architecture-evidence-component", linkKind:"implements" });
+		expect(linked.status).toBe(201);
+	});
 });
 
 describe("RustKore coordinator and stateless MCP", () => {
