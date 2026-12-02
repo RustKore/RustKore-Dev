@@ -385,14 +385,21 @@ describe("Architecture graph geometry", () => {
 			{ id: "hub-a", fromId: "component-4", toId: "component-18", kind: "operational", purpose: "Sends an independent event" },
 			{ id: "hub-b", fromId: "component-4", toId: "component-20", kind: "operational", purpose: "Sends another independent event" },
 		);
-		const result = await layoutArchitectureGraph(elements, relationships);
+		const added = { ...element("component-added", "New component replacing a removed element", "group-b"), parentName: "Runtime group B" };
+		const changedElements = [...elements.filter((item) => item.id !== "component-0"), added];
+		const changedRelationships = [
+			...relationships.filter((relationship) => relationship.fromId !== "component-0" && relationship.toId !== "component-0"),
+			{ id: "added-link", fromId: added.id, toId: "component-1", kind: "structural", purpose: "Connects the replacement component" },
+		];
+		const result = await layoutArchitectureGraph(changedElements, changedRelationships);
 		const geometry = inspectArchitectureGeometry(result);
-		expect(result.layout.edges).toHaveLength(relationships.length);
+		const changedNodeIds = result.layout.children.map((node: any) => node.id);
+		const changedEdgeIds = result.layout.edges.map((edge: any) => edge.id);
+		expect(result.layout.edges).toHaveLength(changedRelationships.length);
 		expect(geometry.nodeOverlaps).toEqual([]);
 		expect(geometry.nonOrthogonalSegments).toEqual([]);
 		expect(geometry.edgesThroughNodes).toEqual([]);
 		expect(geometry.edgesThroughHeaders).toEqual([]);
-		expect(geometry.nonOrthogonalSegments).toEqual([]);
 		expect(geometry.shortSegments).toEqual([]);
 		expect(geometry.endpointErrors).toEqual([]);
 		expect(geometry.labelNodeCollisions).toEqual([]);
@@ -401,15 +408,6 @@ describe("Architecture graph geometry", () => {
 		expect(geometry.outOfBoundsLabels).toEqual([]);
 		// Dense cyclic graphs can need short shared junctions. Long shared runs make independent edges indistinguishable.
 		expect(geometry.sharedEdgeSegments.every(([, , length]: [string, string, number]) => length <= 24)).toBe(true);
-		const added = { ...element("component-added", "New component replacing a removed element", "group-b"), parentName: "Runtime group B" };
-		const changedElements = [...elements.filter((item) => item.id !== "component-0"), added];
-		const changedRelationships = [
-			...relationships.filter((relationship) => relationship.fromId !== "component-0" && relationship.toId !== "component-0"),
-			{ id: "added-link", fromId: added.id, toId: "component-1", kind: "structural", purpose: "Connects the replacement component" },
-		];
-		const changed = await layoutArchitectureGraph(changedElements, changedRelationships);
-		const changedNodeIds = changed.layout.children.map((node: any) => node.id);
-		const changedEdgeIds = changed.layout.edges.map((edge: any) => edge.id);
 		expect(changedNodeIds).toContain(added.id);
 		expect(changedNodeIds).not.toContain("component-0");
 		expect(changedNodeIds).toHaveLength(elements.length);
