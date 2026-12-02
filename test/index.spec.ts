@@ -149,6 +149,32 @@ async function webRequest(path: string, method: string, session: { cookie: strin
 	}), requestEnv);
 }
 
+function expireSessionAtCommentWrite(database: D1Database, sessionHash: string): D1Database {
+	return new Proxy(database, { get(target, property) {
+		if (property === "prepare") return (sql: string) => {
+			const statement = target.prepare(sql);
+			if (!sql.includes("INSERT INTO architecture_comments")) return statement;
+			return new Proxy(statement, { get(boundStatement, method) {
+				if (method === "bind") return (...values: unknown[]) => {
+					const bound = boundStatement.bind(...values);
+					return new Proxy(bound, { get(inner, operation) {
+						if (operation === "run") return async (...args: unknown[]) => {
+							await database.prepare("UPDATE web_sessions SET expires_at=0 WHERE session_hash=?").bind(sessionHash).run();
+							return inner.run(...args);
+						};
+						const value = Reflect.get(inner, operation, inner);
+						return typeof value === "function" ? value.bind(inner) : value;
+					} });
+				};
+				const value = Reflect.get(boundStatement, method, boundStatement);
+				return typeof value === "function" ? value.bind(boundStatement) : value;
+			} });
+		};
+		const value = Reflect.get(target, property, target);
+		return typeof value === "function" ? value.bind(target) : value;
+	} });
+}
+
 function instrumentDatabase(database: D1Database, counts: { statements: number; reads?: number; writes?: number; sql?: Record<string, number> }, virtualClock?: { now: number }) {
 	const statementSql = new WeakMap<object, string>();
 	const note = (sql: string, method: string) => {
@@ -342,6 +368,58 @@ describe("persistent architecture workspace", () => {
 		expect(publicAfter.decisions.some((decision: any) => decision.id === second.id)).toBe(false);
 		const stillPrivate = await responseJson<any>(await webRequest(`/api/architecture/decisions/${second.id}`, "GET", author.session));
 		expect(stillPrivate.decision.visibility).toBe("private"); expect(stillPrivate.decision.status).toBe("draft");
+	});
+
+	it("does not leave history behind when proposal creation is rejected", async () => {
+		const author = await webMember("architecture-rejected-create-author");
+		await db.prepare("CREATE TABLE architecture_rejected_create_capture(id TEXT PRIMARY KEY)").run();
+		await db.prepare("CREATE TRIGGER reject_synthetic_architecture_creation BEFORE INSERT ON architecture_decisions WHEN NEW.title='Synthetic rejected creation' BEGIN INSERT INTO architecture_rejected_create_capture(id) VALUES(NEW.id); SELECT RAISE(IGNORE); END").run();
+		const rejected = await webRequest("/api/architecture/decisions", "POST", author.session, { title: "Synthetic rejected creation", problem: "Rejected before decision insertion", alternatives: [{ title: "Must not leave history" }] });
+		await db.prepare("DROP TRIGGER reject_synthetic_architecture_creation").run();
+		const attempted = await db.prepare("SELECT id FROM architecture_rejected_create_capture").first<any>();
+		expect(rejected.status).toBe(409);
+		expect(attempted?.id).toMatch(/^decision-/);
+		expect(await db.prepare("SELECT id FROM architecture_decisions WHERE id=?").bind(attempted.id).first<any>()).toBeNull();
+		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_history WHERE entity_type='decision' AND entity_id=?").bind(attempted.id).first<any>()).count)).toBe(0);
+		await db.prepare("DROP TABLE architecture_rejected_create_capture").run();
+	});
+
+	it("rechecks the active session at the comment write", async () => {
+		const author = await webMember("architecture-comment-expiry-author");
+		const created = await responseJson<any>(await webRequest("/api/architecture/decisions", "POST", author.session, { title: "Synthetic comment expiry", problem: "Check the session at insert time", visibility: "public" }));
+		const session = await db.prepare("SELECT session_hash AS sessionHash FROM web_sessions WHERE collaborator_id=? ORDER BY created_at DESC LIMIT 1").bind(author.collaboratorId).first<any>();
+		const expiringEnv = { ...runtimeEnv, rustkore_db: expireSessionAtCommentWrite(db, session.sessionHash) };
+		const rejected = await webRequest(`/api/architecture/decisions/${created.id}/comments`, "POST", author.session, { body: "This comment must not be written." }, expiringEnv);
+		expect(rejected.status).toBe(409);
+		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_comments WHERE decision_id=?").bind(created.id).first<any>()).count)).toBe(0);
+		expect(Number((await db.prepare("SELECT expires_at FROM web_sessions WHERE session_hash=?").bind(session.sessionHash).first<any>()).expires_at)).toBe(0);
+	});
+
+	it("returns conflicts when decision edits or review outcomes do not mutate or record history", async () => {
+		const author = await webMember("architecture-noop-author"), reviewer = await webMember("architecture-noop-reviewer", "Maintainers");
+		const created = await responseJson<any>(await webRequest("/api/architecture/decisions", "POST", author.session, { title: "Synthetic ignored mutation", problem: "A no-op must not look successful", visibility: "public", alternatives: [{ title: "Synthetic option" }] }));
+		const path = `/api/architecture/decisions/${created.id}`;
+		const initial = await responseJson<any>(await webRequest(path, "GET", author.session));
+		const historyCount = async () => Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_history WHERE entity_type='decision' AND entity_id=?").bind(created.id).first<any>()).count);
+		const initialHistory = await historyCount();
+		const escapedId = created.id.replaceAll("'", "''");
+		await db.prepare(`CREATE TRIGGER ignore_synthetic_architecture_edit BEFORE UPDATE ON architecture_decisions WHEN OLD.id='${escapedId}' AND NEW.title='Synthetic ignored edit' BEGIN SELECT RAISE(IGNORE); END`).run();
+		const edit = await webRequest(path, "PATCH", author.session, { expectedRevision: initial.decision.revision, title: "Synthetic ignored edit" });
+		await db.prepare("DROP TRIGGER ignore_synthetic_architecture_edit").run();
+		expect(edit.status).toBe(409);
+		const afterEdit = await responseJson<any>(await webRequest(path, "GET", author.session));
+		expect(afterEdit.decision.title).toBe(initial.decision.title);
+		expect(afterEdit.decision.revision).toBe(initial.decision.revision);
+		expect(await historyCount()).toBe(initialHistory);
+
+		await db.prepare(`CREATE TRIGGER ignore_synthetic_architecture_resolution BEFORE UPDATE ON architecture_decisions WHEN OLD.id='${escapedId}' AND NEW.status='deferred' BEGIN SELECT RAISE(IGNORE); END`).run();
+		const resolution = await webRequest(path + "/resolve", "POST", reviewer.session, { expectedRevision: initial.decision.revision, status: "deferred", conclusion: "Synthetic deferred outcome." });
+		await db.prepare("DROP TRIGGER ignore_synthetic_architecture_resolution").run();
+		expect(resolution.status).toBe(409);
+		const afterResolution = await responseJson<any>(await webRequest(path, "GET", author.session));
+		expect(afterResolution.decision.workflowStatus).toBe("discussion");
+		expect(afterResolution.decision.revision).toBe(initial.decision.revision);
+		expect(await historyCount()).toBe(initialHistory);
 	});
 
 	it("rolls back an alternative and its revision when authorization expires inside the atomic write", async () => {
