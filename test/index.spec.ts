@@ -23,6 +23,7 @@ import architectureProtocolContentMigration from "../migrations/0019_architectur
 import architectureCommentVisibilityMigration from "../migrations/0020_architecture_comment_visibility.sql?raw";
 import architectureContextOwnershipMigration from "../migrations/0021_architecture_context_and_ownership.sql?raw";
 import architectureHistoryVisibilityMigration from "../migrations/0022_architecture_history_visibility.sql?raw";
+import { hasPublicTranslation, translatePublicContent } from "../public/content-i18n.js";
 import roadmapCatalogFixture from "./fixtures/feature-roadmap-import.json";
 import roadmapMigrationReference from "./fixtures/feature-roadmap-migration-reference.json";
 
@@ -32,6 +33,18 @@ let nextGithubId = 1000;
 const commitOwners = new Map<string, number>();
 const pullHeads = new Map<number, string>();
 const pullAuthors = new Map<number, number>();
+
+function expectSourceMatchedPublicTranslation(kind: string, id: string, field: string, source: unknown) {
+	if (Array.isArray(source)) {
+		if (!source.every(value => typeof value === "string")) return;
+		const translated = translatePublicContent(kind, id, field, source, "pt-BR") as string[];
+		expect(translated).toHaveLength(source.length);
+		source.forEach((value, index) => expect(hasPublicTranslation(kind, id, field, value, translated[index]), `${kind}.${id}.${field}[${index}]`).toBe(true));
+	} else if (typeof source === "string" && source.trim()) {
+		const translated = translatePublicContent(kind, id, field, source, "pt-BR") as string;
+		expect(hasPublicTranslation(kind, id, field, source, translated), `${kind}.${id}.${field}`).toBe(true);
+	}
+}
 let githubPullOverrides: Record<string, unknown> = {};
 let githubValidationOverride: { status: number; body: string; headers?: Record<string, string> } | null = null;
 const orgMemberships = new Map<string, "member" | "admin">();
@@ -297,6 +310,12 @@ describe("persistent architecture workspace", () => {
 		const model = await responseJson<any>(await request("/api/architecture/model", "GET"));
 		const decisions = await responseJson<any>(await request("/api/architecture/decisions", "GET"));
 		expect(model.elements).toHaveLength(20); expect(model.relationships).toHaveLength(30);
+		for (const element of model.elements) for (const field of ["name", "description", "responsibilities", "excludes", "contracts"]) expectSourceMatchedPublicTranslation("element", element.id, field, element[field]);
+		for (const relationship of model.relationships) for (const field of ["label", "meaning"]) expectSourceMatchedPublicTranslation("relationship", relationship.id, field, relationship[field]);
+		for (const decision of decisions.decisions) {
+			for (const field of ["title", "question", "motivation", "recommendation", "conclusion", "evidence"]) expectSourceMatchedPublicTranslation("decision", decision.id, field, decision[field]);
+			for (const alternative of decision.alternatives || []) for (const field of ["name", "advantages", "disadvantages", "tradeoffs"]) expectSourceMatchedPublicTranslation("alternative", alternative.id, field, alternative[field]);
+		}
 		expect(model.elements.find((element: any) => element.id === "cli-container")).toMatchObject({ name: "RustKore Headless Application", type: "container", definitionState: "proposed", implementationState: "not implemented" });
 		expect(model.elements.find((element: any) => element.id === "cli-presentation")).toMatchObject({ name: "CLI / Presentation", parentId: "cli-container", level: "C3" });
 		expect(model.elements.find((element: any) => element.id === "transport-protocol")).toMatchObject({ name: "Transport", parentId: "cli-container" });
@@ -1889,9 +1908,10 @@ describe("RustKore coordinator and stateless MCP", () => {
 	});
 
 	it("serves paginated task filters, public dependency details, profiles, and real integration history", async () => {
-		const parent = await request("/admin/tasks", "POST", adminToken, { title: "Catalog root one", module: "Catalog", priority: 50, complexity: "small", description: "A filtered catalog task", acceptanceCriteria: "Visible in search" });
+		const criteriaMarker = "needle-acceptance-only-7f3c";
+		const parent = await request("/admin/tasks", "POST", adminToken, { title: "Catalog root one", module: "Catalog", priority: 50, complexity: "small", description: "A filtered catalog task", acceptanceCriteria: criteriaMarker });
 		const parentTask = await json<any>(parent);
-		const second = await request("/admin/tasks", "POST", adminToken, { title: "Catalog root two", module: "Catalog", priority: 40, complexity: "small", description: "A second filtered task", acceptanceCriteria: "Visible on the next page" });
+		const second = await request("/admin/tasks", "POST", adminToken, { title: "Catalog root two", module: "Catalog", priority: 40, complexity: "small", description: "A second filtered task", acceptanceCriteria: criteriaMarker });
 		const secondTask = await json<any>(second);
 		const childResponse = await request("/admin/tasks", "POST", adminToken, { title: "Catalog blocked child", module: "Catalog", priority: 60, complexity: "medium", description: "Waits on a parent", acceptanceCriteria: "Shows its prerequisite", dependencies: [parentTask.id] });
 		const child = await json<any>(childResponse);
@@ -1906,8 +1926,14 @@ describe("RustKore coordinator and stateless MCP", () => {
 		expect(blocked.tasks.map((task: any) => task.id)).toContain(child.id);
 		const descriptionSearch = await json<any>(await request("/api/tasks?q=filtered%20catalog%20task", "GET"));
 		expect(descriptionSearch.tasks.map((task: any) => task.id)).toContain(parentTask.id);
-		const acceptanceSearch = await json<any>(await request("/api/tasks?q=next%20page", "GET"));
-		expect(acceptanceSearch.tasks.map((task: any) => task.id)).toContain(secondTask.id);
+		const criteriaPageOne = await json<any>(await request(`/api/tasks?q=${criteriaMarker}&limit=1`, "GET"));
+		expect(criteriaPageOne.tasks).toHaveLength(1);
+		expect(criteriaPageOne.tasks[0].acceptanceCriteria).toContain(criteriaMarker);
+		expect(criteriaPageOne.nextCursor).toBeTruthy();
+		const criteriaPageTwo = await json<any>(await request(`/api/tasks?q=${criteriaMarker}&limit=1&cursor=${encodeURIComponent(criteriaPageOne.nextCursor)}`, "GET"));
+		expect(criteriaPageTwo.tasks).toHaveLength(1);
+		expect([parentTask.id, secondTask.id]).toContain(criteriaPageTwo.tasks[0].id);
+		expect(criteriaPageTwo.tasks[0].acceptanceCriteria).toContain(criteriaMarker);
 		const detail = await json<any>(await request(`/api/tasks/${child.id}`, "GET"));
 		expect(detail.state).toBe("blocked");
 		expect(detail.complexity).toBe("medium");

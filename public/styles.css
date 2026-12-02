@@ -419,6 +419,9 @@ input::placeholder, textarea::placeholder { color: #7c828a; opacity: 1; }
 .profile-module-row strong { color: var(--integrated); }
 .empty-state, .loading, .error-state { padding: 12px 13px; color: var(--muted); font-size: 13px; }
 .error-state { color: var(--danger); }
+.dashboard-data-status { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 14px 0; padding: 11px 13px; border: 1px solid color-mix(in srgb, var(--danger) 55%, var(--line)); border-radius: var(--radius); background: color-mix(in srgb, var(--danger) 9%, var(--surface)); color: var(--text); font-size: 13px; line-height: 1.5; }
+.dashboard-data-status[hidden] { display: none; }
+.dashboard-data-status button { flex: 0 0 auto; }
 .notice { position: fixed; z-index: 100; right: 16px; bottom: 16px; max-width: min(440px, calc(100vw - 32px)); padding: 11px 14px; border: 1px solid var(--line-strong); background: var(--elevated); color: var(--text); opacity: 0; pointer-events: none; transform: translateY(8px); transition: opacity var(--motion-fast), transform var(--motion-fast); }
 .notice.show { opacity: 1; transform: translateY(0); }
 .site-footer { display: flex; width: min(100% - 48px, var(--content)); align-items: center; justify-content: space-between; gap: 16px; margin: 54px auto 0; padding: 18px 0 26px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12px; }
@@ -472,7 +475,7 @@ input::placeholder, textarea::placeholder { color: #7c828a; opacity: 1; }
   .personal-metric:nth-child(n+4) { border-top: 1px solid var(--line); }
   .overview-aside { min-width: 220px; }
 }
-@media (max-width: 760px) {
+@media (max-width: 900px) {
   html { scroll-padding-top: 122px; }
   .site-header { position: sticky; flex-wrap: wrap; justify-content: space-between; gap: 0 14px; padding: 9px 16px 7px; }
   .brand { min-height: 38px; }
@@ -482,6 +485,8 @@ input::placeholder, textarea::placeholder { color: #7c828a; opacity: 1; }
   .site-header nav { order: 3; width: 100%; justify-content: flex-start; overflow-x: auto; border-top: 1px solid var(--line); scrollbar-width: thin; }
   .site-header nav a { min-height: 42px; flex: none; padding: 0 10px; }
   .site-header nav a:first-child { margin-left: -8px; }
+}
+@media (max-width: 760px) {
   .page-shell, .site-footer { width: min(100% - 32px, var(--content)); }
   .overview { padding-top: 27px; }
   .overview-heading { align-items: flex-start; flex-direction: column; gap: 15px; padding-bottom: 18px; }

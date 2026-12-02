@@ -2,13 +2,21 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import uiSource from "../public/ui-common.js?raw";
 
 class TestNode {
+	tagName = "DIV";
   className = "";
   dataset: Record<string, string> = {};
   textContent = "";
   attributes = new Map<string, string>();
   children: TestNode[] = [];
+	required = false;
+	disabled = false;
+	checked = false;
+	selected = false;
+	multiple = false;
+	hidden = false;
   append(...nodes: TestNode[]) { this.children.push(...nodes); }
   setAttribute(name: string, value: string) { this.attributes.set(name, value); }
+	removeAttribute(name: string) { this.attributes.delete(name); }
 }
 
 function loadUi() {
@@ -34,6 +42,22 @@ describe("shared UI helpers", () => {
     expect(svg.textContent).toBe("literal <text>");
     expect(svg.attributes.get("x")).toBe("12");
   });
+
+	it("uses HTML boolean attributes by presence while preserving ARIA and data values", () => {
+		const { ui } = loadUi();
+		const field = ui.el("input", { required: "", disabled: false, checked: true, selected: true, multiple: true, hidden: false, value: "draft", "aria-pressed": false, "data-state": false });
+		expect(field.required).toBe(true);
+		expect(field.attributes.has("required")).toBe(true);
+		expect(field.disabled).toBe(false);
+		expect(field.attributes.has("disabled")).toBe(false);
+		expect(field.checked).toBe(true);
+		expect(field.selected).toBe(true);
+		expect(field.multiple).toBe(true);
+		expect(field.hidden).toBe(false);
+		expect(field.attributes.get("value")).toBe("draft");
+		expect(field.attributes.get("aria-pressed")).toBe("false");
+		expect(field.attributes.get("data-state")).toBe("false");
+	});
 
   it("preserves same-origin, CSRF, and Origin headers when submitting a mutation", async () => {
     const { ui } = loadUi();

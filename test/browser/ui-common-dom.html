@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Shared UI helper DOM regression</title>
+</head>
+<body>
+  <form id="draft-form" data-ui-form-state-key="draft-form">
+    <label>Title <input id="title" name="title" required maxlength="80" value="unsaved title"></label>
+    <label>Enabled <input id="enabled" name="enabled" type="checkbox" checked></label>
+    <label>Tags <select id="tags" name="tags" multiple><option value="one" selected>One</option><option value="two">Two</option><option value="three" selected>Three</option></select></label>
+    <label>Notes <textarea id="notes" name="notes">unsaved notes</textarea></label>
+    <details id="guidance" open><summary>Guidance</summary><p>Details state is retained.</p></details>
+    <p id="feedback" role="status">Draft validation message</p>
+    <button id="save" type="submit" disabled>Save</button>
+  </form>
+  <pre id="result" role="status">Running real DOM checks…</pre>
+  <script src="../../public/ui-common.js?dom-regression=2"></script>
+  <script>
+    (async () => {
+      const check = (condition, message) => { if (!condition) throw new Error(message); };
+      const form = document.querySelector("#draft-form");
+      const title = document.querySelector("#title");
+      title.focus(); title.setSelectionRange(2, 7);
+      const focusBeforeRender = document.activeElement?.id || document.activeElement?.tagName;
+      const replacement = document.createDocumentFragment();
+      const make = (tag, attrs = {}) => RustKoreUI.el(tag, attrs);
+      const freshTitle = make("input", { id: "title", name: "title", required: true, maxlength: 80 });
+      let focusCallCount = 0;
+      const focusControl = freshTitle.focus.bind(freshTitle);
+      freshTitle.focus = (...args) => { focusCallCount += 1; focusControl(...args); };
+      const freshEnabled = make("input", { id: "enabled", name: "enabled", type: "checkbox" });
+      const freshTags = make("select", { id: "tags", name: "tags", multiple: true });
+      for (const [value, text] of [["one", "One"], ["two", "Two"], ["three", "Three"]]) freshTags.append(make("option", { value }, text));
+      const freshNotes = make("textarea", { id: "notes", name: "notes" });
+      const freshDetails = make("details", { id: "guidance" }); freshDetails.append(make("summary", {}, "Guidance"));
+      const freshFeedback = make("p", { id: "feedback", role: "status" }, "New render");
+      const freshSave = make("button", { id: "save", type: "submit" }, "Save");
+      replacement.append(freshTitle, freshEnabled, freshTags, freshNotes, freshDetails, freshFeedback, freshSave);
+      await RustKoreUI.preserveFormState(() => new Promise(resolve => setTimeout(() => { form.replaceChildren(replacement); resolve(); }, 0)));
+
+      const field = RustKoreUI.el("input", { type: "checkbox", required: true, disabled: false, checked: true, value: "safe-value", "aria-checked": false, "data-state": false });
+      const select = RustKoreUI.el("select", { multiple: true, hidden: false });
+      const option = RustKoreUI.el("option", { selected: true }, "selected");
+      check(document.querySelector("#title").value === "unsaved title", "text input value was lost");
+      check(document.querySelector("#notes").value === "unsaved notes", "textarea value was lost");
+      check(document.querySelector("#enabled").checked, "checkbox selection was lost");
+      check([...document.querySelector("#tags").selectedOptions].map(item => item.value).join(",") === "one,three", "multi-select values were lost");
+      check(document.querySelector("#guidance").open, "details open state was lost");
+      check(document.querySelector("#save").disabled, "submit button state was lost");
+      check(document.querySelector("#feedback").textContent === "Draft validation message", "status message was lost");
+      check(document.activeElement.id === "title", `focused control was not restored (before ${focusBeforeRender}, calls ${focusCallCount}, after ${document.activeElement?.id || document.activeElement?.tagName})`);
+      check(field.required && field.checked && !field.disabled && field.value === "safe-value", "boolean or form properties do not match DOM state");
+      check(field.getAttribute("aria-checked") === "false" && field.getAttribute("data-state") === "false", "ARIA/data false values were not preserved");
+      check(select.multiple && !select.hidden && option.selected, "select/option boolean state does not match DOM properties");
+      document.querySelector("#result").textContent = "PASS — form values, selections, focus, details, messages and boolean attributes match real DOM state.";
+      document.body.dataset.result = "pass";
+    })().catch(error => { const result = document.querySelector("#result"); result.textContent = `FAIL — ${error.message}`; document.body.dataset.result = "fail"; });
+  </script>
+</body>
+</html>

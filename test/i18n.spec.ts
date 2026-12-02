@@ -6,7 +6,8 @@ import architectureHtml from "../public/architecture.html?raw";
 import appSource from "../public/app.js?raw";
 import roadmapSource from "../public/roadmap.js?raw";
 import architectureSource from "../public/architecture.js?raw";
-import { translatePublicContent } from "../public/content-i18n.js";
+import { hasPublicTranslation, publicSearchValues, translatePublicContent } from "../public/content-i18n.js";
+import roadmapPublicCatalog from "./fixtures/feature-roadmap-migration-reference.json";
 
 const htmlSources = [indexHtml, roadmapHtml, architectureHtml];
 const scriptSources = [appSource, roadmapSource, architectureSource];
@@ -83,6 +84,9 @@ describe("interface translations", () => {
     expect(api.t("admin.dynamic.saveTaskChanges")).toBe("Salvar alterações da tarefa");
     expect(api.t("architecture.recordSupersession")).toBe("Registrar substituição");
     expect(api.t("architecture.evidenceNeededOnePerLine")).toBe("Evidências necessárias · uma por linha");
+    expect(api.t("architecture.expandDiagram")).toBe("Expandir diagrama");
+    expect(api.t("architecture.restorePanels")).toBe("Restaurar painéis");
+    expect(architectureSource).toContain('t(state.focusDiagram?"architecture.restorePanels":"architecture.expandDiagram")');
     expect(architectureSource).toContain('t("architecture.selectedAlternative")');
     expect(architectureSource).toContain('t("architecture.reviewPrivateProposal")');
     expect(appSource).toContain('t("admin.dynamic.verifyIntegration")');
@@ -138,6 +142,38 @@ describe("interface translations", () => {
     const title = "Authentication";
     expect(translatePublicContent("feature", "networking.authentication", "title", title, "pt-BR")).toBe("Autenticação");
   });
+
+	it("has source-matched Portuguese editorial coverage for every public Roadmap capability", () => {
+		expect(roadmapPublicCatalog.features).toHaveLength(278);
+		const missing: string[] = [];
+		for (const category of roadmapPublicCatalog.categories) {
+			const localized = translatePublicContent("category", category.id, "name", category.name, "pt-BR");
+			if (!hasPublicTranslation("category", category.id, "name", category.name, localized)) missing.push(`${category.id}.name`);
+		}
+		for (const milestone of roadmapPublicCatalog.milestones) for (const field of ["name", "objective"] as const) {
+			const localized = translatePublicContent("milestone", milestone.id, field, milestone[field], "pt-BR");
+			if (!hasPublicTranslation("milestone", milestone.id, field, milestone[field], localized)) missing.push(`${milestone.id}.${field}`);
+		}
+		for (const feature of roadmapPublicCatalog.features) {
+			for (const field of ["title", "description"] as const) {
+				const localized = translatePublicContent("feature", feature.id, field, feature[field], "pt-BR");
+				if (!hasPublicTranslation("feature", feature.id, field, feature[field], localized)) missing.push(`${feature.id}.${field}`);
+			}
+			const sourceCriteria = feature.acceptanceCriteria || [];
+			const localizedCriteria = translatePublicContent("feature", feature.id, "acceptanceCriteria", sourceCriteria, "pt-BR");
+			for (let index = 0; index < sourceCriteria.length; index++) {
+				if (!hasPublicTranslation("feature", feature.id, "acceptanceCriteria", sourceCriteria[index], localizedCriteria[index])) missing.push(`${feature.id}.acceptanceCriteria[${index}]`);
+			}
+		}
+		expect(missing).toEqual([]);
+	});
+
+	it("includes both current source text and source-matched translations in local search values", () => {
+		const title = "Authentication";
+		expect(publicSearchValues("feature", "networking.authentication", "title", title, "pt-BR")).toEqual(["Authentication", "Autenticação"]);
+		expect(publicSearchValues("feature", "networking.authentication", "title", title, "en")).toEqual(["Authentication", "Autenticação"]);
+		expect(publicSearchValues("feature", "networking.authentication", "title", "Revised title", "pt-BR")).toEqual(["Revised title"]);
+	});
 
   it("exposes accessible, paginated Roadmap search and direct capability anchors", () => {
     for (const id of ["roadmap-search", "roadmap-search-results", "roadmap-search-status", "roadmap-search-list", "roadmap-search-more"]) expect(roadmapHtml).toContain(`id="${id}"`);

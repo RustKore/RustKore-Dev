@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { architectureGraphGeometry, inspectArchitectureGeometry, inspectRenderedArchitectureGeometry, layoutArchitectureGraph, renderArchitectureGraph, updateArchitectureMarkerScale } from "../public/architecture-graph.js";
-import { orderArchitectureElements } from "../public/architecture-presentation.js";
+import { orderArchitectureElements, relationshipMeaningSummary } from "../public/architecture-presentation.js";
 
 const element = (id: string, name: string, parentId: string | null = "runtime") => ({
 	id,
@@ -39,6 +39,32 @@ function descendants(node: SvgFixtureNode): SvgFixtureNode[] {
 }
 
 describe("Architecture graph geometry", () => {
+	it("renders localized endpoint names and relationship descriptions into the final SVG title", async () => {
+		const operator = { ...element("operator", "Player / operator", null), level: "C1", type: "person" };
+		const rustkore = { ...element("rustkore", "RustKore", null), level: "C1", type: "softwareSystem" };
+		const relation = { id: "operator-cli", fromId: operator.id, toId: rustkore.id, kind: "operational", meaning: "Player / operator → RustKore. Utiliza a direção da aplicação headless/CLI." };
+		const model = await layoutArchitectureGraph([operator, rustkore], [relation], { level: "C1" });
+		const priorDocument = (globalThis as any).document;
+		(globalThis as any).document = { createElementNS: (_namespace: string, tag: string) => new SvgFixtureNode(tag) };
+		try {
+			const root = new SvgFixtureNode("root");
+			const rendered = renderArchitectureGraph(root as any, model, {
+				levelLabel: "Contexto",
+				visibleRelations: [relation],
+				relationshipTitle: (_relation: any, from: any, to: any) => {
+					const summary = relationshipMeaningSummary(relation.meaning, [from.name, "Jogador / operador"], [to.name]);
+					return `${from.name === operator.name ? "Jogador / operador" : from.name} para ${to.name}. ${summary}`;
+				},
+			});
+			const title = descendants(rendered.svg as any).find((node) => node.tagName === "title" && node.textContent.includes("Utiliza a direção"));
+			expect(title?.textContent).toBe("Jogador / operador para RustKore. Utiliza a direção da aplicação headless/CLI.");
+			expect(title?.textContent).not.toContain("Player / operator");
+		} finally {
+			if (priorDocument === undefined) delete (globalThis as any).document;
+			else (globalThis as any).document = priorDocument;
+		}
+	});
+
 	it("keeps independently identified parallel, reciprocal, cyclic, and long-labeled edges legible", async () => {
 		const elements = [
 			element("runtime", "Runtime container", null),

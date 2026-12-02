@@ -119,8 +119,8 @@ function filteredTasks() {
   (availability === "all" || !availability || (availability === "eligible" ? task.state === "available" : task.state === "blocked")));
 }
 function renderCatalog() {
- const items = filteredTasks(), term = $("#task-search").value.trim().toLocaleLowerCase(), visible = term ? items.filter(task => `${task.id} ${task.reference || ""} ${task.title} ${task.description || ""} ${task.module} ${task.assignee || ""} ${task.state} ${task.complexity || ""}`.toLocaleLowerCase().includes(term)) : items;
- renderTaskMap(visible); renderTaskTable(visible);
+	const visible = filteredTasks();
+	renderTaskMap(visible); renderTaskTable(visible);
  const total = Number(dashboard?.summary?.total || 0), more = Boolean(catalogCursor);
  $("#filter-note").textContent = t("tasks.showingLoaded", { loaded: count(visible.length), total: count(total) }) + (more ? t("tasks.moreAvailable") : "");
  $("#load-more").hidden = !more;
@@ -247,14 +247,20 @@ async function loadPublicHistory(kind,cursor=null){
 }
 function moveHistory(kind,direction){const activity=kind==="activity",stack=activity?activityStack:contributionStack,cursor=activity?activityCursor:contributionCursor;if(direction==="older"){if(!$(activity?"#activity-older":"#contribution-older").dataset.cursor)return;stack.push(cursor);loadPublicHistory(kind,$(activity?"#activity-older":"#contribution-older").dataset.cursor);}else{const previous=stack.pop();loadPublicHistory(kind,previous||null);}}
 function openHistoryFromHash(hash){const activity=hash==="activity-history",contributions=hash==="contribution-history";$("#activity-history").hidden=!activity;$("#contribution-history").hidden=!contributions;if(activity){activityStack=[];loadPublicHistory("activity");}if(contributions){contributionStack=[];loadPublicHistory("contributions");}}
-window.addEventListener("rustkore:languagechange", () => {
- if (document.querySelector("dialog[open]")) return;
- if (dashboard) { renderDashboard(dashboard); renderCatalog(); }
- const hash = location.hash.slice(1), taskMatch = hash.match(/^task\/(.+)$/), contributorMatch = hash.match(/^contributor\/(.+)$/);
- if (taskMatch) openTask(decodeURIComponent(taskMatch[1]));
- else if (contributorMatch) openContributor(decodeURIComponent(contributorMatch[1]));
- else if (hash === "activity-history" || hash === "contribution-history") handleLocation();
-});
+window.addEventListener("rustkore:languagechange", () => ui.preserveFormState(async () => {
+	if (dashboard) { renderDashboard(dashboard); renderCatalog(); }
+ const dataStatus = $("#dashboard-data-status");
+ if (dataStatus && !dataStatus.hidden) $("#dashboard-data-message").textContent = t(dataStatus.dataset.state === "stale" ? "overview.dashboardRefreshFailed" : "overview.dashboardLoadFailed");
+	const hash = location.hash.slice(1), taskMatch = hash.match(/^task\/(.+)$/), contributorMatch = hash.match(/^contributor\/(.+)$/);
+	if (account) {
+		renderAccount(account);
+		try { await loadTokens(); if (account.capabilities?.some(capability => ["maintain", "admin"].includes(capability))) await loadAdmin(); }
+		catch (error) { notice(error.message); }
+	}
+	if (taskMatch) await openTask(decodeURIComponent(taskMatch[1]));
+	else if (contributorMatch) await openContributor(decodeURIComponent(contributorMatch[1]));
+	else if (hash === "activity-history" || hash === "contribution-history") handleLocation();
+}));
 function renderDashboard(data) {
  const hadCatalog = catalog.length > 0;
  const catalogChanged = dashboard && (JSON.stringify(dashboard.tasks) !== JSON.stringify(data.tasks) || JSON.stringify(dashboard.summary) !== JSON.stringify(data.summary));
@@ -262,6 +268,19 @@ function renderDashboard(data) {
  if (hadCatalog) { if (catalogChanged) loadCatalog(true); }
  else { catalog = data.tasks || []; catalogCursor = data.nextCursor || null; renderCatalog(); }
  if (account) renderAccount(account);
+}
+function setDashboardDataStatus(stale = false) {
+ const panel = $("#dashboard-data-status");
+ if (!panel) return;
+ $("#dashboard-data-message").textContent = t(stale ? "overview.dashboardRefreshFailed" : "overview.dashboardLoadFailed");
+ panel.hidden = false;
+ panel.dataset.state = stale ? "stale" : "unavailable";
+}
+function clearDashboardDataStatus() {
+ const panel = $("#dashboard-data-status");
+ if (!panel) return;
+ panel.hidden = true;
+ delete panel.dataset.state;
 }
 function fingerprint(data) { return JSON.stringify({ summary: data.summary, modules: data.modules, moduleDependencies: data.moduleDependencies, tasks: data.tasks, nextCursor: data.nextCursor, contributors: data.contributors, activeAgents: data.activeAgents, recentActivity: data.recentActivity, recentContributions: data.recentContributions, integrationHistory: data.integrationHistory, activeReservationsNextCursor: data.activeReservationsNextCursor }); }
 function renderAccount(session) {
@@ -389,10 +408,11 @@ async function loadSession() {
 async function refreshDashboard(force = false) {
  try {
   const data = await api("/api/dashboard"); const next = fingerprint(data);
+  clearDashboardDataStatus();
   $("#last-updated").textContent = t("common.updatedAt", { time: i18n.dateTime(data.lastUpdatedAt || Date.now() / 1000, { hour: "2-digit", minute: "2-digit" }) });
   if (force || next !== lastFingerprint) { lastFingerprint = next; renderDashboard(data); }
   refreshDelay = 60_000;
- } catch (error) { refreshDelay = Math.min(300_000, Math.max(30_000, refreshDelay * 2 + Math.random() * 10_000)); $("#last-updated").textContent = t("admin.dynamic.refreshPaused"); }
+ } catch (error) { refreshDelay = Math.min(300_000, Math.max(30_000, refreshDelay * 2 + Math.random() * 10_000)); setDashboardDataStatus(Boolean(dashboard)); if (!dashboard) $("#last-updated").textContent = t("admin.dynamic.dataUnavailable"); }
  finally { scheduleRefresh(refreshDelay); }
 }
 function scheduleRefresh(delay) { clearTimeout(refreshTimer); if (!document.hidden) refreshTimer = setTimeout(() => refreshDashboard(), delay); }
@@ -521,10 +541,14 @@ $$('[data-close-dialog]').forEach(button => button.addEventListener("click", () 
 $("#task-dialog").addEventListener("cancel", () => { location.hash = "tasks"; }); $("#contributor-dialog").addEventListener("cancel", () => { location.hash = "contributors"; });
 window.addEventListener("hashchange", handleLocation);
 document.addEventListener("visibilitychange", () => { clearTimeout(refreshTimer); if (!document.hidden) refreshDashboard(); });
+$("#dashboard-data-retry").addEventListener("click", async (event) => {
+ const button = event.currentTarget; button.disabled = true;
+ try { await refreshDashboard(true); } finally { button.disabled = false; }
+});
 async function boot() {
  if (["localhost", "127.0.0.1"].includes(location.hostname)) $("#local-data-banner").hidden = false;
- try { const data = await api("/api/dashboard"); lastFingerprint = fingerprint(data); renderDashboard(data); }
- catch (error) { $("#project-map-groups").replaceChildren(el("p", "error-state", t("admin.dynamic.projectDataError",{error:error.message}))); $("#last-updated").textContent = t("admin.dynamic.dataUnavailable"); }
+ try { const data = await api("/api/dashboard"); lastFingerprint = fingerprint(data); clearDashboardDataStatus(); renderDashboard(data); }
+ catch (error) { $("#project-map-groups").replaceChildren(el("p", "error-state", t("overview.dashboardLoadFailed"))); $("#last-updated").textContent = t("admin.dynamic.dataUnavailable"); setDashboardDataStatus(false); }
  try { await loadSession(); } catch (error) { notice(error.message); }
  handleLocation(); scheduleRefresh(refreshDelay);
 }

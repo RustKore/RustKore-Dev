@@ -1,4 +1,4 @@
-import { translatePublicContent } from "/content-i18n.js";
+import { publicSearchValues, translatePublicContent } from "/content-i18n.js";
 import { ALPHA_FLOW_NODES, ALPHA_FLOW_PATHS, ROADMAP_STATES, alphaReadiness, buildDonutSegments, buildIsometricMilestones, deriveStateCounts, validateAcceptanceEdit, verifiedPercentage } from "/roadmap-visual.js";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -7,7 +7,7 @@ const ui = window.RustKoreUI, i18n = window.RustKoreI18n, t = (key, values) => i
 const publicText = (kind, item, field) => translatePublicContent(kind, item.id, field, item[field], i18n.locale);
 const stateName = (state) => state === "complete" || state === "current" ? t(state === "complete" ? "roadmap.complete" : "roadmap.inProgress") : i18n.status(state);
 const stateOrder = ["planned", "developing", "testing", "verified"];
-let roadmap = null, categories = [], featureCursor = null, expandedCell = null, expandedFeatures = [], canMaintain = false, canRelease = false, csrf = "", historyCursor = null, activeAcceptanceCriterion = null, acceptanceBaseline = null, searchCursor = null, searchTimer = null, searchGeneration = 0;
+let roadmap = null, categories = [], featureCursor = null, expandedCell = null, expandedFeatures = [], canMaintain = false, canRelease = false, csrf = "", historyCursor = null, activeAcceptanceCriterion = null, acceptanceBaseline = null, searchCursor = null, searchTimer = null, searchGeneration = 0, featureSearchCatalog = null, featureSearchCatalogScenario = null;
 const query = new URLSearchParams(location.search), localHost = ["localhost", "127.0.0.1", "::1"].includes(location.hostname);
 let scenario = localHost && query.get("scenario") === "demo" ? "demo" : "actual";
 
@@ -309,29 +309,53 @@ function renderFeatureSearchResults(features, append = false) {
 	for (const feature of features) {
 		const item = node("li", "roadmap-search-result"), link = node("a", "roadmap-search-result-link");
 		link.href = `#feature/${encodeURIComponent(feature.id)}`;
-		link.append(node("code", "", feature.id), node("strong", "", translatePublicContent("feature", feature.id, "title", feature.title, i18n.locale)), node("span", "", `${publicText("category", { id: feature.categoryId, name: feature.category }, "name")} · ${publicText("milestone", { id: feature.milestoneId, name: feature.milestone }, "name")}`), node("p", "", translatePublicContent("feature", feature.id, "description", feature.description, i18n.locale)));
+		link.append(node("code", "", feature.id), document.createTextNode(" · "), node("strong", "", translatePublicContent("feature", feature.id, "title", feature.title, i18n.locale)), document.createTextNode(" · "), node("span", "", `${publicText("category", { id: feature.categoryId, name: feature.category }, "name")} · ${publicText("milestone", { id: feature.milestoneId, name: feature.milestone }, "name")}`), node("p", "", translatePublicContent("feature", feature.id, "description", feature.description, i18n.locale)));
 		link.addEventListener("click", (event) => { if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return; openFeatureInCoverage(feature); });
 		item.append(link); list.append(item);
 	}
+}
+
+async function allFeaturesForLocalizedSearch() {
+	if (featureSearchCatalog && featureSearchCatalogScenario === scenario) return featureSearchCatalog;
+	const features = []; let cursor = null;
+	do {
+		const params = new URLSearchParams({ limit: "100" });
+		if (scenario === "demo") params.set("scenario", "demo");
+		if (cursor) params.set("cursor", cursor);
+		const page = await request(`/api/roadmap/features?${params}`);
+		features.push(...page.features); cursor = page.nextCursor;
+	} while (cursor);
+	featureSearchCatalog = features; featureSearchCatalogScenario = scenario;
+	return features;
+}
+
+function normalizeSearchText(value) { return String(value ?? "").toLocaleLowerCase(i18n.locale).normalize("NFD").replace(/\p{Diacritic}/gu, ""); }
+
+function localizedFeatureSearchText(feature) {
+	const category = categories.find((item) => item.id === feature.categoryId) || { id: feature.categoryId, name: feature.category };
+	const milestone = roadmap?.milestones.find((item) => item.id === feature.milestoneId) || { id: feature.milestoneId, name: feature.milestone };
+	return [feature.id, ...publicSearchValues("feature", feature.id, "title", feature.title),
+		...publicSearchValues("feature", feature.id, "description", feature.description),
+		...publicSearchValues("feature", feature.id, "acceptanceCriteria", feature.acceptanceCriteria || []),
+		...publicSearchValues("category", category.id, "name", category.name),
+		...publicSearchValues("milestone", milestone.id, "name", milestone.name)].filter(Boolean).join(" ");
 }
 
 async function searchFeatures(append = false, focusId = null) {
 	const input = $("#roadmap-search"), queryText = input.value.trim(), panel = $("#roadmap-search-results"), status = $("#roadmap-search-status"), generation = ++searchGeneration;
 	if (!queryText) { panel.hidden = true; $("#roadmap-search-list").replaceChildren(); $("#roadmap-search-more").hidden = true; searchCursor = null; return; }
 	panel.hidden = false; status.textContent = t("roadmap.searching");
-	const params = new URLSearchParams({ q: queryText, limit: "25" }), state = $("#filter-state").value;
-	if ($( "#filter-category").value) params.set("category", $("#filter-category").value);
-	if ($( "#filter-milestone").value) params.set("milestone", $("#filter-milestone").value);
-	if (state) params.set("state", state);
-	if (scenario === "demo") params.set("scenario", "demo");
-	if (append && searchCursor) params.set("cursor", searchCursor);
+	const state = $("#filter-state").value;
 	try {
-		const data = await request(`/api/roadmap/features?${params}`);
+		const all = await allFeaturesForLocalizedSearch();
 		if (generation !== searchGeneration) return;
-		renderFeatureSearchResults(data.features, append); searchCursor = data.nextCursor;
+		const query = normalizeSearchText(queryText), selectedCategory = $("#filter-category").value, selectedMilestone = $("#filter-milestone").value;
+		const matches = all.filter((feature) => (!selectedCategory || feature.categoryId === selectedCategory) && (!selectedMilestone || feature.milestoneId === selectedMilestone) && (!state || feature.state === state) && normalizeSearchText(localizedFeatureSearchText(feature)).includes(query));
+		const offset = append && searchCursor ? Number(searchCursor) : 0, page = matches.slice(offset, offset + 25);
+		renderFeatureSearchResults(page, append); searchCursor = offset + page.length < matches.length ? String(offset + page.length) : null;
 		$("#roadmap-search-more").hidden = !searchCursor;
-		status.textContent = data.features.length ? t("roadmap.searchCount", { count: fmt($("#roadmap-search-list").childElementCount) }) : t("roadmap.searchEmpty");
-		if (focusId) { const feature = data.features.find((item) => item.id === focusId); if (feature) openFeatureInCoverage(feature); else status.textContent = t("roadmap.searchFeatureMissing"); }
+		status.textContent = page.length ? t("roadmap.searchCount", { count: fmt($("#roadmap-search-list").childElementCount) }) : t("roadmap.searchEmpty");
+		if (focusId) { const feature = matches.find((item) => item.id === focusId); if (feature) openFeatureInCoverage(feature); else status.textContent = t("roadmap.searchFeatureMissing"); }
 	} catch (error) { if (generation !== searchGeneration) return; status.textContent = t("roadmap.searchError", { error: error.message }); $("#roadmap-search-more").hidden = true; }
 }
 
@@ -435,6 +459,7 @@ async function loadHistory(append = false) {
 }
 
 async function refresh() {
+	featureSearchCatalog = null; featureSearchCatalogScenario = null;
 	roadmap = await request(`/api/roadmap${scenario === "demo" ? "?scenario=demo" : ""}`);
 	if (window.selectedMilestoneIndex === undefined) window.selectedMilestoneIndex = Math.max(0, roadmap.milestones.findIndex((milestone) => milestone.status === "planned"));
 	renderHeroContent(); renderMilestones(); renderAcceptance(); renderTable();
@@ -457,7 +482,7 @@ async function init() {
 		$("#roadmap-search").addEventListener("keydown", (event) => { if (event.key === "Enter") { event.preventDefault(); clearTimeout(searchTimer); searchFeatures(false); } });
 		$("#roadmap-search-more").addEventListener("click", () => searchFeatures(true));
 		window.addEventListener("hashchange", handleFeatureHash);
-		window.addEventListener("rustkore:languagechange", () => { if(activeAcceptanceCriterion && acceptanceEditorChanged()) return; renderHeroContent(); renderMilestones(); renderAcceptance(); renderTable(); if (roadmap) updateFilterOptions(); if ($("#roadmap-search").value.trim()) searchFeatures(false); });
+		window.addEventListener("rustkore:languagechange", () => ui.preserveFormState(async () => { renderHeroContent(); renderMilestones(); renderAcceptance(); renderTable(); if (roadmap) updateFilterOptions(); if ($("#roadmap-search").value.trim()) await searchFeatures(false); }));
 		$("#acceptance-editor-close").addEventListener("click", closeAcceptanceEditor);
 		$("#acceptance-editor-cancel").addEventListener("click", closeAcceptanceEditor);
 		$("#acceptance-editor-form").noValidate = true;
