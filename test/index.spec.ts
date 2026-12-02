@@ -1904,6 +1904,10 @@ describe("RustKore coordinator and stateless MCP", () => {
 		expect(pageOne.tasks[0].id).not.toBe(pageTwo.tasks[0].id);
 		const blocked = await json<any>(await request("/api/tasks?state=blocked&q=Catalog%20blocked%20child", "GET"));
 		expect(blocked.tasks.map((task: any) => task.id)).toContain(child.id);
+		const descriptionSearch = await json<any>(await request("/api/tasks?q=filtered%20catalog%20task", "GET"));
+		expect(descriptionSearch.tasks.map((task: any) => task.id)).toContain(parentTask.id);
+		const acceptanceSearch = await json<any>(await request("/api/tasks?q=next%20page", "GET"));
+		expect(acceptanceSearch.tasks.map((task: any) => task.id)).toContain(secondTask.id);
 		const detail = await json<any>(await request(`/api/tasks/${child.id}`, "GET"));
 		expect(detail.state).toBe("blocked");
 		expect(detail.complexity).toBe("medium");
@@ -2414,6 +2418,22 @@ describe("RustKore coordinator and stateless MCP", () => {
 		expect(second.features.some((feature: any) => first.features.some((prior: any) => prior.id === feature.id))).toBe(false);
 		const invalidState = await worker.fetch(new Request("https://rustkore.test/api/roadmap/features?state=unknown"), runtimeEnv as any);
 		expect(invalidState.status).toBe(400);
+		const byId = await worker.fetch(new Request("https://rustkore.test/api/roadmap/features?q=networking.authentication"), runtimeEnv as any);
+		expect(byId.status).toBe(200);
+		expect((await json<any>(byId)).features.map((feature: any) => feature.id)).toContain("networking.authentication");
+		const byAcceptanceEvidence = await worker.fetch(new Request("https://rustkore.test/api/roadmap/features?q=sanitized%20packet%2Fstate%20trace"), runtimeEnv as any);
+		expect(byAcceptanceEvidence.status).toBe(200);
+		expect((await json<any>(byAcceptanceEvidence)).features.map((feature: any) => feature.id)).toContain("networking.authentication");
+		const searchPageOneResponse = await worker.fetch(new Request("https://rustkore.test/api/roadmap/features?q=server&limit=2"), runtimeEnv as any);
+		const searchPageOne = await json<any>(searchPageOneResponse);
+		expect(searchPageOneResponse.status).toBe(200);
+		expect(searchPageOne.features).toHaveLength(2);
+		expect(searchPageOne.nextCursor).toBeTruthy();
+		const searchPageTwoResponse = await worker.fetch(new Request(`https://rustkore.test/api/roadmap/features?q=server&limit=2&cursor=${encodeURIComponent(searchPageOne.nextCursor)}`), runtimeEnv as any);
+		const searchPageTwo = await json<any>(searchPageTwoResponse);
+		expect(searchPageTwoResponse.status).toBe(200);
+		expect(searchPageTwo.features.length).toBeGreaterThan(0);
+		expect(searchPageTwo.features.some((feature: any) => searchPageOne.features.some((prior: any) => prior.id === feature.id))).toBe(false);
 	});
 
 	it("imports roadmap catalog idempotently while preserving status and task associations", async () => {

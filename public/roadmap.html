@@ -2,75 +2,77 @@
 <html lang="en">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="theme-color" content="#111315">
-<meta name="description" content="Explore RustKore's functional roadmap and release milestones."><title>Feature Roadmap | RustKore</title>
+<meta name="description" content="Explore RustKore's functional roadmap and release milestones." data-i18n-content="roadmap.metaDescription"><title data-i18n="roadmap.documentTitle">Feature Roadmap | RustKore</title>
 <link rel="canonical" href="https://rustkore.dev/roadmap.html">
-<link rel="stylesheet" href="/styles.css"><link rel="stylesheet" href="/roadmap.css"><script type="module" src="/roadmap.js"></script>
+<link rel="stylesheet" href="/styles.css"><link rel="stylesheet" href="/roadmap.css">
+<script src="/i18n.js" defer></script><script src="/ui-common.js" defer></script><script src="/site-shell.js" defer></script><script type="module" src="/roadmap.js"></script>
 </head>
-<body class="roadmap-page">
-<a class="skip-link" href="#roadmap-main">Skip to content</a>
-<header class="site-header"><a class="brand" href="/" aria-label="RustKore overview"><span class="brand-mark" aria-hidden="true">RK</span><span>RustKore</span></a><nav aria-label="Main navigation"><a href="/#overview">Overview</a><a class="current-page" href="/roadmap.html" aria-current="page">Roadmap</a><a href="/architecture.html">Architecture</a><a href="/#tasks">Tasks</a><a href="/#pipeline">Pipeline</a><a href="/#contributors">Contributors</a><a href="/#get-started">Get started</a><a id="roadmap-admin-link" href="/#administration" hidden>Administration</a></nav><div class="account-actions"><a id="roadmap-login" class="button button-small" href="/auth/github">Sign in with GitHub</a><a id="roadmap-account-link" class="button button-small" href="/#account" hidden>Account</a></div></header>
+<body class="roadmap-page" data-page="roadmap">
+<a class="skip-link" href="#roadmap-main" data-i18n="common.skip">Skip to content</a>
+<header class="site-header"><a class="brand" href="/" aria-label="RustKore overview" data-i18n-aria-label="nav.overview"><span class="brand-mark" aria-hidden="true">RK</span><span>RustKore</span></a><nav aria-label="Main navigation" data-i18n-aria-label="common.mainNavigation"><a href="/#overview" data-i18n="nav.overview">Overview</a><a class="current-page" href="/roadmap.html" aria-current="page" data-i18n="nav.roadmap">Roadmap</a><a href="/architecture.html" data-i18n="nav.architecture">Architecture</a><a href="/#tasks" data-i18n="nav.tasks">Tasks</a><a href="/#pipeline" data-i18n="nav.pipeline">Pipeline</a><a href="/#contributors" data-i18n="nav.contributors">Contributors</a><a href="/#get-started" data-i18n="nav.getStarted">Get started</a></nav><div class="account-actions"><label class="language-control"><span class="sr-only" data-i18n="language.label">Language</span><select id="language-select" aria-label="Language" data-i18n-aria-label="language.label"><option value="en" data-i18n="language.english">English</option><option value="pt-BR" data-i18n="language.portuguese">Português (Brasil)</option></select></label><details class="account-menu"><summary><span id="account-label" data-i18n="nav.publicWorkspace">Public workspace</span><span class="account-menu-chevron" aria-hidden="true"></span></summary><div class="account-menu-content"><a id="login-link" class="button button-small" href="/auth/github" data-i18n="nav.signIn">Sign in with GitHub</a><a id="account-nav" href="/#account" hidden data-i18n="nav.account">Account</a><a id="admin-nav" href="/#administration" hidden data-i18n="nav.administration">Administration</a><button id="logout-button" class="button button-small button-quiet" type="button" hidden data-i18n="nav.signOut">Sign out</button></div></details></div></header>
 <main id="roadmap-main" class="page-shell roadmap-shell">
-<div id="scenario-switch" class="roadmap-scenario-switch" hidden><span>Local preview scenario:</span><button type="button" data-scenario="actual">Initial state</button><button type="button" data-scenario="demo">Fictional demonstration</button><span id="scenario-banner" role="status" hidden>Fictional demonstration data · illustrative states and evidence, not production facts</span></div>
+<div id="scenario-switch" class="roadmap-scenario-switch" hidden><span data-i18n="roadmap.scenarioLabel">Local preview scenario:</span><button type="button" data-scenario="actual" data-i18n="roadmap.initialState">Initial state</button><button type="button" data-scenario="demo" data-i18n="roadmap.demoScenario">Fictional demonstration</button><span id="scenario-banner" role="status" hidden data-i18n="roadmap.demoBanner">Fictional demonstration data · illustrative states and evidence, not production facts</span></div>
 
 <section class="roadmap-hero roadmap-section" aria-labelledby="roadmap-title">
  <div class="roadmap-hero-copy">
-  <p class="roadmap-eyebrow">THE ROAD AHEAD</p>
-  <h1 id="roadmap-title">From first steps to full automation.</h1>
-  <p class="roadmap-hero-description">Explore the capabilities RustKore needs to become a complete, stable alternative to OpenKore.</p>
-  <dl class="roadmap-counts" aria-label="Roadmap catalog counts">
-   <div><dt>Capabilities</dt><dd id="capability-count">—</dd></div>
-   <div><dt>Categories</dt><dd id="category-count">—</dd></div>
-   <div><dt>Milestones</dt><dd id="milestone-count">—</dd></div>
+  <p class="roadmap-eyebrow" data-i18n="roadmap.eyebrow">THE ROAD AHEAD</p>
+  <h1 id="roadmap-title" data-i18n="roadmap.title">From first steps to full automation.</h1>
+  <p class="roadmap-hero-description" data-i18n="roadmap.description">Explore the capabilities RustKore needs to become a complete, stable alternative to OpenKore.</p>
+  <dl class="roadmap-counts" aria-label="Roadmap catalog counts" data-i18n-aria-label="roadmap.catalogCounts">
+   <div><dt data-i18n="roadmap.capabilities">Capabilities</dt><dd id="capability-count">—</dd></div>
+   <div><dt data-i18n="roadmap.categories">Categories</dt><dd id="category-count">—</dd></div>
+   <div><dt data-i18n="roadmap.milestones">Milestones</dt><dd id="milestone-count">—</dd></div>
   </dl>
  </div>
- <div class="roadmap-hero-art" id="roadmap-hero-art" aria-label="Six planned release milestones rising along a connected route"></div>
+ <div class="roadmap-hero-art" id="roadmap-hero-art" aria-label="Six planned release milestones rising along a connected route" data-i18n-aria-label="roadmap.heroArt"></div>
 </section>
 
 <section class="roadmap-section" aria-labelledby="milestones-title">
- <div class="roadmap-section-heading"><div><p class="section-kicker">01 / RELEASE PLAN</p><h2 id="milestones-title">Release milestones</h2></div><p>The path toward the first stable release. Select a milestone to inspect its column in Feature Coverage.</p></div>
- <ol id="milestone-list" class="milestone-timeline" aria-label="Release milestones"></ol>
+ <div class="roadmap-section-heading"><div><p class="section-kicker" data-i18n="roadmap.releasePlan">01 / RELEASE PLAN</p><h2 id="milestones-title" data-i18n="roadmap.releaseMilestones">Release milestones</h2></div><p data-i18n="roadmap.releaseDescription">The path toward the first stable release. Select a milestone to inspect its column in Feature Coverage.</p></div>
+ <ol id="milestone-list" class="milestone-timeline" aria-label="Release milestones" data-i18n-aria-label="roadmap.timelineAria"></ol>
 </section>
 
-<section class="roadmap-section" aria-label="Implementation status and first usable release">
+<section class="roadmap-section" aria-label="Implementation status and first usable release" data-i18n-aria-label="roadmap.implementationOverview">
  <div class="roadmap-panels">
   <article class="roadmap-panel" aria-labelledby="implementation-title">
-   <header class="roadmap-panel-heading"><div><p class="section-kicker">02 / FUNCTIONAL STATUS</p><h2 id="implementation-title">Implementation status</h2><p>Current distribution of all functional requirements.</p></div></header>
+   <header class="roadmap-panel-heading"><div><p class="section-kicker" data-i18n="roadmap.functionalStatus">02 / FUNCTIONAL STATUS</p><h2 id="implementation-title" data-i18n="roadmap.implementationStatus">Implementation status</h2><p data-i18n="roadmap.functionalDistribution">Current distribution of all functional requirements.</p></div></header>
    <div class="status-content"><div id="implementation-donut" class="implementation-donut"></div><div id="implementation-legend" class="implementation-legend"></div></div>
   </article>
   <article class="roadmap-panel first-release-panel" aria-labelledby="first-release-title">
-   <header class="roadmap-panel-heading"><div><p class="section-kicker">03 / FIRST USABLE RELEASE</p><h2 id="first-release-title">What will Alpha be able to do?</h2><p>The essential autonomous gameplay loop.</p></div></header>
+   <header class="roadmap-panel-heading"><div><p class="section-kicker" data-i18n="roadmap.firstRelease">03 / FIRST USABLE RELEASE</p><h2 id="first-release-title" data-i18n="roadmap.alphaQuestion">What will Alpha be able to do?</h2><p data-i18n="roadmap.alphaLoop">The essential autonomous gameplay loop.</p></div></header>
    <div id="first-release-flow" class="first-release-flow"></div>
-   <div class="release-target"><span>Target release: <strong>v0.2 Alpha</strong></span><span>Alpha readiness: <strong id="alpha-readiness">—</strong></span></div>
+   <div class="release-target"><span><span data-i18n="roadmap.targetRelease">Target release:</span> <strong>v0.2 Alpha</strong></span><span><span data-i18n="roadmap.alphaReadiness">Alpha readiness:</span> <strong id="alpha-readiness">—</strong></span></div>
   </article>
  </div>
 </section>
 
 <section id="coverage" class="roadmap-section" aria-labelledby="coverage-title">
- <div class="roadmap-section-heading"><div><p class="section-kicker">04 / FUNCTIONAL SCOPE</p><h2 id="coverage-title">Feature coverage</h2></div><p>Each cell counts requirements introduced at that milestone.</p></div>
- <div class="roadmap-filters"><label for="filter-category">Category<select id="filter-category"><option value="">All categories</option></select></label><label for="filter-milestone">Milestone<select id="filter-milestone"><option value="">All milestones</option></select></label><label for="filter-state">State<select id="filter-state"><option value="">All states</option><option value="planned">Planned</option><option value="developing">Developing</option><option value="testing">Testing</option><option value="verified">Verified</option></select></label><button id="clear-roadmap-filters" class="button button-quiet" type="button">Clear filters</button></div>
- <div class="table-scroll" role="region" aria-label="Feature coverage matrix" tabindex="0"><table class="coverage-table"><thead><tr><th scope="col">Feature category</th><th scope="col" data-milestone-column="foundation">Foundation</th><th scope="col" data-milestone-column="prototype">Prototype</th><th scope="col" data-milestone-column="alpha">Alpha</th><th scope="col" data-milestone-column="beta">Beta</th><th scope="col" data-milestone-column="rc">RC</th><th scope="col" data-milestone-column="stable">Stable</th></tr></thead><tbody id="coverage-body"><tr><td colspan="7">Loading feature catalog…</td></tr></tbody></table></div>
- <p id="feature-page-status" class="roadmap-note" aria-live="polite"></p><div class="roadmap-pagination"><button id="load-more-features" class="button button-quiet" type="button" hidden>Load more requirements</button></div>
- <div id="roadmap-admin" class="roadmap-admin" hidden aria-labelledby="roadmap-admin-title"><div class="roadmap-admin-heading"><div><p class="section-kicker">MAINTAINER / RESTRICTED</p><h3 id="roadmap-admin-title">Roadmap change history</h3></div><button id="load-roadmap-history" class="button button-quiet" type="button">Load history</button></div><ol id="roadmap-history-list" class="roadmap-history-list"></ol><button id="roadmap-history-more" class="button button-quiet" type="button" hidden>Load older changes</button></div>
+ <div class="roadmap-section-heading"><div><p class="section-kicker" data-i18n="roadmap.functionalScope">04 / FUNCTIONAL SCOPE</p><h2 id="coverage-title" data-i18n="roadmap.featureCoverage">Feature coverage</h2></div><p data-i18n="roadmap.coverageDescription">Each cell counts requirements introduced at that milestone.</p></div>
+ <div class="roadmap-filters"><label class="roadmap-feature-search" for="roadmap-search" data-i18n="roadmap.searchFeatures">Search capabilities<input id="roadmap-search" type="search" maxlength="100" placeholder="ID, title, description or acceptance criteria" data-i18n-placeholder="roadmap.searchPlaceholder" autocomplete="off"></label><label for="filter-category" data-i18n="roadmap.category">Category<select id="filter-category"><option value="" data-i18n="roadmap.allCategories">All categories</option></select></label><label for="filter-milestone" data-i18n="roadmap.milestone">Milestone<select id="filter-milestone"><option value="" data-i18n="roadmap.allMilestones">All milestones</option></select></label><label for="filter-state" data-i18n="roadmap.state">State<select id="filter-state"><option value="" data-i18n="roadmap.allStates">All states</option><option value="planned" data-i18n="state.planned">Planned</option><option value="developing" data-i18n="state.developing">Developing</option><option value="testing" data-i18n="state.testing">Testing</option><option value="verified" data-i18n="state.verified">Verified</option></select></label><button id="clear-roadmap-filters" class="button button-quiet" type="button" data-i18n="roadmap.clearFilters">Clear filters</button></div>
+ <section id="roadmap-search-results" class="roadmap-search-results" aria-labelledby="roadmap-search-results-title" hidden><div class="roadmap-search-heading"><h3 id="roadmap-search-results-title" data-i18n="roadmap.searchResults">Matching capabilities</h3><p id="roadmap-search-status" role="status" aria-live="polite"></p></div><ul id="roadmap-search-list" class="roadmap-search-list"></ul><button id="roadmap-search-more" class="button button-quiet" type="button" hidden data-i18n="roadmap.searchMore">Load more matches</button></section>
+ <div class="table-scroll" role="region" aria-label="Feature coverage matrix" data-i18n-aria-label="roadmap.coverageMatrix" tabindex="0"><table class="coverage-table"><thead><tr><th scope="col" data-i18n="roadmap.tableCategory">Feature category</th><th scope="col" data-milestone-column="foundation" data-i18n="roadmap.tableMilestone.foundation">Foundation</th><th scope="col" data-milestone-column="prototype" data-i18n="roadmap.tableMilestone.prototype">Prototype</th><th scope="col" data-milestone-column="alpha" data-i18n="roadmap.tableMilestone.alpha">Alpha</th><th scope="col" data-milestone-column="beta" data-i18n="roadmap.tableMilestone.beta">Beta</th><th scope="col" data-milestone-column="rc" data-i18n="roadmap.tableMilestone.rc">RC</th><th scope="col" data-milestone-column="stable" data-i18n="roadmap.tableMilestone.stable">Stable</th></tr></thead><tbody id="coverage-body"><tr><td colspan="7" data-i18n="roadmap.loadingCatalog">Loading feature catalog…</td></tr></tbody></table></div>
+ <p id="feature-page-status" class="roadmap-note" aria-live="polite"></p><div class="roadmap-pagination"><button id="load-more-features" class="button button-quiet" type="button" hidden data-i18n="roadmap.loadRequirements">Load more requirements</button></div>
+ <div id="roadmap-admin" class="roadmap-admin" hidden aria-labelledby="roadmap-admin-title"><div class="roadmap-admin-heading"><div><p class="section-kicker" data-i18n="roadmap.maintainerRestricted">MAINTAINER / RESTRICTED</p><h3 id="roadmap-admin-title" data-i18n="roadmap.changeHistory">Roadmap change history</h3></div><button id="load-roadmap-history" class="button button-quiet" type="button" data-i18n="roadmap.loadHistory">Load history</button></div><ol id="roadmap-history-list" class="roadmap-history-list"></ol><button id="roadmap-history-more" class="button button-quiet" type="button" hidden data-i18n="roadmap.loadOlder">Load older changes</button></div>
 </section>
 
 <section class="roadmap-section" aria-labelledby="acceptance-title">
- <div class="roadmap-section-heading"><div><p class="section-kicker">05 / RELEASE GATES</p><h2 id="acceptance-title">Release acceptance criteria</h2></div></div>
- <article class="acceptance-panel"><header class="acceptance-heading"><div><h3 id="acceptance-milestone">—</h3><p id="acceptance-objective"></p></div><p id="acceptance-caption">Required scope accumulates from earlier milestones; optional items do not block a release.</p></header><ul id="acceptance-list" class="acceptance-list"></ul>
+ <div class="roadmap-section-heading"><div><p class="section-kicker" data-i18n="roadmap.releaseGates">05 / RELEASE GATES</p><h2 id="acceptance-title" data-i18n="roadmap.acceptanceCriteria">Release acceptance criteria</h2></div></div>
+ <article class="acceptance-panel"><header class="acceptance-heading"><div><h3 id="acceptance-milestone">—</h3><p id="acceptance-objective"></p></div><p id="acceptance-caption" data-i18n="roadmap.requiredScope">Required scope accumulates from earlier milestones; optional items do not block a release.</p></header><ul id="acceptance-list" class="acceptance-list"></ul>
   <section id="acceptance-editor" class="acceptance-editor" aria-labelledby="acceptance-editor-title" hidden>
    <form id="acceptance-editor-form" novalidate>
-    <header class="acceptance-editor-heading"><div><h4 id="acceptance-editor-title">Edit acceptance criterion</h4><p id="acceptance-editor-description"></p></div><button id="acceptance-editor-close" class="acceptance-editor-close" type="button" aria-label="Close editor" title="Close editor"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></header>
+    <header class="acceptance-editor-heading"><div><h4 id="acceptance-editor-title" data-i18n="roadmap.editCriterion">Edit acceptance criterion</h4><p id="acceptance-editor-description"></p></div><button id="acceptance-editor-close" class="acceptance-editor-close" type="button" aria-label="Close editor" title="Close editor"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></header>
     <div class="acceptance-editor-fields">
-     <label>State<select id="acceptance-editor-state" name="state"><option value="planned">Planned</option><option value="testing">Testing</option><option value="verified">Verified</option></select></label>
-     <label>Public evidence URL<input id="acceptance-editor-evidence" name="evidenceUrl" type="url" maxlength="2048" autocomplete="url"></label>
-     <label class="acceptance-editor-reason">Reason<textarea id="acceptance-editor-reason" name="reason" maxlength="800" rows="4" required></textarea></label>
+     <label data-i18n="roadmap.state">State<select id="acceptance-editor-state" name="state"><option value="planned" data-i18n="state.planned">Planned</option><option value="testing" data-i18n="state.testing">Testing</option><option value="verified" data-i18n="state.verified">Verified</option></select></label>
+     <label data-i18n="roadmap.publicEvidence">Public evidence URL<input id="acceptance-editor-evidence" name="evidenceUrl" type="url" maxlength="2048" autocomplete="url"></label>
+     <label class="acceptance-editor-reason" data-i18n="roadmap.reason">Reason<textarea id="acceptance-editor-reason" name="reason" maxlength="800" rows="4" required></textarea></label>
     </div>
     <p id="acceptance-editor-error" class="roadmap-form-error" role="alert" hidden></p>
-    <footer class="acceptance-editor-actions"><button id="acceptance-editor-cancel" class="button button-quiet" type="button">Cancel</button><button id="acceptance-editor-save" class="button" type="submit">Save changes</button></footer>
+    <footer class="acceptance-editor-actions"><button id="acceptance-editor-cancel" class="button button-quiet" type="button" data-i18n="common.cancel">Cancel</button><button id="acceptance-editor-save" class="button" type="submit" data-i18n="roadmap.saveChanges">Save changes</button></footer>
    </form>
   </section>
  </article>
 </section>
 </main>
-<footer class="site-footer"><a class="brand" href="/"><span class="brand-mark" aria-hidden="true">RK</span><span>RustKore</span></a><span>Built together. Engineered for the future.</span><div><a href="https://github.com/RustKore/RustKore" target="_blank" rel="noreferrer"><strong>RustKore</strong><span>Open-source Rust software ↗</span></a><a href="https://github.com/RustKore/RustKore-Dev" target="_blank" rel="noreferrer"><strong>RustKore-DEV</strong><span>Collaboration platform ↗</span></a></div></footer>
+<footer class="site-footer"><a class="brand" href="/"><span class="brand-mark" aria-hidden="true">RK</span><span>RustKore</span></a><span data-i18n="footer.tagline">Built together. Engineered for the future.</span><div><a href="https://github.com/RustKore/RustKore" target="_blank" rel="noreferrer"><strong>RustKore</strong><span data-i18n="footer.software">Open-source Rust software ↗</span></a><a href="https://github.com/RustKore/RustKore-Dev" target="_blank" rel="noreferrer"><strong>RustKore-DEV</strong><span data-i18n="footer.platform">Collaboration platform ↗</span></a></div></footer>
 <div id="roadmap-notice" class="notice" role="status" aria-live="polite"></div>
 </body></html>

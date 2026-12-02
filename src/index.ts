@@ -905,10 +905,10 @@ async function publicTaskPage(db: D1Database, url: URL) {
 		"(? IS NULL OR (?='low' AND t.priority<40) OR (?='medium' AND t.priority BETWEEN 40 AND 69) OR (?='high' AND t.priority>=70))",
 		"(? IS NULL OR (?='all') OR (?='eligible' AND state='available') OR (?='blocked' AND state='blocked'))",
 		"(? IS NULL OR (?='any' AND EXISTS(SELECT 1 FROM task_dependencies d WHERE d.task_id=t.id)) OR (?='none' AND NOT EXISTS(SELECT 1 FROM task_dependencies d WHERE d.task_id=t.id)) OR (?='waiting' AND state='blocked'))",
-		"(? IS NULL OR (?='unassigned' AND c.github_login IS NULL) OR c.github_login=?)", "(? IS NULL OR t.id LIKE ? OR t.title LIKE ? OR t.module LIKE ?)", "(? IS NULL OR t.created_at>? OR (t.created_at=? AND t.id>?))"];
+		"(? IS NULL OR (?='unassigned' AND c.github_login IS NULL) OR c.github_login=?)", "(? IS NULL OR t.id LIKE ? OR t.title LIKE ? OR t.module LIKE ? OR t.description LIKE ? OR t.acceptance_criteria LIKE ?)", "(? IS NULL OR t.created_at>? OR (t.created_at=? AND t.id>?))"];
 	const values: unknown[] = [module, module, stateFilter, stateFilter, complexity, complexity, complexity, priority, priority, priority, priority,
 		availability, availability, availability, availability, dependencyFilter, dependencyFilter, dependencyFilter, dependencyFilter,
-		assignee, assignee, assignee, q, q ? `%${q}%` : null, q ? `%${q}%` : null, q ? `%${q}%` : null,
+		assignee, assignee, assignee, q, q ? `%${q}%` : null, q ? `%${q}%` : null, q ? `%${q}%` : null, q ? `%${q}%` : null, q ? `%${q}%` : null,
 		cursor ? 1 : null, cursor?.createdAt ?? 0, cursor?.createdAt ?? 0, cursor?.id ?? ""];
 	const rows = await db.prepare(`SELECT t.id,t.title,t.module,t.description,t.acceptance_criteria AS acceptanceCriteria,t.priority,t.complexity,t.created_at AS createdAt,
 		CASE WHEN EXISTS(SELECT 1 FROM integrations i WHERE i.task_id=t.id) THEN 'integrated' WHEN t.status='claimed' AND t.lease_until<=unixepoch() THEN 'open' ELSE t.status END AS status,
@@ -1193,14 +1193,15 @@ function parseRoadmapCursor(value: string | null): string | null {
 async function publicRoadmapFeatures(db: D1Database, url: URL, scenario: "actual" | "demo") {
 	const limit = Math.max(1, Math.min(25, Number(url.searchParams.get("limit") ?? 25) || 25));
 	const category = url.searchParams.get("category"), milestone = url.searchParams.get("milestone"), state = url.searchParams.get("state");
+	const query = optText(url.searchParams.get("q"), 100)?.trim() ?? "";
 	const allowedStates = new Set(["planned", "developing", "testing", "verified"]);
 	if (category && !/^[a-z][a-z0-9-]{0,60}$/.test(category)) return { error: "Invalid category filter" };
 	if (milestone && !/^[a-z][a-z0-9-]{0,60}$/.test(milestone)) return { error: "Invalid milestone filter" };
 	if (state && !allowedStates.has(state)) return { error: "Invalid feature state filter" };
 	const cursor = parseRoadmapCursor(url.searchParams.get("cursor"));
 	if (url.searchParams.has("cursor") && !cursor) return { error: "Invalid feature cursor" };
-	const clauses = ["f.active=1", "(? IS NULL OR f.category_id=?)", "(? IS NULL OR f.milestone_id=?)", "(? IS NULL OR COALESCE(s.state,'planned')=?)", "(? IS NULL OR f.id>?)"];
-	const values: unknown[] = [scenario, category, category, milestone, milestone, state, state, cursor, cursor, limit + 1];
+	const clauses = ["f.active=1", "(? IS NULL OR f.category_id=?)", "(? IS NULL OR f.milestone_id=?)", "(? IS NULL OR COALESCE(s.state,'planned')=?)", "(? = '' OR instr(lower(f.id || ' ' || f.title || ' ' || f.description || ' ' || c.name || ' ' || m.name || ' ' || f.acceptance_criteria_json), lower(?)) > 0)", "(? IS NULL OR f.id>?)"];
+	const values: unknown[] = [scenario, category, category, milestone, milestone, state, state, query, query, cursor, cursor, limit + 1];
 	const rows = await db.prepare(`SELECT f.id,f.category_id AS categoryId,c.name AS category,f.title,f.description,f.milestone_id AS milestoneId,m.name AS milestone,
 		f.is_required AS required,f.acceptance_criteria_json AS acceptanceCriteriaJson,f.upstream_references_json AS upstreamReferencesJson,
 		COALESCE(s.state,'planned') AS state,s.updated_at AS updatedAt,s.verified_at AS verifiedAt,verified.github_login AS verifiedBy,
