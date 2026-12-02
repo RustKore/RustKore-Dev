@@ -5,6 +5,7 @@ type OrganizationPermissions = { capabilities: Capability[]; teams: string[]; ex
 type Env = { rustkore_db: D1Database; ASSETS?: { fetch(request: Request): Promise<Response> }; API_RATE_LIMITER?: { limit(input: { key: string; delta?: number }): Promise<{ success: boolean }> }; GITHUB_REPOSITORY?: string; GITHUB_REPOSITORY_ID?: string; GITHUB_API_TOKEN?: string; GITHUB_OAUTH_CLIENT_ID?: string; GITHUB_OAUTH_CLIENT_SECRET?: string; GITHUB_OAUTH_CALLBACK_URL?: string; github_api?: { fetch(request: Request): Promise<Response> }; HEARTBEAT_INTERVAL_SECONDS?: string; LEASE_DURATION_SECONDS?: string; MAX_RESERVATIONS_PER_COLLABORATOR?: string; CREDENTIAL_TTL_COLLABORATOR_SECONDS?: string; CREDENTIAL_TTL_REVIEWER_SECONDS?: string; CREDENTIAL_TTL_ADMIN_SECONDS?: string; LEASE_MAX_SMALL_SECONDS?: string; LEASE_MAX_MEDIUM_SECONDS?: string; LEASE_MAX_LARGE_SECONDS?: string; LEASE_MAX_EXTRA_LARGE_SECONDS?: string };
 type Identity = { id: string; role: Role; credentialScope: CredentialScope; collaboratorId: string; agentId: string | null; name: string; githubUserId: number; githubLogin: string; expiresAt: number | null };
 type WebIdentity = { collaboratorId: string; githubUserId: number; githubLogin: string; name: string; avatarUrl: string | null; sessionHash: string };
+import { architectureApi } from "./architecture.js";
 
 const DEFAULT_HEARTBEAT_SECONDS = 120;
 const DEFAULT_LEASE_SECONDS = 600;
@@ -512,7 +513,7 @@ async function verifyGitHubSubmissionCoalesced(commitSha: string, pullRequestUrl
 	try { return await pending; } finally { if (githubValidationInflight.get(key) === pending) githubValidationInflight.delete(key); }
 }
 
-async function createTask(db: D1Database, input: any, actor: Identity | string) {
+async function createTask(db: D1Database, input: any, actor: Identity | WebIdentity | string, relatedStatements: (taskId: string) => D1PreparedStatement[] = () => [], commitGuard?: { sql: string; bindings: unknown[] }) {
 	const taskId = id();
 	const priority = Number.isInteger(input.priority) ? Math.max(0, Math.min(100, input.priority)) : 50;
 	const module = input.module == null ? "General" : text(input.module, "module", 100);
@@ -520,12 +521,16 @@ async function createTask(db: D1Database, input: any, actor: Identity | string) 
 	if (complexity !== null && !["small", "medium", "large", "extra_large"].includes(complexity)) throw new Error("complexity must be small, medium, large, or extra_large");
 	const dependencies: string[] = Array.isArray(input.dependencies) ? input.dependencies.map((x: unknown) => text(x, "dependency id", 80)) : [];
 	if (dependencies.length > 100) throw new Error("A task can have at most 100 dependencies");
-	const stmts = [db.prepare(`INSERT INTO tasks (id, title, description, acceptance_criteria, priority, status, created_by, created_at, updated_at, module, complexity)
-		VALUES (?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?)`)
-		.bind(taskId, text(input.title, "title", 200), text(input.description, "description", 4000), text(input.acceptanceCriteria, "acceptanceCriteria", 4000), priority, typeof actor === "string" ? actor : actor.collaboratorId, now(), now(), module, complexity)];
+	const taskInsert = commitGuard
+		? db.prepare(`INSERT INTO tasks (id,title,description,acceptance_criteria,priority,status,created_by,created_at,updated_at,module,complexity)
+			SELECT ?,?,?,?,?, 'open',?,?,?, ?,? WHERE ${commitGuard.sql}`).bind(taskId,text(input.title,"title",200),text(input.description,"description",4000),text(input.acceptanceCriteria,"acceptanceCriteria",4000),priority,typeof actor==="string"?actor:actor.collaboratorId,now(),now(),module,complexity,...commitGuard.bindings)
+		: db.prepare(`INSERT INTO tasks (id, title, description, acceptance_criteria, priority, status, created_by, created_at, updated_at, module, complexity)
+			VALUES (?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?)`).bind(taskId, text(input.title, "title", 200), text(input.description, "description", 4000), text(input.acceptanceCriteria, "acceptanceCriteria", 4000), priority, typeof actor === "string" ? actor : actor.collaboratorId, now(), now(), module, complexity);
+	const stmts = [taskInsert];
 	for (const dep of dependencies) stmts.push(db.prepare("INSERT INTO task_dependencies (task_id, depends_on_id) VALUES (?, ?)").bind(taskId, dep));
 	stmts.push(db.prepare(`INSERT INTO activity (id,task_id,actor_id,action,details_json,created_at)
 		SELECT ?,id,?,'task.created',?,? FROM tasks WHERE id=?`).bind(id(), typeof actor === "string" ? actor : actor.collaboratorId, JSON.stringify({ title: text(input.title, "title", 200), priority, dependencies }), now(), taskId));
+	stmts.push(...relatedStatements(taskId));
 	await db.batch(stmts);
 	invalidateDashboard();
 	return { id: taskId, title: text(input.title, "title", 200), module, description: text(input.description, "description", 4000), acceptance_criteria: text(input.acceptanceCriteria, "acceptanceCriteria", 4000), priority, complexity, status: "open", dependencies, submissions: [] };
@@ -1275,6 +1280,19 @@ async function importRoadmapCatalog(db: D1Database, catalog: any, identity: WebI
 
 async function dashboardApi(request: Request, env: Env) {
 	const db = env.rustkore_db, url = new URL(request.url), path = url.pathname;
+	if (path.startsWith("/api/architecture")) return architectureApi(request, env, {
+		getIdentity: (incoming) => getWebIdentity(incoming, db, env),
+		requireWrite: (incoming, identity) => requireWebWrite(incoming, identity as WebIdentity, db),
+		authorize: (identity, capability) => authorizeCapability(identity as WebIdentity, capability, env, request.method !== "GET"),
+		createTask: (input, identity, decisionId) => createTask(db, input, identity as WebIdentity, (taskId) => [db.prepare(`INSERT INTO architecture_work_links(id,decision_id,task_id,derived_from_decision,link_kind,created_by) VALUES(?,?,?,?,'implements',?)`).bind(id(), decisionId, taskId, decisionId, identity.collaboratorId)], webCommitGuard(identity as WebIdentity)),
+	}).catch((error) => {
+		const message = error instanceof Error ? error.message : "Request failed";
+		if (message.startsWith("Forbidden:")) return json({ error: message }, 403);
+		if (error instanceof SyntaxError) return json({ error: "Malformed JSON body" }, 400);
+		if (/must be|Unsupported|Provide|Invalid|not found/i.test(message)) return json({ error: message }, 400);
+		if (isStorageError(error) || /D1_ERROR|SQLITE/i.test(message)) return json({ error: "Storage is temporarily unavailable; retry the request" }, 503, { "retry-after": "30" });
+		throw error;
+	});
 	const scenario: "actual" | "demo" = url.searchParams.get("scenario") === "demo" && ["localhost", "127.0.0.1", "::1"].includes(url.hostname) ? "demo" : "actual";
 	if (path === "/api/roadmap" && request.method === "GET") {
 		if (url.searchParams.get("scenario") === "demo" && scenario !== "demo") return json({ error: "The demonstration scenario is available only in local development" }, 403);
@@ -1763,7 +1781,7 @@ async function handleFetch(request: Request, env: Env): Promise<Response> {
 		if (url.pathname.startsWith("/admin/") && !await requestAdmission(request, env, "credential-probe")) return json({ error: "Rate limit exceeded; retry after 60 seconds" }, 429, { "retry-after": "60" });
 		if (url.pathname.startsWith("/api/")) {
 			if (!["GET", "POST", "PUT", "PATCH", "DELETE"].includes(request.method)) return json({ error: "Method not allowed" }, 405, { allow: "GET, POST, PUT, PATCH, DELETE" });
-			const publicApi = new Set(["/api/dashboard", "/api/roadmap", "/api/activity", "/api/contributions", "/api/reservations", "/api/ranking", "/api/tasks"]), isPublic = publicApi.has(url.pathname) || /^\/api\/(tasks|contributors)\/[^/]+$/.test(url.pathname) || url.pathname === "/api/roadmap/features";
+			const publicApi = new Set(["/api/dashboard", "/api/roadmap", "/api/activity", "/api/contributions", "/api/reservations", "/api/ranking", "/api/tasks"]), isPublic = publicApi.has(url.pathname) || /^\/api\/(tasks|contributors)\/[^/]+$/.test(url.pathname) || url.pathname === "/api/roadmap/features" || (request.method === "GET" && url.pathname.startsWith("/api/architecture/"));
 			if (!await requestAdmission(request, env, isPublic ? "public-api" : "web-session-probe")) return json({ error: "Rate limit exceeded; retry after 60 seconds" }, 429, { "retry-after": "60" });
 		}
 		if ((url.pathname.startsWith("/api/") || url.pathname.startsWith("/admin/")) && ["POST", "PUT", "PATCH", "DELETE"].includes(request.method) && request.body) {

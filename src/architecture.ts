@@ -1,0 +1,573 @@
+type ArchitectureSession = { collaboratorId: string; githubLogin: string; sessionHash: string };
+type ArchitectureHooks = {
+	getIdentity(request: Request): Promise<ArchitectureSession | null>;
+	requireWrite(request: Request, identity: ArchitectureSession): Promise<void>;
+	authorize(identity: ArchitectureSession, capability: "collaborate" | "review" | "maintain"): Promise<unknown>;
+	createTask(input: any, identity: ArchitectureSession, decisionId: string): Promise<any>;
+};
+
+const randomId = () => crypto.randomUUID();
+const epoch = () => Math.floor(Date.now() / 1000);
+const validText = (v: unknown, label: string, max: number, optional = false) => {
+	if (optional && (v == null || v === "")) return "";
+	if (typeof v !== "string" || !v.trim() || v.length > max) throw new Error(`${label} must be a non-empty string (max ${max} characters)`);
+	return v.trim();
+};
+const list = (value: unknown, label: string, limit = 30): string[] => {
+	if (value == null) return [];
+	if (!Array.isArray(value) || value.length > limit || value.some((item) => typeof item !== "string" || !item.trim() || item.length > 1000)) throw new Error(`${label} must be a list of up to ${limit} strings`);
+	return [...new Set(value.map((item) => item.trim()))];
+};
+const parse = (value: unknown, fallback: unknown = []) => { try { return JSON.parse(String(value ?? "")); } catch { return fallback; } };
+const response = (data: unknown, status = 200) => Response.json(data, { status, headers: { "cache-control": "no-store" } });
+const isMutationConflict = (error: unknown) => error instanceof Error && (/NOT NULL constraint failed: architecture_history\.revision/.test(error.message) || /CHECK constraint failed: assertion_ok=1/.test(error.message));
+const level = (kind: string) => kind === "softwareSystem" || kind === "person" || kind === "externalSystem" ? "C1" : kind === "container" || kind === "dataStore" ? "C2" : "C3";
+const isRecord = (value: unknown): value is Record<string, any> => !!value && typeof value === "object" && !Array.isArray(value);
+const c4Kinds = ["softwareSystem", "person", "externalSystem", "container", "component", "dataStore"];
+const definitionStates = ["agreed", "proposed", "recommended", "hypothesis", "future"];
+const implementationStates = ["not_implemented", "in_progress", "implemented", "unknown", "not_applicable"];
+const relationshipKinds = ["structural", "operational", "contract", "dependency"];
+const relationshipStages = ["external", "facts", "decisions", "shared"];
+
+function planChangeSet(patch: unknown, elementRows: any[], relationshipRows: any[]) {
+	if (!isRecord(patch) || !Array.isArray(patch.elements) || !Array.isArray(patch.relationships) || patch.elements.length > 50 || patch.relationships.length > 100) throw new Error("Architectural changes must contain bounded element and relationship lists");
+	const elements = new Map<string, any>(elementRows.map((row) => [row.id, { id: row.id, kind: row.kind, parentId: row.parent_id, revision: row.revision, archived: row.archived_at !== null }]));
+	const relationships = new Map<string, any>(relationshipRows.map((row) => [row.id, { id: row.id, sourceId: row.source_id, targetId: row.target_id, revision: row.revision, archived: row.archived_at !== null }]));
+	const elementOps: any[] = [], relationshipOps: any[] = [], touched = new Set<string>();
+	const touch = (kind: string, id: string) => { const key = `${kind}:${id}`; if (touched.has(key)) throw new Error(`A change set may alter ${kind} ${id} only once`); touched.add(key); };
+	const keys = (value: Record<string, any>, allowed: string[], label: string) => { const unsupported = Object.keys(value).filter((key) => !allowed.includes(key)); if (unsupported.length) throw new Error(`${label} contains unsupported field ${unsupported[0]}`); };
+	keys(patch, ["elements", "relationships"], "Architectural change set");
+	const revision = (value: unknown) => { const n = Number(value); if (!Number.isSafeInteger(n) || n < 1) throw new Error("Change revision must be a positive integer"); return n; };
+	const boundedOrder = (value: unknown) => { if (!Number.isSafeInteger(value) || Math.abs(Number(value)) > 1_000_000_000) throw new Error("displayOrder must be a bounded integer"); return Number(value); };
+	const normalizeElementPatch = (value: unknown) => {
+		if (!isRecord(value)) throw new Error("Element patch must be an object");
+		keys(value, ["name", "description", "responsibilities", "boundaries", "contracts", "definitionState", "implementationState", "displayOrder"], "Element patch");
+		const result: Record<string, any> = {};
+		for (const key of ["name", "description"] as const) if (value[key] !== undefined) result[key] = validText(value[key], key, key === "name" ? 160 : 4000, key === "description");
+		for (const key of ["responsibilities", "boundaries", "contracts"] as const) if (value[key] !== undefined) result[key] = list(value[key], key);
+		if (value.definitionState !== undefined) { if (!definitionStates.includes(value.definitionState)) throw new Error("Unsupported definitionState"); result.definitionState = value.definitionState; }
+		if (value.implementationState !== undefined) { if (!implementationStates.includes(value.implementationState)) throw new Error("Unsupported implementationState"); result.implementationState = value.implementationState; }
+		if (value.displayOrder !== undefined) result.displayOrder = boundedOrder(value.displayOrder);
+		if (!Object.keys(result).length) throw new Error("Element patch must change at least one supported field");
+		return result;
+	};
+	const normalizeRelationshipPatch = (value: unknown) => {
+		if (!isRecord(value)) throw new Error("Relationship patch must be an object");
+		keys(value, ["kind", "stage", "purpose", "meaning", "definitionState"], "Relationship patch");
+		const result: Record<string, any> = {};
+		if (value.kind !== undefined) { if (!relationshipKinds.includes(value.kind)) throw new Error("Unsupported relationship kind"); result.kind = value.kind; }
+		if (value.stage !== undefined) { if (!relationshipStages.includes(value.stage)) throw new Error("Unsupported relationship stage"); result.stage = value.stage; }
+		if (value.purpose !== undefined) result.purpose = validText(value.purpose, "purpose", 300);
+		if (value.meaning !== undefined) result.meaning = validText(value.meaning, "meaning", 1200, true);
+		if (value.definitionState !== undefined) { if (!definitionStates.includes(value.definitionState)) throw new Error("Unsupported definitionState"); result.definitionState = value.definitionState; }
+		if (!Object.keys(result).length) throw new Error("Relationship patch must change at least one supported field");
+		return result;
+	};
+
+	for (const change of patch.elements) {
+		if (!isRecord(change)) throw new Error("Each element change must be an object");
+		if (change.op === "add") {
+			keys(change, ["op", "element"], "Element add");
+			const input = change.element;
+			if (!isRecord(input)) throw new Error("Added element must be an object");
+			keys(input, ["id", "name", "type", "parentId", "description", "responsibilities", "boundaries", "contracts", "definitionState", "implementationState", "displayOrder"], "Added element");
+			const id = validText(input.id, "element id", 100), kind = validText(input.type, "type", 30), name = validText(input.name, "name", 160);
+			if (!c4Kinds.includes(kind)) throw new Error("Unsupported C4 element type");
+			touch("element", id);
+			if (elements.has(id)) throw new Error(`Element ${id} already exists`);
+			const parentId = input.parentId == null ? null : validText(input.parentId, "parentId", 100), description = input.description === undefined ? "Architecture element" : validText(input.description, "description", 4000, true);
+			const responsibilities = list(input.responsibilities, "responsibilities"), boundaries = list(input.boundaries, "boundaries"), contracts = list(input.contracts, "contracts");
+			const definitionState = input.definitionState ?? "proposed", implementationState = input.implementationState ?? "not_implemented";
+			if (!definitionStates.includes(definitionState)) throw new Error("Unsupported definitionState");
+			if (!implementationStates.includes(implementationState)) throw new Error("Unsupported implementationState");
+			const displayOrder = input.displayOrder === undefined ? null : boundedOrder(input.displayOrder);
+			const value = { id, kind, parentId, revision: 1, archived: false };
+			elements.set(id, value);
+			elementOps.push({ op: "add", element: { id, kind, name, parentId, description, responsibilities, boundaries, contracts, definitionState, implementationState, displayOrder } });
+		} else if (change.op === "update" || change.op === "archive") {
+			keys(change, change.op === "update" ? ["op", "id", "revision", "patch"] : ["op", "id", "revision"], "Element change");
+			const id = validText(change.id, "element id", 100), current = elements.get(id);
+			touch("element", id);
+			if (!current || current.archived || current.revision !== revision(change.revision)) throw new Error(`Element ${id} is missing, archived, or has a stale revision`);
+			if (change.op === "update") { const normalized = normalizeElementPatch(change.patch); current.revision++; elementOps.push({ op: "update", id, revision: Number(change.revision), patch: normalized }); }
+			else { keys(change, ["op", "id", "revision"], "Element archive"); current.archived = true; current.revision++; elementOps.push({ op: "archive", id, revision: Number(change.revision) }); }
+		} else throw new Error("Unsupported element change operation");
+	}
+	for (const change of patch.relationships) {
+		if (!isRecord(change)) throw new Error("Each relationship change must be an object");
+		if (change.op === "add") {
+			keys(change, ["op", "relationship"], "Relationship add");
+			const input = change.relationship;
+			if (!isRecord(input)) throw new Error("Added relationship must be an object");
+			keys(input, ["id", "sourceId", "targetId", "kind", "stage", "purpose", "meaning", "definitionState"], "Added relationship");
+			const id = validText(input.id, "relationship id", 100), sourceId = validText(input.sourceId, "sourceId", 100), targetId = validText(input.targetId, "targetId", 100);
+			touch("relationship", id);
+			if (relationships.has(id)) throw new Error(`Relationship ${id} already exists`);
+			if (sourceId === targetId) throw new Error("A relationship cannot point to itself");
+			const kind = validText(input.kind, "kind", 30), stage = input.stage ?? "external", purpose = validText(input.purpose, "purpose", 300), meaning = validText(input.meaning ?? "", "meaning", 1200, true), definitionState = input.definitionState ?? "proposed";
+			if (!relationshipKinds.includes(kind) || !relationshipStages.includes(stage) || !definitionStates.includes(definitionState)) throw new Error("Unsupported relationship kind, stage, or definition state");
+			relationships.set(id, { id, sourceId, targetId, revision: 1, archived: false });
+			relationshipOps.push({ op: "add", relationship: { id, sourceId, targetId, kind, stage, purpose, meaning, definitionState } });
+		} else if (change.op === "update" || change.op === "archive") {
+			keys(change, change.op === "update" ? ["op", "id", "revision", "patch"] : ["op", "id", "revision"], "Relationship change");
+			const id = validText(change.id, "relationship id", 100), current = relationships.get(id);
+			touch("relationship", id);
+			if (!current || current.archived || current.revision !== revision(change.revision)) throw new Error(`Relationship ${id} is missing, archived, or has a stale revision`);
+			if (change.op === "update") { const normalized = normalizeRelationshipPatch(change.patch); current.revision++; relationshipOps.push({ op: "update", id, revision: Number(change.revision), patch: normalized }); }
+			else { keys(change, ["op", "id", "revision"], "Relationship archive"); current.archived = true; current.revision++; relationshipOps.push({ op: "archive", id, revision: Number(change.revision) }); }
+		} else throw new Error("Unsupported relationship change operation");
+	}
+
+	const parentKinds: Record<string, string> = { container: "softwareSystem", dataStore: "softwareSystem", component: "container" };
+	for (const element of elements.values()) {
+		if (element.archived) continue;
+		const requiredParent = parentKinds[element.kind];
+		if (requiredParent) {
+			const parent = element.parentId ? elements.get(element.parentId) : null;
+			if (!parent || parent.archived || parent.kind !== requiredParent) throw new Error(`${element.kind} ${element.id} requires an active ${requiredParent} parent`);
+		} else if (element.parentId !== null) throw new Error(`${element.kind} ${element.id} must be top-level`);
+	}
+	for (const relationship of relationships.values()) {
+		if (relationship.archived) continue;
+		const source = elements.get(relationship.sourceId), target = elements.get(relationship.targetId);
+		if (!source || source.archived || !target || target.archived) throw new Error(`Relationship ${relationship.id} must connect active elements in the resulting model`);
+	}
+	return { elementOps, relationshipOps, elements, relationships };
+}
+
+export async function architectureApi(request: Request, env: { rustkore_db: D1Database }, hooks: ArchitectureHooks) {
+	const db = env.rustkore_db, url = new URL(request.url), path = url.pathname;
+	const identity = await hooks.getIdentity(request);
+	const canReview = identity ? await hooks.authorize(identity, "review").then(() => true, () => false) : false;
+	const visibleDecision = async (decisionId: string) => {
+		const row = await db.prepare(`SELECT * FROM architecture_decisions WHERE id=? AND (visibility='public' OR author_id=? OR ?=1)`).bind(decisionId, identity?.collaboratorId ?? "", canReview ? 1 : 0).first<any>();
+		return row;
+	};
+	const guard = async (capability: "collaborate" | "review" | "maintain") => {
+		if (!identity) throw new Error("Forbidden: authentication is required");
+		await hooks.requireWrite(request, identity);
+		await hooks.authorize(identity, capability);
+		return identity;
+	};
+	const history = (entityType: string, entityId: string, revision: number, actorId: string, operation: string, reason: string, snapshot: unknown, visibility = "public") => db.prepare(`INSERT INTO architecture_history(id,entity_type,entity_id,revision,actor_id,operation,reason,snapshot_json,created_at,visibility) VALUES(?,?,?,?,?,?,?,?,?,?)`).bind(randomId(), entityType, entityId, revision, actorId, operation, reason.slice(0, 1000), JSON.stringify(snapshot), epoch(), visibility);
+	const historyAfterMutation = (entityType: "element" | "relationship", entityId: string, revision: number, actor: ArchitectureSession, operation: string, reason: string, snapshot: unknown) => {
+		const id = randomId();
+		return { id, statement: db.prepare(`INSERT INTO architecture_history(id,entity_type,entity_id,revision,actor_id,operation,reason,snapshot_json,created_at,visibility) VALUES(?,?,?,CASE WHEN changes()=1 AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL) THEN ? ELSE NULL END,?,?,?,?,?, 'public')`).bind(id, entityType, entityId, actor.sessionHash, actor.collaboratorId, revision, actor.collaboratorId, operation, reason.slice(0, 1000), JSON.stringify(snapshot), epoch()) };
+	};
+	const decisionCreationHistory = (decisionId: string, actor: ArchitectureSession, operation: string, snapshot: unknown, createdAt: number) => db.prepare(`INSERT INTO architecture_history(id,entity_type,entity_id,revision,actor_id,operation,reason,snapshot_json,created_at,visibility) SELECT ?, 'decision', d.id, CASE WHEN EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL) THEN d.revision ELSE NULL END, ?, ?, '', ?, ?, d.visibility FROM architecture_decisions d WHERE d.id=? AND d.author_id=?`).bind(randomId(), actor.sessionHash, actor.collaboratorId, actor.collaboratorId, operation, JSON.stringify(snapshot), createdAt, decisionId, actor.collaboratorId);
+	const modelRevisionAfterHistory = (historyId: string) => db.prepare(`UPDATE architecture_sequences SET next_value=next_value+1 WHERE name='model_revision' AND EXISTS(SELECT 1 FROM architecture_history WHERE id=?)`).bind(historyId);
+
+	if (path === "/api/architecture/model" && request.method === "GET") {
+		const [elements, relationships, links, decisionElements, evidence] = await Promise.all([
+			db.prepare(`SELECT * FROM architecture_elements WHERE archived_at IS NULL ORDER BY parent_id,display_order,name,id`).all<any>(),
+			db.prepare(`SELECT * FROM architecture_relationships WHERE archived_at IS NULL ORDER BY kind,id`).all<any>(),
+			db.prepare(`SELECT w.*,t.title AS task_title,f.title AS feature_title FROM architecture_work_links w LEFT JOIN architecture_decisions d ON d.id=w.decision_id LEFT JOIN tasks t ON t.id=w.task_id LEFT JOIN roadmap_features f ON f.id=w.feature_id WHERE w.decision_id IS NULL OR d.visibility='public' OR d.author_id=? OR ?=1 ORDER BY w.created_at DESC LIMIT 500`).bind(identity?.collaboratorId ?? "", canReview ? 1 : 0).all<any>(),
+			db.prepare(`SELECT de.element_id AS elementId,d.id,d.title,d.status FROM architecture_decision_elements de JOIN architecture_decisions d ON d.id=de.decision_id WHERE d.visibility='public' OR d.author_id=? OR ?=1`).bind(identity?.collaboratorId ?? "", canReview ? 1 : 0).all<any>(),
+			db.prepare(`SELECT id,element_id AS elementId,task_id AS taskId,label,url,description,created_at AS createdAt FROM architecture_evidence ORDER BY created_at DESC LIMIT 500`).all<any>(),
+		]);
+		const decisions = await db.prepare(`SELECT d.id,d.title,d.status,d.visibility,d.revision FROM architecture_decisions d WHERE d.visibility='public' OR d.author_id=? OR ?=1 ORDER BY d.id`).bind(identity?.collaboratorId ?? "", canReview ? 1 : 0).all<any>();
+		return response({
+			elements: elements.results.map((e: any) => ({ id: e.id, name: e.name, type: e.kind, level: level(e.kind), parentId: e.parent_id, displayOrder: e.display_order, description: e.description, responsibilities: parse(e.responsibilities_json), excludes: parse(e.boundaries_json), contracts: parse(e.contracts_json), definitionState: e.definition_state, implementationState: e.implementation_state.replaceAll("_", " "), revision: e.revision, decisionIds: decisionElements.results.filter((d: any) => d.elementId === e.id).map((d: any) => d.id), evidence: evidence.results.filter((ev: any) => ev.elementId === e.id), tasks: links.results.filter((link: any) => link.element_id === e.id) })),
+			relationships: relationships.results.map((r: any) => ({ id: r.id, fromId: r.source_id, toId: r.target_id, kind: r.kind, stage: r.stage, label: r.purpose, direction: `${r.source_id} → ${r.target_id}`, meaning: r.meaning, definitionState: r.definition_state })),
+			decisions: decisions.results.map((d: any) => d.id), workLinks: links.results,
+		});
+	}
+	if (path === "/api/architecture/decisions" && request.method === "GET") {
+		const rows = await db.prepare(`SELECT d.id,d.title,d.decision_class AS class,d.problem AS question,d.motivation,d.recommendation,d.evidence_json,d.state_note,d.status,d.visibility,d.revision,(SELECT github_login FROM collaborators c WHERE c.id=d.author_id) AS author,(SELECT github_login FROM collaborators c WHERE c.id=d.owner_id) AS owner,d.conclusion,d.approved_alternative_id AS approvedAlternativeId,d.superseded_by AS supersededBy,d.created_at AS createdAt,d.updated_at AS updatedAt,d.decided_at AS decidedAt,
+			(SELECT json_group_array(json_object('id',a.id,'name',a.title,'advantages',json(a.advantages_json),'disadvantages',json(a.disadvantages_json),'tradeoffs',json(a.tradeoffs_json))) FROM architecture_alternatives a WHERE a.decision_id=d.id) AS alternativesJson,
+			(SELECT json_group_array(element_id) FROM architecture_decision_elements WHERE decision_id=d.id) AS elementIdsJson,
+			(SELECT json_group_array(json_object('id',l.related_decision_id,'relation',l.relation)) FROM architecture_decision_links l JOIN architecture_decisions related_decision ON related_decision.id=l.related_decision_id WHERE l.decision_id=d.id AND (related_decision.visibility='public' OR related_decision.author_id=? OR ?=1)) AS relatedJson,
+			(SELECT json_group_array(c.body) FROM architecture_comments c WHERE c.decision_id=d.id AND c.archived_at IS NULL AND (c.visibility='public' OR d.author_id=? OR ?=1)) AS commentsJson
+			FROM architecture_decisions d WHERE (d.visibility='public' OR d.author_id=? OR ?=1) ORDER BY d.id`).bind(identity?.collaboratorId ?? "", canReview ? 1 : 0, identity?.collaboratorId ?? "", canReview ? 1 : 0, identity?.collaboratorId ?? "", canReview ? 1 : 0).all<any>();
+		const decisions = rows.results.map((d: any) => ({ ...d, evidence: parse(d.evidence_json), alternatives: parse(d.alternativesJson), elementIds: parse(d.elementIdsJson), related: parse(d.relatedJson), commentCount: parse(d.commentsJson).length, state: d.state_note }));
+		return response({ decisions, permissions: { authenticated: !!identity, collaborate: !!identity && await hooks.authorize(identity, "collaborate").then(() => true, () => false), review: canReview, maintain: !!identity && await hooks.authorize(identity, "maintain").then(() => true, () => false) } });
+	}
+	const decisionMatch = path.match(/^\/api\/architecture\/decisions\/([^/]+)(?:\/(comments|alternatives|approve|apply|task|history|resolve))?$/);
+	if (decisionMatch) {
+		const decisionId = decodeURIComponent(decisionMatch[1]), action = decisionMatch[2];
+		if (!action && request.method === "GET") {
+			const d = await visibleDecision(decisionId); if (!d) return response({ error: "Decision not found" }, 404);
+			const [alts, affected, related, comments, change, links] = await Promise.all([
+				db.prepare(`SELECT id,title AS name,advantages_json,disadvantages_json,tradeoffs_json,position FROM architecture_alternatives WHERE decision_id=? ORDER BY position,id`).bind(decisionId).all<any>(),
+				db.prepare(`SELECT element_id AS id FROM architecture_decision_elements WHERE decision_id=?`).bind(decisionId).all<any>(),
+				db.prepare(`SELECT l.related_decision_id AS id,l.relation FROM architecture_decision_links l JOIN architecture_decisions related_decision ON related_decision.id=l.related_decision_id WHERE l.decision_id=? AND (related_decision.visibility='public' OR related_decision.author_id=? OR ?=1)`).bind(decisionId, identity?.collaboratorId ?? "", canReview ? 1 : 0).all<any>(),
+				db.prepare(`SELECT c.id,c.body,c.created_at AS createdAt,c.edited_at AS editedAt,COALESCE(p.github_login,'Collaborator') AS author FROM architecture_comments c JOIN architecture_decisions d ON d.id=c.decision_id LEFT JOIN collaborators p ON p.id=c.author_id WHERE c.decision_id=? AND c.archived_at IS NULL AND (c.visibility='public' OR d.author_id=? OR ?=1) ORDER BY c.created_at,c.id`).bind(decisionId, identity?.collaboratorId ?? "", canReview ? 1 : 0).all<any>(),
+				db.prepare(`SELECT changes_json,expected_model_revision,applied_at FROM architecture_changes WHERE decision_id=?`).bind(decisionId).first<any>(),
+				db.prepare(`SELECT id,task_id,element_id,feature_id,link_kind FROM architecture_work_links WHERE decision_id=? ORDER BY created_at DESC`).bind(decisionId).all<any>(),
+			]);
+			return response({ decision: { ...d, class: d.decision_class, question: d.problem, workflowStatus: d.status, state: d.state_note, evidence: parse(d.evidence_json), alternatives: alts.results.map((a: any) => ({ ...a, advantages: parse(a.advantages_json), disadvantages: parse(a.disadvantages_json), tradeoffs: parse(a.tradeoffs_json) })), elementIds: affected.results.map((x: any) => x.id), related: related.results, comments: comments.results, proposedChanges: change ? parse(change.changes_json) : null, expectedModelRevision: change?.expected_model_revision ?? null, appliedAt: change?.applied_at ?? null, tasks: links.results } });
+		}
+		if (action === "history" && request.method === "GET") {
+			const d = await visibleDecision(decisionId); if (!d) return response({ error: "Decision not found" }, 404);
+			const rows = await db.prepare(`SELECT h.revision,h.operation,h.reason,h.snapshot_json,h.created_at AS createdAt,COALESCE(c.github_login,'System') AS author FROM architecture_history h LEFT JOIN collaborators c ON c.id=h.actor_id JOIN architecture_decisions d ON d.id=h.entity_id WHERE h.entity_type='decision' AND h.entity_id=? AND (h.visibility='public' OR d.author_id=? OR ?=1) ORDER BY h.revision DESC,h.created_at DESC LIMIT 100`).bind(decisionId, identity?.collaboratorId ?? "", canReview ? 1 : 0).all<any>();
+			return response({ history: rows.results.map((r: any) => ({ ...r, snapshot: parse(r.snapshot_json) })) });
+		}
+		if (action === "alternatives" && request.method === "POST") {
+			const actor = await guard("collaborate"), d = await visibleDecision(decisionId);
+			if (!d || d.status !== "discussion" || d.visibility !== "public") return response({ error: "Only a public discussion can accept new alternatives" }, 409);
+			const body = await request.json<any>();
+			if (Number(body.expectedRevision) !== d.revision) return response({ error: "Decision changed; reload before adding an alternative" }, 409);
+			const title = validText(body.title, "title", 160), advantages = list(body.advantages, "advantages", 20), disadvantages = list(body.disadvantages, "disadvantages", 20), tradeoffs = list(body.tradeoffs, "tradeoffs", 20);
+			const alternativeId = randomId(), eventId = randomId(), ts = epoch(), nextRevision = d.revision + 1;
+			const statements = [
+				db.prepare(`UPDATE architecture_decisions SET revision=revision+1,updated_at=? WHERE id=? AND status='discussion' AND visibility='public' AND revision=? AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL)`).bind(ts, decisionId, d.revision, actor.sessionHash, actor.collaboratorId),
+				db.prepare(`INSERT INTO architecture_alternatives(id,decision_id,title,advantages_json,disadvantages_json,tradeoffs_json,position,created_by) SELECT ?,?,?,?,?,?,COALESCE((SELECT MAX(position)+1 FROM architecture_alternatives WHERE decision_id=?),0),? WHERE changes()=1 AND EXISTS(SELECT 1 FROM architecture_decisions WHERE id=? AND status='discussion' AND visibility='public' AND revision=?) AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL)`).bind(alternativeId, decisionId, title, JSON.stringify(advantages), JSON.stringify(disadvantages), JSON.stringify(tradeoffs), decisionId, actor.collaboratorId, decisionId, nextRevision, actor.sessionHash, actor.collaboratorId),
+				db.prepare(`INSERT INTO architecture_history(id,entity_type,entity_id,revision,actor_id,operation,snapshot_json,created_at,visibility) VALUES(?,'decision',?,CASE WHEN changes()=1 AND EXISTS(SELECT 1 FROM architecture_alternatives WHERE id=? AND decision_id=?) AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL) THEN ? ELSE NULL END,?,'alternative_added',?,?, 'public')`).bind(eventId, decisionId, alternativeId, decisionId, actor.sessionHash, actor.collaboratorId, nextRevision, actor.collaboratorId, JSON.stringify({ title, advantages, disadvantages, tradeoffs }), ts),
+			];
+			try { await db.batch(statements); }
+			catch (error) { if (isMutationConflict(error)) return response({ error: "Decision changed or write authorization expired" }, 409); throw error; }
+			return response({ id: alternativeId, revision: nextRevision }, 201);
+		}
+		if (action === "comments" && request.method === "POST") {
+			const actor = await guard("collaborate"), d = await visibleDecision(decisionId); if (!d || !["discussion", "draft"].includes(d.status)) return response({ error: "Decision is not open for discussion" }, 409);
+			if (d.visibility === "private" && d.author_id !== actor.collaboratorId && !canReview) return response({ error: "Decision not found" }, 404);
+			const body = await request.json<any>(), commentId = randomId(), content = validText(body.body, "body", 4000);
+			const result = await db.prepare(`INSERT INTO architecture_comments(id,decision_id,author_id,body,visibility) SELECT ?,?,?,?,d.visibility FROM architecture_decisions d WHERE d.id=? AND d.status IN ('draft','discussion') AND d.revision=? AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL)`).bind(commentId, decisionId, actor.collaboratorId, content, decisionId, d.revision, actor.sessionHash, actor.collaboratorId).run();
+			if (result.meta.changes !== 1) return response({ error: "Decision changed while adding the comment" }, 409);
+			return response({ id: commentId, body: content }, 201);
+		}
+		if (action === "approve" && request.method === "POST") {
+			const actor = await guard("review"), body = await request.json<any>(), d = await visibleDecision(decisionId);
+			if (!d || d.status !== "discussion") return response({ error: "Only a discussion can be approved" }, 409);
+			if (Number(body.expectedRevision) !== d.revision) return response({ error: "Decision changed; reload before approving" }, 409);
+			const alternativeId = validText(body.alternativeId, "alternativeId", 100), alternative = await db.prepare(`SELECT id,title FROM architecture_alternatives WHERE id=? AND decision_id=?`).bind(alternativeId, decisionId).first<any>();
+			if (!alternative) return response({ error: "Choose an alternative belonging to this decision" }, 400);
+			const conclusion = validText(body.conclusion, "conclusion", 4000), changes = body.changes ?? { elements: [], relationships: [] };
+			if (JSON.stringify(changes).length > 30000 || !Array.isArray(changes.elements) || !Array.isArray(changes.relationships)) return response({ error: "Architectural changes must contain bounded element and relationship lists" }, 400);
+			try {
+				const [modelElements, modelRelationships] = await Promise.all([
+					db.prepare("SELECT id,kind,parent_id,revision,archived_at FROM architecture_elements").all<any>(),
+					db.prepare("SELECT id,source_id,target_id,revision,archived_at FROM architecture_relationships").all<any>(),
+				]);
+				planChangeSet(changes, modelElements.results, modelRelationships.results);
+			} catch (error) {
+				return response({ error: error instanceof Error ? error.message : "Invalid architectural change set" }, 400);
+			}
+			const [alternatives, elements, related] = await Promise.all([
+				db.prepare(`SELECT id,title,advantages_json,disadvantages_json,tradeoffs_json FROM architecture_alternatives WHERE decision_id=? ORDER BY position,id`).bind(decisionId).all<any>(),
+				db.prepare(`SELECT element_id AS id FROM architecture_decision_elements WHERE decision_id=? ORDER BY element_id`).bind(decisionId).all<any>(),
+				db.prepare(`SELECT l.related_decision_id AS id,l.relation FROM architecture_decision_links l JOIN architecture_decisions related_decision ON related_decision.id=l.related_decision_id WHERE l.decision_id=? AND related_decision.visibility='public' ORDER BY l.related_decision_id`).bind(decisionId).all<any>(),
+			]);
+			const snapshot = { id: decisionId, title: d.title, class:d.decision_class, problem: d.problem, motivation: d.motivation, recommendation: d.recommendation, evidence:parse(d.evidence_json), elements:elements.results.map((row:any)=>row.id), related:related.results, alternativeId, selectedAlternative: alternative.title, conclusion, revision: d.revision, alternatives: alternatives.results.map((a: any) => ({ ...a, advantages: parse(a.advantages_json), disadvantages: parse(a.disadvantages_json), tradeoffs: parse(a.tradeoffs_json) })), changes };
+			const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(snapshot))), contentHash = [...new Uint8Array(hash)].map((x) => x.toString(16).padStart(2, "0")).join(""), ts = epoch();
+			let result: D1Result[];
+			try { result = await db.batch([
+				db.prepare(`UPDATE architecture_decisions SET status='approved',conclusion=?,approved_alternative_id=?,frozen_snapshot_json=?,content_hash=?,revision=revision+1,owner_id=?,decided_at=?,updated_at=? WHERE id=? AND status='discussion' AND visibility='public' AND revision=? AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL)`).bind(conclusion, alternativeId, JSON.stringify(snapshot), contentHash, actor.collaboratorId, ts, ts, decisionId, d.revision, actor.sessionHash, actor.collaboratorId),
+				db.prepare(`INSERT INTO architecture_changes(decision_id,expected_model_revision,changes_json) SELECT ?,CAST((SELECT next_value-1 FROM architecture_sequences WHERE name='model_revision') AS INTEGER),? WHERE changes()=1 AND EXISTS(SELECT 1 FROM architecture_decisions WHERE id=? AND status='approved' AND content_hash=?) ON CONFLICT(decision_id) DO UPDATE SET expected_model_revision=excluded.expected_model_revision,changes_json=excluded.changes_json,applied_at=NULL,applied_by=NULL`).bind(decisionId, JSON.stringify(changes), decisionId, contentHash),
+				db.prepare(`INSERT INTO architecture_history(id,entity_type,entity_id,revision,actor_id,operation,reason,snapshot_json,created_at,visibility) VALUES(?,'decision',?,CASE WHEN changes()=1 THEN ? ELSE NULL END,?,'approved',?,?,?,'public')`).bind(randomId(), decisionId, d.revision + 1, actor.collaboratorId, `Selected ${alternative.title}: ${conclusion}`, JSON.stringify(snapshot), ts),
+			]); } catch (error) { if (isMutationConflict(error)) return response({ error: "Decision changed or approval authorization expired" }, 409); throw error; }
+			if (result[0].meta.changes !== 1) return response({ error: "Decision changed or approval authorization expired" }, 409);
+			return response({ approved: true, id: decisionId, contentHash });
+		}
+		if (action === "resolve" && request.method === "POST") {
+			const actor = await guard("review"), body = await request.json<any>(), d = await visibleDecision(decisionId), next = body.status;
+			if (!d || !["discussion", "deferred", "approved"].includes(d.status)) return response({ error: "This decision cannot change outcome" }, 409);
+			if (Number(body.expectedRevision) !== d.revision) return response({ error: "Decision changed; reload before reviewing" }, 409);
+			if (!["discussion", "rejected", "deferred", "superseded"].includes(next) || (d.status === "approved" && next !== "superseded") || (next === d.status && next !== "discussion")) return response({ error: "Unsupported decision transition" }, 400);
+			let successor: string | null = null;
+			if (next === "superseded") {
+				successor = validText(body.supersededBy, "supersededBy", 100);
+				const validSuccessor = await db.prepare(`SELECT id FROM architecture_decisions WHERE id=? AND visibility='public' AND status IN ('discussion','approved')`).bind(successor).first<any>();
+				if (successor === decisionId || !validSuccessor) return response({ error: "A public successor decision is required" }, 400);
+			}
+			const conclusion = validText(body.conclusion, "conclusion", 4000), ts = epoch(), eventId = randomId(), nextRevision = d.revision + 1;
+			const snapshot = { status: next, supersededBy: successor, reason: conclusion, retainedApprovalHash: d.status === "approved" ? d.content_hash : null };
+			const statements = [
+				db.prepare(`UPDATE architecture_decisions SET status=?,conclusion=CASE WHEN status='approved' THEN conclusion ELSE ? END,superseded_by=?,revision=revision+1,owner_id=CASE WHEN status='approved' THEN owner_id ELSE ? END,decided_at=CASE WHEN status='approved' THEN decided_at ELSE ? END,updated_at=? WHERE id=? AND revision=? AND status IN ('discussion','deferred','approved') AND (status<>'approved' OR ?='superseded') AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL)`).bind(next, conclusion, successor, actor.collaboratorId, ts, ts, decisionId, d.revision, next, actor.sessionHash, actor.collaboratorId),
+				db.prepare(`INSERT INTO architecture_history(id,entity_type,entity_id,revision,actor_id,operation,reason,snapshot_json,created_at,visibility) SELECT ?, 'decision', d.id, CASE WHEN changes()=1 AND d.revision=? AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL) THEN d.revision ELSE NULL END, ?, ?, ?, ?, ?, d.visibility FROM architecture_decisions d WHERE d.id=?`).bind(eventId, nextRevision, actor.sessionHash, actor.collaboratorId, actor.collaboratorId, next, conclusion, JSON.stringify(snapshot), ts, decisionId),
+				db.prepare(`INSERT OR IGNORE INTO architecture_decision_links(decision_id,related_decision_id,relation) SELECT ?,?,'supersedes' WHERE ?='superseded' AND EXISTS(SELECT 1 FROM architecture_history WHERE id=?)`).bind(successor ?? decisionId, decisionId, next, eventId),
+			];
+			let result: D1Result[];
+			try { result = await db.batch(statements); }
+			catch (error) { if (isMutationConflict(error)) return response({ error: "Decision changed or write authorization expired" }, 409); throw error; }
+			if (result[0].meta.changes !== 1 || result[1].meta.changes !== 1) return response({ error: "Decision changed or review history could not be recorded" }, 409);
+			return response({ status: next, supersededBy: successor });
+		}
+		if (action === "apply" && request.method === "POST") {
+			const actor = await guard("maintain");
+			const d = await visibleDecision(decisionId);
+			if (!d || d.status !== "approved") return response({ error: "Only an approved decision can update the architecture" }, 409);
+			const changes = await db.prepare("SELECT * FROM architecture_changes WHERE decision_id=?").bind(decisionId).first<any>();
+			if (!changes || changes.applied_at) return response({ error: changes ? "Architectural changes are already applied" : "No approved changes are available" }, 409);
+			const body = await request.json<any>();
+			const modelRevision = Number(body.expectedModelRevision);
+			if (modelRevision !== changes.expected_model_revision) return response({ error: "Architecture changed; reload the preview before applying" }, 409);
+
+			let patch: any, plan: ReturnType<typeof planChangeSet>;
+			try {
+				patch = parse(changes.changes_json, null);
+				const approvedSnapshot = parse(d.frozen_snapshot_json, null);
+				const approvalDigest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(String(d.frozen_snapshot_json ?? "")));
+				const approvalHash = [...new Uint8Array(approvalDigest)].map((value) => value.toString(16).padStart(2, "0")).join("");
+				if (!approvedSnapshot || approvalHash !== d.content_hash || JSON.stringify(approvedSnapshot.changes) !== changes.changes_json) return response({ error: "Stored architectural changes no longer match the approved snapshot" }, 409);
+				const [elements, relationships] = await Promise.all([
+					db.prepare("SELECT id,kind,parent_id,revision,archived_at FROM architecture_elements").all<any>(),
+					db.prepare("SELECT id,source_id,target_id,revision,archived_at FROM architecture_relationships").all<any>(),
+				]);
+				plan = planChangeSet(patch, elements.results, relationships.results);
+			} catch (error) {
+				return response({ error: error instanceof Error ? error.message : "Invalid architectural change set" }, 400);
+			}
+
+			const ts = epoch();
+			const statements: D1PreparedStatement[] = [
+				db.prepare("DELETE FROM architecture_apply_assertions WHERE decision_id=?").bind(decisionId),
+				db.prepare("INSERT INTO architecture_apply_assertions(decision_id,assertion_ok) SELECT ?,CASE WHEN EXISTS(SELECT 1 FROM architecture_decisions WHERE id=? AND status='approved' AND content_hash=?) AND EXISTS(SELECT 1 FROM architecture_changes WHERE decision_id=? AND applied_at IS NULL AND expected_model_revision=?) AND EXISTS(SELECT 1 FROM architecture_sequences WHERE name='model_revision' AND next_value=?) AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL) THEN 1 ELSE 0 END").bind(decisionId, decisionId, d.content_hash, decisionId, modelRevision, modelRevision + 1, actor.sessionHash, actor.collaboratorId),
+			];
+			const recordMutation = (entityType: "element" | "relationship", entityId: string, revision: number, operation: string, reason: string, snapshot: unknown) => {
+				statements.push(db.prepare("INSERT INTO architecture_history(id,entity_type,entity_id,revision,actor_id,operation,reason,snapshot_json,created_at,visibility) VALUES(?,?,?,CASE WHEN changes()=1 AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL) THEN ? ELSE NULL END,?,?,?,?,?,'public')")
+					.bind(randomId(), entityType, entityId, actor.sessionHash, actor.collaboratorId, revision, actor.collaboratorId, operation, reason, JSON.stringify(snapshot), ts));
+			};
+			const guarded = (sql: string) => sql + " AND EXISTS(SELECT 1 FROM architecture_decisions WHERE id=? AND status='approved' AND content_hash=?)";
+			const decisionGuard = [decisionId, d.content_hash];
+			const additions = plan.elementOps.filter((entry: any) => entry.op === "add");
+			const depth = (elementId: string): number => {
+				let value = plan.elements.get(elementId), count = 0;
+				while (value?.parentId) { count++; value = plan.elements.get(value.parentId); if (count > 10) break; }
+				return count;
+			};
+			additions.sort((a: any, b: any) => depth(a.element.id) - depth(b.element.id));
+
+			for (const change of additions) {
+				const e = change.element;
+				statements.push(db.prepare("INSERT INTO architecture_elements(id,name,kind,parent_id,display_order,description,responsibilities_json,boundaries_json,contracts_json,definition_state,implementation_state,created_by,updated_by) SELECT ?,?,?,?,COALESCE(?,(SELECT COALESCE(MAX(display_order)+100,0) FROM architecture_elements WHERE parent_id IS ? AND archived_at IS NULL)),?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM architecture_decisions WHERE id=? AND status='approved' AND content_hash=?)")
+					.bind(e.id, e.name, e.kind, e.parentId, e.displayOrder, e.parentId, e.description, JSON.stringify(e.responsibilities), JSON.stringify(e.boundaries), JSON.stringify(e.contracts), e.definitionState, e.implementationState, actor.collaboratorId, actor.collaboratorId, decisionId, d.content_hash));
+				recordMutation("element", e.id, 1, "introduced_by_decision", decisionId, e);
+			}
+			for (const change of plan.elementOps.filter((entry: any) => entry.op === "update")) {
+				const sets: string[] = [], values: unknown[] = [], patchFields: Record<string, string> = {
+					name: "name", description: "description", responsibilities: "responsibilities_json", boundaries: "boundaries_json",
+					contracts: "contracts_json", definitionState: "definition_state", implementationState: "implementation_state", displayOrder: "display_order",
+				};
+				for (const [key, value] of Object.entries(change.patch)) {
+					const column = patchFields[key];
+					sets.push(column + "=?");
+					values.push(["responsibilities", "boundaries", "contracts"].includes(key) ? JSON.stringify(value) : value);
+				}
+				sets.push("revision=revision+1", "updated_at=?", "updated_by=?");
+				values.push(ts, actor.collaboratorId, change.id, change.revision, ...decisionGuard);
+				statements.push(db.prepare(guarded("UPDATE architecture_elements SET " + sets.join(",") + " WHERE id=? AND revision=? AND archived_at IS NULL")).bind(...values));
+				recordMutation("element", change.id, change.revision + 1, "changed_by_decision", decisionId, change.patch);
+			}
+
+			for (const change of plan.relationshipOps) {
+				if (change.op === "add") {
+					const r = change.relationship;
+					statements.push(db.prepare("INSERT INTO architecture_relationships(id,source_id,target_id,kind,stage,purpose,meaning,definition_state,created_by) SELECT ?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM architecture_decisions WHERE id=? AND status='approved' AND content_hash=?)")
+						.bind(r.id, r.sourceId, r.targetId, r.kind, r.stage, r.purpose, r.meaning, r.definitionState, actor.collaboratorId, decisionId, d.content_hash));
+					recordMutation("relationship", r.id, 1, "introduced_by_decision", decisionId, r);
+				} else if (change.op === "update") {
+					const columns: Record<string, string> = { kind: "kind", stage: "stage", purpose: "purpose", meaning: "meaning", definitionState: "definition_state" };
+					const sets: string[] = [], values: unknown[] = [];
+					for (const [key, value] of Object.entries(change.patch)) { sets.push(columns[key] + "=?"); values.push(value); }
+					sets.push("revision=revision+1");
+					values.push(change.id, change.revision, ...decisionGuard);
+					statements.push(db.prepare(guarded("UPDATE architecture_relationships SET " + sets.join(",") + " WHERE id=? AND revision=? AND archived_at IS NULL")).bind(...values));
+					recordMutation("relationship", change.id, change.revision + 1, "changed_by_decision", decisionId, change.patch);
+				} else {
+					statements.push(db.prepare(guarded("UPDATE architecture_relationships SET archived_at=?,revision=revision+1 WHERE id=? AND revision=? AND archived_at IS NULL")).bind(ts, change.id, change.revision, ...decisionGuard));
+					recordMutation("relationship", change.id, change.revision + 1, "archived_by_decision", decisionId, {});
+				}
+			}
+			const elementArchives = plan.elementOps.filter((entry: any) => entry.op === "archive").sort((a: any, b: any) => depth(b.id) - depth(a.id));
+			for (const change of elementArchives) {
+				statements.push(db.prepare(guarded("UPDATE architecture_elements SET archived_at=?,revision=revision+1,updated_at=?,updated_by=? WHERE id=? AND revision=? AND archived_at IS NULL AND NOT EXISTS(SELECT 1 FROM architecture_elements child WHERE child.parent_id=architecture_elements.id AND child.archived_at IS NULL) AND NOT EXISTS(SELECT 1 FROM architecture_relationships r WHERE (r.source_id=architecture_elements.id OR r.target_id=architecture_elements.id) AND r.archived_at IS NULL)"))
+					.bind(ts, ts, actor.collaboratorId, change.id, change.revision, ...decisionGuard));
+				recordMutation("element", change.id, change.revision + 1, "archived_by_decision", decisionId, {});
+			}
+
+			const applyIndex = statements.length;
+			statements.push(db.prepare("UPDATE architecture_changes SET applied_at=?,applied_by=? WHERE decision_id=? AND applied_at IS NULL AND expected_model_revision=? AND EXISTS(SELECT 1 FROM architecture_decisions WHERE id=? AND status='approved' AND content_hash=?) AND EXISTS(SELECT 1 FROM architecture_apply_assertions WHERE decision_id=?)").bind(ts, actor.collaboratorId, decisionId, modelRevision, decisionId, d.content_hash, decisionId));
+			statements.push(db.prepare("UPDATE architecture_apply_assertions SET assertion_ok=CASE WHEN changes()=1 THEN 1 ELSE 0 END WHERE decision_id=?").bind(decisionId));
+			statements.push(db.prepare("UPDATE architecture_sequences SET next_value=next_value+1 WHERE name='model_revision' AND next_value=?").bind(modelRevision + 1));
+			statements.push(db.prepare("INSERT INTO architecture_history(id,entity_type,entity_id,revision,actor_id,operation,reason,snapshot_json,created_at,visibility) VALUES(?,'model','architecture',CASE WHEN changes()=1 THEN ? ELSE NULL END,?,'applied_decision',?,?,?,'public')")
+				.bind(randomId(), modelRevision + 1, actor.collaboratorId, decisionId, JSON.stringify({ decisionId, changes: patch }), ts));
+			statements.push(db.prepare("DELETE FROM architecture_apply_assertions WHERE decision_id=?").bind(decisionId));
+
+			try {
+				const result = await db.batch(statements);
+				if (result[applyIndex]?.meta.changes !== 1) return response({ error: "Architecture changed or approved snapshot no longer matches" }, 409);
+			} catch (error) {
+				if (isMutationConflict(error)) return response({ error: "Architecture changed or an approved operation could not be applied" }, 409);
+				throw error;
+			}
+			return response({ applied: true, decisionId, modelRevision: modelRevision + 1 });
+		}
+		if (action === "task" && request.method === "POST") {
+			const actor = await guard("maintain"), d=await visibleDecision(decisionId); if(!d||d.status!=="approved")return response({error:"An approved decision is required to create a task"},409);
+			const prior=await db.prepare(`SELECT task_id AS taskId FROM architecture_work_links WHERE decision_id=? AND link_kind='implements' ORDER BY created_at DESC LIMIT 1`).bind(decisionId).first<any>();if(prior)return response({error:"This decision already links to a task",taskId:prior.taskId},409);
+			const body=await request.json<any>(),task=await hooks.createTask({title:validText(body.title,"title",200),module:validText(body.module??"Architecture","module",100),description:validText(body.description,"description",4000),acceptanceCriteria:validText(body.acceptanceCriteria,"acceptanceCriteria",4000),priority:Number.isInteger(body.priority)?body.priority:50,complexity:body.complexity??"medium",dependencies:[]},actor,decisionId);
+			return response({taskId:task.id,title:task.title},201);
+		}
+		if (!action && request.method === "PATCH") {
+			const actor = await guard("collaborate"), d = await visibleDecision(decisionId);
+			if (!d || !["draft", "discussion"].includes(d.status)) return response({ error: "Only an open proposal can be edited" }, 409);
+			if (d.author_id !== actor.collaboratorId && !canReview) return response({ error: "Only the proposal author or an authorized reviewer can edit its content" }, 403);
+			const body = await request.json<any>();
+			if (Number(body.expectedRevision) !== d.revision) return response({ error: "Decision changed; reload before editing" }, 409);
+			const allowed = new Set(["title", "problem", "motivation", "recommendation", "evidence", "visibility", "status", "reason"]);
+			if (Object.keys(body).some((key) => key !== "expectedRevision" && !allowed.has(key))) return response({ error: "Unsupported decision field" }, 400);
+			if (body.status !== undefined && !(d.status === "draft" && body.status === "discussion")) return response({ error: "Drafts may only be published for discussion" }, 400);
+			if (body.visibility !== undefined && body.visibility !== "public") return response({ error: "visibility must be public when publishing a draft" }, 400);
+			if (body.visibility === "public" && !(d.status === "draft" && body.status === "discussion")) return response({ error: "A draft must be explicitly published to change visibility" }, 400);
+			const updates: string[] = [], values: unknown[] = [];
+			for (const [key, column, max] of [["title", "title", 200], ["problem", "problem", 4000], ["motivation", "motivation", 4000], ["recommendation", "recommendation", 4000]] as const) {
+				if (body[key] !== undefined) { updates.push(`${column}=?`); values.push(validText(body[key], key, max)); }
+			}
+			if (body.evidence !== undefined) { updates.push("evidence_json=?"); values.push(JSON.stringify(list(body.evidence, "evidence", 40))); }
+			const publishing = d.status === "draft" && body.status === "discussion";
+			if (publishing) { updates.push("status='discussion'", "visibility='public'", "published_at=?"); values.push(epoch()); }
+			if (!updates.length) return response({ error: "Provide proposal changes or explicitly publish the draft" }, 400);
+			updates.push("revision=revision+1", "updated_at=?");
+			values.push(epoch(), decisionId, d.revision, actor.collaboratorId, canReview ? 1 : 0, actor.sessionHash, actor.collaboratorId);
+			const nextRevision = d.revision + 1, operation = publishing ? "published" : "edited", reason = validText(body.reason ?? "", "reason", 1000, true), eventId = randomId(), snapshot = JSON.stringify(body), eventAt = epoch();
+			const statements = [
+				db.prepare(`UPDATE architecture_decisions SET ${updates.join(",")} WHERE id=? AND revision=? AND status IN ('draft','discussion') AND (author_id=? OR ?=1) AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL)`).bind(...values),
+				db.prepare(`INSERT INTO architecture_history(id,entity_type,entity_id,revision,actor_id,operation,reason,snapshot_json,created_at,visibility) SELECT ?, 'decision', d.id, CASE WHEN changes()=1 AND d.revision=? AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL) THEN d.revision ELSE NULL END, ?, ?, ?, ?, ?, d.visibility FROM architecture_decisions d WHERE d.id=?`).bind(eventId, nextRevision, actor.sessionHash, actor.collaboratorId, actor.collaboratorId, operation, reason, snapshot, eventAt, decisionId),
+			];
+			let result: D1Result[];
+			try { result = await db.batch(statements); }
+			catch (error) { if (isMutationConflict(error)) return response({ error: "Decision changed or edit authorization expired" }, 409); throw error; }
+			if (result[0].meta.changes !== 1 || result[1].meta.changes !== 1) return response({ error: "Decision changed or edit history could not be recorded" }, 409);
+			return response({ updated: true, revision: nextRevision, visibility: publishing ? "public" : d.visibility });
+		}
+		return response({ error: "Not found" }, 404);
+	}
+	if (path === "/api/architecture/decisions" && request.method === "POST") {
+		const actor=await guard("collaborate"),body=await request.json<any>(),visibility=body.visibility===undefined?"private":body.visibility;
+		if(!["private","public"].includes(visibility))return response({error:"visibility must be private or public"},400);
+		const title=validText(body.title,"title",200),problem=validText(body.problem,"problem",4000),motivation=validText(body.motivation??"","motivation",4000,true),recommendation=validText(body.recommendation??"","recommendation",4000,true),evidence=list(body.evidence,"evidence",40),status=visibility==="private"?"draft":"discussion",alternatives=Array.isArray(body.alternatives)?body.alternatives:[];
+		if(alternatives.length>20) return response({error:"A decision can have up to 20 alternatives"},400);
+		if(!/^(?:[A-D](?:\/[A-D])*)$/.test(body.class??"C"))return response({error:"class must use A, B, C, D or a combined class"},400);
+		const decisionId=`decision-${randomId()}`,ts=epoch(), statements:D1PreparedStatement[]=[];
+		statements.push(db.prepare(`INSERT INTO architecture_decisions(id,title,decision_class,problem,motivation,recommendation,evidence_json,status,visibility,author_id,owner_id,created_at,updated_at,published_at) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,CASE WHEN ?='public' THEN ? ELSE NULL END WHERE EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL)`).bind(decisionId,title,body.class??"C",problem,motivation,recommendation,JSON.stringify(evidence),status,visibility,actor.collaboratorId,actor.collaboratorId,ts,ts,visibility,ts,actor.sessionHash,actor.collaboratorId));
+		const ids=list(body.elementIds,"elementIds",50);for(const elementId of ids)statements.push(db.prepare(`INSERT INTO architecture_decision_elements(decision_id,element_id) SELECT ?,? WHERE EXISTS(SELECT 1 FROM architecture_decisions WHERE id=?) AND EXISTS(SELECT 1 FROM architecture_elements WHERE id=? AND archived_at IS NULL)`).bind(decisionId,elementId,decisionId,elementId));
+		for(const [position,a] of alternatives.entries()){const altTitle=validText(a.title??a.name,"alternative title",160);statements.push(db.prepare(`INSERT INTO architecture_alternatives(id,decision_id,title,advantages_json,disadvantages_json,tradeoffs_json,position,created_by) SELECT ?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM architecture_decisions WHERE id=?)`).bind(randomId(),decisionId,altTitle,JSON.stringify(list(a.advantages,"advantages",20)),JSON.stringify(list(a.disadvantages,"disadvantages",20)),JSON.stringify(list(a.tradeoffs,"tradeoffs",20)),position,actor.collaboratorId,decisionId));}
+		statements.push(decisionCreationHistory(decisionId,actor,status==="draft"?"created_private_draft":"proposed",{title,problem,visibility,alternatives},ts));let result:D1Result[];try{result=await db.batch(statements);}catch(error){if(isMutationConflict(error))return response({error:"Decision changed or write authorization expired"},409);throw error;}if(result[0].meta.changes!==1||result.at(-1)?.meta.changes!==1)return response({error:"Decision changed or write authorization expired"},409);return response({id:decisionId,status,visibility},201);
+	}
+	if (path === "/api/architecture/elements" && request.method === "POST") {
+		const actor=await guard("maintain"),b=await request.json<any>(),elementId=validText(b.id??randomId(),"id",100),name=validText(b.name,"name",160),kind=validText(b.type,"type",30);if(!["softwareSystem","person","externalSystem","container","component","dataStore"].includes(kind))return response({error:"Unsupported element type"},400);const parentId=b.parentId==null?null:validText(b.parentId,"parentId",100),parentKind=kind==="container"||kind==="dataStore"?"softwareSystem":kind==="component"?"container":null;if(parentKind&&!parentId)return response({error:"This C4 type requires a parent"},400);if(!parentKind&&parentId)return response({error:"This C4 type must be a top-level element"},400);
+		const statements=[db.prepare(`INSERT INTO architecture_elements(id,name,kind,parent_id,description,responsibilities_json,boundaries_json,contracts_json,definition_state,implementation_state,created_by,updated_by,display_order) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,(SELECT COALESCE(MAX(display_order)+100,0) FROM architecture_elements WHERE parent_id IS ? AND archived_at IS NULL) WHERE (? IS NULL OR EXISTS(SELECT 1 FROM architecture_elements WHERE id=? AND kind=? AND archived_at IS NULL)) AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL)`).bind(elementId,name,kind,parentId,validText(b.description??"New architectural element","description",4000,true),JSON.stringify(list(b.responsibilities,"responsibilities")),JSON.stringify(list(b.boundaries,"boundaries")),JSON.stringify(list(b.contracts,"contracts")),b.definitionState??"proposed",b.implementationState??"not_implemented",actor.collaboratorId,actor.collaboratorId,parentId,parentId,parentId,parentKind,actor.sessionHash,actor.collaboratorId),db.prepare(`UPDATE architecture_sequences SET next_value=next_value+1 WHERE name='model_revision' AND EXISTS(SELECT 1 FROM architecture_elements WHERE id=? AND created_by=?)`).bind(elementId,actor.collaboratorId),db.prepare(`INSERT INTO architecture_history(id,entity_type,entity_id,revision,actor_id,operation,snapshot_json) SELECT ?, 'element', id, revision, ?, 'created', ? FROM architecture_elements WHERE id=? AND created_by=?`).bind(randomId(),actor.collaboratorId,JSON.stringify(b),elementId,actor.collaboratorId)];const result=await db.batch(statements);if(result[0].meta.changes!==1)return response({error:"Parent not found or write authorization expired"},409);return response({id:elementId,revision:1},201);
+	}
+	const elementMatch=path.match(/^\/api\/architecture\/elements\/([^/]+)(?:\/(evidence|history))?$/);
+	if(elementMatch){const elementId=decodeURIComponent(elementMatch[1]),action=elementMatch[2];if(action==="history"&&request.method==="GET"){const rows=await db.prepare(`SELECT h.revision,h.operation,h.reason,h.snapshot_json,h.created_at AS createdAt,COALESCE(c.github_login,'System') AS author FROM architecture_history h LEFT JOIN collaborators c ON c.id=h.actor_id WHERE h.entity_type='element' AND h.entity_id=? ORDER BY h.revision DESC LIMIT 100`).bind(elementId).all<any>();return response({history:rows.results.map((row:any)=>({...row,snapshot:parse(row.snapshot_json)}))});}
+		if (action === "evidence" && request.method === "POST") {
+			const actor = await guard("maintain"), body = await request.json<any>();
+			const label = validText(body.label, "label", 160), description = validText(body.description ?? "", "description", 2000, true), urlValue = validText(body.url, "url", 1000);
+			let parsedUrl: URL;
+			try { parsedUrl = new URL(urlValue); } catch { return response({ error: "url must be a valid HTTPS link" }, 400); }
+			if (parsedUrl.protocol !== "https:" || parsedUrl.username || parsedUrl.password) return response({ error: "Evidence links must use HTTPS" }, 400);
+			const stateValue = body.implementationState ?? "in_progress";
+			if (!["not_implemented", "in_progress", "implemented", "unknown"].includes(stateValue)) return response({ error: "Unsupported implementation state" }, 400);
+			const evidenceId = randomId(), current = await db.prepare("SELECT revision FROM architecture_elements WHERE id=? AND archived_at IS NULL").bind(elementId).first<any>();
+			if (!current) return response({ error: "Element not found" }, 404);
+			const ts = epoch(), event = historyAfterMutation("element", elementId, current.revision + 1, actor, "implementation_evidence_added", description, { evidenceId, label, url: urlValue, description });
+			const statements = [
+				db.prepare("INSERT INTO architecture_evidence(id,element_id,task_id,label,url,description,created_by,created_at) SELECT ?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM architecture_elements WHERE id=? AND revision=? AND archived_at IS NULL) AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL)").bind(evidenceId, elementId, body.taskId ?? null, label, urlValue, description, actor.collaboratorId, ts, elementId, current.revision, actor.sessionHash, actor.collaboratorId),
+				db.prepare("UPDATE architecture_elements SET implementation_state=?,revision=revision+1,updated_by=?,updated_at=? WHERE id=? AND revision=? AND archived_at IS NULL AND EXISTS(SELECT 1 FROM architecture_evidence WHERE id=? AND created_by=?) AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL)").bind(stateValue, actor.collaboratorId, ts, elementId, current.revision, evidenceId, actor.collaboratorId, actor.sessionHash, actor.collaboratorId),
+				event.statement,
+				modelRevisionAfterHistory(event.id),
+			];
+			try {
+				const result = await db.batch(statements);
+				if (result[0].meta.changes !== 1 || result[1].meta.changes !== 1 || result[3].meta.changes !== 1) return response({ error: "Element changed while recording evidence" }, 409);
+			} catch (error) {
+				if (isMutationConflict(error)) return response({ error: "Element changed or write authorization expired" }, 409);
+				throw error;
+			}
+			return response({ id: evidenceId, implementationState: stateValue }, 201);
+		}
+		if (!action && request.method === "PATCH") {
+			const actor = await guard("maintain"), body = await request.json<any>(), current = await db.prepare("SELECT * FROM architecture_elements WHERE id=? AND archived_at IS NULL").bind(elementId).first<any>();
+			if (!current) return response({ error: "Element not found" }, 404);
+			if (Number(body.expectedRevision) !== current.revision) return response({ error: "Element changed; reload before editing" }, 409);
+			const allowed = new Set(["name", "description", "responsibilities", "boundaries", "contracts", "definitionState", "implementationState", "displayOrder", "archived"]);
+			if (Object.keys(body).some((key) => key !== "expectedRevision" && key !== "reason" && !allowed.has(key))) return response({ error: "Unsupported element field" }, 400);
+			const updates: string[] = [], values: unknown[] = [];
+			for (const [key, column, max] of [["name", "name", 160], ["description", "description", 4000], ["definitionState", "definition_state", 30], ["implementationState", "implementation_state", 30]] as const) {
+				if (body[key] === undefined) continue;
+				const value = validText(body[key], key, max);
+				if (key === "definitionState" && !definitionStates.includes(value)) return response({ error: "Unsupported definition state" }, 400);
+				if (key === "implementationState" && !implementationStates.includes(value)) return response({ error: "Unsupported implementation state" }, 400);
+				updates.push(column + "=?"); values.push(value);
+			}
+			if (body.displayOrder !== undefined) {
+				if (!Number.isSafeInteger(body.displayOrder) || Math.abs(body.displayOrder) > 1_000_000_000) return response({ error: "displayOrder must be a bounded integer" }, 400);
+				updates.push("display_order=?"); values.push(body.displayOrder);
+			}
+			for (const [key, column] of [["responsibilities", "responsibilities_json"], ["boundaries", "boundaries_json"], ["contracts", "contracts_json"]] as const) {
+				if (body[key] !== undefined) { updates.push(column + "=?"); values.push(JSON.stringify(list(body[key], key))); }
+			}
+			if (body.archived === true) { updates.push("archived_at=?"); values.push(epoch()); }
+			if (!updates.length) return response({ error: "Provide fields to update" }, 400);
+			const ts = epoch(), operation = body.archived === true ? "archived" : body.displayOrder !== undefined ? "reordered" : "edited";
+			updates.push("revision=revision+1", "updated_at=?", "updated_by=?");
+			values.push(ts, actor.collaboratorId, elementId, current.revision, body.archived === true ? 1 : 0, actor.sessionHash, actor.collaboratorId);
+			const event = historyAfterMutation("element", elementId, current.revision + 1, actor, operation, validText(body.reason ?? "", "reason", 1000, true), body);
+			const statements = [
+				db.prepare("UPDATE architecture_elements SET " + updates.join(",") + " WHERE id=? AND revision=? AND archived_at IS NULL AND (?=0 OR (NOT EXISTS(SELECT 1 FROM architecture_elements child WHERE child.parent_id=architecture_elements.id AND child.archived_at IS NULL) AND NOT EXISTS(SELECT 1 FROM architecture_relationships r WHERE (r.source_id=architecture_elements.id OR r.target_id=architecture_elements.id) AND r.archived_at IS NULL))) AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL)").bind(...values),
+				event.statement,
+				modelRevisionAfterHistory(event.id),
+			];
+			try {
+				const result = await db.batch(statements);
+				if (result[0].meta.changes !== 1 || result[2].meta.changes !== 1) return response({ error: "Element changed, is still referenced, or authorization expired" }, 409);
+			} catch (error) {
+				if (isMutationConflict(error)) return response({ error: "Element changed, is still referenced, or authorization expired" }, 409);
+				throw error;
+			}
+			return response({ updated: true, revision: current.revision + 1 });
+		}
+	}
+	if (path === "/api/architecture/relationships" && request.method === "POST") {
+		const actor=await guard("maintain"),b=await request.json<any>(),rid=validText(b.id??randomId(),"id",100),source=validText(b.sourceId,"sourceId",100),target=validText(b.targetId,"targetId",100),kind=validText(b.kind,"kind",30),stage=b.stage??"external",purpose=validText(b.purpose,"purpose",300);
+		if(source===target||!["structural","operational","contract","dependency"].includes(kind)||!["external","facts","decisions","shared"].includes(stage))return response({error:"Unsupported relationship kind or stage"},400);
+		const ts=epoch(),statements=[db.prepare(`INSERT INTO architecture_relationships(id,source_id,target_id,kind,stage,purpose,meaning,definition_state,created_by) SELECT ?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM architecture_elements WHERE id=? AND archived_at IS NULL) AND EXISTS(SELECT 1 FROM architecture_elements WHERE id=? AND archived_at IS NULL) AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL)`).bind(rid,source,target,kind,stage,purpose,validText(b.meaning??"","meaning",1200,true),b.definitionState??"proposed",actor.collaboratorId,source,target,actor.sessionHash,actor.collaboratorId),db.prepare(`UPDATE architecture_sequences SET next_value=next_value+1 WHERE name='model_revision' AND EXISTS(SELECT 1 FROM architecture_relationships WHERE id=? AND created_by=?)`).bind(rid,actor.collaboratorId),db.prepare(`INSERT INTO architecture_history(id,entity_type,entity_id,revision,actor_id,operation,snapshot_json,created_at) SELECT ?, 'relationship', id, revision, ?, 'created', ?, ? FROM architecture_relationships WHERE id=? AND created_by=?`).bind(randomId(),actor.collaboratorId,JSON.stringify(b),ts,rid,actor.collaboratorId)];const result=await db.batch(statements);if(result[0].meta.changes!==1)return response({error:"A relationship endpoint was not found or authorization expired"},409);return response({id:rid,revision:1},201);
+	}
+	const relationshipMatch=path.match(/^\/api\/architecture\/relationships\/([^/]+)(?:\/(history))?$/);
+	if (relationshipMatch) {
+		const relationshipId = decodeURIComponent(relationshipMatch[1]);
+		if (relationshipMatch[2] === "history" && request.method === "GET") {
+			const rows = await db.prepare("SELECT h.revision,h.operation,h.reason,h.snapshot_json,h.created_at AS createdAt,COALESCE(c.github_login,'System') AS author FROM architecture_history h LEFT JOIN collaborators c ON c.id=h.actor_id WHERE h.entity_type='relationship' AND h.entity_id=? ORDER BY h.revision DESC LIMIT 100").bind(relationshipId).all<any>();
+			return response({ history: rows.results.map((row: any) => ({ ...row, snapshot: parse(row.snapshot_json) })) });
+		}
+		if (request.method === "PATCH") {
+			const actor = await guard("maintain"), body = await request.json<any>(), current = await db.prepare("SELECT * FROM architecture_relationships WHERE id=? AND archived_at IS NULL").bind(relationshipId).first<any>();
+			if (!current) return response({ error: "Relationship not found" }, 404);
+			if (Number(body.expectedRevision) !== current.revision) return response({ error: "Relationship changed; reload before editing" }, 409);
+			const allowed = new Set(["purpose", "meaning", "kind", "stage", "definitionState", "archived"]);
+			if (Object.keys(body).some((key) => key !== "expectedRevision" && key !== "reason" && !allowed.has(key))) return response({ error: "Unsupported relationship field" }, 400);
+			const updates: string[] = [], values: unknown[] = [];
+			for (const [key, column, max] of [["purpose", "purpose", 300], ["meaning", "meaning", 1200], ["kind", "kind", 30], ["stage", "stage", 20], ["definitionState", "definition_state", 30]] as const) {
+				if (body[key] === undefined) continue;
+				const value = validText(body[key], key, max);
+				if (key === "kind" && !relationshipKinds.includes(value)) return response({ error: "Unsupported relationship kind" }, 400);
+				if (key === "stage" && !relationshipStages.includes(value)) return response({ error: "Unsupported relationship stage" }, 400);
+				if (key === "definitionState" && !definitionStates.includes(value)) return response({ error: "Unsupported definition state" }, 400);
+				updates.push(column + "=?"); values.push(value);
+			}
+			if (body.archived === true) { updates.push("archived_at=?"); values.push(epoch()); }
+			if (!updates.length) return response({ error: "Provide fields to update" }, 400);
+			updates.push("revision=revision+1"); values.push(relationshipId, current.revision, actor.sessionHash, actor.collaboratorId);
+			const ts = epoch(), operation = body.archived === true ? "archived" : "edited";
+			const event = historyAfterMutation("relationship", relationshipId, current.revision + 1, actor, operation, validText(body.reason ?? "", "reason", 1000, true), body);
+			const statements = [
+				db.prepare("UPDATE architecture_relationships SET " + updates.join(",") + " WHERE id=? AND revision=? AND archived_at IS NULL AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL)").bind(...values),
+				event.statement,
+				modelRevisionAfterHistory(event.id),
+			];
+			try {
+				const result = await db.batch(statements);
+				if (result[0].meta.changes !== 1 || result[2].meta.changes !== 1) return response({ error: "Relationship changed or authorization expired" }, 409);
+			} catch (error) {
+				if (isMutationConflict(error)) return response({ error: "Relationship changed or authorization expired" }, 409);
+				throw error;
+			}
+			return response({ updated: true, revision: current.revision + 1 });
+		}
+	}
+	if (path === "/api/architecture/links" && request.method === "POST") {
+		const actor=await guard("maintain"),b=await request.json<any>(),taskId=validText(b.taskId,"taskId",100),decisionId=b.decisionId?validText(b.decisionId,"decisionId",100):null,elementId=b.elementId?validText(b.elementId,"elementId",100):null,featureId=b.featureId?validText(b.featureId,"featureId",100):null;if(!decisionId&&!elementId&&!featureId)return response({error:"Link an element, decision, or roadmap feature"},400);const result=await db.prepare(`INSERT INTO architecture_work_links(id,decision_id,element_id,feature_id,task_id,link_kind,created_by) SELECT ?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM tasks WHERE id=?) AND (? IS NULL OR EXISTS(SELECT 1 FROM architecture_decisions WHERE id=? AND visibility='public')) AND (? IS NULL OR EXISTS(SELECT 1 FROM architecture_elements WHERE id=? AND archived_at IS NULL)) AND (? IS NULL OR EXISTS(SELECT 1 FROM roadmap_features WHERE id=? AND active=1)) AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL)`).bind(randomId(),decisionId,elementId,featureId,taskId,b.linkKind??"implements",actor.collaboratorId,taskId,decisionId,decisionId,elementId,elementId,featureId,featureId,actor.sessionHash,actor.collaboratorId).run();if(result.meta.changes!==1)return response({error:"A linked task, feature, or element was not found"},409);return response({linked:true},201);
+	}
+	return response({ error: "Not found" }, 404);
+}
