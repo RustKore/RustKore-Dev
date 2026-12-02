@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import architectureMigration from "../migrations/0017_architecture_workspace.sql?raw";
 import protocolContentMigration from "../migrations/0019_architecture_protocol_content.sql?raw";
 import contextOwnershipMigration from "../migrations/0021_architecture_context_and_ownership.sql?raw";
-import { elementsAtLevel, isElementVisibleAtLevel } from "../public/architecture-presentation.js";
+import { elementsAtLevel, isElementVisibleAtLevel, relationshipMeaningSummary } from "../public/architecture-presentation.js";
 
 const elementRows = [...architectureMigration.matchAll(/INSERT INTO architecture_elements\([^\n]+\) VALUES \('([^']+)','([^']+)','([^']+)',(NULL|'[^']+')/g)];
 const relationshipRows = [...architectureMigration.matchAll(/INSERT INTO architecture_relationships\([^\n]+\) VALUES \('([^']+)','([^']+)','([^']+)','([^']+)','([^']+)','([^']+)','([^']+)','([^']+)'\)/g)];
@@ -75,5 +75,16 @@ describe("persistent public architecture baseline", () => {
 		expect(elementsAtLevel(model, "C2").map((item) => item.id)).toEqual(["operator", "server", "app", "configuration"]);
 		expect(elementsAtLevel(model, "C3").map((item) => item.id)).toEqual(["api"]);
 		expect(isElementVisibleAtLevel(model[1], "C2")).toBe(true);
+	});
+
+	it("removes a duplicated canonical endpoint prefix from localized relationship descriptions", () => {
+		const summary = relationshipMeaningSummary(
+			"Player / operator → RustKore. Utiliza a direção da aplicação headless/CLI.",
+			["Player / operator", "Jogador / operador"],
+			["RustKore"],
+		);
+		expect(summary).toBe("Utiliza a direção da aplicação headless/CLI.");
+		expect(relationshipMeaningSummary("A → Different target. Keep this description.", ["A"], ["B"])).toBe("A → Different target. Keep this description.");
+		expect(relationshipMeaningSummary("Typed facts are delivered to the state owner.", ["Protocol"], ["Reducer"])).toBe("Typed facts are delivered to the state owner.");
 	});
 });

@@ -1,0 +1,60 @@
+(() => {
+	const ui = window.RustKoreUI;
+	const i18n = window.RustKoreI18n;
+	if (!ui || !i18n) return;
+	const $ = (selector) => document.querySelector(selector);
+	const header = document.querySelector(".site-header");
+	const login = $("#login-link");
+	const account = $("#account-nav");
+	const admin = $("#admin-nav");
+	const logout = $("#logout-button");
+	const label = $("#account-label");
+	const menu = $(".account-menu");
+
+	function setActiveNavigation() {
+		if (!header) return;
+		const path = location.pathname;
+		const anchors = [...header.querySelectorAll("nav a")];
+		let current = null;
+		if (path === "/roadmap" || path.endsWith("/roadmap.html")) current = anchors.find((link) => link.getAttribute("href") === "/roadmap.html");
+		else if (path === "/architecture" || path.endsWith("/architecture.html")) current = anchors.find((link) => link.getAttribute("href") === "/architecture.html");
+		else {
+			const hash = location.hash.replace(/^#/, "").split("/")[0];
+			current = anchors.find((link) => link.hash === `#${hash}`);
+			if (!current) current = anchors.find((link) => link.hash === "#overview");
+		}
+		for (const link of anchors) {
+			if (link === current) { link.classList.add("current-page"); link.setAttribute("aria-current", "page"); }
+			else { link.classList.remove("current-page"); link.removeAttribute("aria-current"); }
+		}
+	}
+
+	async function updateAccount() {
+		const session = await ui.getSession();
+		if (!login || !logout || !label) return;
+		const authenticated = Boolean(session?.authenticated);
+		login.hidden = authenticated;
+		logout.hidden = !authenticated;
+		if (account) account.hidden = !authenticated;
+		const capabilities = new Set(session?.capabilities || []);
+		if (admin) admin.hidden = !(capabilities.has("maintain") || capabilities.has("release") || capabilities.has("admin"));
+		label.textContent = authenticated ? `@${session.githubLogin}` : i18n.t("nav.publicWorkspace");
+		if (menu) menu.open = false;
+	}
+
+	logout?.addEventListener("click", async () => {
+		logout.disabled = true;
+		try {
+			const session = await ui.getSession();
+			await ui.request("/api/logout", { method: "POST" }, { csrfToken: session?.csrfToken, includeOrigin: true });
+			ui.resetSession();
+			location.assign(location.pathname === "/architecture" || location.pathname.endsWith("/architecture.html") ? (location.pathname === "/architecture" ? "/architecture" : "/architecture.html") : location.pathname === "/roadmap" || location.pathname.endsWith("/roadmap.html") ? (location.pathname === "/roadmap" ? "/roadmap" : "/roadmap.html") : "/");
+		} catch (error) { ui.notice(error.message); logout.disabled = false; }
+	});
+
+	i18n.bindSelect();
+	setActiveNavigation();
+	window.addEventListener("hashchange", setActiveNavigation);
+	window.addEventListener("rustkore:languagechange", () => { setActiveNavigation(); updateAccount(); });
+	updateAccount();
+})();

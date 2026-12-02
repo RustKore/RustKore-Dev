@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { architectureGraphGeometry, inspectArchitectureGeometry, inspectRenderedArchitectureGeometry, layoutArchitectureGraph, renderArchitectureGraph, updateArchitectureMarkerScale } from "../public/architecture-graph.js";
-import { orderArchitectureElements } from "../public/architecture-presentation.js";
+import { orderArchitectureElements, relationshipMeaningSummary } from "../public/architecture-presentation.js";
 
 const element = (id: string, name: string, parentId: string | null = "runtime") => ({
 	id,
@@ -39,6 +39,32 @@ function descendants(node: SvgFixtureNode): SvgFixtureNode[] {
 }
 
 describe("Architecture graph geometry", () => {
+	it("renders localized endpoint names and relationship descriptions into the final SVG title", async () => {
+		const operator = { ...element("operator", "Player / operator", null), level: "C1", type: "person" };
+		const rustkore = { ...element("rustkore", "RustKore", null), level: "C1", type: "softwareSystem" };
+		const relation = { id: "operator-cli", fromId: operator.id, toId: rustkore.id, kind: "operational", meaning: "Player / operator → RustKore. Utiliza a direção da aplicação headless/CLI." };
+		const model = await layoutArchitectureGraph([operator, rustkore], [relation], { level: "C1" });
+		const priorDocument = (globalThis as any).document;
+		(globalThis as any).document = { createElementNS: (_namespace: string, tag: string) => new SvgFixtureNode(tag) };
+		try {
+			const root = new SvgFixtureNode("root");
+			const rendered = renderArchitectureGraph(root as any, model, {
+				levelLabel: "Contexto",
+				visibleRelations: [relation],
+				relationshipTitle: (_relation: any, from: any, to: any) => {
+					const summary = relationshipMeaningSummary(relation.meaning, [from.name, "Jogador / operador"], [to.name]);
+					return `${from.name === operator.name ? "Jogador / operador" : from.name} para ${to.name}. ${summary}`;
+				},
+			});
+			const title = descendants(rendered.svg as any).find((node) => node.tagName === "title" && node.textContent.includes("Utiliza a direção"));
+			expect(title?.textContent).toBe("Jogador / operador para RustKore. Utiliza a direção da aplicação headless/CLI.");
+			expect(title?.textContent).not.toContain("Player / operator");
+		} finally {
+			if (priorDocument === undefined) delete (globalThis as any).document;
+			else (globalThis as any).document = priorDocument;
+		}
+	});
+
 	it("keeps independently identified parallel, reciprocal, cyclic, and long-labeled edges legible", async () => {
 		const elements = [
 			element("runtime", "Runtime container", null),
@@ -340,7 +366,7 @@ describe("Architecture graph geometry", () => {
 		expect(inspectArchitectureGeometry(result).nodeOverlaps).toEqual([]);
 	});
 
-	it("keeps a larger cyclic model routable as elements and relationships are added or removed", async () => {
+	it("keeps a larger cyclic model routable through element and relationship changes", async () => {
 		const elements = Array.from({ length: 24 }, (_, index) => ({
 			...element(`component-${index}`, index === 3 ? "Configuration and dependency resolution with a deliberately long component name" : `Component ${String(index).padStart(2, "0")}`, index < 12 ? "group-a" : "group-b"),
 			parentName: index < 12 ? "Runtime group A" : "Runtime group B",
@@ -359,14 +385,21 @@ describe("Architecture graph geometry", () => {
 			{ id: "hub-a", fromId: "component-4", toId: "component-18", kind: "operational", purpose: "Sends an independent event" },
 			{ id: "hub-b", fromId: "component-4", toId: "component-20", kind: "operational", purpose: "Sends another independent event" },
 		);
-		const result = await layoutArchitectureGraph(elements, relationships);
+		const added = { ...element("component-added", "New component replacing a removed element", "group-b"), parentName: "Runtime group B" };
+		const changedElements = [...elements.filter((item) => item.id !== "component-0"), added];
+		const changedRelationships = [
+			...relationships.filter((relationship) => relationship.fromId !== "component-0" && relationship.toId !== "component-0"),
+			{ id: "added-link", fromId: added.id, toId: "component-1", kind: "structural", purpose: "Connects the replacement component" },
+		];
+		const result = await layoutArchitectureGraph(changedElements, changedRelationships);
 		const geometry = inspectArchitectureGeometry(result);
-		expect(result.layout.edges).toHaveLength(relationships.length);
+		const changedNodeIds = result.layout.children.map((node: any) => node.id);
+		const changedEdgeIds = result.layout.edges.map((edge: any) => edge.id);
+		expect(result.layout.edges).toHaveLength(changedRelationships.length);
 		expect(geometry.nodeOverlaps).toEqual([]);
 		expect(geometry.nonOrthogonalSegments).toEqual([]);
 		expect(geometry.edgesThroughNodes).toEqual([]);
 		expect(geometry.edgesThroughHeaders).toEqual([]);
-		expect(geometry.nonOrthogonalSegments).toEqual([]);
 		expect(geometry.shortSegments).toEqual([]);
 		expect(geometry.endpointErrors).toEqual([]);
 		expect(geometry.labelNodeCollisions).toEqual([]);
@@ -375,12 +408,13 @@ describe("Architecture graph geometry", () => {
 		expect(geometry.outOfBoundsLabels).toEqual([]);
 		// Dense cyclic graphs can need short shared junctions. Long shared runs make independent edges indistinguishable.
 		expect(geometry.sharedEdgeSegments.every(([, , length]: [string, string, number]) => length <= 24)).toBe(true);
-		const added = { ...element("component-added", "Newly added isolated component", "group-b"), parentName: "Runtime group B" };
-		const withAdded = await layoutArchitectureGraph([...elements, added], relationships);
-		expect(withAdded.layout.children.map((node: any) => node.id)).toContain(added.id);
-		const withoutAdded = await layoutArchitectureGraph(elements, relationships);
-		expect(withoutAdded.layout.children).toHaveLength(elements.length);
-		expect(withoutAdded.layout.edges.map((edge: any) => edge.id)).toEqual(relationships.map((relationship) => relationship.id));
+		expect(changedNodeIds).toContain(added.id);
+		expect(changedNodeIds).not.toContain("component-0");
+		expect(changedNodeIds).toHaveLength(elements.length);
+		expect(changedEdgeIds).toContain("added-link");
+		expect(changedEdgeIds).not.toContain("chain-0");
+		expect(changedEdgeIds).not.toContain("cycle-b");
+		expect(changedEdgeIds).toEqual(changedRelationships.map((relationship) => relationship.id));
 	});
 
 	it("uses one canonical order for the C3 tree and diagram and keeps positions across relationship filters", async () => {

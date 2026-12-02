@@ -1,12 +1,27 @@
+import { publicSearchValues, translatePublicContent } from "/content-i18n.js";
+import { createFeatureCatalogLoader } from "/feature-search-catalog.js";
 import { ALPHA_FLOW_NODES, ALPHA_FLOW_PATHS, ROADMAP_STATES, alphaReadiness, buildDonutSegments, buildIsometricMilestones, deriveStateCounts, validateAcceptanceEdit, verifiedPercentage } from "/roadmap-visual.js";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const $ = (selector) => document.querySelector(selector);
-const stateName = { planned: "Planned", developing: "Developing", testing: "Testing", verified: "Verified" };
+const ui = window.RustKoreUI, i18n = window.RustKoreI18n, t = (key, values) => i18n.t(key, values);
+const publicText = (kind, item, field) => translatePublicContent(kind, item.id, field, item[field], i18n.locale);
+const stateName = (state) => state === "complete" || state === "current" ? t(state === "complete" ? "roadmap.complete" : "roadmap.inProgress") : i18n.status(state);
 const stateOrder = ["planned", "developing", "testing", "verified"];
-let roadmap = null, categories = [], featureCursor = null, expandedCell = null, expandedFeatures = [], canMaintain = false, canRelease = false, csrf = "", historyCursor = null, activeAcceptanceCriterion = null, acceptanceBaseline = null;
+let roadmap = null, categories = [], featureCursor = null, expandedCell = null, expandedFeatures = [], canMaintain = false, canRelease = false, csrf = "", historyCursor = null, activeAcceptanceCriterion = null, acceptanceBaseline = null, searchCursor = null, searchTimer = null, searchGeneration = 0;
 const query = new URLSearchParams(location.search), localHost = ["localhost", "127.0.0.1", "::1"].includes(location.hostname);
 let scenario = localHost && query.get("scenario") === "demo" ? "demo" : "actual";
+const featureCatalog = createFeatureCatalogLoader(async (requestedScenario) => {
+	const features = []; let cursor = null;
+	do {
+		const params = new URLSearchParams({ limit: "100" });
+		if (requestedScenario === "demo") params.set("scenario", "demo");
+		if (cursor) params.set("cursor", cursor);
+		const page = await request(`/api/roadmap/features?${params}`);
+		features.push(...page.features); cursor = page.nextCursor;
+	} while (cursor);
+	return features;
+});
 
 const ICONS = {
 	network: '<circle cx="12" cy="5" r="3"/><circle cx="6" cy="19" r="3"/><circle cx="18" cy="19" r="3"/><path d="m10.7 7.5-3.3 8.6m5.9-8.6 3.3 8.6M9 19h6"/>',
@@ -37,8 +52,8 @@ const CATEGORY_ICONS = {
 	companions: "paw-print", crafting: "hammer", configuration: "settings", scripting: "code", ui: "monitor", reliability: "activity",
 };
 
-function node(tag, cls, text) { const out = document.createElement(tag); if (cls) out.className = cls; if (text !== undefined) out.textContent = text; return out; }
-function svgElement(tag, attrs = {}) { const element = document.createElementNS(SVG_NS, tag); for (const [name, value] of Object.entries(attrs)) element.setAttribute(name, String(value)); return element; }
+function node(tag, cls, text) { return ui.el(tag, cls ? { class: cls } : {}, text); }
+function svgElement(tag, attrs = {}) { return ui.svg(tag, attrs); }
 function iconSvg(name, className = "", size = 24) {
 	const svg = svgElement("svg", { viewBox: "0 0 24 24", width: size, height: size, "aria-hidden": "true", focusable: "false" });
 	if (className) svg.setAttribute("class", className);
@@ -46,20 +61,19 @@ function iconSvg(name, className = "", size = 24) {
 	svg.innerHTML = ICONS[name] ?? ICONS.activity;
 	return svg;
 }
-function notice(message) { const el = $("#roadmap-notice"); el.textContent = message; el.classList.add("visible"); setTimeout(() => el.classList.remove("visible"), 3500); }
+function notice(message) { ui.notice(message, $("#roadmap-notice")); }
 async function request(url, options = {}) {
-	const response = await fetch(url, { credentials: "same-origin", ...options, headers: { ...(options.body ? { "content-type": "application/json" } : {}), ...(options.method && options.method !== "GET" ? { "x-rustkore-csrf": csrf } : {}), ...(options.headers || {}) } });
-	const data = await response.json(); if (!response.ok) throw new Error(data.error || `Request failed (${response.status})`); return data;
+	return ui.request(url, { credentials: "same-origin", ...options }, { csrfToken: csrf, csrfHeader: "x-rustkore-csrf" });
 }
-const fmt = (value) => new Intl.NumberFormat("en").format(Number(value) || 0);
+const fmt = (value) => i18n.number(value);
 
 function renderHero() {
 	$("#capability-count").textContent = fmt(roadmap.summary.total);
 	$("#category-count").textContent = fmt(roadmap.categories.length);
 	$("#milestone-count").textContent = fmt(roadmap.milestones.length);
 	const svg = svgElement("svg", { viewBox: "0 0 420 280", role: "img", "aria-labelledby": "milestone-art-title milestone-art-description" });
-	const title = svgElement("title", { id: "milestone-art-title" }); title.textContent = "Six planned release milestones";
-	const desc = svgElement("desc", { id: "milestone-art-description" }); desc.textContent = "An isometric sequence of six ascending platforms joined by a route, with an intermediate marker at Alpha and a flag at Stable.";
+	const title = svgElement("title", { id: "milestone-art-title" }); title.textContent = t("roadmap.milestoneArtTitle");
+	const desc = svgElement("desc", { id: "milestone-art-description" }); desc.textContent = t("roadmap.milestoneArtDescription");
 	svg.append(title, desc);
 	const platforms = buildIsometricMilestones();
 	const points = (list) => list.map(({ x, y }) => `${x.toFixed(2)},${y.toFixed(2)}`).join(" ");
@@ -89,15 +103,15 @@ function renderMilestones() {
 		const item = node("li", "milestone-item"), selected = index === (window.selectedMilestoneIndex || 0), state = milestoneState(milestone);
 		item.dataset.state = state; if (selected) item.setAttribute("aria-current", "step");
 		const button = node("button", "milestone-select"); button.type = "button"; button.setAttribute("aria-pressed", String(selected));
-		button.setAttribute("aria-label", `${milestone.name}${milestone.targetVersion ? ` ${milestone.targetVersion}` : ""}, ${stateName[state] ?? "Planned"}, ${milestone.readiness.verified} of ${milestone.readiness.total} mandatory requirements verified. View its requirements in Feature Coverage.`);
+		button.setAttribute("aria-label", t("roadmap.milestoneAria", { name: publicText("milestone", milestone, "name"), version: milestone.targetVersion || "", status: stateName(state), verified: fmt(milestone.readiness.verified), total: fmt(milestone.readiness.total) }));
 		const marker = node("span", "milestone-marker"); marker.setAttribute("aria-hidden", "true");
 		if (state === "complete") { const check = svgElement("svg", { viewBox: "0 0 16 16" }); check.append(svgElement("path", { d: "m3 8.5 3.2 3.2L13 4.8" })); marker.append(check); }
 		const details = node("span", "milestone-details");
-		details.append(node("span", "milestone-name", milestone.name), node("span", "milestone-version", milestone.targetVersion || "—"), node("span", "milestone-readiness", `${fmt(milestone.readiness.verified)} / ${fmt(milestone.readiness.total)} required`), node("span", "milestone-state", state === "complete" ? "Complete" : state === "current" ? "In progress" : "Planned"));
-		const legend = node("span", "milestone-legend", milestone.id === "alpha" ? "First usable release" : milestone.id === "stable" ? "Stable release" : "");
+		details.append(node("span", "milestone-name", publicText("milestone", milestone, "name")), node("span", "milestone-version", milestone.targetVersion || "—"), node("span", "milestone-readiness", t("roadmap.requiredCount", { verified: fmt(milestone.readiness.verified), total: fmt(milestone.readiness.total) })), node("span", "milestone-state", stateName(state)));
+		const legend = node("span", "milestone-legend", milestone.id === "alpha" ? t("roadmap.firstUsableRelease") : milestone.id === "stable" ? t("roadmap.stableRelease") : "");
 		details.append(legend); button.append(marker, details);
 		button.addEventListener("click", () => {
-			if (index !== (window.selectedMilestoneIndex || 0) && activeAcceptanceCriterion && acceptanceEditorChanged() && !window.confirm("Discard your unsaved changes to this acceptance criterion?")) return;
+			if (index !== (window.selectedMilestoneIndex || 0) && activeAcceptanceCriterion && acceptanceEditorChanged() && !window.confirm(t("roadmap.discardChanges"))) return;
 			if (index !== (window.selectedMilestoneIndex || 0)) closeAcceptanceEditor();
 			window.selectedMilestoneIndex = index;
 			renderMilestones(); renderAcceptance(); renderTable();
@@ -118,23 +132,23 @@ function renderMilestones() {
 
 function renderDonut() {
 	const counts = deriveStateCounts(roadmap), percent = verifiedPercentage(counts), container = $("#implementation-donut"), legend = $("#implementation-legend");
-	const svg = svgElement("svg", { viewBox: "0 0 200 200", role: "img", "aria-label": counts.total ? `Implementation status: ${counts.verified} verified, ${counts.testing} testing, ${counts.developing} developing, ${counts.planned} planned; ${counts.total} total.` : "No requirements" });
-	const title = svgElement("title"); title.textContent = counts.total ? `${percent}% of functional requirements verified` : "No requirements"; svg.append(title);
+	const svg = svgElement("svg", { viewBox: "0 0 200 200", role: "img", "aria-label": counts.total ? t("roadmap.donutAria", { verified: fmt(counts.verified), testing: fmt(counts.testing), developing: fmt(counts.developing), planned: fmt(counts.planned), total: fmt(counts.total) }) : t("roadmap.donutEmpty") });
+	const title = svgElement("title"); title.textContent = counts.total ? t("roadmap.donutVerified", { percent: i18n.number(percent) }) : t("roadmap.donutEmpty"); svg.append(title);
 	if (counts.total) {
 		svg.append(svgElement("circle", { cx: 100, cy: 100, r: 78, class: "donut-track" }));
 		for (const segment of buildDonutSegments(counts)) svg.append(svgElement("circle", { cx: 100, cy: 100, r: 78, class: "donut-segment", "data-state": segment.state, "stroke-dasharray": `${segment.length} ${segment.remainder}`, "stroke-dashoffset": segment.offset }));
 		const pct = svgElement("text", { x: 100, y: 98, class: "donut-percentage" }); pct.textContent = `${percent}%`;
-		const caption = svgElement("text", { x: 100, y: 119, class: "donut-caption" }); caption.textContent = "Verified"; svg.append(pct, caption);
+		const caption = svgElement("text", { x: 100, y: 119, class: "donut-caption" }); caption.textContent = i18n.status("verified"); svg.append(pct, caption);
 	} else {
 		svg.append(svgElement("circle", { cx: 100, cy: 100, r: 78, class: "donut-track" }));
-		const empty = svgElement("text", { x: 100, y: 104, class: "donut-empty-label" }); empty.textContent = "No requirements"; svg.append(empty);
+		const empty = svgElement("text", { x: 100, y: 104, class: "donut-empty-label" }); empty.textContent = t("roadmap.donutEmpty"); svg.append(empty);
 	}
 	container.replaceChildren(svg); legend.replaceChildren();
 	for (const state of ROADMAP_STATES) {
 		const row = node("div", "implementation-legend-row"), swatch = node("span", "legend-swatch"); swatch.dataset.state = state; swatch.setAttribute("aria-hidden", "true");
-		row.append(swatch, node("span", "", stateName[state]), node("strong", "", fmt(counts[state]))); legend.append(row);
+		row.append(swatch, node("span", "", stateName(state)), node("strong", "", fmt(counts[state]))); legend.append(row);
 	}
-	const total = node("div", "implementation-total"); total.append(node("span", "", "Total catalog"), node("strong", "", fmt(counts.total))); legend.append(total);
+	const total = node("div", "implementation-total"); total.append(node("span", "", t("roadmap.totalCatalog")), node("strong", "", fmt(counts.total))); legend.append(total);
 }
 
 function renderFlowIcon(name, centerX, topY) {
@@ -144,26 +158,32 @@ function renderFlowIcon(name, centerX, topY) {
 
 function renderFirstRelease() {
 	const svg = svgElement("svg", { viewBox: "0 0 360 210", role: "img", "aria-labelledby": "alpha-flow-title alpha-flow-description" });
-	const title = svgElement("title", { id: "alpha-flow-title" }); title.textContent = "Planned Alpha autonomous gameplay loop";
-	const desc = svgElement("desc", { id: "alpha-flow-description" }); desc.textContent = "Connect, navigate, combat, use skills, collect loot, recover HP and SP, then return to navigation."; svg.append(title, desc);
+	const title = svgElement("title", { id: "alpha-flow-title" }); title.textContent = t("roadmap.flowTitle");
+	const desc = svgElement("desc", { id: "alpha-flow-description" }); desc.textContent = t("roadmap.flowDescription"); svg.append(title, desc);
 	const defs = svgElement("defs"), marker = svgElement("marker", { id: "alpha-arrow", viewBox: "0 0 6 6", markerWidth: 6, markerHeight: 6, markerUnits: "userSpaceOnUse", refX: 6, refY: 3, orient: "auto" });
 	marker.append(svgElement("path", { d: "M0 0 L6 3 L0 6Z", class: "flow-arrow" })); defs.append(marker); svg.append(defs);
 	for (const flow of ALPHA_FLOW_PATHS) svg.append(svgElement("path", { d: flow.d, class: "flow-connector", "data-from": flow.from, "data-to": flow.to }));
 	for (const item of ALPHA_FLOW_NODES) {
-		const group = svgElement("g", { "data-node": item.id, role: "group", "aria-label": item.label });
+		const flowLabel = t(`roadmap.flow.${item.id}`), group = svgElement("g", { "data-node": item.id, role: "group", "aria-label": flowLabel });
 		group.append(svgElement("rect", { x: item.x, y: item.y, width: item.width, height: item.height, rx: item.radius, class: "flow-node" }));
 		group.append(renderFlowIcon(item.icon, item.x + item.width / 2, item.y + 6));
-		const label = svgElement("text", { x: item.x + item.width / 2, y: item.y + 43, class: "flow-label" }); label.textContent = item.label; group.append(label); svg.append(group);
+		const label = svgElement("text", { x: item.x + item.width / 2, y: item.y + 43, class: "flow-label" }); label.textContent = flowLabel; group.append(label); svg.append(group);
 	}
 	$("#first-release-flow").replaceChildren(svg);
-	const readiness = alphaReadiness(roadmap.milestones); $("#alpha-readiness").textContent = `${fmt(readiness.verified)} / ${fmt(readiness.total)} requirements verified`;
+	const readiness = alphaReadiness(roadmap.milestones); $("#alpha-readiness").textContent = t("roadmap.readiness", { verified: fmt(readiness.verified), total: fmt(readiness.total) });
 }
 
 function renderHeroContent() { renderHero(); renderDonut(); renderFirstRelease(); }
 
 function updateFilterOptions() {
-	const cat = $("#filter-category"), milestone = $("#filter-milestone"); categories.forEach((item) => cat.append(new Option(item.name, item.id)));
-	roadmap.milestones.forEach((item) => milestone.append(new Option(item.name, item.id)));
+	const cat = $("#filter-category"), milestone = $("#filter-milestone");
+	const selectedCategory = cat.value, selectedMilestone = milestone.value;
+	cat.replaceChildren(ui.option(t("roadmap.allCategories"), ""));
+	milestone.replaceChildren(ui.option(t("roadmap.allMilestones"), ""));
+	categories.forEach((item) => cat.append(ui.option(publicText("category", item, "name"), item.id)));
+	roadmap.milestones.forEach((item) => milestone.append(ui.option(publicText("milestone", item, "name"), item.id)));
+	cat.value = categories.some((item) => item.id === selectedCategory) ? selectedCategory : "";
+	milestone.value = roadmap.milestones.some((item) => item.id === selectedMilestone) ? selectedMilestone : "";
 }
 
 function coverageMap() { const map = new Map(); roadmap.coverage.forEach((cell) => map.set(`${cell.categoryId}|${cell.milestoneId}`, cell)); return map; }
@@ -204,7 +224,7 @@ function closeAcceptanceEditor() {
 
 function openAcceptanceEditor(criterion) {
 	if (activeAcceptanceCriterion?.id === criterion.id) { $("#acceptance-editor-state").focus({ preventScroll: true }); return; }
-	if (activeAcceptanceCriterion && acceptanceEditorChanged() && !window.confirm("Discard your unsaved changes to this acceptance criterion?")) return;
+	if (activeAcceptanceCriterion && acceptanceEditorChanged() && !window.confirm(t("roadmap.discardChanges"))) return;
 	activeAcceptanceCriterion = criterion;
 	$("#acceptance-editor-description").textContent = criterion.description;
 	$("#acceptance-editor-state").value = criterion.state || "planned";
@@ -227,7 +247,7 @@ function renderTable() {
 	const visibleCats = categories.filter((category) => !selectedCategory || category.id === selectedCategory);
 	visibleCats.forEach((category) => {
 		const row = node("tr", "category-row"), label = node("th", "category-name"); label.scope = "row";
-		const categoryLabel = node("span", "category-label"); categoryLabel.append(iconSvg(CATEGORY_ICONS[category.id] ?? "activity", "category-icon", 16), node("span", "", category.name)); label.append(categoryLabel); row.append(label);
+		const categoryLabel = node("span", "category-label"); categoryLabel.append(iconSvg(CATEGORY_ICONS[category.id] ?? "activity", "category-icon", 16), node("span", "", publicText("category", category, "name"))); label.append(categoryLabel); row.append(label);
 		roadmap.milestones.forEach((milestone) => {
 			const td = node("td"); td.dataset.milestoneColumn = milestone.id; if (milestone.id === selectedId) td.dataset.selectedColumn = "true"; row.append(td);
 			const cell = cells.get(`${category.id}|${milestone.id}`);
@@ -238,8 +258,8 @@ function renderTable() {
 			if (!available) { td.textContent = "—"; return; }
 			const status = selectedState || stateOrder.find((state) => counts[state] > 0) || "planned", button = node("button", "coverage-cell"); button.type = "button";
 			button.append(stateIcon(status), node("span", "", `${counts.verified}/${Number(cell.total)}`));
-			if (selectedState) button.lastChild.textContent = `${counts.verified}/${Number(cell.total)} · ${counts[selectedState]} ${stateName[selectedState].toLowerCase()}`;
-			button.setAttribute("aria-label", `${category.name}, ${milestone.name}: ${counts.verified} of ${Number(cell.total)} verified; ${stateName[status]} status. Select to expand requirements.`);
+			if (selectedState) button.lastChild.textContent = `${counts.verified}/${Number(cell.total)} · ${counts[selectedState]} ${stateName(selectedState).toLocaleLowerCase(i18n.locale)}`;
+			button.setAttribute("aria-label", t("roadmap.categoryMilestoneStatus", { category: publicText("category", category, "name"), milestone: publicText("milestone", milestone, "name"), verified: fmt(counts.verified), total: fmt(Number(cell.total)), status: stateName(status) }));
 			button.addEventListener("click", () => toggleCell(category.id, milestone.id)); td.append(button);
 		});
 		tbody.append(row);
@@ -247,7 +267,7 @@ function renderTable() {
 			const expanded = node("tr", "coverage-expand-row"), td = node("td"); td.colSpan = 7; td.dataset.milestoneColumn = expandedCell.milestoneId; td.dataset.selectedColumn = String(expandedCell.milestoneId === selectedId); td.append(renderFeatureExpansion()); expanded.append(td); tbody.append(expanded);
 		}
 	});
-	if (!visibleCats.length) { const row = node("tr"), cell = node("td", "", "No categories match this filter."); cell.colSpan = 7; row.append(cell); tbody.append(row); }
+	if (!visibleCats.length) { const row = node("tr"), cell = node("td", "", t("roadmap.noCategories")); cell.colSpan = 7; row.append(cell); tbody.append(row); }
 	document.querySelectorAll(".coverage-table thead th[data-milestone-column]").forEach((header) => { header.dataset.selectedColumn = String(header.dataset.milestoneColumn === selectedId); });
 }
 
@@ -258,58 +278,135 @@ async function toggleCell(categoryId, milestoneId) {
 
 function renderFeatureExpansion() {
 	const wrap = node("div", "feature-expansion"), list = node("ul", "feature-list");
-	if (!expandedFeatures.length) list.append(node("li", "feature-item roadmap-note", "Loading requirements…"));
+	if (!expandedFeatures.length) list.append(node("li", "feature-item roadmap-note", t("roadmap.loadingRequirements")));
 	expandedFeatures.forEach((feature) => list.append(renderFeature(feature)));
 	wrap.append(list);
-	if (featureCursor) { const more = node("button", "button button-quiet", "Load more requirements"); more.type = "button"; more.addEventListener("click", () => loadFeatures(true)); wrap.append(more); }
+	if (featureCursor) { const more = node("button", "button button-quiet", t("roadmap.moreRequirements")); more.type = "button"; more.addEventListener("click", () => loadFeatures(true)); wrap.append(more); }
 	return wrap;
 }
 
 function renderFeature(feature) {
-	const item = node("li", "feature-item"), head = node("div", "feature-head"), title = node("h3", "", feature.title), state = node("span", `feature-state state-${feature.state}`, `${feature.state === "testing" ? "⚗ " : feature.state === "verified" ? "✓ " : "○ "}${stateName[feature.state]}`);
-	head.append(title, state); item.append(head, node("code", "", feature.id), node("p", "feature-description", feature.description));
-	const facts = node("div", "feature-facts"); facts.append(node("span", "", feature.milestone), node("span", "", feature.required ? "Required" : "Optional"), node("span", "", feature.verifiedBy ? `Verified by @${feature.verifiedBy}` : "Not verified")); item.append(facts);
-	if (feature.acceptanceCriteria?.length) { item.append(node("strong", "", "Acceptance criteria")); const list = node("ul"); feature.acceptanceCriteria.forEach((text) => list.append(node("li", "", text))); item.append(list); }
+	const item = node("li", "feature-item"); item.dataset.featureId = feature.id; item.id = `feature-${feature.id}`;
+	const head = node("div", "feature-head"), title = node("h3", "", publicText("feature", feature, "title")), state = node("span", `feature-state state-${feature.state}`, `${feature.state === "testing" ? "⚗ " : feature.state === "verified" ? "✓ " : "○ "}${stateName(feature.state)}`);
+	head.append(title, state); item.append(head, node("code", "", feature.id), node("p", "feature-description", publicText("feature", feature, "description")));
+	const facts = node("div", "feature-facts"); facts.append(node("span", "", feature.milestone), node("span", "", feature.required ? t("roadmap.required") : t("roadmap.optional")), node("span", "", feature.verifiedBy ? t("roadmap.verifiedBy", { name: feature.verifiedBy }) : t("roadmap.notVerified"))); item.append(facts);
+	if (feature.acceptanceCriteria?.length) { item.append(node("strong", "", t("roadmap.acceptance"))); const list = node("ul"), criteria = translatePublicContent("feature", feature.id, "acceptanceCriteria", feature.acceptanceCriteria, i18n.locale); criteria.forEach((text) => list.append(node("li", "", text))); item.append(list); }
 	if (feature.tasks?.length) {
-		const box = node("div", "feature-tasks"); box.append(node("strong", "", "Related tasks")); const list = node("ul");
-		feature.tasks.forEach((task) => { const li = node("li"), link = node("a", "", `${task.id} · ${task.title}`); link.href = `/#task/${encodeURIComponent(task.id)}`; li.append(link); if (canMaintain && feature.scenario !== "demo") { const unlink = node("button", "button button-quiet", "Unlink"); unlink.type = "button"; unlink.addEventListener("click", async () => { try { await request(`/api/admin/roadmap/features/${encodeURIComponent(feature.id)}/tasks/${encodeURIComponent(task.id)}`, { method: "DELETE" }); notice("Task unlinked."); await refresh(); } catch (error) { notice(error.message); } }); li.append(unlink); } list.append(li); }); box.append(list); item.append(box);
+		const box = node("div", "feature-tasks"); box.append(node("strong", "", t("roadmap.relatedTasks"))); const list = node("ul");
+		feature.tasks.forEach((task) => { const li = node("li"), link = node("a", "", `${task.id} · ${task.title}`); link.href = `/#task/${encodeURIComponent(task.id)}`; li.append(link); if (canMaintain && feature.scenario !== "demo") { const unlink = node("button", "button button-quiet", t("roadmap.unlink")); unlink.type = "button"; unlink.addEventListener("click", async () => { try { await request(`/api/admin/roadmap/features/${encodeURIComponent(feature.id)}/tasks/${encodeURIComponent(task.id)}`, { method: "DELETE" }); notice(t("roadmap.taskUnlinked")); await refresh(); } catch (error) { notice(error.message); } }); li.append(unlink); } list.append(li); }); box.append(list); item.append(box);
 	}
 	if (feature.evidence?.length) {
-		const box = node("div", "feature-evidence"); box.append(node("strong", "", "Public validation evidence")); const list = node("ul");
-		feature.evidence.forEach((evidence) => { const li = node("li"), link = node("a", "", evidence.label); link.href = evidence.url; link.target = "_blank"; link.rel = "noreferrer"; li.append(link, node("span", "", ` · ${evidence.description} · @${evidence.createdBy}`)); if (canMaintain && feature.scenario !== "demo") { const invalidate = node("button", "button button-quiet", "Invalidate evidence"); invalidate.type = "button"; invalidate.addEventListener("click", async () => { const reason = prompt("Reason for invalidating this evidence (at least 8 characters):"); if (reason === null) return; try { await request(`/api/admin/roadmap/evidence/${encodeURIComponent(evidence.id)}`, { method: "PATCH", body: JSON.stringify({ valid: false, reason }) }); notice("Evidence invalidated."); await refresh(); } catch (error) { notice(error.message); } }); li.append(invalidate); } list.append(li); }); box.append(list); item.append(box);
+		const box = node("div", "feature-evidence"); box.append(node("strong", "", t("roadmap.publicEvidence"))); const list = node("ul");
+		feature.evidence.forEach((evidence) => { const li = node("li"), link = node("a", "", evidence.label); link.href = evidence.url; link.target = "_blank"; link.rel = "noreferrer"; li.append(link, node("span", "", ` · ${evidence.description} · @${evidence.createdBy}`)); if (canMaintain && feature.scenario !== "demo") { const invalidate = node("button", "button button-quiet", t("roadmap.invalidateEvidence")); invalidate.type = "button"; invalidate.addEventListener("click", async () => { const reason = prompt(t("roadmap.evidencePrompt")); if (reason === null) return; try { await request(`/api/admin/roadmap/evidence/${encodeURIComponent(evidence.id)}`, { method: "PATCH", body: JSON.stringify({ valid: false, reason }) }); notice(t("roadmap.evidenceInvalidated")); await refresh(); } catch (error) { notice(error.message); } }); li.append(invalidate); } list.append(li); }); box.append(list); item.append(box);
 	}
 	if (canMaintain && feature.scenario !== "demo") item.append(renderAdminControls(feature));
 	return item;
 }
 
+function openFeatureInCoverage(feature) {
+	if (!feature) return;
+	const category = $("#filter-category"), milestone = $("#filter-milestone");
+	category.value = feature.categoryId; milestone.value = feature.milestoneId;
+	const milestoneIndex = roadmap.milestones.findIndex((item) => item.id === feature.milestoneId);
+	if (milestoneIndex >= 0) window.selectedMilestoneIndex = milestoneIndex;
+	expandedCell = { categoryId: feature.categoryId, milestoneId: feature.milestoneId };
+	expandedFeatures = [feature]; featureCursor = null;
+	renderMilestones(); renderAcceptance(); renderTable();
+	requestAnimationFrame(() => document.getElementById(`feature-${CSS.escape(feature.id)}`)?.scrollIntoView({ behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "start" }));
+}
+
+function renderFeatureSearchResults(features, append = false) {
+	const list = $("#roadmap-search-list");
+	if (!append) list.replaceChildren();
+	for (const feature of features) {
+		const item = node("li", "roadmap-search-result"), link = node("a", "roadmap-search-result-link");
+		link.href = `#feature/${encodeURIComponent(feature.id)}`;
+		link.append(node("code", "", feature.id), document.createTextNode(" · "), node("strong", "", translatePublicContent("feature", feature.id, "title", feature.title, i18n.locale)), document.createTextNode(" · "), node("span", "", `${publicText("category", { id: feature.categoryId, name: feature.category }, "name")} · ${publicText("milestone", { id: feature.milestoneId, name: feature.milestone }, "name")}`), node("p", "", translatePublicContent("feature", feature.id, "description", feature.description, i18n.locale)));
+		link.addEventListener("click", (event) => { if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return; openFeatureInCoverage(feature); });
+		item.append(link); list.append(item);
+	}
+}
+
+async function allFeaturesForLocalizedSearch() {
+	return featureCatalog.load(scenario);
+}
+
+function invalidateFeatureSearchCatalog() {
+	featureCatalog.invalidate();
+}
+
+function normalizeSearchText(value) { return String(value ?? "").toLocaleLowerCase(i18n.locale).normalize("NFD").replace(/\p{Diacritic}/gu, ""); }
+
+function localizedFeatureSearchText(feature) {
+	const category = categories.find((item) => item.id === feature.categoryId) || { id: feature.categoryId, name: feature.category };
+	const milestone = roadmap?.milestones.find((item) => item.id === feature.milestoneId) || { id: feature.milestoneId, name: feature.milestone };
+	return [feature.id, ...publicSearchValues("feature", feature.id, "title", feature.title),
+		...publicSearchValues("feature", feature.id, "description", feature.description),
+		...publicSearchValues("feature", feature.id, "acceptanceCriteria", feature.acceptanceCriteria || []),
+		...publicSearchValues("category", category.id, "name", category.name),
+		...publicSearchValues("milestone", milestone.id, "name", milestone.name)].filter(Boolean).join(" ");
+}
+
+async function searchFeatures(append = false, focusId = null) {
+	const input = $("#roadmap-search"), queryText = input.value.trim(), panel = $("#roadmap-search-results"), status = $("#roadmap-search-status"), generation = ++searchGeneration;
+	if (!queryText) { panel.hidden = true; $("#roadmap-search-list").replaceChildren(); $("#roadmap-search-more").hidden = true; searchCursor = null; return; }
+	panel.hidden = false; status.textContent = t("roadmap.searching");
+	const state = $("#filter-state").value;
+	try {
+		const all = await allFeaturesForLocalizedSearch();
+		if (generation !== searchGeneration) return;
+		const query = normalizeSearchText(queryText), selectedCategory = $("#filter-category").value, selectedMilestone = $("#filter-milestone").value;
+		const matches = all.filter((feature) => (!selectedCategory || feature.categoryId === selectedCategory) && (!selectedMilestone || feature.milestoneId === selectedMilestone) && (!state || feature.state === state) && normalizeSearchText(localizedFeatureSearchText(feature)).includes(query));
+		const offset = append && searchCursor ? Number(searchCursor) : 0, page = matches.slice(offset, offset + 25);
+		renderFeatureSearchResults(page, append); searchCursor = offset + page.length < matches.length ? String(offset + page.length) : null;
+		$("#roadmap-search-more").hidden = !searchCursor;
+		status.textContent = page.length ? t("roadmap.searchCount", { count: fmt($("#roadmap-search-list").childElementCount) }) : t("roadmap.searchEmpty");
+		if (focusId) { const feature = matches.find((item) => item.id === focusId); if (feature) openFeatureInCoverage(feature); else status.textContent = t("roadmap.searchFeatureMissing"); }
+	} catch (error) { if (generation !== searchGeneration) return; status.textContent = t("roadmap.searchError", { error: error.message }); $("#roadmap-search-more").hidden = true; }
+}
+
+function handleFeatureHash() {
+	const match = /^#feature\/(.+)$/.exec(location.hash);
+	if (!match) return;
+	let id; try { id = decodeURIComponent(match[1]); } catch { return; }
+	if (expandedFeatures.some((feature) => feature.id === id)) { requestAnimationFrame(() => document.getElementById(`feature-${CSS.escape(id)}`)?.scrollIntoView({ block: "start" })); return; }
+	const input = $("#roadmap-search"); if (!input) return;
+	input.value = id;
+	searchFeatures(false, id);
+}
+
 function renderAdminControls(feature) {
 	const box = node("div", "feature-admin-controls");
 	const bindAdminForm = (form, button, action) => { form.noValidate = true; form.addEventListener("input", (event) => event.target.removeAttribute("aria-invalid")); form.addEventListener("submit", async (event) => {
-		event.preventDefault(); const errorSlot = form.querySelector("[role=alert]"); errorSlot.hidden = true; errorSlot.textContent = ""; button.disabled = true; form.setAttribute("aria-busy", "true");
+		event.preventDefault(); const errorSlot = form.querySelector("[role=alert]"); errorSlot.hidden = true; errorSlot.textContent = "";
 		try {
 			if (!form.checkValidity()) {
 				const invalid = [...form.elements].find((field) => field.willValidate && !field.checkValidity());
 				if (invalid) { invalid.setAttribute("aria-invalid", "true"); invalid.focus(); }
-				throw new Error("Complete the required fields with valid values.");
+				throw new Error(t("roadmap.validationRequired"));
 			}
-			await action(); await refresh();
+			form.setAttribute("aria-busy", "true");
+			await ui.withSubmitButton(button, async () => { await action(); ui.clearFormState(form); await refresh(); });
 		}
 		catch (error) { errorSlot.textContent = error.message; errorSlot.hidden = false; }
 		finally { button.disabled = false; form.removeAttribute("aria-busy"); }
 	}); };
-	const stateForm = node("form", "roadmap-admin-form feature-state-form"), stateLabel = node("label", "", "State"), select = document.createElement("select");
-	select.name = "state"; stateOrder.forEach((state) => select.append(new Option(stateName[state], state))); select.value = feature.state; stateLabel.append(select);
-	const reasonLabel = node("label", "", "Change reason"), reason = document.createElement("input"); reason.name = "reason"; reason.maxLength = 800; reason.minLength = 8; reason.required = true; reason.placeholder = "At least 8 characters"; reasonLabel.append(reason);
-	const save = node("button", "button", "Save state"); save.type = "submit"; const stateError = node("p", "roadmap-form-error"); stateError.setAttribute("role", "alert"); stateError.hidden = true;
-	stateForm.append(stateLabel, reasonLabel, save, stateError); bindAdminForm(stateForm, save, async () => { if (reason.value.trim().length < 8) throw new Error("Provide a change reason of at least 8 characters."); await request(`/api/admin/roadmap/features/${encodeURIComponent(feature.id)}`, { method: "PATCH", body: JSON.stringify({ state: select.value, reason: reason.value }) }); notice("Feature state updated."); });
-	const evidenceForm = node("form", "roadmap-admin-form feature-evidence-form"), urlLabel = node("label", "", "Validation evidence URL"), url = document.createElement("input"); url.type = "url"; url.name = "url"; url.maxLength = 2048; url.required = true; url.placeholder = "https://…"; urlLabel.append(url);
-	const evidenceLabel = node("label", "", "Evidence label"), evidenceTitle = document.createElement("input"); evidenceTitle.name = "label"; evidenceTitle.maxLength = 160; evidenceTitle.required = true; evidenceLabel.append(evidenceTitle);
-	const descriptionLabel = node("label", "", "Description"), description = document.createElement("input"); description.name = "description"; description.maxLength = 800; description.required = true; descriptionLabel.append(description);
-	const addEvidence = node("button", "button button-quiet", "Add evidence"); addEvidence.type = "submit"; const evidenceError = node("p", "roadmap-form-error"); evidenceError.setAttribute("role", "alert"); evidenceError.hidden = true;
-	evidenceForm.append(urlLabel, evidenceLabel, descriptionLabel, addEvidence, evidenceError); bindAdminForm(evidenceForm, addEvidence, async () => { if (!isPublicHttpsUrl(url.value)) throw new Error("Evidence URL must use a public HTTPS hostname without embedded credentials."); await request(`/api/admin/roadmap/features/${encodeURIComponent(feature.id)}/evidence`, { method: "POST", body: JSON.stringify({ url: url.value, label: evidenceTitle.value, description: description.value }) }); notice("Evidence added."); });
-	const taskForm = node("form", "roadmap-admin-form feature-task-form"), taskLabel = node("label", "", "Link task ID"), task = document.createElement("input"); task.name = "taskId"; task.maxLength = 100; task.required = true; task.placeholder = "Existing task ID"; taskLabel.append(task);
-	const link = node("button", "button button-quiet", "Link task"); link.type = "submit"; const taskError = node("p", "roadmap-form-error"); taskError.setAttribute("role", "alert"); taskError.hidden = true;
-	taskForm.append(taskLabel, link, taskError); bindAdminForm(taskForm, link, async () => { await request(`/api/admin/roadmap/features/${encodeURIComponent(feature.id)}/tasks`, { method: "POST", body: JSON.stringify({ taskId: task.value }) }); notice("Task linked."); });
+	const stateForm = node("form", "roadmap-admin-form feature-state-form"), stateLabel = node("label", "", t("roadmap.state")), select = document.createElement("select");
+	stateForm.dataset.uiFormStateKey = `roadmap:feature-state:${feature.id}`;
+	select.name = "state"; stateOrder.forEach((state) => select.append(ui.option(stateName(state), state))); select.value = feature.state; stateLabel.append(select);
+	const reasonLabel = node("label", "", t("roadmap.reason")), reason = document.createElement("input"); reason.name = "reason"; reason.maxLength = 800; reason.minLength = 8; reason.required = true; reason.placeholder = t("roadmap.reasonPlaceholder"); reasonLabel.append(reason);
+	const save = node("button", "button", t("roadmap.saveState")); save.type = "submit"; const stateError = node("p", "roadmap-form-error"); stateError.setAttribute("role", "alert"); stateError.hidden = true;
+	stateForm.append(stateLabel, reasonLabel, save, stateError); bindAdminForm(stateForm, save, async () => { if (reason.value.trim().length < 8) throw new Error(t("roadmap.reasonRequired")); await request(`/api/admin/roadmap/features/${encodeURIComponent(feature.id)}`, { method: "PATCH", body: JSON.stringify({ state: select.value, reason: reason.value }) }); notice(t("roadmap.stateUpdated")); });
+	const evidenceForm = node("form", "roadmap-admin-form feature-evidence-form"), urlLabel = node("label", "", t("roadmap.validationEvidenceUrl")), url = document.createElement("input"); url.type = "url"; url.name = "url"; url.maxLength = 2048; url.required = true; url.placeholder = "https://…"; urlLabel.append(url);
+	evidenceForm.dataset.uiFormStateKey = `roadmap:feature-evidence:${feature.id}`;
+	const evidenceLabel = node("label", "", t("roadmap.evidenceLabel")), evidenceTitle = document.createElement("input"); evidenceTitle.name = "label"; evidenceTitle.maxLength = 160; evidenceTitle.required = true; evidenceLabel.append(evidenceTitle);
+	const descriptionLabel = node("label", "", t("architecture.description")), description = document.createElement("input"); description.name = "description"; description.maxLength = 800; description.required = true; descriptionLabel.append(description);
+	const addEvidence = node("button", "button button-quiet", t("roadmap.addEvidence")); addEvidence.type = "submit"; const evidenceError = node("p", "roadmap-form-error"); evidenceError.setAttribute("role", "alert"); evidenceError.hidden = true;
+	evidenceForm.append(urlLabel, evidenceLabel, descriptionLabel, addEvidence, evidenceError); bindAdminForm(evidenceForm, addEvidence, async () => { if (!isPublicHttpsUrl(url.value)) throw new Error(t("roadmap.evidenceUrlInvalid")); await request(`/api/admin/roadmap/features/${encodeURIComponent(feature.id)}/evidence`, { method: "POST", body: JSON.stringify({ url: url.value, label: evidenceTitle.value, description: description.value }) }); notice(t("roadmap.evidenceAdded")); });
+	const taskForm = node("form", "roadmap-admin-form feature-task-form"), taskLabel = node("label", "", t("roadmap.linkTaskId")), task = document.createElement("input"); task.name = "taskId"; task.maxLength = 100; task.required = true; task.placeholder = t("roadmap.existingTaskId"); taskLabel.append(task);
+	taskForm.dataset.uiFormStateKey = `roadmap:feature-task:${feature.id}`;
+	const link = node("button", "button button-quiet", t("architecture.linkTask")); link.type = "submit"; const taskError = node("p", "roadmap-form-error"); taskError.setAttribute("role", "alert"); taskError.hidden = true;
+	taskForm.append(taskLabel, link, taskError); bindAdminForm(taskForm, link, async () => { await request(`/api/admin/roadmap/features/${encodeURIComponent(feature.id)}/tasks`, { method: "POST", body: JSON.stringify({ taskId: task.value }) }); notice(t("roadmap.taskLinked")); });
 	box.append(stateForm, evidenceForm, taskForm); return box;
 }
 
@@ -323,16 +420,16 @@ async function loadFeatures(next) {
 
 function renderAcceptance() {
 	const selected = roadmap.milestones[window.selectedMilestoneIndex || 0], list = $("#acceptance-list"); list.replaceChildren();
-	$("#acceptance-milestone").textContent = `${selected.name}${selected.targetVersion ? ` · ${selected.targetVersion}` : ""}`;
-	$("#acceptance-objective").textContent = selected.objective;
-	$("#acceptance-caption").textContent = "Required scope accumulates from earlier milestones; optional items do not block a release.";
+	$("#acceptance-milestone").textContent = `${publicText("milestone", selected, "name")}${selected.targetVersion ? ` · ${selected.targetVersion}` : ""}`;
+	$("#acceptance-objective").textContent = publicText("milestone", selected, "objective");
+	$("#acceptance-caption").textContent = t("roadmap.requiredScope");
 	const criteria = selected.acceptanceCriteria || [];
-	if (!criteria.length) { closeAcceptanceEditor(); const empty = node("li", "acceptance-empty", "No release acceptance checklist is defined for this milestone yet."); list.append(empty); return; }
+	if (!criteria.length) { closeAcceptanceEditor(); const empty = node("li", "acceptance-empty", t("roadmap.acceptanceEmpty")); list.append(empty); return; }
 	criteria.forEach((criterion) => {
 		const item = node("li", `acceptance-item${canRelease && scenario === "actual" ? " acceptance-item-admin" : ""}`), state = criterion.state || "planned";
-		item.append(stateIcon(state), node("span", "acceptance-description", criterion.description), node("span", "acceptance-state", stateName[state] || "Planned"));
+		item.append(stateIcon(state), node("span", "acceptance-description", publicText("releaseAcceptance", criterion, "description")), node("span", "acceptance-state", stateName(state)));
 		if (canRelease && scenario === "actual") {
-			const edit = node("button", "acceptance-edit", ""); edit.type = "button"; edit.title = "Edit acceptance criterion"; edit.setAttribute("aria-label", "Edit acceptance criterion");
+			const edit = node("button", "acceptance-edit", ""); edit.type = "button"; edit.title = t("roadmap.editCriterion"); edit.setAttribute("aria-label", t("roadmap.editCriterion"));
 			const pencil = svgElement("svg", { viewBox: "0 0 24 24", width: 16, height: 16, "aria-hidden": "true", focusable: "false" }); pencil.append(svgElement("path", { d: "M12 20h9M16.5 3.5a2.12 2.12 0 0 1 3 3L8 18l-4 1 1-4Z" })); edit.append(pencil);
 			edit.addEventListener("click", () => openAcceptanceEditor(criterion)); item.append(edit);
 		}
@@ -356,14 +453,14 @@ function submitAcceptanceEditor(event) {
 	["#acceptance-editor-state", "#acceptance-editor-evidence", "#acceptance-editor-reason"].forEach((selector) => $(selector).removeAttribute("aria-invalid"));
 	save.disabled = true; editor.setAttribute("aria-busy", "true");
 	request(`/api/admin/roadmap/acceptance/${encodeURIComponent(activeAcceptanceCriterion.id)}`, { method: "PATCH", body: JSON.stringify({ state, evidenceUrl, reason }) })
-		.then(async () => { closeAcceptanceEditor(); try { await refresh(); notice("Release acceptance status updated."); } catch (refreshError) { notice(`Saved, but the Roadmap could not refresh: ${refreshError.message}`); } })
+		.then(async () => { closeAcceptanceEditor(); try { await refresh(); notice(t("roadmap.acceptanceUpdated")); } catch (refreshError) { notice(t("roadmap.savedRefreshError", { error: refreshError.message })); } })
 		.catch((requestError) => { showError(requestError.message); })
 		.finally(() => { save.disabled = false; editor.removeAttribute("aria-busy"); });
 }
 
 function renderHistory(items, append = false) {
 	const list = $("#roadmap-history-list"); if (!append) list.replaceChildren();
-	items.forEach((item) => { const row = node("li"), label = node("span", "", `${item.action.replaceAll(".", " ")}${item.featureTitle ? ` · ${item.featureTitle}` : ""}`), time = node("small", "", `@${item.actor || "system"} · ${new Date(item.createdAt * 1000).toLocaleString()}`); row.append(label, time); list.append(row); });
+	items.forEach((item) => { const row = node("li"), label = node("span", "", `${item.action.replaceAll(".", " ")}${item.featureTitle ? ` · ${item.featureTitle}` : ""}`), time = node("small", "", `@${item.actor || "system"} · ${i18n.dateTime(item.createdAt)}`); row.append(label, time); list.append(row); });
 }
 async function loadHistory(append = false) {
 	try { const params = new URLSearchParams({ limit: "25" }); if (append && historyCursor) params.set("cursor", historyCursor); const data = await request(`/api/admin/roadmap/history?${params}`); renderHistory(data.items, append); historyCursor = data.nextCursor; $("#roadmap-history-more").hidden = !historyCursor; }
@@ -371,6 +468,7 @@ async function loadHistory(append = false) {
 }
 
 async function refresh() {
+	invalidateFeatureSearchCatalog();
 	roadmap = await request(`/api/roadmap${scenario === "demo" ? "?scenario=demo" : ""}`);
 	if (window.selectedMilestoneIndex === undefined) window.selectedMilestoneIndex = Math.max(0, roadmap.milestones.findIndex((milestone) => milestone.status === "planned"));
 	renderHeroContent(); renderMilestones(); renderAcceptance(); renderTable();
@@ -380,24 +478,29 @@ async function init() {
 	try {
 		if (localHost) {
 			$("#scenario-switch").hidden = false;
-			document.querySelectorAll("[data-scenario]").forEach((button) => { button.setAttribute("aria-pressed", String(button.dataset.scenario === scenario)); button.addEventListener("click", () => { scenario = button.dataset.scenario; const url = new URL(location.href); scenario === "demo" ? url.searchParams.set("scenario", "demo") : url.searchParams.delete("scenario"); history.replaceState(null, "", url); $("#scenario-banner").hidden = scenario !== "demo"; document.querySelectorAll("[data-scenario]").forEach((item) => item.setAttribute("aria-pressed", String(item.dataset.scenario === scenario))); refresh(); }); });
+			 document.querySelectorAll("[data-scenario]").forEach((button) => { button.setAttribute("aria-pressed", String(button.dataset.scenario === scenario)); button.addEventListener("click", () => { scenario = button.dataset.scenario; searchGeneration += 1; invalidateFeatureSearchCatalog(); const url = new URL(location.href); scenario === "demo" ? url.searchParams.set("scenario", "demo") : url.searchParams.delete("scenario"); history.replaceState(null, "", url); $("#scenario-banner").hidden = scenario !== "demo"; document.querySelectorAll("[data-scenario]").forEach((item) => item.setAttribute("aria-pressed", String(item.dataset.scenario === scenario))); refresh(); }); });
 		}
 		$("#scenario-banner").hidden = scenario !== "demo";
-		const session = await request("/api/me");
-		if (session.authenticated) { csrf = session.csrfToken || ""; canMaintain = session.capabilities?.includes("maintain") || session.capabilities?.includes("admin"); canRelease = session.capabilities?.includes("release") || session.capabilities?.includes("admin"); $("#roadmap-login").hidden = true; $("#roadmap-account-link").hidden = false; if (canMaintain || canRelease) { $("#roadmap-admin").hidden = false; $("#roadmap-admin-link").hidden = false; } }
+		const session = await ui.getSession({ refresh: true });
+		if (session?.authenticated) { csrf = session.csrfToken || ""; canMaintain = session.capabilities?.includes("maintain") || session.capabilities?.includes("admin"); canRelease = session.capabilities?.includes("release") || session.capabilities?.includes("admin"); $("#roadmap-admin").hidden = !(canMaintain || canRelease); }
 		roadmap = await request(`/api/roadmap${scenario === "demo" ? "?scenario=demo" : ""}`); categories = roadmap.categories;
 		window.selectedMilestoneIndex = Math.max(0, roadmap.milestones.findIndex((milestone) => milestone.status === "planned"));
-		updateFilterOptions(); renderHeroContent(); renderMilestones(); renderAcceptance(); renderTable();
-		["#filter-category", "#filter-milestone", "#filter-state"].forEach((selector) => $(selector).addEventListener("change", () => { expandedCell = null; expandedFeatures = []; featureCursor = null; renderTable(); }));
+		updateFilterOptions(); renderHeroContent(); renderMilestones(); renderAcceptance(); renderTable(); handleFeatureHash();
+		["#filter-category", "#filter-milestone", "#filter-state"].forEach((selector) => $(selector).addEventListener("change", () => { expandedCell = null; expandedFeatures = []; featureCursor = null; renderTable(); if ($("#roadmap-search").value.trim()) searchFeatures(false); }));
+		$("#roadmap-search").addEventListener("input", () => { clearTimeout(searchTimer); searchTimer = setTimeout(() => searchFeatures(false), 220); });
+		$("#roadmap-search").addEventListener("keydown", (event) => { if (event.key === "Enter") { event.preventDefault(); clearTimeout(searchTimer); searchFeatures(false); } });
+		$("#roadmap-search-more").addEventListener("click", () => searchFeatures(true));
+		window.addEventListener("hashchange", handleFeatureHash);
+		window.addEventListener("rustkore:languagechange", () => ui.preserveFormState(async () => { renderHeroContent(); renderMilestones(); renderAcceptance(); renderTable(); if (roadmap) updateFilterOptions(); if ($("#roadmap-search").value.trim()) await searchFeatures(false); }));
 		$("#acceptance-editor-close").addEventListener("click", closeAcceptanceEditor);
 		$("#acceptance-editor-cancel").addEventListener("click", closeAcceptanceEditor);
 		$("#acceptance-editor-form").noValidate = true;
 		$("#acceptance-editor-form").addEventListener("input", (event) => event.target.removeAttribute("aria-invalid"));
 		$("#acceptance-editor-form").addEventListener("submit", submitAcceptanceEditor);
-		$("#clear-roadmap-filters").addEventListener("click", () => { ["#filter-category", "#filter-milestone", "#filter-state"].forEach((selector) => { $(selector).value = ""; }); expandedCell = null; expandedFeatures = []; featureCursor = null; renderTable(); });
+		$("#clear-roadmap-filters").addEventListener("click", () => { ["#filter-category", "#filter-milestone", "#filter-state"].forEach((selector) => { $(selector).value = ""; }); expandedCell = null; expandedFeatures = []; featureCursor = null; renderTable(); if ($("#roadmap-search").value.trim()) searchFeatures(false); });
 		$("#load-roadmap-history").addEventListener("click", () => loadHistory(false)); $("#roadmap-history-more").addEventListener("click", () => loadHistory(true));
 	} catch (error) {
-		$("#coverage-body").replaceChildren(); const row = node("tr"), cell = node("td", "", `Roadmap could not be loaded. ${error.message}`); cell.colSpan = 7; row.append(cell); $("#coverage-body").append(row);
+		$("#coverage-body").replaceChildren(); const row = node("tr"), cell = node("td", "", t("roadmap.loadError", { error: error.message })); cell.colSpan = 7; row.append(cell); $("#coverage-body").append(row);
 	}
 }
 

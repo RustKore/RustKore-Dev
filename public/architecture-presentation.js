@@ -75,6 +75,24 @@ export function orderArchitectureElements(elements, level) {
 	return groupArchitectureElements(elements, level).flatMap((group) => group.elements);
 }
 
+function normalizedPresentationName(value) {
+	return String(value ?? "").trim().replace(/\s+/g, " ").toLocaleLowerCase("en");
+}
+
+export function relationshipMeaningSummary(meaning, sourceNames = [], targetNames = []) {
+	const text = String(meaning ?? "").trim();
+	const sentenceEnd = text.indexOf(". ");
+	if (sentenceEnd < 0) return text;
+	const prefix = text.slice(0, sentenceEnd).trim();
+	const pair = prefix.split(/\s*(?:→|↔)\s*/);
+	if (pair.length !== 2) return text;
+	const sources = new Set(sourceNames.filter(Boolean).map(normalizedPresentationName));
+	const targets = new Set(targetNames.filter(Boolean).map(normalizedPresentationName));
+	const forward = sources.has(normalizedPresentationName(pair[0])) && targets.has(normalizedPresentationName(pair[1]));
+	const reverse = prefix.includes("↔") && sources.has(normalizedPresentationName(pair[1])) && targets.has(normalizedPresentationName(pair[0]));
+	return forward || reverse ? text.slice(sentenceEnd + 2).trim() : text;
+}
+
 export function isElementVisibleAtLevel(item, level) {
 	if (!item) return false;
 	if (item.level === level) return true;

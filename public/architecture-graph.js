@@ -121,14 +121,16 @@ function wrapText(value, maxWidth, fontSize = 14) {
 	return lines;
 }
 
-function compactRelationshipLabel(relationship) {
+function compactRelationshipLabel(relationship, labelForRelationship) {
+	const translated = labelForRelationship?.(relationship);
+	if (translated) return translated;
 	if (EDGE_LABELS[relationship.id]) return EDGE_LABELS[relationship.id];
 	const text = String(relationship.label || relationship.purpose || relationship.meaning || "Related operation").trim().replace(/\s+/g, " ");
 	const words = text.split(/[\s.;:]+/).filter(Boolean);
 	return words.slice(0, 3).join(" ") || "Related operation";
 }
 
-function cardMetrics(item, level) {
+function cardMetrics(item, level, options = {}) {
 	const titleWidth = estimatedWidth(item.name, G.nodeTitleFontSize) + 40;
 	const width = Math.max(G.nodeWidthMin, Math.min(G.nodeWidthMax, Math.ceil(titleWidth / 10) * 10));
 	const nameLines = wrapText(item.name, width - 28, G.nodeTitleFontSize);
@@ -138,12 +140,16 @@ function cardMetrics(item, level) {
 		height: (showType ? G.nodeHeightType : G.nodeHeightBase) + nameLines.length * G.nodeTitleLineHeight,
 		nameLines,
 		showType,
-		type: TYPE_LABELS[item.type] ?? item.type,
+		type: options.typeLabel?.(item.type) ?? TYPE_LABELS[item.type] ?? item.type,
 	};
 }
 
-function groupLayout(elements, level, metrics) {
-	const groups = groupArchitectureElements(elements, level);
+function groupLayout(elements, level, metrics, options = {}) {
+	const groups = groupArchitectureElements(elements, level).map((group) => ({
+		...group,
+		name: options.groupLabel?.(group) ?? group.name,
+		parentName: group.parentId ? options.parentLabel?.(group.parentId, group.parentName) ?? group.parentName : group.parentName,
+	}));
 	const parentRows = new Map(), parentColumns = new Map();
 	const layouts = groups.map((group, groupIndex) => {
 		const canonicalC3Group = level === "C3" && group.id !== "other-components" && !group.id.endsWith(":other-components");
@@ -154,7 +160,7 @@ function groupLayout(elements, level, metrics) {
 		const rowHeights = rows.map((row) => Math.max(...row.map((item) => metrics.get(item.id).height)));
 		const headerHeight = group.parentName ? G.nestedGroupHeaderHeight : G.groupHeaderHeight;
 		const inset = G.groupPadding + G.groupBorder / 2;
-		const width = Math.max(180, ...rowWidths) + inset * 2;
+		const width = Math.max(180, estimatedWidth(group.name, 12) + 12, ...rowWidths) + inset * 2;
 		const contentHeight = rowHeights.reduce((total, value) => total + value, 0) + Math.max(0, rows.length - 1) * G.nodeGapY;
 		const height = headerHeight + inset + contentHeight + inset;
 		let row = group.row ?? groupIndex, column = group.column ?? 0;
@@ -980,7 +986,7 @@ function findLabelPosition(points, label, nodes, usedLabels, bounds, headers, gr
 	return null;
 }
 
-function createRoutes(layout, elements, relationships) {
+function createRoutes(layout, elements, relationships, options = {}) {
 	if (!relationships.length) return [];
 	const nodePositions = new Map(layout.children.map((node) => [node.id, node]));
 	const headers = layout.groups.map((group) => ({ ...group.header, id: group.id }));
@@ -1023,7 +1029,7 @@ function createRoutes(layout, elements, relationships) {
 			sourceAnchor: entry.sourceAnchor,
 			targetAnchor: entry.targetAnchor,
 			rel: entry.relationship,
-			label: compactRelationshipLabel(entry.relationship),
+			label: compactRelationshipLabel(entry.relationship, options.relationshipLabel),
 			sources: [entry.relationship.fromId],
 			targets: [entry.relationship.toId],
 			sections: [{ startPoint: points[0], bendPoints: points.slice(1, -1), endPoint: points.at(-1) }],
@@ -1045,9 +1051,9 @@ function createRoutes(layout, elements, relationships) {
 
 export async function layoutArchitectureGraph(elements, relationships, options = {}) {
 	const level = options.level ?? elements[0]?.level ?? "C3";
-	const metrics = new Map(elements.map((item) => [item.id, cardMetrics(item, level)]));
-	const layout = groupLayout(elements, level, metrics);
-	const routes = createRoutes(layout, elements, relationships, metrics);
+	const metrics = new Map(elements.map((item) => [item.id, cardMetrics(item, level, options)]));
+	const layout = groupLayout(elements, level, metrics, options);
+	const routes = createRoutes(layout, elements, relationships, options);
 	layout.edges = routes.edges;
 	layout.bundles = routes.bundles;
 	return { layout, metrics, elements, relationships, presentationGroups: layout.groups };
@@ -1108,6 +1114,8 @@ function addWrappedText(group, lines, x, firstY, lineHeight, className, maxWidth
 
 export function renderArchitectureGraph(root, model, options = {}) {
 	const { layout, metrics, elements, relationships } = model;
+	const typeLabel = options.typeLabel ?? ((type) => TYPE_LABELS[type] ?? type);
+	const stateLabel = options.implementationLabel ?? ((value) => String(value || "unknown").replaceAll("_", " "));
 	const selectedId = options.selectedId ?? null;
 	const selectedNeighbors = options.neighbors ?? new Set();
 	const matchingIds = options.matchingIds ?? new Set();
@@ -1119,10 +1127,10 @@ export function renderArchitectureGraph(root, model, options = {}) {
 		viewBox: `0 0 ${layout.width || 1} ${layout.height || 1}`,
 		preserveAspectRatio: "xMidYMid meet",
 		role: "group",
-		"aria-label": `${options.levelLabel ?? "Architecture"} diagram. ${options.scopeLabel ? `${options.scopeLabel}. ` : ""}Relationship direction shows the stated meaning, not implementation sequence.`,
+		"aria-label": options.diagramAriaLabel?.() ?? `${options.levelLabel ?? "Architecture"} diagram. ${options.scopeLabel ? `${options.scopeLabel}. ` : ""}Relationship direction shows the stated meaning, not implementation sequence.`,
 	});
-	svg.append(svgElement("title", {}, `${options.levelLabel ?? "Architecture"} diagram`));
-	svg.append(svgElement("desc", {}, "Architecture elements are grouped by responsibility. Directed lines show the stated relationship meaning."));
+	svg.append(svgElement("title", {}, options.diagramTitle?.() ?? `${options.levelLabel ?? "Architecture"} diagram`));
+	svg.append(svgElement("desc", {}, options.diagramDescription?.() ?? "Architecture elements are grouped by responsibility. Directed lines show the stated relationship meaning."));
 	const defs = svgElement("defs");
 	addMarker(defs, "architecture-arrow-structural", "#b09a89");
 	addMarker(defs, "architecture-arrow-operational", "#91b8e5");
@@ -1161,7 +1169,7 @@ export function renderArchitectureGraph(root, model, options = {}) {
 				"data-relationship-ids": relationshipIds.join(" "),
 				"data-related": String(related),
 			});
-			path.append(svgElement("title", {}, `${from?.name ?? bundle.sourceId} outgoing route segment shared by ${targets.map((item) => item.name).join(", ")}.`));
+			path.append(svgElement("title", {}, options.sharedRouteTitle?.(from, targets) ?? `${from?.name ?? bundle.sourceId} outgoing route segment shared by ${targets.map((item) => item.name).join(", ")}.`));
 			edgeGroup.append(path);
 		}
 	}
@@ -1187,11 +1195,11 @@ export function renderArchitectureGraph(root, model, options = {}) {
 			};
 			if (reachesTarget) attrs["marker-end"] = `url(#architecture-arrow-${edgeClass})`;
 			const path = svgElement("path", attrs);
-			path.append(svgElement("title", {}, `${from?.name ?? rel.fromId} → ${to?.name ?? rel.toId}. ${meaning}. Direction expresses this relationship's meaning; it does not define build order.`));
+			path.append(svgElement("title", {}, options.relationshipTitle?.(rel, from, to, meaning) ?? `${from?.name ?? rel.fromId} → ${to?.name ?? rel.toId}. ${meaning}. Direction expresses this relationship's meaning; it does not define build order.`));
 			edgeGroup.append(path);
 		}
 		for (const label of edge.labels ?? []) {
-			const text = label.text || edge.label;
+			const text = options.relationshipLabel?.(rel) || label.text || edge.label;
 			const centerX = label.x + label.width / 2, centerY = label.y + label.height / 2;
 			const labelGroup = svgElement("g", { class: "architecture-edge-caption", "data-relationship-id": rel.id ?? edge.id, "data-related": String(isRelated) });
 			if (label.attach && Math.hypot(centerX - label.attach.x, centerY - label.attach.y) > 1) {
@@ -1201,7 +1209,7 @@ export function renderArchitectureGraph(root, model, options = {}) {
 			}
 			labelGroup.append(svgElement("rect", { x: label.x, y: label.y, width: label.width, height: label.height, rx: G.labelRadius, "fill-opacity": "1", class: "architecture-edge-label-bg", "aria-hidden": "true" }));
 			labelGroup.append(svgElement("text", { x: centerX, y: centerY + 4, class: "architecture-edge-label", "text-anchor": "middle" }, text));
-			labelGroup.append(svgElement("title", {}, `${from?.name ?? rel.fromId} → ${to?.name ?? rel.toId}. ${rel.meaning || rel.purpose || text}`));
+			labelGroup.append(svgElement("title", {}, options.relationshipTitle?.(rel, from, to, rel.meaning || rel.purpose || text) ?? `${from?.name ?? rel.fromId} → ${to?.name ?? rel.toId}. ${rel.meaning || rel.purpose || text}`));
 			edgeGroup.append(labelGroup);
 		}
 	}
@@ -1234,19 +1242,19 @@ export function renderArchitectureGraph(root, model, options = {}) {
 			"data-related": String(related),
 			"data-search-match": String(matched),
 			"aria-pressed": String(selected),
-			"aria-label": `${item.name}, ${TYPE_LABELS[item.type] ?? item.type}, definition ${item.definitionState}, implementation ${item.implementationState}. Select to inspect details.`,
+			"aria-label": options.nodeAriaLabel?.(item, typeLabel(item.type), item.definitionState, stateLabel(item.implementationState)) ?? `${item.name}, ${typeLabel(item.type)}, definition ${item.definitionState}, implementation ${item.implementationState}. Select to inspect details.`,
 		});
 		group.append(svgElement("rect", { x: point.x, y: point.y, width: size.width, height: size.height, rx: G.nodeRadius, class: "architecture-node-box" }));
 		if (size.showType) group.append(svgElement("text", { x: point.x + 16, y: point.y + 19, class: "architecture-node-type" }, size.type.toUpperCase()));
-		const badge = item.decisionIds?.length ? `${item.decisionIds.length} ADR` : "";
+		const badge = item.decisionIds?.length ? options.decisionBadge?.(item.decisionIds.length) ?? `${item.decisionIds.length} ADR` : "";
 		if (badge) {
 			group.append(svgElement("rect", { x: point.x + size.width - 52, y: point.y + 8, width: 40, height: 17, rx: 3, class: "node-badge" }));
 			group.append(svgElement("text", { x: point.x + size.width - 32, y: point.y + 20, class: "node-badge-text", "text-anchor": "middle" }, badge));
 		}
 		addWrappedText(group, size.nameLines, point.x + 14, point.y + (size.showType ? 39 : 34), G.nodeTitleLineHeight, "architecture-node-name", size.width - 28);
-		const stateText = String(item.implementationState || "unknown").replaceAll("_", " ");
+		const stateText = stateLabel(item.implementationState);
 		group.append(svgElement("text", { x: point.x + 16, y: point.y + size.height - 10, class: "architecture-node-state" }, stateText));
-		group.append(svgElement("title", {}, `${item.name}. ${TYPE_LABELS[item.type] ?? item.type}. Definition: ${item.definitionState}. Implementation: ${stateText}.`));
+		group.append(svgElement("title", {}, options.nodeTitle?.(item, typeLabel(item.type), item.definitionState, stateText) ?? `${item.name}. ${typeLabel(item.type)}. Definition: ${item.definitionState}. Implementation: ${stateText}.`));
 		group.addEventListener("mouseenter", () => options.onHover?.(item.id, true));
 		group.addEventListener("mouseleave", () => options.onHover?.(item.id, false));
 		group.addEventListener("click", () => options.onSelect?.(item.id));

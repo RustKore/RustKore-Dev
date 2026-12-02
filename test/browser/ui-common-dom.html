@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Shared UI helper DOM regression</title>
+</head>
+<body>
+  <main id="form-root">
+    <form data-ui-form-state-key="task:alpha">
+      <label>Alpha title <input name="title" required maxlength="80" value="Alpha"></label>
+      <label>Enabled <input name="enabled" type="checkbox" checked></label>
+      <label>Tags <select name="tags" multiple><option value="one" selected>One</option><option value="two">Two</option><option value="three" selected>Three</option></select></label>
+      <label>Notes <textarea name="notes">Alpha notes</textarea></label>
+      <label>Unkeyed field <input value="Alpha transient"></label>
+      <details id="guidance" open><summary>Guidance</summary><p>Details state is retained.</p></details>
+      <p role="status">Saving alpha…</p>
+      <button type="submit" disabled>Saving</button>
+    </form>
+    <form data-ui-form-state-key="task:beta">
+      <label>Beta title <input name="title" required maxlength="80" value="Beta"></label>
+      <p role="status">Saving beta…</p>
+      <button type="submit" disabled>Saving</button>
+    </form>
+  </main>
+  <pre id="result" role="status">Running real DOM checks…</pre>
+  <script src="../../public/ui-common.js?dom-regression=3"></script>
+  <script>
+    (async () => {
+      const check = (condition, message) => { if (!condition) throw new Error(message); };
+      const root = document.querySelector("#form-root");
+      const make = (tag, attrs = {}, text = "") => RustKoreUI.el(tag, attrs, text);
+      const makeForm = (key, titleValue, statusText) => {
+        const form = make("form", { "data-ui-form-state-key": key });
+        const title = make("input", { name: "title", required: true, maxlength: 80, value: titleValue });
+        const label = make("label", {}, `${key} title `); label.append(title);
+        const status = make("p", { role: "status" }, statusText);
+        const button = make("button", { type: "submit" }, "Ready");
+        form.append(label, status, button);
+        if (key === "task:alpha") {
+          const enabled = make("input", { name: "enabled", type: "checkbox" });
+          const tags = make("select", { name: "tags", multiple: true });
+          for (const [value, text] of [["one", "One"], ["two", "Two"], ["three", "Three"]]) tags.append(make("option", { value }, text));
+          const notes = make("textarea", { name: "notes" });
+          const unkeyed = make("input", { value: "Fresh transient" });
+          const details = make("details", { id: "guidance" }); details.append(make("summary", {}, "Guidance"));
+          form.append(enabled, tags, notes, unkeyed, details);
+        }
+        return form;
+      };
+
+      const alpha = root.querySelector('[data-ui-form-state-key="task:alpha"]');
+      const beta = root.querySelector('[data-ui-form-state-key="task:beta"]');
+      alpha.querySelector('[name="title"]').value = "Unsaved alpha";
+      alpha.querySelector('[name="enabled"]').checked = false;
+      alpha.querySelector('[name="tags"]').options[1].selected = true;
+      alpha.querySelector('[name="tags"]').options[0].selected = false;
+      alpha.querySelector('[name="notes"]').value = "Recent alpha notes";
+      beta.querySelector('[name="title"]').value = "Unsaved beta";
+      alpha.querySelector('[name="title"]').focus();
+      alpha.querySelector('[name="title"]').setSelectionRange(2, 8);
+
+      const work = RustKoreUI.preserveFormState(() => new Promise(resolve => setTimeout(() => {
+        root.replaceChildren(makeForm("task:beta", "Fresh beta", "Ready beta"), makeForm("task:alpha", "Fresh alpha", "Ready alpha"));
+        const freshBeta = root.querySelector('[data-ui-form-state-key="task:beta"] input[name="title"]');
+        freshBeta.value = "Latest beta edit";
+        freshBeta.dispatchEvent(new Event("input", { bubbles: true }));
+        resolve();
+      }, 0)), root);
+      await work;
+
+      const freshAlpha = root.querySelector('[data-ui-form-state-key="task:alpha"]');
+      const freshBeta = root.querySelector('[data-ui-form-state-key="task:beta"]');
+      const field = RustKoreUI.el("input", { type: "checkbox", required: true, disabled: false, checked: true, value: "safe-value", "aria-checked": false, "data-state": false });
+      const select = RustKoreUI.el("select", { multiple: true, hidden: false });
+      const option = RustKoreUI.el("option", { selected: true }, "selected");
+      check(freshAlpha.querySelector('[name="title"]').value === "Unsaved alpha", "alpha form value was not restored by its stable identity");
+      check(freshBeta.querySelector('[name="title"]').value === "Latest beta edit", "late user edit was overwritten by an older snapshot");
+      check(freshAlpha.querySelector('[name="notes"]').value === "Recent alpha notes", "textarea content was lost");
+      check(!freshAlpha.querySelector('[name="enabled"]').checked, "checkbox state was lost");
+      check([...freshAlpha.querySelector('[name="tags"]').selectedOptions].map(item => item.value).join(",") === "two,three", "multi-select values were lost");
+      check(freshAlpha.querySelector("details").open, "details open state was lost");
+      check(document.activeElement === freshAlpha.querySelector('[name="title"]'), "focused control was not restored after the async rerender");
+      check(freshAlpha.querySelector('[name="title"]').selectionStart === 2 && freshAlpha.querySelector('[name="title"]').selectionEnd === 8, "caret selection was not restored");
+      check(freshAlpha.querySelector("input:not([name])").value === "Fresh transient", "unkeyed control was restored positionally");
+      check(!freshAlpha.querySelector('button[type="submit"]').disabled, "stale disabled submit state was restored");
+      check(freshAlpha.querySelector('[role="status"]').textContent === "Ready alpha", "stale submission status was restored");
+      check(field.required && field.checked && !field.disabled && field.value === "safe-value", "boolean or form properties do not match DOM state");
+      check(field.getAttribute("aria-checked") === "false" && field.getAttribute("data-state") === "false", "ARIA/data false values were not preserved");
+      check(select.multiple && !select.hidden && option.selected, "select/option boolean state does not match DOM properties");
+
+      const commitRoot = document.createElement("div"); document.body.append(commitRoot);
+      const pendingForm = makeForm("task:committed", "Submitted draft", "Saving");
+      const pendingTitle = pendingForm.querySelector('[name="title"]'), pendingButton = pendingForm.querySelector('button[type="submit"]');
+      pendingButton.disabled = true; pendingTitle.value = "Latest submitted draft";
+      commitRoot.append(pendingForm);
+      let finishLocaleChange;
+      const localeChange = RustKoreUI.preserveFormState(() => new Promise(resolve => { finishLocaleChange = resolve; }), commitRoot);
+      const committedForm = makeForm("task:committed", "Server-confirmed value", "Saved");
+      commitRoot.replaceChildren(committedForm);
+      RustKoreUI.clearFormState(pendingForm);
+      finishLocaleChange();
+      await localeChange;
+      check(committedForm.querySelector('[name="title"]').value === "Server-confirmed value", "completed mutation was overwritten by a stale locale snapshot");
+      check(!committedForm.querySelector('button[type="submit"]').disabled, "stale submitting state was restored after a completed mutation");
+      check(committedForm.querySelector('[role="status"]').textContent === "Saved", "stale status was restored after a completed mutation");
+
+      document.querySelector("#result").textContent = "PASS — stable form identity, latest edits, entity isolation, successful async mutation, selections, focus, details and boolean attributes match the real DOM.";
+      document.body.dataset.result = "pass";
+    })().catch(error => { const result = document.querySelector("#result"); result.textContent = `FAIL — ${error.message}`; document.body.dataset.result = "fail"; });
+  </script>
+</body>
+</html>
