@@ -22,6 +22,7 @@ import architectureDisplayOrderMigration from "../migrations/0018_architecture_d
 import architectureProtocolContentMigration from "../migrations/0019_architecture_protocol_content.sql?raw";
 import architectureCommentVisibilityMigration from "../migrations/0020_architecture_comment_visibility.sql?raw";
 import architectureContextOwnershipMigration from "../migrations/0021_architecture_context_and_ownership.sql?raw";
+import architectureHistoryVisibilityMigration from "../migrations/0022_architecture_history_visibility.sql?raw";
 import roadmapCatalogFixture from "./fixtures/feature-roadmap-import.json";
 import roadmapMigrationReference from "./fixtures/feature-roadmap-migration-reference.json";
 
@@ -226,6 +227,27 @@ beforeAll(async () => {
 		{ name: "0020_architecture_comment_visibility.sql", queries: migrationQueries(architectureCommentVisibilityMigration) },
 		{ name: "0021_architecture_context_and_ownership.sql", queries: migrationQueries(architectureContextOwnershipMigration) },
 	]);
+	const migrationSentinel = "synthetic-private-history-backfill-sentinel";
+	await db.batch([
+		db.prepare("INSERT INTO architecture_decisions(id,title,problem,status,visibility,revision,created_at,updated_at,published_at) VALUES('migration-history-public-fixture','Migration history fixture','Exercise visibility backfill','discussion','public',3,20,20,20)"),
+		db.prepare("INSERT INTO architecture_history(id,entity_type,entity_id,revision,operation,snapshot_json,created_at) VALUES('migration-history-private-event','decision','migration-history-public-fixture',1,'created_private_draft',?,20)").bind(JSON.stringify({ marker: migrationSentinel })),
+		db.prepare("INSERT INTO architecture_history(id,entity_type,entity_id,revision,operation,snapshot_json,created_at) VALUES('migration-history-published-event','decision','migration-history-public-fixture',2,'published','{}',20)"),
+		db.prepare("INSERT INTO architecture_history(id,entity_type,entity_id,revision,operation,snapshot_json,created_at) VALUES('migration-history-public-edit','decision','migration-history-public-fixture',3,'edited','{}',20)"),
+		db.prepare("INSERT INTO architecture_decisions(id,title,problem,status,visibility,revision,created_at,updated_at) VALUES('migration-history-private-fixture','Private migration fixture','Exercise private visibility backfill','draft','private',2,20,20)"),
+		db.prepare("INSERT INTO architecture_history(id,entity_type,entity_id,revision,operation,snapshot_json,created_at) VALUES('migration-history-private-draft-event','decision','migration-history-private-fixture',1,'created_private_draft',?,20)").bind(JSON.stringify({ marker: migrationSentinel })),
+	]);
+	await applyD1Migrations(db, [{ name: "0022_architecture_history_visibility.sql", queries: migrationQueries(architectureHistoryVisibilityMigration) }]);
+	const migratedVisibility = await db.prepare("SELECT id,visibility FROM architecture_history WHERE id LIKE 'migration-history-%' ORDER BY id").all<any>();
+	expect(migratedVisibility.results).toEqual([
+		{ id: "migration-history-private-draft-event", visibility: "private" },
+		{ id: "migration-history-private-event", visibility: "private" },
+		{ id: "migration-history-public-edit", visibility: "public" },
+		{ id: "migration-history-published-event", visibility: "public" },
+	]);
+	await db.batch([
+		db.prepare("DELETE FROM architecture_history WHERE id LIKE 'migration-history-%'"),
+		db.prepare("DELETE FROM architecture_decisions WHERE id IN ('migration-history-public-fixture','migration-history-private-fixture')"),
+	]);
 	const collaboratorId = crypto.randomUUID(), tokenId = crypto.randomUUID();
 	adminToken = `local-admin-token-${crypto.randomUUID()}`;
 	const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(adminToken));
@@ -274,21 +296,24 @@ describe("persistent architecture workspace", () => {
 		const marker = "synthetic-private-proposal-sentinel-7f4c";
 		const publicBefore = await responseJson<any>(await request("/api/architecture/decisions", "GET"));
 		expect(publicBefore.decisions).toHaveLength(12);
-		const firstBody = { title: `Synthetic proposal ${marker}`, class: "C", problem: `Synthetic question ${marker}`, motivation: "Synthetic test content", recommendation: `Synthetic recommendation ${marker}`, evidence: [`Synthetic evidence ${marker}`], visibility: "private", elementIds: ["protocol"], alternatives: [{ title: "Synthetic alternative", advantages: [`Synthetic advantage ${marker}`], disadvantages: ["Synthetic disadvantage"], tradeoffs: ["Synthetic trade-off"] }] };
+		const firstBody = { title: `Synthetic proposal ${marker}`, class: "C", problem: `Synthetic question ${marker}`, motivation: "Synthetic test content", recommendation: `Synthetic recommendation ${marker}`, evidence: [`Synthetic evidence ${marker}`], visibility: "private", elementIds: ["protocol"], alternatives: [{ title: "Synthetic alternative", advantages: ["Synthetic advantage"], disadvantages: ["Synthetic disadvantage"], tradeoffs: ["Synthetic trade-off"] }] };
 		const noSession = await request("/api/architecture/decisions", "POST", undefined, firstBody); expect(noSession.status).toBe(403);
+		const invalidVisibility = await webRequest("/api/architecture/decisions", "POST", author.session, { title: "Invalid visibility", problem: "Must not become public", visibility: "secret" }); expect(invalidVisibility.status).toBe(400);
 		const firstResponse = await webRequest("/api/architecture/decisions", "POST", author.session, firstBody); expect(firstResponse.status).toBe(201);
 		const first = await responseJson<any>(firstResponse);
-		const secondResponse = await webRequest("/api/architecture/decisions", "POST", author.session, { title: "Second synthetic private proposal", problem: "Synthetic linked question", visibility: "private" }); expect(secondResponse.status).toBe(201);
+		const secondResponse = await webRequest("/api/architecture/decisions", "POST", author.session, { title: "Second synthetic private proposal", problem: "Synthetic linked question" }); expect(secondResponse.status).toBe(201);
 		const second = await responseJson<any>(secondResponse);
 		await db.prepare("INSERT INTO architecture_decision_links(decision_id,related_decision_id,relation) VALUES(?,?,'related')").bind(first.id, second.id).run();
 		const detailBefore = await responseJson<any>(await webRequest(`/api/architecture/decisions/${first.id}`, "GET", author.session));
 		expect(detailBefore.decision.visibility).toBe("private"); expect(detailBefore.decision.status).toBe("draft");
 		expect(detailBefore.decision.elementIds).toContain("protocol"); expect(detailBefore.decision.related.map((link: any) => link.id)).toContain(second.id);
-		expect(detailBefore.decision.alternatives[0].advantages).toContain(`Synthetic advantage ${marker}`);
+		expect(detailBefore.decision.evidence).toContain(`Synthetic evidence ${marker}`);
 		const privateComment = `Synthetic private comment ${marker}`;
 		expect((await webRequest(`/api/architecture/decisions/${first.id}/comments`, "POST", author.session, { body: privateComment })).status).toBe(201);
 		const reviewerView = await responseJson<any>(await webRequest(`/api/architecture/decisions/${first.id}`, "GET", reviewer.session));
 		expect(reviewerView.decision.comments.map((comment: any) => comment.body)).toContain(privateComment);
+		const privateHistory = await responseJson<any>(await webRequest(`/api/architecture/decisions/${first.id}/history`, "GET", author.session));
+		expect(JSON.stringify(privateHistory)).toContain(marker);
 		expect((await webRequest(`/api/architecture/decisions/${first.id}`, "GET", other.session)).status).toBe(404);
 		const publicList = await responseJson<any>(await request("/api/architecture/decisions", "GET"));
 		const publicModel = await responseJson<any>(await request("/api/architecture/model", "GET"));
@@ -297,24 +322,65 @@ describe("persistent architecture workspace", () => {
 		expect((await request(`/api/architecture/decisions/${first.id}`, "GET")).status).toBe(404);
 		expect((await request(`/api/architecture/decisions/${first.id}/history`, "GET")).status).toBe(404);
 
-		const published = await webRequest(`/api/architecture/decisions/${first.id}`, "PATCH", author.session, { expectedRevision: reviewerView.decision.revision, status: "discussion" }); expect(published.status).toBe(200);
+		const redacted = await webRequest(`/api/architecture/decisions/${first.id}`, "PATCH", author.session, { expectedRevision: reviewerView.decision.revision, title: "Synthetic proposal after review", problem: "Synthetic question without private marker", recommendation: "Synthetic recommendation without private marker", evidence: ["Synthetic evidence without private marker"] }); expect(redacted.status).toBe(200);
+		const beforePublish = await responseJson<any>(await webRequest(`/api/architecture/decisions/${first.id}`, "GET", author.session));
+		const published = await webRequest(`/api/architecture/decisions/${first.id}`, "PATCH", author.session, { expectedRevision: beforePublish.decision.revision, status: "discussion" }); expect(published.status).toBe(200);
 		const publicDetail = await responseJson<any>(await request(`/api/architecture/decisions/${first.id}`, "GET"));
 		expect(publicDetail.decision.visibility).toBe("public"); expect(publicDetail.decision.status).toBe("discussion");
 		expect(publicDetail.decision.related).toEqual([]); expect(publicDetail.decision.comments).toEqual([]);
-		expect(JSON.stringify(publicDetail)).not.toContain(privateComment);
+		expect(JSON.stringify(publicDetail)).not.toContain(privateComment); expect(JSON.stringify(publicDetail)).not.toContain(marker);
+		const publicHistory = await responseJson<any>(await request(`/api/architecture/decisions/${first.id}/history`, "GET"));
+		expect(JSON.stringify(publicHistory)).not.toContain(marker); expect(publicHistory.history.map((event: any) => event.operation)).toEqual(["published"]);
+		const authorHistoryAfterPublish = await responseJson<any>(await webRequest(`/api/architecture/decisions/${first.id}/history`, "GET", author.session));
+		const reviewerHistoryAfterPublish = await responseJson<any>(await webRequest(`/api/architecture/decisions/${first.id}/history`, "GET", reviewer.session));
+		expect(JSON.stringify(authorHistoryAfterPublish)).toContain(marker); expect(JSON.stringify(reviewerHistoryAfterPublish)).toContain(marker);
+		const unauthorizedEdit = await webRequest(`/api/architecture/decisions/${first.id}`, "PATCH", other.session, { expectedRevision: publicDetail.decision.revision, title: "Unauthorized replacement" });
+		expect(unauthorizedEdit.status).toBe(403);
 		const publicAfter = await responseJson<any>(await request("/api/architecture/decisions", "GET"));
-		expect(publicAfter.decisions).toHaveLength(13); expect(publicAfter.decisions.find((decision: any) => decision.id === first.id).commentCount).toBe(0);
+		const publicModelAfter = await responseJson<any>(await request("/api/architecture/model", "GET"));
+		expect(JSON.stringify(publicAfter)).not.toContain(marker); expect(JSON.stringify(publicModelAfter)).not.toContain(marker); expect(publicAfter.decisions).toHaveLength(13); expect(publicAfter.decisions.find((decision: any) => decision.id === first.id).commentCount).toBe(0);
 		expect(publicAfter.decisions.some((decision: any) => decision.id === second.id)).toBe(false);
 		const stillPrivate = await responseJson<any>(await webRequest(`/api/architecture/decisions/${second.id}`, "GET", author.session));
 		expect(stillPrivate.decision.visibility).toBe("private"); expect(stillPrivate.decision.status).toBe("draft");
 	});
 
+	it("rolls back an alternative and its revision when authorization expires inside the atomic write", async () => {
+		const author = await webMember("architecture-alternative-expiry");
+		const created = await responseJson<any>(await webRequest("/api/architecture/decisions", "POST", author.session, { title: "Synthetic expiring proposal", problem: "Keep alternative writes atomic", visibility: "public", alternatives: [{ title: "Existing option" }] }));
+		const path = "/api/architecture/decisions/" + created.id;
+		const decision = await responseJson<any>(await webRequest(path, "GET", author.session));
+		const session = await db.prepare("SELECT session_hash AS sessionHash FROM web_sessions WHERE collaborator_id=? ORDER BY created_at DESC LIMIT 1").bind(author.collaboratorId).first<any>();
+		const countBefore = Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_alternatives WHERE decision_id=?").bind(created.id).first<any>()).count);
+		const historyBefore = Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_history WHERE entity_type='decision' AND entity_id=?").bind(created.id).first<any>()).count);
+		const triggerSql = "CREATE TRIGGER expire_architecture_alternative_session AFTER UPDATE OF revision ON architecture_decisions WHEN OLD.id='" + created.id + "' BEGIN UPDATE web_sessions SET expires_at=0 WHERE session_hash='" + session.sessionHash + "'; END";
+		await db.prepare(triggerSql).run();
+		const failed = await webRequest(path + "/alternatives", "POST", author.session, { expectedRevision: decision.decision.revision, title: "Must roll back" });
+		await db.prepare("DROP TRIGGER expire_architecture_alternative_session").run();
+		expect(failed.status).toBe(409);
+		const after = await responseJson<any>(await webRequest(path, "GET", author.session));
+		expect(after.decision.revision).toBe(decision.decision.revision);
+		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_alternatives WHERE decision_id=?").bind(created.id).first<any>()).count)).toBe(countBefore);
+		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_history WHERE entity_type='decision' AND entity_id=?").bind(created.id).first<any>()).count)).toBe(historyBefore);
+	});
+
 	it("discusses, approves a frozen change, applies it once, and creates an existing-catalog task atomically", async () => {
-		const contributor=await webMember("architecture-proposer"),maintainer=await webMember("architecture-reviewer","Maintainers");
+		const contributor=await webMember("architecture-proposer"),discussant=await webMember("architecture-discussant"),maintainer=await webMember("architecture-reviewer","Maintainers");
 		const created=await responseJson<any>(await webRequest("/api/architecture/decisions","POST",contributor.session,{title:"Scheduler evaluation fixture",problem:"Choose an evaluation model",motivation:"Synthetic local validation",alternatives:[{title:"Hybrid",advantages:["Bounded work"],disadvantages:["More policy"],tradeoffs:["Timers plus events"]}],elementIds:["scheduler"]}));
 		const detailBefore=await responseJson<any>(await webRequest(`/api/architecture/decisions/${created.id}`,"GET",contributor.session));
 		await webRequest(`/api/architecture/decisions/${created.id}/comments`,"POST",contributor.session,{body:"We need burst and idle measurements."});
-		await webRequest(`/api/architecture/decisions/${created.id}/alternatives`,"POST",contributor.session,{expectedRevision:detailBefore.decision.revision,title:"Fixed tick",tradeoffs:["Predictable cadence"]});
+		const publication=await webRequest(`/api/architecture/decisions/${created.id}`,"PATCH",contributor.session,{expectedRevision:detailBefore.decision.revision,status:"discussion"});expect(publication.status).toBe(200);
+		const beforeAlternative=await responseJson<any>(await webRequest(`/api/architecture/decisions/${created.id}`,"GET",contributor.session));
+		const historyBeforeAlternative=await db.prepare("SELECT COUNT(*) AS count FROM architecture_history WHERE entity_type='decision' AND entity_id=?").bind(created.id).first<any>();
+		const addAlternative=await webRequest(`/api/architecture/decisions/${created.id}/alternatives`,"POST",discussant.session,{expectedRevision:beforeAlternative.decision.revision,title:"Fixed tick",advantages:["Predictable cadence"]});
+		expect(addAlternative.status).toBe(201);
+		const addedAlternative=await responseJson<any>(addAlternative);
+		expect(addedAlternative.revision).toBe(beforeAlternative.decision.revision+1);
+		const afterAlternative=await responseJson<any>(await webRequest(`/api/architecture/decisions/${created.id}`,"GET",contributor.session));
+		expect(afterAlternative.decision.revision).toBe(addedAlternative.revision);
+		expect(afterAlternative.decision.alternatives.some((entry:any)=>entry.id===addedAlternative.id&&entry.name==="Fixed tick")).toBe(true);
+		const historyAfterAlternative=await db.prepare("SELECT COUNT(*) AS count,MAX(actor_id) AS actorId FROM architecture_history WHERE entity_type='decision' AND entity_id=? AND operation='alternative_added'").bind(created.id).first<any>();
+		expect(Number(historyAfterAlternative.count)).toBe(1);expect(historyAfterAlternative.actorId).toBe(discussant.collaboratorId);
+		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_history WHERE entity_type='decision' AND entity_id=?").bind(created.id).first<any>()).count)).toBe(Number(historyBeforeAlternative.count)+1);
 		const detail=await responseJson<any>(await webRequest(`/api/architecture/decisions/${created.id}`,"GET",maintainer.session));
 		const alternative=detail.decision.alternatives.find((entry:any)=>entry.name==="Hybrid");
 		const denied=await webRequest(`/api/architecture/decisions/${created.id}/approve`,"POST",contributor.session,{expectedRevision:detail.decision.revision,alternativeId:alternative.id,conclusion:"Not authorized",changes:{elements:[],relationships:[]}});expect(denied.status).toBe(403);
@@ -328,26 +394,144 @@ describe("persistent architecture workspace", () => {
 		const history=await responseJson<any>(await webRequest(`/api/architecture/decisions/${created.id}/history`,"GET",maintainer.session));expect(history.history.some((event:any)=>event.operation==="approved")).toBe(true);
 	});
 
+	it("validates approved change sets and rolls back when an operation affects zero rows", async () => {
+		const contributor = await webMember("architecture-change-set-author"), maintainer = await webMember("architecture-change-set-reviewer", "Maintainers");
+		const approveChanges = async (title: string, changes: any, expectedStatus = 200) => {
+			const created = await responseJson<any>(await webRequest("/api/architecture/decisions", "POST", contributor.session, { title, problem: "Validate a synthetic approved change set", visibility: "public", alternatives: [{ title: "Validated option" }] }));
+			const path = "/api/architecture/decisions/" + created.id, detail = await responseJson<any>(await webRequest(path, "GET", contributor.session));
+			const approval = await webRequest(path + "/approve", "POST", maintainer.session, { expectedRevision: detail.decision.revision, alternativeId: detail.decision.alternatives[0].id, conclusion: "Approved for local validation only.", changes });
+			expect(approval.status).toBe(expectedStatus);
+			return { path, detail: await responseJson<any>(await webRequest(path, "GET", maintainer.session)) };
+		};
+		const scheduler = await db.prepare("SELECT revision FROM architecture_elements WHERE id='scheduler'").first<any>();
+		const navigation = await db.prepare("SELECT revision FROM architecture_elements WHERE id='navigation'").first<any>();
+		const navigationRelations = await db.prepare("SELECT id,revision FROM architecture_relationships WHERE archived_at IS NULL AND (source_id='navigation' OR target_id='navigation')").all<any>();
+		const invalidSets = [
+			{ name: "missing parent", changes: { elements: [{ op: "add", element: { id: "architecture-missing-parent", name: "Missing parent", type: "component" } }], relationships: [] } },
+			{ name: "wrong hierarchy", changes: { elements: [{ op: "add", element: { id: "architecture-wrong-parent", name: "Wrong parent", type: "container", parentId: "scheduler" } }], relationships: [] } },
+			{ name: "ignored field", changes: { elements: [{ op: "update", id: "scheduler", revision: scheduler.revision, patch: { parentId: "cli-container" } }], relationships: [] } },
+			{ name: "repeated entity operation", changes: { elements: [{ op: "update", id: "scheduler", revision: scheduler.revision, patch: { name: "First change" } }, { op: "update", id: "scheduler", revision: scheduler.revision, patch: { description: "Second change" } }], relationships: [] } },
+			{ name: "relationship to archived endpoint", changes: { elements: [{ op: "archive", id: "navigation", revision: navigation.revision }], relationships: [...navigationRelations.results.map((entry: any) => ({ op: "archive", id: entry.id, revision: entry.revision })), { op: "add", relationship: { id: "architecture-to-archived-endpoint", sourceId: "scheduler", targetId: "navigation", kind: "dependency", purpose: "Invalid resulting-model endpoint" } }] } },
+		];
+		for (const entry of invalidSets) {
+			const rejected = await approveChanges("Synthetic validation: " + entry.name, entry.changes, 400);
+			expect(rejected.detail.decision.workflowStatus).toBe("discussion");
+			expect(await db.prepare("SELECT decision_id FROM architecture_changes WHERE decision_id=?").bind(rejected.detail.decision.id).first<any>()).toBeNull();
+		}
+		const corrupted = await approveChanges("Synthetic validation: corrupted persisted set", { elements: [], relationships: [] });
+		await db.prepare("UPDATE architecture_changes SET changes_json=? WHERE decision_id=?").bind(JSON.stringify({ elements: [{ op: "add", element: { id: "architecture-corrupted-parent", name: "Corrupted parent", type: "component" } }], relationships: [] }), corrupted.detail.decision.id).run();
+		const corruptedApply = await webRequest(corrupted.path + "/apply", "POST", maintainer.session, { expectedModelRevision: corrupted.detail.decision.expectedModelRevision });
+		expect(corruptedApply.status).toBe(409);
+		expect((await db.prepare("SELECT applied_at FROM architecture_changes WHERE decision_id=?").bind(corrupted.detail.decision.id).first<any>()).applied_at).toBeNull();
+
+		const approved = await approveChanges("Synthetic validation: zero-row operation", { elements: [{ op: "update", id: "scheduler", revision: scheduler.revision, patch: { name: "Trigger ignored update" } }], relationships: [] });
+		const schedulerBefore = await db.prepare("SELECT name,revision FROM architecture_elements WHERE id='scheduler'").first<any>();
+		const historyBefore = Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_history WHERE entity_type='element' AND entity_id='scheduler'").first<any>()).count);
+		const modelRevisionBefore = Number((await db.prepare("SELECT next_value FROM architecture_sequences WHERE name='model_revision'").first<any>()).next_value) - 1;
+		await db.prepare("CREATE TRIGGER ignore_zero_row_architecture_update BEFORE UPDATE ON architecture_elements WHEN OLD.id='scheduler' AND NEW.name='Trigger ignored update' BEGIN SELECT RAISE(IGNORE); END").run();
+		const result = await webRequest(approved.path + "/apply", "POST", maintainer.session, { expectedModelRevision: approved.detail.decision.expectedModelRevision });
+		await db.prepare("DROP TRIGGER ignore_zero_row_architecture_update").run();
+		expect(result.status).toBe(409);
+		expect(await db.prepare("SELECT name,revision FROM architecture_elements WHERE id='scheduler'").first<any>()).toEqual(schedulerBefore);
+		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_history WHERE entity_type='element' AND entity_id='scheduler'").first<any>()).count)).toBe(historyBefore);
+		expect(Number((await db.prepare("SELECT next_value FROM architecture_sequences WHERE name='model_revision'").first<any>()).next_value) - 1).toBe(modelRevisionBefore);
+		expect((await db.prepare("SELECT applied_at FROM architecture_changes WHERE decision_id=?").bind(approved.detail.decision.id).first<any>()).applied_at).toBeNull();
+		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_apply_assertions WHERE decision_id=?").bind(approved.detail.decision.id).first<any>())?.count ?? 0)).toBe(0);
+	});
+
 	it("rejects stale proposal revisions and prevents Release Managers from architectural review", async () => {
 		const contributor=await webMember("architecture-concurrency-author"),release=await webMember("architecture-release-only","Developers");organizationTeams.set("architecture-release-only",new Set(["Release Managers"]));
 		const created=await responseJson<any>(await webRequest("/api/architecture/decisions","POST",contributor.session,{title:"Concurrent proposal",problem:"Avoid silent edits",alternatives:[{title:"Option"}]}));
 		const detail=await responseJson<any>(await webRequest(`/api/architecture/decisions/${created.id}`,"GET",contributor.session)),revision=detail.decision.revision;
+		const historyBefore=Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_history WHERE entity_type='decision' AND entity_id=?").bind(created.id).first<any>()).count);
+		const modelRevisionBefore=Number((await db.prepare("SELECT next_value FROM architecture_sequences WHERE name='model_revision'").first<any>()).next_value)-1;
 		const results=await Promise.all([webRequest(`/api/architecture/decisions/${created.id}`,"PATCH",contributor.session,{expectedRevision:revision,title:"First concurrent edit"}),webRequest(`/api/architecture/decisions/${created.id}`,"PATCH",contributor.session,{expectedRevision:revision,title:"Second concurrent edit"})]);
 		expect(results.map(result=>result.status).sort()).toEqual([200,409]);
 		const after=await responseJson<any>(await webRequest(`/api/architecture/decisions/${created.id}`,"GET",contributor.session));
+		const winningTitle=results[0].status===200?"First concurrent edit":"Second concurrent edit";
+		expect(after.decision.title).toBe(winningTitle);
+		const winningHistory=await db.prepare("SELECT actor_id AS actorId,revision FROM architecture_history WHERE entity_type='decision' AND entity_id=? AND operation='edited'").bind(created.id).all<any>();
+		expect(winningHistory.results).toHaveLength(1);expect(winningHistory.results[0].actorId).toBe(contributor.collaboratorId);expect(Number(winningHistory.results[0].revision)).toBe(revision+1);
+		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_history WHERE entity_type='decision' AND entity_id=?").bind(created.id).first<any>()).count)).toBe(historyBefore+1);
+		expect(Number((await db.prepare("SELECT next_value FROM architecture_sequences WHERE name='model_revision'").first<any>()).next_value)-1).toBe(modelRevisionBefore);
 		const alternative=after.decision.alternatives[0],forbidden=await webRequest(`/api/architecture/decisions/${created.id}/approve`,"POST",release.session,{expectedRevision:after.decision.revision,alternativeId:alternative.id,conclusion:"Should be denied",changes:{elements:[],relationships:[]}});expect(forbidden.status).toBe(403);
 	});
 
-	it("preserves supersession as a linked review outcome", async () => {
-		const contributor=await webMember("architecture-supersession-author"),maintainer=await webMember("architecture-supersession-reviewer","Maintainers");
-		const created=await responseJson<any>(await webRequest("/api/architecture/decisions","POST",contributor.session,{title:"Superseded synthetic decision",problem:"Exercise successor history",alternatives:[{title:"Retired approach"}]}));
-		const detail=await responseJson<any>(await webRequest(`/api/architecture/decisions/${created.id}`,"GET",maintainer.session));
-		const result=await webRequest(`/api/architecture/decisions/${created.id}/resolve`,"POST",maintainer.session,{expectedRevision:detail.decision.revision,status:"superseded",supersededBy:"D06",conclusion:"A later public decision owns this question."});
-		expect(result.status).toBe(200);
-		const history=await responseJson<any>(await webRequest(`/api/architecture/decisions/${created.id}/history`,"GET",maintainer.session));
-		expect(history.history.some((entry:any)=>entry.operation==="superseded"&&entry.snapshot.supersededBy==="D06")).toBe(true);
+	it("records history and model revisions only for the mutation that wins a concurrent write", async () => {
+		const first = await webMember("architecture-race-first", "Maintainers"), second = await webMember("architecture-race-second", "Maintainers");
+		const modelRevision = async () => Number((await db.prepare("SELECT next_value FROM architecture_sequences WHERE name='model_revision'").first<any>()).next_value) - 1;
+		const elementResponse = await webRequest("/api/architecture/elements", "POST", first.session, { id: "architecture-race-component", name: "Race component", type: "component", parentId: "cli-container" });
+		expect(elementResponse.status).toBe(201);
+		const elementModelRevision = await modelRevision();
+		const elementHistoryBefore = Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_history WHERE entity_type='element' AND entity_id='architecture-race-component'").first<any>()).count);
+		const elementEdits = [{ actor: first, description: "First writer wins." }, { actor: second, description: "Second writer wins." }];
+		const elementResults = await Promise.all(elementEdits.map(({ actor, description }) => webRequest("/api/architecture/elements/architecture-race-component", "PATCH", actor.session, { expectedRevision: 1, description })));
+		expect(elementResults.map((result) => result.status).sort()).toEqual([200, 409]);
+		const elementWinner = elementEdits[elementResults.findIndex((result) => result.status === 200)];
+		const element = await db.prepare("SELECT description,revision FROM architecture_elements WHERE id='architecture-race-component'").first<any>();
+		expect(element).toMatchObject({ description: elementWinner.description, revision: 2 });
+		const elementHistory = await db.prepare("SELECT actor_id AS actorId FROM architecture_history WHERE entity_type='element' AND entity_id='architecture-race-component' AND revision=2").all<any>();
+		expect(elementHistory.results).toHaveLength(1); expect(elementHistory.results[0].actorId).toBe(elementWinner.actor.collaboratorId);
+		expect(await modelRevision()).toBe(elementModelRevision + 1);
+		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_history WHERE entity_type='element' AND entity_id='architecture-race-component'").first<any>()).count)).toBe(elementHistoryBefore + 1);
+
+		const relationCreated = await webRequest("/api/architecture/relationships", "POST", first.session, { id: "architecture-race-relation", sourceId: "scheduler", targetId: "architecture-race-component", kind: "dependency", purpose: "Concurrent relation fixture" });
+		expect(relationCreated.status).toBe(201);
+		const relationModelRevision = await modelRevision();
+		const relationEdits = [{ actor: first, purpose: "First relationship writer." }, { actor: second, purpose: "Second relationship writer." }];
+		const relationResults = await Promise.all(relationEdits.map(({ actor, purpose }) => webRequest("/api/architecture/relationships/architecture-race-relation", "PATCH", actor.session, { expectedRevision: 1, purpose })));
+		expect(relationResults.map((result) => result.status).sort()).toEqual([200, 409]);
+		const relationWinner = relationEdits[relationResults.findIndex((result) => result.status === 200)];
+		const relation = await db.prepare("SELECT purpose,revision FROM architecture_relationships WHERE id='architecture-race-relation'").first<any>();
+		expect(relation).toMatchObject({ purpose: relationWinner.purpose, revision: 2 });
+		const relationHistory = await db.prepare("SELECT actor_id AS actorId FROM architecture_history WHERE entity_type='relationship' AND entity_id='architecture-race-relation' AND revision=2").all<any>();
+		expect(relationHistory.results).toHaveLength(1); expect(relationHistory.results[0].actorId).toBe(relationWinner.actor.collaboratorId);
+		expect(await modelRevision()).toBe(relationModelRevision + 1);
+
+		const elementRevision = Number(element.revision);
+		await db.prepare("CREATE TRIGGER force_evidence_revision_conflict AFTER INSERT ON architecture_evidence WHEN NEW.element_id='architecture-race-component' BEGIN UPDATE architecture_elements SET revision=revision+1 WHERE id=NEW.element_id; END").run();
+		const evidenceHistoryBefore = Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_history WHERE entity_type='element' AND entity_id='architecture-race-component'").first<any>()).count);
+		const evidenceCountBefore = Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_evidence WHERE element_id='architecture-race-component'").first<any>()).count);
+		const evidenceModelRevision = await modelRevision();
+		const failedEvidence = await webRequest("/api/architecture/elements/architecture-race-component/evidence", "POST", first.session, { label: "Synthetic raced evidence", url: "https://example.invalid/race", implementationState: "implemented" });
+		await db.prepare("DROP TRIGGER force_evidence_revision_conflict").run();
+		expect(failedEvidence.status).toBe(409);
+		expect(Number((await db.prepare("SELECT revision FROM architecture_elements WHERE id='architecture-race-component'").first<any>()).revision)).toBe(elementRevision);
+		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_evidence WHERE element_id='architecture-race-component'").first<any>()).count)).toBe(evidenceCountBefore);
+		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_history WHERE entity_type='element' AND entity_id='architecture-race-component'").first<any>()).count)).toBe(evidenceHistoryBefore);
+		expect(await modelRevision()).toBe(evidenceModelRevision);
 	});
 
+	it("supersedes an approved decision without changing its approved snapshot or applied work", async () => {
+		const contributor = await webMember("architecture-supersession-author"), maintainer = await webMember("architecture-supersession-reviewer", "Maintainers");
+		const created = await responseJson<any>(await webRequest("/api/architecture/decisions", "POST", contributor.session, { title: "Approved synthetic decision", problem: "Exercise successor history", visibility: "public", alternatives: [{ title: "Retained approved approach" }] }));
+		const decisionPath = "/api/architecture/decisions/" + created.id;
+		const discussion = await responseJson<any>(await webRequest(decisionPath, "GET", contributor.session));
+		const alternative = discussion.decision.alternatives[0];
+		const approval = await webRequest(decisionPath + "/approve", "POST", maintainer.session, { expectedRevision: discussion.decision.revision, alternativeId: alternative.id, conclusion: "Keep this approved conclusion immutable.", changes: { elements: [], relationships: [] } });
+		expect(approval.status).toBe(200);
+		const approved = await responseJson<any>(await webRequest(decisionPath, "GET", maintainer.session));
+		const snapshot = approved.decision.frozen_snapshot_json, hash = approved.decision.content_hash, conclusion = approved.decision.conclusion;
+		const applied = await webRequest(decisionPath + "/apply", "POST", maintainer.session, { expectedModelRevision: approved.decision.expectedModelRevision });
+		expect(applied.status).toBe(200);
+		const task = await webRequest(decisionPath + "/task", "POST", maintainer.session, { title: "Preserved synthetic work", description: "Keep linked after supersession", acceptanceCriteria: "The approved work remains associated." });
+		expect(task.status).toBe(201);
+		const before = await db.prepare("SELECT applied_at AS appliedAt,applied_by AS appliedBy FROM architecture_changes WHERE decision_id=?").bind(created.id).first<any>();
+		const workBefore = await db.prepare("SELECT COUNT(*) AS count FROM architecture_work_links WHERE decision_id=?").bind(created.id).first<any>();
+		const modelRevisionBefore = Number((await db.prepare("SELECT next_value FROM architecture_sequences WHERE name='model_revision'").first<any>()).next_value) - 1;
+		const result = await webRequest(decisionPath + "/resolve", "POST", maintainer.session, { expectedRevision: approved.decision.revision, status: "superseded", supersededBy: "D06", conclusion: "A later public decision now carries this question." });
+		expect(result.status).toBe(200);
+		const after = await responseJson<any>(await webRequest(decisionPath, "GET", maintainer.session));
+		expect(after.decision.workflowStatus).toBe("superseded"); expect(after.decision.superseded_by).toBe("D06");
+		expect(after.decision.frozen_snapshot_json).toBe(snapshot); expect(after.decision.content_hash).toBe(hash); expect(after.decision.conclusion).toBe(conclusion);
+		expect(await db.prepare("SELECT applied_at AS appliedAt,applied_by AS appliedBy FROM architecture_changes WHERE decision_id=?").bind(created.id).first<any>()).toEqual(before);
+		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_work_links WHERE decision_id=?").bind(created.id).first<any>()).count)).toBe(Number(workBefore.count));
+		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_decision_links WHERE decision_id='D06' AND related_decision_id=? AND relation='supersedes'").bind(created.id).first<any>()).count)).toBe(1);
+		expect(Number((await db.prepare("SELECT next_value FROM architecture_sequences WHERE name='model_revision'").first<any>()).next_value) - 1).toBe(modelRevisionBefore);
+		const history = await responseJson<any>(await webRequest(decisionPath + "/history", "GET", maintainer.session));
+		expect(history.history.some((entry: any) => entry.operation === "approved" && entry.snapshot.conclusion === conclusion)).toBe(true);
+		expect(history.history.some((entry: any) => entry.operation === "superseded" && entry.snapshot.supersededBy === "D06" && entry.snapshot.retainedApprovalHash === hash)).toBe(true);
+	});
 	it("validates element and relationship lifecycle, evidence, and links to existing work", async () => {
 		const maintainer = await webMember("architecture-model-maintainer", "Maintainers");
 		const created = await webRequest("/api/architecture/elements", "POST", maintainer.session, { id:"architecture-lifecycle-component", name:"Lifecycle fixture", type:"component", parentId:"cli-container", responsibilities:["Validate persistent edits."] });
