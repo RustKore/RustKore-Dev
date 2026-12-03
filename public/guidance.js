@@ -425,10 +425,25 @@ function installLocalizedInlineHelp() {
 			let fieldContainer = field.closest(".admin-field-group");
 			let labelNode = wrappingLabel?.querySelector(":scope > span:not(.field-help)") || fieldContainer?.querySelector(":scope > .admin-field-label") || field.closest(".guidance-field")?.querySelector(".guidance-field-label");
 			if (wrappingLabel) {
+				const originalAttributes = [...wrappingLabel.attributes];
 				fieldContainer = el("div", `guidance-field ${wrappingLabel.className}`.trim());
 				wrappingLabel.replaceWith(fieldContainer);
 				for (const child of [...wrappingLabel.childNodes]) fieldContainer.append(child);
 				labelNode = fieldContainer.querySelector(":scope > span:not(.field-help)");
+				if (!labelNode) {
+					const textNodes = [...fieldContainer.childNodes].filter((node) => node.nodeType === Node.TEXT_NODE);
+					const labelText = textNodes.map((node) => node.textContent.trim()).filter(Boolean).join(" ");
+					for (const node of textNodes) node.remove();
+					if (labelText) {
+						labelNode = el("label", "guidance-field-label", labelText);
+						for (const attribute of originalAttributes) {
+							if (attribute.name !== "class" && attribute.name !== "for") labelNode.setAttribute(attribute.name, attribute.value);
+						}
+						if (!field.id) field.id = `guidance-field-${++generatedFieldId}`;
+						labelNode.htmlFor = field.id;
+						fieldContainer.insertBefore(labelNode, field);
+					}
+				}
 			} else if (!fieldContainer) {
 				fieldContainer = el("div", "guidance-field");
 				const host = field.parentElement;
@@ -449,11 +464,16 @@ function installLocalizedInlineHelp() {
 				if (!field.id) field.id = `guidance-field-${id.replace(/[^a-z0-9-]/gi, "-")}`;
 				labelNode.htmlFor = field.id;
 			}
+			if (!labelNode && field.getAttribute("role") !== "group") continue;
 			let heading = fieldContainer.querySelector(":scope > .guidance-field-heading");
 			if (!heading) {
 				heading = el("div", "guidance-field-heading");
 				if (labelNode?.parentElement === fieldContainer) heading.append(labelNode);
 				fieldContainer.prepend(heading);
+			}
+			if (labelNode?.classList.contains("sr-only")) {
+				fieldContainer.classList.add("guidance-field--unlabelled");
+				heading.classList.add("guidance-field-heading--overlay");
 			}
 			const details = el("details", "guidance-hint"); details.dataset.guidanceHint = id;
 			const summary = el("summary", "guidance-hint-trigger"); summary.setAttribute("aria-label", text.shortHelp); summary.setAttribute("title", text.shortHelp);

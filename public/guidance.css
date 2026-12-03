@@ -147,17 +147,25 @@
 @media (prefers-reduced-motion: reduce) {
 	.guidance-dialog *, .guidance-open-button { scroll-behavior: auto; transition: none !important; animation: none !important; }
 }
-.guidance-field { display: grid; min-width: 0; gap: 6px; }
+.guidance-field { position: relative; display: grid; min-width: 0; gap: 6px; }
 .guidance-field-heading { position: relative; display: flex; min-width: 0; align-items: center; min-height: 1.4em; padding-right: 40px; }
-.guidance-field-label, .guidance-field-heading > .admin-field-label { min-width: 0; margin: 0; color: var(--muted); font-size: 11px; line-height: 1.35; }
+.guidance-field-heading--overlay { position: absolute; z-index: 2; top: 50%; right: 32px; width: 44px; height: 44px; min-height: 0; padding: 0; transform: translateY(-50%); pointer-events: none; }
+.guidance-field-heading--overlay .guidance-hint { top: 0; right: 0; transform: none; pointer-events: auto; }
+.guidance-field-heading--overlay .guidance-hint-content { right: 0; left: auto; }
+.guidance-field--unlabelled > select { padding-right: 90px; }
+.guidance-field-label, .guidance-field-heading > .admin-field-label { min-width: 0; margin: 0; color: var(--muted); font-size: inherit; line-height: 1.35; }
 .guidance-field > .field-help { display: block; margin-top: -1px; }
+.roadmap-filters .guidance-field { gap: 6px; color: var(--muted); font-size: 12px; }
+.admin-task-form .guidance-field, .task-edit-form .guidance-field { font-size: 13px; }
 .guidance-hint { position: absolute; top: 50%; right: 0; display: inline-flex; margin: 0; transform: translateY(-50%); }
-.guidance-hint-trigger { display: inline-grid; width: 44px; height: 44px; flex: none; place-items: center; border: 1px solid transparent; border-radius: var(--radius); background: transparent; color: var(--accent-soft); cursor: pointer; list-style: none; }
+.guidance-hint-trigger { display: inline-grid; width: 44px; height: 44px; flex: none; place-items: center; border: 0; border-radius: 0; background: transparent; color: var(--accent-soft); cursor: pointer; list-style: none; }
 .guidance-hint-trigger::-webkit-details-marker { display: none; }
 .guidance-hint-trigger::marker { content: ""; }
 details.guidance-hint > .guidance-hint-trigger::before { display: none; }
-.guidance-hint-trigger svg { width: 15px; height: 15px; fill: currentColor; }
-.guidance-hint[open] > .guidance-hint-trigger, .guidance-hint-trigger:hover, .guidance-hint-trigger:focus-visible { border-color: var(--accent); background: #c6744612; }
+.guidance-hint-trigger svg { width: 15px; height: 15px; border-radius: 50%; fill: currentColor; }
+.guidance-hint-trigger:hover svg, .guidance-hint[open] > .guidance-hint-trigger svg { background: #c6744612; }
+.guidance-hint-trigger:focus-visible { outline: none; }
+.guidance-hint-trigger:focus-visible svg { outline: 2px solid var(--accent); outline-offset: 4px; }
 .guidance-hint-content { position: absolute; z-index: 12; top: calc(100% + 6px); left: 0; width: min(22rem, calc(100vw - 48px)); padding: 11px 13px; border: 1px solid var(--line-strong); border-left: 2px solid var(--accent); background: var(--elevated); color: var(--text); box-shadow: 0 12px 30px #0008; }
 .guidance-hint-content p { margin: 0 0 6px; font-size: 12px; line-height: 1.55; }
 .guidance-situation-copy { margin: 0 0 10px; color: var(--muted); font-size: 12px; line-height: 1.5; }
