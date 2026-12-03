@@ -301,9 +301,9 @@ input::placeholder, textarea::placeholder { color: #7c828a; opacity: 1; }
 .get-started-section { padding-bottom: 8px; }
 .onboarding-grid { display: grid; grid-template-columns: minmax(250px, .85fr) minmax(0, 1.15fr); gap: 12px; align-items: start; }
 .onboarding-steps { display: grid; gap: 0; margin: 0; padding: 0; counter-reset: step; list-style: none; border: 1px solid var(--line); background: var(--surface); }
-.onboarding-steps li { display: grid; grid-template-columns: 28px 1fr; gap: 0 10px; padding: 13px; border-bottom: 1px solid var(--line); counter-increment: step; }
-.onboarding-steps li:last-child { border-bottom: 0; }
-.onboarding-steps li::before { grid-row: span 2; color: var(--accent-soft); content: counter(step, decimal-leading-zero); font: 11px ui-monospace, monospace; padding-top: 3px; }
+.onboarding-steps > li { display: grid; grid-template-columns: 28px 1fr; gap: 0 10px; padding: 13px; border-bottom: 1px solid var(--line); counter-increment: step; }
+.onboarding-steps > li:last-child { border-bottom: 0; }
+.onboarding-steps > li::before { grid-row: span 2; color: var(--accent-soft); content: counter(step, decimal-leading-zero); font: 11px ui-monospace, monospace; padding-top: 3px; }
 .onboarding-steps strong { font-size: 13px; font-weight: 590; }
 .onboarding-steps span { color: var(--muted); font-size: 12px; }
 .connect-card { min-width: 0; border: 1px solid var(--line); background: var(--surface); }

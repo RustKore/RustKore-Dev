@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { articles, byId, categories, domainLoaders } from "../public/guidance/catalog.mjs";
+import { articles, byId, categories, domainLoaders, searchArticles } from "../public/guidance/catalog.mjs";
 import indexHtml from "../public/index.html?raw";
 import roadmapHtml from "../public/roadmap.html?raw";
 import architectureHtml from "../public/architecture.html?raw";
@@ -14,6 +14,12 @@ const routeTargets = new Set([
 ]);
 
 describe("guidance catalog", () => {
+	it("searches both locales, aliases, and accent-insensitive text", () => {
+		expect(searchArticles("decision classes").map(item => item.id)).toContain("architecture.classes");
+		expect(searchArticles("decisao").map(item => item.id)).toContain("architecture.classes");
+		expect(searchArticles("pré-requisito").map(item => item.id)).toContain("tasks.dependencies");
+		expect(searchArticles("prerequisite").map(item => item.id)).toContain("tasks.dependencies");
+	});
 	it("uses unique stable IDs, existing categories, and valid cross-references", () => {
 		const ids = articles.map((article) => article.id);
 		expect(new Set(ids).size).toBe(ids.length);

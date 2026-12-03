@@ -1,4 +1,5 @@
-import { articles, byId, categories, domainLoaders } from "/guidance/catalog.mjs";
+import { articles, byId, categories, domainLoaders, searchArticles } from "/guidance/catalog.mjs";
+import { closeHelpForInternalRoute, createRequestGate } from "/guidance/request-gate.mjs";
 
 const i18n = window.RustKoreI18n;
 if (!i18n) await new Promise((resolve) => document.addEventListener("DOMContentLoaded", resolve, { once: true }));
@@ -6,12 +7,13 @@ const translations = window.RustKoreI18n;
 const locale = () => translations.locale === "pt-BR" ? "pt-BR" : "en";
 const copy = (value, lang = locale()) => value?.[lang] ?? value?.en ?? "";
 const labels = {
-	en: { open: "Knowledge and help", close: "Close help", search: "Search help", searchPlaceholder: "Try “heartbeat” or “lease”", categories: "Topics", results: "Matching topics", empty: "No topics match. Try another term.", back: "Back", copy: "Copy example", copied: "Copied", copyError: "Could not copy. Select and copy the text.", why: "About this", steps: "What to do", example: "Example", issues: "Common problems", related: "Related topics", references: "Sources checked", area: "Open related area", permalink: "Copy topic link", sourceNote: "Operational details were checked against the linked platform source. Client setup was checked against the linked official documentation; instructions are not a live connection test.", title: "Knowledge and help", intro: "Short answers for the work in this platform.", situation: "For your current page" },
-	"pt-BR": { open: "Conhecimento e ajuda", close: "Fechar ajuda", search: "Pesquisar ajuda", searchPlaceholder: "Tente “heartbeat” ou “reserva”", categories: "Assuntos", results: "Assuntos encontrados", empty: "Nenhum assunto corresponde. Tente outro termo.", back: "Voltar", copy: "Copiar exemplo", copied: "Copiado", copyError: "Não foi possível copiar. Selecione e copie o texto.", why: "Sobre o assunto", steps: "O que fazer", example: "Exemplo", issues: "Problemas comuns", related: "Assuntos relacionados", references: "Fontes consultadas", area: "Abrir área relacionada", permalink: "Copiar link do assunto", sourceNote: "Os detalhes operacionais foram conferidos na fonte da plataforma. As instruções dos clientes foram conferidas na documentação oficial indicada; isso não comprova uma conexão real.", title: "Conhecimento e ajuda", intro: "Explicações breves para as atividades da plataforma.", situation: "Para a página atual" },
+	en: { open: "Knowledge and help", close: "Close help", search: "Search help", searchPlaceholder: "Try “heartbeat” or “lease”", categories: "Topics", results: "Matching topics", empty: "No topics match. Try another term.", back: "Back to results", copy: "Copy example", copied: "Copied", copyError: "Could not copy. Select and copy the text.", why: "About this", steps: "What to do", example: "Example", issues: "Common problems", related: "Related topics", references: "Sources checked", area: "Open related area", permalink: "Copy topic link", sourceNote: "Operational details were checked against the linked platform source. Client setup was checked against the linked official documentation; instructions are not a live connection test.", title: "Knowledge and help", intro: "Short answers for the work in this platform.", situation: "For your current page", loading: "Loading topic…", loadError: "This topic could not be loaded.", retry: "Retry", shortHelp: "Quick help", learnMore: "Open full topic", errorDetail: "Details", visitor: "You are browsing as a visitor. Sign in to see collaborator-specific reservations, submissions, and credentials.", collaborator: "Signed in as a collaborator.", noCredential: "No active MCP credential is listed. The app has not checked an agent connection.", credential: "An active MCP credential is listed; client connection has not been verified here.", reservation: "The account view lists an active reservation. This does not prove an agent is working now.", pending: "The account view lists a submission awaiting review.", approved: "The account view lists approved work that has not yet been recorded as integrated.", contextUnknown: "Account activity could not be confirmed; unavailable data is not evidence that there is no activity.", activityUnknown: "Reservation and submission details are unavailable, so this view cannot confirm whether either is present.", contextLoading: "Checking the existing account session…" },
+	"pt-BR": { open: "Conhecimento e ajuda", close: "Fechar ajuda", search: "Pesquisar ajuda", searchPlaceholder: "Tente “heartbeat” ou “reserva”", categories: "Assuntos", results: "Assuntos encontrados", empty: "Nenhum assunto corresponde. Tente outro termo.", back: "Voltar aos assuntos", copy: "Copiar exemplo", copied: "Copiado", copyError: "Não foi possível copiar. Selecione e copie o texto.", why: "Sobre o assunto", steps: "O que fazer", example: "Exemplo", issues: "Problemas comuns", related: "Assuntos relacionados", references: "Fontes consultadas", area: "Abrir área relacionada", permalink: "Copiar link do assunto", sourceNote: "Os detalhes operacionais foram conferidos na fonte da plataforma. As instruções dos clientes foram conferidas na documentação oficial indicada; isso não comprova uma conexão real.", title: "Conhecimento e ajuda", intro: "Explicações breves para as atividades da plataforma.", situation: "Para a página atual", loading: "Carregando assunto…", loadError: "Não foi possível carregar este assunto.", retry: "Tentar novamente", shortHelp: "Ajuda rápida", learnMore: "Abrir assunto completo", errorDetail: "Detalhes", visitor: "Você está navegando como visitante. Entre para consultar reservas, submissões e credenciais da conta.", collaborator: "Sessão de colaborador autenticada.", noCredential: "Nenhuma credencial MCP ativa consta na conta. O app não verificou a conexão de um agente.", credential: "Há uma credencial MCP ativa; a conexão do cliente não foi verificada aqui.", reservation: "A conta lista uma reserva ativa. Isso não comprova que um agente esteja trabalhando agora.", pending: "A conta lista uma submissão aguardando revisão.", approved: "A conta lista trabalho aprovado que ainda não foi registrado como integrado.", contextUnknown: "Não foi possível confirmar a atividade da conta; dados indisponíveis não comprovam ausência de atividade.", activityUnknown: "Os detalhes de reservas e submissões não estão disponíveis; esta tela não consegue confirmar se há alguma.", contextLoading: "Consultando a sessão de conta já disponível…" },
 };
 let text = labels[locale()];
 let selectedCategory = "";
 let selectedTopic = "";
+let selectedClientTopic = "";
 let previousTopics = [];
 let returnFocus = null;
 const loadedDomains = new Map();
@@ -75,19 +77,18 @@ function refreshLabels() {
 	if (selectedTopic) void showTopic(selectedTopic, topicView);
 	else renderResults();
 	for (const details of document.querySelectorAll("details[data-guidance-inline][open]")) void showTopic(details.dataset.guidanceInline, details.querySelector("[data-guidance-content]"));
+	if (selectedClientTopic) void showTopic(selectedClientTopic, document.querySelector("[data-guidance-client-content]"));
+	for (const hint of document.querySelectorAll("details[data-guidance-hint][open]")) void renderShortHelp(hint.dataset.guidanceHint, hint.querySelector(".guidance-hint-content"));
 }
 
 function openPanel(topicId = "") {
 	if (!dialog.open) {
 		returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
 		dialog.showModal();
-		search.value = "";
-		selectedCategory = "";
-		selectedTopic = "";
-		previousTopics = [];
 		search.focus();
 	}
 	if (topicId && getTopic(topicId)) void showTopic(topicId, topicView);
+	else if (selectedTopic && getTopic(selectedTopic)) void showTopic(selectedTopic, topicView);
 	else renderResults();
 }
 
@@ -114,14 +115,9 @@ function renderCategories() {
 }
 
 function renderResults() {
-	// Invalidate any topic import still pending for the view being hidden.
-	targetLoads.set(topicView, (targetLoads.get(topicView) || 0) + 1);
-	const query = search.value.trim().toLocaleLowerCase(locale());
-	const matches = articles.filter((article) => {
-		if (selectedCategory && article.group !== selectedCategory) return false;
-		const haystack = [copy(article.title), copy(article.summary), article.terms, article.id].join(" ").toLocaleLowerCase(locale());
-		return !query || haystack.includes(query);
-	});
+	// Search and navigation changes invalidate pending loads before rendering results.
+	targetLoads.get(topicView)?.invalidate();
+	const matches = searchArticles(search.value, selectedCategory);
 	renderCategories();
 	resultsList.replaceChildren();
 	for (const article of matches) {
@@ -146,18 +142,30 @@ function renderSituation() {
 	const login = document.querySelector("#login-link");
 	const account = document.querySelector("#account:not([hidden])");
 	const admin = document.querySelector("#administration:not([hidden])");
+	const accountState = document.querySelector("#account")?.dataset.guidanceContextStatus || "loading";
 	const path = location.pathname;
-	if (login && !login.hidden) picks.push("account.github");
-	if (account) {
-		const credentials = document.querySelectorAll("#token-list > li:not(.empty-state)").length;
-		picks.push(credentials ? "tasks.reservations" : "account.credentials");
+	const messages = [];
+	if (accountState === "visitor" || (login && !login.hidden && accountState !== "loading")) { messages.push(text.visitor); picks.push("account.github"); }
+	else if (accountState === "loading") messages.push(text.contextLoading);
+	else if (accountState === "unavailable") messages.push(text.contextUnknown);
+	else if (account) {
+		messages.push(text.collaborator);
+		const credentials = Number(document.querySelector("#account")?.dataset.guidanceActiveCredentialCount || 0);
+		if (credentials) { messages.push(text.credential); picks.push("account.credentials", "connection.verify"); }
+		else { messages.push(text.noCredential); picks.push("account.credentials"); }
+		if (document.querySelector("#account")?.dataset.guidanceListsAvailable === "true") {
+			if (document.querySelector("#personal-reservations > li:not(.empty-state)")) { messages.push(text.reservation); picks.push("tasks.reservations"); }
+			if (document.querySelector('#personal-submissions > li[data-guidance-status="pending"]')) { messages.push(text.pending); picks.push("tasks.submission"); }
+			if (document.querySelector('#personal-submissions > li[data-guidance-status="accepted"]')) { messages.push(text.approved); picks.push("pipeline.states"); }
+		} else messages.push(text.activityUnknown);
 	}
 	if (admin) picks.push("admin.operations");
 	if (path.includes("roadmap")) picks.push("roadmap.reading");
 	else if (path.includes("architecture")) picks.push("architecture.c4", "architecture.decisions");
 	else if (!account && !admin && !picks.length) picks.push("project.overview", "tasks.lifecycle");
 	const unique = [...new Set(picks)];
-	if (!unique.length) { situationSection.hidden = true; return; }
+	for (const message of messages) situationSection.append(el("p", "guidance-situation-copy", message));
+	if (!unique.length && !messages.length) { situationSection.hidden = true; return; }
 	situationSection.hidden = false;
 	for (const id of unique.slice(0, 3)) {
 		const article = getTopic(id);
@@ -178,8 +186,20 @@ async function topicData(id) {
 function appendList(container, values) {
 	if (!Array.isArray(values) || !values.length) return;
 	const list = el("ul", "guidance-bullet-list");
-	for (const value of values) list.append(el("li", "", value));
+	for (const value of values) { const item = el("li", ""); appendRichText(item, value); list.append(item); }
 	container.append(list);
+}
+
+function appendRichText(container, value) {
+	const source = String(value ?? "");
+	const pattern = /`([^`]+)`/g;
+	let start = 0;
+	for (const match of source.matchAll(pattern)) {
+		if (match.index > start) container.append(document.createTextNode(source.slice(start, match.index)));
+		container.append(el("code", "guidance-inline-code", match[1]));
+		start = match.index + match[0].length;
+	}
+	if (start < source.length) container.append(document.createTextNode(source.slice(start)));
 }
 
 function section(container, heading, content, className = "") {
@@ -187,27 +207,35 @@ function section(container, heading, content, className = "") {
 	const block = el("section", `guidance-topic-section ${className}`.trim());
 	block.append(el("h3", "guidance-subheading", heading));
 	if (Array.isArray(content)) appendList(block, content);
-	else block.append(el("p", "", content));
+	else { const paragraph = el("p", ""); appendRichText(paragraph, content); block.append(paragraph); }
 	container.append(block);
 	return block;
 }
 
 async function showTopic(id, target) {
-	const requestId = (targetLoads.get(target) || 0) + 1;
-	targetLoads.set(target, requestId);
-	target.replaceChildren(el("p", "guidance-loading", locale() === "pt-BR" ? "Carregando assunto…" : "Loading topic…"));
-	try {
-		const { article, topic } = await topicData(id);
-		if (requestId !== targetLoads.get(target)) return;
+	if (target === topicView) selectedTopic = id;
+	let gate = targetLoads.get(target);
+	if (!gate) { gate = createRequestGate(); targetLoads.set(target, gate); }
+	if (target === topicView) {
+		resultsSection.hidden = true;
+		situationSection.hidden = true;
+		target.hidden = false;
+		backButton.hidden = false;
+		backButton.disabled = false;
+	}
+	target.setAttribute("aria-busy", "true");
+	target.replaceChildren(el("p", "guidance-loading", text.loading));
+	await gate.run(() => topicData(id), ({ article, topic }) => {
 		const lang = locale();
 		target.replaceChildren();
 		if (target === topicView) situationSection.hidden = true;
 		const head = el("header", "guidance-topic-header");
 		const category = el("span", "guidance-topic-category", copy(categories[article.group]));
-		head.append(category, el("h2", "", copy(article.title)), el("p", "", copy(article.summary)));
+		const topicHeading = el("h2", "", copy(article.title));
+		topicHeading.tabIndex = -1;
+		head.append(category, topicHeading, el("p", "", copy(article.summary)));
 		const actions = el("div", "guidance-topic-actions");
-		if (previousTopics.length) { backButton.hidden = false; backButton.disabled = false; }
-		else backButton.hidden = true;
+		if (target === topicView) { backButton.hidden = false; backButton.disabled = false; }
 		const permalink = el("button", "guidance-text-button", text.permalink); permalink.type = "button"; permalink.dataset.guidancePermalink = id; actions.append(permalink);
 		head.append(actions); target.append(head);
 		section(target, text.why, copy(topic.explanation));
@@ -241,11 +269,18 @@ async function showTopic(id, target) {
 			}
 			sourceBlock.append(sourceList, el("p", "guidance-source-note", text.sourceNote)); target.append(sourceBlock);
 		}
-		if (target === topicView) { selectedTopic = id; resultsSection.hidden = true; target.hidden = false; }
-	} catch (error) {
-		if (requestId !== targetLoads.get(target)) return;
-		target.replaceChildren(el("p", "guidance-error", error instanceof Error ? error.message : String(error)));
-	}
+		if (target === topicView) { selectedTopic = id; resultsSection.hidden = true; target.hidden = false; topicHeading.focus({ preventScroll: true }); }
+		target.removeAttribute("aria-busy");
+	}, (error) => {
+		target.replaceChildren();
+		const alert = el("div", "guidance-error"); alert.setAttribute("role", "alert");
+		alert.append(el("p", "", text.loadError));
+		const detail = error instanceof Error && error.message ? error.message : "";
+		if (detail) { const details = el("details", "guidance-error-detail"); details.append(el("summary", "", text.errorDetail), el("code", "", detail)); alert.append(details); }
+		const retry = el("button", "button button-quiet button-small", text.retry); retry.type = "button"; retry.dataset.guidanceRetry = id;
+		const back = el("button", "guidance-text-button", text.back); back.type = "button"; back.dataset.guidanceResults = "true";
+		alert.append(retry, back); target.append(alert); target.removeAttribute("aria-busy");
+	});
 }
 
 function linkForTopic(id) {
@@ -282,17 +317,66 @@ function installLocalizedInlineHelp() {
 	for (const details of document.querySelectorAll("details[data-guidance-inline]")) {
 		details.addEventListener("toggle", () => { if (details.open) void showTopic(details.dataset.guidanceInline, details.querySelector("[data-guidance-content]")); });
 	}
+	const placements = [
+		["#task-form [name=priority]", "tasks.priority"], ["#task-form [name=complexity]", "tasks.complexity"], ["#task-form [data-dependency-picker]", "tasks.dependencies"], ["#task-form [name=description]", "tasks.creation"], ["#task-form [name=acceptanceCriteria]", "tasks.acceptance"],
+		["#priority-filter", "tasks.priority"], ["#complexity-filter", "tasks.complexity"], ["#dependencies-filter", "tasks.dependencies"],
+		["#token-form [name=scope]", "account.scopes"], ["#filter-state", "roadmap.states"], ["#relationship-view", "architecture.relationships"], ["#decision-class-filter", "architecture.classes"],
+	];
+	for (const [selector, id] of placements) {
+		const field = document.querySelector(selector);
+		if (!field || !getTopic(id) || field.parentElement.querySelector(`details[data-guidance-hint="${id}"]`)) continue;
+		const details = el("details", "guidance-hint"); details.dataset.guidanceHint = id;
+		const summary = el("summary", "guidance-hint-trigger", "?"); summary.setAttribute("aria-label", locale() === "pt-BR" ? "Ajuda rápida" : "Quick help");
+		const content = el("div", "guidance-hint-content");
+		details.append(summary, content);
+		field.insertAdjacentElement("afterend", details);
+		details.addEventListener("toggle", () => { if (details.open) void renderShortHelp(id, content); });
+	}
+}
+
+async function renderShortHelp(id, target) {
+	let gate = targetLoads.get(target);
+	if (!gate) { gate = createRequestGate(); targetLoads.set(target, gate); }
+	target.setAttribute("aria-busy", "true"); target.replaceChildren(el("span", "guidance-loading", text.loading));
+	await gate.run(() => topicData(id), ({ article }) => {
+		target.replaceChildren(el("p", "", copy(article.summary)));
+		const link = el("button", "guidance-text-button", text.learnMore); link.type = "button"; link.dataset.guidanceOpen = id; target.append(link);
+		target.removeAttribute("aria-busy");
+	}, () => {
+		target.replaceChildren(el("p", "guidance-error", text.loadError));
+		const retry = el("button", "guidance-text-button", text.retry); retry.type = "button"; retry.dataset.guidanceHintRetry = id; target.append(retry); target.removeAttribute("aria-busy");
+	});
+}
+
+function focusRouteDestination(destination) {
+	if (destination.origin !== location.origin || destination.pathname !== location.pathname || !destination.hash) return;
+	const hash = decodeURIComponent(destination.hash.slice(1));
+	const node = document.getElementById(hash);
+	if (!node) return;
+	window.setTimeout(() => {
+		if (!node.isConnected) return;
+		if (!node.hasAttribute("tabindex")) node.setAttribute("tabindex", "-1");
+		node.focus({ preventScroll: true });
+	}, 0);
 }
 
 document.addEventListener("click", async (event) => {
-	const target = event.target instanceof Element ? event.target.closest("[data-guidance-route], [data-guidance-open], [data-guidance-category], [data-guidance-copy], [data-guidance-permalink]") : null;
+	const target = event.target instanceof Element ? event.target.closest("[data-guidance-route], [data-guidance-open], [data-guidance-category], [data-guidance-copy], [data-guidance-permalink], [data-guidance-client-topic]") : null;
 	if (!target) return;
 	if (target.hasAttribute("data-guidance-route")) {
 		const destination = new URL(target.href, location.href);
-		if (destination.origin === location.origin && destination.pathname === location.pathname) closePanel();
+		closeHelpForInternalRoute(destination, new URL(location.href), { close: closePanel, focus: focusRouteDestination });
 		return;
 	}
+	if (target.dataset.guidanceResults) { selectedTopic = ""; previousTopics = []; renderResults(); return; }
+	if (target.dataset.guidanceRetry) { void showTopic(target.dataset.guidanceRetry, target.closest(".guidance-topic-view") || topicView); return; }
+	if (target.dataset.guidanceHintRetry) { void renderShortHelp(target.dataset.guidanceHintRetry, target.parentElement); return; }
 	if (target.dataset.guidanceCategory !== undefined) { selectedCategory = target.dataset.guidanceCategory; selectedTopic = ""; renderResults(); return; }
+	if (target.dataset.guidanceClientTopic) {
+		selectedClientTopic = target.dataset.guidanceClientTopic;
+		for (const button of document.querySelectorAll("[data-guidance-client-topic]")) button.setAttribute("aria-pressed", String(button === target));
+		void showTopic(selectedClientTopic, document.querySelector("[data-guidance-client-content]")); return;
+	}
 	if (target.dataset.guidanceCopy) {
 		const { topic } = await topicData(target.dataset.guidanceCopy);
 		try { await copyText(copy(topic.example)); announceCopy(target, text.copied); }
@@ -318,6 +402,7 @@ dialog.addEventListener("close", () => { if (returnFocus?.isConnected) returnFoc
 dialog.addEventListener("click", (event) => { if (event.target === dialog) closePanel(); });
 document.addEventListener("keydown", (event) => { if (event.key === "Escape" && dialog.open) closePanel(); });
 window.addEventListener("rustkore:languagechange", refreshLabels);
+window.addEventListener("rustkore:accountcontextchange", () => { if (dialog.open && !selectedTopic) renderSituation(); });
 
 buildPanelTrigger();
 installLocalizedInlineHelp();
