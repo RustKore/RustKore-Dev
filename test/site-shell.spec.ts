@@ -12,7 +12,7 @@ class Anchor {
   get hash() { return this.href.includes("#") ? this.href.slice(this.href.indexOf("#")) : ""; }
 }
 
-function loadShell(pathname: string, hash = "") {
+function loadShell(pathname: string, hash = "", session: any = null) {
   const anchors = ["/#overview", "/roadmap.html", "/architecture.html", "/#tasks", "/#pipeline", "/#contributors", "/#get-started"].map((href) => new Anchor(href));
 	let headerHeight = 66.2;
 	let resize: (() => void) | null = null;
@@ -24,19 +24,21 @@ function loadShell(pathname: string, hash = "") {
   ]);
 	const rootStyles = new Map<string, string>();
 	const document = { documentElement: { style: { setProperty: (key: string, value: string) => rootStyles.set(key, value) } }, querySelector: (selector: string) => nodes.get(selector) ?? null };
-  const window: any = { RustKoreUI: { getSession: async () => null }, RustKoreI18n: { t: () => "Public workspace", bindSelect() {} }, addEventListener() {} };
+	const events: any[] = [];
+	const window: any = { RustKoreUI: { getSession: async () => session }, RustKoreI18n: { t: () => "Public workspace", bindSelect() {} }, addEventListener() {}, dispatchEvent: (event: any) => events.push(event) };
   const location = { pathname, hash, assign() {} };
+	class TestCustomEvent { constructor(public type: string, public init: any) {} get detail() { return this.init.detail; } }
 	const priorResizeObserver = (globalThis as any).ResizeObserver;
 	(globalThis as any).ResizeObserver = class {
 		constructor(callback: () => void) { resize = callback; }
 		observe(target: unknown) { observedHeader = target; }
 	};
-	try { new Function("window", "document", "location", shellSource)(window, document, location); }
+	try { new Function("window", "document", "location", "CustomEvent", shellSource)(window, document, location, TestCustomEvent); }
 	finally {
 		if (priorResizeObserver === undefined) delete (globalThis as any).ResizeObserver;
 		else (globalThis as any).ResizeObserver = priorResizeObserver;
 	}
-	return { anchors, rootStyles, get observedHeader() { return observedHeader; }, resize: () => resize?.(), setHeaderHeight: (height: number) => { headerHeight = height; } };
+	return { anchors, rootStyles, events, get observedHeader() { return observedHeader; }, resize: () => resize?.(), setHeaderHeight: (height: number) => { headerHeight = height; } };
 }
 
 describe("shared site navigation", () => {
@@ -58,6 +60,14 @@ describe("shared site navigation", () => {
 		shell.setHeaderHeight(168.4);
 		shell.resize();
 		expect(shell.rootStyles.get("--site-header-anchor-offset")).toBe("169px");
+	});
+
+	it("publishes the shared session to contextual guidance on secondary pages", async () => {
+		const session = { authenticated: true, githubLogin: "contributor", personal: { activeCredentials: 1 } };
+		const shell = loadShell("/architecture.html", "", session);
+		await Promise.resolve();
+		await Promise.resolve();
+		expect(shell.events.some((event) => event.type === "rustkore:accountcontextchange" && event.detail.status === "ready" && event.detail.session === session)).toBe(true);
 	});
 
 });

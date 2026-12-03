@@ -57,6 +57,7 @@
 		if (admin) admin.hidden = !(capabilities.has("maintain") || capabilities.has("release") || capabilities.has("admin"));
 		label.textContent = authenticated ? `@${session.githubLogin}` : i18n.t("nav.publicWorkspace");
 		if (menu) menu.open = false;
+		window.dispatchEvent(new CustomEvent("rustkore:accountcontextchange", { detail: { status: authenticated ? "ready" : "visitor", session: authenticated ? session : null } }));
 	}
 
 	logout?.addEventListener("click", async () => {

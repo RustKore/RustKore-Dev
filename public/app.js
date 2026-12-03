@@ -261,8 +261,18 @@ window.addEventListener("rustkore:languagechange", () => ui.preserveFormState(as
 	const hash = location.hash.slice(1), taskMatch = hash.match(/^task\/(.+)$/), contributorMatch = hash.match(/^contributor\/(.+)$/);
 	if (account) {
 		renderAccount(account);
-		try { await loadTokens(); if (newlyIssuedCredential) showNewToken(newlyIssuedCredential); if (account.capabilities?.some(capability => ["maintain", "admin"].includes(capability))) await loadAdmin(); }
-		catch (error) { notice(error.message); }
+		try {
+			await loadTokens();
+			if (newlyIssuedCredential) showNewToken(newlyIssuedCredential);
+			if (account.capabilities?.some(capability => ["maintain", "admin"].includes(capability))) await loadAdmin();
+			$("#account").dataset.guidanceContextStatus = "ready";
+			window.dispatchEvent(new CustomEvent("rustkore:accountcontextchange", { detail: { status: "ready", session: account } }));
+		}
+		catch (error) {
+			$("#account").dataset.guidanceContextStatus = "unavailable";
+			window.dispatchEvent(new CustomEvent("rustkore:accountcontextchange", { detail: { status: "unavailable", session: account } }));
+			notice(error.message);
+		}
 	}
 	if (taskMatch) await openTask(decodeURIComponent(taskMatch[1]));
 	else if (contributorMatch) await openContributor(decodeURIComponent(contributorMatch[1]));
@@ -292,12 +302,14 @@ function clearDashboardDataStatus() {
 function fingerprint(data) { return JSON.stringify({ summary: data.summary, modules: data.modules, moduleDependencies: data.moduleDependencies, tasks: data.tasks, nextCursor: data.nextCursor, contributors: data.contributors, activeAgents: data.activeAgents, recentActivity: data.recentActivity, recentContributions: data.recentContributions, integrationHistory: data.integrationHistory, activeReservationsNextCursor: data.activeReservationsNextCursor }); }
 function renderAccount(session) {
  const root = $("#account"), person = session.personal || {};
+ root.dataset.guidanceListsAvailable = String(Array.isArray(person.reservationsList) && Array.isArray(person.submissionsList));
  root.hidden = false; $("#account-nav").hidden = false;
  const githubLink = $("#account-github-link"); githubLink.textContent = `@${session.githubLogin}`; githubLink.href = `https://github.com/${encodeURIComponent(session.githubLogin)}`; githubLink.target = "_blank"; githubLink.rel = "noreferrer";
  const measures = [[t("account.aiAgents"), person.agents], [t("account.activeCredentials"), person.activeCredentials], [t("account.reservations"), person.reservations], [t("account.submissions"), person.submissions], [t("account.integrated"), person.integrated], [t("account.reviews"), person.reviews]], metrics = $("#personal-metrics"); metrics.replaceChildren();
  measures.forEach(([name, value]) => { const item = el("div", "personal-metric"); item.append(el("span", "", name), el("strong", "mono", count(value))); metrics.append(item); });
  renderPersonalList("#personal-reservations", person.reservationsList || [], item => `${item.title} · ${item.module}`, t("account.noReservations"), item => navigateToTask(item.id));
  renderPersonalList("#personal-submissions", person.submissionsList || [], item => `${item.title} · ${statusLabel(item.status === "pending" ? "in_review" : item.status === "accepted" ? "approved" : item.status)} · ${timeAgo(item.createdAt)}`, t("account.noSubmissions"), item => navigateToTask(item.taskId));
+ (person.submissionsList || []).forEach((item, index) => { const row = $("#personal-submissions").children[index]; if (row) row.dataset.guidanceStatus = item.status; });
  const awards = $("#personal-recognitions"); awards.replaceChildren();
  if (!person.recognitions?.length) awards.append(el("li", "empty-state", t("account.recognitionsEmpty")));
  (person.recognitions || []).forEach(award => awards.append(renderAward(award)));
@@ -328,6 +340,7 @@ async function loadTokens() {
 		else if (token.expiresAt != null && Number(token.expiresAt) <= now) expired.push(token);
 		else active.push(token);
 	}
+	$("#account").dataset.guidanceActiveCredentialCount = String(active.length);
 	const renderList = (list, tokens, status, emptyKey) => {
 		list.replaceChildren();
 		if (!tokens.length) { list.append(el("li", "empty-state", t(emptyKey))); return; }
@@ -428,13 +441,18 @@ async function updatePerson(person, patch) {
  try { await api(`/api/admin/collaborators/${encodeURIComponent(person.id)}`, { method: "PATCH", body: JSON.stringify(patch) }); notice(t("admin.dynamic.accessUpdated")); await loadAdmin(); } catch (error) { notice(error.message); }
 }
 async function loadSession() {
+ $("#account").dataset.guidanceContextStatus = "loading";
  const session = await ui.getSession({ refresh: true }) || { authenticated: false };
  if (!session.authenticated) {
-  account = null; csrf = ""; $("#login-link").hidden = false; $("#logout-button").hidden = true; $("#account-label").textContent = t("nav.publicWorkspace");
+  account = null; csrf = ""; $("#account").dataset.guidanceContextStatus = "visitor"; $("#account").dataset.guidanceActiveCredentialCount = "0"; $("#login-link").hidden = false; $("#logout-button").hidden = true; $("#account-label").textContent = t("nav.publicWorkspace"); window.dispatchEvent(new CustomEvent("rustkore:accountcontextchange", { detail: { status: "visitor", session: null } }));
   $("#account-nav").hidden = true; $("#admin-nav").hidden = true; $("#account").hidden = true; $("#administration").hidden = true; return;
  }
  account = session; csrf = session.csrfToken; $("#login-link").hidden = true; $("#logout-button").hidden = false; $("#account-label").textContent = `@${session.githubLogin}`;
- renderAccount(session); await loadTokens(); if ((session.capabilities || []).includes("maintain") || (session.capabilities || []).includes("admin")) await loadAdmin();
+ renderAccount(session);
+	try { await loadTokens(); } catch (error) { $("#account").dataset.guidanceContextStatus = "unavailable"; window.dispatchEvent(new CustomEvent("rustkore:accountcontextchange", { detail: { status: "unavailable", session } })); throw error; }
+	$("#account").dataset.guidanceContextStatus = "ready";
+	window.dispatchEvent(new CustomEvent("rustkore:accountcontextchange", { detail: { status: "ready", session } }));
+ if ((session.capabilities || []).includes("maintain") || (session.capabilities || []).includes("admin")) await loadAdmin();
 }
 async function refreshDashboard(force = false) {
  try {
@@ -472,7 +490,7 @@ function renderTaskDetail(task) {
  const description = el("section", "detail-section"); description.append(el("h3", "", t("tasks.description")), el("p", "", task.description || t("tasks.noDescription")));
  const criteria = el("section", "detail-section"); criteria.append(el("h3", "", t("tasks.acceptance")), el("p", "", task.acceptanceCriteria || t("tasks.noAcceptanceRecorded"))); root.append(description, criteria);
  root.append(renderTaskRelations("tasks.dependenciesLabel", task.dependencies || []), renderTaskRelations("tasks.dependents", task.dependents || []));
- if (task.state === "blocked") { const waiting = (task.dependencies || []).filter(item => item.state !== "approved" && item.state !== "integrated"); root.append(el("p", "dependency-note", waiting.length ? t("tasks.blockedUntil", { dependencies: waiting.map(item => item.title).join(", ") }) : t("tasks.waitingDescription"))); }
+ if (task.state === "blocked") { const waiting = (task.dependencies || []).filter(item => item.state !== "integrated"); root.append(el("p", "dependency-note", waiting.length ? t("tasks.blockedUntil", { dependencies: waiting.map(item => item.title).join(", ") }) : t("tasks.waitingDescription"))); }
  if (task.submissions?.length) root.append(renderSubmissions(task.submissions));
  if (task.activity?.length) root.append(renderTaskActivity(task.activity));
  if ((account?.capabilities?.includes("maintain") || account?.capabilities?.includes("admin")) && ["available", "blocked"].includes(task.state)) root.append(renderTaskEditor(task));

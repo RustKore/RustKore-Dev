@@ -21,6 +21,7 @@
   --integrated: #71bb8d;
   --danger: #df8c86;
   --radius: 4px;
+  --header-control-height: 40px;
   --content: 1320px;
   --motion-fast: 140ms ease;
   font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
@@ -54,9 +55,9 @@ button, input, select, textarea { font-size: inherit; }
 .site-header nav a.current-page { color: var(--accent-soft); box-shadow: inset 0 -2px var(--accent); }
 .account-actions { display: flex; flex: none; align-items: center; gap: 12px; }
 .language-control { display: inline-flex; align-items: center; }
-.language-control select { min-height: 36px; max-width: 142px; padding: 5px 9px; border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--surface); color: var(--muted); font-size: 12px; }
+.language-control select { min-height: var(--header-control-height); max-width: 142px; padding: 5px 9px; border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--surface); color: var(--muted); font-size: 12px; }
 .account-menu { position: relative; }
-.account-menu > summary { display: inline-flex; min-height: 38px; align-items: center; gap: 9px; padding: 0 10px; border: 1px solid var(--line); border-radius: var(--radius); color: var(--muted); cursor: pointer; font-size: 12px; list-style: none; }
+.account-menu > summary { display: inline-flex; min-height: var(--header-control-height); align-items: center; gap: 9px; padding: 0 10px; border: 1px solid var(--line); border-radius: var(--radius); color: var(--muted); cursor: pointer; font-size: 12px; list-style: none; }
 .account-menu > summary::-webkit-details-marker { display: none; }
 .account-menu > summary:hover, .account-menu[open] > summary { border-color: var(--line-strong); color: var(--text); }
 .account-menu-content { position: absolute; z-index: 30; top: calc(100% + 8px); right: 0; display: grid; min-width: 196px; gap: 5px; padding: 8px; border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--elevated); box-shadow: 0 12px 32px #0008; }
@@ -300,9 +301,9 @@ input::placeholder, textarea::placeholder { color: #7c828a; opacity: 1; }
 .get-started-section { padding-bottom: 8px; }
 .onboarding-grid { display: grid; grid-template-columns: minmax(250px, .85fr) minmax(0, 1.15fr); gap: 12px; align-items: start; }
 .onboarding-steps { display: grid; gap: 0; margin: 0; padding: 0; counter-reset: step; list-style: none; border: 1px solid var(--line); background: var(--surface); }
-.onboarding-steps li { display: grid; grid-template-columns: 28px 1fr; gap: 0 10px; padding: 13px; border-bottom: 1px solid var(--line); counter-increment: step; }
-.onboarding-steps li:last-child { border-bottom: 0; }
-.onboarding-steps li::before { grid-row: span 2; color: var(--accent-soft); content: counter(step, decimal-leading-zero); font: 11px ui-monospace, monospace; padding-top: 3px; }
+.onboarding-steps > li { display: grid; grid-template-columns: 28px 1fr; gap: 0 10px; padding: 13px; border-bottom: 1px solid var(--line); counter-increment: step; }
+.onboarding-steps > li:last-child { border-bottom: 0; }
+.onboarding-steps > li::before { grid-row: span 2; color: var(--accent-soft); content: counter(step, decimal-leading-zero); font: 11px ui-monospace, monospace; padding-top: 3px; }
 .onboarding-steps strong { font-size: 13px; font-weight: 590; }
 .onboarding-steps span { color: var(--muted); font-size: 12px; }
 .connect-card { min-width: 0; border: 1px solid var(--line); background: var(--surface); }
@@ -559,8 +560,8 @@ input::placeholder, textarea::placeholder { color: #7c828a; opacity: 1; }
   .site-header nav { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 2px; overflow: visible; margin-right: 0; margin-left: 0; padding: 4px 0 0; }
   .site-header nav a, .site-header nav a:first-child { min-width: 0; min-height: 38px; justify-content: center; margin: 0; padding: 3px 2px; font-size: 11px; line-height: 1.15; text-align: center; white-space: normal; }
   .brand { font-size: 15px; }
-  .language-control select { max-width: 116px; min-height: 36px; font-size: 11px; }
-  .account-menu > summary { min-height: 36px; max-width: 126px; padding: 0 7px; font-size: 11px; }
+  .language-control select { max-width: 116px; min-height: var(--header-control-height); font-size: 11px; }
+  .account-menu > summary { min-height: var(--header-control-height); max-width: 126px; padding: 0 7px; font-size: 11px; }
   .button-small { min-height: 36px; padding: 0 9px; font-size: 11px; }
   .page-shell, .site-footer { width: min(100% - 24px, var(--content)); }
   h1 { font-size: 34px; }

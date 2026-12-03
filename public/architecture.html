@@ -10,10 +10,12 @@
 <link rel="stylesheet" href="/architecture.css">
 <link rel="stylesheet" href="/architecture-graph.css">
 <link rel="stylesheet" href="/controls.css">
+<link rel="stylesheet" href="/guidance.css">
 <script src="/i18n.js" defer></script>
 <script src="/ui-common.js" defer></script>
 <script src="/site-shell.js" defer></script>
 <script type="module" src="/architecture.js"></script>
+<script type="module" src="/guidance.js"></script>
 </head>
 <body class="architecture-page" data-page="architecture">
 <a class="skip-link" href="#architecture-main" data-i18n="architecture.skip">Skip to architecture</a>
@@ -21,6 +23,7 @@
 <main id="architecture-main" class="architecture-shell">
   <section class="architecture-heading" aria-labelledby="architecture-title">
     <div><p class="section-kicker" data-i18n="architecture.eyebrow">RUSTKORE / ARCHITECTURE</p><h1 id="architecture-title" data-i18n="architecture.title">RustKore Architecture</h1><p data-i18n="architecture.intro">Explore system boundaries, responsibilities, and relationships. This partial, evolving proposal focuses on the foundation and early Prototype deliveries, not the complete future product. Select an element to inspect its role and related decisions.</p></div>
+    <div class="architecture-heading-actions"><button class="guidance-inline-link" type="button" data-guidance-open="architecture.c4" data-guidance-label="C4 diagram help"><span data-i18n="guidance.context.c4">Understand the C4 levels</span></button><button class="guidance-inline-link" type="button" data-guidance-open="architecture.decisions" data-guidance-label="Architecture decision guide"><span data-i18n="guidance.context.decisions">Participate in a decision</span></button></div>
     <div class="proposal-status"><span class="status-dot" aria-hidden="true"></span><span><strong data-i18n="architecture.recommendation">Proposed approach</strong><small data-i18n="architecture.approvalNote">Architecture approval and implementation are tracked separately.</small></span><div class="workspace-actions"><button id="new-element" class="button button-small" type="button" hidden data-i18n="architecture.addElement">Add element</button><button id="new-relationship" class="button button-small" type="button" hidden data-i18n="architecture.addRelationship">Add relationship</button><button id="new-decision" class="button button-small" type="button" hidden data-i18n="architecture.proposeDecision">Propose decision</button></div></div>
   </section>
   <div class="architecture-controls">
