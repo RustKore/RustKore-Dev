@@ -86,8 +86,11 @@
 
 .roadmap-filters{display:grid;grid-template-columns:repeat(3,minmax(0,1fr)) auto;align-items:end;gap:10px;margin:0 0 12px;padding:14px;border:1px solid var(--line);border-radius:var(--radius);background:var(--surface)}
 .roadmap-filters label{position:relative;display:grid;min-width:0;gap:6px;color:var(--muted);font-size:12px}
+.roadmap-search-filter{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:end;gap:10px;min-width:0}
+.roadmap-search-filter>.roadmap-feature-search{min-width:0}
 .roadmap-filters select{width:100%;min-width:0;min-height:42px;padding:8px 10px;border:1px solid var(--line-strong);border-radius:var(--radius);background-color:var(--surface);color:var(--text);font:inherit}
 .roadmap-filters .button{min-height:42px;white-space:nowrap}
+.roadmap-search-filter .button{width:auto}
 .table-scroll{max-width:100%;overflow:auto;border:1px solid var(--line);border-radius:var(--radius);background:var(--surface);overscroll-behavior-x:contain;scrollbar-color:var(--line-strong) var(--surface)}
 .coverage-table{width:100%;min-width:900px;border-collapse:separate;border-spacing:0}
 .coverage-table th,.coverage-table td{height:48px;padding:10px 16px;border-bottom:1px solid var(--line);text-align:center}
@@ -198,7 +201,8 @@
  .roadmap-panel{min-height:390px}
  .status-content{grid-template-columns:200px minmax(0,240px);justify-content:center}
  .roadmap-filters{grid-template-columns:repeat(2,minmax(0,1fr))}
- .roadmap-filters .button{width:100%}
+ .roadmap-search-filter{grid-template-columns:minmax(0,1fr) auto}
+ .roadmap-filters .button{width:auto}
 }
 @media(max-width:767px){
  .roadmap-shell{gap:24px;padding-top:20px;padding-bottom:40px}
@@ -221,6 +225,7 @@
  .implementation-donut,.implementation-donut svg{width:min(100%,200px);height:auto;aspect-ratio:1}
  .implementation-legend-row{font-size:12px}
  .roadmap-filters{grid-template-columns:1fr;gap:10px;padding:12px}
+ .roadmap-search-filter{grid-template-columns:1fr}
  .roadmap-filters .button{width:100%}
  .coverage-table{min-width:900px}
  .coverage-table th:first-child,.coverage-table td:first-child{width:220px;min-width:220px}

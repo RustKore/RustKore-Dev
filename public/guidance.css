@@ -167,6 +167,8 @@ details.guidance-hint > .guidance-hint-trigger::before { display: none; }
 .guidance-hint-trigger:focus-visible { outline: none; }
 .guidance-hint-trigger:focus-visible svg { outline: 2px solid var(--accent); outline-offset: 4px; }
 .guidance-hint-content { position: absolute; z-index: 12; top: calc(100% + 6px); left: 0; width: min(22rem, calc(100vw - 48px)); padding: 11px 13px; border: 1px solid var(--line-strong); border-left: 2px solid var(--accent); background: var(--elevated); color: var(--text); box-shadow: 0 12px 30px #0008; }
+.guidance-hint--align-right .guidance-hint-content { right: 0; left: auto; }
+.guidance-hint--viewport .guidance-hint-content { position: fixed; inset: auto auto 16px 50%; width: min(30rem, calc(100vw - 32px)); max-height: min(40dvh, 20rem); overflow: auto; transform: translateX(-50%); }
 .guidance-hint-content p { margin: 0 0 6px; font-size: 12px; line-height: 1.55; }
 .guidance-situation-copy { margin: 0 0 10px; color: var(--muted); font-size: 12px; line-height: 1.5; }
 .guidance-inline-code { padding: 1px 4px; border-radius: 3px; background: var(--surface); color: var(--accent-soft); font: 0.94em ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wrap: anywhere; }

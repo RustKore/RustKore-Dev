@@ -480,10 +480,29 @@ function installLocalizedInlineHelp() {
 			const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg"); icon.setAttribute("viewBox", "0 0 16 16"); icon.setAttribute("aria-hidden", "true"); icon.setAttribute("focusable", "false");
 			const path = document.createElementNS("http://www.w3.org/2000/svg", "path"); path.setAttribute("d", "M8 1.5a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13Zm.65 10.2h-1.3v-1.3h1.3v1.3ZM8 3.8c1.45 0 2.43.86 2.43 2.1 0 .93-.51 1.45-1.29 2.07-.65.52-.87.8-.87 1.35v.2h-1.3v-.31c0-.98.4-1.48 1.17-2.1.65-.51.94-.79.94-1.28 0-.55-.44-.88-1.1-.88-.72 0-1.17.37-1.37 1.04l-1.23-.44C5.68 4.45 6.61 3.8 8 3.8Z"); icon.append(path); summary.append(icon);
 			const content = el("div", "guidance-hint-content"); details.append(summary, content); heading.append(details);
-			details.addEventListener("toggle", () => { if (details.open) void renderShortHelp(id, content); else targetLoads.get(content)?.invalidate(); });
+			details.addEventListener("toggle", () => {
+				if (details.open) { placeInlineHint(details); void renderShortHelp(id, content); }
+				else { details.classList.remove("guidance-hint--align-right", "guidance-hint--viewport"); targetLoads.get(content)?.invalidate(); }
+			});
 		}
 	}
 }
+
+function placeInlineHint(details) {
+	details.classList.remove("guidance-hint--align-right", "guidance-hint--viewport");
+	if (window.matchMedia("(max-width: 900px)").matches) return;
+	const trigger = details.querySelector(".guidance-hint-trigger");
+	if (!trigger) return;
+	const rect = trigger.getBoundingClientRect();
+	const popupWidth = Math.min(352, window.innerWidth - 48);
+	if (rect.left + popupWidth <= window.innerWidth - 16) return;
+	if (rect.right - popupWidth >= 16) details.classList.add("guidance-hint--align-right");
+	else details.classList.add("guidance-hint--viewport");
+}
+
+window.addEventListener("resize", () => {
+	for (const details of document.querySelectorAll("details[data-guidance-hint][open]")) placeInlineHint(details);
+});
 
 async function renderShortHelp(id, target) {
 	let gate = targetLoads.get(target);
