@@ -130,6 +130,12 @@ function compactRelationshipLabel(relationship, labelForRelationship) {
 	return words.slice(0, 3).join(" ") || "Related operation";
 }
 
+export function initialArchitectureScale(level, fitScale = 1) {
+	const preferredScale = level === "C3" ? 1.12 : level === "C2" ? 1.02 : 1.06;
+	const minimumReadableScale = 0.78;
+	return Math.min(8, Math.max(preferredScale, minimumReadableScale / Math.max(fitScale, 0.01)));
+}
+
 function cardMetrics(item, level, options = {}) {
 	const titleWidth = estimatedWidth(item.name, G.nodeTitleFontSize) + 40;
 	const width = Math.max(G.nodeWidthMin, Math.min(G.nodeWidthMax, Math.ceil(titleWidth / 10) * 10));
@@ -755,7 +761,9 @@ function groupCorridor(groups, group, axis, direction) {
 function sharedSourceBundles(layout, entries, obstacles) {
 	const groupsByNode = elementGroupMap(layout.groups ?? []), bySourceAndStyle = new Map();
 	for (const entry of entries) {
-		const key = `${entry.relationship.fromId}\u0000${entry.relationship.kind}\u0000${entry.relationship.stage ?? ""}`;
+		// Stage changes relationship meaning, not its visual style. Routes from the
+		// same origin can share a trunk when their relationship kind is the same.
+		const key = `${entry.relationship.fromId}\u0000${entry.relationship.kind}`;
 		if (!bySourceAndStyle.has(key)) bySourceAndStyle.set(key, []);
 		bySourceAndStyle.get(key).push(entry);
 	}
@@ -788,7 +796,7 @@ function sharedSourceBundles(layout, entries, obstacles) {
 		const sourceLane = groupCorridor(layout.groups, sourceGroup, "x", direction === "right" ? "left" : "right");
 		const busY = Math.max(...layout.groups.map((group) => group.y + group.height)) + G.groupBorderClearance + G.routeLaneGap;
 		if (busY > layout.height - G.outerPadding / 3) continue;
-		const bundleId = `source-bundle:${eligible[0].relationship.fromId}:${eligible[0].relationship.kind}:${eligible[0].relationship.stage ?? "none"}:${direction}`;
+		const bundleId = `source-bundle:${eligible[0].relationship.fromId}:${eligible[0].relationship.kind}:${direction}`;
 		const sourceAnchor = direction === "right"
 			? { x: source.x + source.width, y: source.y + source.height / 2, side: "right" }
 			: { x: source.x, y: source.y + source.height / 2, side: "left" };
@@ -813,7 +821,7 @@ function sharedSourceBundles(layout, entries, obstacles) {
 			return { entry, points, targetAnchor, targetEscape, targetLane, targetGroup };
 		});
 		const invalidRoutes = entriesWithRoutes.filter(({ entry, points }) => !routeIsClear(points, obstacles, entry.relationship.fromId, entry.relationship.toId)
-			|| routeCrossesGroupInterior(points, layout.groups ?? [], sourceGroup.id, groupsByNode.get(entry.relationship.toId)?.id));
+			|| routeCrossesUnrelatedGroupInterior(points, layout.groups ?? [], sourceGroup.id, groupsByNode.get(entry.relationship.toId)?.id));
 		if (invalidRoutes.length) {
 			continue;
 		}
@@ -918,13 +926,14 @@ function buildBundleGeometry(edges) {
 			}, renderSegments[0] ?? edge.points);
 		}
 		const first = bundleEdges[0];
+		const stages = new Set(bundleEdges.map((edge) => edge.rel.stage ?? ""));
 		bundles.push({
 			id,
 			sourceId: first.bundleSourceId,
 			targetIds: [...new Set(bundleEdges.map((edge) => edge.rel.toId))],
 			relationshipIds: bundleEdges.map((edge) => edge.id),
 			kind: first.rel.kind,
-			stage: first.rel.stage ?? "",
+			stage: stages.size === 1 ? first.rel.stage ?? "" : "mixed",
 			sharedSegments,
 			sharedSegmentOwners,
 		});
@@ -1029,7 +1038,7 @@ function createRoutes(layout, elements, relationships, options = {}) {
 			sourceAnchor: entry.sourceAnchor,
 			targetAnchor: entry.targetAnchor,
 			rel: entry.relationship,
-			label: compactRelationshipLabel(entry.relationship, options.relationshipLabel),
+			label: compactRelationshipLabel(entry.relationship, options.relationshipEdgeLabel),
 			sources: [entry.relationship.fromId],
 			targets: [entry.relationship.toId],
 			sections: [{ startPoint: points[0], bendPoints: points.slice(1, -1), endPoint: points.at(-1) }],
@@ -1199,7 +1208,7 @@ export function renderArchitectureGraph(root, model, options = {}) {
 			edgeGroup.append(path);
 		}
 		for (const label of edge.labels ?? []) {
-			const text = options.relationshipLabel?.(rel) || label.text || edge.label;
+			const text = options.relationshipEdgeLabel?.(rel) || label.text || edge.label;
 			const centerX = label.x + label.width / 2, centerY = label.y + label.height / 2;
 			const labelGroup = svgElement("g", { class: "architecture-edge-caption", "data-relationship-id": rel.id ?? edge.id, "data-related": String(isRelated) });
 			if (label.attach && Math.hypot(centerX - label.attach.x, centerY - label.attach.y) > 1) {

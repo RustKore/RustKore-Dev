@@ -7,7 +7,7 @@
 <meta name="description" content="A community-driven reimplementation of OpenKore, focused on performance, reliability, maintainability and a modern architecture." data-i18n-content="overview.metaDescription">
 <link rel="canonical" href="https://rustkore.dev/">
 <title data-i18n="overview.documentTitle">RustKore | Rebuilding OpenKore in Rust</title>
-<link rel="stylesheet" href="/styles.css">
+<link rel="stylesheet" href="/styles.css"><link rel="stylesheet" href="/controls.css">
 <script src="/i18n.js" defer></script>
 <script src="/ui-common.js" defer></script>
 <script src="/site-shell.js" defer></script>
@@ -22,7 +22,7 @@
     <a href="#overview" data-i18n="nav.overview">Overview</a><a href="/roadmap.html" data-i18n="nav.roadmap">Roadmap</a><a href="/architecture.html" data-i18n="nav.architecture">Architecture</a><a href="#tasks" data-i18n="nav.tasks">Tasks</a><a href="#pipeline" data-i18n="nav.pipeline">Pipeline</a><a href="#contributors" data-i18n="nav.contributors">Contributors</a><a href="#get-started" data-i18n="nav.getStarted">Get started</a>
   </nav>
   <div class="account-actions">
-    <label class="language-control"><span class="sr-only" data-i18n="language.label">Language</span><select id="language-select" aria-label="Language" data-i18n-aria-label="language.label"><option value="en" data-i18n="language.english">English</option><option value="pt-BR" data-i18n="language.portuguese">Português (Brasil)</option></select></label>
+    <label class="language-control"><svg class="language-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"/></svg><select id="language-select" aria-label="Language" data-i18n-aria-label="language.label"><option value="en" data-i18n="language.english">English</option><option value="pt-BR" data-i18n="language.portuguese">Português (Brasil)</option></select></label>
     <details class="account-menu"><summary><span id="account-label" data-i18n="nav.publicWorkspace">Public workspace</span><span class="account-menu-chevron" aria-hidden="true"></span></summary><div class="account-menu-content"><a id="login-link" class="button button-small" href="/auth/github" data-i18n="nav.signIn">Sign in with GitHub</a><a id="account-nav" href="/#account" hidden data-i18n="nav.account">Account</a><a id="admin-nav" href="/#administration" hidden data-i18n="nav.administration">Administration</a><button id="logout-button" class="button button-small button-quiet" type="button" hidden data-i18n="nav.signOut">Sign out</button></div></details>
   </div>
 </header>

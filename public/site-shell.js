@@ -10,6 +10,23 @@
 	const logout = $("#logout-button");
 	const label = $("#account-label");
 	const menu = $(".account-menu");
+	const root = document.documentElement;
+
+	function syncAnchorOffset() {
+		if (!header || !root) return;
+		const height = Math.ceil(header.getBoundingClientRect().height);
+		root.style.setProperty("--site-header-anchor-offset", `${height}px`);
+	}
+
+	if (header) {
+		syncAnchorOffset();
+		if (typeof ResizeObserver === "function") {
+			const headerObserver = new ResizeObserver(syncAnchorOffset);
+			headerObserver.observe(header);
+		} else {
+			window.addEventListener("resize", syncAnchorOffset, { passive: true });
+		}
+	}
 
 	function setActiveNavigation() {
 		if (!header) return;

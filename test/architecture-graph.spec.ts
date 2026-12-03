@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { architectureGraphGeometry, inspectArchitectureGeometry, inspectRenderedArchitectureGeometry, layoutArchitectureGraph, renderArchitectureGraph, updateArchitectureMarkerScale } from "../public/architecture-graph.js";
+import { architectureGraphGeometry, initialArchitectureScale, inspectArchitectureGeometry, inspectRenderedArchitectureGeometry, layoutArchitectureGraph, renderArchitectureGraph, updateArchitectureMarkerScale } from "../public/architecture-graph.js";
 import { orderArchitectureElements, relationshipMeaningSummary } from "../public/architecture-presentation.js";
 
 const element = (id: string, name: string, parentId: string | null = "runtime") => ({
@@ -39,6 +39,50 @@ function descendants(node: SvgFixtureNode): SvgFixtureNode[] {
 }
 
 describe("Architecture graph geometry", () => {
+	it("keeps a readable initial scale without unboundedly zooming into large graphs", () => {
+		expect(initialArchitectureScale("C1", 1)).toBe(1.06);
+		expect(initialArchitectureScale("C2", 1)).toBe(1.02);
+		expect(initialArchitectureScale("C3", 1)).toBe(1.12);
+		expect(0.55 * initialArchitectureScale("C3", 0.55)).toBeCloseTo(0.78);
+	});
+
+	it("uses a localized compact caption while keeping full relationship meaning in its accessible title", async () => {
+		const operator = { ...element("operator", "Player / operator", null), level: "C1", type: "person" };
+		const rustkore = { ...element("rustkore", "RustKore", null), level: "C1", type: "softwareSystem" };
+		const relation = {
+			id: "operator-application",
+			fromId: operator.id,
+			toId: rustkore.id,
+			kind: "operational",
+			label: "operates the headless application through validated presentation inputs",
+			meaning: "Player / operator → RustKore. Validated CLI input invokes semantic operations and shows the result.",
+		};
+		const edgeLabel = () => "opera";
+		const model = await layoutArchitectureGraph([operator, rustkore], [relation], {
+			level: "C1",
+			relationshipEdgeLabel: edgeLabel,
+			relationshipLabel: () => relation.label,
+		});
+		expect(model.layout.edges[0].label).toBe("opera");
+		expect(model.layout.edges[0].labels[0].width).toBeLessThan(80);
+
+		const priorDocument = (globalThis as any).document;
+		(globalThis as any).document = { createElementNS: (_namespace: string, tag: string) => new SvgFixtureNode(tag) };
+		try {
+			const rendered = renderArchitectureGraph(new SvgFixtureNode("root") as any, model, {
+				relationshipEdgeLabel: edgeLabel,
+				relationshipLabel: () => relation.label,
+				relationshipTitle: () => relation.meaning,
+			});
+			const nodes = descendants(rendered.svg as any);
+			expect(nodes.find((node) => node.getAttribute("class") === "architecture-edge-label")?.textContent).toBe("opera");
+			expect(nodes.some((node) => node.tagName === "title" && node.textContent === relation.meaning)).toBe(true);
+		} finally {
+			if (priorDocument === undefined) delete (globalThis as any).document;
+			else (globalThis as any).document = priorDocument;
+		}
+	});
+
 	it("renders localized endpoint names and relationship descriptions into the final SVG title", async () => {
 		const operator = { ...element("operator", "Player / operator", null), level: "C1", type: "person" };
 		const rustkore = { ...element("rustkore", "RustKore", null), level: "C1", type: "softwareSystem" };
@@ -118,7 +162,7 @@ describe("Architecture graph geometry", () => {
 			{ ...element("observability", "Observability"), level: "C3" },
 		];
 		const targets = ["session-gateway", "transport-protocol", "scheduler", "arbitration-execution", "observability", "world-state"];
-		const relationships = targets.map((toId) => ({ id: `runtime-${toId}`, fromId: "session-runtime", toId, kind: "structural", stage: "external", purpose: "Provides a bounded session capability" }));
+		const relationships = targets.map((toId, index) => ({ id: `runtime-${toId}`, fromId: "session-runtime", toId, kind: "structural", stage: index % 2 ? "shared" : "decisions", purpose: "Provides a bounded session capability" }));
 		const result = await layoutArchitectureGraph(elements, relationships, { level: "C3" });
 		const routes = result.layout.edges.filter((edge: any) => edge.bundleId);
 		const geometry = inspectArchitectureGeometry(result);
@@ -129,6 +173,7 @@ describe("Architecture graph geometry", () => {
 		const protocol = result.layout.edges.find((edge: any) => edge.id === "runtime-transport-protocol");
 		expect(routes.map((edge: any) => edge.id)).toEqual(relationships.map((relationship) => relationship.id));
 		expect(new Set(routes.map((edge: any) => edge.bundleId)).size).toBe(1);
+		expect(result.layout.bundles.find((bundle: any) => bundle.id === routes[0].bundleId)?.stage).toBe("mixed");
 		expect(routes.every((edge: any) => edge.points[0].x === routes[0].points[0].x && edge.points[0].y === routes[0].points[0].y)).toBe(true);
 		expect(gateway.points.some((point: any) => Math.abs(point.x - sharedLane) < 0.001)).toBe(true);
 		expect(protocol.points.some((point: any) => Math.abs(point.x - sharedLane) < 0.001)).toBe(true);
@@ -152,6 +197,80 @@ describe("Architecture graph geometry", () => {
 			if (priorDocument === undefined) delete (globalThis as any).document;
 			else (globalThis as any).document = priorDocument;
 		}
+	});
+
+	it("keeps localized C3 branches in the gaps between responsibility groups", async () => {
+		const names = new Map([
+			["cli-presentation", "CLI / Apresentação"],
+			["application-api", "API da aplicação"],
+			["supervisor", "Supervisor"],
+			["session-runtime", "Runtime da sessão"],
+			["session-gateway", "Gateway de sessão"],
+			["transport-protocol", "Transporte"],
+			["protocol", "Protocolo"],
+			["world-state", "Estado do mundo e redutor"],
+			["policies-objectives", "Políticas e objetivos"],
+			["scheduler", "Agendador"],
+			["arbitration-execution", "Arbitragem e execução de ações"],
+			["navigation", "Navegação"],
+			["configuration", "Configuração"],
+			["shared-resources", "Registro de recursos compartilhados"],
+			["observability", "Observabilidade"],
+		]);
+		const elements = [...names].map(([id, name], displayOrder) => ({
+			...element(id, name, "cli-container"),
+			level: "C3",
+			displayOrder: displayOrder * 100,
+		}));
+		const relationships = [
+			{ id: "runtime-arbiter", fromId: "session-runtime", toId: "arbitration-execution", kind: "structural", stage: "decisions", label: "coordena a autoridade de ação" },
+			{ id: "runtime-scheduler", fromId: "session-runtime", toId: "scheduler", kind: "structural", stage: "decisions", label: "coordena trabalho limitado de decisão" },
+			{ id: "runtime-world", fromId: "session-runtime", toId: "world-state", kind: "structural", stage: "shared", label: "é responsável pelo estado mutável da sessão" },
+		];
+		const groupNames = new Map([
+			["application-lifecycle", "Aplicação e ciclo de vida"],
+			["communication-state", "Comunicação e estado"],
+			["decision-execution", "Decisão e execução"],
+			["supporting-resources", "Recursos de suporte"],
+		]);
+		const relationshipCaptions = new Map([
+			["runtime-arbiter", "autoriza"],
+			["runtime-scheduler", "coordena"],
+			["runtime-world", "mantém"],
+		]);
+		const result = await layoutArchitectureGraph(elements, relationships, {
+			level: "C3",
+			groupLabel: (group: any) => groupNames.get(group.id.split(":").at(-1)) ?? group.name,
+			relationshipEdgeLabel: (relationship: any) => relationshipCaptions.get(relationship.id),
+		});
+		const decisionBundle = result.layout.bundles.find((bundle: any) => bundle.sourceId === "session-runtime");
+		const relationshipIds = relationships.map((relationship) => relationship.id).sort();
+		const routes = result.layout.edges.filter((edge: any) => relationshipIds.includes(edge.id));
+		const groups = new Map(result.layout.groups.map((group: any) => [group.id, group]));
+		const application = groups.get("application-lifecycle") as any;
+		const communication = groups.get("communication-state") as any;
+		const decision = groups.get("decision-execution") as any;
+		const applicationCommunicationLane = (application.x + application.width + communication.x) / 2;
+		const communicationDecisionLane = (communication.x + communication.width + decision.x) / 2;
+		const geometry = inspectArchitectureGeometry(result);
+		const crossesVerticalLane = (points: any[], lane: number) => points.slice(1).some((point: any, index: number) => {
+			const start = points[index];
+			return Math.abs(start.y - point.y) < 0.001 && lane >= Math.min(start.x, point.x) - 0.001 && lane <= Math.max(start.x, point.x) + 0.001;
+		});
+
+		expect(decisionBundle).toBeDefined();
+		expect([...decisionBundle.relationshipIds].sort()).toEqual(relationshipIds);
+		expect(decisionBundle.stage).toBe("mixed");
+		expect(decisionBundle.sharedSegmentOwners.some((segment: any) => segment.relationshipIds.length === 3)).toBe(true);
+		expect(decisionBundle.sharedSegmentOwners.some((segment: any) => segment.relationshipIds.includes("runtime-scheduler") && segment.relationshipIds.includes("runtime-arbiter") && !segment.relationshipIds.includes("runtime-world"))).toBe(true);
+		expect(routes.every((edge: any) => edge.bundleId === decisionBundle.id)).toBe(true);
+		expect(routes.every((edge: any) => crossesVerticalLane(edge.points, applicationCommunicationLane))).toBe(true);
+		for (const id of ["runtime-scheduler", "runtime-arbiter"]) {
+			expect(routes.find((edge: any) => edge.id === id).points.some((point: any) => Math.abs(point.x - communicationDecisionLane) < 0.001)).toBe(true);
+		}
+		expect(geometry.edgesThroughUnrelatedGroups).toEqual([]);
+		expect(geometry.edgesThroughNodes).toEqual([]);
+		expect(geometry.nonOrthogonalSegments).toEqual([]);
 	});
 
 	it("does not highlight a shared route just because its source neighbors the selected element", async () => {
