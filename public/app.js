@@ -472,7 +472,7 @@ function renderTaskDetail(task) {
  const description = el("section", "detail-section"); description.append(el("h3", "", t("tasks.description")), el("p", "", task.description || t("tasks.noDescription")));
  const criteria = el("section", "detail-section"); criteria.append(el("h3", "", t("tasks.acceptance")), el("p", "", task.acceptanceCriteria || t("tasks.noAcceptanceRecorded"))); root.append(description, criteria);
  root.append(renderTaskRelations("tasks.dependenciesLabel", task.dependencies || []), renderTaskRelations("tasks.dependents", task.dependents || []));
- if (task.state === "blocked") { const waiting = (task.dependencies || []).filter(item => item.state !== "approved" && item.state !== "integrated"); root.append(el("p", "dependency-note", waiting.length ? t("tasks.blockedUntil", { dependencies: waiting.map(item => item.title).join(", ") }) : t("tasks.waitingDescription"))); }
+ if (task.state === "blocked") { const waiting = (task.dependencies || []).filter(item => item.state !== "integrated"); root.append(el("p", "dependency-note", waiting.length ? t("tasks.blockedUntil", { dependencies: waiting.map(item => item.title).join(", ") }) : t("tasks.waitingDescription"))); }
  if (task.submissions?.length) root.append(renderSubmissions(task.submissions));
  if (task.activity?.length) root.append(renderTaskActivity(task.activity));
  if ((account?.capabilities?.includes("maintain") || account?.capabilities?.includes("admin")) && ["available", "blocked"].includes(task.state)) root.append(renderTaskEditor(task));
