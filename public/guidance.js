@@ -94,17 +94,29 @@ function refreshLabels() {
 }
 
 function openPanel(topicId = "") {
+	if (dialog.open) syncPanelMode();
 	if (!dialog.open) {
 		returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-		if (window.matchMedia("(min-width: 1440px)").matches) {
+		if (canDockPanel()) {
 			document.body.classList.add("guidance-docked-open");
 			dialog.show();
-		} else dialog.showModal();
+		} else {
+			document.body.classList.remove("guidance-docked-open");
+			dialog.showModal();
+		}
 		search.focus();
 	}
 	if (topicId && getTopic(topicId)) void showTopic(topicId, topicView);
 	else if (selectedTopic && getTopic(selectedTopic)) void showTopic(selectedTopic, topicView);
 	else renderResults();
+}
+
+function hasOtherModalDialog() {
+	return [...document.querySelectorAll("dialog[open]")].some(candidate => candidate !== dialog && candidate.matches(":modal"));
+}
+
+function canDockPanel() {
+	return window.matchMedia("(min-width: 1440px)").matches && !hasOtherModalDialog();
 }
 
 function closePanel() {
@@ -114,7 +126,7 @@ function closePanel() {
 
 function syncPanelMode() {
 	if (!dialog.open) return;
-	const docked = window.matchMedia("(min-width: 1440px)").matches;
+	const docked = canDockPanel();
 	if (dialog.matches(":modal") === !docked) return;
 	const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
 	skipPanelFocusRestore = true;
@@ -166,41 +178,52 @@ function renderResults() {
 
 function renderSituation() {
 	situationSection.replaceChildren(situationTitle);
-	const picks = [];
+	const activityPicks = [];
+	const pagePicks = [];
+	const accountPicks = [];
+	const authPicks = [];
 	const login = document.querySelector("#login-link");
 	const accountRoot = document.querySelector("#account");
 	const account = accountRoot && !accountRoot.hidden ? accountRoot : guidanceContextStatus === "ready" ? guidanceContextSession : null;
 	const admin = document.querySelector("#administration:not([hidden])");
 	const accountState = accountRoot?.dataset.guidanceContextStatus || guidanceContextStatus;
 	const path = location.pathname;
+	const area = location.hash.replace(/^#/, "").split("/")[0];
 	const messages = [];
-	if (accountState === "visitor" || (login && !login.hidden && accountState !== "loading")) { messages.push(text.visitor); picks.push("account.github"); }
-	else if (accountState === "loading") messages.push(text.contextLoading);
+	if (accountState === "loading") messages.push(text.contextLoading);
 	else if (accountState === "unavailable") messages.push(text.contextUnknown);
-	else if (account) {
+	else if (accountState === "visitor" || (login && !login.hidden && accountState !== "ready")) {
+		messages.push(text.visitor); authPicks.push("account.github");
+	} else if (account) {
 		messages.push(text.collaborator);
 		const personal = guidanceContextSession?.personal;
 		const credentials = Number(accountRoot?.dataset.guidanceActiveCredentialCount ?? personal?.activeCredentials ?? 0);
-		if (credentials) { messages.push(text.credential); picks.push("account.credentials", "connection.verify"); }
-		else { messages.push(text.noCredential); picks.push("account.credentials"); }
+		if (credentials) { messages.push(text.credential); accountPicks.push("account.credentials", "connection.verify"); }
+		else { messages.push(text.noCredential); accountPicks.push("account.credentials"); }
 		const reservations = personal?.reservationsList;
 		const submissions = personal?.submissionsList;
 		const listsAvailable = Array.isArray(reservations) && Array.isArray(submissions) || accountRoot?.dataset.guidanceListsAvailable === "true";
 		if (listsAvailable) {
-			if (reservations?.length || document.querySelector("#personal-reservations > li:not(.empty-state)")) { messages.push(text.reservation); picks.push("tasks.reservations"); }
-			if (submissions?.some(item => item.status === "pending") || document.querySelector('#personal-submissions > li[data-guidance-status="pending"]')) { messages.push(text.pending); picks.push("tasks.submission"); }
-			if (guidanceUnintegratedAccepted === true) { messages.push(text.approved); picks.push("pipeline.states"); }
+			if (reservations?.length || document.querySelector("#personal-reservations > li:not(.empty-state)")) { messages.push(text.reservation); activityPicks.push("tasks.reservations"); }
+			if (submissions?.some(item => item.status === "pending") || document.querySelector('#personal-submissions > li[data-guidance-status="pending"]')) { messages.push(text.pending); activityPicks.push("tasks.submission"); }
+			if (guidanceUnintegratedAccepted === true) { messages.push(text.approved); activityPicks.push("pipeline.states"); }
 			else if (guidanceUnintegratedAccepted === null) messages.push(text.integrationUnknown);
 		} else messages.push(text.activityUnknown);
-	}
-	if (admin) picks.push("admin.operations");
-	if (path.includes("roadmap")) picks.push("roadmap.reading");
-	else if (path.includes("architecture")) picks.push("architecture.c4", "architecture.decisions");
-	else if (!account && !admin && !picks.length) picks.push("project.overview", "tasks.lifecycle");
-	const unique = [...new Set(picks)];
-	for (const message of messages) situationSection.append(el("p", "guidance-situation-copy", message));
+	} else if (accountState === "ready") messages.push(text.contextUnknown);
+	if (path.includes("roadmap")) pagePicks.push("roadmap.reading");
+	else if (path.includes("architecture")) pagePicks.push("architecture.c4", "architecture.decisions");
+	else if (area === "tasks" || area.startsWith("task/")) pagePicks.push("tasks.lifecycle");
+	else if (area === "pipeline") pagePicks.push("pipeline.states", "tasks.submission");
+	else if (area === "contributors") pagePicks.push("contributors.metrics");
+	else if (area === "account") pagePicks.push("account.credentials", "account.scopes");
+	else if (area === "administration") pagePicks.push("admin.operations");
+	else if (area === "get-started") pagePicks.push("project.overview", "connection.verify");
+	else if (admin) pagePicks.push("admin.operations");
+	else pagePicks.push("project.overview", "tasks.lifecycle");
+	const unique = [...new Set([...activityPicks, ...pagePicks, ...accountPicks, ...authPicks])];
 	if (!unique.length && !messages.length) { situationSection.hidden = true; return; }
 	situationSection.hidden = false;
+	for (const message of messages) situationSection.append(el("p", "guidance-situation-copy", message));
 	for (const id of unique.slice(0, 3)) {
 		const article = getTopic(id);
 		if (article) situationSection.append(makeLinkButton(copy(article.title), id, "guidance-situation-button"));
@@ -356,7 +379,7 @@ async function renderInlineStep(id, target) {
 		if (Array.isArray(steps) && steps.length) {
 			const heading = el("h3", "guidance-subheading", text.steps);
 			target.append(heading);
-			appendList(target, steps.slice(0, 3));
+			appendList(target, steps);
 		} else if (typeof steps === "string" && steps) {
 			target.append(el("h3", "guidance-subheading", text.steps));
 			const paragraph = el("p", "guidance-step-summary", steps);
@@ -593,7 +616,7 @@ new MutationObserver(() => {
 }).observe(document.body, { childList: true, subtree: true });
 refreshLabels();
 if (!document.querySelector("#account")) {
-	window.RustKoreUI.getSession().then(session => updateGuidanceAccountContext(session ? "ready" : "visitor", session));
+	window.RustKoreUI.getSessionContext().then(({ status, session }) => updateGuidanceAccountContext(status, session));
 }
 const requestedTopic = new URL(location.href).searchParams.get("help");
 if (requestedTopic && getTopic(requestedTopic)) openPanel(requestedTopic);

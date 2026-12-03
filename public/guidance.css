@@ -193,10 +193,15 @@ details.guidance-hint > .guidance-hint-trigger::before { display: none; }
 .onboarding-steps > li > details > summary > span { min-width: 0; line-height: 1.45; }
 .onboarding-steps [data-guidance-content] { grid-column: 1 / -1; }
 @media (min-width: 1440px) { body.guidance-docked-open { --guidance-dock-width: 420px; } }
+@media (min-width: 1440px) {
+	body.guidance-docked-open .architecture-shell { width: min(calc(100% - 40px - 24px - var(--guidance-dock-width)), 1640px); }
+}
 @media (min-width: 1440px) and (max-width: 1699px) {
 	body.guidance-docked-open .community-grid, body.guidance-docked-open .activity-grid, body.guidance-docked-open .onboarding-grid, body.guidance-docked-open .account-columns, body.guidance-docked-open .admin-grid { grid-template-columns: 1fr; }
-	body.guidance-docked-open .architecture-shell { overflow-x: auto; }
-	body.guidance-docked-open .architecture-workspace { min-width: 1280px; }
+	body.guidance-docked-open .architecture-workspace { min-width: 0; grid-template-columns: minmax(170px, 220px) minmax(0, 1fr); grid-template-rows: minmax(520px, 1fr) auto; height: auto; min-height: 0; }
+	body.guidance-docked-open .architecture-workspace .details-panel { grid-column: 1 / -1; max-height: 250px; border-top: 1px solid var(--line); border-left: 0; }
+	body.guidance-docked-open .architecture-workspace .details-inner { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 20px; }
+	body.guidance-docked-open .architecture-workspace .details-topline, body.guidance-docked-open .architecture-workspace .details-inner > h2, body.guidance-docked-open .architecture-workspace .implementation-state { grid-column: 1 / -1; }
 }
 @media (max-width: 1439px) { body.guidance-docked-open .guidance-dialog { width: min(560px, 100vw); } }
 @media (max-width: 900px) {

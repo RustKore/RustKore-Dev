@@ -1,6 +1,7 @@
 (() => {
 	const svgNamespace = "http://www.w3.org/2000/svg";
 	let sessionPromise = null;
+	let sessionContextPromise = null;
 	const pendingNotices = new WeakMap();
 	const activeFormStatePasses = new Set();
 	const booleanAttributes = new Set(["allowfullscreen", "async", "autofocus", "autoplay", "checked", "controls", "default", "defer", "disabled", "formnovalidate", "hidden", "inert", "ismap", "itemscope", "loop", "multiple", "muted", "nomodule", "novalidate", "open", "playsinline", "readonly", "required", "reversed", "selected"]);
@@ -80,11 +81,17 @@
 		}
 		return body;
 	}
+	function getSessionContext({ refresh = false } = {}) {
+		if (refresh || !sessionContextPromise) sessionContextPromise = request("/api/me")
+			.then(value => value?.authenticated ? { status: "ready", session: value } : { status: "visitor", session: null })
+			.catch(() => ({ status: "unavailable", session: null }));
+		return sessionContextPromise;
+	}
 	function getSession({ refresh = false } = {}) {
-		if (refresh || !sessionPromise) sessionPromise = request("/api/me").then(value => value?.authenticated ? value : null).catch(() => null);
+		if (refresh || !sessionPromise) sessionPromise = getSessionContext({ refresh }).then(context => context.session);
 		return sessionPromise;
 	}
-	function resetSession() { sessionPromise = null; }
+	function resetSession() { sessionPromise = null; sessionContextPromise = null; }
 	function notice(message, target) {
 		const box = target || document.querySelector("#notice, #roadmap-notice, #architecture-notice");
 		if (!box) return;
@@ -197,5 +204,5 @@
 		cleanup(); return result;
 	}
 
-	window.RustKoreUI = { el, svg, option, request, getSession, resetSession, notice, copy, withSubmitButton, onLanguageChange, preserveFormState, clearFormState };
+	window.RustKoreUI = { el, svg, option, request, getSession, getSessionContext, resetSession, notice, copy, withSubmitButton, onLanguageChange, preserveFormState, clearFormState };
 })();
