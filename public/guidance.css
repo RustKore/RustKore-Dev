@@ -148,17 +148,17 @@
 	.guidance-dialog *, .guidance-open-button { scroll-behavior: auto; transition: none !important; animation: none !important; }
 }
 .guidance-field { position: relative; display: grid; min-width: 0; gap: 6px; }
-.guidance-field-heading { position: relative; display: flex; min-width: 0; align-items: center; min-height: 1.4em; padding-right: 40px; }
-.guidance-field-heading--overlay { position: absolute; z-index: 2; top: 50%; right: 32px; width: 44px; height: 44px; min-height: 0; padding: 0; transform: translateY(-50%); pointer-events: none; }
+.guidance-field-heading { position: relative; display: flex; width: fit-content; max-width: 100%; min-width: 0; align-items: center; min-height: 1.4em; padding-right: 36px; }
+.guidance-field-heading--overlay { position: absolute; z-index: 2; top: 50%; right: 32px; width: 36px; height: 36px; min-height: 0; padding: 0; transform: translateY(-50%); pointer-events: none; }
 .guidance-field-heading--overlay .guidance-hint { top: 0; right: 0; transform: none; pointer-events: auto; }
 .guidance-field-heading--overlay .guidance-hint-content { right: 0; left: auto; }
-.guidance-field--unlabelled > select { padding-right: 90px; }
+.guidance-field--unlabelled > select { padding-right: 82px; }
 .guidance-field-label, .guidance-field-heading > .admin-field-label { min-width: 0; margin: 0; color: var(--muted); font-size: inherit; line-height: 1.35; }
 .guidance-field > .field-help { display: block; margin-top: -1px; }
 .roadmap-filters .guidance-field { gap: 6px; color: var(--muted); font-size: 12px; }
 .admin-task-form .guidance-field, .task-edit-form .guidance-field { font-size: 13px; }
 .guidance-hint { position: absolute; top: 50%; right: 0; display: inline-flex; margin: 0; transform: translateY(-50%); }
-.guidance-hint-trigger { display: inline-grid; width: 44px; height: 44px; flex: none; place-items: center; border: 0; border-radius: 0; background: transparent; color: var(--accent-soft); cursor: pointer; list-style: none; }
+.guidance-hint-trigger { display: inline-grid; width: 36px; height: 36px; flex: none; place-items: center; border: 0; border-radius: 0; background: transparent; color: var(--accent-soft); cursor: pointer; list-style: none; }
 .guidance-hint-trigger::-webkit-details-marker { display: none; }
 .guidance-hint-trigger::marker { content: ""; }
 details.guidance-hint > .guidance-hint-trigger::before { display: none; }
