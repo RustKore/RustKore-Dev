@@ -14,16 +14,29 @@ class Anchor {
 
 function loadShell(pathname: string, hash = "") {
   const anchors = ["/#overview", "/roadmap.html", "/architecture.html", "/#tasks", "/#pipeline", "/#contributors", "/#get-started"].map((href) => new Anchor(href));
-  const header = { querySelectorAll: () => anchors };
+	let headerHeight = 66.2;
+	let resize: (() => void) | null = null;
+	let observedHeader: unknown = null;
+	const header = { querySelectorAll: () => anchors, getBoundingClientRect: () => ({ height: headerHeight }) };
   const nodes = new Map<string, any>([
     [".site-header", header], ["#login-link", { hidden: false }], ["#account-nav", { hidden: true }], ["#admin-nav", { hidden: true }],
     ["#logout-button", { hidden: true, addEventListener() {} }], ["#account-label", { textContent: "" }], [".account-menu", { open: true }]
   ]);
-  const document = { querySelector: (selector: string) => nodes.get(selector) ?? null };
+	const rootStyles = new Map<string, string>();
+	const document = { documentElement: { style: { setProperty: (key: string, value: string) => rootStyles.set(key, value) } }, querySelector: (selector: string) => nodes.get(selector) ?? null };
   const window: any = { RustKoreUI: { getSession: async () => null }, RustKoreI18n: { t: () => "Public workspace", bindSelect() {} }, addEventListener() {} };
   const location = { pathname, hash, assign() {} };
-  new Function("window", "document", "location", shellSource)(window, document, location);
-  return anchors;
+	const priorResizeObserver = (globalThis as any).ResizeObserver;
+	(globalThis as any).ResizeObserver = class {
+		constructor(callback: () => void) { resize = callback; }
+		observe(target: unknown) { observedHeader = target; }
+	};
+	try { new Function("window", "document", "location", shellSource)(window, document, location); }
+	finally {
+		if (priorResizeObserver === undefined) delete (globalThis as any).ResizeObserver;
+		else (globalThis as any).ResizeObserver = priorResizeObserver;
+	}
+	return { anchors, rootStyles, get observedHeader() { return observedHeader; }, resize: () => resize?.(), setHeaderHeight: (height: number) => { headerHeight = height; } };
 }
 
 describe("shared site navigation", () => {
@@ -34,7 +47,17 @@ describe("shared site navigation", () => {
     ["/architecture", "", "/architecture.html"],
     ["/architecture.html", "", "/architecture.html"],
   ])("marks %s%s as the current navigation item", (path, hash, expectedHref) => {
-    const links = loadShell(path, hash);
+		const { anchors: links } = loadShell(path, hash);
     expect(links.filter((link) => link.getAttribute("aria-current") === "page").map((link) => link.getAttribute("href"))).toEqual([expectedHref]);
   });
+
+	it("tracks the sticky header height for fragment navigation as responsive rows change", () => {
+		const shell = loadShell("/");
+		expect(shell.rootStyles.get("--site-header-anchor-offset")).toBe("67px");
+		expect(shell.observedHeader).toBeDefined();
+		shell.setHeaderHeight(168.4);
+		shell.resize();
+		expect(shell.rootStyles.get("--site-header-anchor-offset")).toBe("169px");
+	});
+
 });

@@ -1,6 +1,5 @@
 .roadmap-shell{display:grid;gap:32px;padding-top:32px;padding-bottom:56px}
-.roadmap-section{min-width:0;margin:0;scroll-margin-top:88px}
-#coverage{scroll-margin-top:0}
+.roadmap-section{min-width:0;margin:0}
 .roadmap-hero{min-height:280px;display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);align-items:center;gap:32px;padding:32px;border:1px solid var(--line);border-radius:var(--radius);background:var(--surface)}
 .roadmap-hero-copy{min-width:0}
 .roadmap-eyebrow{margin:0 0 12px;color:var(--accent-soft);font-size:11px;font-weight:600;letter-spacing:1.5px;line-height:1.4}
@@ -87,7 +86,7 @@
 
 .roadmap-filters{display:grid;grid-template-columns:repeat(3,minmax(0,1fr)) auto;align-items:end;gap:10px;margin:0 0 12px;padding:14px;border:1px solid var(--line);border-radius:var(--radius);background:var(--surface)}
 .roadmap-filters label{position:relative;display:grid;min-width:0;gap:6px;color:var(--muted);font-size:12px}
-.roadmap-filters select{width:100%;min-width:0;min-height:42px;padding:8px 34px 8px 10px;border:1px solid var(--line-strong);border-radius:var(--radius);appearance:none;-webkit-appearance:none;background-color:var(--surface);background-image:url("/chevron-down.svg");background-position:right 10px center;background-repeat:no-repeat;background-size:14px;color:var(--text);font:inherit}
+.roadmap-filters select{width:100%;min-width:0;min-height:42px;padding:8px 10px;border:1px solid var(--line-strong);border-radius:var(--radius);background-color:var(--surface);color:var(--text);font:inherit}
 .roadmap-filters .button{min-height:42px;white-space:nowrap}
 .table-scroll{max-width:100%;overflow:auto;border:1px solid var(--line);border-radius:var(--radius);background:var(--surface);overscroll-behavior-x:contain;scrollbar-color:var(--line-strong) var(--surface)}
 .coverage-table{width:100%;min-width:900px;border-collapse:separate;border-spacing:0}
@@ -128,7 +127,7 @@
 .roadmap-admin-form{display:grid;align-content:start;gap:12px;min-width:0}
 .roadmap-admin-form label,.acceptance-editor-fields label{display:grid;min-width:0;gap:8px;color:var(--muted);font-size:13px;line-height:1.4}
 .roadmap-admin-form input,.roadmap-admin-form select,.roadmap-admin-form textarea,.acceptance-editor-fields input,.acceptance-editor-fields select,.acceptance-editor-fields textarea{width:100%;min-width:0;min-height:44px;padding:9px 12px;border:1px solid var(--line-strong);border-radius:var(--radius);background-color:var(--surface);color:var(--text);font-size:14px;line-height:1.4}
-.roadmap-admin-form select,.acceptance-editor-fields select{appearance:none;-webkit-appearance:none;padding-right:36px;background-image:url("/chevron-down.svg");background-position:right 12px center;background-repeat:no-repeat;background-size:16px 16px}
+
 .roadmap-admin-form textarea,.acceptance-editor-fields textarea{min-height:96px;resize:vertical}
 .roadmap-admin-form .button,.acceptance-editor-actions .button{width:fit-content;min-height:44px;white-space:nowrap;font-size:14px;font-weight:600}
 .roadmap-form-error{grid-column:1/-1;margin:0;color:var(--danger);font-size:13px;line-height:1.45;overflow-wrap:anywhere}

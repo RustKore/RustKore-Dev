@@ -67,7 +67,8 @@
 .architecture-edge[data-kind="dependency"] { stroke: var(--arch-edge-other); stroke-dasharray: 2 4; }
 .architecture-edge[data-related="true"] { stroke-width: var(--arch-edge-related-width); }
 .architecture-edge[data-hover-related="true"] { stroke: #f5cba9; stroke-width: 2.8px; }
-.architecture-edge[data-related="false"] { opacity: .58; }
+.diagram-svg[data-has-selection="true"] .architecture-edge[data-related="false"] { opacity: .18; }
+.diagram-svg[data-has-selection="true"] .architecture-edge[data-hover-related="true"] { opacity: 1; }
 
 .architecture-edge-caption { pointer-events: none; }
 .architecture-edge-label-pointer {
@@ -83,7 +84,8 @@
 	stroke-width: 1px;
 	vector-effect: non-scaling-stroke;
 }
-.architecture-edge-caption[data-related="false"] { opacity: .8; }
+.diagram-svg[data-has-selection="true"] .architecture-edge-caption[data-related="false"] { opacity: .38; }
+.diagram-svg[data-has-selection="true"] .architecture-edge-caption[data-hover-related="true"] { opacity: 1; }
 .architecture-edge-caption[data-hover-related="true"] .architecture-edge-label-bg { stroke: #f5cba9; stroke-width: 1.5px; }
 .architecture-edge-label {
 	fill: #f4f6f8;

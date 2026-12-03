@@ -1,0 +1,81 @@
+:root {
+	--control-chevron-size: 14px;
+	/* The SVG's 24px viewBox leaves a 3px optical inset at this rendered size. */
+	--control-chevron-inset: 6.5px;
+	--control-chevron-gap: 8px;
+	--control-select-inline-padding: 10px;
+	--control-chevron-clearance: calc(var(--control-chevron-inset) + var(--control-chevron-size) + var(--control-chevron-gap));
+}
+
+/* Shared geometry for every single-choice control, including dynamically rendered selects. */
+select:not([multiple]):not([size]) {
+	appearance: none;
+	-webkit-appearance: none;
+	padding-left: var(--control-select-inline-padding);
+	padding-right: var(--control-chevron-clearance);
+	background-image: url("/chevron-down.svg");
+	background-position: right var(--control-chevron-inset) center;
+	background-repeat: no-repeat;
+	background-size: var(--control-chevron-size) var(--control-chevron-size);
+}
+
+.language-control {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--control-chevron-gap);
+}
+
+.language-icon {
+	width: 16px;
+	height: 16px;
+	flex: none;
+	color: var(--muted);
+}
+
+/* Native disclosure markers differ between browsers; use one inset SVG marker. */
+details:not(.account-menu) > summary {
+	display: flex;
+	align-items: center;
+	gap: var(--control-chevron-gap);
+	padding-inline: var(--control-chevron-inset);
+	list-style: none;
+}
+
+details:not(.account-menu) > summary::-webkit-details-marker {
+	display: none;
+}
+
+details:not(.account-menu) > summary::marker {
+	content: "";
+}
+
+details:not(.account-menu) > summary::before {
+	width: var(--control-chevron-size);
+	height: var(--control-chevron-size);
+	flex: none;
+	background: center / var(--control-chevron-size) var(--control-chevron-size) no-repeat url("/chevron-down.svg");
+	content: "";
+	transform: rotate(-90deg);
+	transition: transform var(--motion-fast);
+}
+
+details:not(.account-menu)[open] > summary::before {
+	transform: rotate(0deg);
+}
+
+.account-menu > summary {
+	gap: var(--control-chevron-gap);
+	padding-inline-end: var(--control-chevron-inset);
+}
+
+.account-menu-chevron {
+	width: var(--control-chevron-size);
+	height: var(--control-chevron-size);
+	flex: none;
+	background: center / var(--control-chevron-size) var(--control-chevron-size) no-repeat url("/chevron-down.svg");
+	transition: transform var(--motion-fast);
+}
+
+.account-menu[open] .account-menu-chevron {
+	transform: rotate(180deg);
+}

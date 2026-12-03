@@ -29,7 +29,7 @@
 }
 
 * { box-sizing: border-box; }
-html { scroll-behavior: smooth; scroll-padding-top: 88px; }
+html { scroll-behavior: smooth; scroll-padding-top: var(--site-header-anchor-offset, 66px); }
 body { margin: 0; background: var(--bg); color: var(--text); font-size: 16px; line-height: 1.55; }
 body, button, input, select, textarea { font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
 button, select, a { touch-action: manipulation; }
@@ -54,13 +54,11 @@ button, input, select, textarea { font-size: inherit; }
 .site-header nav a.current-page { color: var(--accent-soft); box-shadow: inset 0 -2px var(--accent); }
 .account-actions { display: flex; flex: none; align-items: center; gap: 12px; }
 .language-control { display: inline-flex; align-items: center; }
-.language-control select { min-height: 36px; max-width: 142px; padding: 5px 28px 5px 9px; border: 1px solid var(--line-strong); border-radius: var(--radius); appearance: none; background: var(--surface) url("/chevron-down.svg") no-repeat right 8px center / 14px 14px; color: var(--muted); font-size: 12px; }
+.language-control select { min-height: 36px; max-width: 142px; padding: 5px 9px; border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--surface); color: var(--muted); font-size: 12px; }
 .account-menu { position: relative; }
 .account-menu > summary { display: inline-flex; min-height: 38px; align-items: center; gap: 9px; padding: 0 10px; border: 1px solid var(--line); border-radius: var(--radius); color: var(--muted); cursor: pointer; font-size: 12px; list-style: none; }
 .account-menu > summary::-webkit-details-marker { display: none; }
 .account-menu > summary:hover, .account-menu[open] > summary { border-color: var(--line-strong); color: var(--text); }
-.account-menu-chevron { width: 8px; height: 8px; flex: none; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(45deg) translateY(-2px); transition: transform var(--motion-fast); }
-.account-menu[open] .account-menu-chevron { transform: rotate(225deg) translate(-1px,-1px); }
 .account-menu-content { position: absolute; z-index: 30; top: calc(100% + 8px); right: 0; display: grid; min-width: 196px; gap: 5px; padding: 8px; border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--elevated); box-shadow: 0 12px 32px #0008; }
 .account-menu-content > a:not(.button), .account-menu-content > button { display: flex; min-height: 38px; align-items: center; padding: 0 10px; border: 0; background: transparent; color: var(--text); text-align: left; font-size: 13px; }
 .account-menu-content > a:not(.button):hover, .account-menu-content > button:hover { background: #ffffff0d; color: var(--accent-soft); }
@@ -115,7 +113,7 @@ h1 { margin-bottom: 12px; font-size: clamp(32px, 4.2vw, 48px); font-weight: 640;
 .state-integrated.metric strong { color: var(--integrated); }
 .scope-note { margin: 8px 0 0; color: var(--dim); font-size: 11px; }
 
-.section { padding-top: 58px; scroll-margin-top: 88px; }
+.section { padding-top: 58px; }
 .section-heading { display: flex; align-items: end; justify-content: space-between; gap: 24px; margin-bottom: 17px; }
 .section-heading .section-kicker { margin-bottom: 4px; }
 .section h2 { margin-bottom: 0; font-size: clamp(23px, 2.4vw, 30px); font-weight: 610; letter-spacing: -.04em; line-height: 1.2; }
@@ -208,7 +206,7 @@ input::placeholder, textarea::placeholder { color: #7c828a; opacity: 1; }
 .filters label, .ranking-filters label { display: grid; min-width: 0; gap: 4px; color: var(--muted); font-size: 11px; }
 .filters label { position: relative; }
 .filters select { width: 100%; min-height: 40px; padding: 7px 8px; font-size: 12px; }
-.filters select { appearance: none; -webkit-appearance: none; padding-right: 34px; background-image: url("/chevron-down.svg"); background-position: right 10px center; background-repeat: no-repeat; background-size: 14px; }
+
 .clear-button { min-height: 40px; }
 .task-catalog-map { margin-top: 13px; }
 .task-table-wrap { margin-top: 13px; border: 1px solid var(--line); background: var(--surface); }
@@ -251,7 +249,7 @@ input::placeholder, textarea::placeholder { color: #7c828a; opacity: 1; }
 .panel-heading { display: flex; min-height: 52px; align-items: center; justify-content: space-between; gap: 16px; padding: 10px 13px; border-bottom: 1px solid var(--line); }
 .ranking-filters { display: flex; gap: 7px; }
 .ranking-filters select { min-height: 34px; max-width: 150px; padding: 5px 7px; border: 1px solid var(--line); background: var(--elevated); color: var(--text); font-size: 11px; }
-.ranking-filters select { appearance: none; -webkit-appearance: none; padding-right: 28px; background-image: url("/chevron-down.svg"); background-position: right 8px center; background-repeat: no-repeat; background-size: 12px; }
+
 .panel-note { margin: 0; padding: 10px 13px 0; }
 .count-pill { display: inline-grid; min-width: 28px; min-height: 26px; place-items: center; border: 1px solid var(--line-strong); color: var(--accent-soft); font: 12px ui-monospace, monospace; }
 .rank-list, .active-list, .activity-list, .history-list, .token-list, .admin-list, .personal-list, .recognition-list, .detail-event-list, .relation-list { display: grid; margin: 0; padding: 0; list-style: none; }
@@ -325,6 +323,7 @@ input::placeholder, textarea::placeholder { color: #7c828a; opacity: 1; }
 .generic-config pre { overflow: auto; max-width: 100%; margin: 0; padding: 12px; color: #d2d5d9; font: 12px/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; tab-size: 2; }
 .security-note { margin: 11px 14px; color: var(--muted); font-size: 12px; }
 .repo-links { display: flex; flex-wrap: wrap; gap: 8px 17px; padding: 0 14px 14px; }
+.repo-links a { display: inline-flex; min-width: 0; flex-wrap: wrap; align-items: baseline; gap: 0 6px; }
 
 .account-section, .admin-section { padding-bottom: 12px; border-top: 1px solid var(--line); margin-top: 62px; }
 .github-handle { color: var(--accent-soft); }
@@ -436,7 +435,7 @@ input::placeholder, textarea::placeholder { color: #7c828a; opacity: 1; }
 .site-footer .brand { font-size: 15px; }
 .site-footer .brand-mark { width: 26px; height: 26px; }
 .site-footer > div { display: flex; flex-wrap: wrap; gap: 8px 16px; }
-.site-footer > div a { display: grid; gap: 1px; color: var(--accent-soft); }
+.site-footer > div a { display: flex; min-width: 0; flex-direction: column; align-items: flex-start; gap: 2px; color: var(--accent-soft); }
 .site-footer > div a span { color: var(--dim); font-size: 10px; }
 
 /* Project map, local preview ranking, and repository identity details. */
@@ -484,7 +483,7 @@ input::placeholder, textarea::placeholder { color: #7c828a; opacity: 1; }
   .overview-aside { min-width: 220px; }
 }
 @media (max-width: 900px) {
-  html { scroll-padding-top: 122px; }
+  html { --site-header-anchor-offset: 104px; }
   .site-header { position: sticky; flex-wrap: wrap; justify-content: space-between; gap: 0 14px; padding: 9px 16px 7px; }
   .brand { min-height: 38px; }
   .account-actions { min-height: 38px; }
@@ -510,7 +509,7 @@ input::placeholder, textarea::placeholder { color: #7c828a; opacity: 1; }
   .metric:nth-child(4) { border-right: 0; }
   .metric:nth-child(n+5) { border-bottom: 0; }
   .metric strong { font-size: 20px; }
-  .section { padding-top: 44px; scroll-margin-top: 120px; }
+  .section { padding-top: 44px; }
   .section-heading { align-items: flex-start; flex-direction: column; gap: 8px; }
   .section-aside { max-width: none; }
   .module-grid { grid-template-columns: 1fr; }
@@ -555,6 +554,7 @@ input::placeholder, textarea::placeholder { color: #7c828a; opacity: 1; }
   .site-footer > div { flex-direction: column; gap: 7px; }
 }
 @media (max-width: 420px) {
+  html { --site-header-anchor-offset: 176px; }
   .site-header { padding-right: 12px; padding-left: 12px; }
   .site-header nav { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 2px; overflow: visible; margin-right: 0; margin-left: 0; padding: 4px 0 0; }
   .site-header nav a, .site-header nav a:first-child { min-width: 0; min-height: 38px; justify-content: center; margin: 0; padding: 3px 2px; font-size: 11px; line-height: 1.15; text-align: center; white-space: normal; }
@@ -675,7 +675,7 @@ input::placeholder, textarea::placeholder { color: #7c828a; opacity: 1; }
 .admin-section label,.task-edit-form label,.admin-field-group { display:grid; min-width:0; gap:8px; color:var(--muted); font-size:13px; line-height:1.4; }
 .admin-field-label { color:var(--muted); font-size:13px; line-height:1.4; }
 .admin-section input,.admin-section select,.admin-section textarea,.task-edit-form input,.task-edit-form select,.task-edit-form textarea { width:100%; min-width:0; min-height:44px; padding:9px 12px; border:1px solid var(--line-strong); border-radius:var(--radius); background-color:var(--surface); color:var(--text); font-size:14px; line-height:1.4; }
-.admin-section select,.task-edit-form select { appearance:none; -webkit-appearance:none; padding-right:36px; background-image:url("/chevron-down.svg"); background-position:right 12px center; background-repeat:no-repeat; background-size:16px 16px; }
+
 .admin-section textarea,.task-edit-form textarea { min-height:104px; resize:vertical; }
 .admin-section .field-help,.task-edit-form .field-help { display:block; color:var(--dim); font-size:13px; line-height:1.45; }
 .admin-task-form { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:16px; margin-top:20px; }
@@ -745,10 +745,7 @@ input::placeholder, textarea::placeholder { color: #7c828a; opacity: 1; }
 .recognition-form { display:grid; grid-template-columns:minmax(130px,.8fr) minmax(180px,1.4fr) auto; align-items:end; gap:12px; margin:4px 0 0; }
 .recognition-form label { min-width:0; }
 .recognition-form .button { white-space:nowrap; }
-.admin-section details > summary { display:flex; min-height:44px; align-items:center; gap:10px; list-style:none; cursor:pointer; }
-.admin-section details > summary::-webkit-details-marker { display:none; }
-.admin-section details > summary::before { width:16px; height:16px; flex:none; background:center/16px 16px no-repeat url("/chevron-down.svg"); content:""; transform:rotate(-90deg); transition:transform var(--motion-fast); }
-.admin-section details[open] > summary::before { transform:rotate(0deg); }
+.admin-section details > summary { min-height:44px; gap:8px; cursor:pointer; }
 
 @media(max-width:900px) {
   .admin-settings-grid { grid-template-columns:1fr; }
