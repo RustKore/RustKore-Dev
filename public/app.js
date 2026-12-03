@@ -1,6 +1,3 @@
-Warning: truncated output (original token count: 22508)
-Total output lines: 606
-
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
 const ui = window.RustKoreUI, i18n = window.RustKoreI18n, t = (key, values) => i18n.t(key, values);
@@ -250,7 +247,189 @@ async function loadPublicHistory(kind,cursor=null){
  const params=historyFilters(kind);if(cursor)params.set("cursor",cursor);
  try{const result=await api(`${activity?"/api/activity":"/api/contributions"}?${params}`);if(requestId!==(activity?activityRequestSeq:contributionRequestSeq))return;status.textContent=result.items.length?t("history.showing",{count:count(result.items.length)}):t("history.emptyFiltered");
   if(!result.items.length)list.append(el("li","empty-state",t("history.emptyFiltered")));
-  if(activity){let day="";result.items.forEach(item=>{const nextDay=eventDay(item.createdAt);if(nextDay!==day){list.append(el("li","activity-day-label",nextDay));day=nextDay;}const row=el("li","activity-row"),mark=el("span","activity-…7508 tokens truncated…eURIComponent(person.id)}/recognitions`, { method: "POST", body: JSON.stringify({ code: values.get("code"), rationale: reason }) }); notice(t("admin.dynamic.recognitionRecorded")); await loadAdmin(); await refreshDashboard(true); } catch (error) { notice(error.message); grant.disabled = false; } });
+  if(activity){let day="";result.items.forEach(item=>{const nextDay=eventDay(item.createdAt);if(nextDay!==day){list.append(el("li","activity-day-label",nextDay));day=nextDay;}const row=el("li","activity-row"),mark=el("span","activity-mark",({"task.claimed":"↗","task.submitted":"↑","submission.accepted":"✓","submission.rejected":"↺","task.integrated":"◆"})[item.action]||"•");mark.setAttribute("aria-hidden","true");const main=el("div","activity-main"),copy=el("p","activity-copy");copy.append(el("strong","","@"+(item.actor||"contributor")),document.createTextNode(` ${t(ACTIVITY[item.action]||"overview.updatedWork")} · `));const task=el("button","inline-task-link",item.title||t("overview.taskFallback"));task.type="button";task.addEventListener("click",()=>navigateToTask(item.taskId));copy.append(task);main.append(copy,el("span","activity-meta",`${item.module||t("overview.moduleFallback")}${item.agentName?` · ${item.agentName}`:""}`));const time=el("time","activity-time",timeAgo(item.createdAt));time.dateTime=new Date(item.createdAt*1000).toISOString();row.append(mark,main,time);list.append(row);});}
+  else result.items.forEach(item=>{const row=el("li","contribution-row"),main=el("div","contribution-main"),task=el("button","inline-task-link",item.title);task.type="button";task.addEventListener("click",()=>navigateToTask(item.taskId));main.append(task,el("span","contribution-meta",`@${item.login} · ${item.module} · ${contributionStatusLabel(item.effectiveStatus)}`));row.append(main);const pr=safeGitHubUrl(item.pullRequestUrl);if(pr){const link=el("a","history-link");setLink(link,pr,t("overview.pullRequest"));row.append(link);}const stamp=item.integratedAt||item.submittedAt;row.append(el("time","activity-time",`${t(item.integratedAt?"overview.integratedAt":"overview.submittedAt")} ${dateTime(stamp)}`));list.append(row);});
+  if(activity){activityCursor=cursor;$("#activity-older").dataset.cursor=result.nextCursor||"";older.disabled=!result.nextCursor;newer.disabled=activityStack.length===0;}else{contributionCursor=cursor;$("#contribution-older").dataset.cursor=result.nextCursor||"";older.disabled=!result.nextCursor;newer.disabled=contributionStack.length===0;}
+ }catch(error){if(requestId!==(activity?activityRequestSeq:contributionRequestSeq))return;status.textContent=t("history.loadError");list.replaceChildren(el("li","error-state",error.message));}
+}
+function moveHistory(kind,direction){const activity=kind==="activity",stack=activity?activityStack:contributionStack,cursor=activity?activityCursor:contributionCursor;if(direction==="older"){if(!$(activity?"#activity-older":"#contribution-older").dataset.cursor)return;stack.push(cursor);loadPublicHistory(kind,$(activity?"#activity-older":"#contribution-older").dataset.cursor);}else{const previous=stack.pop();loadPublicHistory(kind,previous||null);}}
+function openHistoryFromHash(hash){const activity=hash==="activity-history",contributions=hash==="contribution-history";$("#activity-history").hidden=!activity;$("#contribution-history").hidden=!contributions;if(activity){activityStack=[];loadPublicHistory("activity");}if(contributions){contributionStack=[];loadPublicHistory("contributions");}}
+window.addEventListener("rustkore:languagechange", () => ui.preserveFormState(async () => {
+	if (dashboard) { renderDashboard(dashboard); renderCatalog(); }
+ const dataStatus = $("#dashboard-data-status");
+ if (dataStatus && !dataStatus.hidden) $("#dashboard-data-message").textContent = t(dataStatus.dataset.state === "stale" ? "overview.dashboardRefreshFailed" : "overview.dashboardLoadFailed");
+	const hash = location.hash.slice(1), taskMatch = hash.match(/^task\/(.+)$/), contributorMatch = hash.match(/^contributor\/(.+)$/);
+	if (account) {
+		renderAccount(account);
+		try {
+			await loadTokens();
+			if (newlyIssuedCredential) showNewToken(newlyIssuedCredential);
+			if (account.capabilities?.some(capability => ["maintain", "admin"].includes(capability))) await loadAdmin();
+			$("#account").dataset.guidanceContextStatus = "ready";
+			window.dispatchEvent(new CustomEvent("rustkore:accountcontextchange", { detail: { status: "ready", session: account } }));
+		}
+		catch (error) {
+			$("#account").dataset.guidanceContextStatus = "unavailable";
+			window.dispatchEvent(new CustomEvent("rustkore:accountcontextchange", { detail: { status: "unavailable", session: account } }));
+			notice(error.message);
+		}
+	}
+	if (taskMatch) await openTask(decodeURIComponent(taskMatch[1]));
+	else if (contributorMatch) await openContributor(decodeURIComponent(contributorMatch[1]));
+	else if (hash === "activity-history" || hash === "contribution-history") handleLocation();
+}));
+function renderDashboard(data) {
+ const hadCatalog = catalog.length > 0;
+ const catalogChanged = dashboard && (JSON.stringify(dashboard.tasks) !== JSON.stringify(data.tasks) || JSON.stringify(dashboard.summary) !== JSON.stringify(data.summary));
+ dashboard = data; updateMetrics(data); renderModules(data.modules || []); renderModuleMap(data.modules || [], data.moduleDependencies || []); renderPipeline(data); renderChart(data.integrationHistory || {}); loadRanking(true); reservationInitialItems=data.activeAgents||[];reservationInitialNextCursor=data.activeReservationsNextCursor||null;reservationStack=[];reservationPageStart=null;renderAgents(reservationInitialItems,reservationInitialNextCursor); renderActivity(data.recentActivity || []); renderHistory(data.recentContributions || []);
+ if (hadCatalog) { if (catalogChanged) loadCatalog(true); }
+ else { catalog = data.tasks || []; catalogCursor = data.nextCursor || null; renderCatalog(); }
+ if (account) renderAccount(account);
+}
+function setDashboardDataStatus(stale = false) {
+ const panel = $("#dashboard-data-status");
+ if (!panel) return;
+ $("#dashboard-data-message").textContent = t(stale ? "overview.dashboardRefreshFailed" : "overview.dashboardLoadFailed");
+ panel.hidden = false;
+ panel.dataset.state = stale ? "stale" : "unavailable";
+}
+function clearDashboardDataStatus() {
+ const panel = $("#dashboard-data-status");
+ if (!panel) return;
+ panel.hidden = true;
+ delete panel.dataset.state;
+}
+function fingerprint(data) { return JSON.stringify({ summary: data.summary, modules: data.modules, moduleDependencies: data.moduleDependencies, tasks: data.tasks, nextCursor: data.nextCursor, contributors: data.contributors, activeAgents: data.activeAgents, recentActivity: data.recentActivity, recentContributions: data.recentContributions, integrationHistory: data.integrationHistory, activeReservationsNextCursor: data.activeReservationsNextCursor }); }
+function renderAccount(session) {
+ const root = $("#account"), person = session.personal || {};
+ root.dataset.guidanceListsAvailable = String(Array.isArray(person.reservationsList) && Array.isArray(person.submissionsList));
+ root.hidden = false; $("#account-nav").hidden = false;
+ const githubLink = $("#account-github-link"); githubLink.textContent = `@${session.githubLogin}`; githubLink.href = `https://github.com/${encodeURIComponent(session.githubLogin)}`; githubLink.target = "_blank"; githubLink.rel = "noreferrer";
+ const measures = [[t("account.aiAgents"), person.agents], [t("account.activeCredentials"), person.activeCredentials], [t("account.reservations"), person.reservations], [t("account.submissions"), person.submissions], [t("account.integrated"), person.integrated], [t("account.reviews"), person.reviews]], metrics = $("#personal-metrics"); metrics.replaceChildren();
+ measures.forEach(([name, value]) => { const item = el("div", "personal-metric"); item.append(el("span", "", name), el("strong", "mono", count(value))); metrics.append(item); });
+ renderPersonalList("#personal-reservations", person.reservationsList || [], item => `${item.title} · ${item.module}`, t("account.noReservations"), item => navigateToTask(item.id));
+ renderPersonalList("#personal-submissions", person.submissionsList || [], item => `${item.title} · ${statusLabel(item.status === "pending" ? "in_review" : item.status === "accepted" ? "approved" : item.status)} · ${timeAgo(item.createdAt)}`, t("account.noSubmissions"), item => navigateToTask(item.taskId));
+ (person.submissionsList || []).forEach((item, index) => { const row = $("#personal-submissions").children[index]; if (row) row.dataset.guidanceStatus = item.status; });
+ const awards = $("#personal-recognitions"); awards.replaceChildren();
+ if (!person.recognitions?.length) awards.append(el("li", "empty-state", t("account.recognitionsEmpty")));
+ (person.recognitions || []).forEach(award => awards.append(renderAward(award)));
+ const caps = new Set(session.capabilities || []), isOwner = caps.has("admin"), canMaintain = isOwner || caps.has("maintain");
+ if (canMaintain) { $("#admin-nav").hidden = false; $("#administration").hidden = false; }
+ const scopeSelect = $("#token-form [name=scope]");
+ scopeSelect.querySelector('[value="review"]').hidden = !caps.has("review");
+ scopeSelect.querySelector('[value="maintain"]').hidden = !canMaintain;
+ scopeSelect.querySelector('[value="release"]').hidden = !(isOwner || caps.has("release"));
+ scopeSelect.querySelector('[value="admin"]').hidden = !isOwner;
+ $("#context-admin-block").hidden = !isOwner;
+ $$('[data-requires-owner]').forEach(tab => { tab.hidden = !isOwner; });
+}
+function renderPersonalList(selector, values, label, empty, onSelect) {
+ const list = $(selector); list.replaceChildren();
+ if (!values.length) { list.append(el("li", "empty-state", empty)); return; }
+ values.forEach(value => { const item = el("li", "personal-row"), button = el("button", "inline-task-link", label(value)); button.type = "button"; button.addEventListener("click", () => onSelect(value)); item.append(button); list.append(item); });
+}
+function renderAward(award) {
+ const item = el("li", "award-row"), label = t(AWARDS[award.code] || "award.other"); item.append(el("strong", "award-title", label), el("span", "award-rationale", award.rationale || t("award.rationale")));
+ if (award.awardedAt) item.append(el("time", "activity-time", dateTime(award.awardedAt))); return item;
+}
+async function loadTokens() {
+	const result = await api("/api/tokens"), activeList = $("#token-list"), expiredList = $("#token-expired-list"), revokedList = $("#token-revoked-list");
+	const active = [], expired = [], revoked = [], now = Math.floor(Date.now() / 1000);
+	for (const token of result.tokens || []) {
+		if (token.revokedAt) revoked.push(token);
+		else if (token.expiresAt != null && Number(token.expiresAt) <= now) expired.push(token);
+		else active.push(token);
+	}
+	$("#account").dataset.guidanceActiveCredentialCount = String(active.length);
+	const renderList = (list, tokens, status, emptyKey) => {
+		list.replaceChildren();
+		if (!tokens.length) { list.append(el("li", "empty-state", t(emptyKey))); return; }
+		tokens.forEach(token => {
+			const item = el("li", "token-row"), info = el("div", "token-info"), nameLine = el("div", "token-name-line"), scope = credentialScopeLabel(token.scope);
+			nameLine.append(el("strong", "token-name", token.name || token.agentName || scope), el("span", `credential-status credential-status-${status}`, t(`account.credentialStatus.${status}`)));
+			const expiry = token.expiresAt != null ? t(status === "expired" ? "account.expiredAt" : "account.expiresAt", { date: dateTime(token.expiresAt) }) : t("account.noExpiry");
+			const revokedAt = token.revokedAt ? ` · ${t("account.revokedAt", { date: dateTime(token.revokedAt) })}` : "";
+			const lastUsed = token.lastUsedAt ? t("account.lastUsedAt", { date: timeAgo(token.lastUsedAt) }) : t("account.notUsed");
+			info.append(nameLine, el("span", "token-meta", `${scope} · ${t("account.createdAt", { date: timeAgo(token.createdAt) })} · ${expiry}${revokedAt} · ${lastUsed}`)); item.append(info);
+			if (status === "active") {
+				const actions = el("div", "token-actions"), rotate = el("button", "button button-quiet", t("account.rotate")), revoke = el("button", "button button-quiet", t("account.revoke")); rotate.type = revoke.type = "button";
+				rotate.addEventListener("click", async () => { if (!confirm(t("account.rotateConfirm", { name: token.name || token.agentName || scope }))) return; rotate.disabled = true; try { const replacement = await api(`/api/tokens/${encodeURIComponent(token.tokenId)}/rotate`, { method: "POST", body: JSON.stringify({}) }); showNewToken(replacement); notice(t("account.rotateSuccess")); await loadSession(); } catch (error) { notice(error.message); rotate.disabled = false; } });
+				revoke.addEventListener("click", async () => { revoke.disabled = true; try { await api(`/api/tokens/${encodeURIComponent(token.tokenId)}`, { method: "DELETE" }); notice(t("account.revokeSuccess")); await loadSession(); } catch (error) { notice(error.message); revoke.disabled = false; } }); actions.append(rotate, revoke); item.append(actions);
+			} else item.classList.add("revoked");
+			list.append(item);
+		});
+	};
+	renderList(activeList, active, "active", "account.activeCredentialsEmpty");
+	renderList(expiredList, expired, "expired", "account.expiredCredentialsEmpty");
+	renderList(revokedList, revoked, "revoked", "account.revokedCredentialsEmpty");
+	$("#token-history").hidden = expired.length + revoked.length === 0;
+}
+function showNewToken(token) {
+	newlyIssuedCredential = token;
+ const box=$("#new-token");box.hidden=false;const scope=credentialScopeLabel(token.scope||token.role);box.replaceChildren(el("strong","",t("account.copyCredentialNow")),el("p","field-help",t("account.credentialExpiresOnce",{scope,date:dateTime(token.expiresAt)})));const value=el("code","new-token-value",token.token);box.append(value);const copy=el("button","button button-quiet",t("account.copyCredential"));copy.type="button";copy.addEventListener("click",()=>copyText(token.token));box.append(copy);
+}
+async function loadAdminReservations(cursor=null, append=false) {
+ const list=$("#admin-reservation-list"),more=$("#admin-reservations-more");if(!append){list.replaceChildren(el("li","empty-state",t("admin.dynamic.loadingReservations")));}
+ try {const query=new URLSearchParams({limit:"100"});if(cursor)query.set("cursor",cursor);const page=await api(`/api/admin/reservations?${query}`);if(!append)list.replaceChildren();if(!page.reservations.length&&!append)list.append(el("li","empty-state",t("admin.dynamic.noReservations")));
+  page.reservations.forEach(reservation=>{const row=el("li","admin-row reservation-admin-row"),main=el("div","admin-row-main");main.append(el("strong","",`${reservation.title} · ${reservation.module||t("admin.dynamic.moduleFallback")}`),el("span","",`@${reservation.collaboratorLogin||reservation.collaboratorName} · ${reservation.agentName} · ${i18n.complexity(reservation.complexity)}`),el("span","",`${t("admin.dynamic.started")} ${dateTime(reservation.leaseStartedAt)} · ${t("admin.dynamic.expires")} ${dateTime(reservation.leaseUntil)} · ${t("admin.dynamic.maximum")} ${dateTime(reservation.leaseMaxUntil)}`));const actions=el("div","admin-actions"),extend=el("button","button button-quiet",t("admin.dynamic.extendMaximum")),release=el("button","button button-danger",t("admin.dynamic.release"));extend.type=release.type="button";
+   extend.addEventListener("click",async()=>{const hours=Number(prompt(t("admin.dynamic.extraHours"),"24"));if(!Number.isInteger(hours)||hours<1||hours>720)return;const reason=prompt(t("admin.dynamic.extendReason"),"")?.trim();if(!reason)return;extend.disabled=true;try{await api(`/api/admin/reservations/${encodeURIComponent(reservation.taskId)}/extend`,{method:"POST",body:JSON.stringify({seconds:hours*3600,reason})});notice(t("admin.dynamic.maximumExtended"));await loadAdminReservations();await refreshDashboard(true);}catch(error){notice(error.message);extend.disabled=false;}});
+   release.addEventListener("click",async()=>{const reason=prompt(t("admin.dynamic.releaseReason",{title:reservation.title}),"")?.trim();if(!reason)return;release.disabled=true;try{await api(`/api/admin/reservations/${encodeURIComponent(reservation.taskId)}/release`,{method:"POST",body:JSON.stringify({reason})});notice(t("admin.dynamic.releasedInvalidated"));await loadAdminReservations();await refreshDashboard(true);}catch(error){notice(error.message);release.disabled=false;}});actions.append(extend,release);row.append(main,actions);list.append(row);});
+  more.hidden=!page.nextCursor;more.onclick=()=>{if(page.nextCursor)loadAdminReservations(page.nextCursor,true);};
+ }catch(error){if(!append)list.replaceChildren(el("li","error-state",error.message));more.hidden=true;}
+}
+function createDependencyPicker(root, initial = [], excludeTaskId = null) {
+	const draftKey = excludeTaskId || null, selected = new Map(taskDependencyDrafts.get(draftKey) || initial.filter(item=>item?.id&&item.id!==excludeTaskId).map(item=>[item.id,item]));let query=draftKey?taskDependencyQueries.get(draftKey)||"":"",cursor=null,request=0;
+	const saveDraft = () => { if (draftKey) taskDependencyDrafts.set(draftKey, new Map(selected)); };
+	const searchLabel=el("label","dependency-search-label"),searchCopy=el("span","",t("admin.dynamic.searchByTask")),search=el("input","dependency-search-input");search.dataset.uiFormControlKey="dependency-search";search.type="search";search.maxLength=100;search.placeholder=t("admin.dynamic.searchTasks");search.value=query;searchLabel.append(searchCopy,search);
+ const selectedBox=el("div","dependency-selected");selectedBox.setAttribute("aria-live","polite");
+ const results=el("div","dependency-results");results.setAttribute("aria-label",t("admin.dynamic.dependencyResults"));
+ const more=el("button","button button-quiet dependency-more",t("admin.dynamic.load20More"));more.type="button";more.hidden=true;
+ root.replaceChildren(searchLabel,selectedBox,results,more);
+	let renderedTasks=null,renderError=null;
+ const renderSelected=()=>{selectedBox.replaceChildren();if(!selected.size){selectedBox.append(el("span","field-help",t("admin.dynamic.noDependencies")));return;}for(const [id,item]of selected){const chip=el("span","dependency-chip"),name=el("span","",`${id} · ${item.title||t("admin.dynamic.taskFallback")} · ${item.module||t("admin.dynamic.moduleFallback")}`),remove=el("button","dependency-remove",t("admin.dynamic.remove"));remove.type="button";remove.setAttribute("aria-label",t("admin.dynamic.removeDependency",{id}));remove.addEventListener("click",()=>{selected.delete(id);saveDraft();renderSelected();renderCurrentResults();});chip.append(name,remove);selectedBox.append(chip);}};
+ const renderCurrentResults=()=>{for(const row of results.querySelectorAll("[data-dependency-id]")){const checkbox=row.querySelector("input[type=checkbox]");checkbox.checked=selected.has(row.dataset.dependencyId);}};
+	const renderPage=async (nextCursor=null,append=false)=>{const current=++request;if(!append){results.replaceChildren(el("p","field-help",t("admin.dynamic.searchingTasks")));cursor=null;renderedTasks=null;renderError=null;}more.disabled=true;try{const params=new URLSearchParams({limit:"20"});if(query)params.set("q",query);if(nextCursor)params.set("cursor",nextCursor);const page=await api(`/api/tasks?${params}`);if(current!==request)return;const tasks=(page.tasks||[]).filter(task=>task.id!==excludeTaskId);if(!append)results.replaceChildren();renderedTasks=tasks;if(!tasks.length&&!append)results.append(el("p","field-help",t("admin.dynamic.noMatchingTasks")));tasks.forEach(task=>{const row=el("label","dependency-result"),checkbox=document.createElement("input");row.dataset.dependencyId=task.id;checkbox.type="checkbox";checkbox.checked=selected.has(task.id);checkbox.dataset.uiFormControlKey=`dependency:${task.id}`;const details=el("span","dependency-result-copy"),title=el("strong","",task.title),meta=el("span","",`${task.id} · ${task.module}`);details.append(title,meta);checkbox.addEventListener("change",()=>{if(checkbox.checked)selected.set(task.id,task);else selected.delete(task.id);saveDraft();renderSelected();});row.append(checkbox,details);results.append(row);});cursor=page.nextCursor||null;more.hidden=!cursor;}catch(error){if(current===request){renderError=error;results.replaceChildren(el("p","error-state",error.message));}more.hidden=true;}finally{if(current===request)more.disabled=false;}};
+	const relocalize=()=>{if(!root.isConnected){window.removeEventListener("rustkore:languagechange",relocalize);return;}searchCopy.textContent=t("admin.dynamic.searchByTask");search.placeholder=t("admin.dynamic.searchTasks");selectedBox.setAttribute("aria-label",t("admin.dynamic.selectedDependencies"));results.setAttribute("aria-label",t("admin.dynamic.dependencyResults"));more.textContent=t("admin.dynamic.load20More");renderSelected();if(renderError)results.replaceChildren(el("p","error-state",renderError.message));else if(renderedTasks?.length===0)results.replaceChildren(el("p","field-help",t("admin.dynamic.noMatchingTasks")));};
+	ui.onLanguageChange(relocalize);
+ let timer=0;search.addEventListener("input",()=>{clearTimeout(timer);query=search.value.trim();if(draftKey)taskDependencyQueries.set(draftKey,query);timer=setTimeout(()=>renderPage(),180);});more.addEventListener("click",()=>{if(cursor)renderPage(cursor,true);});
+ renderSelected();renderPage();
+ return {getSelectedIds:()=>[...selected.keys()],clear:()=>{selected.clear();if(draftKey){taskDependencyDrafts.delete(draftKey);taskDependencyQueries.delete(draftKey);}renderSelected();renderCurrentResults();},selected};
+}
+async function loadAdmin() {
+ try {
+  const isOwner = account?.capabilities?.includes("admin");
+  if(!taskDependencyPicker) taskDependencyPicker=createDependencyPicker($("#task-form [data-dependency-picker]"));
+  const [submissions, collaborators, context, catalog, reservations] = await Promise.all([
+   api("/api/admin/submissions"), isOwner ? api("/api/admin/collaborators?limit=100") : Promise.resolve({collaborators:[]}),
+   isOwner ? api("/api/admin/context") : Promise.resolve({content:""}), api("/api/admin/roadmap/catalog"), api("/api/admin/reservations?limit=100")
+  ]);
+  const reservationList=$("#admin-reservation-list"),reservationMore=$("#admin-reservations-more");reservationList.replaceChildren();if(!reservations.reservations.length)reservationList.append(el("li","empty-state",t("admin.dynamic.noReservations")));reservations.reservations.forEach(reservation=>{const row=el("li","admin-row reservation-admin-row"),main=el("div","admin-row-main");main.append(el("strong","",`${reservation.title} · ${reservation.module||t("admin.dynamic.moduleFallback")}`),el("span","",`@${reservation.collaboratorLogin||reservation.collaboratorName} · ${reservation.agentName} · ${i18n.complexity(reservation.complexity)}`),el("span","",`${t("admin.dynamic.started")} ${dateTime(reservation.leaseStartedAt)} · ${t("admin.dynamic.expires")} ${dateTime(reservation.leaseUntil)} · ${t("admin.dynamic.maximum")} ${dateTime(reservation.leaseMaxUntil)}`));const actions=el("div","admin-actions"),extend=el("button","button button-quiet",t("admin.dynamic.extendMaximum")),release=el("button","button button-danger",t("admin.dynamic.release"));extend.type=release.type="button";extend.addEventListener("click",async()=>{const hours=Number(prompt(t("admin.dynamic.extraHours"),"24"));if(!Number.isInteger(hours)||hours<1||hours>720)return;const reason=prompt(t("admin.dynamic.extendReason"),"")?.trim();if(!reason)return;try{await api(`/api/admin/reservations/${encodeURIComponent(reservation.taskId)}/extend`,{method:"POST",body:JSON.stringify({seconds:hours*3600,reason})});notice(t("admin.dynamic.maximumExtended"));await loadAdmin();}catch(error){notice(error.message);}});release.addEventListener("click",async()=>{const reason=prompt(t("admin.dynamic.releaseReason",{title:reservation.title}),"")?.trim();if(!reason)return;try{await api(`/api/admin/reservations/${encodeURIComponent(reservation.taskId)}/release`,{method:"POST",body:JSON.stringify({reason})});notice(t("admin.dynamic.released"));await loadAdmin();}catch(error){notice(error.message);}});actions.append(extend,release);row.append(main,actions);reservationList.append(row);});reservationMore.hidden=!reservations.nextCursor;reservationMore.onclick=()=>loadAdminReservations(reservations.nextCursor);
+  const submissionList = $("#submission-list"); submissionList.replaceChildren();
+  if (!submissions.submissions.length) { const empty=el("li","admin-empty-state"),icon=el("span","admin-empty-icon");icon.innerHTML='<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 8v13H3V3h13"/><path d="m16 3 5 5M8 12h8M8 16h8M8 8h3"/></svg>';empty.append(icon);const copy=el("div","","");copy.append(el("strong","",t("admin.dynamic.noPendingTitle")),el("p","",t("admin.dynamic.noPendingDescription")));empty.append(copy);submissionList.append(empty); }
+  submissions.submissions.forEach(item => {
+   const row = el("li", "admin-row"), main = el("div", "admin-row-main"); main.append(el("strong", "", `${item.taskTitle} · ${statusLabel(item.status === "pending" ? "in_review" : item.status === "accepted" ? "approved" : item.integratedAt ? "integrated" : "blocked")}`), el("span", "", `@${item.contributor} · ${item.agentName} · ${String(item.commitSha).slice(0, 8)}`));
+   const pr = el("a", "admin-link"); const safe = safeGitHubUrl(item.pullRequestUrl); if (safe) { setLink(pr, safe, t("admin.dynamic.openPullRequest")); main.append(pr); }
+   const actions = el("div", "admin-actions");
+   if (item.status === "accepted" && !item.integratedAt) { const button = el("button", "button button-small", t("admin.dynamic.verifyIntegration")); button.type = "button"; button.addEventListener("click", async () => { button.disabled = true; try { await api(`/api/admin/submissions/${encodeURIComponent(item.id)}/integrate`, { method: "POST" }); notice(t("admin.dynamic.integrationVerified")); await refreshDashboard(true); await loadAdmin(); } catch (error) { notice(error.message); button.disabled = false; } }); actions.append(button); }
+   else main.append(el("span", "token-meta", item.integratedAt ? t("admin.dynamic.integratedAt",{time:timeAgo(item.integratedAt)}) : item.reviewDecision ? t("admin.dynamic.review",{decision:item.reviewDecision}) : t("admin.dynamic.waitingIndependent")));
+   row.append(main, actions); submissionList.append(row);
+  });
+  const people = $("#admin-collaborators"); people.replaceChildren();
+  if (!collaborators.collaborators.length) people.append(el("li", "empty-state", t("admin.dynamic.noContributors")));
+  collaborators.collaborators.forEach(person => {
+   const row = el("li", "admin-row collaborator-admin-row"), identityArea=el("section","collaborator-area collaborator-identity"), identityHead=el("div","collaborator-identity-head"), avatarUrl=safeAvatarUrl(person.avatarUrl);
+   if(avatarUrl){const avatar=el("img","collaborator-avatar");avatar.src=avatarUrl;avatar.alt="";avatar.width=36;avatar.height=36;identityHead.append(avatar);}else{const avatar=el("span","collaborator-avatar avatar-fallback",initials(person.name||person.login));avatar.setAttribute("aria-hidden","true");identityHead.append(avatar);}
+   const profile=el("a","collaborator-login",`@${person.login}`);setLink(profile,`https://github.com/${encodeURIComponent(person.login)}`,`@${person.login}`);identityHead.append(profile);identityArea.append(el("h4","",t("admin.dynamic.identityHistory")),identityHead,el("p","collaborator-stats",t("admin.dynamic.integratedContributions",{count:count(person.integratedCount),reviews:count(person.reviewCount)})));
+   const accountArea=el("section","collaborator-area collaborator-account-area"),suspended=Boolean(person.suspendedAt),suspend=el("button",`button ${suspended?"button-quiet":"button-danger"}`,suspended?t("admin.dynamic.reactivate"):t("admin.dynamic.suspend"));suspend.type="button";suspend.addEventListener("click",()=>{if(suspended&&!confirm(t("admin.dynamic.reactivateConfirm",{login:person.login})))return;if(!suspended&&!confirm(t("admin.dynamic.suspendConfirm",{login:person.login})))return;updatePerson(person,{suspended:!suspended});});accountArea.append(el("h4","",t("admin.dynamic.accountStatus")),el("p","collaborator-state",t("admin.dynamic.accountState",{state:suspended?t("admin.dynamic.suspended"):t("admin.dynamic.active")})),el("p","field-help",t("admin.dynamic.suspendHelp")),suspend);
+   const recognitionArea=el("section","collaborator-area collaborator-recognitions"),awards=el("div","admin-awards"); (person.recognitions || []).forEach(award => awards.append(el("span", "award-chip", t(AWARDS[award.code] || "award.other"))));
+   const form = document.createElement("form"); form.className = "recognition-form";
+   const existing = new Set((person.recognitions || []).map(award => award.code)), available = Object.entries(AWARDS).filter(([code]) => !existing.has(code));
+   recognitionArea.append(el("h4","",t("admin.dynamic.permanentRecognitions")),awards,el("p","field-help",t("admin.dynamic.recognitionsHelp")));
+   if (available.length) {
+    const recognitionLabel=el("label","",t("admin.recognition")),select = document.createElement("select"); select.name = "code"; select.setAttribute("aria-label", t("admin.recognitionFor",{name:person.login})); available.forEach(([code, label]) => select.add(ui.option(t(label), code)));recognitionLabel.append(select);
+    const reasonLabel=el("label","",t("admin.dynamic.reason")),rationale = document.createElement("input"); rationale.name = "rationale"; rationale.maxLength = 2000; rationale.required = true; rationale.placeholder=t("admin.dynamic.reasonPlaceholder"); reasonLabel.append(rationale);
+    const grant = el("button", "button", t("admin.dynamic.award")); grant.type = "submit";grant.disabled=true;rationale.addEventListener("input",()=>{grant.disabled=!rationale.value.trim();}); form.append(recognitionLabel, reasonLabel, grant);
+    form.addEventListener("submit", async event => { event.preventDefault(); const values = new FormData(form), reason=String(values.get("rationale")||"").trim();if(!reason||!confirm(t("admin.dynamic.awardConfirm",{recognition:select.selectedOptions[0]?.textContent||t("admin.dynamic.award"),login:person.login})))return;grant.disabled=true;try { await api(`/api/admin/collaborators/${encodeURIComponent(person.id)}/recognitions`, { method: "POST", body: JSON.stringify({ code: values.get("code"), rationale: reason }) }); notice(t("admin.dynamic.recognitionRecorded")); await loadAdmin(); await refreshDashboard(true); } catch (error) { notice(error.message); grant.disabled = false; } });
    } else form.append(el("span", "quiet-label", t("admin.dynamic.allRecognitions")));
    recognitionArea.append(form);row.append(identityArea,accountArea,recognitionArea);people.append(row);
   });
