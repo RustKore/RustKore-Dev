@@ -261,8 +261,18 @@ window.addEventListener("rustkore:languagechange", () => ui.preserveFormState(as
 	const hash = location.hash.slice(1), taskMatch = hash.match(/^task\/(.+)$/), contributorMatch = hash.match(/^contributor\/(.+)$/);
 	if (account) {
 		renderAccount(account);
-		try { await loadTokens(); if (newlyIssuedCredential) showNewToken(newlyIssuedCredential); if (account.capabilities?.some(capability => ["maintain", "admin"].includes(capability))) await loadAdmin(); }
-		catch (error) { notice(error.message); }
+		try {
+			await loadTokens();
+			if (newlyIssuedCredential) showNewToken(newlyIssuedCredential);
+			if (account.capabilities?.some(capability => ["maintain", "admin"].includes(capability))) await loadAdmin();
+			$("#account").dataset.guidanceContextStatus = "ready";
+			window.dispatchEvent(new CustomEvent("rustkore:accountcontextchange", { detail: { status: "ready", session: account } }));
+		}
+		catch (error) {
+			$("#account").dataset.guidanceContextStatus = "unavailable";
+			window.dispatchEvent(new CustomEvent("rustkore:accountcontextchange", { detail: { status: "unavailable", session: account } }));
+			notice(error.message);
+		}
 	}
 	if (taskMatch) await openTask(decodeURIComponent(taskMatch[1]));
 	else if (contributorMatch) await openContributor(decodeURIComponent(contributorMatch[1]));
@@ -292,7 +302,6 @@ function clearDashboardDataStatus() {
 function fingerprint(data) { return JSON.stringify({ summary: data.summary, modules: data.modules, moduleDependencies: data.moduleDependencies, tasks: data.tasks, nextCursor: data.nextCursor, contributors: data.contributors, activeAgents: data.activeAgents, recentActivity: data.recentActivity, recentContributions: data.recentContributions, integrationHistory: data.integrationHistory, activeReservationsNextCursor: data.activeReservationsNextCursor }); }
 function renderAccount(session) {
  const root = $("#account"), person = session.personal || {};
- root.dataset.guidanceContextStatus = "loading";
  root.dataset.guidanceListsAvailable = String(Array.isArray(person.reservationsList) && Array.isArray(person.submissionsList));
  root.hidden = false; $("#account-nav").hidden = false;
  const githubLink = $("#account-github-link"); githubLink.textContent = `@${session.githubLogin}`; githubLink.href = `https://github.com/${encodeURIComponent(session.githubLogin)}`; githubLink.target = "_blank"; githubLink.rel = "noreferrer";
@@ -435,14 +444,14 @@ async function loadSession() {
  $("#account").dataset.guidanceContextStatus = "loading";
  const session = await ui.getSession({ refresh: true }) || { authenticated: false };
  if (!session.authenticated) {
-  account = null; csrf = ""; $("#account").dataset.guidanceContextStatus = "visitor"; $("#account").dataset.guidanceActiveCredentialCount = "0"; $("#login-link").hidden = false; $("#logout-button").hidden = true; $("#account-label").textContent = t("nav.publicWorkspace"); window.dispatchEvent(new Event("rustkore:accountcontextchange"));
+  account = null; csrf = ""; $("#account").dataset.guidanceContextStatus = "visitor"; $("#account").dataset.guidanceActiveCredentialCount = "0"; $("#login-link").hidden = false; $("#logout-button").hidden = true; $("#account-label").textContent = t("nav.publicWorkspace"); window.dispatchEvent(new CustomEvent("rustkore:accountcontextchange", { detail: { status: "visitor", session: null } }));
   $("#account-nav").hidden = true; $("#admin-nav").hidden = true; $("#account").hidden = true; $("#administration").hidden = true; return;
  }
  account = session; csrf = session.csrfToken; $("#login-link").hidden = true; $("#logout-button").hidden = false; $("#account-label").textContent = `@${session.githubLogin}`;
  renderAccount(session);
- try { await loadTokens(); } catch (error) { $("#account").dataset.guidanceContextStatus = "unavailable"; window.dispatchEvent(new Event("rustkore:accountcontextchange")); throw error; }
+	try { await loadTokens(); } catch (error) { $("#account").dataset.guidanceContextStatus = "unavailable"; window.dispatchEvent(new CustomEvent("rustkore:accountcontextchange", { detail: { status: "unavailable", session } })); throw error; }
 	$("#account").dataset.guidanceContextStatus = "ready";
-	window.dispatchEvent(new Event("rustkore:accountcontextchange"));
+	window.dispatchEvent(new CustomEvent("rustkore:accountcontextchange", { detail: { status: "ready", session } }));
  if ((session.capabilities || []).includes("maintain") || (session.capabilities || []).includes("admin")) await loadAdmin();
 }
 async function refreshDashboard(force = false) {

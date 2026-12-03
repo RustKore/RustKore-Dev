@@ -1,5 +1,6 @@
 import { articles, byId, categories, domainLoaders, searchArticles } from "/guidance/catalog.mjs";
 import { closeHelpForInternalRoute, createRequestGate, findGuidanceActionTarget, findGuidanceTopicContainer } from "/guidance/request-gate.mjs";
+import { hasUnintegratedAcceptedContributions } from "/guidance/context.mjs";
 
 const i18n = window.RustKoreI18n;
 if (!i18n) await new Promise((resolve) => document.addEventListener("DOMContentLoaded", resolve, { once: true }));
@@ -7,8 +8,8 @@ const translations = window.RustKoreI18n;
 const locale = () => translations.locale === "pt-BR" ? "pt-BR" : "en";
 const copy = (value, lang = locale()) => value?.[lang] ?? value?.en ?? "";
 const labels = {
-	en: { open: "Knowledge and help", close: "Close help", search: "Search help", searchPlaceholder: "Try “heartbeat” or “lease”", categories: "Topics", results: "Matching topics", empty: "No topics match. Try another term.", back: "Back to results", copy: "Copy example", copied: "Copied", copyError: "Could not copy. Select and copy the text.", why: "About this", steps: "What to do", example: "Example", issues: "Common problems", related: "Related topics", references: "Sources checked", area: "Open related area", permalink: "Copy topic link", sourceNote: "Operational details were checked against the linked platform source. Client setup was checked against the linked official documentation; instructions are not a live connection test.", title: "Knowledge and help", intro: "Short answers for the work in this platform.", situation: "For your current page", loading: "Loading topic…", loadError: "This topic could not be loaded.", retry: "Retry", shortHelp: "Quick help", learnMore: "Open full topic", errorDetail: "Details", visitor: "You are browsing as a visitor. Sign in to see collaborator-specific reservations, submissions, and credentials.", collaborator: "Signed in as a collaborator.", noCredential: "No active MCP credential is listed. The app has not checked an agent connection.", credential: "An active MCP credential is listed; client connection has not been verified here.", reservation: "The account view lists an active reservation. This does not prove an agent is working now.", pending: "The account view lists a submission awaiting review.", approved: "The account view lists approved work that has not yet been recorded as integrated.", contextUnknown: "Account activity could not be confirmed; unavailable data is not evidence that there is no activity.", activityUnknown: "Reservation and submission details are unavailable, so this view cannot confirm whether either is present.", contextLoading: "Checking the existing account session…" },
-	"pt-BR": { open: "Conhecimento e ajuda", close: "Fechar ajuda", search: "Pesquisar ajuda", searchPlaceholder: "Tente “heartbeat” ou “reserva”", categories: "Assuntos", results: "Assuntos encontrados", empty: "Nenhum assunto corresponde. Tente outro termo.", back: "Voltar aos assuntos", copy: "Copiar exemplo", copied: "Copiado", copyError: "Não foi possível copiar. Selecione e copie o texto.", why: "Sobre o assunto", steps: "O que fazer", example: "Exemplo", issues: "Problemas comuns", related: "Assuntos relacionados", references: "Fontes consultadas", area: "Abrir área relacionada", permalink: "Copiar link do assunto", sourceNote: "Os detalhes operacionais foram conferidos na fonte da plataforma. As instruções dos clientes foram conferidas na documentação oficial indicada; isso não comprova uma conexão real.", title: "Conhecimento e ajuda", intro: "Explicações breves para as atividades da plataforma.", situation: "Para a página atual", loading: "Carregando assunto…", loadError: "Não foi possível carregar este assunto.", retry: "Tentar novamente", shortHelp: "Ajuda rápida", learnMore: "Abrir assunto completo", errorDetail: "Detalhes", visitor: "Você está navegando como visitante. Entre para consultar reservas, submissões e credenciais da conta.", collaborator: "Sessão de colaborador autenticada.", noCredential: "Nenhuma credencial MCP ativa consta na conta. O app não verificou a conexão de um agente.", credential: "Há uma credencial MCP ativa; a conexão do cliente não foi verificada aqui.", reservation: "A conta lista uma reserva ativa. Isso não comprova que um agente esteja trabalhando agora.", pending: "A conta lista uma submissão aguardando revisão.", approved: "A conta lista trabalho aprovado que ainda não foi registrado como integrado.", contextUnknown: "Não foi possível confirmar a atividade da conta; dados indisponíveis não comprovam ausência de atividade.", activityUnknown: "Os detalhes de reservas e submissões não estão disponíveis; esta tela não consegue confirmar se há alguma.", contextLoading: "Consultando a sessão de conta já disponível…" },
+	 en: { open: "Knowledge and help", close: "Close help", search: "Search help", searchPlaceholder: "Try “heartbeat” or “lease”", categories: "Topics", results: "Matching topics", empty: "No topics match. Try another term.", back: "Back to results", copy: "Copy example", copied: "Copied", copyError: "Could not copy. Select and copy the text.", why: "About this", steps: "What to do", example: "Example", issues: "Common problems", related: "Related topics", references: "Sources checked", area: "Open related area", permalink: "Copy topic link", sourceNote: "Operational details were checked against the linked platform source. Client setup was checked against the linked official documentation; instructions are not a live connection test.", title: "Knowledge and help", intro: "Short answers for the work in this platform.", situation: "For your current page", loading: "Loading topic…", loadError: "This topic could not be loaded.", retry: "Retry", shortHelp: "Quick help", learnMore: "Open full topic", errorDetail: "Details", visitor: "You are browsing as a visitor. Sign in to see collaborator-specific reservations, submissions, and credentials.", collaborator: "Signed in as a collaborator.", noCredential: "No active MCP credential is listed. The app has not checked an agent connection.", credential: "An active MCP credential is listed; client connection has not been verified here.", reservation: "The account view lists an active reservation. This does not prove an agent is working now.", pending: "The account view lists a submission awaiting review.", approved: "The account view lists approved work that has not yet been recorded as integrated.", contextUnknown: "Account activity could not be confirmed; unavailable data is not evidence that there is no activity.", activityUnknown: "Reservation and submission details are unavailable, so this view cannot confirm whether either is present.", integrationUnknown: "Integration status could not be confirmed, so this view cannot say whether approved work remains unintegrated.", contextLoading: "Checking the existing account session…" },
+	"pt-BR": { open: "Conhecimento e ajuda", close: "Fechar ajuda", search: "Pesquisar ajuda", searchPlaceholder: "Tente “heartbeat” ou “reserva”", categories: "Assuntos", results: "Assuntos encontrados", empty: "Nenhum assunto corresponde. Tente outro termo.", back: "Voltar aos assuntos", copy: "Copiar exemplo", copied: "Copiado", copyError: "Não foi possível copiar. Selecione e copie o texto.", why: "Sobre o assunto", steps: "O que fazer", example: "Exemplo", issues: "Problemas comuns", related: "Assuntos relacionados", references: "Fontes consultadas", area: "Abrir área relacionada", permalink: "Copiar link do assunto", sourceNote: "Os detalhes operacionais foram conferidos na fonte da plataforma. As instruções dos clientes foram conferidas na documentação oficial indicada; isso não comprova uma conexão real.", title: "Conhecimento e ajuda", intro: "Explicações breves para as atividades da plataforma.", situation: "Para a página atual", loading: "Carregando assunto…", loadError: "Não foi possível carregar este assunto.", retry: "Tentar novamente", shortHelp: "Ajuda rápida", learnMore: "Abrir assunto completo", errorDetail: "Detalhes", visitor: "Você está navegando como visitante. Entre para consultar reservas, submissões e credenciais da conta.", collaborator: "Sessão de colaborador autenticada.", noCredential: "Nenhuma credencial MCP ativa consta na conta. O app não verificou a conexão de um agente.", credential: "Há uma credencial MCP ativa; a conexão do cliente não foi verificada aqui.", reservation: "A conta lista uma reserva ativa. Isso não comprova que um agente esteja trabalhando agora.", pending: "A conta lista uma submissão aguardando revisão.", approved: "A conta lista trabalho aprovado que ainda não foi registrado como integrado.", contextUnknown: "Não foi possível confirmar a atividade da conta; dados indisponíveis não comprovam ausência de atividade.", activityUnknown: "Os detalhes de reservas e submissões não estão disponíveis; esta tela não consegue confirmar se há alguma.", integrationUnknown: "Não foi possível confirmar o estado da integração; esta tela não pode afirmar se há trabalho aprovado ainda não integrado.", contextLoading: "Consultando a sessão de conta já disponível…" },
 };
 let text = labels[locale()];
 let selectedCategory = "";
@@ -16,6 +17,11 @@ let selectedTopic = "";
 let selectedClientTopic = "";
 let previousTopics = [];
 let returnFocus = null;
+let guidanceContextStatus = "loading";
+let guidanceContextSession = null;
+let guidanceUnintegratedAccepted = null;
+let guidanceContextLoads = 0;
+let guidanceContextLogin = "";
 const loadedDomains = new Map();
 const targetLoads = new WeakMap();
 
@@ -140,9 +146,10 @@ function renderSituation() {
 	situationSection.replaceChildren(situationTitle);
 	const picks = [];
 	const login = document.querySelector("#login-link");
-	const account = document.querySelector("#account:not([hidden])");
+	const accountRoot = document.querySelector("#account");
+	const account = accountRoot && !accountRoot.hidden ? accountRoot : guidanceContextStatus === "ready" ? guidanceContextSession : null;
 	const admin = document.querySelector("#administration:not([hidden])");
-	const accountState = document.querySelector("#account")?.dataset.guidanceContextStatus || "loading";
+	const accountState = accountRoot?.dataset.guidanceContextStatus || guidanceContextStatus;
 	const path = location.pathname;
 	const messages = [];
 	if (accountState === "visitor" || (login && !login.hidden && accountState !== "loading")) { messages.push(text.visitor); picks.push("account.github"); }
@@ -150,13 +157,18 @@ function renderSituation() {
 	else if (accountState === "unavailable") messages.push(text.contextUnknown);
 	else if (account) {
 		messages.push(text.collaborator);
-		const credentials = Number(document.querySelector("#account")?.dataset.guidanceActiveCredentialCount || 0);
+		const personal = guidanceContextSession?.personal;
+		const credentials = Number(accountRoot?.dataset.guidanceActiveCredentialCount ?? personal?.activeCredentials ?? 0);
 		if (credentials) { messages.push(text.credential); picks.push("account.credentials", "connection.verify"); }
 		else { messages.push(text.noCredential); picks.push("account.credentials"); }
-		if (document.querySelector("#account")?.dataset.guidanceListsAvailable === "true") {
-			if (document.querySelector("#personal-reservations > li:not(.empty-state)")) { messages.push(text.reservation); picks.push("tasks.reservations"); }
-			if (document.querySelector('#personal-submissions > li[data-guidance-status="pending"]')) { messages.push(text.pending); picks.push("tasks.submission"); }
-			if (document.querySelector('#personal-submissions > li[data-guidance-status="accepted"]')) { messages.push(text.approved); picks.push("pipeline.states"); }
+		const reservations = personal?.reservationsList;
+		const submissions = personal?.submissionsList;
+		const listsAvailable = Array.isArray(reservations) && Array.isArray(submissions) || accountRoot?.dataset.guidanceListsAvailable === "true";
+		if (listsAvailable) {
+			if (reservations?.length || document.querySelector("#personal-reservations > li:not(.empty-state)")) { messages.push(text.reservation); picks.push("tasks.reservations"); }
+			if (submissions?.some(item => item.status === "pending") || document.querySelector('#personal-submissions > li[data-guidance-status="pending"]')) { messages.push(text.pending); picks.push("tasks.submission"); }
+			if (guidanceUnintegratedAccepted === true) { messages.push(text.approved); picks.push("pipeline.states"); }
+			else if (guidanceUnintegratedAccepted === null) messages.push(text.integrationUnknown);
 		} else messages.push(text.activityUnknown);
 	}
 	if (admin) picks.push("admin.operations");
@@ -171,6 +183,27 @@ function renderSituation() {
 		const article = getTopic(id);
 		if (article) situationSection.append(makeLinkButton(copy(article.title), id, "guidance-situation-button"));
 	}
+}
+
+async function updateGuidanceAccountContext(status, session) {
+	const login = status === "ready" && session?.authenticated ? session.githubLogin : "";
+	if (status === guidanceContextStatus && login === guidanceContextLogin && (status !== "ready" || guidanceContextSession === session)) { renderSituation(); return; }
+	guidanceContextStatus = status;
+	guidanceContextSession = status === "ready" ? session : null;
+	guidanceContextLogin = login;
+	guidanceUnintegratedAccepted = status === "ready" ? null : false;
+	const requestId = ++guidanceContextLoads;
+	if (status === "ready" && session?.authenticated) {
+		try {
+			const params = new URLSearchParams({ contributor: session.githubLogin, status: "accepted", limit: "1" });
+			const result = await window.RustKoreUI.request(`/api/contributions?${params}`);
+			if (!Array.isArray(result.items)) throw new Error("Contribution response did not include an item list");
+			if (requestId === guidanceContextLoads) guidanceUnintegratedAccepted = hasUnintegratedAcceptedContributions(result.items);
+		} catch {
+			if (requestId === guidanceContextLoads) guidanceUnintegratedAccepted = null;
+		}
+	}
+	if (requestId === guidanceContextLoads) renderSituation();
 }
 
 async function topicData(id) {
@@ -402,10 +435,16 @@ dialog.addEventListener("close", () => { if (returnFocus?.isConnected) returnFoc
 dialog.addEventListener("click", (event) => { if (event.target === dialog) closePanel(); });
 document.addEventListener("keydown", (event) => { if (event.key === "Escape" && dialog.open) closePanel(); });
 window.addEventListener("rustkore:languagechange", refreshLabels);
-window.addEventListener("rustkore:accountcontextchange", () => { if (dialog.open && !selectedTopic) renderSituation(); });
+window.addEventListener("rustkore:accountcontextchange", (event) => {
+	const { status = "unavailable", session = null } = event.detail || {};
+	void updateGuidanceAccountContext(status, session);
+});
 
 buildPanelTrigger();
 installLocalizedInlineHelp();
 refreshLabels();
+if (!document.querySelector("#account")) {
+	window.RustKoreUI.getSession().then(session => updateGuidanceAccountContext(session ? "ready" : "visitor", session));
+}
 const requestedTopic = new URL(location.href).searchParams.get("help");
 if (requestedTopic && getTopic(requestedTopic)) openPanel(requestedTopic);
