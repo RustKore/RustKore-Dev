@@ -22,6 +22,8 @@ let guidanceContextSession = null;
 let guidanceUnintegratedAccepted = null;
 let guidanceContextLoads = 0;
 let guidanceContextLogin = "";
+let generatedFieldId = 0;
+let skipPanelFocusRestore = false;
 const loadedDomains = new Map();
 const targetLoads = new WeakMap();
 
@@ -82,15 +84,22 @@ function refreshLabels() {
 	resultsHeading.textContent = text.results;
 	if (selectedTopic) void showTopic(selectedTopic, topicView);
 	else renderResults();
-	for (const details of document.querySelectorAll("details[data-guidance-inline][open]")) void showTopic(details.dataset.guidanceInline, details.querySelector("[data-guidance-content]"));
-	if (selectedClientTopic) void showTopic(selectedClientTopic, document.querySelector("[data-guidance-client-content]"));
+	for (const details of document.querySelectorAll("details[data-guidance-inline][open]")) void renderInlineStep(details.dataset.guidanceInline, details.querySelector("[data-guidance-content]"));
+	if (selectedClientTopic) void renderInlineStep(selectedClientTopic, document.querySelector("[data-guidance-client-content]"));
 	for (const hint of document.querySelectorAll("details[data-guidance-hint][open]")) void renderShortHelp(hint.dataset.guidanceHint, hint.querySelector(".guidance-hint-content"));
+	for (const hint of document.querySelectorAll("details[data-guidance-hint] > summary")) {
+		hint.setAttribute("aria-label", text.shortHelp);
+		hint.title = text.shortHelp;
+	}
 }
 
 function openPanel(topicId = "") {
 	if (!dialog.open) {
 		returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-		dialog.showModal();
+		if (window.matchMedia("(min-width: 1440px)").matches) {
+			document.body.classList.add("guidance-docked-open");
+			dialog.show();
+		} else dialog.showModal();
 		search.focus();
 	}
 	if (topicId && getTopic(topicId)) void showTopic(topicId, topicView);
@@ -100,6 +109,19 @@ function openPanel(topicId = "") {
 
 function closePanel() {
 	if (dialog.open) dialog.close();
+	document.body.classList.remove("guidance-docked-open");
+}
+
+function syncPanelMode() {
+	if (!dialog.open) return;
+	const docked = window.matchMedia("(min-width: 1440px)").matches;
+	if (dialog.matches(":modal") === !docked) return;
+	const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+	skipPanelFocusRestore = true;
+	dialog.close();
+	document.body.classList.toggle("guidance-docked-open", docked);
+	if (docked) dialog.show(); else dialog.showModal();
+	if (active?.isConnected) active.focus({ preventScroll: true });
 }
 
 function makeLinkButton(label, id, className = "guidance-related-button") {
@@ -297,7 +319,11 @@ async function showTopic(id, target) {
 				const item = el("li", "");
 				const sourceLink = el("a", "", source.label); sourceLink.href = source.href;
 				if (/^https:\/\//.test(source.href)) { sourceLink.target = "_blank"; sourceLink.rel = "noreferrer"; }
-				else if (source.href.startsWith("#")) { sourceLink.href = `/?help=${encodeURIComponent(source.href.slice(1))}`; }
+				else if (source.href.startsWith("#")) {
+					const helpUrl = new URL(location.href);
+					helpUrl.searchParams.set("help", source.href.slice(1));
+					sourceLink.href = `${helpUrl.pathname}${helpUrl.search}${helpUrl.hash}`;
+				}
 				item.append(sourceLink); sourceList.append(item);
 			}
 			sourceBlock.append(sourceList, el("p", "guidance-source-note", text.sourceNote)); target.append(sourceBlock);
@@ -313,6 +339,41 @@ async function showTopic(id, target) {
 		const retry = el("button", "button button-quiet button-small", text.retry); retry.type = "button"; retry.dataset.guidanceRetry = id;
 		const back = el("button", "guidance-text-button", text.back); back.type = "button"; back.dataset.guidanceResults = "true";
 		alert.append(retry, back); target.append(alert); target.removeAttribute("aria-busy");
+	});
+}
+
+async function renderInlineStep(id, target) {
+	if (!target) return;
+	let gate = targetLoads.get(target);
+	if (!gate) { gate = createRequestGate(); targetLoads.set(target, gate); }
+	target.setAttribute("aria-busy", "true");
+	target.replaceChildren(el("p", "guidance-loading", text.loading));
+	await gate.run(() => topicData(id), ({ article, topic }) => {
+		target.replaceChildren();
+		const summary = el("p", "guidance-step-summary", copy(article.summary));
+		target.append(summary);
+		const steps = topic.steps?.[locale()] ?? topic.steps?.en;
+		if (Array.isArray(steps) && steps.length) {
+			const heading = el("h3", "guidance-subheading", text.steps);
+			target.append(heading);
+			appendList(target, steps.slice(0, 3));
+		} else if (typeof steps === "string" && steps) {
+			target.append(el("h3", "guidance-subheading", text.steps));
+			const paragraph = el("p", "guidance-step-summary", steps);
+			target.append(paragraph);
+		}
+		if (topic.example) {
+			const code = el("pre", "guidance-example guidance-step-example"); code.append(el("code", "", copy(topic.example))); target.append(code);
+			const copyButton = el("button", "button button-quiet button-small guidance-copy-button", copy(topic.copyLabel) || text.copy); copyButton.type = "button"; copyButton.dataset.guidanceCopy = id; target.append(copyButton);
+		}
+		const learnMore = makeLinkButton(text.learnMore, id, "guidance-text-button guidance-step-learn-more"); target.append(learnMore);
+		target.removeAttribute("aria-busy");
+	}, (error) => {
+		target.replaceChildren();
+		const alert = el("div", "guidance-error"); alert.setAttribute("role", "alert");
+		alert.append(el("p", "", text.loadError));
+		const retry = el("button", "guidance-text-button", text.retry); retry.type = "button"; retry.dataset.guidanceRetry = id; alert.append(retry);
+		target.append(alert); target.removeAttribute("aria-busy");
 	});
 }
 
@@ -348,22 +409,59 @@ function buildPanelTrigger() {
 
 function installLocalizedInlineHelp() {
 	for (const details of document.querySelectorAll("details[data-guidance-inline]")) {
-		details.addEventListener("toggle", () => { if (details.open) void showTopic(details.dataset.guidanceInline, details.querySelector("[data-guidance-content]")); });
+		if (details.dataset.guidanceWired) continue;
+		details.dataset.guidanceWired = "true";
+		details.addEventListener("toggle", () => { if (details.open) void renderInlineStep(details.dataset.guidanceInline, details.querySelector("[data-guidance-content]")); });
 	}
 	const placements = [
-		["#task-form [name=priority]", "tasks.priority"], ["#task-form [name=complexity]", "tasks.complexity"], ["#task-form [data-dependency-picker]", "tasks.dependencies"], ["#task-form [name=description]", "tasks.creation"], ["#task-form [name=acceptanceCriteria]", "tasks.acceptance"],
+		["#task-form [name=priority], .task-edit-form [name=priority]", "tasks.priority"], ["#task-form [name=complexity], .task-edit-form [name=complexity]", "tasks.complexity"], ["#task-form [data-dependency-picker], .task-edit-form [data-dependency-picker]", "tasks.dependencies"], ["#task-form [name=description], .task-edit-form [name=description]", "tasks.creation"], ["#task-form [name=acceptanceCriteria], .task-edit-form [name=acceptanceCriteria]", "tasks.acceptance"],
 		["#priority-filter", "tasks.priority"], ["#complexity-filter", "tasks.complexity"], ["#dependencies-filter", "tasks.dependencies"],
 		["#token-form [name=scope]", "account.scopes"], ["#filter-state", "roadmap.states"], ["#relationship-view", "architecture.relationships"], ["#decision-class-filter", "architecture.classes"],
 	];
 	for (const [selector, id] of placements) {
-		const field = document.querySelector(selector);
-		if (!field || !getTopic(id) || field.parentElement.querySelector(`details[data-guidance-hint="${id}"]`)) continue;
-		const details = el("details", "guidance-hint"); details.dataset.guidanceHint = id;
-		const summary = el("summary", "guidance-hint-trigger", "?"); summary.setAttribute("aria-label", locale() === "pt-BR" ? "Ajuda rápida" : "Quick help");
-		const content = el("div", "guidance-hint-content");
-		details.append(summary, content);
-		field.insertAdjacentElement("afterend", details);
-		details.addEventListener("toggle", () => { if (details.open) void renderShortHelp(id, content); });
+		for (const field of document.querySelectorAll(selector)) {
+			if (!getTopic(id) || field.closest(".guidance-field")?.querySelector(`details[data-guidance-hint="${id}"]`)) continue;
+			const wrappingLabel = field.closest("label");
+			let fieldContainer = field.closest(".admin-field-group");
+			let labelNode = wrappingLabel?.querySelector(":scope > span:not(.field-help)") || fieldContainer?.querySelector(":scope > .admin-field-label") || field.closest(".guidance-field")?.querySelector(".guidance-field-label");
+			if (wrappingLabel) {
+				fieldContainer = el("div", `guidance-field ${wrappingLabel.className}`.trim());
+				wrappingLabel.replaceWith(fieldContainer);
+				for (const child of [...wrappingLabel.childNodes]) fieldContainer.append(child);
+				labelNode = fieldContainer.querySelector(":scope > span:not(.field-help)");
+			} else if (!fieldContainer) {
+				fieldContainer = el("div", "guidance-field");
+				const host = field.parentElement;
+				host.insertBefore(fieldContainer, field);
+				fieldContainer.append(field);
+			}
+			if (!fieldContainer || fieldContainer.querySelector(`details[data-guidance-hint="${id}"]`)) continue;
+			if (labelNode && field.getAttribute("role") === "group") {
+				if (!labelNode.id) labelNode.id = `guidance-label-${++generatedFieldId}`;
+				field.setAttribute("aria-labelledby", labelNode.id);
+			} else if (labelNode && labelNode.tagName !== "LABEL") {
+				if (!field.id) field.id = `guidance-field-${++generatedFieldId}`;
+				const explicitLabel = el("label", "guidance-field-label", labelNode.textContent);
+				for (const attribute of labelNode.attributes) explicitLabel.setAttribute(attribute.name, attribute.value);
+				explicitLabel.htmlFor = field.id;
+				labelNode.replaceWith(explicitLabel); labelNode = explicitLabel;
+			} else if (labelNode?.tagName === "LABEL") {
+				if (!field.id) field.id = `guidance-field-${id.replace(/[^a-z0-9-]/gi, "-")}`;
+				labelNode.htmlFor = field.id;
+			}
+			let heading = fieldContainer.querySelector(":scope > .guidance-field-heading");
+			if (!heading) {
+				heading = el("div", "guidance-field-heading");
+				if (labelNode?.parentElement === fieldContainer) heading.append(labelNode);
+				fieldContainer.prepend(heading);
+			}
+			const details = el("details", "guidance-hint"); details.dataset.guidanceHint = id;
+			const summary = el("summary", "guidance-hint-trigger"); summary.setAttribute("aria-label", text.shortHelp); summary.setAttribute("title", text.shortHelp);
+			const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg"); icon.setAttribute("viewBox", "0 0 16 16"); icon.setAttribute("aria-hidden", "true"); icon.setAttribute("focusable", "false");
+			const path = document.createElementNS("http://www.w3.org/2000/svg", "path"); path.setAttribute("d", "M8 1.5a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13Zm.65 10.2h-1.3v-1.3h1.3v1.3ZM8 3.8c1.45 0 2.43.86 2.43 2.1 0 .93-.51 1.45-1.29 2.07-.65.52-.87.8-.87 1.35v.2h-1.3v-.31c0-.98.4-1.48 1.17-2.1.65-.51.94-.79.94-1.28 0-.55-.44-.88-1.1-.88-.72 0-1.17.37-1.37 1.04l-1.23-.44C5.68 4.45 6.61 3.8 8 3.8Z"); icon.append(path); summary.append(icon);
+			const content = el("div", "guidance-hint-content"); details.append(summary, content); heading.append(details);
+			details.addEventListener("toggle", () => { if (details.open) void renderShortHelp(id, content); else targetLoads.get(content)?.invalidate(); });
+		}
 	}
 }
 
@@ -408,7 +506,7 @@ document.addEventListener("click", async (event) => {
 	if (target.dataset.guidanceClientTopic) {
 		selectedClientTopic = target.dataset.guidanceClientTopic;
 		for (const button of document.querySelectorAll("[data-guidance-client-topic]")) button.setAttribute("aria-pressed", String(button === target));
-		void showTopic(selectedClientTopic, document.querySelector("[data-guidance-client-content]")); return;
+		void renderInlineStep(selectedClientTopic, document.querySelector("[data-guidance-client-content]")); return;
 	}
 	if (target.dataset.guidanceCopy) {
 		const { topic } = await topicData(target.dataset.guidanceCopy);
@@ -431,10 +529,16 @@ search.addEventListener("input", () => { selectedTopic = ""; renderResults(); })
 categoryNav.addEventListener("click", (event) => { const button = event.target.closest("[data-category]"); if (!button) return; selectedCategory = button.dataset.category; selectedTopic = ""; renderResults(); });
 backButton.addEventListener("click", () => { selectedTopic = previousTopics.pop() || ""; if (selectedTopic) void showTopic(selectedTopic, topicView); else renderResults(); });
 closeButton.addEventListener("click", closePanel);
-dialog.addEventListener("close", () => { if (returnFocus?.isConnected) returnFocus.focus(); returnFocus = null; });
+dialog.addEventListener("close", () => {
+	if (skipPanelFocusRestore) { skipPanelFocusRestore = false; return; }
+	document.body.classList.remove("guidance-docked-open");
+	if (returnFocus?.isConnected) returnFocus.focus();
+	returnFocus = null;
+});
 dialog.addEventListener("click", (event) => { if (event.target === dialog) closePanel(); });
 document.addEventListener("keydown", (event) => { if (event.key === "Escape" && dialog.open) closePanel(); });
 window.addEventListener("rustkore:languagechange", refreshLabels);
+window.addEventListener("resize", syncPanelMode, { passive: true });
 window.addEventListener("rustkore:accountcontextchange", (event) => {
 	const { status = "unavailable", session = null } = event.detail || {};
 	void updateGuidanceAccountContext(status, session);
@@ -442,6 +546,12 @@ window.addEventListener("rustkore:accountcontextchange", (event) => {
 
 buildPanelTrigger();
 installLocalizedInlineHelp();
+let inlineHelpRefreshQueued = false;
+new MutationObserver(() => {
+	if (inlineHelpRefreshQueued) return;
+	inlineHelpRefreshQueued = true;
+	queueMicrotask(() => { inlineHelpRefreshQueued = false; installLocalizedInlineHelp(); });
+}).observe(document.body, { childList: true, subtree: true });
 refreshLabels();
 if (!document.querySelector("#account")) {
 	window.RustKoreUI.getSession().then(session => updateGuidanceAccountContext(session ? "ready" : "visitor", session));
