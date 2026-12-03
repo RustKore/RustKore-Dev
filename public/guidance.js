@@ -1,5 +1,5 @@
 import { articles, byId, categories, domainLoaders, searchArticles } from "/guidance/catalog.mjs";
-import { closeHelpForInternalRoute, createRequestGate } from "/guidance/request-gate.mjs";
+import { closeHelpForInternalRoute, createRequestGate, findGuidanceActionTarget } from "/guidance/request-gate.mjs";
 
 const i18n = window.RustKoreI18n;
 if (!i18n) await new Promise((resolve) => document.addEventListener("DOMContentLoaded", resolve, { once: true }));
@@ -361,7 +361,7 @@ function focusRouteDestination(destination) {
 }
 
 document.addEventListener("click", async (event) => {
-	const target = event.target instanceof Element ? event.target.closest("[data-guidance-route], [data-guidance-open], [data-guidance-category], [data-guidance-copy], [data-guidance-permalink], [data-guidance-client-topic]") : null;
+	const target = event.target instanceof Element ? findGuidanceActionTarget(event.target) : null;
 	if (!target) return;
 	if (target.hasAttribute("data-guidance-route")) {
 		const destination = new URL(target.href, location.href);

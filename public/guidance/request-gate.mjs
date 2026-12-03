@@ -22,3 +22,15 @@ export function closeHelpForInternalRoute(destination, current, { close, focus }
 	if (destination.hash) focus(destination);
 	return true;
 }
+
+const guidanceActionAttributes = [
+	"data-guidance-route", "data-guidance-open", "data-guidance-category", "data-guidance-copy",
+	"data-guidance-permalink", "data-guidance-client-topic", "data-guidance-retry", "data-guidance-hint-retry", "data-guidance-results",
+];
+
+export function findGuidanceActionTarget(start) {
+	for (let node = start; node; node = node.parentElement) {
+		if (guidanceActionAttributes.some(attribute => node.hasAttribute(attribute))) return node;
+	}
+	return null;
+}

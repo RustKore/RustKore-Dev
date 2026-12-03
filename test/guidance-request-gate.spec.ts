@@ -1,11 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { closeHelpForInternalRoute, createRequestGate } from "../public/guidance/request-gate.mjs";
+import { closeHelpForInternalRoute, createRequestGate, findGuidanceActionTarget } from "../public/guidance/request-gate.mjs";
 
 function deferred<T>() {
 	let resolve!: (value: T) => void;
 	let reject!: (reason?: unknown) => void;
 	const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; });
 	return { promise, resolve, reject };
+}
+
+function element(attributes: string[] = [], parentElement: ReturnType<typeof element> | null = null) {
+	const names = new Set(attributes);
+	return { parentElement, hasAttribute: (name: string) => names.has(name) };
 }
 
 describe("guidance topic request gate", () => {
@@ -45,6 +50,15 @@ describe("guidance topic request gate", () => {
 		await gate.run(() => Promise.reject(new Error("domain import failed")), value => rendered.push(String(value)), error => rendered.push(`visible error: ${(error as Error).message}`));
 		await gate.run(() => Promise.resolve("topic loaded on retry"), value => rendered.push(value), () => rendered.push("error"));
 		expect(rendered).toEqual(["visible error: domain import failed", "topic loaded on retry"]);
+	});
+
+	it("delegates clicks from nested content to topic retry, short-help retry, and results actions", () => {
+		for (const attribute of ["data-guidance-retry", "data-guidance-hint-retry", "data-guidance-results"]) {
+			const button = element([attribute]);
+			const child = element([], button);
+			expect(findGuidanceActionTarget(child)).toBe(button);
+		}
+		expect(findGuidanceActionTarget(element())).toBeNull();
 	});
 
 	it("keeps only the newest topic when a user changes subjects mid-load", async () => {
