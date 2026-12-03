@@ -34,3 +34,10 @@ export function findGuidanceActionTarget(start) {
 	}
 	return null;
 }
+
+export function findGuidanceTopicContainer(start, fallback) {
+	for (let node = start; node; node = node.parentElement) {
+		if (node.classList?.contains("guidance-topic-view") || node.hasAttribute("data-guidance-content") || node.hasAttribute("data-guidance-client-content")) return node;
+	}
+	return fallback;
+}

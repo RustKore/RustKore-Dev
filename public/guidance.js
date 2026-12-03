@@ -1,5 +1,5 @@
 import { articles, byId, categories, domainLoaders, searchArticles } from "/guidance/catalog.mjs";
-import { closeHelpForInternalRoute, createRequestGate, findGuidanceActionTarget } from "/guidance/request-gate.mjs";
+import { closeHelpForInternalRoute, createRequestGate, findGuidanceActionTarget, findGuidanceTopicContainer } from "/guidance/request-gate.mjs";
 
 const i18n = window.RustKoreI18n;
 if (!i18n) await new Promise((resolve) => document.addEventListener("DOMContentLoaded", resolve, { once: true }));
@@ -369,7 +369,7 @@ document.addEventListener("click", async (event) => {
 		return;
 	}
 	if (target.dataset.guidanceResults) { selectedTopic = ""; previousTopics = []; renderResults(); return; }
-	if (target.dataset.guidanceRetry) { void showTopic(target.dataset.guidanceRetry, target.closest(".guidance-topic-view") || topicView); return; }
+	if (target.dataset.guidanceRetry) { void showTopic(target.dataset.guidanceRetry, findGuidanceTopicContainer(target, topicView)); return; }
 	if (target.dataset.guidanceHintRetry) { void renderShortHelp(target.dataset.guidanceHintRetry, target.parentElement); return; }
 	if (target.dataset.guidanceCategory !== undefined) { selectedCategory = target.dataset.guidanceCategory; selectedTopic = ""; renderResults(); return; }
 	if (target.dataset.guidanceClientTopic) {

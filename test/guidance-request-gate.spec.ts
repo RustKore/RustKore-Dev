@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { closeHelpForInternalRoute, createRequestGate, findGuidanceActionTarget } from "../public/guidance/request-gate.mjs";
+import { closeHelpForInternalRoute, createRequestGate, findGuidanceActionTarget, findGuidanceTopicContainer } from "../public/guidance/request-gate.mjs";
 
 function deferred<T>() {
 	let resolve!: (value: T) => void;
@@ -8,9 +8,10 @@ function deferred<T>() {
 	return { promise, resolve, reject };
 }
 
-function element(attributes: string[] = [], parentElement: ReturnType<typeof element> | null = null) {
+function element(attributes: string[] = [], parentElement: ReturnType<typeof element> | null = null, classes: string[] = []) {
 	const names = new Set(attributes);
-	return { parentElement, hasAttribute: (name: string) => names.has(name) };
+	const classNames = new Set(classes);
+	return { parentElement, hasAttribute: (name: string) => names.has(name), classList: { contains: (name: string) => classNames.has(name) } };
 }
 
 describe("guidance topic request gate", () => {
@@ -59,6 +60,18 @@ describe("guidance topic request gate", () => {
 			expect(findGuidanceActionTarget(child)).toBe(button);
 		}
 		expect(findGuidanceActionTarget(element())).toBeNull();
+	});
+
+	it("retries a failed topic in its original disclosure or client content container", () => {
+		const panel = element([], null, ["guidance-topic-view"]);
+		const disclosure = element(["data-guidance-content"]);
+		const clientContent = element(["data-guidance-client-content"]);
+		for (const container of [panel, disclosure, clientContent]) {
+			const alert = element([], container);
+			const retry = element(["data-guidance-retry"], alert);
+			expect(findGuidanceTopicContainer(retry, panel)).toBe(container);
+		}
+		expect(findGuidanceTopicContainer(element(), panel)).toBe(panel);
 	});
 
 	it("keeps only the newest topic when a user changes subjects mid-load", async () => {
