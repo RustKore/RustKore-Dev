@@ -442,9 +442,10 @@ async function updatePerson(person, patch) {
 }
 async function loadSession() {
  $("#account").dataset.guidanceContextStatus = "loading";
- const session = await ui.getSession({ refresh: true }) || { authenticated: false };
- if (!session.authenticated) {
-  account = null; csrf = ""; $("#account").dataset.guidanceContextStatus = "visitor"; $("#account").dataset.guidanceActiveCredentialCount = "0"; $("#login-link").hidden = false; $("#logout-button").hidden = true; $("#account-label").textContent = t("nav.publicWorkspace"); window.dispatchEvent(new CustomEvent("rustkore:accountcontextchange", { detail: { status: "visitor", session: null } }));
+ const context = await ui.getSessionContext({ refresh: true });
+ const session = context.session;
+ if (context.status !== "ready" || !session?.authenticated) {
+  account = null; csrf = ""; $("#account").dataset.guidanceContextStatus = context.status; $("#account").dataset.guidanceActiveCredentialCount = "0"; $("#login-link").hidden = false; $("#logout-button").hidden = true; $("#account-label").textContent = t("nav.publicWorkspace"); window.dispatchEvent(new CustomEvent("rustkore:accountcontextchange", { detail: { status: context.status, session: null } }));
   $("#account-nav").hidden = true; $("#admin-nav").hidden = true; $("#account").hidden = true; $("#administration").hidden = true; return;
  }
  account = session; csrf = session.csrfToken; $("#login-link").hidden = true; $("#logout-button").hidden = false; $("#account-label").textContent = `@${session.githubLogin}`;

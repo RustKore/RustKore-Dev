@@ -12,7 +12,7 @@ class Anchor {
   get hash() { return this.href.includes("#") ? this.href.slice(this.href.indexOf("#")) : ""; }
 }
 
-function loadShell(pathname: string, hash = "", session: any = null) {
+function loadShell(pathname: string, hash = "", session: any = null, status = session ? "ready" : "visitor") {
   const anchors = ["/#overview", "/roadmap.html", "/architecture.html", "/#tasks", "/#pipeline", "/#contributors", "/#get-started"].map((href) => new Anchor(href));
 	let headerHeight = 66.2;
 	let resize: (() => void) | null = null;
@@ -25,7 +25,7 @@ function loadShell(pathname: string, hash = "", session: any = null) {
 	const rootStyles = new Map<string, string>();
 	const document = { documentElement: { style: { setProperty: (key: string, value: string) => rootStyles.set(key, value) } }, querySelector: (selector: string) => nodes.get(selector) ?? null };
 	const events: any[] = [];
-	const window: any = { RustKoreUI: { getSession: async () => session }, RustKoreI18n: { t: () => "Public workspace", bindSelect() {} }, addEventListener() {}, dispatchEvent: (event: any) => events.push(event) };
+	const window: any = { RustKoreUI: { getSessionContext: async () => ({ status, session: status === "ready" ? session : null }) }, RustKoreI18n: { t: () => "Public workspace", bindSelect() {} }, addEventListener() {}, dispatchEvent: (event: any) => events.push(event) };
   const location = { pathname, hash, assign() {} };
 	class TestCustomEvent { constructor(public type: string, public init: any) {} get detail() { return this.init.detail; } }
 	const priorResizeObserver = (globalThis as any).ResizeObserver;
@@ -68,6 +68,13 @@ describe("shared site navigation", () => {
 		await Promise.resolve();
 		await Promise.resolve();
 		expect(shell.events.some((event) => event.type === "rustkore:accountcontextchange" && event.detail.status === "ready" && event.detail.session === session)).toBe(true);
+	});
+
+	it.each(["visitor", "unavailable"]) ("preserves the %s session state for contextual guidance", async (status) => {
+		const shell = loadShell("/architecture.html", "", null, status);
+		await Promise.resolve();
+		await Promise.resolve();
+		expect(shell.events.some((event) => event.type === "rustkore:accountcontextchange" && event.detail.status === status && event.detail.session === null)).toBe(true);
 	});
 
 });

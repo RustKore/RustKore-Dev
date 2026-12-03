@@ -204,7 +204,7 @@ input::placeholder, textarea::placeholder { color: #7c828a; opacity: 1; }
 .chart-summary span { color: var(--muted); font-size: 12px; }
 
 .filters { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; align-items: end; padding: 12px; border: 1px solid var(--line); background: var(--surface); }
-.filters label, .ranking-filters label { display: grid; min-width: 0; gap: 4px; color: var(--muted); font-size: 11px; }
+.filters label, .ranking-filters label, .filters .guidance-field { display: grid; min-width: 0; gap: 4px; color: var(--muted); font-size: 11px; }
 .filters label { position: relative; }
 .filters select { width: 100%; min-height: 40px; padding: 7px 8px; font-size: 12px; }
 
@@ -339,7 +339,7 @@ input::placeholder, textarea::placeholder { color: #7c828a; opacity: 1; }
 .account-block h3:not(:first-child) { margin-top: 19px; }
 .account-block > p, .admin-block > p { color: var(--muted); font-size: 12px; }
 .token-form { display: flex; align-items: end; gap: 9px; }
-.token-form label, .admin-task-form label { display: grid; min-width: 0; flex: 1; gap: 5px; color: var(--muted); font-size: 12px; }
+.token-form label, .admin-task-form label, .token-form .guidance-field, .admin-task-form .guidance-field, .task-edit-form .guidance-field { display: grid; min-width: 0; flex: 1; gap: 5px; color: var(--muted); font-size: 12px; }
 .token-form input, .token-form select { width: 100%; }
 .token-list { grid-template-columns: minmax(0, 1fr); gap: 7px; margin-top: 10px; }
 .token-row, .admin-row { display: flex; min-width: 0; align-items: center; justify-content: space-between; gap: 10px; padding: 10px; border: 1px solid var(--line); background: #121416; }
@@ -493,6 +493,11 @@ input::placeholder, textarea::placeholder { color: #7c828a; opacity: 1; }
   .site-header nav { order: 3; width: 100%; justify-content: flex-start; overflow-x: auto; border-top: 1px solid var(--line); scrollbar-width: thin; }
   .site-header nav a { min-height: 42px; flex: none; padding: 0 10px; }
   .site-header nav a:first-child { margin-left: -8px; }
+  .community-grid, .activity-grid { grid-template-columns: minmax(0, 1fr); }
+  .panel-heading { align-items: flex-start; flex-direction: column; gap: 8px; }
+  .ranking-filters { width: 100%; flex-wrap: wrap; }
+  .ranking-filters label { flex: 1 1 120px; }
+  .ranking-filters select { width: 100%; max-width: none; min-height: 40px; }
 }
 @media (max-width: 760px) {
   .page-shell, .site-footer { width: min(100% - 32px, var(--content)); }
@@ -545,7 +550,7 @@ input::placeholder, textarea::placeholder { color: #7c828a; opacity: 1; }
   .token-form { align-items: stretch; flex-direction: column; }
   .token-list { grid-template-columns: 1fr; }
   .admin-task-form { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .admin-task-form label:nth-child(1), .admin-task-form .wide-field, .admin-task-form button { grid-column: 1 / -1; }
+.admin-task-form .task-title-field, .admin-task-form .wide-field, .admin-task-form button { grid-column: 1 / -1; }
   .task-edit-form .wide-field { grid-column: auto; }
   .admin-data-grid .admin-row { flex-direction: column; }
   .admin-data-grid .admin-row-main { width: 100%; }
@@ -596,7 +601,7 @@ input::placeholder, textarea::placeholder { color: #7c828a; opacity: 1; }
   .personal-metric:nth-child(2n) { border-right: 0; }
   .personal-metric:nth-child(n+3) { border-top: 1px solid var(--line); }
   .admin-task-form { grid-template-columns: 1fr; }
-  .admin-task-form label, .admin-task-form label:nth-child(1), .admin-task-form .wide-field, .admin-task-form button { grid-column: 1; }
+  .admin-task-form .guidance-field, .admin-task-form .wide-field, .admin-task-form button { grid-column: 1; }
   .task-dialog { width: calc(100% - 12px); max-height: 91dvh; }
   .dialog-content { padding: 13px; }
   .detail-header h2 { font-size: 22px; }
