@@ -62,13 +62,16 @@
 			return t("common.invalidInput");
 		}
 		if (status === 429) return t("common.rateLimited");
+		if (status === 415) return t("common.requestFormatRejected");
 		if (status === 503 || status === 502) return t("common.serviceUnavailable");
 		return message || `Request failed (${status}).`;
 	}
 	async function request(url, options = {}, config = {}) {
 		const headers = new Headers(options.headers || {}), method = String(options.method || "GET").toUpperCase();
-		if (options.body && !(options.body instanceof FormData) && !headers.has("content-type")) headers.set("content-type", "application/json");
-		if (["POST", "PATCH", "PUT", "DELETE"].includes(method)) {
+		const mutating = ["POST", "PATCH", "PUT", "DELETE"].includes(method);
+		const formDataBody = typeof FormData !== "undefined" && options.body instanceof FormData;
+		if (!formDataBody && (options.body !== undefined && options.body !== null || mutating) && !headers.has("content-type")) headers.set("content-type", "application/json");
+		if (mutating) {
 			if (config.csrfToken) headers.set(config.csrfHeader || "x-csrf-token", config.csrfToken);
 			if (config.includeOrigin) headers.set("origin", location.origin);
 		}
@@ -111,6 +114,9 @@
 			notice(window.RustKoreI18n?.t("common.copyUnavailable") || "Clipboard access is unavailable in this browser.");
 			return false;
 		}
+	}
+	function mcpEndpoint(origin = window.location.origin) {
+		return new URL("/mcp", origin).href;
 	}
 	async function withSubmitButton(button, action) {
 		if (button) button.disabled = true;
@@ -204,5 +210,5 @@
 		cleanup(); return result;
 	}
 
-	window.RustKoreUI = { el, svg, option, request, getSession, getSessionContext, resetSession, notice, copy, withSubmitButton, onLanguageChange, preserveFormState, clearFormState };
+	window.RustKoreUI = { el, svg, option, request, getSession, getSessionContext, resetSession, notice, copy, mcpEndpoint, withSubmitButton, onLanguageChange, preserveFormState, clearFormState };
 })();

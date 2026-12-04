@@ -354,7 +354,7 @@ async function loadTokens() {
 			if (status === "active") {
 				const actions = el("div", "token-actions"), rotate = el("button", "button button-quiet", t("account.rotate")), revoke = el("button", "button button-quiet", t("account.revoke")); rotate.type = revoke.type = "button";
 				rotate.addEventListener("click", async () => { if (!confirm(t("account.rotateConfirm", { name: token.name || token.agentName || scope }))) return; rotate.disabled = true; try { const replacement = await api(`/api/tokens/${encodeURIComponent(token.tokenId)}/rotate`, { method: "POST", body: JSON.stringify({}) }); showNewToken(replacement); notice(t("account.rotateSuccess")); await loadSession(); } catch (error) { notice(error.message); rotate.disabled = false; } });
-				revoke.addEventListener("click", async () => { revoke.disabled = true; try { await api(`/api/tokens/${encodeURIComponent(token.tokenId)}`, { method: "DELETE" }); notice(t("account.revokeSuccess")); await loadSession(); } catch (error) { notice(error.message); revoke.disabled = false; } }); actions.append(rotate, revoke); item.append(actions);
+				revoke.addEventListener("click", async () => { revoke.disabled = true; try { const result = await api(`/api/tokens/${encodeURIComponent(token.tokenId)}`, { method: "DELETE" }); await loadSession(); notice(t(result.revoked ? "account.revokeSuccess" : "account.revokeNoLongerActive")); } catch (error) { notice(error.message); revoke.disabled = false; } }); actions.append(rotate, revoke); item.append(actions);
 			} else item.classList.add("revoked");
 			list.append(item);
 		});
@@ -597,6 +597,9 @@ $("#dashboard-data-retry").addEventListener("click", async (event) => {
  try { await refreshDashboard(true); } finally { button.disabled = false; }
 });
 async function boot() {
+ const mcpEndpoint = ui.mcpEndpoint();
+ $$('[data-mcp-endpoint]').forEach(node => { node.textContent = mcpEndpoint; });
+ $$('[data-copy-mcp-endpoint]').forEach(button => { button.dataset.copy = mcpEndpoint; });
  if (["localhost", "127.0.0.1"].includes(location.hostname)) $("#local-data-banner").hidden = false;
  try { const data = await api("/api/dashboard"); lastFingerprint = fingerprint(data); clearDashboardDataStatus(); renderDashboard(data); }
  catch (error) { $("#project-map-groups").replaceChildren(el("p", "error-state", t("overview.dashboardLoadFailed"))); $("#last-updated").textContent = t("admin.dynamic.dataUnavailable"); setDashboardDataStatus(false); }

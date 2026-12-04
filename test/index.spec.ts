@@ -109,9 +109,10 @@ userIdsByLogin.set("external-collaborator", 75000);
 let adminToken = "";
 
 async function request(path: string, method: string, token?: string, body?: unknown) {
+	const mutating = ["POST", "PUT", "PATCH", "DELETE"].includes(method.toUpperCase());
 	return worker.fetch(new Request(`https://rustkore.test${path}`, {
 		method,
-		headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), ...(body ? { "content-type": "application/json" } : {}) },
+		headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), ...(body !== undefined || mutating ? { "content-type": "application/json" } : {}) },
 		...(body ? { body: JSON.stringify(body) } : {}),
 	}), runtimeEnv as any);
 }
@@ -156,8 +157,9 @@ async function createWebSession(collaboratorId: string) {
 	return { cookie: `rk_session=${session}; rk_csrf=${csrf}`, csrf };
 }
 async function webRequest(path: string, method: string, session: { cookie: string; csrf: string }, body?: unknown, requestEnv: any = runtimeEnv) {
+	const mutating = ["POST", "PUT", "PATCH", "DELETE"].includes(method.toUpperCase());
 	return worker.fetch(new Request(`https://rustkore.test${path}`, {
-		method, headers: { cookie: session.cookie, origin: "https://rustkore.test", "x-csrf-token": session.csrf, ...(body ? { "content-type": "application/json" } : {}) },
+		method, headers: { cookie: session.cookie, origin: "https://rustkore.test", "x-csrf-token": session.csrf, ...(body !== undefined || mutating ? { "content-type": "application/json" } : {}) },
 		...(body ? { body: JSON.stringify(body) } : {}),
 	}), requestEnv);
 }
@@ -796,6 +798,50 @@ describe("RustKore coordinator and stateless MCP", () => {
 		const revokedCredential = await credential("Revoked credential", "collaborator", "revoked-agent");
 		await db.prepare("UPDATE tokens SET revoked_at=unixepoch() WHERE id=?").bind(revokedCredential.tokenId).run();
 		expect((await rpc(revokedCredential.token, "tools/list")).response.status).toBe(401);
+	});
+
+	it("keeps bodyless credential revocation JSON-protected, account-scoped, and lease-aware", async () => {
+		const target = await credential("Bodyless revoke journey", "collaborator", "bodyless-revoke-agent"), session = await createWebSession(target.collaboratorId);
+		const other = await credential("Other revoke account", "collaborator", "other-revoke-agent"), otherSession = await createWebSession(other.collaboratorId);
+		const secondaryRaw = `local-agent-token-${crypto.randomUUID()}`, secondaryId = crypto.randomUUID();
+		const secondaryHash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(secondaryRaw));
+		const secondaryTokenHash = [...new Uint8Array(secondaryHash)].map(byte => byte.toString(16).padStart(2, "0")).join("");
+		await db.prepare("INSERT INTO tokens (id,token_hash,role,credential_scope,collaborator_id,agent_id,created_at,expires_at) VALUES (?,?,'collaborator','collaborate',?,?,unixepoch(),unixepoch()+7776000)")
+			.bind(secondaryId, secondaryTokenHash, target.collaboratorId, target.agentId).run();
+		const task = await addTask("Bodyless credential revoke lease", 100), claim = await tool(target.token, "claim_task");
+		expect(claim.output.task.id).toBe(task.id);
+		const missingContentType = await worker.fetch(new Request(`https://rustkore.test/api/tokens/${target.tokenId}`, {
+			method: "DELETE", headers: { cookie: session.cookie, origin: "https://rustkore.test", "x-csrf-token": session.csrf },
+		}), runtimeEnv as any);
+		expect(missingContentType.status).toBe(415);
+		expect((await rpc(target.token, "tools/list")).response.status).toBe(200);
+		const foreignAttempt = await webRequest(`/api/tokens/${target.tokenId}`, "DELETE", otherSession);
+		expect(foreignAttempt.status).toBe(200);
+		expect((await json<any>(foreignAttempt)).revoked).toBe(false);
+		expect((await rpc(target.token, "tools/list")).response.status).toBe(200);
+		const revoked = await webRequest(`/api/tokens/${target.tokenId}`, "DELETE", session);
+		expect(revoked.status).toBe(200);
+		expect((await json<any>(revoked)).revoked).toBe(true);
+		expect((await rpc(target.token, "tools/list")).response.status).toBe(401);
+		expect((await rpc(secondaryRaw, "tools/list")).response.status).toBe(200);
+		expect((await db.prepare("SELECT status,lease_id AS leaseId FROM tasks WHERE id=?").bind(task.id).first<any>()).leaseId).toBe(claim.output.task.leaseId);
+		const repeated = await webRequest(`/api/tokens/${target.tokenId}`, "DELETE", session);
+		expect((await json<any>(repeated)).revoked).toBe(false);
+		const finalRevocation = await webRequest(`/api/tokens/${secondaryId}`, "DELETE", session);
+		expect((await json<any>(finalRevocation)).revoked).toBe(true);
+		const released = await db.prepare("SELECT status,lease_id AS leaseId FROM tasks WHERE id=?").bind(task.id).first<any>();
+		expect(released).toEqual({ status: "open", leaseId: null });
+	});
+
+	it("excludes expired credentials from account active counts while retaining them in credential history", async () => {
+		const target = await credential("Expired count journey", "collaborator", "expired-count-agent"), session = await createWebSession(target.collaboratorId);
+		await db.prepare("UPDATE tokens SET expires_at=unixepoch()-1 WHERE id=?").bind(target.tokenId).run();
+		const me = await json<any>(await webRequest("/api/me", "GET", session));
+		expect(me.personal.activeCredentials).toBe(0);
+		const tokens = await json<any>(await webRequest("/api/tokens", "GET", session));
+		expect(tokens.tokens).toHaveLength(1);
+		expect(Number(tokens.tokens[0].expiresAt)).toBeLessThan(Math.floor(Date.now() / 1000));
+		expect((await rpc(target.token, "tools/list")).response.status).toBe(401);
 	});
 
 	it("keeps an existing collaborator-scope credential usable through its migration transition window", async () => {
@@ -1504,14 +1550,14 @@ describe("RustKore coordinator and stateless MCP", () => {
 		const independentReviewer = await credential("OAuth flow reviewer", "reviewer");
 		const reviewed = await tool(independentReviewer.token, "review_task", { submissionId: submitted.output.submissionId, decision: "accepted" });
 		expect(reviewed.output?.decision, JSON.stringify({ status: reviewed.response.status, body: reviewed.body })).toBe("accepted");
-		const integrated = await worker.fetch(new Request(`https://rustkore.test/api/admin/submissions/${submitted.output.submissionId}/integrate`, { method: "POST", headers: { cookie: cookieHeader, origin: "https://rustkore.test", "x-csrf-token": csrf } }), oauthEnv as any);
+		const integrated = await worker.fetch(new Request(`https://rustkore.test/api/admin/submissions/${submitted.output.submissionId}/integrate`, { method: "POST", headers: { cookie: cookieHeader, origin: "https://rustkore.test", "content-type": "application/json", "x-csrf-token": csrf } }), oauthEnv as any);
 		expect(integrated.status).toBe(200);
 		const unmergedSha = (75001).toString(16).padStart(40, "0"), unmergedTask = await addTask("Reject an unmerged pull request", 100), unmergedClaim = await tool(issued.token, "claim_task");
 		commitOwners.set(unmergedSha, 75000); pullHeads.set(75001, unmergedSha); pullAuthors.set(75001, 75000);
 		const unmergedSubmission = await tool(issued.token, "submit_task", { taskId: unmergedTask.id, leaseId: unmergedClaim.output.task.leaseId, commitSha: unmergedSha, pullRequestUrl: "https://github.com/RustKore/RustKore/pull/75001", summary: "Awaiting a merge" });
 		const unmergedReview = await tool(independentReviewer.token, "review_task", { submissionId: unmergedSubmission.output.submissionId, decision: "accepted" });
 		expect(unmergedReview.output.decision).toBe("accepted"); githubPullOverrides = { merged: false };
-		const unmergedIntegration = await worker.fetch(new Request(`https://rustkore.test/api/admin/submissions/${unmergedSubmission.output.submissionId}/integrate`, { method: "POST", headers: { cookie: cookieHeader, origin: "https://rustkore.test", "x-csrf-token": csrf } }), oauthEnv as any);
+		const unmergedIntegration = await worker.fetch(new Request(`https://rustkore.test/api/admin/submissions/${unmergedSubmission.output.submissionId}/integrate`, { method: "POST", headers: { cookie: cookieHeader, origin: "https://rustkore.test", "content-type": "application/json", "x-csrf-token": csrf } }), oauthEnv as any);
 		expect(unmergedIntegration.status).toBe(409);
 		expect(await db.prepare("SELECT 1 FROM integrations WHERE submission_id=?").bind(unmergedSubmission.output.submissionId).first()).toBeNull();
 		githubPullOverrides = {};
@@ -1531,7 +1577,7 @@ describe("RustKore coordinator and stateless MCP", () => {
 		expect(tokenBurst.filter(response => response.status === 409)).toHaveLength(2);
 		const replay = await worker.fetch(callbackRequest(), oauthEnv as any);
 		expect(replay.status).toBe(400);
-		const revoked = await worker.fetch(new Request(`https://rustkore.test/api/tokens/${issued.tokenId}`, { method: "DELETE", headers: { cookie: cookieHeader, origin: "https://rustkore.test", "x-csrf-token": csrf } }), oauthEnv as any);
+		const revoked = await worker.fetch(new Request(`https://rustkore.test/api/tokens/${issued.tokenId}`, { method: "DELETE", headers: { cookie: cookieHeader, origin: "https://rustkore.test", "content-type": "application/json", "x-csrf-token": csrf } }), oauthEnv as any);
 		expect((await json<any>(revoked)).revoked).toBe(true);
 		expect((await rpc(issued.token, "tools/list")).response.status).toBe(401);
 	});
@@ -1565,7 +1611,7 @@ describe("RustKore coordinator and stateless MCP", () => {
 			const row = await db.prepare("SELECT id FROM collaborators WHERE github_user_id=75000").first<{ id: string }>();
 			if (collaboratorId) expect(row?.id).toBe(collaboratorId);
 			collaboratorId = row?.id ?? null;
-			const loggedOut = await worker.fetch(new Request(`${origin}/api/logout`, { method: "POST", headers: { cookie: cookieHeader, origin, "x-csrf-token": csrf } }), oauthEnv as any);
+			const loggedOut = await worker.fetch(new Request(`${origin}/api/logout`, { method: "POST", headers: { cookie: cookieHeader, origin, "content-type": "application/json", "x-csrf-token": csrf } }), oauthEnv as any);
 			expect(loggedOut.status).toBe(200);
 			expect((await json<any>(await worker.fetch(new Request(`${origin}/api/me`, { headers: { cookie: cookieHeader } }), oauthEnv as any))).authenticated).toBe(false);
 		}
