@@ -14,10 +14,10 @@
     "demo:roadmap:reset": "wrangler d1 execute rustkore-db --local --file=scripts/reset-local-roadmap-demo.sql"
   },
   "devDependencies": {
-    "@cloudflare/vitest-plugin": "^1.4.3",
+    "@cloudflare/vitest-plugin": "^1.10.3",
     "@types/node": "^26.6.10",
     "typescript": "^5.5.2",
     "vitest": "~5.0.3",
-    "wrangler": "^4.168.0"
+    "wrangler": "^4.171.0"
   }
 }
