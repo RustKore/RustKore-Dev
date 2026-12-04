@@ -1328,7 +1328,7 @@ async function dashboardApi(request: Request, env: Env) {
 		if (retryAfter) return json({ error: `Rate limit exceeded; retry after ${retryAfter} seconds` }, 429, { "retry-after": String(retryAfter) });
 		const personal = await db.prepare(`SELECT
 			(SELECT COUNT(*) FROM agents WHERE collaborator_id=?) AS agents,
-			(SELECT COUNT(*) FROM tokens WHERE collaborator_id=? AND revoked_at IS NULL) AS activeCredentials,
+			(SELECT COUNT(*) FROM tokens WHERE collaborator_id=? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>unixepoch())) AS activeCredentials,
 			(SELECT COUNT(*) FROM tasks t JOIN agents a ON a.id=t.assignee_agent_id WHERE a.collaborator_id=? AND t.status='claimed' AND t.lease_until>unixepoch()) AS reservations,
 			(SELECT COUNT(*) FROM submissions s JOIN agents a ON a.id=s.agent_id WHERE a.collaborator_id=?) AS submissions,
 			(SELECT COUNT(*) FROM integrations i JOIN submissions s ON s.id=i.submission_id JOIN agents a ON a.id=s.agent_id WHERE a.collaborator_id=?) AS integrated,
@@ -1785,7 +1785,7 @@ async function handleFetch(request: Request, env: Env): Promise<Response> {
 			const publicApi = new Set(["/api/dashboard", "/api/roadmap", "/api/activity", "/api/contributions", "/api/reservations", "/api/ranking", "/api/tasks"]), isPublic = publicApi.has(url.pathname) || /^\/api\/(tasks|contributors)\/[^/]+$/.test(url.pathname) || url.pathname === "/api/roadmap/features" || (request.method === "GET" && url.pathname.startsWith("/api/architecture/"));
 			if (!await requestAdmission(request, env, isPublic ? "public-api" : "web-session-probe")) return json({ error: "Rate limit exceeded; retry after 60 seconds" }, 429, { "retry-after": "60" });
 		}
-		if ((url.pathname.startsWith("/api/") || url.pathname.startsWith("/admin/")) && ["POST", "PUT", "PATCH", "DELETE"].includes(request.method) && request.body) {
+		if ((url.pathname.startsWith("/api/") || url.pathname.startsWith("/admin/")) && ["POST", "PUT", "PATCH", "DELETE"].includes(request.method)) {
 			const contentType = (request.headers.get("content-type") ?? "").split(";",1)[0].trim().toLowerCase();
 			if (contentType !== "application/json") return json({ error: "Content-Type: application/json is required" }, 415);
 		}

@@ -29,6 +29,12 @@ function loadUi() {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("shared UI helpers", () => {
+	it("builds the MCP endpoint from the active site origin", () => {
+		const { ui } = loadUi();
+		expect(ui.mcpEndpoint("http://localhost:8787")).toBe("http://localhost:8787/mcp");
+		expect(ui.mcpEndpoint("https://rustkore.dev")).toBe("https://rustkore.dev/mcp");
+	});
+
   it("creates text and SVG nodes safely and ignores inline event attributes", () => {
     const { ui } = loadUi();
     const child = ui.el("span", {}, "child");
@@ -77,6 +83,28 @@ describe("shared UI helpers", () => {
     expect(headers.get("origin")).toBe("https://rustkore.test");
   });
 
+  it("sends JSON Content-Type for bodyless delete and logout requests", async () => {
+    const { ui } = loadUi();
+    const observed: Array<{ method: string; options: RequestInit }> = [];
+    vi.stubGlobal("location", { origin: "https://rustkore.test" });
+    vi.stubGlobal("fetch", async (_url: string, options: RequestInit) => {
+      observed.push({ method: String(options.method), options });
+      return { ok: true, status: 200, json: async () => ({ revoked: true }) };
+    });
+    for (const method of ["DELETE", "POST"]) {
+      const path = method === "DELETE" ? "/api/tokens/test-token" : "/api/logout";
+      const result = await ui.request(path, { method }, { csrfToken: "csrf-test", includeOrigin: true });
+      expect(result).toEqual({ revoked: true });
+    }
+    for (const request of observed) {
+      const headers = new Headers(request.options.headers);
+      expect(request.options.body).toBeUndefined();
+      expect(headers.get("content-type")).toBe("application/json");
+      expect(headers.get("x-csrf-token")).toBe("csrf-test");
+      expect(headers.get("origin")).toBe("https://rustkore.test");
+    }
+  });
+
   it("localizes API errors by their reported cause instead of treating every conflict as a stale revision", async () => {
     const { ui, window } = loadUi();
     const messages: Record<string, string> = {
@@ -85,6 +113,7 @@ describe("shared UI helpers", () => {
       "common.evidenceRequired": "evidence required",
       "common.stateConflict": "state conflict",
       "common.permissionDenied": "permission denied",
+      "common.requestFormatRejected": "request format rejected",
     };
     (window as any).RustKoreI18n = { t: (key: string) => messages[key] || key };
     (globalThis as any).location = { origin: "https://rustkore.test" };
@@ -94,6 +123,7 @@ describe("shared UI helpers", () => {
       [409, "A public validation evidence URL is required before verification", "evidence required"],
       [409, "This item cannot be changed in its current state", "state conflict"],
       [403, "Forbidden: insufficient capability", "permission denied"],
+      [415, "Content-Type: application/json is required", "request format rejected"],
     ] as const) {
       vi.stubGlobal("fetch", async () => ({ ok: false, status, json: async () => ({ error }) }));
       await expect(ui.request("/api/example")).rejects.toThrow(expected);

@@ -90,6 +90,11 @@ describe("guidance catalog", () => {
 		expect(byId.get("tasks.lifecycle")?.terms).toContain("dependency");
 		expect(byId.get("tasks.lifecycle")?.terms).toContain("prerequisite");
 		expect(lifecycle.example.en).not.toContain("claim_task({");
-		expect((await domainLoaders["getting-started"]()).topics["connection.verify"].example.en).not.toContain("claim_task({");
+		const verification = (await domainLoaders["getting-started"]()).topics["connection.verify"].example;
+		expect(verification.en).toContain("status='open'");
+		expect(verification["pt-BR"]).toContain("status='open'");
+		expect(verification.en).not.toContain("status='available'");
+		expect(verification["pt-BR"]).not.toContain("status='available'");
+		expect(verification.en).not.toContain("claim_task({");
 	});
 });
