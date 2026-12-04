@@ -37,7 +37,7 @@ Observed 2026-12-04 against `main` at `d6a1497342ceefa307577decf4ca989cd2fe5acd`
 - `public/guidance/domains/getting-started.mjs`: use internal `open` status in the read-only prompt and explain valid-empty results.
 - Regression coverage is in `test/index.spec.ts`, `test/ui-common.spec.ts`, and `test/guidance-catalog.spec.ts`.
 
-Validation commands on the final tree are recorded in the pull request. Local browser evidence and test-client outcomes are described above; they are not presented as OAuth or real Codex evidence. CI and CodeQL status will be updated after the consolidated PR is opened.
+Validation commands on the final tree are recorded in the pull request. Local browser evidence and test-client outcomes are described above; they are not presented as OAuth or real Codex evidence. On the implementation commit `a91c887476e5e13535f6ba22f68f340a9935fe9f`, GitHub CI run 70 and CodeQL run 46 both completed successfully. A report-only follow-up commit is part of the same PR; its workflow checks are tracked on the PR.
 
 ## Outcome summary
 
