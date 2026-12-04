@@ -79,13 +79,13 @@ Inventory basis: the three public HTML pages (`index.html`, `roadmap.html`, `arc
 | `node --check public/*.js` (loop over each file) | PASS |
 | `npx wrangler deploy --dry-run --config .wrangler-acceptance.jsonc` | PASS; dry-run only, no deployment |
 | `git diff --check` | PASS |
-| GitHub CI on this corrective change | NOT RUN; no branch could be published with the available GitHub CLI credentials |
-| CodeQL on this corrective change | NOT RUN; no branch could be published with the available GitHub CLI credentials |
+| GitHub CI on the corrective PR | PASS on initial PR head `faac60e578db03e9c069cfd31b085106e8ec2659` (run 76); rerun is triggered by the report update commit |
+| CodeQL on the corrective PR | In progress on initial PR head `faac60e578db03e9c069cfd31b085106e8ec2659` (run 52); rerun is triggered by the report update commit |
 
-The GitHub CLI reported that its `boscv` keyring token is invalid. No ruleset, check, approval, or remote repository state was changed. The corrective change and regression tests remain local in this worktree; no PR was fabricated.
+The GitHub CLI reported that its `boscv` keyring token is invalid. The connected GitHub application published the requested corrective branch and PR #21; CI and CodeQL are running through the repository's normal PR workflows. No ruleset, check, approval, merge, or deployment was changed.
 
 ## Result
 
-The Roadmap CSRF defect is fixed locally and its browser-to-Worker/D1 path was retested successfully. Automated local validation passes. **The platform-wide acceptance is not complete**: the inventory contains 39 operation groups with 35 `NOT TESTED` and 2 `BLOCKED`; no full MCP or contribution cycle was run on this acceptance tree, the administrative and Architecture Workspace interfaces were not traversed, OAuth was not real, the requested responsive/language/browser matrices were not completed, and CI/CodeQL did not run for this change.
+The Roadmap CSRF defect is fixed in PR #21 and its browser-to-Worker/D1 path was retested successfully. Automated local validation passes; CI passed on the initial PR head and CodeQL was still running when the follow-up report revision was prepared. **The platform-wide acceptance is not complete**: the inventory contains 39 operation groups with 35 `NOT TESTED` and 2 `BLOCKED`; no full MCP or contribution cycle was run on this acceptance tree, the administrative and Architecture Workspace interfaces were not traversed, OAuth was not real, and the requested responsive/language/browser matrices were not completed.
 
 No unauthorized access was observed in the narrow Roadmap scenario; this is not evidence that every role boundary passes. The earlier journey report documents local collaborator fixtures and related historical checks, but it is not substituted for missing current acceptance evidence.
