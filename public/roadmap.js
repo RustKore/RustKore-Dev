@@ -63,7 +63,7 @@ function iconSvg(name, className = "", size = 24) {
 }
 function notice(message) { ui.notice(message, $("#roadmap-notice")); }
 async function request(url, options = {}) {
-	return ui.request(url, { credentials: "same-origin", ...options }, { csrfToken: csrf, csrfHeader: "x-rustkore-csrf" });
+	return ui.request(url, { credentials: "same-origin", ...options }, { csrfToken: csrf, csrfHeader: "x-csrf-token" });
 }
 const fmt = (value) => i18n.number(value);
 

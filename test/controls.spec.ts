@@ -2,8 +2,14 @@ import { describe, expect, it } from "vitest";
 import indexHtml from "../public/index.html?raw";
 import roadmapHtml from "../public/roadmap.html?raw";
 import architectureHtml from "../public/architecture.html?raw";
+import roadmapScript from "../public/roadmap.js?raw";
 
 describe("shared control indicators", () => {
+	it("sends Roadmap mutations with the Worker's CSRF header", () => {
+		expect(roadmapScript).toContain('csrfHeader: "x-csrf-token"');
+		expect(roadmapScript).not.toContain("x-rustkore-csrf");
+	});
+
 	it.each([
 		["Overview", indexHtml],
 		["Roadmap", roadmapHtml],

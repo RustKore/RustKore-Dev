@@ -2426,6 +2426,16 @@ describe("RustKore coordinator and stateless MCP", () => {
 		const adminId = (await db.prepare("SELECT id FROM collaborators WHERE github_user_id=99999").first<any>()).id;
 		const adminSession = await createWebSession(adminId), contributor = await credential("Roadmap denied contributor", "collaborator", "roadmap-denied");
 		const contributorSession = await createWebSession(contributor.collaboratorId);
+		const featurePath = "/api/admin/roadmap/features/networking.authentication";
+		const browserHeaderRequest = await worker.fetch(new Request(`https://rustkore.test${featurePath}`, {
+			method: "PATCH", headers: { cookie: adminSession.cookie, origin: "https://rustkore.test", "content-type": "application/json", "x-rustkore-csrf": adminSession.csrf },
+			body: JSON.stringify({ state: "developing", reason: "Browser shaped Roadmap state change" }),
+		}), runtimeEnv as any);
+		expect(browserHeaderRequest.status).toBe(403);
+		expect(await db.prepare("SELECT state FROM roadmap_feature_status WHERE feature_id='networking.authentication' AND scenario='actual'").first<any>()).toEqual({ state: "planned" });
+		const correctedBrowserRequest = await webRequest(featurePath, "PATCH", adminSession, { state: "developing", reason: "Browser shaped Roadmap state change" });
+		expect(correctedBrowserRequest.status).toBe(200);
+		expect(await db.prepare("SELECT state,updated_by FROM roadmap_feature_status WHERE feature_id='networking.authentication' AND scenario='actual'").first<any>()).toEqual({ state: "developing", updated_by: adminId });
 		const deniedOperations = await Promise.all([
 			webRequest("/api/admin/roadmap/features/commerce.barter", "PATCH", contributorSession, { state: "verified", reason: "Attempt unauthorized verification" }),
 			webRequest("/api/admin/roadmap/features/commerce.barter/evidence", "POST", contributorSession, { url: "https://example.org/unauthorized-proof", label: "Unauthorized evidence", description: "Must not be accepted from a contributor." }),
