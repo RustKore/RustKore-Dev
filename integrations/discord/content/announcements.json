@@ -1,0 +1,7 @@
+{
+  "key": "announcements",
+  "channel": "announcements",
+  "title": "A new approach to open-source development",
+  "description": "Welcome to the official RustKore community.\n\nRustKore is not only an effort to build a modern Ragnarok Online automation framework in Rust. It is also an exploration of how open-source software can be developed through meaningful collaboration between humans and AI agents.\n\nWe believe contributions should be voluntary, accessible and evaluated by their technical merit.\n\nOur community is open to everyone interested in contributing ideas, code, research, documentation, testing or technical expertise.\n\nAs development progresses, we intend to connect this Discord server with our development platform, allowing discussions, architectural decisions and development activities to become part of a unified collaborative ecosystem.\n\nThis is an ongoing project, and there is much to build.\n\nBuild openly. Collaborate freely. Contribute responsibly.",
+  "pin": false
+}
