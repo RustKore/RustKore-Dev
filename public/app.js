@@ -326,10 +326,11 @@ function renderAccount(session) {
 }
 function renderDiscordAccount(session) {
  const account = session.discordAccount, pending = session.discordLinkPending, status = $("#discord-account-status"), connect = $("#discord-connect"), disconnect = $("#discord-disconnect"), confirmation = $("#discord-pending");
- status.textContent = account ? t("account.discordLinked", { name: account.displayName || account.username }) : t("account.discordNotLinked");
+ const identityLabel = value => value ? (value.displayName && value.displayName !== value.username ? `${value.displayName} (@${value.username})` : `@${value.username}`) : "";
+ status.textContent = account ? t("account.discordLinked", { name: identityLabel(account) }) : t("account.discordNotLinked");
  connect.hidden = Boolean(account || pending); connect.disabled = !session.discordLinkAvailable;
  disconnect.hidden = !account; confirmation.hidden = !pending;
- $("#discord-pending-label").textContent = pending ? t("account.discordPending", { name: pending.displayName || pending.username }) : "";
+ $("#discord-pending-label").textContent = pending ? t("account.discordPending", { identity: identityLabel(pending) }) : "";
  if (!session.discordLinkAvailable && !account && !pending) status.textContent = t("account.discordUnavailable");
 }
 function renderPersonalList(selector, values, label, empty, onSelect) {
@@ -451,7 +452,8 @@ async function updatePerson(person, patch) {
 }
 async function loadSession() {
  $("#account").dataset.guidanceContextStatus = "loading";
- const context = await ui.getSessionContext({ refresh: true });
+ const discordFlow = new URLSearchParams(location.search).get("discord-flow") || "";
+ const context = await ui.getSessionContext({ refresh: true, discordFlow });
  const session = context.session;
  if (context.status !== "ready" || !session?.authenticated) {
   account = null; csrf = ""; $("#account").dataset.guidanceContextStatus = context.status; $("#account").dataset.guidanceActiveCredentialCount = "0"; $("#login-link").hidden = false; $("#logout-button").hidden = true; $("#account-label").textContent = t("nav.publicWorkspace"); window.dispatchEvent(new CustomEvent("rustkore:accountcontextchange", { detail: { status: context.status, session: null } }));
@@ -460,11 +462,14 @@ async function loadSession() {
  account = session; csrf = session.csrfToken; $("#login-link").hidden = true; $("#logout-button").hidden = false; $("#account-label").textContent = `@${session.githubLogin}`;
  renderAccount(session);
 	const discordResult = new URLSearchParams(location.search).get("discord-link");
+	const query = new URLSearchParams(location.search);
 	if (discordResult) {
 		const message = ({ pending: "account.discordCallbackPending", cancelled: "account.discordCallbackCancelled", failed: "account.discordCallbackFailed" })[discordResult];
 		if (message) notice(t(message));
-		history.replaceState(null, "", `${location.pathname}${location.hash}`);
+		query.delete("discord-link");
 	}
+	if (!session.discordLinkPending) query.delete("discord-flow");
+	if (query.toString() !== location.search.replace(/^\?/, "")) history.replaceState(null, "", `${location.pathname}${query.size ? `?${query}` : ""}${location.hash}`);
 	try { await loadTokens(); } catch (error) { $("#account").dataset.guidanceContextStatus = "unavailable"; window.dispatchEvent(new CustomEvent("rustkore:accountcontextchange", { detail: { status: "unavailable", session } })); throw error; }
 	$("#account").dataset.guidanceContextStatus = "ready";
 	window.dispatchEvent(new CustomEvent("rustkore:accountcontextchange", { detail: { status: "ready", session } }));
@@ -591,11 +596,11 @@ $("#discord-connect").addEventListener("click", async () => {
  catch (error) { notice(error.message || t("account.discordUnavailable")); }
 });
 $("#discord-confirm").addEventListener("click", async () => {
- try { await api("/api/me/discord/confirm", { method: "POST", body: "{}" }); notice(t("account.discordLinkedSuccess")); await loadSession(); }
+ try { await api("/api/me/discord/confirm", { method: "POST", body: JSON.stringify({ flowId: account?.discordLinkPending?.flowId }) }); notice(t("account.discordLinkedSuccess")); await loadSession(); }
  catch (error) { notice(error.message); }
 });
 $("#discord-cancel").addEventListener("click", async () => {
- try { await api("/api/me/discord/cancel", { method: "POST", body: "{}" }); await loadSession(); }
+ try { await api("/api/me/discord/cancel", { method: "POST", body: JSON.stringify({ flowId: account?.discordLinkPending?.flowId }) }); await loadSession(); }
  catch (error) { notice(error.message); }
 });
 $("#discord-disconnect").addEventListener("click", async () => {
