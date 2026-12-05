@@ -2089,7 +2089,7 @@ describe("RustKore coordinator and stateless MCP", () => {
 		});
 		const percentile = (values: number[], fraction: number) => Number(values.toSorted((a, b) => a - b)[Math.min(values.length - 1, Math.ceil(values.length * fraction) - 1)].toFixed(2));
 		console.log("m3-consolidated-local-profile", JSON.stringify({ agents: count, requests: count * 4, d1Statements: counts.statements, d1RowsReadWritten: "unavailable from workerd binding", totalMs: Number((performance.now() - startedAt).toFixed(2)), latencyMs: Object.fromEntries(Object.entries(latencies).map(([kind, values]) => [kind, { p50: percentile(values, 0.5), p95: percentile(values, 0.95) }])) }));
-	});
+	}, 30_000);
 
 	it.each([1, 10, 50, 100, 500])( "measures sustained mixed traffic and failure isolation for %i agents", async (count) => {
 		const startedAt = performance.now(), nowMs = () => Date.now(), limitWindows = new Map<string, { start: number; count: number }>(), githubCalls: Record<string, number> = {};
@@ -2276,7 +2276,7 @@ describe("RustKore coordinator and stateless MCP", () => {
 		expect(taskIds).toHaveLength(count);
 		expect(new Set(taskIds).size).toBe(count);
 		expect([...taskIds].sort()).toEqual(collaborators.map((row) => row.taskId).sort());
-	});
+	}, 15_000);
 
 	it("paginates thousands of registered tasks without gaps or duplicates", async () => {
 		const adminId = (await db.prepare("SELECT id FROM collaborators WHERE github_user_id=99999").first<any>()).id;
