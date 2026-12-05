@@ -17,7 +17,7 @@ const featureCatalog = createFeatureCatalogLoader(async (requestedScenario) => {
 		const params = new URLSearchParams({ limit: "100" });
 		if (requestedScenario === "demo") params.set("scenario", "demo");
 		if (cursor) params.set("cursor", cursor);
-		const page = await request(`/api/roadmap/features?${params}`);
+		const page = await request(`/api/roadmap/features?${params}`, { cache: "no-store" });
 		features.push(...page.features); cursor = page.nextCursor;
 	} while (cursor);
 	return features;
@@ -293,7 +293,7 @@ function renderFeature(feature) {
 	if (feature.acceptanceCriteria?.length) { item.append(node("strong", "", t("roadmap.acceptance"))); const list = node("ul"), criteria = translatePublicContent("feature", feature.id, "acceptanceCriteria", feature.acceptanceCriteria, i18n.locale); criteria.forEach((text) => list.append(node("li", "", text))); item.append(list); }
 	if (feature.tasks?.length) {
 		const box = node("div", "feature-tasks"); box.append(node("strong", "", t("roadmap.relatedTasks"))); const list = node("ul");
-		feature.tasks.forEach((task) => { const li = node("li"), link = node("a", "", `${task.id} · ${task.title}`); link.href = `/#task/${encodeURIComponent(task.id)}`; li.append(link); if (canMaintain && feature.scenario !== "demo") { const unlink = node("button", "button button-quiet", t("roadmap.unlink")); unlink.type = "button"; unlink.addEventListener("click", async () => { try { await request(`/api/admin/roadmap/features/${encodeURIComponent(feature.id)}/tasks/${encodeURIComponent(task.id)}`, { method: "DELETE" }); notice(t("roadmap.taskUnlinked")); await refresh(); } catch (error) { notice(error.message); } }); li.append(unlink); } list.append(li); }); box.append(list); item.append(box);
+		feature.tasks.forEach((task) => { const li = node("li"), link = node("a", "", `${task.id} · ${task.title}`); link.href = `/#task/${encodeURIComponent(task.id)}`; li.append(link); if (canMaintain && feature.scenario !== "demo") { const unlink = node("button", "button button-quiet", t("roadmap.unlink")); unlink.type = "button"; unlink.addEventListener("click", async () => { try { await request(`/api/admin/roadmap/features/${encodeURIComponent(feature.id)}/tasks/${encodeURIComponent(task.id)}`, { method: "DELETE" }); notice(t("roadmap.taskUnlinked")); await refresh(); await refreshFeatureDetails(feature); } catch (error) { notice(error.message); } }); li.append(unlink); } list.append(li); }); box.append(list); item.append(box);
 	}
 	if (feature.evidence?.length) {
 		const box = node("div", "feature-evidence"); box.append(node("strong", "", t("roadmap.publicEvidence"))); const list = node("ul");
@@ -325,6 +325,16 @@ function renderFeatureSearchResults(features, append = false) {
 		link.addEventListener("click", (event) => { if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return; openFeatureInCoverage(feature); });
 		item.append(link); list.append(item);
 	}
+}
+
+async function refreshFeatureDetails(feature) {
+	const params = new URLSearchParams({ category: feature.categoryId, milestone: feature.milestoneId, q: feature.id, limit: "25" });
+	const data = await request(`/api/roadmap/features?${params}`, { cache: "no-store" }), updated = data.features.find((item) => item.id === feature.id);
+	if (!updated) return;
+	const index = expandedFeatures.findIndex((item) => item.id === feature.id);
+	if (index >= 0) expandedFeatures[index] = updated;
+	else expandedFeatures = [updated];
+	renderTable();
 }
 
 async function allFeaturesForLocalizedSearch() {
@@ -386,7 +396,7 @@ function renderAdminControls(feature) {
 				throw new Error(t("roadmap.validationRequired"));
 			}
 			form.setAttribute("aria-busy", "true");
-			await ui.withSubmitButton(button, async () => { await action(); ui.clearFormState(form); await refresh(); });
+			await ui.withSubmitButton(button, async () => { await action(); ui.clearFormState(form); await refresh(); await refreshFeatureDetails(feature); });
 		}
 		catch (error) { errorSlot.textContent = error.message; errorSlot.hidden = false; }
 		finally { button.disabled = false; form.removeAttribute("aria-busy"); }
@@ -414,7 +424,7 @@ async function loadFeatures(next) {
 	const cell = expandedCell; if (!cell) return;
 	const params = new URLSearchParams({ category: cell.categoryId, milestone: cell.milestoneId, limit: "25" }), state = $("#filter-state").value;
 	if (state) params.set("state", state); if (next && featureCursor) params.set("cursor", featureCursor);
-	try { const data = await request(`/api/roadmap/features?${params}`); expandedFeatures = next ? expandedFeatures.concat(data.features) : data.features; featureCursor = data.nextCursor; renderTable(); }
+	try { const data = await request(`/api/roadmap/features?${params}`, { cache: "no-store" }); expandedFeatures = next ? expandedFeatures.concat(data.features) : data.features; featureCursor = data.nextCursor; renderTable(); }
 	catch (error) { notice(error.message); }
 }
 
@@ -469,7 +479,7 @@ async function loadHistory(append = false) {
 
 async function refresh() {
 	invalidateFeatureSearchCatalog();
-	roadmap = await request(`/api/roadmap${scenario === "demo" ? "?scenario=demo" : ""}`);
+	roadmap = await request(`/api/roadmap${scenario === "demo" ? "?scenario=demo" : ""}`, { cache: "no-store" });
 	if (window.selectedMilestoneIndex === undefined) window.selectedMilestoneIndex = Math.max(0, roadmap.milestones.findIndex((milestone) => milestone.status === "planned"));
 	renderHeroContent(); renderMilestones(); renderAcceptance(); renderTable();
 }
@@ -482,8 +492,8 @@ async function init() {
 		}
 		$("#scenario-banner").hidden = scenario !== "demo";
 		const session = await ui.getSession({ refresh: true });
-		if (session?.authenticated) { csrf = session.csrfToken || ""; canMaintain = session.capabilities?.includes("maintain") || session.capabilities?.includes("admin"); canRelease = session.capabilities?.includes("release") || session.capabilities?.includes("admin"); $("#roadmap-admin").hidden = !(canMaintain || canRelease); }
-		roadmap = await request(`/api/roadmap${scenario === "demo" ? "?scenario=demo" : ""}`); categories = roadmap.categories;
+		if (session?.authenticated) { csrf = session.csrfToken || ""; canMaintain = session.capabilities?.includes("maintain") || session.capabilities?.includes("admin"); canRelease = session.capabilities?.includes("release") || session.capabilities?.includes("admin"); $("#roadmap-admin").hidden = !canMaintain; }
+		roadmap = await request(`/api/roadmap${scenario === "demo" ? "?scenario=demo" : ""}`, { cache: "no-store" }); categories = roadmap.categories;
 		window.selectedMilestoneIndex = Math.max(0, roadmap.milestones.findIndex((milestone) => milestone.status === "planned"));
 		updateFilterOptions(); renderHeroContent(); renderMilestones(); renderAcceptance(); renderTable(); handleFeatureHash();
 		["#filter-category", "#filter-milestone", "#filter-state"].forEach((selector) => $(selector).addEventListener("change", () => { expandedCell = null; expandedFeatures = []; featureCursor = null; renderTable(); if ($("#roadmap-search").value.trim()) searchFeatures(false); }));

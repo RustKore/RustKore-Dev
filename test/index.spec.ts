@@ -1018,6 +1018,28 @@ describe("RustKore coordinator and stateless MCP", () => {
 		expect((await db.prepare("SELECT COUNT(*) AS n FROM submissions WHERE task_id=?").bind(task.id).first<any>()).n).toBe(0);
 	});
 
+	it("enforces strict MCP tool schemas before dispatch without mutating state", async () => {
+		const contributor = await credential("Strict MCP arguments", "collaborator", "strict-arguments-agent");
+		const listed = await rpc(contributor.token, "tools/list");
+		const schemas = Object.fromEntries(listed.body.result.tools.map((entry: any) => [entry.name, entry.inputSchema]));
+		for (const name of ["claim_task", "get_progress", "get_project_context"]) expect(schemas[name].additionalProperties).toBe(false);
+
+		const progress = await tool(contributor.token, "get_progress");
+		const context = await tool(contributor.token, "get_project_context");
+		expect(progress.body.error).toBeUndefined();
+		expect(context.body.error).toBeUndefined();
+
+		const leasesBefore = await db.prepare("SELECT COUNT(*) AS n FROM tasks WHERE status='claimed' AND lease_id IS NOT NULL").first<any>();
+		for (const [name, args] of [["claim_task", { unexpected: true }], ["get_progress", { unexpected: true }], ["get_project_context", { unexpected: true }]] as const) {
+			const invalid = await tool(contributor.token, name, args);
+			expect(invalid.response.status, name).toBe(400);
+			expect(invalid.body.error.code, name).toBe(-32602);
+			expect(invalid.body.error.message, name).toBe("Unexpected tool argument");
+		}
+		const leasesAfter = await db.prepare("SELECT COUNT(*) AS n FROM tasks WHERE status='claimed' AND lease_id IS NOT NULL").first<any>();
+		expect(leasesAfter.n).toBe(leasesBefore.n);
+	});
+
 	it("rejects source dumps in administrative event details", async () => {
 		const task = await addTask("admin event is structured");
 		const response = await request(`/admin/tasks/${task.id}`, "PATCH", adminToken, { title: "safe title", patch: "a very large source patch" });
@@ -1556,9 +1578,16 @@ describe("RustKore coordinator and stateless MCP", () => {
 		commitOwners.set(unmergedSha, 75000); pullHeads.set(75001, unmergedSha); pullAuthors.set(75001, 75000);
 		const unmergedSubmission = await tool(issued.token, "submit_task", { taskId: unmergedTask.id, leaseId: unmergedClaim.output.task.leaseId, commitSha: unmergedSha, pullRequestUrl: "https://github.com/RustKore/RustKore/pull/75001", summary: "Awaiting a merge" });
 		const unmergedReview = await tool(independentReviewer.token, "review_task", { submissionId: unmergedSubmission.output.submissionId, decision: "accepted" });
-		expect(unmergedReview.output.decision).toBe("accepted"); githubPullOverrides = { merged: false };
+		expect(unmergedReview.output.decision).toBe("accepted");
+		pullHeads.set(75001, "e".repeat(40));
+		const mismatchedIntegration = await worker.fetch(new Request(`https://rustkore.test/api/admin/submissions/${unmergedSubmission.output.submissionId}/integrate`, { method: "POST", headers: { cookie: cookieHeader, origin: "https://rustkore.test", "content-type": "application/json", "x-csrf-token": csrf } }), oauthEnv as any);
+		expect(mismatchedIntegration.status).toBe(409);
+		expect((await json<any>(mismatchedIntegration)).code).toBe("github_validation_failed");
+		expect(await db.prepare("SELECT 1 FROM integrations WHERE submission_id=?").bind(unmergedSubmission.output.submissionId).first()).toBeNull();
+		pullHeads.set(75001, unmergedSha); githubPullOverrides = { merged: false };
 		const unmergedIntegration = await worker.fetch(new Request(`https://rustkore.test/api/admin/submissions/${unmergedSubmission.output.submissionId}/integrate`, { method: "POST", headers: { cookie: cookieHeader, origin: "https://rustkore.test", "content-type": "application/json", "x-csrf-token": csrf } }), oauthEnv as any);
 		expect(unmergedIntegration.status).toBe(409);
+		expect((await json<any>(unmergedIntegration)).code).toBe("github_validation_failed");
 		expect(await db.prepare("SELECT 1 FROM integrations WHERE submission_id=?").bind(unmergedSubmission.output.submissionId).first()).toBeNull();
 		githubPullOverrides = {};
 		const publicProgress = await json<any>(await worker.fetch(new Request("https://rustkore.test/api/dashboard"), oauthEnv as any));
@@ -1997,6 +2026,39 @@ describe("RustKore coordinator and stateless MCP", () => {
 		const contributor = await json<any>(await request("/api/contributors/external-collaborator", "GET"));
 		expect(contributor.integratedCount).toBe(1);
 		expect(contributor.contributions[0].pullRequestUrl).toContain("github.com/");
+	});
+
+	it("rejects unknown task prerequisites without leaking D1 errors or partial writes", async () => {
+		const adminId = (await db.prepare("SELECT id FROM collaborators WHERE github_user_id=99999").first<any>()).id;
+		const session = await createWebSession(adminId), suffix = crypto.randomUUID();
+		const prerequisite = await webRequest("/api/admin/tasks", "POST", session, {
+			title: `Dependency validation prerequisite ${suffix}`, module: "Acceptance", priority: 10,
+			description: "Disposable prerequisite.", acceptanceCriteria: "Exists before the child is created.",
+		});
+		expect(prerequisite.status).toBe(201);
+		const prerequisiteTask = await json<any>(prerequisite);
+		const rejected = await webRequest("/api/admin/tasks", "POST", session, {
+			title: `Dependency validation rejected ${suffix}`, module: "Acceptance", priority: 10,
+			description: "Must not persist with an unknown prerequisite.", acceptanceCriteria: "No task, dependency or activity row is created.",
+			dependencies: [prerequisiteTask.id, `missing-${suffix}`],
+		});
+		expect(rejected.status).toBe(400);
+		const rejectedBody = await json<any>(rejected);
+		expect(rejectedBody.error).toMatch(/prerequisite tasks could not be found/i);
+		expect(rejectedBody.error).not.toMatch(/D1_ERROR|SQLITE|FOREIGN KEY/i);
+		expect(await db.prepare("SELECT COUNT(*) AS count FROM tasks WHERE title=?").bind(`Dependency validation rejected ${suffix}`).first<any>()).toMatchObject({ count: 0 });
+		expect(await db.prepare("SELECT COUNT(*) AS count FROM activity a JOIN tasks t ON t.id=a.task_id WHERE a.action='task.created' AND t.title=?").bind(`Dependency validation rejected ${suffix}`).first<any>()).toMatchObject({ count: 0 });
+		expect(await db.prepare("SELECT COUNT(*) AS count FROM task_dependencies WHERE depends_on_id=?").bind(prerequisiteTask.id).first<any>()).toMatchObject({ count: 0 });
+
+		const duplicate = await webRequest("/api/admin/tasks", "POST", session, {
+			title: `Dependency validation duplicate ${suffix}`, module: "Acceptance", priority: 10,
+			description: "Repeated prerequisite IDs are normalized.", acceptanceCriteria: "Exactly one relation is stored.",
+			dependencies: [prerequisiteTask.id, prerequisiteTask.id],
+		});
+		expect(duplicate.status).toBe(201);
+		const duplicateTask = await json<any>(duplicate);
+		expect(duplicateTask.dependencies).toEqual([prerequisiteTask.id]);
+		expect(await db.prepare("SELECT COUNT(*) AS count FROM task_dependencies WHERE task_id=?").bind(duplicateTask.id).first<any>()).toMatchObject({ count: 1 });
 	});
 
 	it("protects task registry, context, and permanent recognition management", async () => {

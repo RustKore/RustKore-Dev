@@ -114,6 +114,7 @@ describe("shared UI helpers", () => {
       "common.stateConflict": "state conflict",
       "common.permissionDenied": "permission denied",
       "common.requestFormatRejected": "request format rejected",
+      "common.githubValidationFailed": "GitHub validation failed",
     };
     (window as any).RustKoreI18n = { t: (key: string) => messages[key] || key };
     (globalThis as any).location = { origin: "https://rustkore.test" };
@@ -122,10 +123,11 @@ describe("shared UI helpers", () => {
       [409, "A dependency is still blocked", "dependencies pending"],
       [409, "A public validation evidence URL is required before verification", "evidence required"],
       [409, "This item cannot be changed in its current state", "state conflict"],
+      [409, "Pull request head SHA does not match the submitted commit SHA", "GitHub validation failed"],
       [403, "Forbidden: insufficient capability", "permission denied"],
       [415, "Content-Type: application/json is required", "request format rejected"],
     ] as const) {
-      vi.stubGlobal("fetch", async () => ({ ok: false, status, json: async () => ({ error }) }));
+      vi.stubGlobal("fetch", async () => ({ ok: false, status, json: async () => ({ error, ...(error.includes("head SHA") ? { code: "github_validation_failed" } : {}) }) }));
       await expect(ui.request("/api/example")).rejects.toThrow(expected);
     }
   });

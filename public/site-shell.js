@@ -11,6 +11,7 @@
 	const label = $("#account-label");
 	const menu = $(".account-menu");
 	const root = document.documentElement;
+	let accountSession = null;
 
 	function syncAnchorOffset() {
 		if (!header || !root) return;
@@ -50,6 +51,7 @@
 		const { status, session } = await ui.getSessionContext();
 		if (!login || !logout || !label) return;
 		const authenticated = Boolean(session?.authenticated);
+		accountSession = authenticated ? session : null;
 		login.hidden = authenticated;
 		logout.hidden = !authenticated;
 		if (account) account.hidden = !authenticated;
@@ -59,6 +61,10 @@
 		if (menu) menu.open = false;
 		window.dispatchEvent(new CustomEvent("rustkore:accountcontextchange", { detail: { status, session: authenticated ? session : null } }));
 	}
+
+	document.addEventListener("DOMContentLoaded", () => {
+		if (accountSession && label) label.textContent = `@${accountSession.githubLogin}`;
+	});
 
 	logout?.addEventListener("click", async () => {
 		logout.disabled = true;

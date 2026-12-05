@@ -15,13 +15,15 @@ const element = (id: string, name: string, parentId: string | null = "runtime") 
 class SvgFixtureNode {
 	attributes = new Map<string, string>();
 	children: SvgFixtureNode[] = [];
+	listeners = new Map<string, (event: any) => void>();
 	textContent = "";
 	tagName: string;
 	constructor(tagName: string) { this.tagName = tagName; }
 	setAttribute(name: string, value: string) { this.attributes.set(name, String(value)); }
 	getAttribute(name: string) { return this.attributes.get(name) ?? null; }
 	append(...children: SvgFixtureNode[]) { this.children.push(...children); }
-	addEventListener() {}
+	addEventListener(type: string, listener: (event: any) => void) { this.listeners.set(type, listener); }
+	dispatchEvent(type: string, event: Record<string, unknown> = {}) { this.listeners.get(type)?.({ preventDefault() {}, ...event }); }
 	replaceChildren(...children: SvgFixtureNode[]) { this.children = [...children]; }
 	querySelectorAll(selector: string): SvgFixtureNode[] {
 		const matches: SvgFixtureNode[] = [];
@@ -39,6 +41,40 @@ function descendants(node: SvgFixtureNode): SvgFixtureNode[] {
 }
 
 describe("Architecture graph geometry", () => {
+	it("makes each diagram relationship selectable by pointer and keyboard", async () => {
+		const source = element("source", "Source");
+		const target = element("target", "Target");
+		const relationship = { id: "source-target", fromId: source.id, toId: target.id, kind: "operational", meaning: "Sends a bounded update" };
+		const model = await layoutArchitectureGraph([source, target], [relationship]);
+		const priorDocument = (globalThis as any).document;
+		(globalThis as any).document = { createElementNS: (_namespace: string, tag: string) => new SvgFixtureNode(tag) };
+		try {
+			const selected: string[] = [];
+			const root = new SvgFixtureNode("root");
+			const rendered = renderArchitectureGraph(root as any, model, {
+				selectedRelationshipId: relationship.id,
+				relationshipAriaLabel: () => "Source to Target. Sends a bounded update. Select to inspect this relationship.",
+				onSelectRelationship: (id) => selected.push(id),
+			});
+			const control = descendants(rendered.svg as any).find((node) => node.getAttribute("class") === "architecture-relationship");
+			const hitTargets = descendants(rendered.svg as any).filter((node) => node.getAttribute("class") === "architecture-edge-hit");
+			expect(control?.getAttribute("role")).toBe("button");
+			expect(control?.getAttribute("tabindex")).toBe("0");
+			expect(control?.getAttribute("aria-pressed")).toBe("true");
+			expect(control?.getAttribute("aria-label")).toContain("Select to inspect");
+			expect(hitTargets.length).toBeGreaterThan(0);
+			expect(hitTargets.every((node) => Number(node.getAttribute("width")) >= 12 && Number(node.getAttribute("height")) >= 12)).toBe(true);
+			control?.dispatchEvent("click");
+			let prevented = false;
+			control?.dispatchEvent("keydown", { key: "Enter", preventDefault: () => { prevented = true; } });
+			expect(selected).toEqual([relationship.id, relationship.id]);
+			expect(prevented).toBe(true);
+		} finally {
+			if (priorDocument === undefined) delete (globalThis as any).document;
+			else (globalThis as any).document = priorDocument;
+		}
+	});
+
 	it("keeps a readable initial scale without unboundedly zooming into large graphs", () => {
 		expect(initialArchitectureScale("C1", 1)).toBe(1.06);
 		expect(initialArchitectureScale("C2", 1)).toBe(1.02);

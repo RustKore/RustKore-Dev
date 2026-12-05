@@ -164,6 +164,7 @@ async function githubFetch(request: Request, env: Env) {
 class RetryableServiceError extends Error {
 	constructor(message: string, readonly retryAfterSeconds: number, readonly status = 503) { super(message); }
 }
+class SubmissionValidationError extends Error {}
 function isStorageError(error: unknown) {
 	const message = error instanceof Error ? error.message : "";
 	const expectedConflict = /commit has already been submitted|pull request has already been submitted|pull request already belongs to another task|active token limit reached|task dependency cycle|submission requires a current unexpired lease|integration requires an accepted matching submission/i.test(message);
@@ -454,9 +455,9 @@ function configuredGitHubRepository(env: Env) {
 }
 
 function assertPullRequestRepository(pull: any, identity: { repository: string; repositoryId: string }, commitSha: string) {
-	if (String(pull.base?.repo?.id ?? "") !== identity.repositoryId || String(pull.base?.repo?.full_name ?? "").toLowerCase() !== identity.repository.toLowerCase()) throw new Error("Pull request base repository identity does not match the configured software repository");
-	if (pull.base?.ref !== "main") throw new Error("Pull request must target the main branch of the configured software repository");
-	if (String(pull.head?.sha ?? "").toLowerCase() !== commitSha.toLowerCase()) throw new Error("Pull request head SHA does not match the submitted commit SHA");
+	if (String(pull.base?.repo?.id ?? "") !== identity.repositoryId || String(pull.base?.repo?.full_name ?? "").toLowerCase() !== identity.repository.toLowerCase()) throw new SubmissionValidationError("Pull request base repository identity does not match the configured software repository");
+	if (pull.base?.ref !== "main") throw new SubmissionValidationError("Pull request must target the main branch of the configured software repository");
+	if (String(pull.head?.sha ?? "").toLowerCase() !== commitSha.toLowerCase()) throw new SubmissionValidationError("Pull request head SHA does not match the submitted commit SHA");
 }
 
 async function githubRepositoryPath(path: string, env: Env) {
@@ -474,7 +475,7 @@ async function requestGitHubRepository(path: string, env: Env) {
 	const request = new Request(`https://api.github.com/repos/${repository}${path}`, { headers, signal: AbortSignal.timeout(5000) });
 	const response = await githubFetch(request, env);
 	if (!response.ok) {
-		if (response.status === 404) throw new Error("Commit or pull request does not exist in the configured repository");
+		if (response.status === 404) throw new SubmissionValidationError("Commit or pull request does not exist in the configured repository");
 		if (response.status === 403 || response.status === 429 || response.status >= 500) {
 			const retryHeader = response.headers.get("retry-after"), reset = Number(response.headers.get("x-ratelimit-reset"));
 			const retryAfter = retryHeader && /^\d+$/.test(retryHeader) ? Number(retryHeader) : Number.isFinite(reset) && reset > now() ? reset - now() : 60;
@@ -487,20 +488,20 @@ async function requestGitHubRepository(path: string, env: Env) {
 
 async function verifyGitHubSubmission(commitSha: string, pullRequestUrl: string | null, githubUserId: number | null, env: Env) {
 	const identity = configuredGitHubRepository(env), repository = identity.repository;
-	if (!githubUserId) throw new Error("Link this MCP credential to a GitHub account before submitting work");
-	if (!pullRequestUrl) throw new Error("A pull request in the configured repository is required");
+	if (!githubUserId) throw new SubmissionValidationError("Link this MCP credential to a GitHub account before submitting work");
+	if (!pullRequestUrl) throw new SubmissionValidationError("A pull request in the configured repository is required");
 	const commit = await githubRepositoryPath(`/commits/${commitSha}`, env);
 	if (String(commit.sha).toLowerCase() !== commitSha.toLowerCase()) throw new Error("GitHub commit SHA does not match the submitted commit");
 	let parsed: URL;
-	try { parsed = new URL(pullRequestUrl); } catch { throw new Error("pullRequestUrl must be a GitHub pull request URL"); }
+	try { parsed = new URL(pullRequestUrl); } catch { throw new SubmissionValidationError("pullRequestUrl must be a GitHub pull request URL"); }
 	const match = parsed.hostname === "github.com" && parsed.protocol === "https:" &&
 		parsed.pathname.match(/^\/(?:RustKore\/RustKore|boscv\/RustKore)\/pull\/(\d+)\/?$/i);
-	if (!match || parsed.search || parsed.hash || parsed.username || parsed.password) throw new Error("pullRequestUrl must point to a pull request in the configured repository");
+	if (!match || parsed.search || parsed.hash || parsed.username || parsed.password) throw new SubmissionValidationError("pullRequestUrl must point to a pull request in the configured repository");
 	const pullNumber = Number(match[1]);
 	const pull = await githubRepositoryPath(`/pulls/${pullNumber}`, env);
 	assertPullRequestRepository(pull, identity, commitSha);
-	if (Number(pull.user?.id) !== githubUserId) throw new Error("The pull request must be opened by the GitHub account linked to this MCP credential");
-	if (Number(commit.author?.id) !== githubUserId) throw new Error("The submitted commit must be authored by the GitHub account linked to this MCP credential");
+	if (Number(pull.user?.id) !== githubUserId) throw new SubmissionValidationError("The pull request must be opened by the GitHub account linked to this MCP credential");
+	if (Number(commit.author?.id) !== githubUserId) throw new SubmissionValidationError("The submitted commit must be authored by the GitHub account linked to this MCP credential");
 	return { pullRequestUrl: `https://github.com/${repository}/pull/${pullNumber}`, commitAuthorId: Number(commit.author.id) };
 }
 
@@ -519,8 +520,17 @@ async function createTask(db: D1Database, input: any, actor: Identity | WebIdent
 	const module = input.module == null ? "General" : text(input.module, "module", 100);
 	const complexity = input.complexity == null || input.complexity === "" ? null : text(input.complexity, "complexity", 20);
 	if (complexity !== null && !["small", "medium", "large", "extra_large"].includes(complexity)) throw new Error("complexity must be small, medium, large, or extra_large");
-	const dependencies: string[] = Array.isArray(input.dependencies) ? input.dependencies.map((x: unknown) => text(x, "dependency id", 80)) : [];
-	if (dependencies.length > 100) throw new Error("A task can have at most 100 dependencies");
+	const dependencyInput: string[] = Array.isArray(input.dependencies) ? input.dependencies.map((x: unknown) => text(x, "dependency id", 80)) : [];
+	if (dependencyInput.length > 100) throw new Error("A task can have at most 100 dependencies");
+	const dependencies = [...new Set(dependencyInput)];
+	if (dependencies.length) {
+		const placeholders = dependencies.map(() => "?").join(",");
+		const existing = await db.prepare(`SELECT id FROM tasks WHERE id IN (${placeholders})`).bind(...dependencies).all<{ id: string }>();
+		const existingIds = new Set(existing.results.map((row) => row.id));
+		if (dependencies.some((dependency) => !existingIds.has(dependency))) {
+			throw new Error("One or more prerequisite tasks could not be found. Refresh the task list and choose existing tasks.");
+		}
+	}
 	const taskInsert = commitGuard
 		? db.prepare(`INSERT INTO tasks (id,title,description,acceptance_criteria,priority,status,created_by,created_at,updated_at,module,complexity)
 			SELECT ?,?,?,?,?, 'open',?,?,?, ?,? WHERE ${commitGuard.sql}`).bind(taskId,text(input.title,"title",200),text(input.description,"description",4000),text(input.acceptanceCriteria,"acceptanceCriteria",4000),priority,typeof actor==="string"?actor:actor.collaboratorId,now(),now(),module,complexity,...commitGuard.bindings)
@@ -531,7 +541,14 @@ async function createTask(db: D1Database, input: any, actor: Identity | WebIdent
 	stmts.push(db.prepare(`INSERT INTO activity (id,task_id,actor_id,action,details_json,created_at)
 		SELECT ?,id,?,'task.created',?,? FROM tasks WHERE id=?`).bind(id(), typeof actor === "string" ? actor : actor.collaboratorId, JSON.stringify({ title: text(input.title, "title", 200), priority, dependencies }), now(), taskId));
 	stmts.push(...relatedStatements(taskId));
-	await db.batch(stmts);
+	try { await db.batch(stmts); }
+	catch (error) {
+		const message = error instanceof Error ? error.message : "";
+		if (/FOREIGN KEY constraint failed|SQLITE_CONSTRAINT_FOREIGNKEY/i.test(message)) {
+			throw new Error("One or more prerequisite tasks could not be found. Refresh the task list and choose existing tasks.");
+		}
+		throw error;
+	}
 	invalidateDashboard();
 	return { id: taskId, title: text(input.title, "title", 200), module, description: text(input.description, "description", 4000), acceptance_criteria: text(input.acceptanceCriteria, "acceptanceCriteria", 4000), priority, complexity, status: "open", dependencies, submissions: [] };
 }
@@ -801,6 +818,11 @@ function validateToolInput(name: string, args: Record<string, any>) {
 		review_task: { submissionId: 80, decision: 20, comment: 4000 }, get_activity: { taskId: 80, cursor: 2048 }, get_progress: {}, get_project_context: {},
 	};
 	const fields = limits[name]; if (!fields) return `Unknown tool: ${name}`;
+	const strictFields: Record<string, string[]> = {
+		claim_task: ["backoffAttempt"], get_progress: [], get_project_context: [],
+	};
+	const allowedFields = strictFields[name];
+	if (allowedFields && Object.keys(args).some(key => !allowedFields.includes(key))) return "Unexpected tool argument";
 	for (const [key, max] of Object.entries(fields)) if (args[key] !== undefined && (typeof args[key] !== "string" || args[key].length > max)) return `${key} must be a string up to ${max} characters`;
 	for (const key of ["taskId", "leaseId", "submissionId"]) if (args[key] !== undefined && !args[key].trim()) return `${key} must not be empty`;
 	if (args.limit !== undefined && (!Number.isInteger(args.limit) || args.limit < 1 || args.limit > 100)) return "limit must be an integer from 1 to 100";
@@ -1745,19 +1767,24 @@ async function dashboardApi(request: Request, env: Env) {
 			s.submitted_github_user_id AS githubUserId FROM submissions s WHERE s.id=? AND s.status='accepted' AND s.pull_request_url IS NOT NULL`)
 			.bind(submissionId).first<any>();
 		if (!submission) return json({ error: "Only an approved submission with a pull request can be integrated" }, 409);
+		let pull: any;
 		try {
 			await verifyGitHubSubmission(submission.commitSha, submission.pullRequestUrl, submission.githubUserId, env);
 			const pullNumber = Number(new URL(submission.pullRequestUrl).pathname.split("/").at(-1));
-			const pull = await githubRepositoryPath(`/pulls/${pullNumber}`, env);
+			pull = await githubRepositoryPath(`/pulls/${pullNumber}`, env);
 			assertPullRequestRepository(pull, configuredGitHubRepository(env), submission.commitSha);
-			if (pull.merged !== true || !/^[0-9a-f]{40}$/i.test(pull.merge_commit_sha ?? "")) return json({ error: "The approved pull request is not merged at the verified commit" }, 409);
-			const integration = await db.prepare(`INSERT INTO integrations (id,task_id,submission_id,submitted_commit_sha,merge_commit_sha,integrated_by,integrated_at)
-				SELECT ?,s.task_id,s.id,s.commit_sha,?,?,unixepoch() FROM submissions s WHERE s.id=? AND s.status='accepted' AND s.commit_sha=? AND s.pull_request_url=? RETURNING id`)
-				.bind(id(), pull.merge_commit_sha.toLowerCase(), identity.collaboratorId, submissionId, submission.commitSha, submission.pullRequestUrl).first();
-			if (!integration) return json({ error: "Submission changed while integration was being recorded" }, 409);
-			invalidateDashboard();
-			return json({ integrated: true, taskId: submission.taskId, mergeCommitSha: pull.merge_commit_sha });
-		} catch (error) { return json({ error: error instanceof Error ? error.message : "GitHub could not verify the merge" }, 502); }
+		} catch (error) {
+			if (error instanceof SubmissionValidationError) return json({ error: error.message, code: "github_validation_failed" }, 409);
+			if (error instanceof RetryableServiceError) return json({ error: error.message }, error.status, { "retry-after": String(error.retryAfterSeconds) });
+			throw error;
+		}
+		if (pull.merged !== true || !/^[0-9a-f]{40}$/i.test(pull.merge_commit_sha ?? "")) return json({ error: "The approved pull request is not merged at the verified commit", code: "github_validation_failed" }, 409);
+		const integration = await db.prepare(`INSERT INTO integrations (id,task_id,submission_id,submitted_commit_sha,merge_commit_sha,integrated_by,integrated_at)
+			SELECT ?,s.task_id,s.id,s.commit_sha,?,?,unixepoch() FROM submissions s WHERE s.id=? AND s.status='accepted' AND s.commit_sha=? AND s.pull_request_url=? RETURNING id`)
+			.bind(id(), pull.merge_commit_sha.toLowerCase(), identity.collaboratorId, submissionId, submission.commitSha, submission.pullRequestUrl).first();
+		if (!integration) return json({ error: "Submission changed while integration was being recorded" }, 409);
+		invalidateDashboard();
+		return json({ integrated: true, taskId: submission.taskId, mergeCommitSha: pull.merge_commit_sha });
 	}
 	return json({ error: "Not found" }, 404);
 }

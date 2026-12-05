@@ -54,7 +54,7 @@ describe("guidance topic request gate", () => {
 	});
 
 	it("delegates clicks from nested content to topic retry, short-help retry, and results actions", () => {
-		for (const attribute of ["data-guidance-retry", "data-guidance-hint-retry", "data-guidance-results"]) {
+		for (const attribute of ["data-guidance-retry", "data-guidance-hint-retry", "data-guidance-catalog-retry", "data-guidance-results"]) {
 			const button = element([attribute]);
 			const child = element([], button);
 			expect(findGuidanceActionTarget(child)).toBe(button);
