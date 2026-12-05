@@ -12,6 +12,10 @@ This local command publishes the six versioned institutional messages in `conten
 - Message mentions are disabled with `allowed_mentions: { parse: [] }`.
 - Creates use Discord's `nonce` and `enforce_nonce`. A timed out POST is marked pending and is never retried blindly. A later `plan` reconciles a unique message carrying the stable footer marker.
 - Missing registered messages and unregistered marker candidates require `--recover KEY`. Multiple matching messages and incomplete history scans are blocked.
+- Before editing or pinning, a registered message must match its exact ID, allowlisted channel, bot author, non-webhook status and publication-specific footer marker. A registry marker mismatch is blocked; use explicit `--recover KEY` only after reviewing the unique matching candidate.
+- `check` reports an empty registry as `UNPUBLISHED` with success, while invalid identity, missing messages, ownership mismatches, content differences and pin differences have distinct diagnostics. `plan` exits nonzero for any `BLOCKED` row. `verify` exits successfully only when all six publications are fully verified.
+- A message configured with `pin: false` that is already pinned is reported as `BLOCKED`; the publisher never unpins automatically. Remove the pin manually, if appropriate, before verifying again.
+- Only `apply` accepts `--confirm`, `--key` and `--recover`. Other commands reject options, and duplicate or incomplete options fail.
 - An exclusive lock file prevents two publisher runs from writing concurrently. The registry is written through a synced temporary file and atomic rename.
 
 ## Requirements and configuration
@@ -35,9 +39,11 @@ npm run discord -- preview
 npm run discord -- validate
 
 # Read-only server identity, guild, channel, permission and registry checks
+# An empty registry is a valid UNPUBLISHED state; invalid configuration exits nonzero.
 npm run discord -- check
 
-# Read-only operation plan; first run may list CREATE for all six keys
+# Read-only operation plan; first run may list CREATE for all six keys.
+# Any BLOCKED row makes the command exit nonzero.
 npm run discord -- plan
 
 # Publish/update all six only after reviewing the plan
@@ -49,7 +55,8 @@ npm run discord -- apply --confirm --key rules
 # Inspect and explicitly recover/adopt one missing or unregistered publication
 npm run discord -- apply --confirm --recover rules
 
-# Verify the registered message IDs, content, authorship, channels and pins
+# Verify all six registered message IDs, markers, content, authorship, channels and pin states.
+# Success exit status means every expected publication was verified.
 npm run discord -- verify
 ```
 
@@ -70,7 +77,7 @@ If the history scan reaches 5,000 messages, the publisher blocks creation rather
 
 ## Updates and recovery
 
-Edit the JSON for the stable key, then run `validate`, `preview`, `check` and `plan`. An existing message is edited in place; its Message ID is preserved. A registered message that has disappeared is blocked until an operator explicitly uses `apply --confirm --recover KEY`. The recovery scan must find at most one bot-authored marker candidate; otherwise the publisher stops for manual resolution.
+Edit the JSON for the stable key, then run `validate`, `preview`, `check` and `plan`. An existing message is edited in place; its Message ID is preserved. A registered message that has disappeared or whose ID/marker association differs is blocked until an operator explicitly uses `apply --confirm --recover KEY`. The recovery scan must find exactly one bot-authored, non-webhook message with the matching publication marker; otherwise the publisher stops for manual resolution. `check` and `verify` separately report a missing message, a wrong author/webhook, content mismatch, marker mismatch and pin mismatch.
 
 When a create request times out after Discord may have accepted it, the local registry retains a `pending` entry. Run `check` and `plan` to reconcile by marker before trying again. If the message is found, its ID is recorded on the next explicitly authorized `apply`; if it cannot be found, use `--recover KEY` only after inspecting the channel.
 

@@ -170,18 +170,56 @@ async function inspectEnvironment(client: DiscordClient, config: ChannelConfig, 
 
 function contentHash(embed: Embed): string { return createHash("sha256").update(stableJson(embed)).digest("hex"); }
 
-function projectEmbed(embed: Record<string, unknown>): unknown {
-	return {
-		title: embed.title,
-		...(typeof embed.description === "string" ? { description: embed.description } : {}),
-		color: embed.color,
-		...(Array.isArray(embed.fields) && embed.fields.length ? { fields: embed.fields.map((f) => ({ name: (f as Field).name, value: (f as Field).value, ...(typeof (f as { inline?: unknown }).inline === "boolean" ? { inline: (f as { inline: boolean }).inline } : {}) })) } : {}),
-		footer: { text: (embed.footer as { text?: string } | undefined)?.text },
-	};
+const RESPONSE_ONLY_EMBED_KEYS = new Set(["type", "proxy_url", "proxy_icon_url", "height", "width"]);
+
+function normalizeEmbedValue(value: unknown, field = false): unknown {
+	if (Array.isArray(value)) {
+		if (value.length === 0) return undefined;
+		return value.map((item) => normalizeEmbedValue(item, field));
+	}
+	if (value && typeof value === "object") {
+		const normalized: Record<string, unknown> = {};
+		for (const [key, child] of Object.entries(value)) {
+			if (RESPONSE_ONLY_EMBED_KEYS.has(key) || child === undefined) continue;
+			if (key === "fields" && Array.isArray(child) && child.length === 0) continue;
+			if (key === "inline" && field) normalized.inline = child === true;
+			else {
+				const result = normalizeEmbedValue(child, key === "fields");
+				if (result !== undefined) normalized[key] = result;
+			}
+		}
+		if (field && !("inline" in normalized)) normalized.inline = false;
+		return normalized;
+	}
+	return value;
 }
 
-function messageMatches(message: Message, embed: Embed): boolean {
-	return Boolean(message.embeds?.length === 1 && stableJson(projectEmbed(message.embeds[0])) === stableJson(embed));
+export function projectEmbed(embed: Record<string, unknown>): unknown {
+	return normalizeEmbedValue(embed);
+}
+
+export function messageMatches(message: Message, embed: Embed): boolean {
+	return Boolean(message.embeds?.length === 1 && stableJson(projectEmbed(message.embeds[0])) === stableJson(projectEmbed(embed)));
+}
+
+type MessageIssue = "message_id" | "channel_id" | "webhook" | "author" | "marker" | "content" | "pin";
+type MessageAssessment = { ok: true } | { ok: false; issue: MessageIssue; detail: string };
+
+function markerFromMessage(message: Message): string | undefined {
+	if (message.embeds?.length !== 1) return undefined;
+	return (message.embeds[0].footer as { text?: string } | undefined)?.text;
+}
+
+function assessMessage(message: Message, expectedId: string, expectedChannelId: string, botId: string, publication: Publication, embed: Embed): MessageAssessment {
+	if (message.id !== expectedId) return { ok: false, issue: "message_id", detail: "Message ID returned by Discord differs from the registered ID" };
+	if (message.channel_id !== expectedChannelId) return { ok: false, issue: "channel_id", detail: "Message is in a different channel than the configured destination" };
+	if (message.webhook_id) return { ok: false, issue: "webhook", detail: "Message was authored by a webhook" };
+	if (message.author?.id !== botId) return { ok: false, issue: "author", detail: "Message was authored by a different user or bot" };
+	if (markerFromMessage(message) !== markerFor(publication.key)) return { ok: false, issue: "marker", detail: `Institutional marker does not match ${publication.key}` };
+	if (!publication.pin && message.pinned) return { ok: false, issue: "pin", detail: "Message is pinned but this publication is configured not to pin; unpin manually if desired" };
+	if (!messageMatches(message, embed)) return { ok: false, issue: "content", detail: "Message Embed content differs from the configured publication" };
+	if (publication.pin && !message.pinned) return { ok: false, issue: "pin", detail: "Message is not pinned but this publication requires a pin" };
+	return { ok: true };
 }
 
 function validRegistryEntry(entry: RegistryEntry, config: ChannelConfig, botId: string, key: string, channelName: string): boolean {
@@ -213,7 +251,15 @@ async function scanForMarker(client: DiscordClient, channelId: string, marker: s
 	return { messages: matches, complete: false };
 }
 
-export type PlanRow = { key: string; channel: string; action: "CREATE" | "UPDATE" | "UNCHANGED" | "PIN" | "BLOCKED"; detail?: string };
+export type PlanRow = { key: string; channel: string; action: "CREATE" | "UPDATE" | "UNCHANGED" | "PIN" | "UNPUBLISHED" | "BLOCKED"; detail?: string };
+
+function planFromMessage(message: Message, expectedId: string, channelId: string, botId: string, publication: Publication): PlanRow {
+	const assessment = assessMessage(message, expectedId, channelId, botId, publication, renderEmbed(publication));
+	if (assessment.ok) return { key: publication.key, channel: publication.channel, action: "UNCHANGED" };
+	if (assessment.issue === "content") return { key: publication.key, channel: publication.channel, action: "UPDATE", detail: assessment.detail };
+	if (assessment.issue === "pin" && publication.pin) return { key: publication.key, channel: publication.channel, action: "PIN", detail: assessment.detail };
+	return { key: publication.key, channel: publication.channel, action: "BLOCKED", detail: assessment.detail };
+}
 
 async function inspectPublication(client: DiscordClient, config: ChannelConfig, inspection: Inspection, registry: Registry, publication: Publication, recover: boolean): Promise<{ row: PlanRow; message?: Message; embed: Embed; hash: string }> {
 	const channel = config.channels[publication.channel];
@@ -230,16 +276,26 @@ async function inspectPublication(client: DiscordClient, config: ChannelConfig, 
 			if (scan.messages.length > 1) return { row: { key: publication.key, channel: publication.channel, action: "BLOCKED", detail: "Multiple messages carry this publication marker" }, embed, hash };
 			if (scan.messages.length === 1) {
 				const candidate = scan.messages[0];
-				if (candidate.author.id !== inspection.botId || candidate.webhook_id) return { row: { key: publication.key, channel: publication.channel, action: "BLOCKED", detail: "Recovery candidate was not authored by this bot" }, embed, hash };
-				return { row: { key: publication.key, channel: publication.channel, action: messageMatches(candidate, embed) ? (publication.pin && !candidate.pinned ? "PIN" : "UNCHANGED") : "UPDATE", detail: "Unique recovery candidate found" }, message: candidate, embed, hash };
+				const row = planFromMessage(candidate, candidate.id, channel.id, inspection.botId, publication);
+				if (row.action === "BLOCKED") return { row: { ...row, detail: `Recovery candidate: ${row.detail}` }, message: candidate, embed, hash };
+				return { row: { ...row, detail: "Unique recovery candidate found" }, message: candidate, embed, hash };
 			}
 			if (!recover) return { row: { key: publication.key, channel: publication.channel, action: "BLOCKED", detail: "Registered message is missing; explicit --recover is required" }, embed, hash };
 			return { row: { key: publication.key, channel: publication.channel, action: "CREATE", detail: "Explicit recovery authorized" }, embed, hash };
 		}
-		if (existing.author.id !== inspection.botId || existing.webhook_id || existing.channel_id !== channel.id) return { row: { key: publication.key, channel: publication.channel, action: "BLOCKED", detail: "Registered message is not owned by this bot in the configured channel" }, embed, hash };
-		if (!messageMatches(existing, embed)) return { row: { key: publication.key, channel: publication.channel, action: "UPDATE", detail: "Registered content differs" }, message: existing, embed, hash };
-		if (publication.pin && !existing.pinned) return { row: { key: publication.key, channel: publication.channel, action: "PIN" }, message: existing, embed, hash };
-		return { row: { key: publication.key, channel: publication.channel, action: "UNCHANGED" }, message: existing, embed, hash };
+		const row = planFromMessage(existing, entry.messageId, channel.id, inspection.botId, publication);
+		if (row.action === "BLOCKED" && row.detail?.includes("marker")) {
+			if (recover) {
+				const scan = await scanForMarker(client, channel.id, markerFor(publication.key));
+				if (!scan.complete || scan.messages.length !== 1) return { row: { ...row, detail: scan.messages.length > 1 ? "Multiple messages carry this publication marker" : "Registered marker mismatch; recovery requires one unique matching message" }, embed, hash };
+				const candidate = scan.messages[0];
+				const candidateRow = planFromMessage(candidate, candidate.id, channel.id, inspection.botId, publication);
+				if (candidateRow.action === "BLOCKED") return { row: { ...candidateRow, detail: `Recovery candidate: ${candidateRow.detail}` }, message: candidate, embed, hash };
+				return { row: { ...candidateRow, detail: "Explicit recovery adopted the unique matching candidate" }, message: candidate, embed, hash };
+			}
+			return { row, message: existing, embed, hash };
+		}
+		return { row, ...(row.action === "BLOCKED" ? {} : { message: existing }), embed, hash };
 	}
 	const scan = await scanForMarker(client, channel.id, markerFor(publication.key));
 	if (!scan.complete) return { row: { key: publication.key, channel: publication.channel, action: "BLOCKED", detail: "History scan reached 5000 messages; absence is not established" }, embed, hash };
@@ -247,8 +303,9 @@ async function inspectPublication(client: DiscordClient, config: ChannelConfig, 
 	if (scan.messages.length === 1) {
 		if (!recover) return { row: { key: publication.key, channel: publication.channel, action: "BLOCKED", detail: "Unregistered message already uses this publication marker; inspect and use --recover explicitly" }, message: scan.messages[0], embed, hash };
 		const candidate = scan.messages[0];
-		if (candidate.author.id !== inspection.botId || candidate.webhook_id) return { row: { key: publication.key, channel: publication.channel, action: "BLOCKED", detail: "Recovery candidate was not authored by this bot" }, message: candidate, embed, hash };
-		return { row: { key: publication.key, channel: publication.channel, action: messageMatches(candidate, embed) ? (publication.pin && !candidate.pinned ? "PIN" : "UNCHANGED") : "UPDATE", detail: "Explicit recovery adopted the unique candidate" }, message: candidate, embed, hash };
+		const row = planFromMessage(candidate, candidate.id, channel.id, inspection.botId, publication);
+		if (row.action === "BLOCKED") return { row: { ...row, detail: `Recovery candidate: ${row.detail}` }, message: candidate, embed, hash };
+		return { row: { ...row, detail: "Explicit recovery adopted the unique candidate" }, message: candidate, embed, hash };
 	}
 	return { row: { key: publication.key, channel: publication.channel, action: "CREATE" }, embed, hash };
 }
@@ -281,15 +338,20 @@ export async function runReadOnly(mode: "check" | "plan" | "verify", options: { 
 		if (mode === "verify") {
 			if (!entry) { rows.push({ key: publication.key, channel: publication.channel, action: "BLOCKED", detail: "No publication is registered" }); continue; }
 			if (!validRegistryEntry(entry, config, inspection.botId, publication.key, publication.channel)) { rows.push({ key: publication.key, channel: publication.channel, action: "BLOCKED", detail: "Registry identity or destination differs from configuration" }); continue; }
+			if (!entry.messageId) { rows.push({ key: publication.key, channel: publication.channel, action: "BLOCKED", detail: "Publication is pending reconciliation; no Message ID is registered" }); continue; }
 			const message = await getMessage(client, entry.channelId, entry.messageId);
-			rows.push({ key: publication.key, channel: publication.channel, action: message && message.author.id === inspection.botId && !message.webhook_id && message.channel_id === entry.channelId && messageMatches(message, renderEmbed(publication)) && (!publication.pin || message.pinned) ? "UNCHANGED" : "BLOCKED", detail: message ? `message ${entry.messageId}` : "registered message missing or differs" });
+			if (!message) rows.push({ key: publication.key, channel: publication.channel, action: "BLOCKED", detail: "Registered message is missing" });
+			else {
+				const row = planFromMessage(message, entry.messageId, entry.channelId, inspection.botId, publication);
+				rows.push({ ...row, ...(row.action === "UNCHANGED" ? { detail: `message ${entry.messageId}` } : {}) });
+			}
 		} else if (mode === "check") {
-			if (!entry) { rows.push({ key: publication.key, channel: publication.channel, action: "BLOCKED", detail: "No publication is registered" }); continue; }
+			if (!entry) { rows.push({ key: publication.key, channel: publication.channel, action: "UNPUBLISHED", detail: "No publication is registered yet" }); continue; }
 			if (!validRegistryEntry(entry, config, inspection.botId, publication.key, publication.channel)) { rows.push({ key: publication.key, channel: publication.channel, action: "BLOCKED", detail: "Registry identity or destination differs from configuration" }); continue; }
+			if (!entry.messageId) { rows.push({ key: publication.key, channel: publication.channel, action: "BLOCKED", detail: "Publication is pending reconciliation; no Message ID is registered" }); continue; }
 			const message = await getMessage(client, entry.channelId, entry.messageId);
-			const owned = message && message.author.id === inspection.botId && !message.webhook_id && message.channel_id === entry.channelId;
-			const verified = owned && messageMatches(message, renderEmbed(publication)) && (!publication.pin || message.pinned);
-			rows.push({ key: publication.key, channel: publication.channel, action: verified ? "UNCHANGED" : "BLOCKED", detail: !message ? "registered message missing" : !owned ? "authorship or channel differs" : "content or pin state differs" });
+			if (!message) rows.push({ key: publication.key, channel: publication.channel, action: "BLOCKED", detail: "Registered message is missing" });
+			else rows.push(planFromMessage(message, entry.messageId, entry.channelId, inspection.botId, publication));
 		} else {
 			rows.push((await inspectPublication(client, config, inspection, registry, publication, false)).row);
 		}
@@ -348,7 +410,7 @@ export async function apply(options: { key?: string; recover?: string; confirm: 
 			}
 			if (message && publication.pin && !message.pinned) await client.put(`/channels/${channel.id}/messages/pins/${message.id}`);
 			const verified = message ? await getMessage(client, channel.id, message.id) : null;
-			if (!verified || verified.author.id !== inspection.botId || verified.webhook_id || !messageMatches(verified, item.embed) || (publication.pin && !verified.pinned)) throw new Error(`${publication.key}: post-write verification failed`);
+			if (!verified || !assessMessage(verified, message!.id, channel.id, inspection.botId, publication, item.embed).ok) throw new Error(`${publication.key}: post-write verification failed`);
 			registry.entries[publication.key] = { key: publication.key, guildId: config.guildId, channelId: channel.id, messageId: verified.id, botId: inspection.botId, contentHash: item.hash, marker: markerFor(publication.key), status: "published" };
 			await saveRegistry(registryPath, registry);
 		}
@@ -359,9 +421,14 @@ export async function apply(options: { key?: string; recover?: string; confirm: 
 function parseArgs(argv: string[]): { command: string; key?: string; recover?: string; confirm: boolean } {
 	const [command = "help", ...args] = argv;
 	const options = { command, confirm: false } as { command: string; key?: string; recover?: string; confirm: boolean };
+	if (!new Set(["preview", "validate", "check", "plan", "apply", "verify"]).has(command)) throw new Error("Commands: preview | validate | check | plan | apply --confirm [--key KEY] [--recover KEY] | verify");
+	if (command !== "apply" && args.length) throw new Error(`Command ${command} does not accept options`);
+	const seen = new Set<string>();
 	for (let i = 0; i < args.length; i++) {
-		if (args[i] === "--key" && args[i + 1]) options.key = args[++i];
-		else if (args[i] === "--recover" && args[i + 1]) options.recover = args[++i];
+		if (seen.has(args[i])) throw new Error(`Duplicate option: ${args[i]}`);
+		seen.add(args[i]);
+		if (args[i] === "--key" && args[i + 1] && !args[i + 1].startsWith("--")) options.key = args[++i];
+		else if (args[i] === "--recover" && args[i + 1] && !args[i + 1].startsWith("--")) options.recover = args[++i];
 		else if (args[i] === "--confirm") options.confirm = true;
 		else throw new Error(`Unknown or incomplete option: ${args[i]}`);
 	}
@@ -372,9 +439,13 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
 	const options = parseArgs(argv);
 	if (options.command === "preview") await preview();
 	else if (options.command === "validate") await validate();
-	else if (["check", "plan", "verify"].includes(options.command)) await runReadOnly(options.command as "check" | "plan" | "verify");
+	else if (["check", "plan", "verify"].includes(options.command)) {
+		const rows = await runReadOnly(options.command as "check" | "plan" | "verify");
+		if (options.command === "plan" && rows.some((row) => row.action === "BLOCKED")) throw new Error("Plan contains blocked publications; no writes were made");
+		if (options.command === "check" && rows.some((row) => row.action === "BLOCKED")) throw new Error("Check found invalid publication state; review the diagnostics above");
+		if (options.command === "verify" && (rows.length !== PUBLICATION_ORDER.length || rows.some((row) => row.action !== "UNCHANGED"))) throw new Error("Verification failed; every expected publication must be present and match");
+	}
 	else if (options.command === "apply") await apply(options);
-	else throw new Error("Commands: preview | validate | check | plan | apply --confirm [--key KEY] [--recover KEY] | verify");
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

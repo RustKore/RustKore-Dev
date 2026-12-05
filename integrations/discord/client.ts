@@ -30,6 +30,24 @@ export class DiscordRequestUncertainError extends Error {
 
 const defaultSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
+function retrySeconds(value: unknown): number | undefined {
+	if ((typeof value !== "number" && typeof value !== "string") || (typeof value === "string" && !value.trim())) return undefined;
+	const seconds = typeof value === "number" ? value : Number(value);
+	return Number.isFinite(seconds) && seconds >= 0 ? seconds : undefined;
+}
+
+async function rateLimitWaitMs(response: Response): Promise<number | undefined> {
+	const headerSeconds = retrySeconds(response.headers.get("retry-after"));
+	let seconds = headerSeconds;
+	if (seconds === undefined) {
+		try { seconds = retrySeconds((await response.clone().json() as { retry_after?: unknown }).retry_after); }
+		catch { /* Invalid body is handled as missing retry metadata. */ }
+	}
+	if (seconds === undefined) return undefined;
+	const waitMs = seconds * 1000;
+	return Number.isFinite(waitMs) && waitMs <= 120_000 ? waitMs : undefined;
+}
+
 export class DiscordClient {
 	private readonly fetcher: typeof fetch;
 	private readonly timeoutMs: number;
@@ -74,12 +92,8 @@ export class DiscordClient {
 
 			if (response.status === 429) {
 				if (!retryable || attempt >= this.maxRetries) throw new DiscordApiError(429, safeRoute);
-				const retryAfter = Number(response.headers.get("retry-after"));
-				let retryMs = Number.isFinite(retryAfter) ? retryAfter * 1000 : NaN;
-				if (!Number.isFinite(retryMs)) {
-					try { retryMs = Number((await response.clone().json() as { retry_after?: number }).retry_after) * 1000; } catch { /* bounded fallback below */ }
-				}
-				if (!Number.isFinite(retryMs) || retryMs < 0 || retryMs > 120_000) throw new DiscordApiError(429, safeRoute, "Discord rate limit exceeds the 120-second automatic wait bound");
+				const retryMs = await rateLimitWaitMs(response);
+				if (retryMs === undefined) throw new DiscordApiError(429, safeRoute, "Discord rate limit has no valid Retry-After value within the 120-second automatic wait bound");
 				await this.sleep(retryMs);
 				attempt++;
 				continue;

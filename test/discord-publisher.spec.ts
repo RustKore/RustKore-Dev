@@ -1,10 +1,11 @@
 // @vitest-environment node
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DiscordClient, DiscordApiError, DiscordRequestUncertainError } from "../integrations/discord/client.ts";
-import { apply, BRAND_COLOR, defaultRegistryPath, loadChannelConfig, loadContent, markerFor, renderEmbed, runReadOnly, validateContent } from "../integrations/discord/publish.ts";
+import { apply, BRAND_COLOR, defaultRegistryPath, loadChannelConfig, loadContent, markerFor, messageMatches, renderEmbed, runReadOnly, validateContent } from "../integrations/discord/publish.ts";
+import messageResponseFixture from "./fixtures/discord-message-response.json" with { type: "json" };
 
 const BOT_ID = "1578496950393639105";
 const REQUIRED_PERMISSIONS = ((1n << 10n) | (1n << 11n) | (1n << 14n) | (1n << 16n) | (1n << 51n)).toString();
@@ -121,6 +122,47 @@ describe("REST client safety", () => {
 		const invalidJson = new DiscordClient({ token: "private-token", fetcher: async () => new Response("not-json") });
 		await expect(invalidJson.get("/users/@me")).rejects.toThrow("invalid JSON");
 	});
+
+	it("validates Retry-After header/body fallbacks, bounds waits, and stops after finite retries", async () => {
+		const waitFor = async (header: string | undefined, body: unknown) => {
+			const waits: number[] = [];
+			const client = new DiscordClient({ token: "private-token", maxRetries: 1, sleep: async (ms) => { waits.push(ms); }, fetcher: async () => response(body, 429, header === undefined ? {} : { "retry-after": header }) });
+			return { client, waits };
+		};
+		const headerWins = await waitFor("0.5", { retry_after: 8 });
+		const succeeds: typeof fetch = (() => { let calls = 0; return async () => ++calls === 1 ? response({ retry_after: 8 }, 429, { "retry-after": "0.5" }) : response({ ok: true }); })();
+		const preferred = new DiscordClient({ token: "x", maxRetries: 1, sleep: async (ms) => { headerWins.waits.push(ms); }, fetcher: succeeds });
+		expect(await preferred.get("/users/@me")).toEqual({ ok: true });
+		expect(headerWins.waits).toEqual([500]);
+		let fallbackAttempts = 0;
+		const fallbackWaits: number[] = [];
+		const invalidHeaderFallback = new DiscordClient({ token: "x", maxRetries: 1, sleep: async (ms) => { fallbackWaits.push(ms); }, fetcher: async () => ++fallbackAttempts === 1 ? response({ retry_after: 0.75 }, 429, { "retry-after": "invalid" }) : response({ ok: true }) });
+		expect(await invalidHeaderFallback.get("/users/@me")).toEqual({ ok: true });
+		expect(fallbackWaits).toEqual([750]);
+		const bodyFallback = await waitFor(undefined, { retry_after: 0.25 });
+		await expect(bodyFallback.client.get("/users/@me")).rejects.toMatchObject({ status: 429 });
+		expect(bodyFallback.waits).toEqual([250]);
+		for (const [header, body] of [["invalid", {}], [undefined, {}], ["121", {}], ["NaN", { retry_after: -1 }]] as const) {
+			const invalid = await waitFor(header, body);
+			await expect(invalid.client.get("/users/@me")).rejects.toMatchObject({ status: 429 });
+			expect(invalid.waits).toEqual([]);
+		}
+		const maxWait = await waitFor("120", {});
+		let maxAttempts = 0;
+		const bounded = new DiscordClient({ token: "x", maxRetries: 1, sleep: async (ms) => { maxWait.waits.push(ms); }, fetcher: async () => { maxAttempts++; return response({}, 429, { "retry-after": "120" }); } });
+		await expect(bounded.get("/users/@me")).rejects.toMatchObject({ status: 429 });
+		expect(maxWait.waits).toEqual([120_000]);
+		expect(maxAttempts).toBe(2);
+	});
+});
+
+describe("Discord response normalization", () => {
+	it("matches a representative Discord response where rich and inline defaults are added", async () => {
+		const message = messageResponseFixture;
+		const expected = { title: "Institutional fixture", description: "A representative API response.", color: BRAND_COLOR, fields: [{ name: "Status", value: "Ready" }], footer: { text: "rk:official:fixture" } };
+		expect(messageMatches(message, expected)).toBe(true);
+		expect(messageMatches({ ...message, embeds: [{ ...message.embeds[0], description: "Changed real content" }] }, expected)).toBe(false);
+	});
 });
 
 describe("publisher operations", () => {
@@ -150,6 +192,36 @@ describe("publisher operations", () => {
 		expect(env.calls.every((call) => call.method === "GET")).toBe(true);
 	});
 
+	it("treats pending empty IDs as blocked without issuing an empty-ID message request", async () => {
+		const env = await setup();
+		await apply({ confirm: true, key: "rules", fetcher: env.fetcher, registryPath: env.registryPath });
+		const registry = JSON.parse(await readFile(env.registryPath, "utf8"));
+		registry.entries.rules.messageId = "";
+		registry.entries.rules.status = "pending";
+		await writeFile(env.registryPath, JSON.stringify(registry), { mode: 0o600 });
+		env.calls.length = 0;
+		const rows = await runReadOnly("verify", { fetcher: env.fetcher, registryPath: env.registryPath });
+		expect(rows.find((row) => row.key === "rules")).toMatchObject({ action: "BLOCKED", detail: expect.stringContaining("pending reconciliation") });
+		expect(env.calls.some((call) => call.path.endsWith("/messages/") || call.path.includes("/messages/undefined"))).toBe(false);
+	});
+
+	it("reports missing, authorship, and content divergences separately", async () => {
+		const env = await setup();
+		await apply({ confirm: true, key: "rules", fetcher: env.fetcher, registryPath: env.registryPath });
+		const entry = JSON.parse(await readFile(env.registryPath, "utf8")).entries.rules as { messageId: string };
+		const message = env.messages.get(entry.messageId)!;
+		message.author = { id: "111111111111111111", bot: false };
+		let row = (await runReadOnly("check", { fetcher: env.fetcher, registryPath: env.registryPath })).find((candidate) => candidate.key === "rules");
+		expect(row).toMatchObject({ action: "BLOCKED", detail: expect.stringContaining("different user or bot") });
+		message.author = { id: BOT_ID, bot: true };
+		message.embeds = [{ ...message.embeds![0], title: "Changed title" }];
+		row = (await runReadOnly("check", { fetcher: env.fetcher, registryPath: env.registryPath })).find((candidate) => candidate.key === "rules");
+		expect(row).toMatchObject({ action: "UPDATE", detail: expect.stringContaining("content differs") });
+		env.messages.delete(entry.messageId);
+		row = (await runReadOnly("check", { fetcher: env.fetcher, registryPath: env.registryPath })).find((candidate) => candidate.key === "rules");
+		expect(row).toMatchObject({ action: "BLOCKED", detail: "Registered message is missing" });
+	});
+
 	it("updates changed content in place while preserving the registered Message ID", async () => {
 		const env = await setup();
 		await apply({ confirm: true, key: "rules", fetcher: env.fetcher, registryPath: env.registryPath });
@@ -163,6 +235,32 @@ describe("publisher operations", () => {
 			expect(env.calls.filter((call) => call.method === "PATCH")).toHaveLength(1);
 			expect(JSON.parse(await readFile(env.registryPath, "utf8")).entries.rules.messageId).toBe(entry.messageId);
 		} finally { publication.title = originalTitle; }
+	});
+
+	it("blocks swapped registry IDs between two publications by the same bot in one channel", async () => {
+		const env = await setup();
+		await apply({ confirm: true, key: "rules", fetcher: env.fetcher, registryPath: env.registryPath });
+		await apply({ confirm: true, key: "community_roles", fetcher: env.fetcher, registryPath: env.registryPath });
+		const registry = JSON.parse(await readFile(env.registryPath, "utf8"));
+		const rulesId = registry.entries.rules.messageId;
+		registry.entries.rules.messageId = registry.entries.community_roles.messageId;
+		registry.entries.community_roles.messageId = rulesId;
+		await writeFile(env.registryPath, JSON.stringify(registry), { mode: 0o600 });
+		env.calls.length = 0;
+		const rows = await runReadOnly("plan", { fetcher: env.fetcher, registryPath: env.registryPath });
+		expect(rows.filter((row) => ["rules", "community_roles"].includes(row.key)).every((row) => row.action === "BLOCKED" && row.detail?.includes("marker"))).toBe(true);
+		await expect(apply({ confirm: true, fetcher: env.fetcher, registryPath: env.registryPath })).rejects.toThrow("preflight failed");
+		expect(env.calls.some((call) => ["PATCH", "PUT", "POST"].includes(call.method))).toBe(false);
+	});
+
+	it("reports pin:false messages that are pinned without trying to unpin", async () => {
+		const env = await setup();
+		await apply({ confirm: true, key: "announcements", fetcher: env.fetcher, registryPath: env.registryPath });
+		const entry = JSON.parse(await readFile(env.registryPath, "utf8")).entries.announcements as { messageId: string };
+		env.messages.get(entry.messageId)!.pinned = true;
+		const rows = await runReadOnly("verify", { fetcher: env.fetcher, registryPath: env.registryPath });
+		expect(rows.find((row) => row.key === "announcements")).toMatchObject({ action: "BLOCKED", detail: expect.stringContaining("configured not to pin") });
+		expect(env.calls.some((call) => call.method === "DELETE")).toBe(false);
 	});
 
 	it("blocks identity and permission mismatches before any write", async () => {
