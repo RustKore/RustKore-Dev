@@ -1,6 +1,6 @@
 # RustKore-Dev functional acceptance report
 
-Observed 2026-12-04 through 2026-12-05 against the isolated worktree at `e463dd748a3a686f79e237063ce9b6220d1ab6eb` (the observed `origin/main`) and the current PR #21 worktree. This continues the existing acceptance run; a group is not marked `PASS` unless its recorded operations have evidence. The current matrix has no confirmed functional `FAIL`, two external `BLOCKED` groups and one `NOT TESTED` group, so platform-wide acceptance is not complete.
+Observed 2026-12-04 through 2026-12-05 against the isolated worktree at `e463dd748a3a686f79e237063ce9b6220d1ab6eb` (the observed `origin/main`) and the current PR #21 worktree. This continues the existing acceptance run; a group is not marked `PASS` unless its recorded operations have evidence. The current matrix records 36 `PASS`, one `FAIL` (C-04), and two external `BLOCKED` groups; one sustained-work criterion within C-04 remains `NOT TESTED`. Platform-wide acceptance is not complete.
 
 ## Environment and boundaries
 
