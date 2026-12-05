@@ -12,6 +12,7 @@
 	"routes": [
 		{ "pattern": "rustkore.dev", "custom_domain": true }
 	],
+	"triggers": { "crons": ["*/5 * * * *"] },
 	"vars": {
 		"GITHUB_OAUTH_CLIENT_ID": "Ov23ligWeQeA1W2oSAsI",
 		"GITHUB_OAUTH_CALLBACK_URL": "https://rustkore.dev/auth/callback",

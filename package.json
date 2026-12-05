@@ -9,7 +9,8 @@
     "dev": "wrangler dev",
     "start": "wrangler dev",
     "demo:local": "wrangler d1 execute rustkore-db --local --file=scripts/seed-local-demo.sql",
-    "test": "vitest run && node --test scripts/verify-github-organization-file-check.mjs scripts/discord-cli-suite.mjs",
+		"test": "vitest run && node --test scripts/verify-github-organization-file-check.mjs scripts/discord-cli-suite.mjs",
+		"test:discord-browser": "node test/discord-browser/run.mjs",
     "cf-typegen": "wrangler types",
     "demo:roadmap": "wrangler d1 execute rustkore-db --local --file=scripts/seed-local-roadmap-demo.sql",
     "demo:roadmap:reset": "wrangler d1 execute rustkore-db --local --file=scripts/reset-local-roadmap-demo.sql",
@@ -17,6 +18,7 @@
   },
   "devDependencies": {
     "@cloudflare/vitest-plugin": "^1.10.3",
+    "@playwright/test": "^1.65.2",
     "@types/node": "^26.6.10",
     "typescript": "^5.5.2",
     "vitest": "~5.0.3",
