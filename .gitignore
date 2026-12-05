@@ -165,4 +165,7 @@ dist
 .env*
 !.env.example
 .wrangler/
+artifacts/acceptance/
+test-results/
+playwright-report/
 .DS_Store
