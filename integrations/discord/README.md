@@ -132,7 +132,7 @@ This is owner-reported live operational evidence, separate from the automated, m
 
 ### MCP task catalog
 
-The RustKore MCP task catalog has no Discord M1 entry. Record this as an organizational catalog-maintenance pending item; no unrelated Foundation task was reserved. Discord M2 has not started.
+The RustKore MCP task catalog has no Discord M1 entry. Record this as an organizational catalog-maintenance pending item; no unrelated Foundation task was reserved. The separate M2 identity-linking implementation and operational setup are documented in [identity-linking.md](identity-linking.md); this publisher remains independent of that feature.
 
 ## Limitations
 
