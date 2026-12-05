@@ -168,13 +168,13 @@ This section records operation-level results for the same 39 groups. `PASS` appl
 | `node --check` for every `public/**/*.js` and `public/**/*.mjs` file | PASS |
 | `npx wrangler deploy --dry-run` | PASS; production configuration parsed and build completed in dry-run mode; no deployment |
 | `git diff --check` | PASS |
-| GitHub CI on PR #21 | Pending publication of this consolidated tree; no final-head result claimed yet |
-| CodeQL on PR #21 | Pending publication of this consolidated tree; no final-head result claimed yet |
+| GitHub CI on PR #21 | PASS; run 78 succeeded on consolidated head `86a965304bf68c52b6262987d7e6db84816eeac8` |
+| CodeQL on PR #21 | PASS; run 54 succeeded on consolidated head `86a965304bf68c52b6262987d7e6db84816eeac8` |
 
 The original integration-test review thread on PR #21 remains resolved, with its preservation evidence already posted. The final CI and CodeQL results will be checked on the consolidated PR head. No ruleset, check, approval, merge, or deployment was changed.
 
 ## Result
 
-The Roadmap CSRF defect, unknown-task-dependency handling, Guidance recovery/retry, Architecture relationship preview wording and the tablet-width header collision were reproduced, corrected and retested as recorded above. The 39 groups distribute as 36 `PASS`, 1 `FAIL`, 2 `BLOCKED` and 0 `NOT TESTED`. Platform-wide acceptance is not complete: C-04 records that the real Codex agent did not achieve an effective lease renewal during its prolonged task and did not release on completion; A-01 real GitHub OAuth and X-02 native 150%/200% browser zoom remain externally blocked. Other listed operations have evidence from their stated method and provenance. The final local suite passed; PR CI and CodeQL must be confirmed on the consolidated head. No merge or deployment is authorized by this acceptance run.
+The Roadmap CSRF defect, unknown-task-dependency handling, Guidance recovery/retry, Architecture relationship preview wording and the tablet-width header collision were reproduced, corrected and retested as recorded above. The 39 groups distribute as 36 `PASS`, 1 `FAIL`, 2 `BLOCKED` and 0 `NOT TESTED`. Platform-wide acceptance is not complete: C-04 records that the real Codex agent did not achieve an effective lease renewal during its prolonged task and did not release on completion; A-01 real GitHub OAuth and X-02 native 150%/200% browser zoom remain externally blocked. Other listed operations have evidence from their stated method and provenance. The local validation suite, PR CI run 78 and CodeQL run 54 passed on the consolidated code head `86a965304bf68c52b6262987d7e6db84816eeac8`. No merge or deployment is authorized by this acceptance run.
 
 No unauthorized access was observed in the narrow Roadmap scenario; this is not evidence that every role boundary passes. The earlier journey report documents local collaborator fixtures and related historical checks, but it is not substituted for missing current acceptance evidence.
