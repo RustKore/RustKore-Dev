@@ -1,0 +1,13 @@
+{
+  "key": "community_roles",
+  "channel": "rules",
+  "title": "Community Roles",
+  "fields": [
+    { "name": "Core Team", "value": "Responsible for project governance, infrastructure, security and official releases." },
+    { "name": "Maintainer", "value": "Trusted contributors responsible for technical review, code integration and maintaining the integrity of the project." },
+    { "name": "Contributor", "value": "Recognition of meaningful contributions to RustKore. This role does not grant additional authority or impose any responsibilities." },
+    { "name": "Community", "value": "Everyone is welcome to participate in discussions, propose changes and contribute to the project without requiring a special role." }
+  ],
+  "closing": "Roles represent trust, responsibility or recognition. They are not employment positions or requirements for participation.\n\nAll contributions are voluntary.",
+  "pin": true
+}

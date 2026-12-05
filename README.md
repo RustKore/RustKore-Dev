@@ -82,6 +82,8 @@ The local dashboard is available at `http://localhost:8787/`, with MCP at `http:
 
 The local database is separate from production. Use `npm run demo:local` to add clearly synthetic dashboard data for interface review. This command targets local D1 only. Demo identities and contributions are not real project activity.
 
+The local Discord institutional publisher is a separate, manually invoked integration. See [integrations/discord/README.md](integrations/discord/README.md) for its preview, validation, read-only checks, dry-run, explicit apply and verification commands. It does not run with the Worker or publish automatically.
+
 ## Configuration and administration
 
 The Worker configuration in `wrangler.jsonc` defines the existing `rustkore.dev` Custom Domain, the retained `workers.dev` address, D1 binding `rustkore_db`, public non-secret variables, and rate limiting. Version URLs are disabled because they execute a Worker version against production resources. Set these variables per environment:

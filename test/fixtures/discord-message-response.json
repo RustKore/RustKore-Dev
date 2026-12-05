@@ -1,0 +1,28 @@
+{
+  "id": "1579000000000000001",
+  "channel_id": "1578557443049521184",
+  "author": { "id": "1578496950393639105", "username": "RustKore", "bot": true },
+  "content": "",
+  "timestamp": "2026-11-28T12:00:00.000000+00:00",
+  "edited_timestamp": null,
+  "tts": false,
+  "mention_everyone": false,
+  "mentions": [],
+  "mention_roles": [],
+  "attachments": [],
+  "embeds": [
+    {
+      "type": "rich",
+      "title": "Institutional fixture",
+      "description": "A representative API response.",
+      "color": 13005894,
+      "fields": [
+        { "name": "Status", "value": "Ready", "inline": false }
+      ],
+      "footer": { "text": "rk:official:fixture" }
+    }
+  ],
+  "pinned": true,
+  "webhook_id": null,
+  "flags": 0
+}
