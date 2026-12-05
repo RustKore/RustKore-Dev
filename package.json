@@ -2,6 +2,7 @@
   "name": "rustkore",
   "version": "0.0.0",
   "private": true,
+  "type": "module",
   "license": "AGPL-3.0-only",
   "scripts": {
     "deploy": "wrangler deploy",
@@ -11,7 +12,8 @@
     "test": "vitest run && node --test scripts/verify-github-organization-file-check.mjs",
     "cf-typegen": "wrangler types",
     "demo:roadmap": "wrangler d1 execute rustkore-db --local --file=scripts/seed-local-roadmap-demo.sql",
-    "demo:roadmap:reset": "wrangler d1 execute rustkore-db --local --file=scripts/reset-local-roadmap-demo.sql"
+    "demo:roadmap:reset": "wrangler d1 execute rustkore-db --local --file=scripts/reset-local-roadmap-demo.sql",
+    "discord": "node integrations/discord/publish.ts"
   },
   "devDependencies": {
     "@cloudflare/vitest-plugin": "^1.10.3",

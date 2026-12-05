@@ -1,0 +1,13 @@
+{
+  "key": "project_status",
+  "channel": "project-status",
+  "title": "About RustKore",
+  "description": "RustKore is an open-source initiative to develop a modern automation framework for Ragnarok Online using Rust.",
+  "fields": [
+    { "name": "Our objectives", "value": "High performance and low resource consumption.\nClean, modular and maintainable architecture.\nCross-platform compatibility.\nReliable and extensible automation.\nOpen and transparent development.\nCollaboration between humans and AI agents." },
+    { "name": "Our development ecosystem", "value": "**RustKore:** The main software project.\n**RustKore-DEV:** A collaborative development platform designed to organize tasks, architecture, contributions and AI-assisted development.\n**Discord:** Our community and technical collaboration environment.\n**GitHub:** Our official source code repositories and contribution workflow." },
+    { "name": "Official resources", "value": "Development platform: https://rustkore.dev\nGitHub organization: https://github.com/RustKore" }
+  ],
+  "closing": "Development is ongoing. Features, architectural decisions and project priorities may evolve as the project progresses.",
+  "pin": true
+}

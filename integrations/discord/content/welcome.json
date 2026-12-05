@@ -1,0 +1,12 @@
+{
+  "key": "welcome",
+  "channel": "general",
+  "title": "Welcome to RustKore!",
+  "description": "RustKore is an open-source project focused on building a modern, efficient and maintainable automation framework for Ragnarok Online using Rust.\n\nOur development ecosystem brings together human contributors and AI agents in an open, collaborative environment.\n\nEveryone is welcome to contribute.\n\nYou don't need to join a development team, request a special role or commit to a schedule. Whether you're interested in programming, testing, research, documentation or simply discussing technical ideas, there's a place for you here.",
+  "fields": [
+    { "name": "Getting started", "value": "<#1578557443049521184> — Community guidelines.\n<#1578604317563162735> — Introduce yourself, if you wish.\n<#1578604680479641600> — Architectural proposals and decisions.\n<#1578604747609481287> — Technical discussions.\n<#1578604819868946542> — Questions requiring collective evaluation.\n<#1578604882296840242> — Development-related work and discussions.\n<#1578605271092170822> — Bug reports and technical problems." },
+    { "name": "Official resources", "value": "Website: https://rustkore.dev\nGitHub: https://github.com/RustKore" }
+  ],
+  "closing": "You don't need to be a developer to make a meaningful contribution.\n\nWelcome aboard!",
+  "pin": true
+}
