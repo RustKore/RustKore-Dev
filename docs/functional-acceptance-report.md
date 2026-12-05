@@ -82,6 +82,27 @@ Inventory basis: the three public HTML pages (`index.html`, `roadmap.html`, `arc
 
 ## Incremental execution evidence
 
+## Automated test infrastructure and consolidated results
+
+Implemented on the independent acceptance-infrastructure branch based on PR #21 head `41e8022a7aefdd6bd18d2593f902007d00a9f7d2`. PR #21 remained open during this work. No platform runtime behavior, reservation protocol, architecture, or external service state was changed. The existing 39 matrix IDs remain the source of truth; the generated report reads their IDs, titles, and prior statuses directly from this report. The institutional Discord publisher is listed in the generated report as supplemental `DX-01`, outside the original 39 IDs.
+
+`npm test` remains available and runs the existing Vitest and Node suites. `npm run test:acceptance` runs two consecutive clean passes. Each pass applies all 22 migrations to a unique temporary local D1 store, executes the 18 Vitest files and Node checks, starts the Worker with a temporary config that does not load repository `.dev.vars` or `.env`, and runs the rendered Chromium smoke journey. Wrangler remote bindings are disabled for Vitest. Temporary D1 files and Worker processes are removed after each pass, including on failure. The only browser-driven cases cover the public visitor surface; they do not imply automated acceptance of every previous browser observation.
+
+| Clean pass | Migrations | Vitest Worker/D1 | Node checks | Chromium cases | Statements | Branches | Duration |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 22/22 | 257/257 passed | 6/6 passed | 2/2 passed | 83.51% | 73.53% | 18.3 s |
+| 2 | 22/22 | 257/257 passed | 6/6 passed | 2/2 passed | 83.51% | 73.53% | 15.2 s |
+
+The consolidated runner finished in 33.5 seconds. Istanbul also reported 92.73% function and 91.35% line coverage. Counts and all four coverage percentages matched between the fresh runs. Coverage is a signal, not a substitute for behavior assertions. The Cloudflare Worker test environment does not support native V8 coverage; this suite uses the Istanbul provider as described in the [Workers Vitest integration guidance](https://developers.cloudflare.com/workers/testing/vitest-integration/known-issues/). The two added packages, Playwright and `@vitest/coverage-istanbul`, are development-only.
+
+The automated assertions reuse `test/index.spec.ts` for Worker/D1 lifecycle, authorization, persistence, failure atomicity and MCP JSON-RPC behavior; focused files for UI state/control helpers, Project Map, Roadmap, Architecture, Guidance, localization, and Discord; and the existing Node CLI checks. The new Playwright journey checks the public dashboard against a fresh empty D1, navigation to Roadmap, task search/no-results, Map/Table switching, English-to-Portuguese text and preserved search state, plus no horizontal overflow at 1280px and 390px. The row-by-row automated evidence and remaining gaps are generated in `artifacts/acceptance/report.md` and `report.json`.
+
+The report continues to distinguish old functional status from test-run status: the prior 36 PASS, C-04 FAIL, and A-01/X-02 BLOCKED outcomes are preserved. Real OAuth, external GitHub verification, Discord API reads/writes, model-driven prolonged work, and native browser zoom are not run. In particular, the prior heartbeat failure and >10-minute/two-effective-renewal criterion remain as recorded. Remaining manual interface coverage includes authenticated account and administrative form journeys, full contributor/history pagination, detailed Roadmap and Architecture decision flows, and browser-engine/touch/keyboard paths beyond the focused existing assertions. Responsive viewport sizing is reported as viewport sizing, not native zoom. No OpenKore implementation source was inspected or imported as part of this infrastructure change.
+
+The acceptance job now runs for pull requests in `.github/workflows/ci.yml`, installs Chromium, and uploads the generated sanitized report/logs as a workflow artifact. Local usage is documented in `README.md`; live OAuth, GitHub, and Discord actions remain outside the routine command and require their separate prerequisites.
+
+## Incremental execution evidence
+
 This section records operation-level results for the same 39 groups. `PASS` applies only where the listed operations have evidence; OAuth and native browser zoom remain blocked, and real-agent lease maintenance remains failed.
 
 | Operation | Result and evidence | Status / boundary |

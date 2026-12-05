@@ -120,6 +120,20 @@ npx tsc --noEmit
 
 The tests exercise authorization, concurrent claims, lease expiry and recovery, duplicate submissions, independent reviews, pagination, and local load scenarios with 10, 50, 100, and 500 simulated agents. Load runs use local D1 and are integrity simulations, not a promise that those populations fit within Free quotas continuously.
 
+### Functional acceptance
+
+`npm test` remains the complete fast deterministic suite. Its layers can also be run separately with `npm run test:unit` (Vitest in the Workers runtime with isolated D1) and `npm run test:node` (Node CLI/contract checks). Run the consolidated acceptance before releases or broad changes:
+
+```sh
+npm ci
+npx playwright install chromium
+npm run test:acceptance
+```
+
+The acceptance command creates a fresh local D1 store for each of two consecutive runs, applies every migration, runs both deterministic suites, starts a local Worker, and checks the rendered visitor flow in Chromium. It uses no `.dev.vars`, production data, external credentials, OAuth, live GitHub write, or Discord publication. D1 files and Worker processes are removed on success and failure. The run produces `artifacts/acceptance/report.md`, `report.json`, and sanitized per-run logs; those generated files are ignored by Git. CI runs the same command for pull requests and retains the report as a workflow artifact. Install Chromium once on a developer machine; CI installs it as part of the workflow.
+
+The generated matrix reads the operation IDs and historical outcomes from [`docs/functional-acceptance-report.md`](docs/functional-acceptance-report.md), then associates those rows with the specific test files and assertion behaviors reviewed in the acceptance audit. It reports automated, partial, manual, external and redundant evidence separately. Historical FAIL/BLOCKED/NOT TESTED outcomes stay distinct from whether the deterministic suite itself passed. The full accepted-worker browser workflows, real OAuth/GitHub/Discord service checks, autonomous agent heartbeat, and native browser zoom are not represented as routine automated passes.
+
 ## License
 
 The RustKore-DEV platform is licensed under the GNU Affero General Public License v3.0 only (`AGPL-3.0-only`). See [LICENSE](LICENSE) for the complete license text. This license applies to the platform repository only; the RustKore software repository has a separate licensing decision.
