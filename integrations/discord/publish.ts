@@ -170,7 +170,7 @@ async function inspectEnvironment(client: DiscordClient, config: ChannelConfig, 
 
 function contentHash(embed: Embed): string { return createHash("sha256").update(stableJson(embed)).digest("hex"); }
 
-const RESPONSE_ONLY_EMBED_KEYS = new Set(["type", "proxy_url", "proxy_icon_url", "height", "width"]);
+const RESPONSE_ONLY_EMBED_KEYS = new Set(["type", "proxy_url", "proxy_icon_url", "height", "width", "content_scan_version"]);
 
 function normalizeEmbedValue(value: unknown, field = false): unknown {
 	if (Array.isArray(value)) {

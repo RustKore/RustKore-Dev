@@ -157,10 +157,15 @@ describe("REST client safety", () => {
 });
 
 describe("Discord response normalization", () => {
-	it("matches a representative Discord response where rich and inline defaults are added", async () => {
+	it("normalizes response-only metadata without masking institutional content changes", async () => {
 		const message = messageResponseFixture;
 		const expected = { title: "Institutional fixture", description: "A representative API response.", color: BRAND_COLOR, fields: [{ name: "Status", value: "Ready" }], footer: { text: "rk:official:fixture" } };
 		expect(messageMatches(message, expected)).toBe(true);
+		const responseWithMetadata = { ...message, embeds: [{ ...message.embeds[0], content_scan_version: 0 }] };
+		// This is the API difference that failed the pre-fix recursive comparison.
+		const sameContentWithDiscordInlineDefault = { ...expected, fields: [{ name: "Status", value: "Ready", inline: false }] };
+		expect(responseWithMetadata.embeds[0]).not.toEqual(sameContentWithDiscordInlineDefault);
+		expect(messageMatches(responseWithMetadata, expected)).toBe(true);
 		expect(messageMatches({ ...message, embeds: [{ ...message.embeds[0], description: "Changed real content" }] }, expected)).toBe(false);
 	});
 });
@@ -182,6 +187,21 @@ describe("publisher operations", () => {
 		expect(second.every((row) => row.action === "UNCHANGED")).toBe(true);
 		expect(env.calls.filter((entry) => entry.method === "POST")).toHaveLength(posts);
 		expect(env.calls.some((entry) => entry.method === "PATCH")).toBe(false);
+	});
+
+	it("leaves an existing pinned message unchanged when Discord adds content_scan_version", async () => {
+		const env = await setup();
+		await apply({ confirm: true, key: "rules", fetcher: env.fetcher, registryPath: env.registryPath });
+		const registry = JSON.parse(await readFile(env.registryPath, "utf8"));
+		const entry = registry.entries.rules as { messageId: string };
+		const message = env.messages.get(entry.messageId)!;
+		const responseMessage = message as { embeds: Array<Record<string, unknown>>; pinned: boolean };
+		responseMessage.embeds[0].content_scan_version = 0;
+		expect(responseMessage.pinned).toBe(true);
+		env.calls.length = 0;
+		const rows = await apply({ confirm: true, key: "rules", fetcher: env.fetcher, registryPath: env.registryPath });
+		expect(rows[0].action).toBe("UNCHANGED");
+		expect(env.calls.some((call) => ["POST", "PATCH", "PUT"].includes(call.method))).toBe(false);
 	});
 
 	it("requires confirmation and dry-run performs no writes", async () => {
