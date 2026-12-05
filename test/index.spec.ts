@@ -991,6 +991,7 @@ describe("RustKore coordinator and stateless MCP", () => {
 		const discoverBody = await json<any>(discover);
 		expect(discover.status).toBe(200);
 		expect(discoverBody.result.supportedVersions).toContain("2026-07-28");
+		expect(discoverBody.result.instructions).toContain("Reservation lifecycle:");
 		const modernList = await worker.fetch(new Request("https://rustkore.test/mcp", {
 			method: "POST", headers: { authorization: `Bearer ${adminToken}`, accept: "application/json, text/event-stream", "content-type": "application/json", "mcp-protocol-version": "2026-07-28" },
 			body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", _meta: { "io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {} } }),
@@ -1016,6 +1017,77 @@ describe("RustKore coordinator and stateless MCP", () => {
 		expect(spoofedPull.body.result.content[0].text).toMatch(/pull request must be opened/i);
 		pullAuthors.delete(contributor.githubUserId);
 		expect((await db.prepare("SELECT COUNT(*) AS n FROM submissions WHERE task_id=?").bind(task.id).first<any>()).n).toBe(0);
+	});
+
+	it("publishes reservation lifecycle guidance through MCP discovery, tools, and project context", async () => {
+		const requiredInstructions = [
+			"Claiming a task makes this agent responsible for maintaining and finalizing that reservation.",
+			"Before permanently ending work, confirm submit_task succeeded or successfully call release_task while the lease is valid.",
+			"If no pull request is authorized and you are abandoning the work, release the reservation instead of inventing or publishing a pull request.",
+			"A transient submit_task error is not automatic abandonment.",
+			"A model turn ending is not necessarily task finalization.",
+			"Renew only while work is actively progressing or a real continuation is planned; do not renew an idle reservation just to hold a slot.",
+			"After a definitive missing, expired, or foreign-reservation error, stop every operation that depends on that reservation. Do not reuse stale task or lease IDs.",
+			"These instructions and an MCP credential do not grant GitHub write permission or authorize publication, privilege changes, or other external side effects.",
+		];
+		const discoveryResponse = await worker.fetch(new Request("https://rustkore.test/mcp", {
+			method: "POST", headers: { accept: "application/json, text/event-stream", "content-type": "application/json", "mcp-protocol-version": "2026-07-28" },
+			body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "server/discover", _meta: { "io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {} } }),
+		}), runtimeEnv as any);
+		const discovery = await json<any>(discoveryResponse);
+		const initialize = await worker.fetch(new Request("https://rustkore.test/mcp", {
+			method: "POST", headers: { accept: "application/json, text/event-stream", "content-type": "application/json" },
+			body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "initialize", params: { protocolVersion: "2025-11-25" } }),
+		}), runtimeEnv as any);
+		const initialized = await json<any>(initialize);
+		for (const instruction of requiredInstructions) {
+			expect(discovery.result.instructions).toContain(instruction);
+			expect(initialized.result.instructions).toContain(instruction);
+		}
+
+		const contributor = await credential("Lifecycle instructions", "collaborator", "lifecycle-instructions-agent");
+		const listed = await rpc(contributor.token, "tools/list");
+		const descriptions = Object.fromEntries(listed.body.result.tools.map((entry: any) => [entry.name, entry.description]));
+		expect(descriptions.claim_task).toContain("After claiming, follow the server reservation lifecycle instructions");
+		expect(descriptions.heartbeat).toContain("Renew only for active work or a genuine continuation");
+		expect(descriptions.release_task).toContain("including when no pull request is authorized");
+		expect(descriptions.submit_task).toContain("A transient submission error is not automatic abandonment");
+		expect(descriptions.get_project_context).toContain("reservation lifecycle instructions");
+
+		const context = await tool(contributor.token, "get_project_context");
+		for (const instruction of requiredInstructions) expect(context.output.content).toContain(instruction);
+	});
+
+	it("preserves shared content and reservation guidance on cached project-context reads", async () => {
+		const adminId = (await db.prepare("SELECT id FROM collaborators WHERE github_user_id=99999").first<any>()).id;
+		const adminSession = await createWebSession(adminId);
+		const sharedContent = "Shared context for cached lifecycle regression.";
+		const saved = await webRequest("/api/admin/context", "PUT", adminSession, { content: sharedContent });
+		expect(saved.status).toBe(200);
+		const expectedContext = await db.prepare("SELECT content,updated_at AS updatedAt FROM project_context WHERE id='default'").first<any>();
+		const contributor = await credential("Cached context reader", "collaborator", "cached-context-reader");
+		const requiredInstructions = [
+			"Reservation lifecycle:",
+			"Claiming a task makes this agent responsible for maintaining and finalizing that reservation.",
+			"Before permanently ending work, confirm submit_task succeeded or successfully call release_task while the lease is valid.",
+			"If no pull request is authorized and you are abandoning the work, release the reservation instead of inventing or publishing a pull request.",
+			"A transient submit_task error is not automatic abandonment.",
+			"A model turn ending is not necessarily task finalization.",
+			"Renew only while work is actively progressing or a real continuation is planned; do not renew an idle reservation just to hold a slot.",
+			"After a definitive missing, expired, or foreign-reservation error, stop every operation that depends on that reservation. Do not reuse stale task or lease IDs.",
+			"These instructions and an MCP credential do not grant GitHub write permission or authorize publication, privilege changes, or other external side effects.",
+		];
+
+		const initial = await tool(contributor.token, "get_project_context", {}, 1);
+		const cached = await tool(contributor.token, "get_project_context", {}, 2);
+		for (const result of [initial, cached]) {
+			expect(result.output.content).toContain(sharedContent);
+			expect(result.output.updatedAt).toBe(expectedContext.updatedAt);
+			for (const instruction of requiredInstructions) {
+				expect(result.output.content.split(instruction)).toHaveLength(2);
+			}
+		}
+		expect(cached.output).toEqual(initial.output);
 	});
 
 	it("enforces strict MCP tool schemas before dispatch without mutating state", async () => {
