@@ -3,25 +3,35 @@ import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { createHash, randomBytes } from "node:crypto";
+import { compareExecutions, evaluateNodeTap, evaluatePlaywright, evaluateVitest, installAcceptanceSignalHandlers, readJsonReport, runManagedProcess, terminateProcessTree, validateMatrix } from "./acceptance-results.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const outputDir = join(root, "artifacts", "acceptance");
 
 async function main() {
+const uninstallSignals = installAcceptanceSignalHandlers();
 const tmpRoot = await mkdtemp(join(tmpdir(), "rustkore-acceptance-"));
 const startedAt = Date.now();
 const runs = [];
 const failures = [];
 const pkg = JSON.parse(await readFile(join(root, "package.json"), "utf8"));
 const commit = await commandOutput("git", ["rev-parse", "HEAD"]);
+let pullRequest = null;
+if (process.env.GITHUB_EVENT_PATH) {
+	try { const event = JSON.parse(await readFile(process.env.GITHUB_EVENT_PATH, "utf8")); if (event.pull_request) pullRequest = { headSha: event.pull_request.head?.sha ?? null, baseSha: event.pull_request.base?.sha ?? null }; }
+	catch { pullRequest = { error: "GitHub event metadata was unreadable" }; }
+}
 const migrationCount = (await readdir(join(root, "migrations"))).filter(file => /^\d+_.+\.sql$/.test(file)).length;
 const matrix = await readFunctionalMatrix();
+const matrixCheck = validateMatrix(matrix, Object.keys(coverageEvidence).filter(id => /^[A-Z]+-\d+$/.test(id) && id !== "DX-01"), 39);
+const passCount = process.argv.includes("--repeat") ? 2 : 1;
 
 	await rm(outputDir, { recursive: true, force: true });
 	await mkdir(outputDir, { recursive: true });
 
 try {
-	for (let index = 1; index <= 2; index++) {
+	for (let index = 1; index <= passCount; index++) {
 		const runDir = join(tmpRoot, `run-${index}`);
 		const persistDir = join(runDir, "wrangler");
 		const evidenceDir = join(outputDir, `run-${index}`);
@@ -33,59 +43,63 @@ try {
 		const migration = await runPhase(run, evidenceDir, "migrations", "npx", ["wrangler", "d1", "migrations", "apply", "rustkore-db", "--config", "test/wrangler.jsonc", "--local", `--persist-to=${persistDir}`, "--force"]);
 		run.migrationsApplied = migration.exitCode === 0 ? new Set((migration.stdout.match(/^│[ \t]*(\d{4}_[\w-]+\.sql)[ \t]*│[ \t]*✅[ \t]*│$/gm) ?? []).map(line => line.match(/(\d{4}_[\w-]+\.sql)/)?.[1])).size : 0;
 		if (run.migrationsApplied !== migrationCount) failures.push(`run ${index}: expected ${migrationCount} applied migrations, observed ${run.migrationsApplied}`);
+		if (run.migrationsApplied === migrationCount) {
+			try { run.fixture = await seedBrowserFixture(persistDir, evidenceDir); }
+			catch (error) { run.fixtureSetupError = error.message; failures.push(`run ${index}: isolated browser fixture could not be prepared: ${error.message}`); }
+		}
 
 		const unitPath = join(runDir, "vitest.json");
 		const coverageDir = join(evidenceDir, "coverage");
-		const unit = await runPhase(run, evidenceDir, "unit-worker-d1", "npm", ["run", "test:unit", "--", "--reporter=json", `--outputFile=${unitPath}`, "--coverage.enabled", "--coverage.provider=istanbul", "--coverage.reporter=text", "--coverage.reporter=json-summary", `--coverage.reportsDirectory=${coverageDir}`]);
-		if (unit.exitCode === 0) {
-			try {
-				run.unitSummary = summarizeVitest(JSON.parse(await readFile(unitPath, "utf8")));
-				run.coverageSummary = summarizeCoverage(JSON.parse(await readFile(join(coverageDir, "coverage-summary.json"), "utf8")));
-				await writeFile(join(evidenceDir, "vitest-summary.json"), JSON.stringify(run.unitSummary, null, 2));
-				await writeFile(join(evidenceDir, "coverage-summary.json"), JSON.stringify(run.coverageSummary, null, 2));
-			}
-			catch (error) { failures.push(`run ${index}: could not read Vitest JSON report: ${error.message}`); }
-		}
+		const unit = await runPhase(run, evidenceDir, "unit-worker-d1", "npm", ["run", "test:unit", "--", "--reporter=json", `--outputFile=${unitPath}`, "--coverage.enabled", "--coverage.provider=istanbul", "--coverage.reporter=text", "--coverage.reporter=json-summary", `--coverage.reportsDirectory=${coverageDir}`], 180_000);
+		try {
+			const raw = await readFile(unitPath, "utf8");
+			await writeFile(join(evidenceDir, "vitest.json"), raw);
+			run.unitSummary = evaluateVitest(readJsonReport(raw, "Vitest"), unit.exitCode, root);
+		} catch (error) { run.unitSummary = { status: "invalid", error: error.message, tests: 0, passed: 0, failed: 0, cases: [] }; }
+		if (run.unitSummary.status !== "passed") failures.push(`run ${index}: Vitest ${run.unitSummary.status}: ${run.unitSummary.error ?? `${run.unitSummary.failed} failed or ${run.unitSummary.skipped} skipped`}`);
+		try { run.coverageSummary = summarizeCoverage(JSON.parse(await readFile(join(coverageDir, "coverage-summary.json"), "utf8"))); await writeFile(join(evidenceDir, "coverage-summary.json"), JSON.stringify(run.coverageSummary, null, 2)); } catch { run.coverageSummary = null; }
+		await writeFile(join(evidenceDir, "vitest-summary.json"), JSON.stringify(run.unitSummary, null, 2));
 
-		const nodeTests = await runPhase(run, evidenceDir, "node-contract", "npm", ["run", "test:node"]);
-		if (nodeTests.exitCode === 0) {
-			run.nodeSummary = summarizeNodeText(nodeTests.stdout);
-			await writeFile(join(evidenceDir, "node-summary.json"), JSON.stringify(run.nodeSummary, null, 2));
-		}
+		const nodeTests = await runPhase(run, evidenceDir, "node-contract", "npm", ["run", "test:node"], 60_000);
+		run.nodeSummary = evaluateNodeTap(`${nodeTests.stdout}\n${nodeTests.stderr}`, nodeTests.exitCode);
+		await writeFile(join(evidenceDir, "node-summary.json"), JSON.stringify(run.nodeSummary, null, 2));
+		if (run.nodeSummary.status !== "passed") failures.push(`run ${index}: Node contracts ${run.nodeSummary.status}: ${run.nodeSummary.error ?? "see node-contract.log"}`);
 
 		const e2e = await runPlaywright(run, evidenceDir, persistDir, index);
 		run.e2eSummary = e2e.summary;
 		run.durationMs = Date.now() - runStarted;
 		runs.push(run);
 		if (run.migrationsApplied !== migrationCount) failures.push(`run ${index}: D1 migration preflight failed`);
-		if (unit.exitCode !== 0) failures.push(`run ${index}: Vitest Worker/D1 suite failed (exit ${unit.exitCode})`);
-		if (nodeTests.exitCode !== 0) failures.push(`run ${index}: Node contract suite failed (exit ${nodeTests.exitCode})`);
 		if (e2e.exitCode !== 0) failures.push(`run ${index}: rendered browser suite failed (exit ${e2e.exitCode})`);
 	}
 } finally {
 	await rm(tmpRoot, { recursive: true, force: true });
 }
 
-const repeatability = compareRuns(runs);
-if (!repeatability.consistent) failures.push(`clean runs differ: ${repeatability.details}`);
+const repeatability = passCount === 2 ? compareExecutions(...runs.slice(0, 2).map(run => ({ suites: { vitest: run.unitSummary, node: run.nodeSummary, playwright: run.e2eSummary }, coverage: run.coverageSummary }))) : { consistent: null, details: "Single clean execution is the default; pass --repeat to compare two clean executions." };
+if (repeatability.consistent === false) failures.push(`clean runs differ: ${repeatability.details}`);
 
 const report = {
 	product: pkg.name,
 	version: pkg.version,
 	commit,
+	testedCommit: { sha: commit, githubSha: process.env.GITHUB_SHA ?? null, pullRequestHeadSha: pullRequest?.headSha ?? null, pullRequestBaseSha: pullRequest?.baseSha ?? null, headRef: process.env.GITHUB_HEAD_REF ?? null, baseRef: process.env.GITHUB_BASE_REF ?? null },
 	generatedAt: new Date().toISOString(),
 	durationMs: Date.now() - startedAt,
 	runs,
 	failures,
 	groups: [...matrix, ...Object.entries(coverageEvidence).filter(([id]) => !matrix.some(group => group.id === id)).map(([id, evidence]) => ({ id, title: evidence.title, priorStatus: evidence.priorStatus }))].map(group => {
 		const evidence = coverageEvidence[group.id] ?? { testFiles: [], classification: ["manual"], assertionEvidence: "No matching automated behavioral assertion is currently mapped.", gaps: "The prior report's manual evidence is not replayed by this deterministic run." };
-		const failedUnit = evidence.testFiles.some(file => runs.some(run => run.unitSummary?.failedTestFiles?.includes(file)));
-		const failedBrowser = evidence.testFiles.includes("e2e/visitor.spec.ts") && runs.some(run => (run.e2eSummary?.summary?.failed ?? 0) > 0);
-		const failedNode = evidence.testFiles.some(file => file.startsWith("scripts/")) && runs.some(run => (run.nodeSummary?.failed ?? 0) > 0);
-		return { ...group, ...evidence, automatedExecution: evidence.testFiles.length ? (failedUnit || failedBrowser || failedNode ? "mapped assertion failed" : failures.length ? "run incomplete/failed" : "passed twice") : "not automated" };
+		const patterns = caseMatchers[group.id] ?? [];
+		const exercisedCases = runs.flatMap(run => [
+			...(run.unitSummary?.cases ?? []), ...(run.nodeSummary?.cases ?? []), ...(run.e2eSummary?.cases ?? []),
+		]).filter(item => patterns.some(pattern => item.title.includes(pattern)));
+		const badCase = exercisedCases.some(item => item.status !== "passed");
+		return { ...group, ...evidence, casePatterns: patterns, exercisedCases, automatedExecution: !patterns.length || !exercisedCases.length ? "not automated" : badCase ? "mapped assertion failed" : failures.length ? "run incomplete/failed" : passCount === 2 ? "passed twice" : "passed once" };
 	}),
+	knownDefects: [{ id: "AUTH-UI-RELEASE-ADMIN-NAV", status: "reproduced", severity: "P2", evidence: "A Release Manager sees the Administration header link, but the administration section stays hidden and GET /api/admin/submissions returns 403. This journey records the UI navigation mismatch without changing application behavior." }],
 	repeatability,
-	matrixIntegrity: { declaredBaselineGroups: 39, observedUniqueIds: matrix.length, note: matrix.length === 39 ? "Matches the stated baseline." : `The report states 39 groups but currently contains ${matrix.length} distinct matrix IDs; all IDs are retained.` },
+	matrixIntegrity: { ...matrixCheck, note: matrixCheck.valid ? "39 unique baseline rows reconciled." : matrixCheck.issues.join("; ") },
 	externalDependencies: [
 		{ name: "GitHub OAuth", status: "opt-in; not run", reason: "requires a real external identity and credentials" },
 		{ name: "GitHub PR verification", status: "simulated in deterministic tests; external read not run", reason: "real repository state is not needed for the deterministic suite" },
@@ -100,11 +114,12 @@ await writeFile(join(outputDir, "report.md"), renderMarkdown(report));
 await appendSummary(report);
 console.log(renderMarkdown(report));
 process.exitCode = failures.length ? 1 : 0;
+uninstallSignals();
 }
 
-async function runPhase(run, evidenceDir, name, bin, args) {
+async function runPhase(run, evidenceDir, name, bin, args, timeoutMs = 120_000) {
 	const phaseStarted = Date.now();
-	const result = await runCommand(bin, args, { cwd: root, env: { ...process.env, WRANGLER_SEND_METRICS: "false", CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV: "false", CLOUDFLARE_INCLUDE_PROCESS_ENV: "false", CI: process.env.CI ?? "1" } });
+	const result = await runManagedProcess(bin, args, { cwd: root, timeoutMs, env: { ...process.env, WRANGLER_SEND_METRICS: "false", CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV: "false", CLOUDFLARE_INCLUDE_PROCESS_ENV: "false", CI: process.env.CI ?? "1" } });
 	const phase = { exitCode: result.exitCode, durationMs: Date.now() - phaseStarted };
 	run.phases[name] = phase;
 	await writeFile(join(evidenceDir, `${name}.log`), sanitizeLog(`${result.stdout}${result.stderr}`));
@@ -112,44 +127,58 @@ async function runPhase(run, evidenceDir, name, bin, args) {
 }
 
 async function runPlaywright(run, evidenceDir, persistDir, index) {
+	const phaseStarted = Date.now();
+	if (!run.fixture) {
+		const summary = { status: "blocked", tests: 0, passed: 0, failed: 0, skipped: 0, interrupted: 0, invalid: 0, cases: [], error: run.fixtureSetupError ?? "migration preflight failed; browser fixtures were not created" };
+		run.phases[`browser-${index}`] = { exitCode: 1, status: "blocked", durationMs: Date.now() - phaseStarted };
+		await writeFile(join(evidenceDir, "playwright-summary.json"), JSON.stringify(summary, null, 2));
+		return { exitCode: 1, summary };
+	}
 	const port = 8797 + index;
+	const fixturePort = port + 10;
 	const configPath = join(persistDir, "wrangler.jsonc");
+	const fixtureConfigPath = join(persistDir, "github-api-fixture.jsonc");
+	await writeFile(fixtureConfigPath, JSON.stringify({ "$schema": join(root, "node_modules/wrangler/config-schema.json"), name: "rustkore-acceptance-github-api", main: join(root, "test/fixtures/github-api.ts"), compatibility_date: "2026-11-23" }, null, 2));
 	await writeFile(configPath, JSON.stringify({
 		"$schema": join(root, "node_modules/wrangler/config-schema.json"),
 		name: "rustkore-acceptance",
 		main: join(root, "src/index.ts"),
 		compatibility_date: "2026-11-23",
-		vars: { GITHUB_REPOSITORY: "RustKore/RustKore", GITHUB_REPOSITORY_ID: "1472554035" },
+		vars: { GITHUB_REPOSITORY: "RustKore/RustKore", GITHUB_REPOSITORY_ID: "1472554035", GITHUB_API_TOKEN: "acceptance-fixture-token" },
+		services: [{ binding: "github_api", service: "rustkore-acceptance-github-api" }],
 		assets: { directory: join(root, "public"), binding: "ASSETS", not_found_handling: "single-page-application", run_worker_first: ["/api/*", "/auth/*", "/mcp", "/health", "/setup", "/admin/*"] },
 		d1_databases: [{ binding: "rustkore_db", database_name: "rustkore-db", database_id: "0e4a8136-e767-4c7e-9a85-b8df8ee5afc1", migrations_dir: join(root, "migrations") }],
 	}, null, 2));
-	const worker = spawn("npx", ["wrangler", "dev", "--config", configPath, "--local", `--persist-to=${persistDir}`, "--ip", "127.0.0.1", "--port", String(port), "--show-interactive-dev-session=false"], {
-		cwd: persistDir,
-		stdio: ["ignore", "pipe", "pipe"],
-		env: { ...process.env, WRANGLER_SEND_METRICS: "false", CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV: "false", CLOUDFLARE_INCLUDE_PROCESS_ENV: "false" },
-	});
-	let workerLog = "";
-	worker.stdout.on("data", chunk => workerLog += chunk.toString());
-	worker.stderr.on("data", chunk => workerLog += chunk.toString());
+	const fixture = spawn("npx", ["wrangler", "dev", "--config", fixtureConfigPath, "--local", "--ip", "127.0.0.1", "--port", String(fixturePort), "--show-interactive-dev-session=false"], { detached: process.platform !== "win32", cwd: persistDir, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, WRANGLER_SEND_METRICS: "false", CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV: "false", CLOUDFLARE_INCLUDE_PROCESS_ENV: "false" } });
+	let fixtureLog = ""; fixture.stdout.on("data", chunk => fixtureLog += chunk.toString()); fixture.stderr.on("data", chunk => fixtureLog += chunk.toString());
+	let worker = null, workerLog = "";
 	let e2eResult = { exitCode: 1, stdout: "", stderr: "" };
 	try {
+		await waitForWorker(`http://127.0.0.1:${fixturePort}/__fixture/health`, fixture);
+		worker = spawn("npx", ["wrangler", "dev", "--config", configPath, "--local", `--persist-to=${persistDir}`, "--ip", "127.0.0.1", "--port", String(port), "--show-interactive-dev-session=false"], { detached: process.platform !== "win32", cwd: persistDir, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, WRANGLER_SEND_METRICS: "false", CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV: "false", CLOUDFLARE_INCLUDE_PROCESS_ENV: "false" } });
+		worker.stdout.on("data", chunk => workerLog += chunk.toString());
+		worker.stderr.on("data", chunk => workerLog += chunk.toString());
 		await waitForWorker(`http://127.0.0.1:${port}/health`, worker);
-		e2eResult = await runCommand("npx", ["playwright", "test", "--config=playwright.config.ts", "--reporter=json"], {
+		const playwrightArgs = ["playwright", "test", "--config=playwright.config.ts", "--reporter=json", ...(process.env.RK_ACCEPTANCE_GREP ? ["--grep", process.env.RK_ACCEPTANCE_GREP] : [])];
+		e2eResult = await runManagedProcess("npx", playwrightArgs, { timeoutMs: 180_000,
 			cwd: root,
-			env: { ...process.env, RK_ACCEPTANCE_BASE_URL: `http://127.0.0.1:${port}`, CI: process.env.CI ?? "1" },
+			env: { ...process.env, RK_ACCEPTANCE_BASE_URL: `http://127.0.0.1:${port}`, RK_ACCEPTANCE_COLLAB_ACCOUNT_SESSION: run.fixture.collaboratorAccount.session, RK_ACCEPTANCE_COLLAB_ACCOUNT_CSRF: run.fixture.collaboratorAccount.csrf, RK_ACCEPTANCE_COLLAB_ARCH_SESSION: run.fixture.collaboratorArchitecture.session, RK_ACCEPTANCE_COLLAB_ARCH_CSRF: run.fixture.collaboratorArchitecture.csrf, RK_ACCEPTANCE_COLLAB_MCP_SESSION: run.fixture.collaboratorMcp.session, RK_ACCEPTANCE_COLLAB_MCP_CSRF: run.fixture.collaboratorMcp.csrf, RK_ACCEPTANCE_MAINTAINER_SESSION: run.fixture.maintainer.session, RK_ACCEPTANCE_MAINTAINER_CSRF: run.fixture.maintainer.csrf, RK_ACCEPTANCE_RELEASE_SESSION: run.fixture.release.session, RK_ACCEPTANCE_RELEASE_CSRF: run.fixture.release.csrf, CI: process.env.CI ?? "1" },
 		});
 	} catch (error) {
 		e2eResult.stderr += `${error.message}\n`;
 	} finally {
-		worker.kill("SIGTERM");
-		await Promise.race([new Promise(resolve => worker.once("exit", resolve)), new Promise(resolve => setTimeout(resolve, 5_000))]);
+		if (worker?.pid) await terminateProcessTree(worker.pid, process.platform);
+		await terminateProcessTree(fixture.pid, process.platform);
 		await writeFile(join(evidenceDir, "worker.log"), sanitizeLog(workerLog));
+		await writeFile(join(evidenceDir, "fixture-worker.log"), sanitizeLog(fixtureLog));
 	}
-	const summary = parsePlaywrightOutput(e2eResult.stdout);
-	run.phases[`browser-${index}`] = { exitCode: e2eResult.exitCode, durationMs: 0, ...summary };
-	await writeFile(join(evidenceDir, "playwright.json"), JSON.stringify(summary.report ?? summary, null, 2));
+	let parsed; try { parsed = readJsonReport(e2eResult.stdout, "Playwright"); } catch (error) { parsed = null; e2eResult.stderr += `${error.message}\n`; }
+	const summary = evaluatePlaywright(parsed, e2eResult.exitCode);
+	run.phases[`browser-${index}`] = { exitCode: e2eResult.exitCode, durationMs: Date.now() - phaseStarted, ...summary };
+	if (parsed) await writeFile(join(evidenceDir, "playwright.json"), JSON.stringify(parsed, null, 2));
+	await writeFile(join(evidenceDir, "playwright-summary.json"), JSON.stringify(summary, null, 2));
 	await writeFile(join(evidenceDir, "browser.log"), sanitizeLog(`${e2eResult.stdout}${e2eResult.stderr}`));
-	return { exitCode: e2eResult.exitCode, summary };
+	return { exitCode: summary.status === "passed" ? 0 : e2eResult.exitCode || 1, summary };
 }
 
 async function waitForWorker(url, child) {
@@ -165,6 +194,35 @@ async function waitForWorker(url, child) {
 		await new Promise(resolve => setTimeout(resolve, 200));
 	}
 	throw new Error(`Local Worker did not become ready: ${lastError}`);
+}
+
+async function seedBrowserFixture(persistDir, evidenceDir) {
+	const identities = [
+		{ key: "collaborator", id: "acceptance-collaborator", name: "Acceptance Collaborator", login: "acceptance-collaborator", githubId: 1001 },
+		{ key: "maintainer", id: "acceptance-maintainer", name: "Acceptance Maintainer", login: "acceptance-maintainer", githubId: 1002 },
+		{ key: "release", id: "acceptance-release", name: "Acceptance Release Manager", login: "acceptance-release", githubId: 1003 },
+	];
+	const sessionSpecs = [
+		{ key: "collaboratorAccount", identityKey: "collaborator" }, { key: "collaboratorArchitecture", identityKey: "collaborator" }, { key: "collaboratorMcp", identityKey: "collaborator" },
+		{ key: "maintainer", identityKey: "maintainer" }, { key: "release", identityKey: "release" },
+	];
+	const sessions = Object.fromEntries(sessionSpecs.map(({ key }) => [key, { session: randomBytes(32).toString("hex"), csrf: randomBytes(32).toString("hex") }]));
+	const hash = value => createHash("sha256").update(value).digest("hex");
+	const quote = value => `'${String(value).replaceAll("'", "''")}'`;
+	const statements = [];
+	for (const identity of identities) statements.push(`INSERT INTO collaborators(id,name,created_at,github_user_id,github_login) VALUES(${quote(identity.id)},${quote(identity.name)},unixepoch(),${identity.githubId},${quote(identity.login)});`);
+	for (const { key, identityKey } of sessionSpecs) {
+		const identity = identities.find(item => item.key === identityKey);
+		if (!identity) throw new Error(`browser session fixture refers to unknown identity ${identityKey}`);
+		statements.push(`INSERT INTO web_sessions(session_hash,csrf_hash,collaborator_id,expires_at,created_at) VALUES(${quote(hash(sessions[key].session))},${quote(hash(sessions[key].csrf))},${quote(identity.id)},unixepoch()+3600,unixepoch());`);
+	}
+	statements.push("INSERT INTO tasks(id,title,description,acceptance_criteria,priority,status,created_by,module,created_at,updated_at) VALUES('acceptance-task-prerequisite','Acceptance prerequisite task','Synthetic prerequisite for browser acceptance.','Visible after integration.',80,'open','acceptance-collaborator','Testing',unixepoch(),unixepoch());");
+	statements.push("INSERT INTO tasks(id,title,description,acceptance_criteria,priority,status,created_by,module,created_at,updated_at) VALUES('acceptance-task-main','Acceptance contribution task','Synthetic task used by a local browser and MCP client.','Claim, submit and verify a contribution.',90,'open','acceptance-collaborator','Testing',unixepoch(),unixepoch());");
+	statements.push("INSERT INTO task_dependencies(task_id,depends_on_id) VALUES('acceptance-task-main','acceptance-task-prerequisite');");
+	const result = await runManagedProcess("npx", ["wrangler", "d1", "execute", "rustkore-db", "--config", "test/wrangler.jsonc", "--local", `--persist-to=${persistDir}`, "--command", statements.join(" ")], { cwd: root, timeoutMs: 30_000, env: { ...process.env, WRANGLER_SEND_METRICS: "false", CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV: "false", CLOUDFLARE_INCLUDE_PROCESS_ENV: "false" } });
+	await writeFile(join(evidenceDir, "fixture-seed.log"), sanitizeLog(`${result.stdout}${result.stderr}`));
+	if (result.exitCode !== 0) throw new Error(`could not seed disposable browser fixture (exit ${result.exitCode})`);
+	return sessions;
 }
 
 function runCommand(command, args, options) {
@@ -269,11 +327,15 @@ function renderMarkdown(report) {
 		"| Clean run | D1 migrations | Vitest Worker/D1 | Node contracts | Rendered Chromium | Lines | Branches | Duration |",
 		"|---|---:|---:|---:|---:|---:|---:|---:|",
 	];
-	for (const run of report.runs) lines.push(`| ${run.number} | ${run.migrationsApplied ?? 0}/${run.migrationCount} | ${run.unitSummary?.passed ?? 0}/${run.unitSummary?.tests ?? 0} | ${run.nodeSummary?.passed ?? 0}/${run.nodeSummary?.tests ?? 0} | ${run.e2eSummary?.summary?.passed ?? 0}/${run.e2eSummary?.summary?.tests ?? 0} | ${run.coverageSummary?.lines?.percent ?? "n/a"}% | ${run.coverageSummary?.branches?.percent ?? "n/a"}% | ${(run.durationMs / 1000).toFixed(1)}s |`);
-	lines.push("", `Repeatability: ${report.repeatability.consistent ? "PASS" : "FAIL"} — ${report.repeatability.details}`);
+	for (const run of report.runs) lines.push(`| ${run.number} | ${run.migrationsApplied ?? 0}/${run.migrationCount} | ${run.unitSummary?.passed ?? 0}/${run.unitSummary?.tests ?? 0} | ${run.nodeSummary?.passed ?? 0}/${run.nodeSummary?.tests ?? 0} | ${run.e2eSummary?.passed ?? 0}/${run.e2eSummary?.tests ?? 0} | ${run.coverageSummary?.lines?.percent ?? "n/a"}% | ${run.coverageSummary?.branches?.percent ?? "n/a"}% | ${(run.durationMs / 1000).toFixed(1)}s |`);
+	lines.push("", `Repeatability: ${report.repeatability.consistent === null ? "NOT RUN" : report.repeatability.consistent ? "PASS" : "FAIL"} — ${report.repeatability.details}`);
 	lines.push("", "## Coverage against the existing matrix", "", "| ID | Prior result | Automation | Assertions / evidence exercised | Known gap |", "|---|---|---|---|---|");
-	for (const group of report.groups) lines.push(`| ${group.id} | ${group.priorStatus} | ${group.testFiles.length ? `${group.classification.join(", ")} (${group.automatedExecution})` : group.classification.join(", ")} | ${group.assertionEvidence} ${group.testFiles.map(file => `\`${file}\``).join(" ")} | ${group.gaps} |`);
+	for (const group of report.groups) {
+		const cases = group.exercisedCases?.length ? ` Cases: ${group.exercisedCases.map(item => `\`${item.id}\` (${item.status})`).join(", ")}.` : " No mapped case executed in this run.";
+		lines.push(`| ${group.id} | ${group.priorStatus} | ${group.classification.join(", ")} (${group.automatedExecution}) | ${group.assertionEvidence} ${cases} | ${group.gaps} |`);
+	}
 	lines.push("", "## External and previously blocked checks", "", ...report.externalDependencies.map(item => `- **${item.name}:** ${item.status} — ${item.reason}.`));
+	lines.push("", "## Reproduced platform defects", "", ...report.knownDefects.map(item => `- **${item.id} (${item.severity}):** ${item.evidence}`));
 	lines.push("", "## Failures", "", ...(report.failures.length ? report.failures.map(failure => `- ${failure}`) : ["None."]));
 	lines.push("", "Detailed sanitized logs and machine-readable results are in `artifacts/acceptance/`.", "");
 	return lines.join("\n");
@@ -325,15 +387,58 @@ const coverageEvidence = {
 	"R-03": { testFiles: [...workerFiles, ...uiFiles], classification: ["automated", "manual"], assertionEvidence: "A regression asserts the UI CSRF header and Worker rejects wrong-origin/missing-token requests without persisted mutation.", gaps: "Prior report includes a full rendered-browser retest; the browser suite does not repeat that admin flow." },
 	"R-04": { testFiles: [...workerFiles, "test/roadmap-visual.spec.ts"], classification: ["partially automated", "manual"], assertionEvidence: "Worker and rule tests assert release-role boundaries, state/evidence requirements and unchanged rows on denial.", gaps: "Rendered Release Manager edits remain manual." },
 	"R-05": { testFiles: [...workerFiles, "test/feature-search-catalog.spec.ts"], classification: ["partially automated", "manual", "redundant"], assertionEvidence: "Import tests assert accepted catalog diff, malformed catalog rejection and persistent version/count state.", gaps: "Rendered file upload is not automated; overlaps ADM-05." },
-	"W-01": { testFiles: [...unitFiles, ...e2eFiles], classification: ["partially automated", "manual"], assertionEvidence: "Graph model/geometry and access helpers are asserted; browser reaches the Architecture page.", gaps: "C1/C2/C3 pointer, keyboard, zoom/pan/filter interactions remain prior manual evidence." },
+	"W-01": { testFiles: [...unitFiles, "e2e/roles-and-guidance.spec.ts"], classification: ["partially automated", "manual"], assertionEvidence: "Graph model/geometry helpers and rendered C1/C2/C3 navigation, search and SVG presence are asserted.", gaps: "Native zoom/pan, interaction with every graph control and touch input remain untested; native browser zoom stays BLOCKED." },
 	"W-02": { testFiles: [...workerFiles, ...unitFiles], classification: ["partially automated", "manual"], assertionEvidence: "Worker/D1 asserts element/relationship CRUD, evidence/history, links and authorization.", gaps: "Rendered architecture detail/evidence workflow remains manual." },
 	"W-03": { testFiles: [...workerFiles, ...unitFiles], classification: ["partially automated", "manual"], assertionEvidence: "Worker/D1 asserts private drafts, author/reviewer access, alternatives, comments and no private-data disclosure.", gaps: "Rendered proposal editing/discussion remains manual." },
 	"W-04": { testFiles: [...workerFiles, ...unitFiles], classification: ["partially automated", "manual"], assertionEvidence: "Worker/D1 asserts independent decisions, apply-once semantics, stale revision conflicts and history.", gaps: "Rendered approve/reject/defer lifecycle remains manual." },
-	"G-01": { testFiles: [...uiFiles, "test/guidance-catalog.spec.ts", "test/guidance-context.spec.ts", ...e2eFiles], classification: ["partially automated", "manual"], assertionEvidence: "Guidance catalog/context tests and DOM regressions assert search data, retry and context behavior.", gaps: "Rendered complete Guidance navigation journey remains manual." },
+	"G-01": { testFiles: [...uiFiles, "test/guidance-catalog.spec.ts", "test/guidance-context.spec.ts", "e2e/roles-and-guidance.spec.ts"], classification: ["partially automated", "manual"], assertionEvidence: "Catalog/context tests and a rendered Architecture-linked Guidance search and topic load are asserted.", gaps: "Rendered recovery from injected catalog-load outage remains covered by DOM tests, not browser automation." },
 	"G-02": { testFiles: [...uiFiles, "test/guidance-request-gate.spec.ts", ...e2eFiles], classification: ["partially automated", "manual"], assertionEvidence: "DOM tests assert MCP endpoint/config controls and guidance load/retry failure paths.", gaps: "A real MCP client launch is historical evidence and not part of the routine suite." },
 	"X-01": { testFiles: [...uiFiles, "test/i18n.spec.ts", ...e2eFiles], classification: ["partially automated", "manual"], assertionEvidence: "Translation contracts and rendered browser language switch assert English/Portuguese text and preserved search form state.", gaps: "Preservation of every authenticated form/context remains prior browser evidence." },
 	"X-02": { testFiles: [...uiFiles, ...e2eFiles], classification: ["partially automated", "manual"], assertionEvidence: "Responsive header contract and browser overflow are asserted at 1280px and 390px; keyboard focus has a DOM regression.", gaps: "Touch emulation, other browser engines, all historical widths, and native 150%/200% zoom are not in this runner; native zoom remains BLOCKED." },
 	"DX-01": { title: "Institutional Discord publication safety and recovery (supplemental; outside the 39 baseline IDs)", priorStatus: "not in baseline", testFiles: ["test/discord-publisher.spec.ts", "scripts/discord-cli-suite.mjs"], classification: ["automated with simulated Discord", "external"], assertionEvidence: "Mocked API tests exercise allowlisted destinations, payload validation, permission checks, retry bounds, duplicate prevention, publication identity and no-write dry-run/invalid states.", gaps: "No live Discord reads or writes run in acceptance; publishing remains a separate explicit operation with credentials." },
+};
+
+const caseMatchers = {
+	"P-01": ["shows claim eligibility and progress states consistently", "visitor dashboard, navigation, seeded catalog"],
+	"P-02": ["shows claim eligibility and progress states consistently", "visitor dashboard, navigation, seeded catalog"],
+	"P-03": ["aggregates only registered cross-module task dependencies", "Project Map geometry"],
+	"P-04": ["serves paginated task filters, public dependency details"],
+	"P-05": ["enforces dependencies, rejects cycles, and paginates task listing", "filters functional requirements and paginates"],
+	"P-06": ["validates canonical-host MCP lease, heartbeat, release, and submission"],
+	"P-07": ["provides a stable ten-person ranking cursor", "paginates public activity and contributions"],
+	"A-01": ["links OAuth sessions and revocable MCP credentials to GitHub identity"],
+	"A-02": ["collaborator issues, rotates, revokes a scoped credential", "maintainer creates a task"],
+	"A-03": ["collaborator issues, rotates, revokes a scoped credential"],
+	"A-04": ["rejects expired and revoked credentials while rotating a live credential", "collaborator issues, rotates, revokes a scoped credential"],
+	"A-05": ["keeps bodyless credential revocation JSON-protected", "collaborator issues, rotates, revokes a scoped credential"],
+	"A-06": ["rejects expired and revoked credentials while rotating a live credential", "excludes expired credentials from account active counts"],
+	"M-01": ["serves current stateless MCP discovery", "publishes reservation lifecycle guidance through MCP discovery"],
+	"M-02": ["enforces strict MCP tool schemas before dispatch", "publishes reservation lifecycle guidance through MCP discovery"],
+	"M-03": ["recovers the same active lease after a transient heartbeat storage failure", "keeps lease recovery margin at the supported heartbeat interval boundaries"],
+	"M-04": ["supports two independent clients, safe simultaneous claims, submit, and independent review", "validates canonical-host MCP lease"],
+	"C-01": ["supports two independent clients, safe simultaneous claims, submit, and independent review", "handles a burst of 10 independent agents"],
+	"C-02": ["actual CLI exit codes distinguish unpublished from blocked"],
+	"C-03": ["validates canonical-host MCP lease, heartbeat, release, and submission", "serves paginated task filters, public dependency details"],
+	"C-04": ["enforces collaborator reservation limits across multiple agents", "measures sustained mixed traffic and failure isolation"],
+	"ADM-01": ["protects task registry, context, and permanent recognition management", "maintainer creates a task"],
+	"ADM-02": ["lets Maintainers manage leases, prevents Release Manager access"],
+	"ADM-03": ["supports two independent clients, safe simultaneous claims, submit, and independent review"],
+	"ADM-04": ["protects task registry, context, and permanent recognition management"],
+	"ADM-05": ["imports roadmap catalog idempotently while preserving status and task associations", "migrates exactly the versioned catalog"],
+	"R-01": ["filters functional requirements and paginates only the selected catalog slice", "Roadmap search and Architecture"],
+	"R-02": ["invalidates a verified feature when its last public evidence is invalidated"],
+	"R-03": ["web sessions", "rechecks the active session at the comment write"],
+	"R-04": ["authorizes, audits, invalidates, and counts persisted release acceptance criteria", "release manager keeps maintainer controls hidden"],
+	"R-05": ["imports roadmap catalog idempotently while preserving status and task associations", "migrates exactly the versioned catalog"],
+	"W-01": ["Roadmap search and Architecture C1/C2/C3"],
+	"W-02": ["validates element and relationship lifecycle, evidence, and links to existing work"],
+	"W-03": ["creates and preserves private proposals without exposing their content or links"],
+	"W-04": ["discusses, approves a frozen change, applies it once"],
+	"G-01": ["Guidance opens, searches topics", "searches topic data"],
+	"G-02": ["Guidance opens, searches topics", "request-gate"],
+	"X-01": ["visitor dashboard, navigation, seeded catalog, search, and view controls", "Translation contracts"],
+	"X-02": ["renders the dashboard without horizontal overflow", "keyboard focus", "Roadmap search and Architecture C1/C2/C3"],
+	"DX-01": ["institutional content loads six English publications", "unknown destination before making API writes", "REST client safety does not expose tokens", "publisher operations requires confirmation and dry-run performs no writes", "publisher operations blocks identity and permission mismatches"],
 };
 
 main().catch(error => {

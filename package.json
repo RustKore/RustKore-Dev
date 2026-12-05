@@ -11,7 +11,7 @@
     "demo:local": "wrangler d1 execute rustkore-db --local --file=scripts/seed-local-demo.sql",
     "test": "npm run test:unit && npm run test:node",
     "test:unit": "vitest run",
-    "test:node": "node --test scripts/verify-github-organization-file-check.mjs scripts/discord-cli-suite.mjs",
+    "test:node": "node --test --test-reporter=tap scripts/verify-github-organization-file-check.mjs scripts/discord-cli-suite.mjs scripts/acceptance-results.test.mjs",
     "test:acceptance": "node scripts/run-acceptance.mjs",
     "cf-typegen": "wrangler types",
     "demo:roadmap": "wrangler d1 execute rustkore-db --local --file=scripts/seed-local-roadmap-demo.sql",
