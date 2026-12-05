@@ -1250,6 +1250,56 @@ describe("RustKore coordinator and stateless MCP", () => {
 		} finally { latestJitter.mockRestore(); }
 	});
 
+	it("recovers the same active lease after a transient heartbeat storage failure", async () => {
+		await db.prepare("UPDATE tasks SET status='accepted',assignee_agent_id=NULL,lease_id=NULL,lease_until=NULL,lease_started_at=NULL,lease_max_until=NULL WHERE status IN ('open','claimed')").run();
+		const client = await credential("Transient heartbeat recovery", "collaborator", "transient-heartbeat-agent"), taskId = crypto.randomUUID();
+		const ownerId = String((await db.prepare("SELECT id FROM collaborators WHERE github_user_id=99999").first<any>()).id);
+		await db.prepare("INSERT INTO tasks (id,title,description,acceptance_criteria,priority,status,created_by,created_at,updated_at,module) VALUES (?,?,?,'reviewed',100,'open',?,unixepoch(),unixepoch(),'General')")
+			.bind(taskId, "Transient heartbeat recovery task", "controlled transient heartbeat storage failure", ownerId).run();
+		const clock = { now: Number((await db.prepare("SELECT unixepoch() AS now").first<any>()).now) };
+		let failNextRenewal = true;
+		const instrumentedDb = instrumentDatabase(db, { statements: 0 }, clock);
+		const transientDb = new Proxy(instrumentedDb as D1Database, { get(target, property) {
+			if (property === "prepare") return (sql: string) => {
+				const statement = target.prepare(sql);
+				if (!/^UPDATE tasks SET lease_until=/i.test(sql)) return statement;
+				const wrap = (prepared: D1PreparedStatement): D1PreparedStatement => new Proxy(prepared, { get(inner, method) {
+					if (method === "bind") return (...values: unknown[]) => wrap(inner.bind(...values));
+					if (method === "first") return async (...args: unknown[]) => {
+						if (failNextRenewal) { failNextRenewal = false; throw new Error("D1_ERROR: transient connection failure"); }
+						return (inner as any).first(...args);
+					};
+					const value = Reflect.get(inner, method, inner);
+					return typeof value === "function" ? value.bind(inner) : value;
+				} });
+				return wrap(statement);
+			};
+			const value = Reflect.get(target, property, target);
+			return typeof value === "function" ? value.bind(target) : value;
+		} });
+		const requestEnv = { ...runtimeEnv, rustkore_db: transientDb, API_RATE_LIMITER: undefined };
+		const start = clock.now, claim = await tool(client.token, "claim_task", {}, 1, requestEnv);
+		expect(claim.response.status).toBe(200);
+		expect(claim.output.task.id).toBe(taskId);
+		const leaseBefore = await db.prepare("SELECT lease_id AS leaseId,lease_until AS leaseUntil FROM tasks WHERE id=?").bind(taskId).first<any>();
+		expect(leaseBefore.leaseId).toBe(claim.output.task.leaseId);
+
+		clock.now = start + 300;
+		const failedHeartbeat = await tool(client.token, "heartbeat", { taskId, leaseId: leaseBefore.leaseId }, 2, requestEnv);
+		expect(failedHeartbeat.response.status).toBe(503);
+		expect(failedHeartbeat.response.headers.get("retry-after")).toBe("30");
+		expect(failedHeartbeat.body.error.code).toBe(-32003);
+		expect(await db.prepare("SELECT lease_id AS leaseId,lease_until AS leaseUntil FROM tasks WHERE id=?").bind(taskId).first<any>()).toEqual(leaseBefore);
+
+		clock.now = start + 330;
+		const recoveredHeartbeat = await tool(client.token, "heartbeat", { taskId, leaseId: leaseBefore.leaseId }, 3, requestEnv);
+		expect(recoveredHeartbeat.response.status).toBe(200);
+		expect(recoveredHeartbeat.output.renewed).toBe(true);
+		expect(Number(recoveredHeartbeat.output.leaseUntil)).toBe(start + 930);
+		const leaseAfter = await db.prepare("SELECT lease_id AS leaseId,lease_until AS leaseUntil FROM tasks WHERE id=?").bind(taskId).first<any>();
+		expect(leaseAfter).toEqual({ leaseId: leaseBefore.leaseId, leaseUntil: start + 930 });
+	});
+
 	it("keeps lease recovery margin at the supported heartbeat interval boundaries", async () => {
 		const stableJitter = vi.spyOn(Math, "random").mockReturnValue(0.999);
 		try {
