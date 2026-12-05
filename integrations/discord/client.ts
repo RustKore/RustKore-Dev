@@ -91,7 +91,7 @@ export class DiscordClient {
 			}
 
 			if (response.status === 429) {
-				if (!retryable || attempt >= this.maxRetries) throw new DiscordApiError(429, safeRoute);
+				if (attempt >= this.maxRetries) throw new DiscordApiError(429, safeRoute);
 				const retryMs = await rateLimitWaitMs(response);
 				if (retryMs === undefined) throw new DiscordApiError(429, safeRoute, "Discord rate limit has no valid Retry-After value within the 120-second automatic wait bound");
 				await this.sleep(retryMs);
@@ -102,10 +102,14 @@ export class DiscordClient {
 				await this.sleep(250 * 2 ** attempt++);
 				continue;
 			}
+			if (response.status >= 500 && !retryable) throw new DiscordRequestUncertainError(safeRoute);
 			if (!response.ok) throw new DiscordApiError(response.status, safeRoute);
 			if (response.status === 204) return undefined as T;
 			try { return await response.json() as T; }
-			catch { throw new Error(`Discord returned invalid JSON for ${safeRoute}`); }
+			catch {
+				if (!retryable) throw new DiscordRequestUncertainError(safeRoute);
+				throw new Error(`Discord returned invalid JSON for ${safeRoute}`);
+			}
 		}
 	}
 

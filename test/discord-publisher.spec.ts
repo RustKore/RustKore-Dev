@@ -97,13 +97,57 @@ describe("institutional content", () => {
 
 describe("REST client safety", () => {
 	it("does not expose tokens in error output and does not retry a potentially accepted POST", async () => {
-		const fetcher: typeof fetch = async () => { throw new Error("socket closed"); };
+		let attempts = 0;
+		const fetcher: typeof fetch = async () => { attempts++; throw new Error("socket closed"); };
 		const client = new DiscordClient({ token: "private-token", fetcher, maxRetries: 2, sleep: async () => undefined });
 		await expect(client.post("/channels/1/messages", { content: "x" })).rejects.toBeInstanceOf(DiscordRequestUncertainError);
-		expect(fetcher).toBeDefined();
+		expect(attempts).toBe(1);
 		const invalid = new DiscordClient({ token: "private-token", fetcher: async () => response({}, 401) });
 		const result = await invalid.get("/users/@me").catch((error: Error) => error.message);
 		expect(result).not.toContain("private-token");
+	});
+
+	it("retries explicit 429 responses for POST, PATCH, and PUT only within the bounded policy", async () => {
+		for (const method of ["POST", "PATCH", "PUT"] as const) {
+			let attempts = 0;
+			const waits: number[] = [];
+			const client = new DiscordClient({
+				token: "private-token",
+				maxRetries: 2,
+				sleep: async (ms) => { waits.push(ms); },
+				fetcher: async () => ++attempts === 1 ? response({ retry_after: 0 }, 429, { "retry-after": "0" }) : response({ id: "ok" }, method === "PUT" ? 204 : 200),
+			});
+			if (method === "POST") await client.post("/channels/1/messages", { nonce: "stable", enforce_nonce: true });
+			else if (method === "PATCH") await client.patch("/channels/1/messages/2", { content: "updated" });
+			else await client.put("/channels/1/messages/pins/2");
+			expect(attempts).toBe(2);
+			expect(waits).toEqual([0]);
+		}
+	});
+
+	it("classifies exhausted or unbounded write rate limits as definitive 429 rejections", async () => {
+		let attempts = 0;
+		const exhausted = new DiscordClient({ token: "x", maxRetries: 2, sleep: async () => undefined, fetcher: async () => { attempts++; return response({ retry_after: 0 }, 429, { "retry-after": "0" }); } });
+		await expect(exhausted.post("/channels/1/messages", {})).rejects.toMatchObject({ status: 429 });
+		expect(attempts).toBe(3);
+		for (const headers of [{ "retry-after": "invalid" }, { "retry-after": "120.001" }]) {
+			let boundedAttempts = 0;
+			const bounded = new DiscordClient({ token: "x", maxRetries: 3, sleep: async () => undefined, fetcher: async () => { boundedAttempts++; return response({}, 429, headers); } });
+			await expect(bounded.post("/channels/1/messages", {})).rejects.toMatchObject({ status: 429 });
+			expect(boundedAttempts).toBe(1);
+		}
+	});
+
+	it("does not retry writes with uncertain server or response failures", async () => {
+		for (const failure of [response({}, 500), new Response("not-json")]) {
+			for (const method of ["POST", "PATCH", "PUT"] as const) {
+				let attempts = 0;
+				const client = new DiscordClient({ token: "x", maxRetries: 3, sleep: async () => undefined, fetcher: async () => { attempts++; return failure.clone(); } });
+				const request = method === "POST" ? client.post("/channels/1/messages", {}) : method === "PATCH" ? client.patch("/channels/1/messages/2", {}) : client.put("/channels/1/messages/pins/2");
+				await expect(request).rejects.toBeInstanceOf(DiscordRequestUncertainError);
+				expect(attempts).toBe(1);
+			}
+		}
 	});
 
 	it("honors Retry-After for bounded GET retries", async () => {
@@ -187,6 +231,70 @@ describe("publisher operations", () => {
 		expect(second.every((row) => row.action === "UNCHANGED")).toBe(true);
 		expect(env.calls.filter((entry) => entry.method === "POST")).toHaveLength(posts);
 		expect(env.calls.some((entry) => entry.method === "PATCH")).toBe(false);
+	});
+
+	it("retries a rate-limited create without duplicating it or losing its nonce", async () => {
+		const env = await setup();
+		let attempts = 0;
+		const requestBodies: string[] = [];
+		const rateLimitedOnce: typeof fetch = async (input, init) => {
+			if (init?.method === "POST") {
+				attempts++;
+				requestBodies.push(String(init.body));
+				if (attempts === 1) return response({ retry_after: 0 }, 429, { "retry-after": "0" });
+			}
+			return env.fetcher(input, init);
+		};
+		const rows = await apply({ confirm: true, key: "rules", fetcher: rateLimitedOnce, registryPath: env.registryPath });
+		expect(rows[0].action).toBe("CREATE");
+		expect(attempts).toBe(2);
+		expect(requestBodies).toHaveLength(2);
+		expect(requestBodies[0]).toBe(requestBodies[1]);
+		expect(env.messages.size).toBe(1);
+		const registry = JSON.parse(await readFile(env.registryPath, "utf8"));
+		expect(registry.entries.rules.status).toBe("published");
+		expect(registry.entries.rules.messageId).toBe([...env.messages.keys()][0]);
+		const createBody = env.calls.find((call) => call.method === "POST")?.body;
+		expect(createBody?.nonce).toEqual(expect.any(String));
+		expect(createBody?.enforce_nonce).toBe(true);
+	});
+
+	it("retries a rate-limited content edit without changing its registered Message ID", async () => {
+		const env = await setup();
+		await apply({ confirm: true, key: "rules", fetcher: env.fetcher, registryPath: env.registryPath });
+		const entry = JSON.parse(await readFile(env.registryPath, "utf8")).entries.rules as { messageId: string };
+		const publication = (await loadContent())[0];
+		const originalTitle = publication.title;
+		let attempts = 0;
+		const rateLimitedOnce: typeof fetch = async (input, init) => {
+			if (init?.method === "PATCH" && ++attempts === 1) return response({ retry_after: 0 }, 429, { "retry-after": "0" });
+			return env.fetcher(input, init);
+		};
+		try {
+			publication.title = originalTitle + " Rate limited update";
+			const rows = await apply({ confirm: true, key: "rules", fetcher: rateLimitedOnce, registryPath: env.registryPath });
+			expect(rows[0].action).toBe("UPDATE");
+			expect(attempts).toBe(2);
+			expect(JSON.parse(await readFile(env.registryPath, "utf8")).entries.rules.messageId).toBe(entry.messageId);
+		} finally { publication.title = originalTitle; }
+	});
+
+	it("retries a rate-limited pin request and keeps the same message", async () => {
+		const env = await setup();
+		await apply({ confirm: true, key: "rules", fetcher: env.fetcher, registryPath: env.registryPath });
+		const entry = JSON.parse(await readFile(env.registryPath, "utf8")).entries.rules as { messageId: string };
+		env.messages.get(entry.messageId)!.pinned = false;
+		let attempts = 0;
+		const rateLimitedOnce: typeof fetch = async (input, init) => {
+			const url = new URL(String(input));
+			if (init?.method === "PUT" && url.pathname.endsWith("/pins/" + entry.messageId) && ++attempts === 1) return response({ retry_after: 0 }, 429, { "retry-after": "0" });
+			return env.fetcher(input, init);
+		};
+		const rows = await apply({ confirm: true, key: "rules", fetcher: rateLimitedOnce, registryPath: env.registryPath });
+		expect(rows[0].action).toBe("PIN");
+		expect(attempts).toBe(2);
+		expect(env.messages.size).toBe(1);
+		expect(env.messages.get(entry.messageId)?.pinned).toBe(true);
 	});
 
 	it("leaves an existing pinned message unchanged when Discord adds content_scan_version", async () => {
@@ -340,7 +448,7 @@ describe("publisher operations", () => {
 		await expect(apply({ confirm: true, fetcher: failSecondPost, registryPath: env.registryPath })).rejects.toMatchObject({ status: 403 });
 		const registry = JSON.parse(await readFile(env.registryPath, "utf8"));
 		expect(registry.entries.rules.status).toBe("published");
-		expect(registry.entries.community_roles.status).toBe("pending");
+		expect(registry.entries.community_roles).toBeUndefined();
 	});
 
 	it("stops before API writes when the persistent registry is malformed", async () => {
@@ -371,6 +479,47 @@ describe("publisher operations", () => {
 		expect(recovered[0].action).toBe("PIN");
 		expect(env.calls.filter((call) => call.method === "POST")).toHaveLength(before);
 		expect(JSON.parse(await readFile(env.registryPath, "utf8")).entries.rules.status).toBe("published");
+	});
+
+	it("clears a definitely rejected first create so an ordinary apply can retry without recovery", async () => {
+		const env = await setup();
+		let rejectedAttempts = 0;
+		const rejectByRateLimit: typeof fetch = async (input, init) => {
+			if (init?.method === "POST") {
+				rejectedAttempts++;
+				return response({ retry_after: 0 }, 429, { "retry-after": "0" });
+			}
+			return env.fetcher(input, init);
+		};
+		await expect(apply({ confirm: true, key: "rules", fetcher: rejectByRateLimit, registryPath: env.registryPath })).rejects.toMatchObject({ status: 429 });
+		expect(rejectedAttempts).toBe(3);
+		expect(JSON.parse(await readFile(env.registryPath, "utf8")).entries.rules).toBeUndefined();
+		expect(env.messages.size).toBe(0);
+		const plan = await runReadOnly("plan", { fetcher: env.fetcher, registryPath: env.registryPath });
+		expect(plan[0].action).toBe("CREATE");
+		const retry = await apply({ confirm: true, key: "rules", fetcher: env.fetcher, registryPath: env.registryPath });
+		expect(retry[0].action).toBe("CREATE");
+		expect(env.messages.size).toBe(1);
+	});
+
+	it("restores the prior registry entry after a definitive rejected recovery create", async () => {
+		const env = await setup();
+		await apply({ confirm: true, key: "rules", fetcher: env.fetcher, registryPath: env.registryPath });
+		const originalRegistry = JSON.parse(await readFile(env.registryPath, "utf8"));
+		const originalEntry = originalRegistry.entries.rules;
+		env.messages.delete(originalEntry.messageId);
+		let attempts = 0;
+		const rejectByRateLimit: typeof fetch = async (input, init) => {
+			if (init?.method === "POST") { attempts++; return response({ retry_after: 0 }, 429, { "retry-after": "0" }); }
+			return env.fetcher(input, init);
+		};
+		await expect(apply({ confirm: true, recover: "rules", fetcher: rejectByRateLimit, registryPath: env.registryPath })).rejects.toMatchObject({ status: 429 });
+		expect(attempts).toBe(3);
+		expect(JSON.parse(await readFile(env.registryPath, "utf8")).entries.rules).toEqual(originalEntry);
+		expect(env.messages.size).toBe(0);
+		const recovered = await apply({ confirm: true, recover: "rules", fetcher: env.fetcher, registryPath: env.registryPath });
+		expect(recovered[0].action).toBe("CREATE");
+		expect(env.messages.size).toBe(1);
 	});
 
 	it("prevents overlapping apply processes from entering Discord writes", async () => {

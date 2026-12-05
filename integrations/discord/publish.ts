@@ -391,12 +391,18 @@ export async function apply(options: { key?: string; recover?: string; confirm: 
 			let message = item.message;
 			if (item.row.action === "CREATE") {
 				const nonce = createHash("sha256").update(`${publication.key}:${item.hash}`).digest("hex").slice(0, 25);
+				const previousEntry = registry.entries[publication.key];
 				registry.entries[publication.key] = { key: publication.key, guildId: config.guildId, channelId: channel.id, messageId: "", botId: inspection.botId, contentHash: item.hash, marker: markerFor(publication.key), status: "pending" };
 				await saveRegistry(registryPath, registry);
 				try {
 					message = await client.post<Message>(`/channels/${channel.id}/messages`, { embeds: [item.embed], allowed_mentions: { parse: [] }, nonce, enforce_nonce: true });
 				} catch (error) {
 					if (error instanceof DiscordRequestUncertainError) throw new Error(`${publication.key}: POST outcome is uncertain; run check/plan to reconcile before retrying`);
+					if (error instanceof DiscordApiError && error.status >= 400 && error.status < 500) {
+						if (previousEntry) registry.entries[publication.key] = previousEntry;
+						else delete registry.entries[publication.key];
+						await saveRegistry(registryPath, registry);
+					}
 					throw error;
 				}
 				if (!message?.id || message.channel_id !== channel.id || message.author?.id !== inspection.botId || message.webhook_id) throw new Error(`${publication.key}: Discord create response failed identity verification; registry remains pending`);
