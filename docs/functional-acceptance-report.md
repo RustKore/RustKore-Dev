@@ -310,10 +310,10 @@ Reviewed the complete PR diff against `e463dd748a3a686f79e237063ce9b6220d1ab6eb`
 | `npx wrangler d1 migrations apply rustkore-db --local` | PASS; all 22 migrations applied to the local D1 binding only |
 | `npx wrangler deploy --dry-run` | PASS; Wrangler 4.171.0 parsed bindings and built the Worker/assets in dry-run mode; no deployment |
 | `git diff --check` | PASS |
-| GitHub CI on PR #21 | Prior runs 83/84 passed on earlier code and report revisions; new consolidated-head result will be recorded after pushing this update |
-| CodeQL on PR #21 | Prior runs 59/60 passed on earlier code and report revisions; new consolidated-head result will be recorded after pushing this update |
+| GitHub CI on PR #21 | PASS; run 92 succeeded on code/test commit `7a512cd5509f06b7361ce560329679267d9980be`, including `npm ci`, audit, TypeScript, syntax, full tests and Wrangler dry-run |
+| CodeQL on PR #21 | PASS; run 68 succeeded on code/test commit `7a512cd5509f06b7361ce560329679267d9980be` |
 
-The original integration-test review thread on PR #21 remains resolved, with its preservation evidence already posted. Runs 83/59 cover the code and test correction; runs 84/60 cover the prior report-only update. CI and CodeQL for the consolidated PR head will be inspected after the report and regression update are committed. No ruleset, check, approval, merge, or deployment was changed.
+The original integration-test review thread on PR #21 remains resolved, with its preservation evidence already posted. The finalization code and regression commit passed CI run 92 and CodeQL run 68. This report-only follow-up records those results; the code and tests are unchanged from that checked commit. Earlier runs 83/59 and 84/60 covered the preceding code and report revisions. No ruleset, check, approval, merge, or deployment was changed.
 
 ## Result
 
@@ -323,4 +323,4 @@ No unauthorized access was observed in the narrow Roadmap scenario; this is not 
 
 ### PR #21 readiness
 
-The scoped guidance and regression changes are technically ready for review: the local suite, type check, syntax checks, npm audit and Wrangler dry-run pass, while CI and CodeQL for the updated head are pending confirmation. One earlier client-finalization failure was followed by a successful release retest; the new pilot exposed a separate missed heartbeat interval, so C-04 remains `FAIL`, while prolonged work stays `NOT TESTED`. A-01 and X-02 remain externally blocked. The PR remains open, with no merge or deployment performed.
+The scoped guidance and regression changes are technically ready for review: the local suite, type check, syntax checks, npm audit and Wrangler dry-run pass, and CI/CodeQL passed on the code/test commit. One earlier client-finalization failure was followed by a successful release retest; the new pilot exposed a separate missed heartbeat interval, so C-04 remains `FAIL`, while prolonged work stays `NOT TESTED`. A-01 and X-02 remain externally blocked. The PR remains open, with no merge or deployment performed.
