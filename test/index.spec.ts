@@ -1040,6 +1040,33 @@ describe("RustKore coordinator and stateless MCP", () => {
 		expect(leasesAfter.n).toBe(leasesBefore.n);
 	});
 
+	it("rejects explicit null MCP arguments before claiming eligible work", async () => {
+		const previousClaims = await db.prepare(`SELECT id,status,assignee_agent_id AS assigneeAgentId,lease_id AS leaseId,lease_until AS leaseUntil,
+			lease_started_at AS leaseStartedAt,lease_max_until AS leaseMaxUntil,updated_at AS updatedAt FROM tasks WHERE status IN ('open','claimed')`).all<any>();
+		const taskId = crypto.randomUUID();
+		try {
+			await db.prepare("UPDATE tasks SET status='accepted',assignee_agent_id=NULL,lease_id=NULL,lease_until=NULL,lease_started_at=NULL,lease_max_until=NULL WHERE status IN ('open','claimed')").run();
+			const contributor = await credential("Null MCP arguments", "collaborator", "null-arguments-agent");
+			await db.prepare(`INSERT INTO tasks (id,title,description,acceptance_criteria,priority,created_by,created_at,updated_at)
+				VALUES (?,'Null MCP arguments must not claim','Fixture for MCP argument validation','Explicit null must be rejected before dispatch',100,?,unixepoch(),unixepoch())`)
+				.bind(taskId, contributor.collaboratorId).run();
+			const activityBefore = await db.prepare("SELECT COUNT(*) AS n FROM activity WHERE task_id=?").bind(taskId).first<any>();
+			const invalid = await tool(contributor.token, "claim_task", null);
+
+			const persisted = await db.prepare("SELECT status,assignee_agent_id AS assigneeAgentId,lease_id AS leaseId,lease_until AS leaseUntil FROM tasks WHERE id=?").bind(taskId).first<any>();
+			expect(persisted).toEqual({ status: "open", assigneeAgentId: null, leaseId: null, leaseUntil: null });
+			const activityAfter = await db.prepare("SELECT COUNT(*) AS n FROM activity WHERE task_id=?").bind(taskId).first<any>();
+			expect(activityAfter.n).toBe(activityBefore.n);
+			expect(invalid.response.status).toBe(400);
+			expect(invalid.body.error).toEqual({ code: -32602, message: "Invalid tool name or arguments" });
+		} finally {
+			await db.prepare("DELETE FROM activity WHERE task_id=?").bind(taskId).run();
+			await db.prepare("DELETE FROM tasks WHERE id=?").bind(taskId).run();
+			if (previousClaims.results.length) await db.batch(previousClaims.results.map((row: any) => db.prepare(`UPDATE tasks SET status=?,assignee_agent_id=?,lease_id=?,lease_until=?,lease_started_at=?,
+				lease_max_until=?,updated_at=? WHERE id=?`).bind(row.status,row.assigneeAgentId,row.leaseId,row.leaseUntil,row.leaseStartedAt,row.leaseMaxUntil,row.updatedAt,row.id)));
+		}
+	});
+
 	it("rejects source dumps in administrative event details", async () => {
 		const task = await addTask("admin event is structured");
 		const response = await request(`/admin/tasks/${task.id}`, "PATCH", adminToken, { title: "safe title", patch: "a very large source patch" });

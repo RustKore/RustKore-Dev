@@ -846,7 +846,7 @@ async function mcp(request: Request, env: Env) {
 		(requestId !== undefined && requestId !== null && !((typeof requestId === "string" && requestId.length <= 128) || (typeof requestId === "number" && Number.isFinite(requestId)))) ||
 		(params !== undefined && params !== null && (typeof params !== "object" || Array.isArray(params)))) return json({ jsonrpc: "2.0", id: requestId ?? null, error: { code: -32600, message: "Invalid request" } }, 400);
 	if (method === "tools/call") {
-		const paramsObject = obj(params), name = paramsObject.name, args = paramsObject.arguments ?? {};
+		const paramsObject = obj(params), name = paramsObject.name, args = paramsObject.arguments === undefined ? {} : paramsObject.arguments;
 		if (typeof name !== "string" || name.length > 80 || !args || typeof args !== "object" || Array.isArray(args)) return json({ jsonrpc: "2.0", id: requestId ?? null, error: { code: -32602, message: "Invalid tool name or arguments" } }, 400);
 		const invalid = validateToolInput(name, args); if (invalid) return json({ jsonrpc: "2.0", id: requestId ?? null, error: { code: -32602, message: invalid } }, 400);
 	}
