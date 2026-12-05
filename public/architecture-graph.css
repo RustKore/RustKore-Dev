@@ -93,6 +93,17 @@
 	paint-order: normal;
 	stroke: none;
 }
+.architecture-relationship { cursor: pointer; }
+.architecture-edge-hit { fill: transparent; pointer-events: all; }
+.architecture-relationship[data-selected="true"] .architecture-edge,
+.architecture-relationship:focus-visible .architecture-edge {
+	opacity: 1;
+	stroke: var(--arch-focus);
+	stroke-width: 2.8px;
+}
+.architecture-relationship[data-selected="true"] .architecture-edge-label-bg,
+.architecture-relationship:focus-visible .architecture-edge-label-bg { stroke: var(--arch-focus); stroke-width: 2px; }
+.architecture-relationship:focus-visible { outline: none; }
 
 .architecture-node { cursor: pointer; outline: none; opacity: 1; }
 .architecture-node-box {

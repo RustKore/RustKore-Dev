@@ -483,6 +483,16 @@ input::placeholder, textarea::placeholder { color: #7c828a; opacity: 1; }
   .personal-metric:nth-child(n+4) { border-top: 1px solid var(--line); }
   .overview-aside { min-width: 220px; }
 }
+@media (min-width: 901px) and (max-width: 1100px) {
+  html { --site-header-anchor-offset: 104px; }
+  .site-header { flex-wrap: wrap; gap: 0 14px; padding: 9px 18px 7px; }
+  .brand, .account-actions { min-height: 38px; }
+  .account-menu > summary { max-width: 150px; }
+  .account-menu > summary > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .site-header nav { order: 3; width: 100%; justify-content: flex-start; overflow-x: auto; border-top: 1px solid var(--line); scrollbar-width: thin; }
+  .site-header nav a { min-height: 42px; flex: none; padding: 0 10px; }
+  .site-header nav a:first-child { margin-left: -8px; }
+}
 @media (max-width: 900px) {
   html { --site-header-anchor-offset: 104px; }
   .site-header { position: sticky; flex-wrap: wrap; justify-content: space-between; gap: 0 14px; padding: 9px 16px 7px; }

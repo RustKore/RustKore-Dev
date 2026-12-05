@@ -1126,6 +1126,7 @@ export function renderArchitectureGraph(root, model, options = {}) {
 	const typeLabel = options.typeLabel ?? ((type) => TYPE_LABELS[type] ?? type);
 	const stateLabel = options.implementationLabel ?? ((value) => String(value || "unknown").replaceAll("_", " "));
 	const selectedId = options.selectedId ?? null;
+	const selectedRelationshipId = options.selectedRelationshipId ?? null;
 	const selectedNeighbors = options.neighbors ?? new Set();
 	const matchingIds = options.matchingIds ?? new Set();
 	const visibleRelationshipSet = new Set(options.visibleRelations ?? relationships);
@@ -1190,14 +1191,40 @@ export function renderArchitectureGraph(root, model, options = {}) {
 		const edgeClass = rel.kind === "structural" ? "structural" : rel.kind === "operational" ? "operational" : "other";
 		const meaning = rel.meaning || rel.purpose || "Relationship";
 		const renderSegments = edge.bundleId ? edge.renderSegments ?? [] : [edge.points];
+		const relationshipId = rel.id ?? edge.id;
+		const relationshipGroup = svgElement("g", {
+			class: "architecture-relationship",
+			role: "button",
+			tabindex: "0",
+			"data-relationship-id": relationshipId,
+			"data-selected": String(selectedRelationshipId === relationshipId),
+			"aria-pressed": String(selectedRelationshipId === relationshipId),
+			"aria-label": options.relationshipAriaLabel?.(rel, from, to, meaning)
+				?? options.relationshipTitle?.(rel, from, to, meaning)
+				?? `${from?.name ?? rel.fromId} → ${to?.name ?? rel.toId}. ${meaning}. Select to inspect this relationship.`,
+		});
 		for (const [segmentIndex, points] of renderSegments.entries()) {
 			const reachesTarget = points.length > 1 && Math.hypot(points.at(-1).x - edge.targetAnchor.x, points.at(-1).y - edge.targetAnchor.y) < 0.001;
+			for (let index = 1; index < points.length; index++) {
+				const start = points[index - 1], end = points[index], horizontal = Math.abs(end.x - start.x) >= Math.abs(end.y - start.y);
+				const width = horizontal ? Math.max(12, Math.abs(end.x - start.x)) : 12;
+				const height = horizontal ? 12 : Math.max(12, Math.abs(end.y - start.y));
+				relationshipGroup.append(svgElement("rect", {
+					x: horizontal ? Math.min(start.x, end.x) : (start.x + end.x) / 2 - width / 2,
+					y: horizontal ? (start.y + end.y) / 2 - height / 2 : Math.min(start.y, end.y),
+					width,
+					height,
+					class: "architecture-edge-hit",
+					"data-relationship-id": relationshipId,
+					"aria-hidden": "true",
+				}));
+			}
 			const attrs = {
 				d: svgPath(points),
 				class: "architecture-edge",
 				"data-kind": rel.kind,
 				"data-stage": rel.stage ?? "",
-				"data-relationship-id": rel.id ?? edge.id,
+				"data-relationship-id": relationshipId,
 				"data-bundle-id": edge.bundleId ?? "",
 				"data-render-segment": segmentIndex,
 				"data-related": String(isRelated),
@@ -1205,12 +1232,12 @@ export function renderArchitectureGraph(root, model, options = {}) {
 			if (reachesTarget) attrs["marker-end"] = `url(#architecture-arrow-${edgeClass})`;
 			const path = svgElement("path", attrs);
 			path.append(svgElement("title", {}, options.relationshipTitle?.(rel, from, to, meaning) ?? `${from?.name ?? rel.fromId} → ${to?.name ?? rel.toId}. ${meaning}. Direction expresses this relationship's meaning; it does not define build order.`));
-			edgeGroup.append(path);
+			relationshipGroup.append(path);
 		}
 		for (const label of edge.labels ?? []) {
 			const text = options.relationshipEdgeLabel?.(rel) || label.text || edge.label;
 			const centerX = label.x + label.width / 2, centerY = label.y + label.height / 2;
-			const labelGroup = svgElement("g", { class: "architecture-edge-caption", "data-relationship-id": rel.id ?? edge.id, "data-related": String(isRelated) });
+			const labelGroup = svgElement("g", { class: "architecture-edge-caption", "data-relationship-id": relationshipId, "data-related": String(isRelated) });
 			if (label.attach && Math.hypot(centerX - label.attach.x, centerY - label.attach.y) > 1) {
 				const dx = label.attach.x - centerX, dy = label.attach.y - centerY, scale = Math.min((label.width / 2) / Math.max(1, Math.abs(dx)), (label.height / 2) / Math.max(1, Math.abs(dy)));
 				const start = { x: centerX + dx * scale, y: centerY + dy * scale };
@@ -1219,8 +1246,16 @@ export function renderArchitectureGraph(root, model, options = {}) {
 			labelGroup.append(svgElement("rect", { x: label.x, y: label.y, width: label.width, height: label.height, rx: G.labelRadius, "fill-opacity": "1", class: "architecture-edge-label-bg", "aria-hidden": "true" }));
 			labelGroup.append(svgElement("text", { x: centerX, y: centerY + 4, class: "architecture-edge-label", "text-anchor": "middle" }, text));
 			labelGroup.append(svgElement("title", {}, options.relationshipTitle?.(rel, from, to, rel.meaning || rel.purpose || text) ?? `${from?.name ?? rel.fromId} → ${to?.name ?? rel.toId}. ${rel.meaning || rel.purpose || text}`));
-			edgeGroup.append(labelGroup);
+			relationshipGroup.append(labelGroup);
 		}
+		relationshipGroup.addEventListener("click", () => options.onSelectRelationship?.(relationshipId));
+		relationshipGroup.addEventListener("keydown", (event) => {
+			if (event.key === "Enter" || event.key === " ") {
+				event.preventDefault();
+				options.onSelectRelationship?.(relationshipId);
+			}
+		});
+		edgeGroup.append(relationshipGroup);
 	}
 	svg.append(edgeGroup);
 

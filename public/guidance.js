@@ -1,4 +1,3 @@
-import { articles, byId, categories, domainLoaders, searchArticles } from "/guidance/catalog.mjs";
 import { closeHelpForInternalRoute, createRequestGate, findGuidanceActionTarget, findGuidanceTopicContainer } from "/guidance/request-gate.mjs";
 import { hasUnintegratedAcceptedContributions } from "/guidance/context.mjs";
 
@@ -8,10 +7,18 @@ const translations = window.RustKoreI18n;
 const locale = () => translations.locale === "pt-BR" ? "pt-BR" : "en";
 const copy = (value, lang = locale()) => String(value?.[lang] ?? value?.en ?? "").replaceAll("https://rustkore.dev/mcp", new URL("/mcp", location.origin).href);
 const labels = {
-	 en: { open: "Knowledge and help", close: "Close help", search: "Search help", searchPlaceholder: "Try “heartbeat” or “lease”", categories: "Topics", results: "Matching topics", empty: "No topics match. Try another term.", back: "Back to results", copy: "Copy example", copied: "Copied", copyError: "Could not copy. Select and copy the text.", why: "About this", steps: "What to do", example: "Example", issues: "Common problems", related: "Related topics", references: "Sources checked", area: "Open related area", permalink: "Copy topic link", sourceNote: "Operational details were checked against the linked platform source. Client setup was checked against the linked official documentation; instructions are not a live connection test.", title: "Knowledge and help", intro: "Short answers for the work in this platform.", situation: "For your current page", loading: "Loading topic…", loadError: "This topic could not be loaded.", retry: "Retry", shortHelp: "Quick help", learnMore: "Open full topic", errorDetail: "Details", visitor: "You are browsing as a visitor. Sign in to see collaborator-specific reservations, submissions, and credentials.", collaborator: "Signed in as a collaborator.", noCredential: "No active MCP credential is listed. The app has not checked an agent connection.", credential: "An active MCP credential is listed; client connection has not been verified here.", reservation: "The account view lists an active reservation. This does not prove an agent is working now.", pending: "The account view lists a submission awaiting review.", approved: "The account view lists approved work that has not yet been recorded as integrated.", contextUnknown: "Account activity could not be confirmed; unavailable data is not evidence that there is no activity.", activityUnknown: "Reservation and submission details are unavailable, so this view cannot confirm whether either is present.", integrationUnknown: "Integration status could not be confirmed, so this view cannot say whether approved work remains unintegrated.", contextLoading: "Checking the existing account session…" },
-	"pt-BR": { open: "Conhecimento e ajuda", close: "Fechar ajuda", search: "Pesquisar ajuda", searchPlaceholder: "Tente “heartbeat” ou “reserva”", categories: "Assuntos", results: "Assuntos encontrados", empty: "Nenhum assunto corresponde. Tente outro termo.", back: "Voltar aos assuntos", copy: "Copiar exemplo", copied: "Copiado", copyError: "Não foi possível copiar. Selecione e copie o texto.", why: "Sobre o assunto", steps: "O que fazer", example: "Exemplo", issues: "Problemas comuns", related: "Assuntos relacionados", references: "Fontes consultadas", area: "Abrir área relacionada", permalink: "Copiar link do assunto", sourceNote: "Os detalhes operacionais foram conferidos na fonte da plataforma. As instruções dos clientes foram conferidas na documentação oficial indicada; isso não comprova uma conexão real.", title: "Conhecimento e ajuda", intro: "Explicações breves para as atividades da plataforma.", situation: "Para a página atual", loading: "Carregando assunto…", loadError: "Não foi possível carregar este assunto.", retry: "Tentar novamente", shortHelp: "Ajuda rápida", learnMore: "Abrir assunto completo", errorDetail: "Detalhes", visitor: "Você está navegando como visitante. Entre para consultar reservas, submissões e credenciais da conta.", collaborator: "Sessão de colaborador autenticada.", noCredential: "Nenhuma credencial MCP ativa consta na conta. O app não verificou a conexão de um agente.", credential: "Há uma credencial MCP ativa; a conexão do cliente não foi verificada aqui.", reservation: "A conta lista uma reserva ativa. Isso não comprova que um agente esteja trabalhando agora.", pending: "A conta lista uma submissão aguardando revisão.", approved: "A conta lista trabalho aprovado que ainda não foi registrado como integrado.", contextUnknown: "Não foi possível confirmar a atividade da conta; dados indisponíveis não comprovam ausência de atividade.", activityUnknown: "Os detalhes de reservas e submissões não estão disponíveis; esta tela não consegue confirmar se há alguma.", integrationUnknown: "Não foi possível confirmar o estado da integração; esta tela não pode afirmar se há trabalho aprovado ainda não integrado.", contextLoading: "Consultando a sessão de conta já disponível…" },
+	 en: { open: "Knowledge and help", close: "Close help", search: "Search help", searchPlaceholder: "Try “heartbeat” or “lease”", categories: "Topics", results: "Matching topics", empty: "No topics match. Try another term.", back: "Back to results", copy: "Copy example", copied: "Copied", copyError: "Could not copy. Select and copy the text.", why: "About this", steps: "What to do", example: "Example", issues: "Common problems", related: "Related topics", references: "Sources checked", area: "Open related area", permalink: "Copy topic link", sourceNote: "Operational details were checked against the linked platform source. Client setup was checked against the linked official documentation; instructions are not a live connection test.", title: "Knowledge and help", intro: "Short answers for the work in this platform.", situation: "For your current page", loading: "Loading topic…", loadError: "This topic could not be loaded.", catalogLoadError: "Help topics are temporarily unavailable. Try again or reload the page.", retry: "Retry", shortHelp: "Quick help", learnMore: "Open full topic", errorDetail: "Details", visitor: "You are browsing as a visitor. Sign in to see collaborator-specific reservations, submissions, and credentials.", collaborator: "Signed in as a collaborator.", noCredential: "No active MCP credential is listed. The app has not checked an agent connection.", credential: "An active MCP credential is listed; client connection has not been verified here.", reservation: "The account view lists an active reservation. This does not prove an agent is working now.", pending: "The account view lists a submission awaiting review.", approved: "The account view lists approved work that has not yet been recorded as integrated.", contextUnknown: "Account activity could not be confirmed; unavailable data is not evidence that there is no activity.", activityUnknown: "Reservation and submission details are unavailable, so this view cannot confirm whether either is present.", integrationUnknown: "Integration status could not be confirmed, so this view cannot say whether approved work remains unintegrated.", contextLoading: "Checking the existing account session…" },
+	"pt-BR": { open: "Conhecimento e ajuda", close: "Fechar ajuda", search: "Pesquisar ajuda", searchPlaceholder: "Tente “heartbeat” ou “reserva”", categories: "Assuntos", results: "Assuntos encontrados", empty: "Nenhum assunto corresponde. Tente outro termo.", back: "Voltar aos assuntos", copy: "Copiar exemplo", copied: "Copiado", copyError: "Não foi possível copiar. Selecione e copie o texto.", why: "Sobre o assunto", steps: "O que fazer", example: "Exemplo", issues: "Problemas comuns", related: "Assuntos relacionados", references: "Fontes consultadas", area: "Abrir área relacionada", permalink: "Copiar link do assunto", sourceNote: "Os detalhes operacionais foram conferidos na fonte da plataforma. As instruções dos clientes foram conferidas na documentação oficial indicada; isso não comprova uma conexão real.", title: "Conhecimento e ajuda", intro: "Explicações breves para as atividades da plataforma.", situation: "Para a página atual", loading: "Carregando assunto…", loadError: "Não foi possível carregar este assunto.", catalogLoadError: "Os assuntos de ajuda estão temporariamente indisponíveis. Tente novamente ou recarregue a página.", retry: "Tentar novamente", shortHelp: "Ajuda rápida", learnMore: "Abrir assunto completo", errorDetail: "Detalhes", visitor: "Você está navegando como visitante. Entre para consultar reservas, submissões e credenciais da conta.", collaborator: "Sessão de colaborador autenticada.", noCredential: "Nenhuma credencial MCP ativa consta na conta. O app não verificou a conexão de um agente.", credential: "Há uma credencial MCP ativa; a conexão do cliente não foi verificada aqui.", reservation: "A conta lista uma reserva ativa. Isso não comprova que um agente esteja trabalhando agora.", pending: "A conta lista uma submissão aguardando revisão.", approved: "A conta lista trabalho aprovado que ainda não foi registrado como integrado.", contextUnknown: "Não foi possível confirmar a atividade da conta; dados indisponíveis não comprovam ausência de atividade.", activityUnknown: "Os detalhes de reservas e submissões não estão disponíveis; esta tela não consegue confirmar se há alguma.", integrationUnknown: "Não foi possível confirmar o estado da integração; esta tela não pode afirmar se há trabalho aprovado ainda não integrado.", contextLoading: "Consultando a sessão de conta já disponível…" },
 };
 let text = labels[locale()];
+let articles = [];
+let byId = new Map();
+let categories = {};
+let domainLoaders = {};
+let searchArticles = () => [];
+let catalogStatus = "loading";
+let catalogError = null;
+let catalogLoadPromise = null;
 let selectedCategory = "";
 let selectedTopic = "";
 let selectedClientTopic = "";
@@ -157,6 +164,32 @@ function renderCategories() {
 function renderResults() {
 	// Search and navigation changes invalidate pending loads before rendering results.
 	targetLoads.get(topicView)?.invalidate();
+	if (catalogStatus !== "ready") {
+		resultsList.replaceChildren();
+		if (catalogStatus === "loading") resultsList.append(el("li", "guidance-loading", text.loading));
+		else {
+			const item = el("li", "guidance-error"), alert = el("div", "");
+			alert.setAttribute("role", "alert");
+			alert.append(el("p", "", text.catalogLoadError));
+			if (catalogError instanceof Error && catalogError.message) {
+				const details = el("details", "guidance-error-detail");
+				details.append(el("summary", "", text.errorDetail), el("code", "", catalogError.message));
+				alert.append(details);
+			}
+			const retry = el("button", "button button-quiet button-small", text.retry);
+			retry.type = "button";
+			retry.dataset.guidanceCatalogRetry = "true";
+			alert.append(retry);
+			item.append(alert);
+			resultsList.append(item);
+		}
+		resultsSection.hidden = false;
+		situationSection.hidden = false;
+		topicView.hidden = true;
+		backButton.hidden = true;
+		renderSituation();
+		return;
+	}
 	const matches = searchArticles(search.value, selectedCategory);
 	renderCategories();
 	resultsList.replaceChildren();
@@ -174,6 +207,26 @@ function renderResults() {
 	topicView.hidden = true;
 	backButton.hidden = true;
 	renderSituation();
+}
+
+async function loadCatalog() {
+	if (catalogStatus === "ready") return true;
+	if (catalogLoadPromise) return catalogLoadPromise;
+	catalogStatus = "loading";
+	catalogError = null;
+	catalogLoadPromise = import("/guidance/catalog.mjs").then((catalog) => {
+		({ articles, byId, categories, domainLoaders, searchArticles } = catalog);
+		catalogStatus = "ready";
+		installLocalizedInlineHelp();
+		refreshLabels();
+		return true;
+	}).catch((error) => {
+		catalogStatus = "error";
+		catalogError = error;
+		if (dialog.open) renderResults();
+		return false;
+	}).finally(() => { catalogLoadPromise = null; });
+	return catalogLoadPromise;
 }
 
 function renderSituation() {
@@ -562,6 +615,7 @@ document.addEventListener("click", async (event) => {
 		return;
 	}
 	if (target.dataset.guidanceResults) { selectedTopic = ""; previousTopics = []; renderResults(); return; }
+	if (target.dataset.guidanceCatalogRetry) { void loadCatalog(); return; }
 	if (target.dataset.guidanceRetry) { void showTopic(target.dataset.guidanceRetry, findGuidanceTopicContainer(target, topicView)); return; }
 	if (target.dataset.guidanceHintRetry) { void renderShortHelp(target.dataset.guidanceHintRetry, target.parentElement); return; }
 	if (target.dataset.guidanceCategory !== undefined) { selectedCategory = target.dataset.guidanceCategory; selectedTopic = ""; renderResults(); return; }
@@ -615,8 +669,12 @@ new MutationObserver(() => {
 	queueMicrotask(() => { inlineHelpRefreshQueued = false; installLocalizedInlineHelp(); });
 }).observe(document.body, { childList: true, subtree: true });
 refreshLabels();
+const catalogReady = loadCatalog();
 if (!document.querySelector("#account")) {
 	window.RustKoreUI.getSessionContext().then(({ status, session }) => updateGuidanceAccountContext(status, session));
 }
 const requestedTopic = new URL(location.href).searchParams.get("help");
-if (requestedTopic && getTopic(requestedTopic)) openPanel(requestedTopic);
+if (requestedTopic) {
+	openPanel();
+	void catalogReady.then((loaded) => { if (loaded && getTopic(requestedTopic)) void showTopic(requestedTopic, topicView); });
+}

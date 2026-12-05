@@ -97,4 +97,15 @@ describe("guidance catalog", () => {
 		expect(verification["pt-BR"]).not.toContain("status='available'");
 		expect(verification.en).not.toContain("claim_task({");
 	});
+
+	it("explains submission and reservation finalization in both locales", async () => {
+		const { topics } = await domainLoaders.collaboration();
+		const submission = topics["tasks.submission"];
+		expect(submission.steps.en.join(" ")).toContain("confirm `submit_task` succeeded");
+		expect(submission.steps.en.join(" ")).toContain("call `release_task` while the lease is active");
+		expect(submission.steps["pt-BR"].join(" ")).toContain("confirme que `submit_task` teve sucesso");
+		expect(submission.steps["pt-BR"].join(" ")).toContain("chame `release_task` enquanto a reserva estiver ativa");
+		expect(submission.pitfalls.en.join(" ")).toContain("A final status message does not submit or release a task");
+		expect(submission.pitfalls["pt-BR"].join(" ")).toContain("Uma mensagem final de status não submete nem libera uma tarefa");
+	});
 });
