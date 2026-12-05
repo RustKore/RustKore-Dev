@@ -235,13 +235,13 @@ No hook, plugin, supervisor, service, dependency or protocol change was introduc
 | `node --check` for every `public/**/*.js` and `public/**/*.mjs` file | PASS |
 | `npx wrangler deploy --dry-run` | PASS; production configuration parsed and build completed in dry-run mode; no deployment |
 | `git diff --check` | PASS |
-| GitHub CI on PR #21 | PASS; run 79 succeeded on PR head `814382d2bef40ad30e4b32dd7bcbfd94dc6cce08` before this report-only update |
-| CodeQL on PR #21 | PASS; run 55 succeeded on PR head `814382d2bef40ad30e4b32dd7bcbfd94dc6cce08` before this report-only update |
+| GitHub CI on PR #21 | PASS; run 79 succeeded on code head `814382d2bef40ad30e4b32dd7bcbfd94dc6cce08`; run 80 succeeded on report head `100bcc9ab05f12898350ace5e6af3d4399071360` |
+| CodeQL on PR #21 | PASS; run 55 succeeded on code head `814382d2bef40ad30e4b32dd7bcbfd94dc6cce08`; run 56 succeeded on report head `100bcc9ab05f12898350ace5e6af3d4399071360` |
 
-The original integration-test review thread on PR #21 remains resolved, with its preservation evidence already posted. The final CI and CodeQL results will be checked on the consolidated PR head. No ruleset, check, approval, merge, or deployment was changed.
+The original integration-test review thread on PR #21 remains resolved, with its preservation evidence already posted. Runs 80 and 56 completed successfully after the report update. No ruleset, check, approval, merge, or deployment was changed.
 
 ## Result
 
-The Roadmap CSRF defect, unknown-task-dependency handling, Guidance recovery/retry, Architecture relationship preview wording and the tablet-width header collision were reproduced, corrected and retested as recorded above. The 39 groups distribute as 36 `PASS`, 0 `FAIL`, 2 `BLOCKED` and 1 `NOT TESTED`. Platform-wide acceptance is not complete: the C-04 sustained-work criterion remains unproven because no real Codex task achieved two effective renewals during more than 10 minutes of active work; A-01 real GitHub OAuth and X-02 native 150%/200% browser zoom remain externally blocked. Other listed operations have evidence from their stated method and provenance. The code tests and CI/CodeQL runs on PR head `814382d` passed before this report-only update; new PR checks are required for the report commit. No merge or deployment is authorized by this acceptance run.
+The Roadmap CSRF defect, unknown-task-dependency handling, Guidance recovery/retry, Architecture relationship preview wording and the tablet-width header collision were reproduced, corrected and retested as recorded above. The 39 groups distribute as 36 `PASS`, 0 `FAIL`, 2 `BLOCKED` and 1 `NOT TESTED`. Platform-wide acceptance is not complete: the C-04 sustained-work criterion remains unproven because no real Codex task achieved two effective renewals during more than 10 minutes of active work; A-01 real GitHub OAuth and X-02 native 150%/200% browser zoom remain externally blocked. Other listed operations have evidence from their stated method and provenance. The code tests and CI/CodeQL runs on PR head `814382d` passed, followed by CI run 80 and CodeQL run 56 on report head `100bcc9`; the final report-only metadata edit below is also checked before delivery. No merge or deployment is authorized by this acceptance run.
 
 No unauthorized access was observed in the narrow Roadmap scenario; this is not evidence that every role boundary passes. The earlier journey report documents local collaborator fixtures and related historical checks, but it is not substituted for missing current acceptance evidence.
