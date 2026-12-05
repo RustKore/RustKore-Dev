@@ -300,8 +300,6 @@ Reviewed the complete PR diff against `e463dd748a3a686f79e237063ce9b6220d1ab6eb`
 
 | Check | Result |
 |---|---|
-| `npm ci` | PASS; lockfile install completed, 0 reported vulnerabilities |
-| `npm audit --audit-level=high` | PASS; 0 vulnerabilities |
 | `npm ci` | PASS on the PR worktree; lockfile install completed and npm reported zero vulnerabilities |
 | `npm audit --audit-level=high` | PASS; zero vulnerabilities |
 | `npm test` | PASS on the PR tree; 17 Vitest files / 226 tests plus four Node checks, including the lifecycle-delivery and cached-context regressions |
@@ -313,11 +311,11 @@ Reviewed the complete PR diff against `e463dd748a3a686f79e237063ce9b6220d1ab6eb`
 | GitHub CI on PR #21 | PASS; run 92 succeeded on code/test commit `7a512cd5509f06b7361ce560329679267d9980be`, including `npm ci`, audit, TypeScript, syntax, full tests and Wrangler dry-run |
 | CodeQL on PR #21 | PASS; run 68 succeeded on code/test commit `7a512cd5509f06b7361ce560329679267d9980be` |
 
-The original integration-test review thread on PR #21 remains resolved, with its preservation evidence already posted. The finalization code and regression commit passed CI run 92 and CodeQL run 68. This report-only follow-up records those results; the code and tests are unchanged from that checked commit. Earlier runs 83/59 and 84/60 covered the preceding code and report revisions. No ruleset, check, approval, merge, or deployment was changed.
+The original integration-test review thread on PR #21 remains resolved, with its preservation evidence already posted. The finalization code and regression commit passed CI run 92 and CodeQL run 68. Subsequent follow-up commits change only this report; the checked code and tests remain unchanged. Earlier runs 83/59 and 84/60 covered the preceding code and report revisions. No ruleset, check, approval, merge, or deployment was changed.
 
 ## Result
 
-The Roadmap CSRF defect, unknown-task-dependency handling, Guidance recovery/retry, Architecture relationship preview wording, tablet-width header collision and explicit-null MCP argument defect remain corrected and retested. The MCP finalization instructions now have one successful real Codex retest, while heartbeat maintenance during that active task remained absent. The 39 groups remain 36 `PASS`, 1 `FAIL` and 2 `BLOCKED`; the C-04 client heartbeat omission is `FAIL`, and a real Codex contribution over 10 minutes with at least two effective renewals remains `NOT TESTED`. Platform acceptance is incomplete. Real GitHub OAuth and native 150%/200% browser zoom remain externally blocked. The updated PR head still requires GitHub CI and CodeQL confirmation. No merge or deployment is authorized.
+The Roadmap CSRF defect, unknown-task-dependency handling, Guidance recovery/retry, Architecture relationship preview wording, tablet-width header collision and explicit-null MCP argument defect remain corrected and retested. The MCP finalization instructions now have one successful real Codex retest, while heartbeat maintenance during that active task remained absent. The 39 groups remain 36 `PASS`, 1 `FAIL` and 2 `BLOCKED`; the C-04 client heartbeat omission is `FAIL`, and a real Codex contribution over 10 minutes with at least two effective renewals remains `NOT TESTED`. Platform acceptance is incomplete. Real GitHub OAuth and native 150%/200% browser zoom remain externally blocked. CI and CodeQL passed on the code/test revision; subsequent commits only update this report. No merge or deployment is authorized.
 
 No unauthorized access was observed in the narrow Roadmap scenario; this is not evidence that every role boundary passes. The earlier journey report documents local collaborator fixtures and related historical checks, but it is not substituted for missing current acceptance evidence.
 
