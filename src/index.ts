@@ -462,14 +462,23 @@ async function completeDiscordLink(request: Request, env: Env) {
 		.bind(stateHash, identity.collaboratorId, identity.sessionHash, origin).first<{ flowId: string; stage: string; expiresAt: number }>();
 	if (!candidate) return redirectResult("failed");
 	if (discordFlowCookieFromRequest(request, candidate.flowId) !== state) return redirectResult("failed", candidate.flowId);
-	if (candidate.stage !== "authorize" || candidate.expiresAt <= now()) return redirectResult("failed", candidate.flowId);
+	const staleCallbackResult = (stage: string, expiresAt: number) => {
+		if (expiresAt > now() && stage === "confirm") return redirectResult("pending", candidate.flowId, false);
+		if (expiresAt > now() && stage === "exchanging") return redirectResult("failed", candidate.flowId, false);
+		return redirectResult("failed", candidate.flowId);
+	};
+	if (candidate.stage !== "authorize" || candidate.expiresAt <= now()) return staleCallbackResult(candidate.stage, candidate.expiresAt);
 	if (url.searchParams.has("error") || !url.searchParams.get("code")) {
 		await env.rustkore_db.prepare("UPDATE discord_link_flows SET stage='cancelled',code_verifier=NULL WHERE flow_id=? AND stage='authorize'").bind(candidate.flowId).run();
 		return redirectResult("cancelled", candidate.flowId);
 	}
 	const claimed = await env.rustkore_db.prepare(`UPDATE discord_link_flows SET stage='exchanging' WHERE flow_id=? AND state_hash=? AND stage='authorize' AND expires_at>unixepoch() AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND s.collaborator_id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL) RETURNING code_verifier AS codeVerifier`)
 		.bind(candidate.flowId, stateHash, identity.sessionHash, identity.collaboratorId).first<{ codeVerifier: string }>();
-	if (!claimed) return redirectResult("failed", candidate.flowId);
+	if (!claimed) {
+		const current = await env.rustkore_db.prepare("SELECT stage,expires_at AS expiresAt FROM discord_link_flows WHERE flow_id=? AND state_hash=? AND collaborator_id=? AND session_hash=? AND origin=?")
+			.bind(candidate.flowId, stateHash, identity.collaboratorId, identity.sessionHash, origin).first<{ stage: string; expiresAt: number }>();
+		return current ? staleCallbackResult(current.stage, current.expiresAt) : redirectResult("failed", candidate.flowId);
+	}
 	const failExchange = async () => {
 		await env.rustkore_db.prepare("UPDATE discord_link_flows SET stage='cancelled',code_verifier=NULL WHERE flow_id=? AND stage='exchanging'").bind(candidate.flowId).run();
 		return redirectResult("failed", candidate.flowId);

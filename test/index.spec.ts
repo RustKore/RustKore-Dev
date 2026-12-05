@@ -2764,6 +2764,40 @@ describe("RustKore coordinator and stateless MCP", () => {
 		expect(await db.prepare("SELECT 1 FROM discord_link_flows WHERE collaborator_id=?").bind(member.collaboratorId).first()).toBeNull();
 	});
 
+	it("preserves the valid flow cookie when an OAuth callback is repeated during exchange or confirmation", async () => {
+		const member = await credential("Discord repeated callback", "collaborator", "discord-repeated-callback"), session = await createWebSession(member.collaboratorId);
+		let enterLookup!: () => void, finishLookup!: (response: Response) => void, exchangeCalls = 0;
+		const lookupStarted = new Promise<void>(resolve => { enterLookup = resolve; }), lookup = new Promise<Response>(resolve => { finishLookup = resolve; });
+		const discordEnv = { ...runtimeEnv, DISCORD_OAUTH_CLIENT_ID: "client", DISCORD_OAUTH_CLIENT_SECRET: "secret", DISCORD_OAUTH_CALLBACK_URL: "https://rustkore.test/auth/discord/callback",
+			discord_api: { async fetch(request: Request) {
+				if (request.url.endsWith("/oauth2/token")) { exchangeCalls++; return Response.json({ access_token: "short-lived", token_type: "Bearer", scope: "identify" }); }
+				if (request.url.endsWith("/users/@me")) { enterLookup(); return lookup; }
+				if (request.url.endsWith("/token/revoke")) return new Response(null, { status: 204 });
+				return new Response("unexpected", { status: 404 });
+			} } };
+		const started = await webRequest("/api/me/discord/link", "POST", session, {}, discordEnv), authorize = new URL((await json<any>(started)).authorizationUrl);
+		const state = authorize.searchParams.get("state")!, flowCookie = discordFlowSetCookie(started), flowId = flowCookie.match(/^rk_discord_flow_([^=]+)=/)![1];
+		const callbackRequest = () => new Request(`https://rustkore.test/auth/discord/callback?code=same-code&state=${encodeURIComponent(state)}&iss=https%3A%2F%2Fdiscord.com`, { headers: { cookie: `${session.cookie}; ${flowCookie}` } });
+		const firstCallback = worker.fetch(callbackRequest(), discordEnv as any);
+		await lookupStarted;
+		expect(await db.prepare("SELECT stage FROM discord_link_flows WHERE flow_id=?").bind(flowId).first<any>()).toEqual({ stage: "exchanging" });
+		const duplicateWhileExchanging = await worker.fetch(callbackRequest(), discordEnv as any);
+		expect(duplicateWhileExchanging.status).toBe(303);
+		expect(duplicateWhileExchanging.headers.get("set-cookie")).toBeNull();
+		expect(exchangeCalls).toBe(1);
+		finishLookup(Response.json({ id: "424242424242424242", username: "confirmed-user", global_name: "Confirmed User", avatar: null }));
+		const completed = await firstCallback;
+		expect(completed.headers.get("location")).toContain(`discord-flow=${flowId}`);
+		expect(await db.prepare("SELECT stage FROM discord_link_flows WHERE flow_id=?").bind(flowId).first<any>()).toEqual({ stage: "confirm" });
+		const duplicateWhileConfirming = await worker.fetch(callbackRequest(), discordEnv as any);
+		expect(duplicateWhileConfirming.status).toBe(303);
+		expect(duplicateWhileConfirming.headers.get("set-cookie")).toBeNull();
+		expect(exchangeCalls).toBe(1);
+		const confirmed = await webRequest("/api/me/discord/confirm", "POST", { ...session, cookie: `${session.cookie}; ${flowCookie}` }, { flowId }, discordEnv);
+		expect(confirmed.status).toBe(200);
+		expect(await db.prepare("SELECT external_user_id AS id FROM external_identities WHERE collaborator_id=? AND provider='discord'").bind(member.collaboratorId).first<any>()).toEqual({ id: "424242424242424242" });
+	});
+
 	it("rejects incorrect, cross-session, expired, cancelled and logged-out Discord OAuth callbacks", async () => {
 		const member = await credential("Discord callback boundaries", "collaborator", "discord-callback-boundaries");
 		const session = await createWebSession(member.collaboratorId), discordCalls: string[] = [];

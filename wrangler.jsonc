@@ -16,6 +16,8 @@
 	"vars": {
 		"GITHUB_OAUTH_CLIENT_ID": "Ov23ligWeQeA1W2oSAsI",
 		"GITHUB_OAUTH_CALLBACK_URL": "https://rustkore.dev/auth/callback",
+		"DISCORD_OAUTH_CLIENT_ID": "1578814293993066649",
+		"DISCORD_OAUTH_CALLBACK_URL": "https://rustkore.dev/auth/discord/callback",
 		"GITHUB_REPOSITORY": "RustKore/RustKore",
 		"GITHUB_REPOSITORY_ID": "1472554035"
 	},
