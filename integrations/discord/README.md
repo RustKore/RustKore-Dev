@@ -106,12 +106,34 @@ The content and execution order are:
 
 The embed color `#C67446` matches the RustKore-DEV accent already used in `public/styles.css`. Welcome channel references are Discord channel mentions using their configured IDs; mention notifications remain disabled.
 
-## Verification record for this implementation
+## Validation and acceptance record
 
-- RustKore-DEV: `https://github.com/RustKore/rustkore-dev`, branch `main`, commit `e463dd748a3a686f79e237063ce9b6220d1ab6eb` inspected before implementation, observed 2026-12-05 (client date).
-- Official OpenKore research reference: `https://github.com/OpenKore/openkore`, moving branch `master`, current SHA observed 2026-12-05: `a7cfa512f7cda4d71f404ded71c9e1ccf2978a2d`. This Discord-only integration does not change RustKore core behavior and imports no OpenKore code; no OpenKore source paths or symbols were needed for this task.
-- Discord API reference checked 2026-12-05: [Message Resource](https://docs.discord.com/developers/resources/message), [Channel Resource](https://docs.discord.com/developers/resources/channel), [Guild Resource](https://docs.discord.com/developers/resources/guild), [Permissions](https://docs.discord.com/developers/topics/permissions), [Rate Limits](https://docs.discord.com/developers/topics/rate-limits).
+### Automated validation
+
+- At M1 head `ae1a94ace64e50664885253dd4c965ccf7bb5934`, `npx tsc --noEmit` passed.
+- `npm test` passed: 18 Vitest files / 228 tests, plus 6 Node tests. These tests use mocked Discord API responses; they do not contact the official server.
+- Discord API references checked 2026-12-05: [Message Resource](https://docs.discord.com/developers/resources/message), [Channel Resource](https://docs.discord.com/developers/resources/channel), [Guild Resource](https://docs.discord.com/developers/resources/guild), [Permissions](https://docs.discord.com/developers/topics/permissions), [Rate Limits](https://docs.discord.com/developers/topics/rate-limits).
+- RustKore-DEV `main` at `e463dd748a3a686f79e237063ce9b6220d1ab6eb` was inspected before implementation. The official OpenKore research reference was `master` at `a7cfa512f7cda4d71f404ded71c9e1ccf2978a2d` on 2026-12-05; no OpenKore source was imported or changed.
+
+### Operational acceptance reported by the project owner
+
+The owner reports that live Discord API authentication, guild/channel identity and permissions all passed. The authorized apply preserved the original pinned `rules` message and created the five remaining publications. A live `verify` returned six `UNCHANGED` results, and the subsequent `plan` reported no further changes.
+
+| Key | Channel | Message ID | Accepted state |
+|---|---|---:|---|
+| `rules` | `rules` | `1578854938094608458` | Preserved original; pinned; `UNCHANGED` |
+| `community_roles` | `rules` | `1578857445768298662` | Created; pinned; `UNCHANGED` |
+| `welcome` | `general` | `1578857451724345466` | Created; pinned; `UNCHANGED` |
+| `introductions` | `introductions` | `1578857456828678266` | Created; pinned; `UNCHANGED` |
+| `project_status` | `project-status` | `1578857461383954605` | Created; pinned; `UNCHANGED` |
+| `announcements` | `announcements` | `1578857467339612182` | Created; not pinned; `UNCHANGED` |
+
+This is owner-reported live operational evidence, separate from the automated, mocked test results above. No live API request or publication was performed while recording this documentation.
+
+### MCP task catalog
+
+The RustKore MCP task catalog has no Discord M1 entry. Record this as an organizational catalog-maintenance pending item; no unrelated Foundation task was reserved. Discord M2 has not started.
 
 ## Limitations
 
-The API has not been checked with the owner's token in this development session, and no real Discord message has been created. The initial live `check`, reviewed `plan`, authorized `apply` and `verify` remain operational steps for the server owner. Recovery is bounded to the latest 5,000 messages per destination channel; reaching that limit blocks automatic create/recovery.
+Recovery is bounded to the latest 5,000 messages per destination channel; reaching that limit blocks automatic create/recovery. Future content or configuration changes should be validated with `validate`, reviewed with `plan`, and confirmed through `verify` after an explicitly authorized apply.
