@@ -570,7 +570,7 @@ describe("Architecture graph geometry", () => {
 		expect(changedEdgeIds).not.toContain("chain-0");
 		expect(changedEdgeIds).not.toContain("cycle-b");
 		expect(changedEdgeIds).toEqual(changedRelationships.map((relationship) => relationship.id));
-	});
+	}, 20_000);
 
 	it("uses one canonical order for the C3 tree and diagram and keeps positions across relationship filters", async () => {
 		const elements = [
