@@ -337,6 +337,11 @@ input::placeholder, textarea::placeholder { color: #7c828a; opacity: 1; }
 .account-block, .admin-block { min-width: 0; padding: 14px; border: 1px solid var(--line); background: var(--surface); }
 .account-block h3, .admin-block h3 { margin: 0 0 8px; }
 .account-block h3:not(:first-child) { margin-top: 19px; }
+.connected-accounts { display: grid; gap: 8px; }
+.connected-accounts .button-small { min-height: 44px; }
+.connected-accounts p { margin: 0; }
+.connected-accounts #discord-pending { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.connected-accounts #discord-pending[hidden] { display: none; }
 .account-block > p, .admin-block > p { color: var(--muted); font-size: 12px; }
 .token-form { display: flex; align-items: end; gap: 9px; }
 .token-form label, .admin-task-form label, .token-form .guidance-field, .admin-task-form .guidance-field, .task-edit-form .guidance-field { display: grid; min-width: 0; flex: 1; gap: 5px; color: var(--muted); font-size: 12px; }
