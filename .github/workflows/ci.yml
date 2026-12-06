@@ -28,4 +28,6 @@ jobs:
       - run: node --check public/roadmap.js
       - run: node --check public/roadmap-visual.js
       - run: npm test
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:discord-browser
       - run: npx wrangler deploy --dry-run

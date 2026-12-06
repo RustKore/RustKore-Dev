@@ -1,0 +1,22 @@
+{
+	"$schema": "node_modules/wrangler/config-schema.json",
+	"name": "rustkore-discord-browser-unconfigured-test",
+	"main": "src/index.ts",
+	"compatibility_date": "2026-11-23",
+	"assets": {
+		"directory": "./public",
+		"binding": "ASSETS",
+		"not_found_handling": "single-page-application",
+		"run_worker_first": ["/api/*", "/auth/*", "/mcp", "/health", "/setup", "/admin/*"]
+	},
+	"vars": {
+		"GITHUB_REPOSITORY": "RustKore/RustKore",
+		"GITHUB_REPOSITORY_ID": "1472554035"
+	},
+	"d1_databases": [{
+		"binding": "rustkore_db",
+		"database_name": "rustkore-discord-browser-test",
+		"database_id": "d1a20000-0000-4000-8000-000000000024",
+		"migrations_dir": "migrations"
+	}]
+}

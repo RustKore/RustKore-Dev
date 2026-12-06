@@ -4,3 +4,6 @@ GITHUB_REPOSITORY_ID=1472554035
 GITHUB_OAUTH_CLIENT_ID=replace-with-github-oauth-client-id
 GITHUB_OAUTH_CLIENT_SECRET=replace-with-github-oauth-client-secret
 GITHUB_OAUTH_CALLBACK_URL=http://localhost:8787/auth/callback
+DISCORD_OAUTH_CLIENT_ID=replace-with-discord-oauth-client-id
+DISCORD_OAUTH_CLIENT_SECRET=replace-with-discord-oauth-client-secret
+DISCORD_OAUTH_CALLBACK_URL=http://localhost:8787/auth/discord/callback
