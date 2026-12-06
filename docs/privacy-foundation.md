@@ -1,0 +1,179 @@
+# RustKore privacy foundation: P1 delivery and P2 Discord audit
+
+**Status:** implementation and technical proposal for human review
+**Reference main:** `60b48455315159a8fdfdc2e10e77f6ca0b3888f2`
+**Proposal reference:** `2bf245d4d3c033b22713dfab9b8d71c8935e8017` on `docs/privacy-lifecycle-proposal`
+**PR #27:** remains a separate Draft; its documents were used as context and were not modified here.
+
+This delivery implements a bounded local inventory, privacy-specific JSON export and diagnostic treatment plan. It does not implement account deletion, anonymization, a public endpoint, persistent exports, an administrative panel or lifecycle migrations. A classification is a technical prompt for review, not authority to process data or a legal conclusion.
+
+## 1. Architecture delivered
+
+`src/privacy.ts` is the shared, read-only core. It uses an explicit catalog of 24 parameterized, subject-scoped D1 queries. The catalog and privacy serializers are shared by the local CLI and can be reused by future routes without copying query logic. It is not an ORM or general query layer. No query scans an entire table; categories are capped at 100 records, and selected text/snapshot fields at 16 KiB. The JSON export has an 8 MiB ceiling. Results identify source table, origin, purpose, relationship, visibility, dependencies, treatment recommendation and items requiring human review.
+
+The privacy serializer is separate from public, administrative and MCP serializers. It omits bearer credentials, token hashes, session/CSRF hashes, OAuth state and PKCE verifier. Parsed JSON fields are recursively filtered for secret-like keys. Third-party review comments and selected third-party recognition details are withheld. Text and history remain reviewable where they concern the subject, and are flagged when text, snapshots, visibility or truncation may need a person to inspect them. Administrative facts about the subject are not silently removed.
+
+`scripts/privacy-local.mjs` exposes `inventory`, `export`, `plan` and `coverage`. It invokes Wrangler with `d1 execute rustkore-db --local --json`; the command hardcodes `--local`, rejects other options (including `--remote` and arbitrary SQL), and writes reports only to a new absolute path outside the repository with owner-only permissions. It neither persists results to the project nor contains an apply operation. Error output suppresses query contents. The program is intended for synthetic/local or operator-controlled use; protect the chosen output path as personal data.
+
+```mermaid
+flowchart LR
+  CLI[Local privacy CLI] --> Core[Shared privacy core]
+  Future[Possible future authenticated route] -. reuse after separate approval .-> Core
+  Core --> Catalog[24 explicit subject-scoped queries]
+  Catalog --> DB[(D1 local or test binding)]
+  Core --> Inv[Inventory]
+  Core --> Exp[Versioned JSON export]
+  Core --> Plan[Diagnostic plan: no apply]
+  Exp --> Out[New file outside repo, mode 0600]
+```
+
+## 2. Inventory coverage
+
+| Category | How linked to the subject | Notable treatment / limitation |
+|---|---|---|
+| Profile | Direct collaborator row | Includes account/admin state; GitHub-sourced identity |
+| External identities | Direct linked provider row | Discord identity is a delete candidate; this does not prove all copies are gone |
+| External identity audit | Direct link/unlink event | Collaborator remains linkable; retention decision pending |
+| External OAuth flows | Direct transient flow rows | Secret verifier/state omitted; active-flow stage needs review |
+| Sessions | Direct web-session rows | Expiry metadata only; session/CSRF hashes omitted |
+| Agents | Direct collaborator ownership | Agent names may appear in project activity |
+| Credential metadata | Direct tokens | Scope/expiry/revocation metadata only; hashes and secrets omitted |
+| Tasks | Created by subject or assigned to their agents | Text can contain incidental personal or third-party data |
+| Task dependencies | Dependencies touching subject-linked tasks | Includes the other side's task ID only; not its private content |
+| Reservations | Lease fields on subject agents' tasks | Active leases need a supported conditional release |
+| Submissions | Subject agent's submissions | PR URLs, SHAs, GitHub identity snapshots can re-identify; bounded text |
+| Reviews authored | Reviewer ID equals subject | Comment content flagged for review |
+| Reviews on submissions | Subject agent's submission | Other reviewer's comment is withheld; decision metadata remains |
+| Integrations | Integrated by subject or submission is subject-linked | Public GitHub history/SHAs need retention review; external provider action is not presumed |
+| Activity | Subject as actor or task linked to subject | Bounded JSON; indirect matches and incidental content need review |
+| Recognition received / authored | Subject is recipient or awarder | Other person's identifying details are withheld from authored records |
+| Roadmap authorship | Subject updated/verified status, evidence or history | Evidence URLs and snapshots may identify others |
+| Release authorship | Subject changed/verified criteria or authored history | Shared evidence and historical records need review |
+| Architecture decisions | Subject author or owner | Visibility and free text are returned for review |
+| Architecture comments authored | Subject authored comments | Includes own comments even on private decisions, as subject data |
+| Architecture elements and links | Subject created/updated elements or authored relationships/work links | Shared descriptions and linked tasks may contain third-party content |
+| Architecture history | Subject actor or subject-owned entity snapshots | Old identifiers may be duplicated in snapshots; bounded and flagged |
+| Project context | Subject was updater | Shared text may contain information about other contributors |
+
+This is an executable, indexed relationship inventory, not proof that every datum about a person has been found. Uncovered or only partially discoverable information includes incidental mentions in other users' text, indirect snapshots outside indexed ownership relationships, GitHub and Discord provider copies, email, Cloudflare logs, backups, local exports, caches, and operator-held records. Human/provider review is required for those sources. Retention periods are not defined by this implementation.
+
+## 3. Export and treatment plan examples
+
+Example synthetic export envelope (illustrative identifiers and values only; no real records):
+
+```json
+{
+  "schemaVersion": "rustkore.privacy-export.v1",
+  "generatedAt": "2026-12-06T12:00:00.000Z",
+  "subject": { "collaboratorId": "synthetic-collaborator-id", "githubLogin": "synthetic-login" },
+  "categories": [
+    {
+      "category": "external-identities",
+      "source": "external_identities",
+      "origin": "Discord OAuth and RustKore linking flow",
+      "purpose": "Optional linked provider identity",
+      "visibility": "restricted account",
+      "treatment": "DELETE CANDIDATE",
+      "dependencies": ["provider unlink", "account_identity_audit"],
+      "records": [{ "provider": "discord", "externalUserId": "synthetic-discord-id", "username": "synthetic-user" }],
+      "truncated": false
+    }
+  ],
+  "limitations": ["…"],
+  "complete": true,
+  "humanReviewRequired": true,
+  "humanReviewCategories": ["external-identities", "architecture-history"]
+}
+```
+
+`complete: true` means only that the bounded result did not exceed its configured row/text limits. It does not mean that every external, incidental or legal record is included. The `plan` result emits one operation recommendation per discovered record, with dependency, visibility, impact, re-identification risk and human-review flag. It always declares `diagnosticOnly: true` and `applyAvailable: false`. Recommendations use `DELETE CANDIDATE`, `REDACTION CANDIDATE`, `RETENTION REVIEW`, `EXTERNAL PROVIDER ACTION`, `MANUAL CONTENT REVIEW`, `NO ACTION REQUIRED` or `UNRESOLVED`. In particular, GitHub-linked contribution history is classified for retention review; the diagnostic does not claim it can delete provider or public repository copies.
+
+## 4. Tests and local verification
+
+Fixtures are synthetic and cover a suspended/privileged collaborator; multiple agents; linked Discord identity and cancelled OAuth flow; active reservation; accepted submission and integration; own and third-party reviews; public GitHub references; activity JSON containing secret-like keys; recognition; roadmap/release history; private architecture decisions, comments and snapshots; and a third party's private content.
+
+Tests assert category coverage, direct/indirect linkage, collaborator isolation, omission of credentials and hashes, filtering of nested JSON secrets, withholding of private third-party review content, bounded categories, a 105-row synthetic volume capped at 100, truncation of a text field larger than 16 KiB, export version/limits, plan-only behavior and no writes during inventory/export/plan. The Discord unlink behavior is covered by existing Worker/D1 tests described in section 8.
+
+Local checks performed on the isolated worktree:
+
+- `npm ci` — completed; lockfile unchanged. npm reported 0 vulnerabilities. Install scripts for `esbuild`, `fsevents` and `workerd` were deferred by npm policy; TypeScript and test commands nevertheless ran.
+- `npx tsc --noEmit` — passed.
+- `npm test` — passed after all changes: 18 Vitest files, 280 tests; 19 Node tests.
+- `npx wrangler d1 migrations apply rustkore-db --local` — applied migrations 0001–0024 to this worktree's local D1 only.
+- CLI `coverage`, `inventory`, `export` and `plan` — passed against a local synthetic collaborator; coverage reported all 24 categories. Report files were created under `/tmp` with mode 0600 and are not committed. The 24-query CLI took roughly 10–15 seconds per generated report in this local run; no memory profiler was used. Per-category results are capped at 100 rows, selected text at 16 KiB per field, and total export JSON at 8 MiB.
+- `npm run test:discord-browser` — passed the fixture-backed browser flow for link, confirmation, unlink, cancel and expired/invalid confirmation using controlled Discord OAuth; no live Discord account or credentials.
+- Remote D1, production services, live Discord, and live GitHub were not used. These checks do not establish production behavior.
+
+### Local restore-procedure simulation
+
+The automated test models a single synthetic Discord identity present in a captured snapshot, absent after a simulated local treatment, then present again after reinserting the captured synthetic row to model restoration. The external evidence is held only in test memory; it is not stored in D1 or committed. A fresh inventory must rediscover the restored row and the diagnostic plan must flag it. This models reconciliation logic only; it does not invoke Cloudflare Time Travel or prove production restore behavior.
+
+Proposed future operational sequence: pause access to the restored environment; isolate it from serving traffic and external jobs; identify the restored point and later privacy actions from an independently retained, access-controlled evidence record; reconcile records using a keyed subject reference with a separately stored key; run inventory and plan against the isolated restore; apply only actions separately authorized and verified; check credentials, sessions, linked identities and derived rows; reopen only after operator review. No external evidence system or key store is selected or implemented here. Avoid permanent tombstones; proposed evidence should expire only after an approved backup/restore window and retention decision.
+
+Cloudflare documentation was reviewed for D1 recovery and Worker observability as implementation context: [D1 Time Travel and backups](https://developers.cloudflare.com/d1/best-practices/backup-and-restore/) and [Workers observability](https://developers.cloudflare.com/workers/observability/logs/). Provider backup and log behavior must be rechecked against the actual production plan/configuration before adopting a retention schedule.
+
+## 5. P2 audit: Discord unlink
+
+Code reviewed: `src/index.ts` (`startDiscordLink`, `completeDiscordLink`, `confirmDiscordLink`, `unlinkDiscord`, `cancelDiscordLink`, logout, scheduled cleanup), migrations 0023–0024, `integrations/discord/identity-linking.md`, `integrations/discord/README.md`, `integrations/discord/channels.json`, `integrations/discord/client.ts`, `integrations/discord/publish.ts`, and Discord Worker/browser tests.
+
+| Area | Current behavior evidenced in code/tests | Assessment / remaining limit |
+|---|---|---|
+| OAuth scope and token | Requests `identify`; fetches `/users/@me`; checks returned scope exactly; attempts revocation in `finally`; does not persist access token and will not offer confirmation if revoke fails | Adequate narrow scope in implementation; live Developer Portal configuration not verified in this task |
+| In-flight and stale callbacks | State is claimed conditionally `authorize → exchanging`; final transition requires still `exchanging`, valid session and unsuspended account. Unlink/logout/suspension/replacement cancels flow and clears temporary identity fields. Confirmation uses a guarded D1 batch | Existing tests cover unlink during remote lookup, logout/suspension, cross-session disconnect, duplicate and stale callbacks; no code change indicated |
+| Unlink across sessions | Explicit confirmation; conditional D1 batch deletes active Discord identity, appends audit only if deletion succeeded, and cancels active flows across all sessions. Browser cookies are cleared for flows in the current session; other sessions' cookies cannot be cleared server-side, but stale flow is invalidated in D1 | Sufficient for active identity and callbacks; clearing remote browser cookies across devices is impossible and not required for preventing relink |
+| Partial failures | Identity deletion, audit append and flow cancellation run in one D1 batch. Tests verify identity/audit atomicity on audit failure | Good transactional behavior within D1; provider-side account/session revocation is not exposed or claimed |
+| Expired/cancelled flows | Start removes expired flows; scheduled handler deletes expired flow rows every five minutes. Cancel clears verifier and profile fields; OAuth error cancels flow. Unlink cancels active flow rows | Expired/cancelled rows can remain until cleanup; row expiry is operational validity, not a documented retention guarantee |
+| Audit | Audit stores collaborator ID, provider, action and timestamp; it excludes Discord ID/name | Minimizes provider identifiers but remains directly linkable to account. No retention period is implemented or approved |
+| Logs/derived copies | No bot/message synchronization or Discord message ingestion was found in this code. Transient profile fields are stored in OAuth flow until confirmation/cancel/expiry; active external identity stores provider ID/name/avatar hash. Public contributor serializer excludes Discord identity; authenticated self profile exposes linked display fields | Does not prove absence from Cloudflare logs, backups or operator exports. Avatar hash and identity audit still need human retention review |
+| Institutional bot | Separate REST-only publisher with allowlisted institutional channels; docs report no Gateway, intents, user OAuth or message synchronization; bot permissions are read and write scopes needed for configured posts/pins | Repo config/docs do not prove current portal installation or effective production permissions; owner/operator verification required |
+
+Existing tests substantiate unlink cancellation and stale callback safety: `disconnect from another session invalidates a pending callback before it can finish`, `rejects in-flight Discord callbacks after logout or suspension`, `disconnects a pending Discord confirmation created in another session`, and `keeps Discord identity and audit writes atomic when the audit insert fails`. This is mocked/local test evidence, not live Discord verification.
+
+**P2 recommendation:** no immediate unlinking code change is evidenced as necessary. Keep account-wide deletion separate. Before broadening P2, decide retention for `account_identity_audit`, whether expired OAuth flow cleanup should run more frequently or on demand, and how production logs/backups are handled. If work is approved, limit it to unlink audit/data lifecycle and tests; do not widen OAuth scopes, add bot permissions, or synchronize messages as part of that work.
+
+## 6. Architecture and operational decisions
+
+| ID | Decision needed | Alternatives | Recommendation | Rationale | Impact | Blocking? |
+|---|---|---|---|---|---|---|
+| A1 | Shared operational core | Duplicate CLI and future route logic; generic ORM; small explicit query catalog | Keep the explicit privacy core and reuse it for later approved callers | Avoids duplicated rules without generic data abstraction | Current implementation | No for P1 |
+| A2 | External restore evidence | D1 only; approved existing operator-controlled encrypted store outside restore domain; add a provider/service | First identify whether a suitable existing controlled store exists; do not add a service until justified | D1-only evidence can be rolled back with its snapshot; no new provider is authorized | Restore readiness remains partial | Yes before production deletion workflows |
+| A3 | Account/history separation | New historical identity entity; schema-wide refactor; preserve current schema and minimize selected identity fields | Preserve schema initially; do not add permanent identifier tombstones | Current relationships already support bounded inventory and selective treatment planning | Future deletions need per-category policies | No for P1 |
+| A4 | Discord unlink | Current guarded D1 batch; replace flow; account deletion coupling | Keep current unlink behavior; treat Discord unlink independently from GitHub account/history | Existing tests evidence race safety and atomicity | Audit/backup retention decisions remain | No for this P1 |
+| A5 | User access mechanism | Manual only; local export by operator; authenticated self-service endpoint | Use local controlled export first; consider a shared core in a future authenticated route after threat-model and privacy review | No public endpoint or persistent export is needed for this foundation | Manual service still requires operator and secure delivery | No for P1 |
+| A6 | Operator independence | One operator; dual approval; add a second permanent operator | Document single-operator limits and use a second trusted reviewer for privileged/destructive actions when available; provide a logged exception if unavailable | `contact@rustkore.dev` receives messages and forwards them to the owner's personal mailbox (confirmed by project owner); this is an operational contact, not independent review | Cannot promise segregation of duties in all cases | Human decision |
+| A7 | Retention | No expiry; per-category approved schedule; generic statutory period | Decide by category and provider after legal/operational review; do not infer periods from expiry fields | Functional expiry is not retention | May require cleanup and restore procedures | Yes for definitive policy |
+
+## 7. Legal and operational decisions reserved for humans
+
+| ID | Decision | Alternatives / question | Technical recommendation | Why reserved | Blocks definitive Privacy Policy? |
+|---|---|---|---|---|---|
+| L1 | Controller identity | Individual, organization or other legally determined controller | Identify and approve the responsible legal entity/person before publication | Not inferable from code | Yes |
+| L2 | Request owner and contact process | Owner-only; named delegate; independent reviewer | Assign responsible operator and backup, define secure identity verification and response tracking | Contact forwarding to a personal mailbox is confirmed, but staffing and controls are not established here | Yes for effective requests |
+| L3 | Legal bases and purposes | Determine basis per processing category | Map purposes in inventory, then obtain legal review for bases | Technical purpose strings are not legal bases | Yes |
+| L4 | Retention and exceptions | Per-category schedule, justified exceptions, provider windows | Approve durations and deletion/backup behavior for every category | No durations are assumed by code | Yes |
+| L5 | Discord processing | Scope of identity data, unlink effects, logs/backups and provider obligations | Keep data use limited to linking; do not claim complete deletion from unlink alone | Portal and production configuration not verified | Yes for accurate Discord statements |
+| L6 | Logs, backups and international transfers | Provider plans/configuration and transfer arrangements | Verify actual Cloudflare/email/GitHub/Discord settings and document them | Environment-specific | Yes |
+| L7 | Legal document approval and effective date | Approve revised content and date | Leave effective date unset until approval | Requires project/legal approval | Yes |
+
+No legal basis, retention period, controller, certification, processing location, anonymization guarantee or compliance status is determined by this document.
+
+## 8. Incremental milestones
+
+| Milestone | Objective and scope | Likely files / schema | Security, acceptance and tests | Rollback / dependencies | Relative complexity |
+|---|---|---|---|---|---|
+| P1 Foundation (this delivery) | Bounded inventory, versioned export, diagnostic plan, local-only CLI, P2 unlink audit | `src/privacy.ts`, `scripts/privacy-local.mjs`, tests, `package.json`, this doc; no migration | Synthetic-only tests; no secrets exported; queries bounded; CLI rejects remote/apply options; no mutation | Revert branch; no schema rollback needed | Medium |
+| P2 Discord lifecycle (proposed) | Decide and implement any approved audit/expired-flow retention adjustment | `src/index.ts`, tests, possibly forward migration only if evidence requires it | Race/failure tests; no expanded scopes; document backup/log limits; retain unlink independent from account deletion | Revert Worker code; any schema change needs forward-compatible rollback plan; depends on L5/L6 | Low–medium |
+| P3 authenticated self-service export (future) | Reuse core behind Account route and safe delivery/download | Account UI, route, localization; schema likely unnecessary | Session/CSRF/rate/size controls; tests for privacy isolation and response caching; never store export | Revert route/UI; depends on secure recovery for locked-out users and human policy | Medium |
+| P4 treatment execution (future, separately approved) | Per-category authorized correction/deletion/redaction with lifecycle guards | Selected mutation sites; migrations only if justified | Concurrency guards at write points, idempotency, verification, restore reconciliation, operator audit; no blanket cascade | Must include forward recovery plan; requires A2 and approved legal decisions | High |
+
+P1 is a technical foundation, not a prerequisite to resolving every legal publication question. A definitive Privacy Policy remains blocked on L1–L7 where applicable. No milestone here authorizes account deletion, anonymizing technical history or production changes.
+
+## 9. Limitations and next review
+
+- The inventory follows explicit indexed relationships and bounded selected content; it cannot find every incidental identity mention or provider-held copy.
+- Export completeness is scoped to the catalog and configured bounds. A successful JSON file is not a verified response to a particular legal request until a reviewer checks scope and delivery.
+- CLI requires a local database initialized with repository migrations and a valid collaborator reference. The worktree used a synthetic fixture only.
+- `privacy:local` makes one local Wrangler subprocess per query. This is deliberately simple but slower than an adapter within the Worker test harness.
+- Output access, secure transmission, deletion after delivery, subject identity verification and case records remain operator procedures to be approved.
+- The restore simulation is synthetic and local. No actual backup restore or provider-level retention behavior was tested.
+- The account-wide deletion, correction workflow, historical redaction, retention cleanup and administrative lifecycle controls remain unimplemented.
