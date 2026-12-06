@@ -1,0 +1,193 @@
+import { PRIVACY_REQUIRED_CATEGORIES } from "./privacy-coverage.ts";
+import { buildPrivacyInventory, validatePrivacyCoverage } from "./privacy.ts";
+
+export type PrivacyTreatmentDisposition =
+	| "DELETE LOCAL CREDENTIAL OR PROVIDER COPY"
+	| "PSEUDONYMIZE DIRECT ACCOUNT LABEL"
+	| "REMOVE GITHUB IDENTITY SNAPSHOT"
+	| "VERIFY CLOSED BY P3.1"
+	| "PRESERVE TECHNICAL RELATION"
+	| "RETENTION REVIEW"
+	| "MANUAL CONTENT REVIEW";
+
+export type PrivacyTreatmentPolicyEntry = {
+	disposition: PrivacyTreatmentDisposition;
+	automated: boolean;
+	humanDecisionRequired: boolean;
+	reason: string;
+};
+
+/** Treatment contract is independent from the P1 query catalog. Unlisted categories cannot be applied. */
+export const PRIVACY_TREATMENT_POLICY: Record<(typeof PRIVACY_REQUIRED_CATEGORIES)[number], PrivacyTreatmentPolicyEntry> = {
+	profile: { disposition:"PSEUDONYMIZE DIRECT ACCOUNT LABEL", automated:true, humanDecisionRequired:true, reason:"Clear provider identifiers and display name but retain the internal FK anchor and operational-closure marker; this is pseudonymization, not anonymization." },
+	"external-identities": { disposition:"DELETE LOCAL CREDENTIAL OR PROVIDER COPY", automated:true, humanDecisionRequired:false, reason:"Delete the locally stored Discord identity after account closure; this does not remove provider-side or backup copies." },
+	"external-identity-audit": { disposition:"RETENTION REVIEW", automated:false, humanDecisionRequired:true, reason:"Keep the collaborator-linked link/unlink audit until a retention purpose and period are approved." },
+	"external-oauth-flows": { disposition:"DELETE LOCAL CREDENTIAL OR PROVIDER COPY", automated:true, humanDecisionRequired:false, reason:"Delete cancelled Discord linking flows and their transient identity fields after closure." },
+	sessions: { disposition:"DELETE LOCAL CREDENTIAL OR PROVIDER COPY", automated:true, humanDecisionRequired:false, reason:"Delete web sessions after P3.1 invalidated them." },
+	agents: { disposition:"PSEUDONYMIZE DIRECT ACCOUNT LABEL", automated:true, humanDecisionRequired:true, reason:"Replace account-chosen agent names while preserving agent IDs required by technical history FKs." },
+	"credential-metadata": { disposition:"DELETE LOCAL CREDENTIAL OR PROVIDER COPY", automated:true, humanDecisionRequired:false, reason:"Delete credential rows only after the plan verifies that none remain active; hashes and metadata are not needed for access after closure." },
+	tasks: { disposition:"MANUAL CONTENT REVIEW", automated:false, humanDecisionRequired:true, reason:"Preserve tasks and references; titles and free text may identify the subject or third parties." },
+	"task-dependencies": { disposition:"PRESERVE TECHNICAL RELATION", automated:false, humanDecisionRequired:false, reason:"Keep dependency edges needed to preserve project continuity; inspect endpoint visibility through linked tasks." },
+	reservations: { disposition:"VERIFY CLOSED BY P3.1", automated:false, humanDecisionRequired:false, reason:"P3.1 must release active leases before treatment; this step refuses to proceed if one remains." },
+	submissions: { disposition:"REMOVE GITHUB IDENTITY SNAPSHOT", automated:true, humanDecisionRequired:true, reason:"Clear the explicit submitted GitHub ID/login snapshot while preserving the submission; URLs, SHAs and summary remain subject to review and re-identification risk." },
+	"reviews-authored": { disposition:"MANUAL CONTENT REVIEW", automated:false, humanDecisionRequired:true, reason:"Preserve review relations and content pending review of third-party impact and technical provenance." },
+	"reviews-on-submissions": { disposition:"MANUAL CONTENT REVIEW", automated:false, humanDecisionRequired:true, reason:"Do not modify reviews written by other people; submission linkage can expose both parties." },
+	integrations: { disposition:"RETENTION REVIEW", automated:false, humanDecisionRequired:true, reason:"Preserve release and commit provenance until purpose and treatment of direct integrator attribution are decided." },
+	"activity-authored": { disposition:"MANUAL CONTENT REVIEW", automated:false, humanDecisionRequired:true, reason:"Preserve event history; JSON may contain incidental identifiers or third-party information." },
+	"recognition-received": { disposition:"RETENTION REVIEW", automated:false, humanDecisionRequired:true, reason:"Do not remove award history or rationale without a retention and metric decision." },
+	"recognition-authored": { disposition:"RETENTION REVIEW", automated:false, humanDecisionRequired:true, reason:"Preserve awarder attribution pending a decision on administrative provenance and other people's records." },
+	"roadmap-authorship": { disposition:"MANUAL CONTENT REVIEW", automated:false, humanDecisionRequired:true, reason:"Snapshots, reasons and evidence URLs can contain personal or third-party content." },
+	"release-authorship": { disposition:"MANUAL CONTENT REVIEW", automated:false, humanDecisionRequired:true, reason:"Preserve release evidence/history pending item-level review and a retention decision." },
+	"architecture-decisions": { disposition:"MANUAL CONTENT REVIEW", automated:false, humanDecisionRequired:true, reason:"Preserve decision integrity; free text, visibility and references require review." },
+	"architecture-comments-authored": { disposition:"MANUAL CONTENT REVIEW", automated:false, humanDecisionRequired:true, reason:"Do not redact comments automatically; review visibility, third-party context and snapshots." },
+	"architecture-elements-and-links": { disposition:"MANUAL CONTENT REVIEW", automated:false, humanDecisionRequired:true, reason:"Keep structural links; review shared descriptions, evidence URLs and affected contributors." },
+	"architecture-supporting-records": { disposition:"MANUAL CONTENT REVIEW", automated:false, humanDecisionRequired:true, reason:"Preserve supporting records and review snapshots/JSON in their inherited visibility context." },
+	"architecture-history": { disposition:"MANUAL CONTENT REVIEW", automated:false, humanDecisionRequired:true, reason:"Preserve technical history; snapshots can repeat identity and third-party data." },
+	"project-context": { disposition:"MANUAL CONTENT REVIEW", automated:false, humanDecisionRequired:true, reason:"Shared context may contain incidental personal or third-party text; do not rewrite it automatically." },
+	"roadmap-linked-records": { disposition:"MANUAL CONTENT REVIEW", automated:false, humanDecisionRequired:true, reason:"Preserve shared roadmap/task links and review descriptions or imported references for incidental identity." },
+};
+
+export function validatePrivacyTreatmentCoverage() {
+	const required = [...PRIVACY_REQUIRED_CATEGORIES];
+	const implemented = Object.keys(PRIVACY_TREATMENT_POLICY);
+	const missing = required.filter((category) => !implemented.includes(category));
+	const requiredNames = new Set<string>(required);
+	const unexpected = implemented.filter((category) => !requiredNames.has(category));
+	return { valid:missing.length===0&&unexpected.length===0, required, implemented, missing, unexpected };
+}
+
+type PrivacyCountRow = { count: number };
+type PrivacySubjectRow = { githubUserId: number | null; operationallyClosedAt: number | null };
+type D1Statement = ReturnType<D1Database["prepare"]>;
+
+export type PrivacyTreatmentPlan = {
+	schemaVersion:"rustkore.privacy-treatment-plan.v1";
+	policyVersion:"p3.2-hybrid-local.v1";
+	planFingerprint:string;
+	readyForApproval:boolean;
+	alreadyTreated:boolean;
+	blockedReasons:string[];
+	actions:Array<{ category:string; disposition:PrivacyTreatmentDisposition; records:number }>;
+	protectedCategories:string[];
+	limitations:string[];
+};
+
+function scalarCount(result: PrivacyCountRow | null) { return Number(result?.count ?? 0); }
+function count(db:D1Database,sql:string,bindings:string[]) { return db.prepare(sql).bind(...bindings).first<PrivacyCountRow>(); }
+async function fingerprint(value:unknown) {
+	const digest=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(JSON.stringify(value)));
+	return [...new Uint8Array(digest)].map((byte)=>byte.toString(16).padStart(2,"0")).join("");
+}
+
+/** Read-only plan. It reuses the bounded P1 profile serializer and never returns identity values. */
+export async function buildPrivacyTreatmentPlan(db:D1Database,collaboratorId:string):Promise<PrivacyTreatmentPlan> {
+	if(typeof collaboratorId!=="string"||!collaboratorId.trim()||collaboratorId.length>128)throw new Error("Provide a valid collaborator ID.");
+	if(!validatePrivacyCoverage().valid||!validatePrivacyTreatmentCoverage().valid)throw new Error("Privacy treatment coverage is incomplete.");
+	const profile=await buildPrivacyInventory(db,collaboratorId,{mode:"inventory",category:"profile",limitPerCategory:1});
+	const profileRecord=(profile.categories[0] as {records?:Record<string,unknown>[]} | undefined)?.records?.[0];
+	if(!profileRecord)throw new Error("The collaborator profile could not be resolved.");
+	const subject=await db.prepare("SELECT github_user_id AS githubUserId,operationally_closed_at AS operationallyClosedAt FROM collaborators WHERE id=?").bind(collaboratorId).first<PrivacySubjectRow>();
+	if(!subject)throw new Error("The collaborator profile could not be resolved.");
+	const alreadyTreated=subject.operationallyClosedAt!==null&&subject.githubUserId===null;
+	const blockedReasons:string[]=[];
+	if(subject.operationallyClosedAt===null&&!alreadyTreated)blockedReasons.push("operational-closure-required");
+	if(subject.githubUserId===null&&!alreadyTreated)blockedReasons.push("github-identity-required");
+
+	const [activeCredentials,activeReservations,activeFlows,sessions,credentials,identities,flows,agents,submissionSnapshots]=await Promise.all([
+		count(db,"SELECT COUNT(*) AS count FROM tokens t WHERE (t.collaborator_id=? OR t.agent_id IN (SELECT id FROM agents WHERE collaborator_id=?)) AND t.revoked_at IS NULL AND (t.expires_at IS NULL OR t.expires_at>unixepoch())",[collaboratorId,collaboratorId]),
+		count(db,"SELECT COUNT(*) AS count FROM tasks t JOIN agents a ON a.id=t.assignee_agent_id WHERE a.collaborator_id=? AND t.status='claimed' AND t.lease_until>unixepoch()",[collaboratorId]),
+		count(db,"SELECT COUNT(*) AS count FROM discord_link_flows WHERE collaborator_id=? AND stage IN ('authorize','exchanging','confirm','consuming')",[collaboratorId]),
+		count(db,"SELECT COUNT(*) AS count FROM web_sessions WHERE collaborator_id=?",[collaboratorId]),
+		count(db,"SELECT COUNT(*) AS count FROM tokens WHERE collaborator_id=? OR agent_id IN (SELECT id FROM agents WHERE collaborator_id=?)",[collaboratorId,collaboratorId]),
+		count(db,"SELECT COUNT(*) AS count FROM external_identities WHERE collaborator_id=?",[collaboratorId]),
+		count(db,"SELECT COUNT(*) AS count FROM discord_link_flows WHERE collaborator_id=?",[collaboratorId]),
+		count(db,"SELECT COUNT(*) AS count FROM agents WHERE collaborator_id=?",[collaboratorId]),
+		count(db,"SELECT COUNT(*) AS count FROM submissions WHERE agent_id IN (SELECT id FROM agents WHERE collaborator_id=?) AND (submitted_github_user_id IS NOT NULL OR submitted_github_login IS NOT NULL)",[collaboratorId]),
+	]);
+	if(!alreadyTreated&&Number(activeCredentials?.count??0)>0)blockedReasons.push("active-credentials-remain");
+	if(!alreadyTreated&&Number(activeReservations?.count??0)>0)blockedReasons.push("active-reservations-remain");
+	if(!alreadyTreated&&Number(activeFlows?.count??0)>0)blockedReasons.push("active-discord-flows-remain");
+	const actions=[
+		{category:"profile",disposition:PRIVACY_TREATMENT_POLICY.profile.disposition,records:1},
+		{category:"external-identities",disposition:PRIVACY_TREATMENT_POLICY["external-identities"].disposition,records:scalarCount(identities)},
+		{category:"external-oauth-flows",disposition:PRIVACY_TREATMENT_POLICY["external-oauth-flows"].disposition,records:scalarCount(flows)},
+		{category:"sessions",disposition:PRIVACY_TREATMENT_POLICY.sessions.disposition,records:scalarCount(sessions)},
+		{category:"credential-metadata",disposition:PRIVACY_TREATMENT_POLICY["credential-metadata"].disposition,records:scalarCount(credentials)},
+		{category:"agents",disposition:PRIVACY_TREATMENT_POLICY.agents.disposition,records:scalarCount(agents)},
+		{category:"submissions",disposition:PRIVACY_TREATMENT_POLICY.submissions.disposition,records:scalarCount(submissionSnapshots)},
+	];
+	const protectedCategories=PRIVACY_REQUIRED_CATEGORIES.filter((category)=>PRIVACY_TREATMENT_POLICY[category].humanDecisionRequired);
+	const planFingerprint=await fingerprint({policyVersion:"p3.2-hybrid-local.v1",collaboratorId,operationallyClosedAt:subject.operationallyClosedAt,alreadyTreated,actions,blockedReasons});
+	return {
+		schemaVersion:"rustkore.privacy-treatment-plan.v1",policyVersion:"p3.2-hybrid-local.v1",planFingerprint,
+		readyForApproval:!alreadyTreated&&blockedReasons.length===0,alreadyTreated,blockedReasons,actions,protectedCategories,
+		limitations:["Technical IDs and foreign-key attribution remain; this is pseudonymization, not anonymization.","Incidental text, snapshots outside automated fields, provider copies, logs, exports and backups are not scanned or removed.","Protected categories need human retention/content decisions before any later treatment."],
+	};
+}
+
+export type PrivacyTreatmentApproval = { approved:boolean; approvedPlanFingerprint:string };
+export type PrivacyTreatmentResult = { applied:boolean; alreadyTreated:boolean; verified:boolean; categoriesChanged:string[] };
+
+const lifecycleGuard=`EXISTS(SELECT 1 FROM collaborators c WHERE c.id=? AND c.github_user_id=? AND c.operationally_closed_at=?
+	AND NOT EXISTS(SELECT 1 FROM tokens t WHERE (t.collaborator_id=c.id OR t.agent_id IN (SELECT id FROM agents WHERE collaborator_id=c.id)) AND t.revoked_at IS NULL AND (t.expires_at IS NULL OR t.expires_at>unixepoch()))
+	AND NOT EXISTS(SELECT 1 FROM tasks t JOIN agents a ON a.id=t.assignee_agent_id WHERE a.collaborator_id=c.id AND t.status='claimed' AND t.lease_until>unixepoch())
+	AND NOT EXISTS(SELECT 1 FROM discord_link_flows f WHERE f.collaborator_id=c.id AND f.stage IN ('authorize','exchanging','confirm','consuming'))) `;
+function guardBindings(collaboratorId:string,githubUserId:number,closedAt:number) { return [collaboratorId,githubUserId,closedAt]; }
+function guarded(db:D1Database,sql:string,collaboratorId:string,githubUserId:number,closedAt:number,extra:(string|number)[]=[]) {
+	return db.prepare(sql.replace("/*LIFECYCLE_GUARD*/",lifecycleGuard)).bind(...extra,...guardBindings(collaboratorId,githubUserId,closedAt));
+}
+
+/** Irreversible, local-core operation. Callers must present the exact fresh-plan fingerprint and affirmative approval. */
+export async function applyPrivacyTreatment(db:D1Database,collaboratorId:string,approval:PrivacyTreatmentApproval):Promise<PrivacyTreatmentResult> {
+	if(approval?.approved!==true||typeof approval.approvedPlanFingerprint!=="string")throw new Error("Explicit approval of the current treatment plan is required.");
+	const plan=await buildPrivacyTreatmentPlan(db,collaboratorId);
+	if(plan.alreadyTreated)return {applied:false,alreadyTreated:true,verified:(await verifyPrivacyTreatment(db,collaboratorId)).valid,categoriesChanged:[]};
+	if(!plan.readyForApproval)throw new Error("Treatment is blocked by account lifecycle prerequisites.");
+	if(approval.approvedPlanFingerprint!==plan.planFingerprint)throw new Error("Treatment approval does not match the current plan.");
+	const subject=await db.prepare("SELECT github_user_id AS githubUserId,operationally_closed_at AS operationallyClosedAt FROM collaborators WHERE id=?").bind(collaboratorId).first<PrivacySubjectRow>();
+	if(!subject||subject.githubUserId===null||subject.operationallyClosedAt===null)throw new Error("Treatment is blocked by account lifecycle prerequisites.");
+	const id=collaboratorId,githubId=subject.githubUserId,closedAt=subject.operationallyClosedAt;
+	const statements:D1Statement[]=[
+		guarded(db,"DELETE FROM web_sessions WHERE collaborator_id=? AND /*LIFECYCLE_GUARD*/",id,githubId,closedAt,[id]),
+		guarded(db,"DELETE FROM tokens WHERE (collaborator_id=? OR agent_id IN (SELECT id FROM agents WHERE collaborator_id=?)) AND /*LIFECYCLE_GUARD*/",id,githubId,closedAt,[id,id]),
+		guarded(db,"DELETE FROM external_identities WHERE collaborator_id=? AND /*LIFECYCLE_GUARD*/",id,githubId,closedAt,[id]),
+		guarded(db,"DELETE FROM discord_link_flows WHERE collaborator_id=? AND /*LIFECYCLE_GUARD*/",id,githubId,closedAt,[id]),
+		guarded(db,"UPDATE agents SET name='former-agent:'||id WHERE collaborator_id=? AND /*LIFECYCLE_GUARD*/",id,githubId,closedAt,[id]),
+		guarded(db,"UPDATE submissions SET submitted_github_user_id=NULL,submitted_github_login=NULL WHERE agent_id IN (SELECT id FROM agents WHERE collaborator_id=?) AND (submitted_github_user_id IS NOT NULL OR submitted_github_login IS NOT NULL) AND /*LIFECYCLE_GUARD*/",id,githubId,closedAt,[id]),
+		guarded(db,"UPDATE collaborators SET name='Former contributor',github_user_id=NULL,github_login=NULL,avatar_url=NULL,reviewer_enabled=0 WHERE id=? AND operationally_closed_at=? AND github_user_id=? AND /*LIFECYCLE_GUARD*/ RETURNING id",id,githubId,closedAt,[id,closedAt,githubId]),
+	];
+	let result;
+	try { result=await db.batch(statements); }
+	catch { throw new Error("Privacy treatment batch failed; no changes were committed."); }
+	if(Number(result.at(-1)?.meta?.changes??0)!==1) {
+		const current=await db.prepare("SELECT github_user_id AS githubUserId,operationally_closed_at AS operationallyClosedAt FROM collaborators WHERE id=?").bind(id).first<PrivacySubjectRow>();
+		if(current?.operationallyClosedAt!==null&&current?.githubUserId===null)return {applied:false,alreadyTreated:true,verified:(await verifyPrivacyTreatment(db,id)).valid,categoriesChanged:[]};
+		throw new Error("Privacy treatment preconditions changed; no changes were committed.");
+	}
+	const verification=await verifyPrivacyTreatment(db,id);
+	return {applied:true,alreadyTreated:false,verified:verification.valid,categoriesChanged:actionsChanged(plan)};
+}
+
+function actionsChanged(plan:PrivacyTreatmentPlan) { return plan.actions.filter((action)=>action.records>0||action.category==="profile").map((action)=>action.category); }
+
+export async function verifyPrivacyTreatment(db:D1Database,collaboratorId:string) {
+	const [profile,sessions,credentials,identities,flows,agents,snapshots]=await Promise.all([
+		db.prepare("SELECT name,github_user_id AS githubUserId,github_login AS githubLogin,avatar_url AS avatarUrl,reviewer_enabled AS reviewerEnabled,operationally_closed_at AS operationallyClosedAt FROM collaborators WHERE id=?").bind(collaboratorId).first<Record<string,unknown>>(),
+		count(db,"SELECT COUNT(*) AS count FROM web_sessions WHERE collaborator_id=?",[collaboratorId]),
+		count(db,"SELECT COUNT(*) AS count FROM tokens WHERE collaborator_id=? OR agent_id IN (SELECT id FROM agents WHERE collaborator_id=?)",[collaboratorId,collaboratorId]),
+		count(db,"SELECT COUNT(*) AS count FROM external_identities WHERE collaborator_id=?",[collaboratorId]),
+		count(db,"SELECT COUNT(*) AS count FROM discord_link_flows WHERE collaborator_id=?",[collaboratorId]),
+		db.prepare("SELECT COUNT(*) AS total,SUM(CASE WHEN name='former-agent:'||id THEN 0 ELSE 1 END) AS unredacted FROM agents WHERE collaborator_id=?").bind(collaboratorId).first<{total:number;unredacted:number}>(),
+		count(db,"SELECT COUNT(*) AS count FROM submissions WHERE agent_id IN (SELECT id FROM agents WHERE collaborator_id=?) AND (submitted_github_user_id IS NOT NULL OR submitted_github_login IS NOT NULL)",[collaboratorId]),
+	]);
+	const checks={
+		profileScrubbed:Boolean(profile&&profile.name==="Former contributor"&&profile.githubUserId===null&&profile.githubLogin===null&&profile.avatarUrl===null&&Number(profile.reviewerEnabled)===0&&profile.operationallyClosedAt!==null),
+		sessionsRemoved:scalarCount(sessions)===0,
+		credentialsRemoved:scalarCount(credentials)===0,
+		discordIdentitiesRemoved:scalarCount(identities)===0,
+		discordFlowsRemoved:scalarCount(flows)===0,
+		agentsPseudonymized:Number(agents?.unredacted??0)===0,
+		submissionIdentitySnapshotsRemoved:scalarCount(snapshots)===0,
+	};
+	return {valid:Object.values(checks).every(Boolean),checks};
+}

@@ -1896,7 +1896,7 @@ async function dashboardApi(request: Request, env: Env) {
 		if (collaboratorId === identity.collaboratorId) return json({ error: "A different administrator must authorize operational recovery" }, 409);
 		const ts = now(), eventId = id(), guard = webCommitGuard(identity), reason = body.reason.trim();
 		const result = await db.batch([
-			db.prepare(`UPDATE collaborators SET operationally_closed_at=NULL WHERE id=? AND operationally_closed_at IS NOT NULL AND ${guard.sql} RETURNING id`).bind(collaboratorId, ...guard.bindings),
+			db.prepare(`UPDATE collaborators SET operationally_closed_at=NULL WHERE id=? AND operationally_closed_at IS NOT NULL AND github_user_id IS NOT NULL AND ${guard.sql} RETURNING id`).bind(collaboratorId, ...guard.bindings),
 			db.prepare(`INSERT INTO activity(id,task_id,actor_id,action,details_json,created_at) SELECT ?,NULL,?,'collaborator.operationally_reopened',json_object('collaboratorId',?,'reason',?),? WHERE changes()=1`).bind(eventId, identity.collaboratorId, collaboratorId, reason, ts),
 		]);
 		if ((result[0].meta.changes ?? 0) !== 1) return json({ error: "Collaborator is not operationally closed or changed concurrently" }, 409);
