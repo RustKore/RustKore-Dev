@@ -1037,6 +1037,40 @@ describe("RustKore coordinator and stateless MCP", () => {
 		expect((await db.prepare("SELECT status FROM tasks WHERE id=?").bind(claim.output.task.id).first<any>()).status).toBe("claimed");
 	});
 
+	it("rechecks web and legacy MCP admin identity at the final write after delayed GitHub authorization", async () => {
+		const delayedGitHub = () => {
+			let started!: () => void, resume!: () => void;
+			const authorizationStarted = new Promise<void>((resolve) => { started = resolve; });
+			const gate = new Promise<void>((resolve) => { resume = resolve; });
+			const env = { ...runtimeEnv, github_api: { async fetch(request: Request) {
+				if (new URL(request.url).pathname === "/orgs/RustKore") { started(); await gate; }
+				return runtimeEnv.github_api.fetch(request);
+			} } };
+			return { env, authorizationStarted, resume };
+		};
+
+		const webToken = await isolatedAdminCredential("Web commit guard race"), webHash = [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(webToken)))].map(byte => byte.toString(16).padStart(2, "0")).join("");
+		const webActor = await db.prepare("SELECT collaborator_id AS id FROM tokens WHERE token_hash=?").bind(webHash).first<any>(), webSession = await createWebSession(webActor.id), webDelayed = delayedGitHub();
+		const webWrite = webRequest("/api/admin/context", "PUT", webSession, { content: "must not be committed after closure" }, webDelayed.env);
+		await webDelayed.authorizationStarted;
+		await db.prepare("UPDATE collaborators SET operationally_closed_at=unixepoch() WHERE id=?").bind(webActor.id).run();
+		webDelayed.resume();
+		const webResponse = await webWrite;
+		expect(webResponse.status).toBe(200);
+		expect((await db.prepare("SELECT content FROM project_context WHERE id='default'").first<any>())?.content).not.toBe("must not be committed after closure");
+		expect(Number((await db.prepare("SELECT COUNT(*) AS n FROM activity WHERE actor_id=? AND action='project_context.updated'").bind(webActor.id).first<any>()).n)).toBe(0);
+
+		const mcpToken = await isolatedAdminCredential("MCP commit guard race"), mcpHash = [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(mcpToken)))].map(byte => byte.toString(16).padStart(2, "0")).join("");
+		const mcpActor = await db.prepare("SELECT collaborator_id AS id FROM tokens WHERE token_hash=?").bind(mcpHash).first<any>(), mcpDelayed = delayedGitHub();
+		const mcpWrite = worker.fetch(new Request("https://rustkore.test/admin/tasks", { method: "POST", headers: { authorization: `Bearer ${mcpToken}`, "content-type": "application/json" }, body: JSON.stringify({ title: "Must not be committed after closure", description: "synthetic", acceptanceCriteria: "synthetic", priority: 10 }) }), mcpDelayed.env);
+		await mcpDelayed.authorizationStarted;
+		await db.prepare("UPDATE collaborators SET operationally_closed_at=unixepoch() WHERE id=?").bind(mcpActor.id).run();
+		mcpDelayed.resume();
+		const mcpResponse = await mcpWrite;
+		expect(mcpResponse.status).toBe(400);
+		expect(Number((await db.prepare("SELECT COUNT(*) AS n FROM tasks WHERE title='Must not be committed after closure'").first<any>()).n)).toBe(0);
+	});
+
 	it("enforces collaborator reservation limits across multiple agents and bounds heartbeat lifetime", async () => {
 		await db.prepare("UPDATE tasks SET status='open',assignee_agent_id=NULL,lease_id=NULL,lease_until=NULL,lease_started_at=NULL,lease_max_until=NULL WHERE status='claimed'").run();
 		const first = await credential("Shared reservation owner", "collaborator", "shared-agent-1"), clients = [first];
@@ -3487,6 +3521,23 @@ describe("RustKore coordinator and stateless MCP", () => {
 			expect(JSON.stringify(report)).not.toContain(fixture.sessionHash);
 			expect(JSON.stringify(report)).not.toContain(fixture.csrfHash);
 			expect(before).toEqual(after);
+		});
+
+		it("uses complete primary-key selectors for roadmap union records", async () => {
+			const fixture = await lifecycleFixture();
+			const feature = await db.prepare("SELECT id FROM roadmap_features ORDER BY id LIMIT 1").first<any>();
+			await db.batch([
+				db.prepare("INSERT INTO roadmap_feature_status(feature_id,scenario,state,updated_by,updated_at) VALUES(?,'demo','testing',?,unixepoch())").bind(feature.id, fixture.collaboratorId),
+				db.prepare("INSERT INTO roadmap_catalog_imports(catalog_hash,catalog_version,source_revision,feature_count,imported_by,imported_at) VALUES(?, '1.0.0', 'same-source-revision', 1, ?, unixepoch())").bind("a".repeat(64), fixture.collaboratorId),
+				db.prepare("INSERT INTO roadmap_catalog_imports(catalog_hash,catalog_version,source_revision,feature_count,imported_by,imported_at) VALUES(?, '1.0.1', 'same-source-revision', 1, ?, unixepoch()+1)").bind("b".repeat(64), fixture.collaboratorId),
+			]);
+			const plan = await buildPrivacyInventory(db, fixture.collaboratorId, { mode: "plan" });
+			const statuses = plan.operations.filter((item: any) => item.category === "roadmap-authorship" && item.selector.value.startsWith("status:"));
+			const imports = plan.operations.filter((item: any) => item.category === "roadmap-linked-records" && item.selector.value.startsWith("catalog-import:"));
+			expect(statuses.map((item: any) => item.selector.value)).toContain(`status:${feature.id}:actual`);
+			expect(statuses.map((item: any) => item.selector.value)).toContain(`status:${feature.id}:demo`);
+			expect(new Set(imports.map((item: any) => item.selector.value)).size).toBe(2);
+			expect(imports.map((item: any) => item.selector.value)).toEqual(expect.arrayContaining([`catalog-import:${"a".repeat(64)}`, `catalog-import:${"b".repeat(64)}`]));
 		});
 
 		it("sanitizes the initial profile and preserves only reviewed export identity fields", async () => {
