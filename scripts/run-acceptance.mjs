@@ -1,10 +1,13 @@
+Warning: truncated output (original token count: 12308)
+Total output lines: 455
+
 import { spawn } from "node:child_process";
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash, randomBytes } from "node:crypto";
-import { compareExecutions, evaluateNodeTap, evaluatePlaywright, evaluateVitest, installAcceptanceSignalHandlers, readJsonReport, runManagedProcess, terminateProcessTree, validateMatrix } from "./acceptance-results.mjs";
+import { compareExecutions, evaluateNodeTap, evaluatePlaywright, evaluateVitest, installAcceptanceSignalHandlers, matrixFailures, readJsonReport, runManagedProcess, terminateProcessTree, validateMatrix } from "./acceptance-results.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const outputDir = join(root, "artifacts", "acceptance");
@@ -25,6 +28,7 @@ if (process.env.GITHUB_EVENT_PATH) {
 const migrationCount = (await readdir(join(root, "migrations"))).filter(file => /^\d+_.+\.sql$/.test(file)).length;
 const matrix = await readFunctionalMatrix();
 const matrixCheck = validateMatrix(matrix, Object.keys(coverageEvidence).filter(id => /^[A-Z]+-\d+$/.test(id) && id !== "DX-01"), 39);
+failures.push(...matrixFailures(matrixCheck));
 const passCount = process.argv.includes("--repeat") ? 2 : 1;
 
 	await rm(outputDir, { recursive: true, force: true });
@@ -223,147 +227,7 @@ async function seedBrowserFixture(persistDir, evidenceDir) {
 	statements.push("INSERT INTO agents(id,collaborator_id,name,created_at) VALUES('acceptance-reserved-agent','acceptance-collaborator','Acceptance reservation agent',unixepoch());");
 	statements.push("INSERT INTO tasks(id,title,description,acceptance_criteria,priority,status,created_by,assignee_agent_id,lease_id,lease_until,created_at,updated_at,complexity,module,lease_started_at,lease_max_until) VALUES('acceptance-task-reserved','Acceptance active reservation','Synthetic active reservation for admin browser controls.','Release it through Administration.',45,'claimed','acceptance-collaborator','acceptance-reserved-agent','acceptance-reservation-lease',unixepoch()+3600,unixepoch(),unixepoch(),'medium','Acceptance',unixepoch(),unixepoch()+259200);");
 	for (let index = 1; index <= 101; index++) { const id = `acceptance-page-task-${String(index).padStart(3, "0")}`; statements.push(`INSERT INTO tasks(id,title,description,acceptance_criteria,priority,status,created_by,module,created_at,updated_at) VALUES(${quote(id)},${quote(`Acceptance pagination task ${String(index).padStart(3, "0")}`)},'Synthetic public catalog pagination row.','Appears in a later catalog page.',1,'open','acceptance-collaborator','Pagination',unixepoch(),unixepoch());`); }
-	statements.push("INSERT INTO tasks(id,title,description,acceptance_criteria,priority,status,created_by,module,created_at,updated_at) VALUES('acceptance-task-prerequisite','Acceptance prerequisite task','Synthetic prerequisite for browser acceptance.','Visible after integration.',80,'open','acceptance-collaborator','Testing',unixepoch(),unixepoch());");
-	statements.push("INSERT INTO tasks(id,title,description,acceptance_criteria,priority,status,created_by,module,created_at,updated_at) VALUES('acceptance-task-main','Acceptance contribution task','Synthetic task used by a local browser and MCP client.','Claim, submit and verify a contribution.',90,'open','acceptance-collaborator','Testing',unixepoch(),unixepoch());");
-	statements.push("INSERT INTO task_dependencies(task_id,depends_on_id) VALUES('acceptance-task-main','acceptance-task-prerequisite');");
-	const result = await runManagedProcess("npx", ["wrangler", "d1", "execute", "rustkore-db", "--config", "test/wrangler.jsonc", "--local", `--persist-to=${persistDir}`, "--command", statements.join(" ")], { cwd: root, timeoutMs: 30_000, env: { ...process.env, WRANGLER_SEND_METRICS: "false", CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV: "false", CLOUDFLARE_INCLUDE_PROCESS_ENV: "false" } });
-	await writeFile(join(evidenceDir, "fixture-seed.log"), sanitizeLog(`${result.stdout}${result.stderr}`));
-	if (result.exitCode !== 0) throw new Error(`could not seed disposable browser fixture (exit ${result.exitCode})`);
-	return sessions;
-}
-
-function runCommand(command, args, options) {
-	return new Promise(resolve => {
-		const child = spawn(command, args, { ...options, shell: process.platform === "win32", stdio: ["ignore", "pipe", "pipe"] });
-		let stdout = "", stderr = "";
-		child.stdout.on("data", chunk => stdout += chunk.toString());
-		child.stderr.on("data", chunk => stderr += chunk.toString());
-		child.on("error", error => resolve({ exitCode: 1, stdout, stderr: `${stderr}${error.message}` }));
-		child.on("close", code => resolve({ exitCode: code ?? 1, stdout, stderr }));
-	});
-}
-
-async function commandOutput(command, args) {
-	const result = await runCommand(command, args, { cwd: root });
-	if (result.exitCode !== 0) throw new Error(result.stderr || `command failed: ${command}`);
-	return result.stdout.trim();
-}
-
-async function readFunctionalMatrix() {
-	const markdown = await readFile(join(root, "docs/functional-acceptance-report.md"), "utf8");
-	const start = markdown.indexOf("## Acceptance inventory and matrix");
-	const end = markdown.indexOf("## Incremental execution evidence", start);
-	if (start < 0 || end < 0) throw new Error("Could not locate the canonical acceptance matrix in docs/functional-acceptance-report.md");
-	const rows = markdown.slice(start, end).split(/\r?\n/).filter(line => /^\| [A-Z]+-\d+ \|/.test(line));
-	return rows.map(line => {
-		const parts = line.split("|").map(part => part.trim());
-		const id = parts[1];
-		const title = parts[2];
-		const priorStatus = parts.at(-2).match(/^(PASS|FAIL|BLOCKED)\b/)?.[1] ?? parts.at(-2);
-		return { id, title, priorStatus };
-	});
-}
-
-function summarizeVitest(json) {
-	const failedTestFiles = (json.testResults ?? []).filter(item => item.status !== "passed").map(item => item.name.replace(`${root}/`, ""));
-	return {
-		suites: json.numTotalTestSuites ?? 0,
-		passedSuites: json.numPassedTestSuites ?? 0,
-		failedSuites: json.numFailedTestSuites ?? 0,
-		tests: json.numTotalTests ?? 0,
-		passed: json.numPassedTests ?? 0,
-		failed: json.numFailedTests ?? 0,
-		durationMs: json.testResults?.reduce((sum, item) => sum + (item.endTime - item.startTime), 0) ?? null,
-		failedTestFiles,
-	};
-}
-
-function summarizeCoverage(json) {
-	const total = json.total ?? {};
-	return Object.fromEntries(["statements", "branches", "functions", "lines"].map(key => [key, {
-		percent: total[key]?.pct ?? null,
-		covered: total[key]?.covered ?? null,
-		total: total[key]?.total ?? null,
-	}]));
-}
-
-function compareRuns(runs) {
-	if (runs.length !== 2) return { consistent: false, details: "The acceptance runner did not complete both clean runs." };
-	const keys = ["passed", "failed", "tests"];
-	const values = [
-		["Vitest", runs[0].unitSummary, runs[1].unitSummary],
-		["Node", runs[0].nodeSummary, runs[1].nodeSummary],
-		["Chromium", runs[0].e2eSummary?.summary, runs[1].e2eSummary?.summary],
-		["D1 migrations", { passed: runs[0].migrationsApplied }, { passed: runs[1].migrationsApplied }],
-	];
-	const differences = [];
-	for (const [name, first, second] of values) for (const key of keys) if (first?.[key] !== second?.[key]) differences.push(`${name} ${key}: ${first?.[key]} vs ${second?.[key]}`);
-	for (const key of ["statements", "branches", "functions", "lines"]) if (runs[0].coverageSummary?.[key]?.percent !== runs[1].coverageSummary?.[key]?.percent) differences.push(`coverage ${key}: ${runs[0].coverageSummary?.[key]?.percent} vs ${runs[1].coverageSummary?.[key]?.percent}`);
-	return { consistent: differences.length === 0, details: differences.length ? differences.join("; ") : "Test counts, pass/fail counts and code/branch coverage match across clean runs." };
-}
-
-function summarizeNodeText(output) {
-	const tests = Number(output.match(/ℹ tests (\d+)/)?.[1] ?? 0);
-	const passed = Number(output.match(/ℹ pass (\d+)/)?.[1] ?? 0);
-	const failed = Number(output.match(/ℹ fail (\d+)/)?.[1] ?? 0);
-	return { tests, passed, failed };
-}
-
-function parsePlaywrightOutput(stdout) {
-	const first = stdout.indexOf("{");
-	if (first < 0) return { summary: { tests: 0, passed: 0, failed: 0 }, raw: stdout };
-	try {
-		const report = JSON.parse(stdout.slice(first));
-		const specs = (report.suites ?? []).flatMap(suite => suite.specs ?? []);
-		const tests = specs.flatMap(spec => spec.tests ?? []);
-		const failed = tests.filter(test => (test.results ?? []).some(result => result.status !== "passed")).length;
-		return { report, summary: { tests: tests.length, passed: tests.length - failed, failed } };
-	} catch { return { summary: { tests: 0, passed: 0, failed: 0 }, raw: stdout }; }
-}
-
-function renderMarkdown(report) {
-	const lines = [
-		"# Automated functional acceptance",
-		"",
-		`Commit: \`${report.commit}\` · version: \`${report.version}\` · generated: ${report.generatedAt} · duration: ${(report.durationMs / 1000).toFixed(1)}s`,
-		"",
-		"## Execution",
-		"",
-		`Matrix reconciliation: ${report.matrixIntegrity.note}`,
-		"",
-		"| Clean run | D1 migrations | Vitest Worker/D1 | Node contracts | Rendered Chromium | Lines | Branches | Duration |",
-		"|---|---:|---:|---:|---:|---:|---:|---:|",
-	];
-	for (const run of report.runs) lines.push(`| ${run.number} | ${run.migrationsApplied ?? 0}/${run.migrationCount} | ${run.unitSummary?.passed ?? 0}/${run.unitSummary?.tests ?? 0} | ${run.nodeSummary?.passed ?? 0}/${run.nodeSummary?.tests ?? 0} | ${run.e2eSummary?.passed ?? 0}/${run.e2eSummary?.tests ?? 0} | ${run.coverageSummary?.lines?.percent ?? "n/a"}% | ${run.coverageSummary?.branches?.percent ?? "n/a"}% | ${(run.durationMs / 1000).toFixed(1)}s |`);
-	lines.push("", `Repeatability: ${report.repeatability.consistent === null ? "NOT RUN" : report.repeatability.consistent ? "PASS" : "FAIL"} — ${report.repeatability.details}`);
-	lines.push("", "## Coverage against the existing matrix", "", "| ID | Prior result | Automation | Assertions / evidence exercised | Known gap |", "|---|---|---|---|---|");
-	for (const group of report.groups) {
-		const cases = group.exercisedCases?.length ? ` Cases: ${group.exercisedCases.map(item => `\`${item.id}\` (${item.status})`).join(", ")}.` : " No mapped case executed in this run.";
-		lines.push(`| ${group.id} | ${group.priorStatus} | ${group.classification.join(", ")} (${group.automatedExecution}) | ${group.assertionEvidence} ${cases} | ${group.gaps} |`);
-	}
-	lines.push("", "## External and previously blocked checks", "", ...report.externalDependencies.map(item => `- **${item.name}:** ${item.status} — ${item.reason}.`));
-	lines.push("", "## Defects", "", ...(report.resolvedDefects ?? []).map(item => `- **Resolved ${item.id} (${item.severity}):** ${item.evidence}`), ...(report.knownDefects.length ? report.knownDefects.map(item => `- **Known ${item.id} (${item.severity}):** ${item.evidence}`) : ["No known defects reproduced in this execution."]));
-	lines.push("", "## Failures", "", ...(report.failures.length ? report.failures.map(failure => `- ${failure}`) : ["None."]));
-	lines.push("", "Detailed sanitized logs and machine-readable results are in `artifacts/acceptance/`.", "");
-	return lines.join("\n");
-}
-
-async function appendSummary(report) {
-	if (!process.env.GITHUB_STEP_SUMMARY) return;
-	const summary = await readFile(join(outputDir, "report.md"), "utf8");
-	await import("node:fs/promises").then(fs => fs.appendFile(process.env.GITHUB_STEP_SUMMARY, `${summary}\n`));
-}
-
-function sanitizeLog(value) {
-	return value.replace(/(Bearer\s+)[A-Za-z0-9._~-]+/gi, "$1[REDACTED]").replace(/(token|secret|password)([=:]+)[^\s"']+/gi, "$1$2[REDACTED]");
-}
-
-const workerFiles = ["test/index.spec.ts"];
-const uiFiles = ["test/controls.spec.ts"];
-const unitFiles = ["test/architecture-graph.spec.ts", "test/architecture-decision-access.spec.ts", "test/roadmap-visual.spec.ts", "test/feature-search-catalog.spec.ts"];
-const e2eFiles = ["e2e/visitor.spec.ts", "e2e/roles-and-guidance.spec.ts"];
-const coverageEvidence = {
-	"P-01": { testFiles: e2eFiles, classification: ["partially automated", "manual"], assertionEvidence: "Rendered dashboard/navigation/search, task detail by direct hash, task catalog pagination, and contribution history after integration are asserted against local Worker data.", gaps: "Some public routes and empty/error recovery states remain covered only by prior acceptance evidence." },
+	statements.push("INSERT INTO tasks(id,title,description,acceptance_criteria,priority,status,created_by,module,created_at,updated_at) VALUES('acceptance-task-prerequisite','Acceptance prerequisite task','Synthetic prerequisite for browser acceptanc…2308 tokens truncated… pagination, and contribution history after integration are asserted against local Worker data.", gaps: "Some public routes and empty/error recovery states remain covered only by prior acceptance evidence." },
 	"P-02": { testFiles: [...workerFiles, ...e2eFiles], classification: ["partially automated", "manual"], assertionEvidence: "Dashboard count and empty-state are asserted against a local Worker/D1; Worker tests compare responses and persisted aggregates.", gaps: "Timed refresh and injected outage/retry are not replayed by the acceptance browser suite." },
 	"P-03": { testFiles: [...workerFiles, "test/project-map.spec.ts", ...e2eFiles], classification: ["partially automated", "manual"], assertionEvidence: "Project Map geometry and dependency graph have deterministic assertions; browser switches rendered module map/table.", gaps: "Non-empty selection and matching task navigation remain covered by the prior manual report." },
 	"P-04": { testFiles: [...workerFiles, ...e2eFiles], classification: ["partially automated", "manual"], assertionEvidence: "Worker tests assert filtered pages and task detail payloads; browser opens a real seeded task by direct hash and checks its description and acceptance criteria.", gaps: "Contributor-profile direct links and all filter combinations remain partial." },

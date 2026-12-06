@@ -93,11 +93,12 @@ export function evaluatePlaywright(report, exitCode) {
 		const file = String(spec.file ?? "").replaceAll("\\", "/");
 		const results = spec.tests?.flatMap(item => item.results ?? []) ?? [];
 		let status = "not_run";
-		if (results.length) {
+		if (results.some(result => result.status === "skipped") || spec.tests?.some(item => item.expectedStatus === "skipped")) status = "skipped";
+		else if (results.length) {
 			const last = results.at(-1);
 			status = spec.ok === true ? "passed" : spec.ok === false ? "failed" : normalizeCaseStatus(last.status);
 			if (results.some(result => result.status === "timedOut" || result.status === "interrupted")) status = "interrupted";
-		} else if (spec.tests?.some(item => item.expectedStatus === "skipped")) status = "skipped";
+		}
 		cases.push({ id: `playwright:${file}::${title}`, file, title, status, attempts: results.length });
 	}
 	if (!cases.length) return missing("Playwright report contained no test cases");
@@ -124,6 +125,11 @@ export function validateMatrix(rows, mappedIds, expectedCount = 39) {
 	if (absentIds.length) issues.push(`missing baseline IDs: ${absentIds.join(", ")}`);
 	if (unknownIds.length) issues.push(`unmapped IDs: ${unknownIds.join(", ")}`);
 	return { valid: issues.length === 0, expectedCount, observedCount: ids.length, duplicateIds, absentIds, unknownIds, issues };
+}
+
+export function matrixFailures(matrixCheck) {
+	if (matrixCheck.valid) return [];
+	return matrixCheck.issues.map(issue => `functional matrix reconciliation failed: ${issue}`);
 }
 
 export function compareExecutions(first, second) {

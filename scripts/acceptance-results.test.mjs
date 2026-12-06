@@ -7,6 +7,7 @@ import {
 	evaluateNodeTap,
 	evaluatePlaywright,
 	evaluateVitest,
+	matrixFailures,
 	readJsonReport,
 	runManagedProcess,
 	validateMatrix,
@@ -74,6 +75,13 @@ describe("acceptance result interpretation fails closed", () => {
 		assert.equal(evaluatePlaywright(unrun, 0).status, "invalid");
 		const failed = structuredClone(playwrightReport); failed.suites[0].specs[0].ok = false; failed.suites[0].specs[0].tests[0].results[0].status = "failed";
 		assert.equal(evaluatePlaywright(failed, 1).status, "failed");
+		const skipped = structuredClone(playwrightReport);
+		skipped.suites[0].specs[0].ok = true;
+		skipped.suites[0].specs[0].tests[0].expectedStatus = "skipped";
+		skipped.suites[0].specs[0].tests[0].results[0].status = "skipped";
+		const skippedResult = evaluatePlaywright(skipped, 0);
+		assert.equal(skippedResult.status, "incomplete");
+		assert.equal(skippedResult.skipped, 1);
 		const expectedFailure = structuredClone(failed); expectedFailure.suites[0].specs[0].ok = true; expectedFailure.suites[0].specs[0].tests[0].expectedStatus = "failed";
 		assert.equal(evaluatePlaywright(expectedFailure, 0).status, "passed");
 	});
@@ -85,6 +93,9 @@ describe("acceptance result interpretation fails closed", () => {
 		assert.deepEqual(invalid.duplicateIds, ["P-01"]);
 		assert.deepEqual(invalid.absentIds, ["P-02"]);
 		assert.deepEqual(invalid.unknownIds, ["X-99"]);
+		assert.deepEqual(matrixFailures(valid), []);
+		assert.equal(matrixFailures(invalid).length, invalid.issues.length);
+		assert(matrixFailures(invalid).every(issue => issue.startsWith("functional matrix reconciliation failed:")));
 	});
 
 	it("repeatability compares passing case identities and outcomes, not matching failure counts", () => {
