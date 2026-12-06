@@ -60,6 +60,9 @@ type PrivacyCountRow = { count: number };
 type PrivacySubjectRow = { githubUserId: number | null; operationallyClosedAt: number | null };
 type D1Statement = ReturnType<D1Database["prepare"]>;
 type TreatmentSnapshot = Record<"profile"|"sessions"|"tokens"|"externalIdentities"|"discordFlows"|"agents"|"submissionSnapshots"|"activeReservations"|"closureCycle",string>;
+const MAX_TREATMENT_SNAPSHOT_BYTES=1_000_000;
+const MAX_TREATMENT_STATE_BYTES=4_000_000;
+const MAX_TREATMENT_CATEGORY_RECORDS=2_000;
 
 export type PrivacyTreatmentPlan = {
 	schemaVersion:"rustkore.privacy-treatment-plan.v1";
@@ -82,23 +85,30 @@ async function fingerprint(value:unknown) {
 
 const treatmentSnapshotSql:Record<keyof TreatmentSnapshot,string>={
 	profile:"SELECT json_array(id,name,github_user_id,github_login,avatar_url,reviewer_enabled,suspended_at,operationally_closed_at,created_at) AS snapshot FROM collaborators WHERE id=?",
-	sessions:"SELECT COALESCE(json_group_array(json_array(session_hash,csrf_hash,expires_at,created_at)),'[]') AS snapshot FROM (SELECT session_hash,csrf_hash,expires_at,created_at FROM web_sessions WHERE collaborator_id=? ORDER BY session_hash)",
-	tokens:"SELECT COALESCE(json_group_array(json_array(id,token_hash,role,credential_scope,collaborator_id,agent_id,created_at,revoked_at,expires_at,last_used_at,name)),'[]') AS snapshot FROM (SELECT id,token_hash,role,credential_scope,collaborator_id,agent_id,created_at,revoked_at,expires_at,last_used_at,name FROM tokens WHERE collaborator_id=? OR agent_id IN (SELECT id FROM agents WHERE collaborator_id=?) ORDER BY id)",
-	externalIdentities:"SELECT COALESCE(json_group_array(json_array(collaborator_id,provider,external_user_id,username,display_name,avatar_hash,linked_at,updated_at)),'[]') AS snapshot FROM (SELECT collaborator_id,provider,external_user_id,username,display_name,avatar_hash,linked_at,updated_at FROM external_identities WHERE collaborator_id=? ORDER BY provider)",
-	discordFlows:"SELECT COALESCE(json_group_array(json_array(state_hash,flow_id,stage,collaborator_id,session_hash,origin,code_verifier,external_user_id,username,display_name,avatar_hash,expires_at,created_at)),'[]') AS snapshot FROM (SELECT state_hash,flow_id,stage,collaborator_id,session_hash,origin,code_verifier,external_user_id,username,display_name,avatar_hash,expires_at,created_at FROM discord_link_flows WHERE collaborator_id=? ORDER BY state_hash)",
-	agents:"SELECT COALESCE(json_group_array(json_array(id,collaborator_id,name,created_at)),'[]') AS snapshot FROM (SELECT id,collaborator_id,name,created_at FROM agents WHERE collaborator_id=? ORDER BY id)",
-	submissionSnapshots:"SELECT COALESCE(json_group_array(json_array(id,status,submitted_github_user_id,submitted_github_login,has_integration)),'[]') AS snapshot FROM (SELECT s.id,s.status,s.submitted_github_user_id,s.submitted_github_login,EXISTS(SELECT 1 FROM integrations i WHERE i.submission_id=s.id) AS has_integration FROM submissions s JOIN agents a ON a.id=s.agent_id WHERE a.collaborator_id=? AND (s.submitted_github_user_id IS NOT NULL OR s.submitted_github_login IS NOT NULL) ORDER BY s.id)",
-	activeReservations:"SELECT COALESCE(json_group_array(json_array(id,status,assignee_agent_id,lease_id,lease_until,lease_started_at,lease_max_until)),'[]') AS snapshot FROM (SELECT t.id,t.status,t.assignee_agent_id,t.lease_id,t.lease_until,t.lease_started_at,t.lease_max_until FROM tasks t JOIN agents a ON a.id=t.assignee_agent_id WHERE a.collaborator_id=? AND t.status='claimed' AND t.lease_until>unixepoch() ORDER BY t.id)",
+	sessions:"SELECT COALESCE(json_group_array(json_array(session_hash,csrf_hash,expires_at,created_at)),'[]') AS snapshot FROM (SELECT session_hash,csrf_hash,expires_at,created_at FROM web_sessions WHERE collaborator_id=? ORDER BY session_hash LIMIT 2001)",
+	tokens:"SELECT COALESCE(json_group_array(json_array(id,token_hash,role,credential_scope,collaborator_id,agent_id,created_at,revoked_at,expires_at,last_used_at,name)),'[]') AS snapshot FROM (SELECT id,token_hash,role,credential_scope,collaborator_id,agent_id,created_at,revoked_at,expires_at,last_used_at,name FROM tokens WHERE collaborator_id=? OR agent_id IN (SELECT id FROM agents WHERE collaborator_id=?) ORDER BY id LIMIT 2001)",
+	externalIdentities:"SELECT COALESCE(json_group_array(json_array(collaborator_id,provider,external_user_id,username,display_name,avatar_hash,linked_at,updated_at)),'[]') AS snapshot FROM (SELECT collaborator_id,provider,external_user_id,username,display_name,avatar_hash,linked_at,updated_at FROM external_identities WHERE collaborator_id=? ORDER BY provider LIMIT 2001)",
+	discordFlows:"SELECT COALESCE(json_group_array(json_array(state_hash,flow_id,stage,collaborator_id,session_hash,origin,code_verifier,external_user_id,username,display_name,avatar_hash,expires_at,created_at)),'[]') AS snapshot FROM (SELECT state_hash,flow_id,stage,collaborator_id,session_hash,origin,code_verifier,external_user_id,username,display_name,avatar_hash,expires_at,created_at FROM discord_link_flows WHERE collaborator_id=? ORDER BY state_hash LIMIT 2001)",
+	agents:"SELECT COALESCE(json_group_array(json_array(id,collaborator_id,name,created_at)),'[]') AS snapshot FROM (SELECT id,collaborator_id,name,created_at FROM agents WHERE collaborator_id=? ORDER BY id LIMIT 2001)",
+	submissionSnapshots:"SELECT COALESCE(json_group_array(json_array(id,status,submitted_github_user_id,submitted_github_login,has_integration)),'[]') AS snapshot FROM (SELECT s.id,s.status,s.submitted_github_user_id,s.submitted_github_login,EXISTS(SELECT 1 FROM integrations i WHERE i.submission_id=s.id) AS has_integration FROM submissions s JOIN agents a ON a.id=s.agent_id WHERE a.collaborator_id=? AND (s.submitted_github_user_id IS NOT NULL OR s.submitted_github_login IS NOT NULL) ORDER BY s.id LIMIT 2001)",
+	activeReservations:"SELECT COALESCE(json_group_array(json_array(id,status,assignee_agent_id,lease_id,lease_until,lease_started_at,lease_max_until)),'[]') AS snapshot FROM (SELECT t.id,t.status,t.assignee_agent_id,t.lease_id,t.lease_until,t.lease_started_at,t.lease_max_until FROM tasks t JOIN agents a ON a.id=t.assignee_agent_id WHERE a.collaborator_id=? AND t.status='claimed' AND t.lease_until>unixepoch() ORDER BY t.id LIMIT 2001)",
 	closureCycle:"SELECT json_array(action,id) AS snapshot FROM activity WHERE action IN ('collaborator.operationally_closed','collaborator.operationally_reopened') AND json_extract(details_json,'$.collaboratorId')=? ORDER BY rowid DESC LIMIT 1",
 };
 
 async function readSnapshot(db:D1Database,collaboratorId:string):Promise<TreatmentSnapshot> {
 	const entries=await Promise.all((Object.keys(treatmentSnapshotSql) as (keyof TreatmentSnapshot)[]).map(async key=>{
 		const bindings=key==="tokens"?[collaboratorId,collaboratorId]:[collaboratorId];
-		const row=await db.prepare(treatmentSnapshotSql[key]).bind(...bindings).first<{snapshot:string}>();
+		const query=treatmentSnapshotSql[key];
+		const boundedQuery=key==="profile"||key==="closureCycle"?query:`SELECT CASE WHEN length(CAST(snapshot AS BLOB))<=${MAX_TREATMENT_SNAPSHOT_BYTES} THEN snapshot ELSE NULL END AS snapshot FROM (${query})`;
+		const row=await db.prepare(boundedQuery).bind(...bindings).first<{snapshot:string|null}>();
+		if(row?.snapshot===null)throw new Error("Privacy treatment state exceeds a supported snapshot limit; no treatment changes were made.");
 		return [key,row?.snapshot??(key==="profile"||key==="closureCycle"?"null":"[]")] as const;
 	}));
-	return Object.fromEntries(entries) as TreatmentSnapshot;
+	const snapshot=Object.fromEntries(entries) as TreatmentSnapshot;
+	const totalBytes=Object.values(snapshot).reduce((total,value)=>total+new TextEncoder().encode(value).byteLength,0);
+	if(totalBytes>MAX_TREATMENT_STATE_BYTES)throw new Error("Privacy treatment state exceeds the supported total snapshot limit; no treatment changes were made.");
+	for(const key of ["sessions","tokens","externalIdentities","discordFlows","agents","submissionSnapshots","activeReservations"] as const)if(rows(snapshot[key]).length>MAX_TREATMENT_CATEGORY_RECORDS)throw new Error("Privacy treatment category exceeds the supported record limit; no treatment changes were made.");
+	return snapshot;
 }
 function rows(snapshot:string):unknown[][] { const value=JSON.parse(snapshot); return Array.isArray(value)&&Array.isArray(value[0])?value as unknown[][]:[]; }
 
@@ -116,6 +126,7 @@ async function buildPrivacyTreatmentState(db:D1Database,collaboratorId:string):P
 	const blockedReasons:string[]=[];
 	if(subject.operationallyClosedAt===null&&!alreadyTreated)blockedReasons.push("operational-closure-required");
 	if(subject.githubUserId===null&&!alreadyTreated)blockedReasons.push("github-identity-required");
+	if(profileValues[6]!==null&&!alreadyTreated)blockedReasons.push("administrative-suspension-review");
 	if(subject.operationallyClosedAt!==null&&cycle?.[0]!=="collaborator.operationally_closed")blockedReasons.push("closure-cycle-unavailable");
 	const tokenRows=rows(snapshot.tokens),flowRows=rows(snapshot.discordFlows),submissionRows=rows(snapshot.submissionSnapshots),activeCredentials=tokenRows.filter(row=>row[7]===null&&(row[8]===null||Number(row[8])>Math.floor(Date.now()/1000))).length;
 	const activeFlows=flowRows.filter(row=>["authorize","exchanging","confirm","consuming"].includes(String(row[2]))).length;
@@ -151,8 +162,10 @@ export async function buildPrivacyTreatmentPlan(db:D1Database,collaboratorId:str
 
 export type PrivacyTreatmentApproval = { approved:boolean; approvedPlanFingerprint:string };
 export type PrivacyTreatmentResult = { applied:boolean; alreadyTreated:boolean; verified:boolean; categoriesChanged:string[] };
+export type PrivacyTreatmentCommitGuard = { sql:string; bindings:Array<string|number> };
 
 const lifecycleGuard=`EXISTS(SELECT 1 FROM collaborators c WHERE c.id=? AND c.github_user_id=? AND c.operationally_closed_at=?
+	AND c.suspended_at IS NULL
 	AND NOT EXISTS(SELECT 1 FROM tokens t WHERE (t.collaborator_id=c.id OR t.agent_id IN (SELECT id FROM agents WHERE collaborator_id=c.id)) AND t.revoked_at IS NULL AND (t.expires_at IS NULL OR t.expires_at>unixepoch()))
 	AND NOT EXISTS(SELECT 1 FROM tasks t JOIN agents a ON a.id=t.assignee_agent_id WHERE a.collaborator_id=c.id AND t.status='claimed' AND t.lease_until>unixepoch())
 	AND NOT EXISTS(SELECT 1 FROM discord_link_flows f WHERE f.collaborator_id=c.id AND f.stage IN ('authorize','exchanging','confirm','consuming'))) `;
@@ -167,7 +180,7 @@ function snapshotAssertion(db:D1Database,collaboratorId:string,key:keyof Treatme
 }
 
 /** Irreversible, local-core operation. Callers must present the exact fresh-plan fingerprint and affirmative approval. */
-export async function applyPrivacyTreatment(db:D1Database,collaboratorId:string,approval:PrivacyTreatmentApproval):Promise<PrivacyTreatmentResult> {
+export async function applyPrivacyTreatment(db:D1Database,collaboratorId:string,approval:PrivacyTreatmentApproval,commitGuard?:PrivacyTreatmentCommitGuard):Promise<PrivacyTreatmentResult> {
 	if(approval?.approved!==true||typeof approval.approvedPlanFingerprint!=="string")throw new Error("Explicit approval of the current treatment plan is required.");
 	const state=await buildPrivacyTreatmentState(db,collaboratorId),plan=state.plan;
 	if(plan.alreadyTreated)return {applied:false,alreadyTreated:true,verified:(await verifyPrivacyTreatment(db,collaboratorId)).valid,categoriesChanged:[]};
@@ -175,6 +188,8 @@ export async function applyPrivacyTreatment(db:D1Database,collaboratorId:string,
 	if(approval.approvedPlanFingerprint!==plan.planFingerprint)throw new Error("Treatment approval does not match the current plan.");
 	const id=collaboratorId,githubId=state.githubUserId,closedAt=state.closedAt;
 	const statements:D1Statement[]=(Object.keys(state.snapshot) as (keyof TreatmentSnapshot)[]).map(key=>snapshotAssertion(db,id,key,state.snapshot[key]));
+	if(commitGuard)statements.push(db.prepare(`INSERT INTO collaborators(id,name,created_at)
+		SELECT c.id,c.name,c.created_at FROM collaborators c WHERE c.id=? AND NOT (${commitGuard.sql})`).bind(id,...commitGuard.bindings));
 	statements.push(
 		guarded(db,"DELETE FROM web_sessions WHERE collaborator_id=? AND /*LIFECYCLE_GUARD*/",id,githubId,closedAt,[id]),
 		guarded(db,"DELETE FROM tokens WHERE (collaborator_id=? OR agent_id IN (SELECT id FROM agents WHERE collaborator_id=?)) AND /*LIFECYCLE_GUARD*/",id,githubId,closedAt,[id,id]),

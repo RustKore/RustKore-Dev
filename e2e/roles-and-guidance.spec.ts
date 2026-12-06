@@ -167,6 +167,16 @@ test("maintainer creates a task while release manager keeps maintainer controls 
 	await administratorPage.locator("#admin-nav").click();
 	await expect(administratorPage.locator("#administration")).toBeVisible();
 	expect(await administratorPage.evaluate(async () => (await fetch("/api/admin/submissions", { cache: "no-store" })).status)).toBe(200);
+	await administratorPage.locator("#admin-tab-collaborators").click();
+	const privacyRow=administratorPage.locator("#admin-collaborators .collaborator-admin-row").first();await expect(privacyRow).toBeVisible();
+	await privacyRow.getByRole("button",{name:"Privacy workflow"}).click();
+	const privacyDialog=administratorPage.locator("#privacy-dialog");await expect(privacyDialog).toBeVisible();
+	const inventoryButton=privacyDialog.getByRole("button",{name:"Build inventory"});await expect(inventoryButton).toBeDisabled();
+	await privacyDialog.getByLabel("Non-identifying case reference").fill("UI-CASE-12345");
+	await privacyDialog.getByRole("checkbox").check();await expect(inventoryButton).toBeEnabled();
+	const inventoryResponse=administratorPage.waitForResponse(response=>response.url().includes("/privacy/inventory")&&response.request().method()==="GET");
+	await inventoryButton.click();expect((await inventoryResponse).ok()).toBeTruthy();await expect(privacyDialog.locator(".privacy-output")).toContainText("rustkore.privacy-inventory.v2");
+	await administratorPage.locator("#privacy-dialog-close").click();
 });
 
 test("Roadmap search and Architecture C1/C2/C3 navigation retain real catalog data", async ({ page }) => {

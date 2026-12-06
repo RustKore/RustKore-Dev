@@ -6,6 +6,8 @@ type Env = { rustkore_db: D1Database; ASSETS?: { fetch(request: Request): Promis
 type Identity = { id: string; role: Role; credentialScope: CredentialScope; collaboratorId: string; agentId: string | null; name: string; githubUserId: number; githubLogin: string; expiresAt: number | null };
 type WebIdentity = { collaboratorId: string; githubUserId: number; githubLogin: string; name: string; avatarUrl: string | null; sessionHash: string };
 import { architectureApi } from "./architecture.js";
+import { buildPrivacyInventory } from "./privacy.js";
+import { applyPrivacyTreatment, buildPrivacyTreatmentPlan, verifyPrivacyTreatment } from "./privacy-treatment.js";
 
 const DEFAULT_HEARTBEAT_SECONDS = 120;
 const DEFAULT_LEASE_SECONDS = 600;
@@ -1862,6 +1864,25 @@ async function dashboardApi(request: Request, env: Env) {
 			.bind(cursor ? 1 : null, cursor?.login ?? "", cursor?.login ?? "", cursor?.id ?? "", limit + 1).all<any>();
 		const hasMore = rows.results.length > limit, page = rows.results.slice(0, limit), last = page.at(-1);
 		return json({ collaborators: page.map((person: any) => { try { return { ...person, recognitions: JSON.parse(person.recognitionsJson ?? "[]") }; } catch { return { ...person, recognitions: [] }; } }), nextCursor: hasMore && last ? btoa(JSON.stringify({ login: last.login, id: last.id })) : null });
+	}
+	const privacyMatch=path.match(/^\/api\/admin\/collaborators\/([^/]+)\/privacy\/(inventory|export|plan|apply|verify)$/);
+	if(privacyMatch) {
+		const collaboratorId=decodeURIComponent(privacyMatch[1]), operation=privacyMatch[2];
+		try {
+			const category=url.searchParams.get("category")??undefined,offsetText=url.searchParams.get("offset")??"0",offset=Number(offsetText);
+			if(!/^\d+$/.test(offsetText)||!Number.isSafeInteger(offset)||offset>1_000_000)return json({error:"Provide a valid bounded page offset"},400,{"cache-control":"no-store"});
+			if(operation==="inventory"&&request.method==="GET")return json(await buildPrivacyInventory(db,collaboratorId,{mode:"inventory",limitPerCategory:25,...(category?{category}:{}),offsetPerCategory:offset}),200,{"cache-control":"no-store"});
+			if(operation==="export"&&request.method==="GET")return json(await buildPrivacyInventory(db,collaboratorId,{mode:"export",limitPerCategory:25,...(category?{category}:{}),offsetPerCategory:offset}),200,{"cache-control":"no-store","content-disposition":"attachment; filename=rustkore-privacy-export-candidate.json"});
+			if(operation==="plan"&&request.method==="GET")return json(await buildPrivacyTreatmentPlan(db,collaboratorId),200,{"cache-control":"no-store"});
+			if(operation==="verify"&&request.method==="GET")return json(await verifyPrivacyTreatment(db,collaboratorId),200,{"cache-control":"no-store"});
+			if(operation==="apply"&&request.method==="POST") {
+				const body=await request.json<any>();
+				if(Object.keys(body??{}).some(key=>!["approved","approvedPlanFingerprint","caseReference"].includes(key))||body?.approved!==true||typeof body?.approvedPlanFingerprint!=="string"||!/^[A-Z0-9][A-Z0-9._/-]{5,63}$/.test(String(body?.caseReference??"")))return json({error:"Explicit approval, current plan fingerprint, and a non-identifying case reference are required"},400,{"cache-control":"no-store"});
+				const result=await applyPrivacyTreatment(db,collaboratorId,{approved:true,approvedPlanFingerprint:body.approvedPlanFingerprint},webCommitGuard(identity));
+				return json(result,200,{"cache-control":"no-store"});
+			}
+		} catch(error) { return json({error:error instanceof Error?error.message:"Privacy operation could not be completed"},409,{"cache-control":"no-store"}); }
+		return json({error:"Method not allowed"},405,{allow:"GET, POST","cache-control":"no-store"});
 	}
 	const operationalClosureMatch = path.match(/^\/api\/admin\/collaborators\/([^/]+)\/operational-closure$/);
 	if (operationalClosureMatch && request.method === "POST") {
