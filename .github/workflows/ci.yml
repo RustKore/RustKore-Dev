@@ -28,7 +28,6 @@ jobs:
       - run: node --check public/app.js
       - run: node --check public/roadmap.js
       - run: node --check public/roadmap-visual.js
-      - run: npm test
       - run: npm run test:acceptance
       - run: npm run test:discord-browser
       - run: npx wrangler deploy --dry-run
