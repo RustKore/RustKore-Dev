@@ -4,6 +4,7 @@ const identities = {
 	"acceptance-release": { id: 1003, login: "acceptance-release", team: "Release Managers" },
 	"acceptance-architecture-reviewer": { id: 1004, login: "acceptance-architecture-reviewer", team: "Maintainers" },
 	"acceptance-administrator": { id: 1005, login: "acceptance-administrator", team: null, orgAdmin: true },
+	"p3-2-returning-contributor": { id: 99999001, login: "p3-2-returning-contributor", team: null, orgAdmin: false },
 } as const;
 
 type GitHubFixtureEnv = {
