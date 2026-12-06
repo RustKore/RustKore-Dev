@@ -26,6 +26,7 @@ import architectureContextOwnershipMigration from "../migrations/0021_architectu
 import architectureHistoryVisibilityMigration from "../migrations/0022_architecture_history_visibility.sql?raw";
 import discordIdentityLinkingMigration from "../migrations/0023_discord_identity_linking.sql?raw";
 import discordFlowLifecycleMigration from "../migrations/0024_discord_flow_lifecycle.sql?raw";
+import accountOperationalClosureMigration from "../migrations/0025_account_operational_closure.sql?raw";
 import { hasPublicTranslation, translatePublicContent } from "../public/content-i18n.js";
 import roadmapCatalogFixture from "./fixtures/feature-roadmap-import.json";
 import roadmapMigrationReference from "./fixtures/feature-roadmap-migration-reference.json";
@@ -320,6 +321,7 @@ beforeAll(async () => {
 	]);
 	await applyD1Migrations(db, [{ name: "0023_discord_identity_linking.sql", queries: migrationQueries(discordIdentityLinkingMigration) }]);
 	await applyD1Migrations(db, [{ name: "0024_discord_flow_lifecycle.sql", queries: migrationQueries(discordFlowLifecycleMigration) }]);
+	await applyD1Migrations(db, [{ name: "0025_account_operational_closure.sql", queries: migrationQueries(accountOperationalClosureMigration) }]);
 	const collaboratorId = crypto.randomUUID(), tokenId = crypto.randomUUID();
 	adminToken = `local-admin-token-${crypto.randomUUID()}`;
 	const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(adminToken));
@@ -801,10 +803,10 @@ describe("RustKore coordinator and stateless MCP", () => {
 	});
 
 	it("rechecks revocation, suspension and administrative release after asynchronous GitHub validation", async () => {
-		const submitAfter = async (label: string, intervene: (target: any, taskId: string, leaseId: string, session: { cookie: string; csrf: string }) => Promise<void>) => {
+		const submitAfter = async (label: string, intervene: (target: any, taskId: string, leaseId: string, session: { cookie: string; csrf: string }) => Promise<void>, createTask?: (target: any, title: string) => Promise<any>) => {
 			await db.prepare("UPDATE tasks SET status='accepted',assignee_agent_id=NULL,lease_id=NULL,lease_until=NULL,lease_started_at=NULL,lease_max_until=NULL WHERE status IN ('open','claimed')").run();
 			const target = await credential(`${label} target`, "collaborator", `${label}-agent`), session = await createWebSession(target.collaboratorId);
-			const task = await addTask(`${label} race`, 100), claim = await tool(target.token, "claim_task");
+			const task = createTask ? await createTask(target, `${label} race`) : await addTask(`${label} race`, 100), claim = await tool(target.token, "claim_task");
 			let started!: () => void, resume!: () => void;
 			const upstreamStarted = new Promise<void>((resolve) => { started = resolve; }), upstreamGate = new Promise<void>((resolve) => { resume = resolve; });
 			const delayedEnv = { ...runtimeEnv, github_api: { async fetch(request: Request) {
@@ -825,6 +827,14 @@ describe("RustKore coordinator and stateless MCP", () => {
 		await submitAfter("suspend", async (target, _taskId, _leaseId, _session) => {
 			const ownerId = (await db.prepare("SELECT id FROM collaborators WHERE github_user_id=99999").first<any>()).id, ownerSession = await createWebSession(ownerId);
 			expect((await webRequest(`/api/admin/collaborators/${target.collaboratorId}`, "PATCH", ownerSession, { suspended: true, reason: "Asynchronous validation race fixture" })).status).toBe(200);
+		});
+		await submitAfter("operational-close", async (target) => {
+			const ownerId = (await db.prepare("SELECT id FROM collaborators WHERE github_user_id=99999").first<any>()).id, ownerSession = await createWebSession(ownerId);
+			expect((await webRequest(`/api/admin/collaborators/${target.collaboratorId}/operational-closure`, "POST", ownerSession, { reason: "Asynchronous validation closure fixture" })).status).toBe(200);
+		}, async (target, title) => {
+			const taskId = crypto.randomUUID();
+			await db.prepare("INSERT INTO tasks(id,title,description,acceptance_criteria,priority,created_by,created_at,updated_at) VALUES(?,?,?,'Synthetic acceptance',100,?,unixepoch(),unixepoch())").bind(taskId, title, `Synthetic race fixture ${title}`, target.collaboratorId).run();
+			return { id: taskId };
 		});
 		await submitAfter("admin-release", async (target, taskId) => {
 			const maintainer = await credential("Async release maintainer", "reviewer"), maintainerSession = await createWebSession(maintainer.collaboratorId);
@@ -958,6 +968,73 @@ describe("RustKore coordinator and stateless MCP", () => {
 		const restore = await webRequest(`/api/admin/collaborators/${suspensionTarget.collaboratorId}`, "PATCH", adminSession, { suspended: false, reason: "Manual restoration for lifecycle test" });
 		expect(restore.status).toBe(200);
 		expect((await rpc(suspensionTarget.token, "tools/list")).response.status).toBe(401);
+	});
+
+	it("operationally closes a synthetic account atomically while preserving linked identity and technical history", async () => {
+		const target = await credential("Operational closure target", "collaborator", "closure-agent"), targetSession = await createWebSession(target.collaboratorId), secondSession = await createWebSession(target.collaboratorId);
+		const ownerId = (await db.prepare("SELECT id FROM collaborators WHERE github_user_id=99999").first<any>()).id, ownerSession = await createWebSession(ownerId);
+		const secondAgentId = crypto.randomUUID(), secondTokenId = crypto.randomUUID(), secondToken = `local-agent-token-${crypto.randomUUID()}`;
+		const secondTokenHash = [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(secondToken)))].map(byte => byte.toString(16).padStart(2, "0")).join("");
+		await db.batch([
+			db.prepare("INSERT INTO agents(id,collaborator_id,name,created_at) VALUES(?,?,?,unixepoch())").bind(secondAgentId, target.collaboratorId, "closure-second-agent"),
+			db.prepare("INSERT INTO tokens(id,token_hash,role,credential_scope,collaborator_id,agent_id,created_at) VALUES(?,?,'collaborator','collaborate',?,?,unixepoch())").bind(secondTokenId, secondTokenHash, target.collaboratorId, secondAgentId),
+		]);
+		const firstTaskRecordId = crypto.randomUUID(), secondTaskRecordId = crypto.randomUUID();
+		await db.batch([
+			db.prepare("INSERT INTO tasks(id,title,description,acceptance_criteria,priority,created_by,created_at,updated_at) VALUES(?,'Operational closure reservation one','Synthetic closure test','Synthetic acceptance',100,?,unixepoch(),unixepoch())").bind(firstTaskRecordId, target.collaboratorId),
+			db.prepare("INSERT INTO tasks(id,title,description,acceptance_criteria,priority,created_by,created_at,updated_at) VALUES(?,'Operational closure reservation two','Synthetic closure test','Synthetic acceptance',99,?,unixepoch(),unixepoch())").bind(secondTaskRecordId, target.collaboratorId),
+		]);
+		const claim = await tool(target.token, "claim_task"), secondClaim = await tool(secondToken, "claim_task"), taskId = claim.output.task.id, secondTaskId = secondClaim.output.task.id;
+		const beforeInventory = await buildPrivacyInventory(db, target.collaboratorId, { mode: "inventory", category: "profile" });
+		expect(beforeInventory.categories[0].records[0].operationallyClosedAt).toBeNull();
+		const historyId = await insertActivity(target.collaboratorId, "task.integrated", { synthetic: true });
+		const discordId = "12345678901234567", flowId = crypto.randomUUID().replaceAll("-", "");
+		await db.batch([
+			db.prepare("INSERT INTO external_identities(collaborator_id,provider,external_user_id,username,display_name,avatar_hash,linked_at,updated_at) VALUES(?,'discord',?,'synthetic-discord','Synthetic Discord',NULL,unixepoch(),unixepoch())").bind(target.collaboratorId, discordId),
+			db.prepare("INSERT INTO discord_link_flows(state_hash,flow_id,stage,collaborator_id,session_hash,origin,code_verifier,expires_at,created_at) VALUES(? ,?,'authorize',?, ?, 'https://rustkore.test','synthetic-verifier',unixepoch()+300,unixepoch())").bind(`state-${flowId}`, flowId, target.collaboratorId, "synthetic-session-hash"),
+		]);
+		const closed = await webRequest(`/api/admin/collaborators/${target.collaboratorId}/operational-closure`, "POST", ownerSession, { reason: "Synthetic account closure test" });
+		expect(closed.status, await closed.clone().text()).toBe(200);
+		expect(await json<any>(closed)).toMatchObject({ closed: true, historyPreserved: true, irreversibleDataTreatment: false, sessionsInvalidated: 2, reservationsReleased: 2, discordFlowsCancelled: 1 });
+		expect((await rpc(target.token, "tools/list")).response.status).toBe(401);
+		expect((await rpc(secondToken, "tools/list")).response.status).toBe(401);
+		expect((await webRequest("/api/me", "GET", targetSession)).status).toBe(200);
+		expect((await json<any>(await webRequest("/api/me", "GET", targetSession))).authenticated).toBe(false);
+		expect((await db.prepare("SELECT status,assignee_agent_id,lease_id FROM tasks WHERE id=?").bind(taskId).first<any>())).toMatchObject({ status: "open", assignee_agent_id: null, lease_id: null });
+		expect((await db.prepare("SELECT status,assignee_agent_id,lease_id FROM tasks WHERE id=?").bind(secondTaskId).first<any>())).toMatchObject({ status: "open", assignee_agent_id: null, lease_id: null });
+		expect((await db.prepare("SELECT revoked_at FROM tokens WHERE id=?").bind(target.tokenId).first<any>()).revoked_at).toBeTruthy();
+		expect(Number((await db.prepare("SELECT COUNT(*) AS n FROM web_sessions WHERE collaborator_id=?").bind(target.collaboratorId).first<any>()).n)).toBe(0);
+		expect((await db.prepare("SELECT stage,code_verifier,external_user_id FROM discord_link_flows WHERE flow_id=?").bind(flowId).first<any>())).toEqual({ stage: "cancelled", code_verifier: null, external_user_id: null });
+		expect(Number((await db.prepare("SELECT COUNT(*) AS n FROM external_identities WHERE collaborator_id=? AND provider='discord'").bind(target.collaboratorId).first<any>()).n)).toBe(1);
+		expect(Number((await db.prepare("SELECT COUNT(*) AS n FROM activity WHERE id=?").bind(historyId).first<any>()).n)).toBe(1);
+		const afterInventory = await buildPrivacyInventory(db, target.collaboratorId, { mode: "inventory", category: "profile" });
+		expect(afterInventory.categories[0].records[0].operationallyClosedAt).toBeTruthy();
+		expect(afterInventory.coverage.inventoryComplete).toBe(false);
+		expect((await json<any>(await webRequest(`/api/admin/collaborators/${target.collaboratorId}/operational-closure`, "POST", ownerSession, { reason: "Repeat the same synthetic closure" }))).alreadyClosed).toBe(true);
+		const reopened = await webRequest(`/api/admin/collaborators/${target.collaboratorId}/operational-reopen`, "POST", ownerSession, { reason: "Recover synthetic account for test" });
+		expect(reopened.status).toBe(200);
+		expect(await json<any>(reopened)).toMatchObject({ reopened: true, sessionsRestored: false, credentialsRestored: false, discordFlowsRestored: false });
+		expect((await rpc(target.token, "tools/list")).response.status).toBe(401);
+		expect((await db.prepare("SELECT status FROM tasks WHERE id=?").bind(taskId).first<any>()).status).toBe("open");
+		expect((await webRequest("/api/me", "GET", secondSession)).status).toBe(200);
+	});
+
+	it("rejects closure of a collaborator with a live administrative credential and rolls back an interrupted closure", async () => {
+		const ownerId = (await db.prepare("SELECT id FROM collaborators WHERE github_user_id=99999").first<any>()).id, ownerSession = await createWebSession(ownerId);
+		const privilegedToken = await isolatedAdminCredential("Privileged closure target"), privilegedHash = [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(privilegedToken)))].map(byte => byte.toString(16).padStart(2, "0")).join("");
+		const privileged = await db.prepare("SELECT collaborator_id AS id FROM tokens WHERE token_hash=?").bind(privilegedHash).first<any>();
+		const rejected = await webRequest(`/api/admin/collaborators/${privileged.id}/operational-closure`, "POST", ownerSession, { reason: "Synthetic privileged target review" });
+		expect(rejected.status).toBe(409);
+		const target = await credential("Interrupted closure target", "collaborator", "interrupted-closure-agent");
+		await addTask("Interrupted closure reservation", 100);
+		const claim = await tool(target.token, "claim_task");
+		await db.prepare("CREATE TRIGGER fail_operational_closure_audit BEFORE INSERT ON activity WHEN NEW.action='collaborator.operationally_closed' BEGIN SELECT RAISE(ABORT,'forced closure audit failure'); END").run();
+		const failed = await webRequest(`/api/admin/collaborators/${target.collaboratorId}/operational-closure`, "POST", ownerSession, { reason: "Force an atomic closure failure" });
+		await db.prepare("DROP TRIGGER fail_operational_closure_audit").run();
+		expect(failed.status).toBe(503);
+		expect((await db.prepare("SELECT operationally_closed_at AS closedAt FROM collaborators WHERE id=?").bind(target.collaboratorId).first<any>()).closedAt).toBeNull();
+		expect((await rpc(target.token, "tools/list")).response.status).toBe(200);
+		expect((await db.prepare("SELECT status FROM tasks WHERE id=?").bind(claim.output.task.id).first<any>()).status).toBe("claimed");
 	});
 
 	it("enforces collaborator reservation limits across multiple agents and bounds heartbeat lifetime", async () => {
@@ -3436,7 +3513,7 @@ describe("RustKore coordinator and stateless MCP", () => {
 			expect(exportedProfile.fields.avatarUrl).toBeUndefined();
 			expect(exportedProfile.withheldFields).toContain("avatarUrl");
 			expect(exportedProfile.sanitizedFields).toContain("avatarUrl");
-			expect(Object.keys(exportedProfile.fields).every((key: string) => ["name","githubUserId","githubLogin","reviewerEnabled","suspendedAt","createdAt"].includes(key))).toBe(true);
+			expect(Object.keys(exportedProfile.fields).every((key: string) => ["name","githubUserId","githubLogin","reviewerEnabled","suspendedAt","operationallyClosedAt","createdAt"].includes(key))).toBe(true);
 			expect(exportedProfile.reviewState).toBe("pending-review");
 			expect(candidate.readyForDelivery).toBe(false);
 			expect(candidate.coverage.inventoryComplete).toBe(false);

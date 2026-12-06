@@ -86,7 +86,7 @@ async function authenticate(request: Request, env: Env): Promise<Identity | null
 	const hash = await sha256(token);
 	const identity = await env.rustkore_db.prepare(`SELECT t.id, t.role,t.credential_scope AS credentialScope,t.collaborator_id AS collaboratorId, t.agent_id AS agentId,t.expires_at AS expiresAt,
 		COALESCE(a.name,t.name,c.name) AS name,c.github_user_id AS githubUserId,c.github_login AS githubLogin FROM tokens t JOIN collaborators c ON c.id=t.collaborator_id
-		LEFT JOIN agents a ON a.id=t.agent_id WHERE t.token_hash=? AND t.revoked_at IS NULL AND (t.expires_at IS NULL OR t.expires_at>unixepoch()) AND c.suspended_at IS NULL`)
+		LEFT JOIN agents a ON a.id=t.agent_id WHERE t.token_hash=? AND t.revoked_at IS NULL AND (t.expires_at IS NULL OR t.expires_at>unixepoch()) AND c.suspended_at IS NULL AND c.operationally_closed_at IS NULL`)
 		.bind(hash).first<Identity>();
 	if (!identity) return null;
 	if (!Number.isSafeInteger(Number(identity.githubUserId)) || Number(identity.githubUserId) <= 0 || !identity.githubLogin) return null;
@@ -113,12 +113,12 @@ function leaseLifetimeSeconds(complexity: unknown, env: Env) {
 function credentialCommitGuard(identity: Identity) {
 	return { sql: `EXISTS (SELECT 1 FROM tokens auth JOIN collaborators owner ON owner.id=auth.collaborator_id
 		WHERE auth.id=? AND auth.credential_scope=? AND auth.collaborator_id=? AND auth.revoked_at IS NULL
-		AND (auth.expires_at IS NULL OR auth.expires_at>unixepoch()) AND owner.suspended_at IS NULL)`,
+		AND (auth.expires_at IS NULL OR auth.expires_at>unixepoch()) AND owner.suspended_at IS NULL AND owner.operationally_closed_at IS NULL)`,
 		bindings: [identity.id, identity.credentialScope, identity.collaboratorId] };
 }
 function webCommitGuard(identity: WebIdentity) {
 	return { sql: `EXISTS (SELECT 1 FROM web_sessions auth JOIN collaborators owner ON owner.id=auth.collaborator_id
-		WHERE auth.session_hash=? AND auth.collaborator_id=? AND auth.expires_at>unixepoch() AND owner.suspended_at IS NULL)`,
+		WHERE auth.session_hash=? AND auth.collaborator_id=? AND auth.expires_at>unixepoch() AND owner.suspended_at IS NULL AND owner.operationally_closed_at IS NULL)`,
 		bindings: [identity.sessionHash, identity.collaboratorId] };
 }
 
@@ -127,10 +127,10 @@ async function issueAgentCredential(db: D1Database, collaboratorId: string, name
 	const agentId = scope === "collaborate" ? id() : null, tokenId = id(), displayName = name ?? `${scope} ${tokenId.slice(0, 8)}`;
 	const token = `rk_${randomSecret(48)}`;
 	const guard = webCommitGuard(actor), statements: D1PreparedStatement[] = [];
-	if (agentId) statements.push(db.prepare(`INSERT INTO agents (id,collaborator_id,name,created_at) SELECT ?,id,?,unixepoch() FROM collaborators WHERE id=? AND suspended_at IS NULL AND ${guard.sql}`)
+	if (agentId) statements.push(db.prepare(`INSERT INTO agents (id,collaborator_id,name,created_at) SELECT ?,id,?,unixepoch() FROM collaborators WHERE id=? AND suspended_at IS NULL AND operationally_closed_at IS NULL AND ${guard.sql}`)
 		.bind(agentId, displayName, collaboratorId, ...guard.bindings));
 	statements.push(db.prepare(`INSERT INTO tokens (id,token_hash,role,credential_scope,collaborator_id,agent_id,name,expires_at,created_at)
-		SELECT ?,?,?,?,?,?,?,unixepoch()+?,unixepoch() FROM collaborators WHERE id=? AND suspended_at IS NULL AND ${guard.sql}`)
+		SELECT ?,?,?,?,?,?,?,unixepoch()+?,unixepoch() FROM collaborators WHERE id=? AND suspended_at IS NULL AND operationally_closed_at IS NULL AND ${guard.sql}`)
 		.bind(tokenId, await sha256(token), role, scope, collaboratorId, agentId, name, credentialTtl(scope, env), collaboratorId, ...guard.bindings));
 	const result = await db.batch(statements);
 	if ((result.at(-1)?.meta.changes ?? 0) !== 1) throw new Error("Credential issuance was not authorized at commit time");
@@ -144,7 +144,7 @@ async function revokeCredential(db: D1Database, tokenId: string, actorId: string
 		db.prepare(`INSERT INTO activity (id,task_id,actor_id,action,details_json,created_at) SELECT ?,NULL,?,'credential.revoked',json_object('tokenId',?,'reason',?),? WHERE changes()=1`).bind(event, actorId, tokenId, reason, ts),
 		db.prepare(`UPDATE tasks SET status='open',assignee_agent_id=NULL,lease_id=?,lease_until=NULL,lease_started_at=NULL,lease_max_until=NULL,updated_at=?
 			WHERE status='claimed' AND assignee_agent_id=(SELECT agent_id FROM tokens WHERE id=? AND role='collaborator') AND EXISTS(SELECT 1 FROM activity WHERE id=?)
-			AND NOT EXISTS(SELECT 1 FROM tokens active JOIN collaborators c ON c.id=active.collaborator_id WHERE active.agent_id=tasks.assignee_agent_id AND active.revoked_at IS NULL AND (active.expires_at IS NULL OR active.expires_at>unixepoch()) AND c.suspended_at IS NULL) RETURNING id`).bind(marker, ts, tokenId, event),
+			AND NOT EXISTS(SELECT 1 FROM tokens active JOIN collaborators c ON c.id=active.collaborator_id WHERE active.agent_id=tasks.assignee_agent_id AND active.revoked_at IS NULL AND (active.expires_at IS NULL OR active.expires_at>unixepoch()) AND c.suspended_at IS NULL AND c.operationally_closed_at IS NULL) RETURNING id`).bind(marker, ts, tokenId, event),
 		db.prepare(`INSERT INTO activity (id,task_id,actor_id,action,details_json,created_at) SELECT ?,id,?,'reservation.released',json_object('credentialId',?,'reason',?),? FROM tasks WHERE lease_id=?`).bind(id(), actorId, tokenId, reason, ts, marker),
 		db.prepare("UPDATE tasks SET lease_id=NULL WHERE status='open' AND lease_id=?").bind(marker),
 	]);
@@ -332,7 +332,7 @@ async function getWebIdentity(request: Request, db: D1Database, env: Env): Promi
 	const row = await db.prepare(`SELECT s.csrf_hash AS csrfHash,c.id AS collaboratorId,c.github_user_id AS githubUserId,
 		c.github_login AS githubLogin,c.name,c.avatar_url AS avatarUrl
 		FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id
-		WHERE s.session_hash=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL`)
+		WHERE s.session_hash=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL AND c.operationally_closed_at IS NULL`)
 		.bind(sessionHash).first<any>();
 	if (!row || !row.githubUserId) return null;
 	const githubUserId = Number(row.githubUserId);
@@ -393,17 +393,21 @@ async function completeGitHubLogin(request: Request, env: Env) {
 	if (!userResponse.ok) return json({ error: "GitHub identity could not be verified" }, 502);
 	const user = await userResponse.json<any>();
 	if (!Number.isSafeInteger(user.id) || user.id <= 0 || typeof user.login !== "string") return json({ error: "GitHub returned an invalid identity" }, 502);
-	const suspended = await env.rustkore_db.prepare("SELECT suspended_at FROM collaborators WHERE github_user_id=?").bind(user.id).first<any>();
-	if (suspended?.suspended_at) return json({ error: "This collaborator account is suspended" }, 403);
+	const accountState = await env.rustkore_db.prepare("SELECT suspended_at AS suspendedAt,operationally_closed_at AS operationallyClosedAt FROM collaborators WHERE github_user_id=?").bind(user.id).first<any>();
+	if (accountState?.suspendedAt || accountState?.operationallyClosedAt) {
+		await env.rustkore_db.prepare("DELETE FROM oauth_states WHERE state_hash=?").bind(await sha256(state)).run();
+		if (accountState.suspendedAt) return json({ error: "This collaborator account is suspended" }, 403);
+		return json({ error: "This collaborator account is operationally closed" }, 403);
+	}
 	const collaboratorId = id(), sessionToken = `rks_${randomSecret(32)}`, csrfToken = randomSecret(24), expiresIn = 60 * 60 * 24 * 7;
 	const results = await env.rustkore_db.batch([
 		env.rustkore_db.prepare("DELETE FROM oauth_states WHERE state_hash=? AND expires_at>unixepoch()").bind(await sha256(state)),
 		env.rustkore_db.prepare(`INSERT INTO collaborators (id,name,created_at,github_user_id,github_login,avatar_url)
 			SELECT ?,?,?,?, ?,? WHERE changes()=1
-			ON CONFLICT(github_user_id) WHERE github_user_id IS NOT NULL DO UPDATE SET name=excluded.name,github_login=excluded.github_login,avatar_url=excluded.avatar_url`)
+			ON CONFLICT(github_user_id) WHERE github_user_id IS NOT NULL DO UPDATE SET name=excluded.name,github_login=excluded.github_login,avatar_url=excluded.avatar_url WHERE collaborators.suspended_at IS NULL AND collaborators.operationally_closed_at IS NULL`)
 			.bind(collaboratorId, text(user.name || user.login, "GitHub name", 120), now(), user.id, text(user.login, "GitHub login", 80), optText(user.avatar_url, 500)),
 		env.rustkore_db.prepare(`INSERT INTO web_sessions (session_hash,csrf_hash,collaborator_id,expires_at,created_at)
-			SELECT ?,?,id,unixepoch()+?,unixepoch() FROM collaborators WHERE github_user_id=? AND suspended_at IS NULL AND changes()=1`)
+			SELECT ?,?,id,unixepoch()+?,unixepoch() FROM collaborators WHERE github_user_id=? AND suspended_at IS NULL AND operationally_closed_at IS NULL AND changes()=1`)
 			.bind(await sha256(sessionToken), await sha256(csrfToken), expiresIn, user.id),
 	]);
 	if ((results[2].meta.changes ?? 0) !== 1) return json({ error: "GitHub login state was already used; start again" }, 400);
@@ -487,7 +491,7 @@ async function completeDiscordLink(request: Request, env: Env) {
 		await env.rustkore_db.prepare("UPDATE discord_link_flows SET stage='cancelled',code_verifier=NULL WHERE flow_id=? AND stage='authorize'").bind(candidate.flowId).run();
 		return redirectResult("cancelled", candidate.flowId);
 	}
-	const claimed = await env.rustkore_db.prepare(`UPDATE discord_link_flows SET stage='exchanging' WHERE flow_id=? AND state_hash=? AND stage='authorize' AND expires_at>unixepoch() AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND s.collaborator_id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL) RETURNING code_verifier AS codeVerifier`)
+	const claimed = await env.rustkore_db.prepare(`UPDATE discord_link_flows SET stage='exchanging' WHERE flow_id=? AND state_hash=? AND stage='authorize' AND expires_at>unixepoch() AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND s.collaborator_id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL AND c.operationally_closed_at IS NULL) RETURNING code_verifier AS codeVerifier`)
 		.bind(candidate.flowId, stateHash, identity.sessionHash, identity.collaboratorId).first<{ codeVerifier: string }>();
 	if (!claimed) {
 		const current = await env.rustkore_db.prepare("SELECT stage,expires_at AS expiresAt FROM discord_link_flows WHERE flow_id=? AND state_hash=? AND collaborator_id=? AND session_hash=? AND origin=?")
@@ -525,7 +529,7 @@ async function completeDiscordLink(request: Request, env: Env) {
 		}
 	}
 	if (!profile || !revoked) return await failExchange();
-	const updated = await env.rustkore_db.prepare(`UPDATE discord_link_flows SET stage='confirm',code_verifier=NULL,external_user_id=?,username=?,display_name=?,avatar_hash=? WHERE flow_id=? AND stage='exchanging' AND expires_at>unixepoch() AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND s.collaborator_id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL)`)
+	const updated = await env.rustkore_db.prepare(`UPDATE discord_link_flows SET stage='confirm',code_verifier=NULL,external_user_id=?,username=?,display_name=?,avatar_hash=? WHERE flow_id=? AND stage='exchanging' AND expires_at>unixepoch() AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND s.collaborator_id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL AND c.operationally_closed_at IS NULL)`)
 		.bind(profile.id, profile.username, profile.displayName, profile.avatar, candidate.flowId, identity.sessionHash, identity.collaboratorId).run();
 	if ((updated.meta.changes ?? 0) !== 1) return await failExchange();
 	return redirectResult("pending", candidate.flowId, false);
@@ -539,10 +543,10 @@ async function confirmDiscordLink(request: Request, env: Env, identity: WebIdent
 	const stateHash = await sha256(state), eventId = id(), guard = webCommitGuard(identity), ts = now();
 	try {
 		const result = await env.rustkore_db.batch([
-			env.rustkore_db.prepare(`UPDATE discord_link_flows SET stage='consuming' WHERE flow_id=? AND state_hash=? AND stage='confirm' AND collaborator_id=? AND session_hash=? AND origin=? AND expires_at>unixepoch() AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND s.collaborator_id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL)`)
+			env.rustkore_db.prepare(`UPDATE discord_link_flows SET stage='consuming' WHERE flow_id=? AND state_hash=? AND stage='confirm' AND collaborator_id=? AND session_hash=? AND origin=? AND expires_at>unixepoch() AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND s.collaborator_id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL AND c.operationally_closed_at IS NULL)`)
 				.bind(flowId, stateHash, identity.collaboratorId, identity.sessionHash, new URL(request.url).origin, identity.sessionHash, identity.collaboratorId),
 			env.rustkore_db.prepare(`INSERT INTO external_identities(collaborator_id,provider,external_user_id,username,display_name,avatar_hash,linked_at,updated_at)
-				SELECT ?, 'discord',external_user_id,username,display_name,avatar_hash,?,? FROM discord_link_flows WHERE flow_id=? AND state_hash=? AND stage='consuming' AND changes()=1 AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND s.collaborator_id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL)`)
+				SELECT ?, 'discord',external_user_id,username,display_name,avatar_hash,?,? FROM discord_link_flows WHERE flow_id=? AND state_hash=? AND stage='consuming' AND changes()=1 AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND s.collaborator_id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL AND c.operationally_closed_at IS NULL)`)
 				.bind(identity.collaboratorId, ts, ts, flowId, stateHash, identity.sessionHash, identity.collaboratorId),
 			env.rustkore_db.prepare(`INSERT INTO account_identity_audit(id,collaborator_id,provider,action,created_at) SELECT ?,?,'discord','linked',? WHERE changes()=1`).bind(eventId, identity.collaboratorId, ts),
 			env.rustkore_db.prepare("DELETE FROM discord_link_flows WHERE flow_id=? AND stage='consuming' AND changes()=1").bind(flowId),
@@ -1841,7 +1845,7 @@ async function dashboardApi(request: Request, env: Env) {
 			if (!cursor || typeof cursor.login !== "string" || typeof cursor.id !== "string") return json({ error: "Invalid cursor" }, 400);
 		}
 		const rows = await db.prepare(`SELECT c.id,c.name,c.github_login AS login,c.avatar_url AS avatarUrl,
-			c.suspended_at AS suspendedAt,c.created_at AS createdAt,COUNT(DISTINCT i.id) AS integratedCount,
+			c.suspended_at AS suspendedAt,c.operationally_closed_at AS operationallyClosedAt,c.created_at AS createdAt,COUNT(DISTINCT i.id) AS integratedCount,
 			(SELECT COUNT(*) FROM reviews r WHERE r.reviewer_id=c.id) AS reviewCount,
 			(SELECT json_group_array(json_object('id',r.id,'code',r.code,'rationale',r.rationale,'awardedAt',r.awarded_at)) FROM (SELECT id,code,rationale,awarded_at FROM collaborator_recognitions WHERE collaborator_id=c.id ORDER BY awarded_at DESC,id DESC LIMIT 20) r) AS recognitionsJson
 			FROM collaborators c LEFT JOIN agents a ON a.collaborator_id=c.id LEFT JOIN submissions s ON s.agent_id=a.id
@@ -1850,6 +1854,45 @@ async function dashboardApi(request: Request, env: Env) {
 			.bind(cursor ? 1 : null, cursor?.login ?? "", cursor?.login ?? "", cursor?.id ?? "", limit + 1).all<any>();
 		const hasMore = rows.results.length > limit, page = rows.results.slice(0, limit), last = page.at(-1);
 		return json({ collaborators: page.map((person: any) => { try { return { ...person, recognitions: JSON.parse(person.recognitionsJson ?? "[]") }; } catch { return { ...person, recognitions: [] }; } }), nextCursor: hasMore && last ? btoa(JSON.stringify({ login: last.login, id: last.id })) : null });
+	}
+	const operationalClosureMatch = path.match(/^\/api\/admin\/collaborators\/([^/]+)\/operational-closure$/);
+	if (operationalClosureMatch && request.method === "POST") {
+		const collaboratorId = decodeURIComponent(operationalClosureMatch[1]), body = await request.json<any>();
+		if (Object.keys(body ?? {}).some((key) => key !== "reason") || typeof body?.reason !== "string" || body.reason.trim().length < 8 || body.reason.length > 800) return json({ error: "Provide a reason between 8 and 800 characters" }, 400);
+		if (collaboratorId === identity.collaboratorId) return json({ error: "An administrator cannot operationally close their own account" }, 409);
+		const alreadyClosed = await db.prepare("SELECT operationally_closed_at AS closedAt FROM collaborators WHERE id=?").bind(collaboratorId).first<any>();
+		if (alreadyClosed?.closedAt) return json({ closed: true, alreadyClosed: true, irreversibleDataTreatment: false }, 200, { "cache-control": "no-store" });
+		const ts = now(), eventId = id(), marker = `released:${id()}`, reason = body.reason.trim(), guard = webCommitGuard(identity);
+		const result = await db.batch([
+			db.prepare(`UPDATE collaborators SET operationally_closed_at=? WHERE id=? AND github_user_id IS NOT NULL AND operationally_closed_at IS NULL AND NOT EXISTS(SELECT 1 FROM tokens privileged WHERE privileged.collaborator_id=collaborators.id AND privileged.role='admin' AND privileged.revoked_at IS NULL AND (privileged.expires_at IS NULL OR privileged.expires_at>unixepoch())) AND ${guard.sql} RETURNING id`).bind(ts, collaboratorId, ...guard.bindings),
+			db.prepare(`INSERT INTO activity(id,task_id,actor_id,action,details_json,created_at) SELECT ?,NULL,?,'collaborator.operationally_closed',json_object('collaboratorId',?,'reason',?),? WHERE changes()=1`).bind(eventId, identity.collaboratorId, collaboratorId, reason, ts),
+			db.prepare("UPDATE tokens SET revoked_at=? WHERE collaborator_id=? AND revoked_at IS NULL AND EXISTS(SELECT 1 FROM activity WHERE id=?)").bind(ts, collaboratorId, eventId),
+			db.prepare("DELETE FROM web_sessions WHERE collaborator_id=? AND EXISTS(SELECT 1 FROM activity WHERE id=?)").bind(collaboratorId, eventId),
+			db.prepare(`UPDATE discord_link_flows SET stage='cancelled',code_verifier=NULL,external_user_id=NULL,username=NULL,display_name=NULL,avatar_hash=NULL WHERE collaborator_id=? AND stage IN ('authorize','exchanging','confirm','consuming') AND EXISTS(SELECT 1 FROM activity WHERE id=?)`).bind(collaboratorId, eventId),
+			db.prepare(`UPDATE tasks SET status='open',assignee_agent_id=NULL,lease_id=?,lease_until=NULL,lease_started_at=NULL,lease_max_until=NULL,updated_at=? WHERE status='claimed' AND assignee_agent_id IN (SELECT id FROM agents WHERE collaborator_id=?) AND EXISTS(SELECT 1 FROM activity WHERE id=?) RETURNING id`).bind(marker, ts, collaboratorId, eventId),
+			db.prepare(`INSERT INTO activity(id,task_id,actor_id,action,details_json,created_at) SELECT lower(hex(randomblob(16))),id,?,'reservation.released',json_object('reason',?),? FROM tasks WHERE lease_id=?`).bind(identity.collaboratorId, reason, ts, marker),
+			db.prepare("UPDATE tasks SET lease_id=NULL WHERE status='open' AND lease_id=?").bind(marker),
+		]);
+		if ((result[0].meta.changes ?? 0) !== 1) {
+			const current = await db.prepare("SELECT operationally_closed_at AS closedAt FROM collaborators WHERE id=?").bind(collaboratorId).first<any>();
+			if (current?.closedAt) return json({ closed: true, alreadyClosed: true, irreversibleDataTreatment: false }, 200, { "cache-control": "no-store" });
+			return json({ error: "Collaborator is unavailable, privileged, or changed concurrently; verify project administration before retrying" }, 409);
+		}
+		invalidateDashboard();
+		return json({ closed: true, alreadyClosed: false, credentialsRevoked: result[2].meta.changes ?? 0, sessionsInvalidated: result[3].meta.changes ?? 0, discordFlowsCancelled: result[4].meta.changes ?? 0, reservationsReleased: result[5].meta.changes ?? 0, historyPreserved: true, irreversibleDataTreatment: false }, 200, { "cache-control": "no-store" });
+	}
+	const operationalReopenMatch = path.match(/^\/api\/admin\/collaborators\/([^/]+)\/operational-reopen$/);
+	if (operationalReopenMatch && request.method === "POST") {
+		const collaboratorId = decodeURIComponent(operationalReopenMatch[1]), body = await request.json<any>();
+		if (Object.keys(body ?? {}).some((key) => key !== "reason") || typeof body?.reason !== "string" || body.reason.trim().length < 8 || body.reason.length > 800) return json({ error: "Provide a reason between 8 and 800 characters" }, 400);
+		if (collaboratorId === identity.collaboratorId) return json({ error: "A different administrator must authorize operational recovery" }, 409);
+		const ts = now(), eventId = id(), guard = webCommitGuard(identity), reason = body.reason.trim();
+		const result = await db.batch([
+			db.prepare(`UPDATE collaborators SET operationally_closed_at=NULL WHERE id=? AND operationally_closed_at IS NOT NULL AND ${guard.sql} RETURNING id`).bind(collaboratorId, ...guard.bindings),
+			db.prepare(`INSERT INTO activity(id,task_id,actor_id,action,details_json,created_at) SELECT ?,NULL,?,'collaborator.operationally_reopened',json_object('collaboratorId',?,'reason',?),? WHERE changes()=1`).bind(eventId, identity.collaboratorId, collaboratorId, reason, ts),
+		]);
+		if ((result[0].meta.changes ?? 0) !== 1) return json({ error: "Collaborator is not operationally closed or changed concurrently" }, 409);
+		return json({ reopened: true, sessionsRestored: false, credentialsRestored: false, discordFlowsRestored: false }, 200, { "cache-control": "no-store" });
 	}
 	const collaboratorMatch = path.match(/^\/api\/admin\/collaborators\/([^/]+)$/);
 	if (collaboratorMatch && request.method === "PATCH") {
