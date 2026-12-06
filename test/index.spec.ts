@@ -3720,6 +3720,65 @@ describe("RustKore coordinator and stateless MCP", () => {
 });
 
 describe("P3.2 local privacy treatment", () => {
+	async function closedFixture(label:string) {
+		const target=await credential(label,"collaborator",`${label.toLowerCase().replaceAll(" ","-")}-agent`);
+		const closedAt=1_900_000_000;
+		await db.batch([
+			db.prepare("UPDATE collaborators SET operationally_closed_at=? WHERE id=?").bind(closedAt,target.collaboratorId),
+			db.prepare("UPDATE tokens SET revoked_at=unixepoch() WHERE collaborator_id=?").bind(target.collaboratorId),
+		]);
+		await insertActivity(target.collaboratorId,"collaborator.operationally_closed",{collaboratorId:target.collaboratorId});
+		return {...target,closedAt};
+	}
+
+	it("reproduces approval reuse when affected rows change without changing category counts", async () => {
+		const target=await closedFixture("Equal count change subject");
+		const approved=await buildPrivacyTreatmentPlan(db,target.collaboratorId);
+		const tokenHash=(await db.prepare("SELECT token_hash AS tokenHash FROM tokens WHERE id=?").bind(target.tokenId).first<any>()).tokenHash;
+		expect(JSON.stringify(approved)).not.toContain(target.collaboratorId);
+		expect(JSON.stringify(approved)).not.toContain(target.token);
+		expect(JSON.stringify(approved)).not.toContain(tokenHash);
+		await db.prepare("UPDATE agents SET name='changed-after-plan' WHERE id=?").bind(target.agentId).run();
+		const changed=await buildPrivacyTreatmentPlan(db,target.collaboratorId);
+		expect(changed.actions.map(item=>item.records)).toEqual(approved.actions.map(item=>item.records));
+		expect(changed.planFingerprint).not.toBe(approved.planFingerprint);
+		await expect(applyPrivacyTreatment(db,target.collaboratorId,{approved:true,approvedPlanFingerprint:approved.planFingerprint})).rejects.toThrow(/does not match/);
+		expect((await db.prepare("SELECT name FROM agents WHERE id=?").bind(target.agentId).first<any>()).name).toBe("changed-after-plan");
+	});
+
+	it("reproduces replay after reopen and reclosure reuse the same second-level timestamp", async () => {
+		const target=await closedFixture("Same second closure cycle subject");
+		const approved=await buildPrivacyTreatmentPlan(db,target.collaboratorId);
+		await db.prepare("UPDATE collaborators SET operationally_closed_at=NULL WHERE id=?").bind(target.collaboratorId).run();
+		await insertActivity(target.collaboratorId,"collaborator.operationally_reopened",{collaboratorId:target.collaboratorId});
+		await db.prepare("UPDATE collaborators SET operationally_closed_at=? WHERE id=?").bind(target.closedAt,target.collaboratorId).run();
+		await insertActivity(target.collaboratorId,"collaborator.operationally_closed",{collaboratorId:target.collaboratorId});
+		await expect(applyPrivacyTreatment(db,target.collaboratorId,{approved:true,approvedPlanFingerprint:approved.planFingerprint})).rejects.toThrow(/does not match/);
+		expect((await db.prepare("SELECT github_user_id AS githubUserId FROM collaborators WHERE id=?").bind(target.collaboratorId).first<any>()).githubUserId).toBe(target.githubUserId);
+	});
+
+	it("reproduces a same-count write between approval validation and the D1 batch", async () => {
+		const target=await closedFixture("Batch boundary race subject");
+		const approved=await buildPrivacyTreatmentPlan(db,target.collaboratorId);
+		const mutateBeforeBatch=new Proxy(db,{get(targetDb,property){if(property==="batch")return async(statements:any[])=>{await targetDb.prepare("UPDATE agents SET name='raced-after-validation' WHERE id=?").bind(target.agentId).run();return targetDb.batch(statements);};const value=Reflect.get(targetDb,property);return typeof value==="function"?value.bind(targetDb):value;}}) as D1Database;
+		await expect(applyPrivacyTreatment(mutateBeforeBatch,target.collaboratorId,{approved:true,approvedPlanFingerprint:approved.planFingerprint})).rejects.toThrow();
+		expect((await db.prepare("SELECT name FROM agents WHERE id=?").bind(target.agentId).first<any>()).name).toBe("raced-after-validation");
+		expect((await db.prepare("SELECT github_user_id AS githubUserId FROM collaborators WHERE id=?").bind(target.collaboratorId).first<any>()).githubUserId).toBe(target.githubUserId);
+	});
+
+	it("reproduces loss of integration eligibility when treatment clears an accepted unintegrated submission", async () => {
+		const target=await closedFixture("Accepted unintegrated submission subject"),taskId=crypto.randomUUID(),submissionId=crypto.randomUUID();
+		await db.batch([
+			db.prepare("INSERT INTO tasks(id,title,description,acceptance_criteria,priority,created_by,created_at,updated_at) VALUES(?,?,?, ?,50,?,unixepoch(),unixepoch())").bind(taskId,"Synthetic integration task","Synthetic","Synthetic",target.collaboratorId),
+			db.prepare("INSERT INTO submissions(id,task_id,agent_id,commit_sha,pull_request_url,summary,status,created_at,submitted_github_user_id,submitted_github_login) VALUES(?,?,?,?,?,?,'accepted',unixepoch(),?,?)").bind(submissionId,taskId,target.agentId,target.commitSha,target.pullRequestUrl,"Synthetic accepted submission",target.githubUserId,"accepted-unintegrated-subject"),
+		]);
+		const plan=await buildPrivacyTreatmentPlan(db,target.collaboratorId);
+		expect(plan.readyForApproval).toBe(false);
+		expect(plan.blockedReasons).toContain("unresolved-submissions-remain");
+		await expect(applyPrivacyTreatment(db,target.collaboratorId,{approved:true,approvedPlanFingerprint:plan.planFingerprint})).rejects.toThrow(/lifecycle prerequisites/);
+		expect((await db.prepare("SELECT submitted_github_user_id AS githubUserId FROM submissions WHERE id=?").bind(submissionId).first<any>()).githubUserId).toBe(target.githubUserId);
+	});
+
 	it("requires closure and explicit approval, then pseudonymizes without damaging technical history", async () => {
 		expect(validatePrivacyTreatmentCoverage().valid).toBe(true);
 		const target = await credential("Synthetic treatment subject", "collaborator", "synthetic-personal-agent-name");
@@ -3727,11 +3786,14 @@ describe("P3.2 local privacy treatment", () => {
 		await db.batch([
 			db.prepare("INSERT INTO tasks(id,title,description,acceptance_criteria,priority,created_by,created_at,updated_at) VALUES(?,?,?, ?,50,?,unixepoch(),unixepoch())").bind(taskId,"Synthetic preserved task","Synthetic free text","Synthetic criteria",target.collaboratorId),
 			db.prepare("INSERT INTO submissions(id,task_id,agent_id,commit_sha,pull_request_url,summary,status,created_at,submitted_github_user_id,submitted_github_login) VALUES(?,?,?,?,?,?, 'accepted',unixepoch(),?,?)").bind(submissionId,taskId,target.agentId,target.commitSha,target.pullRequestUrl,"Synthetic summary",target.githubUserId,"synthetic-treatment-subject"),
+			db.prepare("UPDATE tasks SET status='accepted' WHERE id=?").bind(taskId),
+			db.prepare("INSERT INTO integrations(id,task_id,submission_id,submitted_commit_sha,merge_commit_sha,integrated_by,integrated_at) VALUES(?,?,?,?,?,?,unixepoch())").bind(crypto.randomUUID(),taskId,submissionId,target.commitSha,crypto.randomUUID().replaceAll("-",""),target.collaboratorId),
 			db.prepare("INSERT INTO external_identities(collaborator_id,provider,external_user_id,username,display_name,avatar_hash,linked_at,updated_at) VALUES(?,'discord',?,'synthetic-discord','Synthetic Discord',NULL,unixepoch(),unixepoch())").bind(target.collaboratorId,discordId),
 			db.prepare("INSERT INTO discord_link_flows(state_hash,flow_id,stage,collaborator_id,session_hash,origin,code_verifier,expires_at,created_at) VALUES('synthetic-treatment-state',?,'cancelled',?,'synthetic-session','https://rustkore.test',NULL,unixepoch(),unixepoch())").bind(flowId,target.collaboratorId),
 			db.prepare("UPDATE collaborators SET operationally_closed_at=unixepoch() WHERE id=?").bind(target.collaboratorId),
 			db.prepare("UPDATE tokens SET revoked_at=unixepoch() WHERE collaborator_id=?").bind(target.collaboratorId),
 		]);
+		await insertActivity(target.collaboratorId,"collaborator.operationally_closed",{collaboratorId:target.collaboratorId});
 		const unclosed = await credential("Synthetic active subject", "collaborator", "active-agent");
 		const blocked = await buildPrivacyTreatmentPlan(db, unclosed.collaboratorId);
 		expect(blocked.readyForApproval).toBe(false);
@@ -3772,6 +3834,7 @@ describe("P3.2 local privacy treatment", () => {
 			db.prepare("UPDATE collaborators SET operationally_closed_at=unixepoch() WHERE id=?").bind(target.collaboratorId),
 			db.prepare("UPDATE tokens SET revoked_at=unixepoch() WHERE collaborator_id=?").bind(target.collaboratorId),
 		]);
+		await insertActivity(target.collaboratorId,"collaborator.operationally_closed",{collaboratorId:target.collaboratorId});
 		const plan = await buildPrivacyTreatmentPlan(db,target.collaboratorId);
 		await db.prepare("CREATE TRIGGER fail_privacy_treatment BEFORE UPDATE OF github_user_id ON collaborators WHEN OLD.id='"+target.collaboratorId+"' BEGIN SELECT RAISE(ABORT,'synthetic treatment rollback'); END").run();
 		await expect(applyPrivacyTreatment(db,target.collaboratorId,{approved:true,approvedPlanFingerprint:plan.planFingerprint})).rejects.toThrow(/batch failed/);
@@ -3780,7 +3843,7 @@ describe("P3.2 local privacy treatment", () => {
 		expect((await db.prepare("SELECT github_user_id AS githubUserId FROM collaborators WHERE id=?").bind(target.collaboratorId).first<any>()).githubUserId).toBe(target.githubUserId);
 		const racePlan = await buildPrivacyTreatmentPlan(db,target.collaboratorId);
 		const reopenBeforeBatch = new Proxy(db,{get(targetDb,property){if(property==="batch")return async(statements:any[])=>{await targetDb.prepare("UPDATE collaborators SET operationally_closed_at=NULL WHERE id=?").bind(target.collaboratorId).run();return targetDb.batch(statements);};const value=Reflect.get(targetDb,property);return typeof value==="function"?value.bind(targetDb):value;}}) as D1Database;
-		await expect(applyPrivacyTreatment(reopenBeforeBatch,target.collaboratorId,{approved:true,approvedPlanFingerprint:racePlan.planFingerprint})).rejects.toThrow(/preconditions changed/);
+		await expect(applyPrivacyTreatment(reopenBeforeBatch,target.collaboratorId,{approved:true,approvedPlanFingerprint:racePlan.planFingerprint})).rejects.toThrow(/batch failed; no changes were committed/);
 		expect(Number((await db.prepare("SELECT COUNT(*) AS n FROM tokens WHERE collaborator_id=?").bind(target.collaboratorId).first<any>()).n)).toBe(1);
 		await db.prepare("UPDATE collaborators SET operationally_closed_at=unixepoch() WHERE id=?").bind(target.collaboratorId).run();
 		const appliedPlan = await buildPrivacyTreatmentPlan(db,target.collaboratorId);
@@ -3799,6 +3862,7 @@ describe("P3.2 local privacy treatment", () => {
 			db.prepare("INSERT INTO agents(id,collaborator_id,name,created_at) VALUES(?,?,'returning-history-agent',unixepoch())").bind(agentId,collaboratorId),
 			db.prepare("INSERT INTO tokens(id,token_hash,role,credential_scope,collaborator_id,agent_id,created_at,revoked_at) VALUES(?,?,'collaborator','collaborate',?,?,unixepoch(),unixepoch())").bind(tokenId,tokenHash,collaboratorId,agentId),
 		]);
+		await insertActivity(collaboratorId,"collaborator.operationally_closed",{collaboratorId});
 		const plan=await buildPrivacyTreatmentPlan(db,collaboratorId);
 		await applyPrivacyTreatment(db,collaboratorId,{approved:true,approvedPlanFingerprint:plan.planFingerprint});
 		const github=createGitHubApiFixture();
