@@ -9,7 +9,7 @@ This delivery implements a bounded local inventory, privacy-specific JSON export
 
 ## 1. Architecture delivered
 
-`src/privacy.ts` is the shared, read-only core. It uses an explicit catalog of 24 parameterized, subject-scoped D1 queries. The catalog and privacy serializers are shared by the local CLI and can be reused by future routes without copying query logic. It is not an ORM or general query layer. No query scans an entire table; categories are capped at 100 records, and selected text/snapshot fields at 16 KiB. The JSON export has an 8 MiB ceiling. Results identify source table, origin, purpose, relationship, visibility, dependencies, treatment recommendation and items requiring human review.
+`src/privacy.ts` is the shared, read-only core. It uses an explicit catalog of 26 parameterized, subject-scoped D1 queries and an independent table/field/reference contract in `src/privacy-coverage.ts`. The catalog and privacy serializers are shared by the local CLI and can be reused by future routes without copying query logic. It is not an ORM or general query layer. Queries return at most 25 records plus one lookahead row per category/page; callers continue with a category and offset. Text fields are bounded at 4,096 characters and 16,384 UTF-8 bytes, structured JSON parsing is depth-limited, inventory is capped at 4 MiB, plan at 2 MiB, and candidate export at 8 MiB. Results identify source table, origin, purpose, relationship, visibility, dependencies, treatment recommendation and items requiring human review.
 
 The privacy serializer is separate from public, administrative and MCP serializers. It omits bearer credentials, token hashes, session/CSRF hashes, OAuth state and PKCE verifier. Parsed JSON fields are recursively filtered for secret-like keys. Third-party review comments and selected third-party recognition details are withheld. Text and history remain reviewable where they concern the subject, and are flagged when text, snapshots, visibility or truncation may need a person to inspect them. Administrative facts about the subject are not silently removed.
 
@@ -19,7 +19,7 @@ The privacy serializer is separate from public, administrative and MCP serialize
 flowchart LR
   CLI[Local privacy CLI] --> Core[Shared privacy core]
   Future[Possible future authenticated route] -. reuse after separate approval .-> Core
-  Core --> Catalog[24 explicit subject-scoped queries]
+  Core --> Catalog[26 explicit subject-scoped queries]
   Catalog --> DB[(D1 local or test binding)]
   Core --> Inv[Inventory]
   Core --> Exp[Versioned JSON export]
@@ -63,7 +63,7 @@ Example synthetic export envelope (illustrative identifiers and values only; no 
 
 ```json
 {
-  "schemaVersion": "rustkore.privacy-export.v1",
+  "schemaVersion": "rustkore.privacy-export-candidate.v1",
   "generatedAt": "2026-12-06T12:00:00.000Z",
   "subject": { "collaboratorId": "synthetic-collaborator-id", "githubLogin": "synthetic-login" },
   "categories": [
@@ -80,29 +80,45 @@ Example synthetic export envelope (illustrative identifiers and values only; no 
     }
   ],
   "limitations": ["…"],
-  "complete": true,
-  "humanReviewRequired": true,
-  "humanReviewCategories": ["external-identities", "architecture-history"]
+  "readyForDelivery": false,
+  "reviewStatus": "pending-human-review",
+  "coverage": { "complete": true }
 }
 ```
 
-`complete: true` means only that the bounded result did not exceed its configured row/text limits. It does not mean that every external, incidental or legal record is included. The `plan` result emits one operation recommendation per discovered record, with dependency, visibility, impact, re-identification risk and human-review flag. It always declares `diagnosticOnly: true` and `applyAvailable: false`. Recommendations use `DELETE CANDIDATE`, `REDACTION CANDIDATE`, `RETENTION REVIEW`, `EXTERNAL PROVIDER ACTION`, `MANUAL CONTENT REVIEW`, `NO ACTION REQUIRED` or `UNRESOLVED`. In particular, GitHub-linked contribution history is classified for retention review; the diagnostic does not claim it can delete provider or public repository copies.
+The export is always a candidate and is never marked ready for delivery. Fields/categories may be withheld; each record can be pending human review. `coverage.complete: true` means only that the bounded result did not exceed its configured page/text limits. It does not mean that every external, incidental or legal record is included or that the candidate is releasable. The `plan` result emits one diagnostic recommendation per discovered record, with dependency, visibility, impact, re-identification risk and human-review flag. It always declares `diagnosticOnly: true` and `applyAvailable: false`. Recommendations use `DELETE CANDIDATE`, `REDACTION CANDIDATE`, `RETENTION REVIEW`, `EXTERNAL PROVIDER ACTION`, `MANUAL CONTENT REVIEW`, `NO ACTION REQUIRED` or `UNRESOLVED`. In particular, GitHub-linked contribution history is classified for retention review; the diagnostic does not claim it can delete provider or public repository copies.
 
 ## 4. Tests and local verification
 
 Fixtures are synthetic and cover a suspended/privileged collaborator; multiple agents; linked Discord identity and cancelled OAuth flow; active reservation; accepted submission and integration; own and third-party reviews; public GitHub references; activity JSON containing secret-like keys; recognition; roadmap/release history; private architecture decisions, comments and snapshots; and a third party's private content.
 
-Tests assert category coverage, direct/indirect linkage, collaborator isolation, omission of credentials and hashes, filtering of nested JSON secrets, withholding of private third-party review content, bounded categories, a 105-row synthetic volume capped at 100, truncation of a text field larger than 16 KiB, export version/limits, plan-only behavior and no writes during inventory/export/plan. The Discord unlink behavior is covered by existing Worker/D1 tests described in section 8.
+Tests assert independent category and relation coverage, direct/indirect linkage, collaborator isolation, omission of credentials and hashes, fail-closed invalid/truncated JSON, filtering of nested/serialized secrets, withholding of private third-party review content, bounded pages across a synthetic volume larger than 100 records, UTF-8-aware field truncation, export candidate status, plan-only behavior, query plans, and no writes during inventory/export/plan. The Discord unlink behavior is covered by existing Worker/D1 tests described in section 8.
 
 Local checks performed on the isolated worktree:
 
 - `npm ci` — completed; lockfile unchanged. npm reported 0 vulnerabilities. Install scripts for `esbuild`, `fsevents` and `workerd` were deferred by npm policy; TypeScript and test commands nevertheless ran.
 - `npx tsc --noEmit` — passed.
-- `npm test` — passed after all changes: 18 Vitest files, 280 tests; 19 Node tests.
+- `npm test` — passed after hardening: 18 Vitest files, 284 tests; 19 Node tests.
 - `npx wrangler d1 migrations apply rustkore-db --local` — applied migrations 0001–0024 to this worktree's local D1 only.
-- CLI `coverage`, `inventory`, `export` and `plan` — passed against a local synthetic collaborator; coverage reported all 24 categories. Report files were created under `/tmp` with mode 0600 and are not committed. The 24-query CLI took roughly 10–15 seconds per generated report in this local run; no memory profiler was used. Per-category results are capped at 100 rows, selected text at 16 KiB per field, and total export JSON at 8 MiB.
+- CLI `coverage` — passed with 26 required categories, 61 required table/category relations and no parameter mismatches. A local synthetic profile inventory was written outside the repository at 4,000 bytes (3,999 compact JSON bytes), mode 0600. A candidate export for the same one-record profile was 4,490 bytes (4,489 compact JSON bytes), mode 0600, `candidate-not-for-delivery` and `readyForDelivery: false`. Wrangler CLI startup is included, so these small category-only runs are not representative full-report benchmarks.
+- `EXPLAIN QUERY PLAN` — passed for all 26 queries against local D1. Wrangler returned 212 plan rows: 47 `SCAN`, 33 `SEARCH`, with remaining rows describing compound/temp/index operations. No migration/index was added. Wrangler's CLI result only exposed duration and not `rows_read`; Worker/test bindings may expose different metadata.
+- Resource contract: per query/page at most 25 returned rows plus one lookahead row; fields max 4,096 characters and 16,384 UTF-8 bytes; JSON nesting max depth 12 and four serialized JSON layers; inventory 4 MiB, plan 2 MiB, export candidate 8 MiB; CLI-written compact output max 8 MiB. Pagination uses category plus offset up to 1,000,000. `rows_read` is `null` when the D1 runtime does not expose it. No memory profiler or D1 emulator scan-row metric was available.
 - `npm run test:discord-browser` — passed the fixture-backed browser flow for link, confirmation, unlink, cancel and expired/invalid confirmation using controlled Discord OAuth; no live Discord account or credentials.
+- `npm run test:acceptance` — passed in this isolated worktree, 24/24 local migrations, 284/284 Vitest tests, 19/19 Node tests and 11/11 rendered Chromium cases; one clean run, 33.0 seconds. The harness used local fixture services and generated sanitized artifacts in `artifacts/acceptance/`; it did not call production services. This run records base commit `419c215d1f83b015b48a1c0e2e84994588a803d9` while exercising the current working-tree changes.
 - Remote D1, production services, live Discord, and live GitHub were not used. These checks do not establish production behavior.
+
+### PR #28 independent review findings
+
+| Finding | Result | Evidence / disposition |
+|---|---|---|
+| P1-01 — malformed structured JSON fail-open | CONFIRMED AND FIXED | A synthetic malformed `details_json` fixture reproduced the raw-secret leak before the sanitizer change; the regression now asserts the marker is absent from inventory and candidate export. Invalid/truncated structured values are omitted and identified for review. |
+| P1-02 — circular category coverage | CONFIRMED AND FIXED | Required categories and table/reference/query relationships are declared independently in `src/privacy-coverage.ts`; mutation tests prove removing a required category or relationship fails validation. |
+| P1-03 — missing indirect/history references | CONFIRMED AND FIXED | Added subject-linked coverage for architecture alternatives, applied changes, evidence, supporting records, and roadmap linked records; all 61 required relations validate. |
+| P1-04 — resource bounds and pagination | CONFIRMED AND FIXED | Separate character, UTF-8 byte, page, lookahead, examined-row, serialized-byte, inventory/plan/export, and query-result reporting; synthetic pagination retrieves more than 100 records over repeated pages. No profiler was available, and query cost still includes scans shown by EXPLAIN. |
+| P1-05 — export review contract | CONFIRMED AND FIXED | Export is explicitly a versioned candidate with withheld fields/categories and per-record review status; `readyForDelivery` is always false and a review flag never authorizes release. |
+| P1-06 — incomplete diagnostic selectors/status | CONFIRMED AND FIXED | Plan reports category status, returned/examined counts, next offsets, failures, omissions, truncation and non-secret selectors for records without a simple ID; it remains diagnostic-only with apply disabled. |
+
+P1 identifiers follow the ordering and descriptions in the independent review request. Discord unlink behavior remains unchanged; P2 production retention, logs/backups and legal decisions remain open.
 
 ### Local restore-procedure simulation
 
