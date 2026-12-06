@@ -39,7 +39,7 @@ function loadShell(pathname: string, hash = "", session: any = null, status = se
 		if (priorResizeObserver === undefined) delete (globalThis as any).ResizeObserver;
 		else (globalThis as any).ResizeObserver = priorResizeObserver;
 	}
-	return { anchors, rootStyles, events, get observedHeader() { return observedHeader; }, resize: () => resize?.(), domReady: () => domReady?.(), accountLabel: nodes.get("#account-label"), setHeaderHeight: (height: number) => { headerHeight = height; } };
+	return { anchors, rootStyles, events, get observedHeader() { return observedHeader; }, resize: () => resize?.(), domReady: () => domReady?.(), accountLabel: nodes.get("#account-label"), adminNav: nodes.get("#admin-nav"), setHeaderHeight: (height: number) => { headerHeight = height; } };
 }
 
 describe("shared site navigation", () => {
@@ -53,6 +53,18 @@ describe("shared site navigation", () => {
 		const { anchors: links } = loadShell(path, hash);
     expect(links.filter((link) => link.getAttribute("aria-current") === "page").map((link) => link.getAttribute("href"))).toEqual([expectedHref]);
   });
+
+	it.each([
+		["collaborator", ["collaborate"], true],
+		["release manager", ["release"], true],
+		["maintainer", ["maintain"], false],
+		["administrator", ["admin"], false],
+	])("shows Administration only to authorized %s sessions", async (_role, capabilities, hidden) => {
+		const shell = loadShell("/", "", { authenticated: true, githubLogin: "fixture", capabilities });
+		await Promise.resolve();
+		await Promise.resolve();
+		expect(shell.adminNav.hidden).toBe(hidden);
+	});
 
 	it("tracks the sticky header height for fragment navigation as responsive rows change", () => {
 		const shell = loadShell("/");

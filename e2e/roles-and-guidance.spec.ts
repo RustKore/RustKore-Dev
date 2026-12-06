@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 
-async function useFixtureSession(page: Page, role: "COLLAB_ACCOUNT" | "COLLAB_ARCH" | "COLLAB_MCP" | "MAINTAINER" | "RELEASE") {
-	const prefix = role;
+async function useFixtureSession(page: Page, role: "COLLAB_ACCOUNT" | "COLLAB_ARCH" | "COLLAB_MCP" | "MAINTAINER" | "RELEASE" | "ARCH_REVIEWER" | "ADMIN") {
+	const prefix = role === "ARCH_REVIEWER" ? "ARCH_REVIEWER" : role;
 	const session = process.env[`RK_ACCEPTANCE_${prefix}_SESSION`];
 	const csrf = process.env[`RK_ACCEPTANCE_${prefix}_CSRF`];
 	expect(session, `missing local ${role} fixture session`).toBeTruthy();
@@ -25,6 +25,7 @@ test("collaborator issues, rotates, revokes a scoped credential and logs out", a
 	await expect(page.locator("#account")).toBeVisible();
 	await page.locator(".account-menu > summary").click();
 	await expect(page.locator("#account-label")).toContainText("acceptance-collaborator");
+	await expect(page.locator("#admin-nav")).toBeHidden();
 	await expect.poll(async () => page.evaluate(async () => (await fetch("/api/me")).json())).toMatchObject({ authenticated: true, githubLogin: "acceptance-collaborator" });
 	await page.locator('#token-form [name="name"]').fill("browser acceptance client");
 	await page.locator('#token-form [name="scope"]').selectOption("collaborate");
@@ -60,6 +61,21 @@ test("maintainer creates a task while release manager keeps maintainer controls 
 	await expect(page.locator("#admin-nav")).toBeVisible();
 	await page.locator("#admin-nav").click();
 	await expect(page.locator("#administration")).toBeVisible();
+	await page.locator("#admin-tab-reservations").click();
+	const reservationRow = page.locator("#admin-reservation-list .reservation-admin-row").filter({ hasText: "Acceptance active reservation" });
+	await expect(reservationRow).toContainText("acceptance-collaborator");
+	const reservedBefore = await page.evaluate(async () => (await fetch("/api/dashboard", { cache: "no-store" })).json());
+	expect(reservedBefore.summary.reserved).toBeGreaterThanOrEqual(1);
+	page.once("dialog", dialog => dialog.accept("Release the deterministic admin reservation fixture."));
+	const releaseReservation = page.waitForResponse(response => response.url().endsWith("/api/admin/reservations/acceptance-task-reserved/release") && response.request().method() === "POST");
+	await reservationRow.getByRole("button", { name: "Release" }).click();
+	expect((await releaseReservation).ok()).toBeTruthy();
+	await expect(reservationRow).toHaveCount(0);
+	const taskAfterRelease = await page.evaluate(async () => (await fetch("/api/tasks/acceptance-task-reserved")).json());
+	expect(taskAfterRelease.state).toBe("available");
+	const reservedAfter = await page.evaluate(async () => (await fetch("/api/dashboard", { cache: "no-store" })).json());
+	expect(reservedAfter.summary.reserved).toBe(reservedBefore.summary.reserved - 1);
+	await page.locator("#admin-tab-tasks").click();
 	const form = page.locator("#task-form");
 	await form.locator('[name="title"]').fill("Browser created acceptance task");
 	await form.locator('[name="module"]').fill("Acceptance");
@@ -68,8 +84,12 @@ test("maintainer creates a task while release manager keeps maintainer controls 
 	await form.locator('[name="acceptanceCriteria"]').fill("The public task catalog displays this task.");
 	const createResponse = page.waitForResponse(response => response.url().endsWith("/api/admin/tasks") && response.request().method() === "POST");
 	await form.getByRole("button", { name: "Create task" }).click();
-	expect((await createResponse).ok()).toBeTruthy();
-	await expect(page.getByText("Browser created acceptance task").first()).toBeVisible();
+	const createdResponse = await createResponse;
+	const createResult = await createdResponse.json();
+	expect(createdResponse.ok()).toBeTruthy();
+	const createdTaskId = createResult.taskId ?? createResult.id;
+	const createdTask = await page.evaluate(async id => (await fetch(`/api/tasks/${encodeURIComponent(id)}`, { cache: "no-store" })).json(), createdTaskId);
+	expect(createdTask.title).toBe("Browser created acceptance task");
 
 	const releasePage = await browser.newPage();
 	await useFixtureSession(releasePage, "RELEASE");
@@ -79,7 +99,7 @@ test("maintainer creates a task while release manager keeps maintainer controls 
 	expect(releaseMe.capabilities).not.toContain("maintain");
 	await expect(releasePage.getByRole("heading", { level: 1 })).toContainText("From first steps");
 	await releasePage.locator(".account-menu > summary").click();
-	await expect(releasePage.locator("#admin-nav")).toBeVisible();
+	await expect(releasePage.locator("#admin-nav")).toBeHidden();
 	await expect(releasePage.locator("#administration")).toBeHidden();
 	const deniedAdminRead = await releasePage.evaluate(async () => (await fetch("/api/admin/submissions")).status);
 	expect(deniedAdminRead).toBe(403);
@@ -92,6 +112,15 @@ test("maintainer creates a task while release manager keeps maintainer controls 
 	await releasePage.locator("#acceptance-editor-save").click();
 	expect((await releaseEdit).ok()).toBeTruthy();
 	await expect(releasePage.locator("#acceptance-editor")).toBeHidden();
+	const administratorPage = await browser.newPage();
+	await useFixtureSession(administratorPage, "ADMIN");
+	await administratorPage.goto("/");
+	await expect.poll(async () => administratorPage.evaluate(async () => (await fetch("/api/me", { cache: "no-store" })).json())).toMatchObject({ authenticated: true, githubLogin: "acceptance-administrator", capabilities: expect.arrayContaining(["collaborate", "review", "maintain", "release", "admin"]) });
+	await administratorPage.locator(".account-menu > summary").click();
+	await expect(administratorPage.locator("#admin-nav")).toBeVisible();
+	await administratorPage.locator("#admin-nav").click();
+	await expect(administratorPage.locator("#administration")).toBeVisible();
+	expect(await administratorPage.evaluate(async () => (await fetch("/api/admin/submissions", { cache: "no-store" })).status)).toBe(200);
 });
 
 test("Roadmap search and Architecture C1/C2/C3 navigation retain real catalog data", async ({ page }) => {
@@ -113,27 +142,161 @@ test("Roadmap search and Architecture C1/C2/C3 navigation retain real catalog da
 	await expect(page.locator("#search-results")).toBeVisible();
 });
 
-test("collaborator creates a private Architecture proposal and visitors cannot discover it", async ({ page }) => {
+test("Architecture proposal moves from private draft through independent approval, application, history, and linked task", async ({ page }) => {
+	test.setTimeout(30_000);
 	await useFixtureSession(page, "COLLAB_ARCH");
 	await page.goto("/architecture.html");
-	await expect(page.locator("#account-label")).toContainText("acceptance-collaborator");
 	await page.locator("#new-decision").click();
 	const form = page.locator("#decision-form");
-	await form.locator('[name="title"]').fill("Acceptance private proposal");
+	await form.locator('[name="title"]').fill("Acceptance architecture lifecycle");
 	await form.locator('[name="problem"]').fill("Which isolated contract should the deterministic test fixture use?");
 	await form.locator('[name="motivation"]').fill("Exercise a persisted private draft from the rendered UI.");
 	await form.locator('[name="recommendation"]').fill("Keep the fixture local to the acceptance run.");
-	await form.locator('[name="alternativeTitle"]').fill("Local disposable fixture");
-	const responsePromise = page.waitForResponse(response => response.url().endsWith("/api/architecture/decisions") && response.request().method() === "POST");
+	const firstAlternative = form.locator('[name="alternativeTitle"]').first();
+	await firstAlternative.fill("Disposable fixture draft");
+	await form.locator('[name="alternativeAdvantages"]').first().fill("No external services");
+	await form.locator("#add-decision-alternative").click();
+	await form.locator('[name="alternativeTitle"]').nth(1).fill("Persisted local fixture");
+	await firstAlternative.fill("Edited local fixture");
+	const createResponse = page.waitForResponse(response => response.url().endsWith("/api/architecture/decisions") && response.request().method() === "POST");
 	await form.getByRole("button", { name: "Save private draft" }).click();
-	const response = await responsePromise;
-	expect(response.ok()).toBeTruthy();
-	expect(await response.json()).toMatchObject({ visibility: "private" });
-	await expect(page.locator("#decision-detail")).toContainText("Acceptance private proposal");
+	const created = await createResponse;
+	expect(created.status()).toBe(201);
+	const decisionId = (await created.json()).id as string;
+	await expect(page.locator("#decision-detail")).toContainText("Acceptance architecture lifecycle");
+	const privateDetail = await page.evaluate(async id => (await fetch(`/api/architecture/decisions/${encodeURIComponent(id)}`)).json(), decisionId);
+	expect(privateDetail.decision.visibility).toBe("private");
+	expect(privateDetail.decision.alternatives.map((item: { name: string }) => item.name)).toEqual(["Edited local fixture", "Persisted local fixture"]);
+	const editAction = page.locator("#decision-detail details.decision-action").filter({ has: page.locator("form input") }).first();
+	await editAction.locator("summary").click();
+	await editAction.locator("form input").first().fill("Acceptance architecture lifecycle edited");
+	const editResponse = page.waitForResponse(response => response.url().endsWith(`/api/architecture/decisions/${decisionId}`) && response.request().method() === "PATCH");
+	await editAction.getByRole("button", { name: "Save private changes" }).click();
+	expect((await editResponse).ok()).toBeTruthy();
+	const publishAction = page.locator("#decision-detail details.decision-action").filter({ hasText: "Edit private draft" });
+	await publishAction.locator("summary").click();
+	page.once("dialog", dialog => dialog.accept());
+	const publishResponse = page.waitForResponse(response => response.url().endsWith(`/api/architecture/decisions/${decisionId}`) && response.request().method() === "PATCH");
+	await publishAction.getByRole("button", { name: "Publish proposal" }).click();
+	expect((await publishResponse).ok()).toBeTruthy();
+	const alternativeAction = page.locator("#decision-detail details.decision-action").filter({ has: page.locator('form input[name="title"]') });
+	await alternativeAction.locator("summary").click();
+	await alternativeAction.locator('input[name="title"]').fill("Reviewer requested bounded alternative");
+	const alternativeResponse = page.waitForResponse(response => response.url().endsWith(`/api/architecture/decisions/${decisionId}/alternatives`) && response.request().method() === "POST");
+	await alternativeAction.getByRole("button", { name: "Add alternative" }).click();
+	expect((await alternativeResponse).status()).toBe(201);
+	const commentAction = page.locator("#decision-detail details.decision-action").filter({ has: page.locator('form textarea[name="body"]') });
+	await commentAction.locator("summary").click();
+	await commentAction.locator('textarea[name="body"]').fill("The bounded local fixture meets the public contract.");
+	const commentResponse = page.waitForResponse(response => response.url().endsWith(`/api/architecture/decisions/${decisionId}/comments`) && response.request().method() === "POST");
+	await commentAction.getByRole("button").click();
+	expect((await commentResponse).ok()).toBeTruthy();
+
+	await page.context().clearCookies();
+	await useFixtureSession(page, "ARCH_REVIEWER");
+	await page.goto("/architecture.html", { waitUntil: "domcontentloaded" });
+	await expect.poll(async () => page.evaluate(async () => (await fetch("/api/me", { cache: "no-store" })).json())).toMatchObject({ authenticated: true, githubLogin: "acceptance-architecture-reviewer", capabilities: expect.arrayContaining(["maintain"]) });
+	await page.locator("#show-decisions").evaluate((element: HTMLElement) => element.click());
+	await expect(page.locator("#decision-list")).toContainText("Acceptance architecture lifecycle edited");
+	await page.locator("#decision-list").getByRole("button").filter({ hasText: "Acceptance architecture lifecycle edited" }).evaluate((element: HTMLElement) => element.click());
+	await expect(page.locator("#decision-detail")).toContainText("The bounded local fixture meets the public contract.");
+	const approveAction = page.locator("#decision-detail details.decision-action").filter({ has: page.locator('select[name="alternativeId"]') });
+	await approveAction.locator("summary").filter({ hasText: /approve reviewed proposal/i }).click();
+	await approveAction.locator('textarea[name="conclusion"]').fill("Approved after independent review of the rendered proposal.");
+	await approveAction.locator("details.advanced-change-editor > summary").click();
+	await approveAction.locator('textarea[name="changes"]').fill(JSON.stringify({ elements: [{ op: "add", element: { id: "acceptance-architecture-element", name: "Acceptance architecture element", type: "component", parentId: "cli-container", description: "Persisted by rendered acceptance." } }], relationships: [{ op: "add", relationship: { id: "acceptance-architecture-relationship", sourceId: "scheduler", targetId: "acceptance-architecture-element", kind: "structural", purpose: "Acceptance task relationship", meaning: "Scheduler coordinates the acceptance element." } }] }));
+	const approval = page.waitForResponse(response => response.url().endsWith(`/api/architecture/decisions/${decisionId}/approve`) && response.request().method() === "POST");
+	await approveAction.getByRole("button", { name: /approve/i }).click({ timeout: 5000 });
+	expect((await approval).ok()).toBeTruthy();
+	const applyResponse = page.waitForResponse(response => response.url().endsWith(`/api/architecture/decisions/${decisionId}/apply`) && response.request().method() === "POST");
+	await page.getByRole("button", { name: "Apply approved changes" }).click();
+	expect((await applyResponse).ok()).toBeTruthy();
+	const model = await page.evaluate(async () => (await fetch("/api/architecture/model", { cache: "no-store" })).json());
+	expect(model.elements.some((item: { id: string }) => item.id === "acceptance-architecture-element")).toBe(true);
+	expect(model.relationships.some((item: { id: string }) => item.id === "acceptance-architecture-relationship")).toBe(true);
+	const createTaskAction = page.locator("#decision-detail details.decision-action").filter({ has: page.locator('form input[name="title"]') }).last();
+	await createTaskAction.locator("summary").click();
+	const taskResponse = page.waitForResponse(response => response.url().endsWith(`/api/architecture/decisions/${decisionId}/task`) && response.request().method() === "POST");
+	await createTaskAction.getByRole("button", { name: /create task/i }).click();
+	expect((await taskResponse).status()).toBe(201);
+	const finalDetail = await page.evaluate(async id => (await fetch(`/api/architecture/decisions/${encodeURIComponent(id)}`)).json(), decisionId);
+	expect(finalDetail.decision.appliedAt).toBeTruthy();
+	expect(finalDetail.decision.tasks).toHaveLength(1);
+	const history = await page.evaluate(async id => (await fetch(`/api/architecture/decisions/${encodeURIComponent(id)}/history`)).json(), decisionId);
+	expect(history.history.map((item: { operation: string }) => item.operation)).toEqual(expect.arrayContaining(["created_private_draft", "alternative_added", "approved"]));
+	expect(finalDetail.decision.appliedAt).toBeTruthy();
 	await page.context().clearCookies();
 	await page.goto("/architecture.html");
 	const publicDecisions = await page.evaluate(async () => (await fetch("/api/architecture/decisions")).json());
-	expect(JSON.stringify(publicDecisions)).not.toContain("Acceptance private proposal");
+	expect(JSON.stringify(publicDecisions)).toContain("Acceptance architecture lifecycle edited");
+});
+
+test("maintainer imports roadmap catalog and persists requirement state, evidence, and task association", async ({ page }) => {
+	test.setTimeout(45_000);
+	await useFixtureSession(page, "MAINTAINER");
+	await page.goto("/");
+	await page.locator(".account-menu > summary").click();
+	await page.locator("#admin-nav").click();
+	await page.locator("#admin-tab-settings").click();
+	const file = page.locator("#roadmap-catalog-file");
+	await file.setInputFiles("test/fixtures/feature-roadmap-import.json");
+	const validImport = page.waitForResponse(response => response.url().endsWith("/api/admin/roadmap/import") && response.request().method() === "POST");
+	await page.locator("#catalog-import-button").click();
+	expect((await validImport).ok()).toBeTruthy();
+	await expect(page.locator("#catalog-import-status")).toContainText(/current|imported/i);
+	await file.setInputFiles({ name: "incompatible-catalog.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify({ schemaVersion: 999, catalogVersion: "incompatible" })) });
+	const invalidImport = page.waitForResponse(response => response.url().endsWith("/api/admin/roadmap/import") && response.request().method() === "POST");
+	await page.locator("#catalog-import-button").click();
+	expect((await invalidImport).status()).toBeGreaterThanOrEqual(400);
+	await expect(page.locator("#catalog-import-status")).toContainText(/check the highlighted fields/i);
+
+	await page.goto("/roadmap.html");
+	await expect.poll(async () => page.evaluate(async () => {
+		const data = await (await fetch("/api/roadmap/features?category=networking&milestone=foundation&q=testing.roadmap-import", { cache: "no-store" })).json();
+		return data.features.some((item: { id: string }) => item.id === "testing.roadmap-import");
+	})).toBe(true);
+	await page.locator("#roadmap-search").fill("testing.roadmap-import");
+	const featureLink = page.locator("#roadmap-search-list a").filter({ hasText: "testing.roadmap-import" });
+	await expect(featureLink).toBeVisible();
+	await featureLink.click();
+	const feature = page.locator('[id="feature-testing.roadmap-import"]');
+	await expect(feature.locator(".feature-admin-controls")).toBeVisible();
+	const stateForm = feature.locator(".feature-state-form");
+	await stateForm.locator('[name="state"]').selectOption("testing");
+	await stateForm.locator('[name="reason"]').fill("Browser acceptance verifies saved requirement state.");
+	const stateResponse = page.waitForResponse(response => response.url().endsWith("/api/admin/roadmap/features/testing.roadmap-import") && response.request().method() === "PATCH");
+	await stateForm.getByRole("button").click();
+	expect((await stateResponse).ok()).toBeTruthy();
+	await expect(stateForm).not.toHaveAttribute("aria-busy", "true");
+	await expect(page.locator("#roadmap-notice")).toContainText(/updated/i);
+	const evidenceForm = feature.locator(".feature-evidence-form");
+	await evidenceForm.locator('[name="url"]').fill("https://example.com/acceptance-evidence");
+	await expect(evidenceForm.locator('[name="url"]')).toHaveValue("https://example.com/acceptance-evidence");
+	await evidenceForm.locator('[name="label"]').fill("Rendered acceptance evidence");
+	await expect(evidenceForm.locator('[name="label"]')).toHaveValue("Rendered acceptance evidence");
+	await evidenceForm.locator('[name="description"]').fill("Synthetic evidence link created through the Roadmap UI.");
+	await expect(evidenceForm.locator('[name="description"]')).toHaveValue("Synthetic evidence link created through the Roadmap UI.");
+	const invalidEvidenceFields = await evidenceForm.evaluate((form: HTMLFormElement) => [...form.elements].filter((field): field is HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement => field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement || field instanceof HTMLSelectElement).filter(field => !field.checkValidity()).map(field => ({ name: field.name, value: field.value, validationMessage: field.validationMessage })));
+	expect(invalidEvidenceFields).toEqual([]);
+	const evidenceResponse = page.waitForResponse(response => response.url().includes("/api/admin/roadmap/features/testing.roadmap-import/evidence") && response.request().method() === "POST");
+	await evidenceForm.getByRole("button").click();
+	expect((await evidenceResponse).ok()).toBeTruthy();
+	await expect(evidenceForm).not.toHaveAttribute("aria-busy", "true");
+	await expect(page.locator("#roadmap-notice")).toContainText(/evidence added/i);
+	const taskForm = feature.locator(".feature-task-form");
+	await taskForm.locator('[name="taskId"]').fill("acceptance-task-main");
+	const linkResponse = page.waitForResponse(response => response.url().endsWith("/api/admin/roadmap/features/testing.roadmap-import/tasks") && response.request().method() === "POST");
+	await taskForm.getByRole("button").click();
+	expect((await linkResponse).ok()).toBeTruthy();
+	await expect(taskForm).not.toHaveAttribute("aria-busy", "true");
+	await expect(page.locator("#roadmap-notice")).toContainText(/task linked/i);
+	await page.reload();
+	const persisted = await page.evaluate(async () => (await fetch("/api/roadmap/features?category=networking&milestone=foundation&q=testing.roadmap-import", { cache: "no-store" })).json());
+	const saved = persisted.features.find((item: { id: string }) => item.id === "testing.roadmap-import");
+	expect(saved.state).toBe("testing");
+	expect(saved.evidence.some((item: { label: string }) => item.label === "Rendered acceptance evidence")).toBe(true);
+	expect(saved.tasks.some((item: { id: string }) => item.id === "acceptance-task-main")).toBe(true);
+	await expect(page.locator('[id="feature-testing.roadmap-import"]')).toContainText("Rendered acceptance evidence");
 });
 
 test("deterministic MCP contribution is independently reviewed, integrated, and visible in public history", async ({ page }) => {
@@ -191,6 +354,9 @@ test("deterministic MCP contribution is independently reviewed, integrated, and 
 	const history = await mcpCall(page, collaboratorToken, "tools/call", { name: "get_activity", arguments: { taskId: "acceptance-task-prerequisite", limit: 20 } }, 7);
 	expect(history.body.result.structuredContent.activities.map((item: { action: string }) => item.action)).toContain("task.integrated");
 	await expect(page.locator("#history-list")).toContainText("Acceptance prerequisite task");
+	await page.getByRole("link", { name: /view contribution history/i }).click();
+	await expect(page).toHaveURL(/#contribution-history$/);
+	await expect(page.locator("#contribution-page-list")).toContainText("Acceptance prerequisite task");
 });
 
 test("Guidance opens, searches topics, and loads a topic from Architecture", async ({ page }) => {

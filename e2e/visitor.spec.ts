@@ -22,6 +22,17 @@ test("visitor dashboard, navigation, seeded catalog, search, and view controls",
 	await page.locator("#language-select").selectOption("pt-BR");
 	await expect(page.locator("#task-search")).toHaveValue("Acceptance contribution task");
 	await expect(page.getByRole("heading", { level: 1 })).toContainText(/Reconstruindo.*OpenKore/);
+	await page.locator("#task-search").fill("");
+	await page.locator("#clear-filters").click();
+	await page.locator('[data-task-view="table"]').first().click();
+	await expect(page.locator("#load-more")).toBeVisible();
+	const firstPageCount = await page.locator("#task-rows tr").count();
+	await page.locator("#load-more").click();
+	await expect.poll(() => page.locator("#task-rows tr").count()).toBeGreaterThan(firstPageCount);
+	await page.goto("/#task/acceptance-page-task-001");
+	await expect(page.locator("#task-dialog")).toBeVisible();
+	await expect(page.locator("#dialog-content")).toContainText("Acceptance pagination task 001");
+	await expect(page.locator("#dialog-content")).toContainText("Appears in a later catalog page");
 });
 
 test("renders the dashboard without horizontal overflow at desktop and mobile viewports", async ({ page }) => {

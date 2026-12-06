@@ -1,7 +1,9 @@
 const identities = {
-	"acceptance-collaborator": { id: 1001, login: "acceptance-collaborator", team: null },
+	"acceptance-collaborator": { id: 1001, login: "acceptance-collaborator", team: null, orgAdmin: false },
 	"acceptance-maintainer": { id: 1002, login: "acceptance-maintainer", team: "Maintainers" },
 	"acceptance-release": { id: 1003, login: "acceptance-release", team: "Release Managers" },
+	"acceptance-architecture-reviewer": { id: 1004, login: "acceptance-architecture-reviewer", team: "Maintainers" },
+	"acceptance-administrator": { id: 1005, login: "acceptance-administrator", team: null, orgAdmin: true },
 } as const;
 
 export default {
@@ -16,7 +18,7 @@ export default {
 		const membership = path.match(/^\/orgs\/RustKore\/memberships\/([^/]+)$/);
 		if (membership) {
 			const identity = Object.values(identities).find(value => value.login === decodeURIComponent(membership[1]));
-			return identity ? Response.json({ state: "active", role: "member", user: { id: identity.id, login: identity.login } }) : new Response(null, { status: 404 });
+			return identity ? Response.json({ state: "active", role: "orgAdmin" in identity && identity.orgAdmin ? "admin" : "member", user: { id: identity.id, login: identity.login } }) : new Response(null, { status: 404 });
 		}
 		const teamMembership = path.match(/^\/organizations\/361817169\/team\/(20908865|20908882)\/memberships\/([^/]+)$/);
 		if (teamMembership) {
