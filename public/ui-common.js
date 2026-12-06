@@ -45,6 +45,8 @@
 		const message = String(body?.error || "");
 		const normalized = message.toLowerCase();
 		const t = (key) => i18n?.t(key);
+		if (body?.code === "discord_flow_expired") return t("account.discordFlowExpired");
+		if (body?.code === "discord_identity_conflict") return t("account.discordIdentityConflict");
 		if (status === 401) return t(/expired|session/i.test(message) ? "common.sessionExpired" : "common.authenticationRequired");
 		if (status === 403) return t("common.permissionDenied");
 		if (status === 409) {
@@ -85,8 +87,9 @@
 		}
 		return body;
 	}
-	function getSessionContext({ refresh = false } = {}) {
-		if (refresh || !sessionContextPromise) sessionContextPromise = request("/api/me")
+	function getSessionContext({ refresh = false, discordFlow = "" } = {}) {
+		const query = /^[A-Za-z0-9_-]{32,64}$/.test(discordFlow) ? `?discordFlow=${encodeURIComponent(discordFlow)}` : "";
+		if (refresh || !sessionContextPromise) sessionContextPromise = request(`/api/me${query}`)
 			.then(value => value?.authenticated ? { status: "ready", session: value } : { status: "visitor", session: null })
 			.catch(() => ({ status: "unavailable", session: null }));
 		return sessionContextPromise;

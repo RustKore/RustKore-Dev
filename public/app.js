@@ -305,6 +305,7 @@ function renderAccount(session) {
  root.dataset.guidanceListsAvailable = String(Array.isArray(person.reservationsList) && Array.isArray(person.submissionsList));
  root.hidden = false; $("#account-nav").hidden = false;
  const githubLink = $("#account-github-link"); githubLink.textContent = `@${session.githubLogin}`; githubLink.href = `https://github.com/${encodeURIComponent(session.githubLogin)}`; githubLink.target = "_blank"; githubLink.rel = "noreferrer";
+ renderDiscordAccount(session);
  const measures = [[t("account.aiAgents"), person.agents], [t("account.activeCredentials"), person.activeCredentials], [t("account.reservations"), person.reservations], [t("account.submissions"), person.submissions], [t("account.integrated"), person.integrated], [t("account.reviews"), person.reviews]], metrics = $("#personal-metrics"); metrics.replaceChildren();
  measures.forEach(([name, value]) => { const item = el("div", "personal-metric"); item.append(el("span", "", name), el("strong", "mono", count(value))); metrics.append(item); });
  renderPersonalList("#personal-reservations", person.reservationsList || [], item => `${item.title} · ${item.module}`, t("account.noReservations"), item => navigateToTask(item.id));
@@ -322,6 +323,15 @@ function renderAccount(session) {
  scopeSelect.querySelector('[value="admin"]').hidden = !isOwner;
  $("#context-admin-block").hidden = !isOwner;
  $$('[data-requires-owner]').forEach(tab => { tab.hidden = !isOwner; });
+}
+function renderDiscordAccount(session) {
+ const account = session.discordAccount, pending = session.discordLinkPending, status = $("#discord-account-status"), connect = $("#discord-connect"), disconnect = $("#discord-disconnect"), confirmation = $("#discord-pending");
+ const identityLabel = value => value ? (value.displayName && value.displayName !== value.username ? `${value.displayName} (@${value.username})` : `@${value.username}`) : "";
+ status.textContent = account ? t("account.discordLinked", { name: identityLabel(account) }) : t("account.discordNotLinked");
+ connect.hidden = Boolean(account || pending); connect.disabled = !session.discordLinkAvailable;
+ disconnect.hidden = !account; confirmation.hidden = !pending;
+ $("#discord-pending-label").textContent = pending ? t("account.discordPending", { identity: identityLabel(pending) }) : "";
+ if (!session.discordLinkAvailable && !account && !pending) status.textContent = t("account.discordUnavailable");
 }
 function renderPersonalList(selector, values, label, empty, onSelect) {
  const list = $(selector); list.replaceChildren();
@@ -442,7 +452,8 @@ async function updatePerson(person, patch) {
 }
 async function loadSession() {
  $("#account").dataset.guidanceContextStatus = "loading";
- const context = await ui.getSessionContext({ refresh: true });
+ const discordFlow = new URLSearchParams(location.search).get("discord-flow") || "";
+ const context = await ui.getSessionContext({ refresh: true, discordFlow });
  const session = context.session;
  if (context.status !== "ready" || !session?.authenticated) {
   account = null; csrf = ""; $("#account").dataset.guidanceContextStatus = context.status; $("#account").dataset.guidanceActiveCredentialCount = "0"; $("#login-link").hidden = false; $("#logout-button").hidden = true; $("#account-label").textContent = t("nav.publicWorkspace"); window.dispatchEvent(new CustomEvent("rustkore:accountcontextchange", { detail: { status: context.status, session: null } }));
@@ -450,6 +461,15 @@ async function loadSession() {
  }
  account = session; csrf = session.csrfToken; $("#login-link").hidden = true; $("#logout-button").hidden = false; $("#account-label").textContent = `@${session.githubLogin}`;
  renderAccount(session);
+	const discordResult = new URLSearchParams(location.search).get("discord-link");
+	const query = new URLSearchParams(location.search);
+	if (discordResult) {
+		const message = ({ pending: "account.discordCallbackPending", cancelled: "account.discordCallbackCancelled", failed: "account.discordCallbackFailed" })[discordResult];
+		if (message) notice(t(message));
+		query.delete("discord-link");
+	}
+	if (!session.discordLinkPending) query.delete("discord-flow");
+	if (query.toString() !== location.search.replace(/^\?/, "")) history.replaceState(null, "", `${location.pathname}${query.size ? `?${query}` : ""}${location.hash}`);
 	try { await loadTokens(); } catch (error) { $("#account").dataset.guidanceContextStatus = "unavailable"; window.dispatchEvent(new CustomEvent("rustkore:accountcontextchange", { detail: { status: "unavailable", session } })); throw error; }
 	$("#account").dataset.guidanceContextStatus = "ready";
 	window.dispatchEvent(new CustomEvent("rustkore:accountcontextchange", { detail: { status: "ready", session } }));
@@ -571,6 +591,23 @@ $("#active-more").addEventListener("click",event=>loadMoreReservations(event.cur
 $("#activity-older").addEventListener("click",()=>moveHistory("activity","older"));$("#activity-newer").addEventListener("click",()=>moveHistory("activity","newer"));$("#contribution-older").addEventListener("click",()=>moveHistory("contributions","older"));$("#contribution-newer").addEventListener("click",()=>moveHistory("contributions","newer"));
 $$('[data-copy]').forEach(button => button.addEventListener("click", () => copyText(button.dataset.copy)));
 $$('[data-copy-target]').forEach(button => button.addEventListener("click", () => copyText($("#" + button.dataset.copyTarget).textContent)));
+$("#discord-connect").addEventListener("click", async () => {
+ try { const result = await api("/api/me/discord/link", { method: "POST", body: "{}" }); location.assign(result.authorizationUrl); }
+ catch (error) { notice(error.message || t("account.discordUnavailable")); }
+});
+$("#discord-confirm").addEventListener("click", async () => {
+ try { await api("/api/me/discord/confirm", { method: "POST", body: JSON.stringify({ flowId: account?.discordLinkPending?.flowId }) }); notice(t("account.discordLinkedSuccess")); await loadSession(); }
+ catch (error) { notice(error.message); }
+});
+$("#discord-cancel").addEventListener("click", async () => {
+ try { await api("/api/me/discord/cancel", { method: "POST", body: JSON.stringify({ flowId: account?.discordLinkPending?.flowId }) }); await loadSession(); }
+ catch (error) { notice(error.message); }
+});
+$("#discord-disconnect").addEventListener("click", async () => {
+ if (!window.confirm(t("account.discordDisconnectConfirm"))) return;
+ try { await api("/api/me/discord/unlink", { method: "POST", body: JSON.stringify({ confirm: true }) }); notice(t("account.discordUnlinkedSuccess")); await loadSession(); }
+ catch (error) { notice(error.message); }
+});
 $("#token-form").addEventListener("submit", async event => {
 	 event.preventDefault(); const formElement = event.currentTarget, form = new FormData(formElement), button = $("button[type=submit]", formElement); button.disabled = true;
  try { const token = await api("/api/tokens", { method: "POST", body: JSON.stringify({ name: form.get("name"), scope: form.get("scope") }) });
