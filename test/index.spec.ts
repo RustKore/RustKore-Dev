@@ -3753,6 +3753,10 @@ describe("P3.2 local privacy treatment", () => {
 		expect(Number((await db.prepare("SELECT COUNT(*) AS n FROM activity WHERE id=? AND actor_id=?").bind(activityId,target.collaboratorId).first<any>()).n)).toBe(1);
 		expect(Number((await db.prepare("SELECT COUNT(*) AS n FROM external_identities WHERE collaborator_id=?").bind(target.collaboratorId).first<any>()).n)).toBe(0);
 		expect(Number((await db.prepare("SELECT COUNT(*) AS n FROM discord_link_flows WHERE collaborator_id=?").bind(target.collaboratorId).first<any>()).n)).toBe(0);
+		const postTreatmentInventory=await buildPrivacyInventory(db,target.collaboratorId,{mode:"inventory"});
+		expect(postTreatmentInventory.categories.find((category:any)=>category.category==="profile")?.records[0]).toMatchObject({name:"Former contributor",githubUserId:null,githubLogin:null});
+		const candidateExport=await buildPrivacyInventory(db,target.collaboratorId,{mode:"export"});
+		expect(candidateExport.readyForDelivery).toBe(false);
 		const newIdentity = crypto.randomUUID();
 		await db.prepare("INSERT INTO collaborators(id,name,created_at,github_user_id,github_login) VALUES(?,'Synthetic returning contributor',unixepoch(),?,?)").bind(newIdentity,target.githubUserId,"synthetic-treatment-subject").run();
 		expect(newIdentity).not.toBe(target.collaboratorId);
