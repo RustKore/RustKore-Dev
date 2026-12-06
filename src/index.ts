@@ -86,7 +86,7 @@ async function authenticate(request: Request, env: Env): Promise<Identity | null
 	const hash = await sha256(token);
 	const identity = await env.rustkore_db.prepare(`SELECT t.id, t.role,t.credential_scope AS credentialScope,t.collaborator_id AS collaboratorId, t.agent_id AS agentId,t.expires_at AS expiresAt,
 		COALESCE(a.name,t.name,c.name) AS name,c.github_user_id AS githubUserId,c.github_login AS githubLogin FROM tokens t JOIN collaborators c ON c.id=t.collaborator_id
-		LEFT JOIN agents a ON a.id=t.agent_id WHERE t.token_hash=? AND t.revoked_at IS NULL AND (t.expires_at IS NULL OR t.expires_at>unixepoch()) AND c.suspended_at IS NULL`)
+		LEFT JOIN agents a ON a.id=t.agent_id WHERE t.token_hash=? AND t.revoked_at IS NULL AND (t.expires_at IS NULL OR t.expires_at>unixepoch()) AND c.suspended_at IS NULL AND c.operationally_closed_at IS NULL`)
 		.bind(hash).first<Identity>();
 	if (!identity) return null;
 	if (!Number.isSafeInteger(Number(identity.githubUserId)) || Number(identity.githubUserId) <= 0 || !identity.githubLogin) return null;
@@ -113,12 +113,12 @@ function leaseLifetimeSeconds(complexity: unknown, env: Env) {
 function credentialCommitGuard(identity: Identity) {
 	return { sql: `EXISTS (SELECT 1 FROM tokens auth JOIN collaborators owner ON owner.id=auth.collaborator_id
 		WHERE auth.id=? AND auth.credential_scope=? AND auth.collaborator_id=? AND auth.revoked_at IS NULL
-		AND (auth.expires_at IS NULL OR auth.expires_at>unixepoch()) AND owner.suspended_at IS NULL)`,
+		AND (auth.expires_at IS NULL OR auth.expires_at>unixepoch()) AND owner.suspended_at IS NULL AND owner.operationally_closed_at IS NULL)`,
 		bindings: [identity.id, identity.credentialScope, identity.collaboratorId] };
 }
 function webCommitGuard(identity: WebIdentity) {
 	return { sql: `EXISTS (SELECT 1 FROM web_sessions auth JOIN collaborators owner ON owner.id=auth.collaborator_id
-		WHERE auth.session_hash=? AND auth.collaborator_id=? AND auth.expires_at>unixepoch() AND owner.suspended_at IS NULL)`,
+		WHERE auth.session_hash=? AND auth.collaborator_id=? AND auth.expires_at>unixepoch() AND owner.suspended_at IS NULL AND owner.operationally_closed_at IS NULL)`,
 		bindings: [identity.sessionHash, identity.collaboratorId] };
 }
 
@@ -127,10 +127,10 @@ async function issueAgentCredential(db: D1Database, collaboratorId: string, name
 	const agentId = scope === "collaborate" ? id() : null, tokenId = id(), displayName = name ?? `${scope} ${tokenId.slice(0, 8)}`;
 	const token = `rk_${randomSecret(48)}`;
 	const guard = webCommitGuard(actor), statements: D1PreparedStatement[] = [];
-	if (agentId) statements.push(db.prepare(`INSERT INTO agents (id,collaborator_id,name,created_at) SELECT ?,id,?,unixepoch() FROM collaborators WHERE id=? AND suspended_at IS NULL AND ${guard.sql}`)
+	if (agentId) statements.push(db.prepare(`INSERT INTO agents (id,collaborator_id,name,created_at) SELECT ?,id,?,unixepoch() FROM collaborators WHERE id=? AND suspended_at IS NULL AND operationally_closed_at IS NULL AND ${guard.sql}`)
 		.bind(agentId, displayName, collaboratorId, ...guard.bindings));
 	statements.push(db.prepare(`INSERT INTO tokens (id,token_hash,role,credential_scope,collaborator_id,agent_id,name,expires_at,created_at)
-		SELECT ?,?,?,?,?,?,?,unixepoch()+?,unixepoch() FROM collaborators WHERE id=? AND suspended_at IS NULL AND ${guard.sql}`)
+		SELECT ?,?,?,?,?,?,?,unixepoch()+?,unixepoch() FROM collaborators WHERE id=? AND suspended_at IS NULL AND operationally_closed_at IS NULL AND ${guard.sql}`)
 		.bind(tokenId, await sha256(token), role, scope, collaboratorId, agentId, name, credentialTtl(scope, env), collaboratorId, ...guard.bindings));
 	const result = await db.batch(statements);
 	if ((result.at(-1)?.meta.changes ?? 0) !== 1) throw new Error("Credential issuance was not authorized at commit time");
@@ -144,7 +144,7 @@ async function revokeCredential(db: D1Database, tokenId: string, actorId: string
 		db.prepare(`INSERT INTO activity (id,task_id,actor_id,action,details_json,created_at) SELECT ?,NULL,?,'credential.revoked',json_object('tokenId',?,'reason',?),? WHERE changes()=1`).bind(event, actorId, tokenId, reason, ts),
 		db.prepare(`UPDATE tasks SET status='open',assignee_agent_id=NULL,lease_id=?,lease_until=NULL,lease_started_at=NULL,lease_max_until=NULL,updated_at=?
 			WHERE status='claimed' AND assignee_agent_id=(SELECT agent_id FROM tokens WHERE id=? AND role='collaborator') AND EXISTS(SELECT 1 FROM activity WHERE id=?)
-			AND NOT EXISTS(SELECT 1 FROM tokens active JOIN collaborators c ON c.id=active.collaborator_id WHERE active.agent_id=tasks.assignee_agent_id AND active.revoked_at IS NULL AND (active.expires_at IS NULL OR active.expires_at>unixepoch()) AND c.suspended_at IS NULL) RETURNING id`).bind(marker, ts, tokenId, event),
+			AND NOT EXISTS(SELECT 1 FROM tokens active JOIN collaborators c ON c.id=active.collaborator_id WHERE active.agent_id=tasks.assignee_agent_id AND active.revoked_at IS NULL AND (active.expires_at IS NULL OR active.expires_at>unixepoch()) AND c.suspended_at IS NULL AND c.operationally_closed_at IS NULL) RETURNING id`).bind(marker, ts, tokenId, event),
 		db.prepare(`INSERT INTO activity (id,task_id,actor_id,action,details_json,created_at) SELECT ?,id,?,'reservation.released',json_object('credentialId',?,'reason',?),? FROM tasks WHERE lease_id=?`).bind(id(), actorId, tokenId, reason, ts, marker),
 		db.prepare("UPDATE tasks SET lease_id=NULL WHERE status='open' AND lease_id=?").bind(marker),
 	]);
@@ -332,7 +332,7 @@ async function getWebIdentity(request: Request, db: D1Database, env: Env): Promi
 	const row = await db.prepare(`SELECT s.csrf_hash AS csrfHash,c.id AS collaboratorId,c.github_user_id AS githubUserId,
 		c.github_login AS githubLogin,c.name,c.avatar_url AS avatarUrl
 		FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id
-		WHERE s.session_hash=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL`)
+		WHERE s.session_hash=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL AND c.operationally_closed_at IS NULL`)
 		.bind(sessionHash).first<any>();
 	if (!row || !row.githubUserId) return null;
 	const githubUserId = Number(row.githubUserId);
@@ -393,17 +393,21 @@ async function completeGitHubLogin(request: Request, env: Env) {
 	if (!userResponse.ok) return json({ error: "GitHub identity could not be verified" }, 502);
 	const user = await userResponse.json<any>();
 	if (!Number.isSafeInteger(user.id) || user.id <= 0 || typeof user.login !== "string") return json({ error: "GitHub returned an invalid identity" }, 502);
-	const suspended = await env.rustkore_db.prepare("SELECT suspended_at FROM collaborators WHERE github_user_id=?").bind(user.id).first<any>();
-	if (suspended?.suspended_at) return json({ error: "This collaborator account is suspended" }, 403);
+	const accountState = await env.rustkore_db.prepare("SELECT suspended_at AS suspendedAt,operationally_closed_at AS operationallyClosedAt FROM collaborators WHERE github_user_id=?").bind(user.id).first<any>();
+	if (accountState?.suspendedAt || accountState?.operationallyClosedAt) {
+		await env.rustkore_db.prepare("DELETE FROM oauth_states WHERE state_hash=?").bind(await sha256(state)).run();
+		if (accountState.suspendedAt) return json({ error: "This collaborator account is suspended" }, 403);
+		return json({ error: "This collaborator account is operationally closed" }, 403);
+	}
 	const collaboratorId = id(), sessionToken = `rks_${randomSecret(32)}`, csrfToken = randomSecret(24), expiresIn = 60 * 60 * 24 * 7;
 	const results = await env.rustkore_db.batch([
 		env.rustkore_db.prepare("DELETE FROM oauth_states WHERE state_hash=? AND expires_at>unixepoch()").bind(await sha256(state)),
 		env.rustkore_db.prepare(`INSERT INTO collaborators (id,name,created_at,github_user_id,github_login,avatar_url)
 			SELECT ?,?,?,?, ?,? WHERE changes()=1
-			ON CONFLICT(github_user_id) WHERE github_user_id IS NOT NULL DO UPDATE SET name=excluded.name,github_login=excluded.github_login,avatar_url=excluded.avatar_url`)
+			ON CONFLICT(github_user_id) WHERE github_user_id IS NOT NULL DO UPDATE SET name=excluded.name,github_login=excluded.github_login,avatar_url=excluded.avatar_url WHERE collaborators.suspended_at IS NULL AND collaborators.operationally_closed_at IS NULL`)
 			.bind(collaboratorId, text(user.name || user.login, "GitHub name", 120), now(), user.id, text(user.login, "GitHub login", 80), optText(user.avatar_url, 500)),
 		env.rustkore_db.prepare(`INSERT INTO web_sessions (session_hash,csrf_hash,collaborator_id,expires_at,created_at)
-			SELECT ?,?,id,unixepoch()+?,unixepoch() FROM collaborators WHERE github_user_id=? AND suspended_at IS NULL AND changes()=1`)
+			SELECT ?,?,id,unixepoch()+?,unixepoch() FROM collaborators WHERE github_user_id=? AND suspended_at IS NULL AND operationally_closed_at IS NULL AND changes()=1`)
 			.bind(await sha256(sessionToken), await sha256(csrfToken), expiresIn, user.id),
 	]);
 	if ((results[2].meta.changes ?? 0) !== 1) return json({ error: "GitHub login state was already used; start again" }, 400);
@@ -487,7 +491,7 @@ async function completeDiscordLink(request: Request, env: Env) {
 		await env.rustkore_db.prepare("UPDATE discord_link_flows SET stage='cancelled',code_verifier=NULL WHERE flow_id=? AND stage='authorize'").bind(candidate.flowId).run();
 		return redirectResult("cancelled", candidate.flowId);
 	}
-	const claimed = await env.rustkore_db.prepare(`UPDATE discord_link_flows SET stage='exchanging' WHERE flow_id=? AND state_hash=? AND stage='authorize' AND expires_at>unixepoch() AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND s.collaborator_id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL) RETURNING code_verifier AS codeVerifier`)
+	const claimed = await env.rustkore_db.prepare(`UPDATE discord_link_flows SET stage='exchanging' WHERE flow_id=? AND state_hash=? AND stage='authorize' AND expires_at>unixepoch() AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND s.collaborator_id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL AND c.operationally_closed_at IS NULL) RETURNING code_verifier AS codeVerifier`)
 		.bind(candidate.flowId, stateHash, identity.sessionHash, identity.collaboratorId).first<{ codeVerifier: string }>();
 	if (!claimed) {
 		const current = await env.rustkore_db.prepare("SELECT stage,expires_at AS expiresAt FROM discord_link_flows WHERE flow_id=? AND state_hash=? AND collaborator_id=? AND session_hash=? AND origin=?")
@@ -525,7 +529,7 @@ async function completeDiscordLink(request: Request, env: Env) {
 		}
 	}
 	if (!profile || !revoked) return await failExchange();
-	const updated = await env.rustkore_db.prepare(`UPDATE discord_link_flows SET stage='confirm',code_verifier=NULL,external_user_id=?,username=?,display_name=?,avatar_hash=? WHERE flow_id=? AND stage='exchanging' AND expires_at>unixepoch() AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND s.collaborator_id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL)`)
+	const updated = await env.rustkore_db.prepare(`UPDATE discord_link_flows SET stage='confirm',code_verifier=NULL,external_user_id=?,username=?,display_name=?,avatar_hash=? WHERE flow_id=? AND stage='exchanging' AND expires_at>unixepoch() AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND s.collaborator_id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL AND c.operationally_closed_at IS NULL)`)
 		.bind(profile.id, profile.username, profile.displayName, profile.avatar, candidate.flowId, identity.sessionHash, identity.collaboratorId).run();
 	if ((updated.meta.changes ?? 0) !== 1) return await failExchange();
 	return redirectResult("pending", candidate.flowId, false);
@@ -539,10 +543,10 @@ async function confirmDiscordLink(request: Request, env: Env, identity: WebIdent
 	const stateHash = await sha256(state), eventId = id(), guard = webCommitGuard(identity), ts = now();
 	try {
 		const result = await env.rustkore_db.batch([
-			env.rustkore_db.prepare(`UPDATE discord_link_flows SET stage='consuming' WHERE flow_id=? AND state_hash=? AND stage='confirm' AND collaborator_id=? AND session_hash=? AND origin=? AND expires_at>unixepoch() AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND s.collaborator_id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL)`)
+			env.rustkore_db.prepare(`UPDATE discord_link_flows SET stage='consuming' WHERE flow_id=? AND state_hash=? AND stage='confirm' AND collaborator_id=? AND session_hash=? AND origin=? AND expires_at>unixepoch() AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND s.collaborator_id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL AND c.operationally_closed_at IS NULL)`)
 				.bind(flowId, stateHash, identity.collaboratorId, identity.sessionHash, new URL(request.url).origin, identity.sessionHash, identity.collaboratorId),
 			env.rustkore_db.prepare(`INSERT INTO external_identities(collaborator_id,provider,external_user_id,username,display_name,avatar_hash,linked_at,updated_at)
-				SELECT ?, 'discord',external_user_id,username,display_name,avatar_hash,?,? FROM discord_link_flows WHERE flow_id=? AND state_hash=? AND stage='consuming' AND changes()=1 AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND s.collaborator_id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL)`)
+				SELECT ?, 'discord',external_user_id,username,display_name,avatar_hash,?,? FROM discord_link_flows WHERE flow_id=? AND state_hash=? AND stage='consuming' AND changes()=1 AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND s.collaborator_id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL AND c.operationally_closed_at IS NULL)`)
 				.bind(identity.collaboratorId, ts, ts, flowId, stateHash, identity.sessionHash, identity.collaboratorId),
 			env.rustkore_db.prepare(`INSERT INTO account_identity_audit(id,collaborator_id,provider,action,created_at) SELECT ?,?,'discord','linked',? WHERE changes()=1`).bind(eventId, identity.collaboratorId, ts),
 			env.rustkore_db.prepare("DELETE FROM discord_link_flows WHERE flow_id=? AND stage='consuming' AND changes()=1").bind(flowId),
@@ -740,11 +744,16 @@ async function createTask(db: D1Database, input: any, actor: Identity | WebIdent
 		: db.prepare(`INSERT INTO tasks (id, title, description, acceptance_criteria, priority, status, created_by, created_at, updated_at, module, complexity)
 			VALUES (?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?)`).bind(taskId, text(input.title, "title", 200), text(input.description, "description", 4000), text(input.acceptanceCriteria, "acceptanceCriteria", 4000), priority, typeof actor === "string" ? actor : actor.collaboratorId, now(), now(), module, complexity);
 	const stmts = [taskInsert];
-	for (const dep of dependencies) stmts.push(db.prepare("INSERT INTO task_dependencies (task_id, depends_on_id) VALUES (?, ?)").bind(taskId, dep));
+	for (const dep of dependencies) stmts.push(commitGuard
+		? db.prepare(`INSERT INTO task_dependencies (task_id,depends_on_id) SELECT ?,? WHERE EXISTS(SELECT 1 FROM tasks WHERE id=? AND created_by=? ) AND ${commitGuard.sql}`).bind(taskId, dep, taskId, typeof actor === "string" ? actor : actor.collaboratorId, ...commitGuard.bindings)
+		: db.prepare("INSERT INTO task_dependencies (task_id, depends_on_id) VALUES (?, ?)").bind(taskId, dep));
 	stmts.push(db.prepare(`INSERT INTO activity (id,task_id,actor_id,action,details_json,created_at)
 		SELECT ?,id,?,'task.created',?,? FROM tasks WHERE id=?`).bind(id(), typeof actor === "string" ? actor : actor.collaboratorId, JSON.stringify({ title: text(input.title, "title", 200), priority, dependencies }), now(), taskId));
 	stmts.push(...relatedStatements(taskId));
-	try { await db.batch(stmts); }
+	try {
+		const result = await db.batch(stmts);
+		if (commitGuard && (result[0]?.meta.changes ?? 0) !== 1) throw new Error("Credential or web session was revoked, or the account became inactive");
+	}
 	catch (error) {
 		const message = error instanceof Error ? error.message : "";
 		if (/FOREIGN KEY constraint failed|SQLITE_CONSTRAINT_FOREIGNKEY/i.test(message)) {
@@ -1447,6 +1456,7 @@ function canonicalRoadmapJSON(value: any): string {
 }
 
 async function importRoadmapCatalog(db: D1Database, catalog: any, identity: WebIdentity) {
+	const guard = webCommitGuard(identity);
 	if (!catalog || catalog.schemaVersion !== 1 || typeof catalog.catalogVersion !== "string" || !/^[0-9]+\.[0-9]+\.[0-9]+(?:[-+][a-z0-9.-]+)?$/i.test(catalog.catalogVersion)) throw new Error("Roadmap catalog has an unsupported schema or version");
 	if (!catalog.source || catalog.source.repository !== "https://github.com/OpenKore/openkore" || catalog.source.branch !== "master" || !/^[0-9a-f]{40}$/i.test(catalog.source.initialResearchRevision ?? "")) throw new Error("Roadmap catalog source metadata is invalid");
 	if (!Array.isArray(catalog.milestones) || catalog.milestones.length !== 6 || !Array.isArray(catalog.categories) || catalog.categories.length !== 18 || !Array.isArray(catalog.features) || catalog.features.length < 1 || catalog.features.length > 1000) throw new Error("Roadmap catalog must contain the six milestones, eighteen categories, and at most 1000 features");
@@ -1486,20 +1496,21 @@ async function importRoadmapCatalog(db: D1Database, catalog: any, identity: WebI
 	const milestonesJson = JSON.stringify(catalog.milestones.map((m: any) => ({ ...m, acceptanceCriteria: catalog.releaseAcceptanceCriteria?.[m.id] ?? [] }))), categoriesJson = JSON.stringify(catalog.categories), featureIdsJson = JSON.stringify([...featureIds]), featureChunks = Array.from({ length: Math.ceil(catalog.features.length / 35) }, (_, index) => JSON.stringify(catalog.features.slice(index * 35, index * 35 + 35)));
 	const statements: D1PreparedStatement[] = [
 		db.prepare(`INSERT INTO roadmap_milestones (id,name,target_version,objective,release_acceptance_json,status,position)
-			SELECT json_extract(value,'$.id'),json_extract(value,'$.name'),json_extract(value,'$.version'),json_extract(value,'$.objective'),json_extract(value,'$.acceptanceCriteria'),json_extract(value,'$.status'),json_extract(value,'$.order') FROM json_each(?) WHERE true
-			ON CONFLICT(id) DO UPDATE SET name=excluded.name,target_version=excluded.target_version,objective=excluded.objective,release_acceptance_json=excluded.release_acceptance_json,status=excluded.status,position=excluded.position`).bind(milestonesJson),
-		db.prepare(`INSERT INTO roadmap_categories (id,name,position) SELECT json_extract(value,'$.id'),json_extract(value,'$.name'),json_extract(value,'$.order') FROM json_each(?) WHERE true
-			ON CONFLICT(id) DO UPDATE SET name=excluded.name,position=excluded.position`).bind(categoriesJson),
-		db.prepare("UPDATE roadmap_features SET active=0,updated_at=unixepoch() WHERE active=1 AND id NOT IN (SELECT value FROM json_each(?))").bind(featureIdsJson),
+			SELECT json_extract(value,'$.id'),json_extract(value,'$.name'),json_extract(value,'$.version'),json_extract(value,'$.objective'),json_extract(value,'$.acceptanceCriteria'),json_extract(value,'$.status'),json_extract(value,'$.order') FROM json_each(?) WHERE ${guard.sql}
+			ON CONFLICT(id) DO UPDATE SET name=excluded.name,target_version=excluded.target_version,objective=excluded.objective,release_acceptance_json=excluded.release_acceptance_json,status=excluded.status,position=excluded.position`).bind(milestonesJson, ...guard.bindings),
+		db.prepare(`INSERT INTO roadmap_categories (id,name,position) SELECT json_extract(value,'$.id'),json_extract(value,'$.name'),json_extract(value,'$.order') FROM json_each(?) WHERE ${guard.sql}
+			ON CONFLICT(id) DO UPDATE SET name=excluded.name,position=excluded.position`).bind(categoriesJson, ...guard.bindings),
+		db.prepare(`UPDATE roadmap_features SET active=0,updated_at=unixepoch() WHERE active=1 AND id NOT IN (SELECT value FROM json_each(?)) AND ${guard.sql}`).bind(featureIdsJson, ...guard.bindings),
 		...featureChunks.map((chunk) => db.prepare(`INSERT INTO roadmap_features (id,category_id,title,description,milestone_id,is_required,acceptance_criteria_json,upstream_references_json,created_at,updated_at)
-			SELECT json_extract(value,'$.id'),json_extract(value,'$.categoryId'),json_extract(value,'$.title'),json_extract(value,'$.description'),json_extract(value,'$.milestoneId'),json_extract(value,'$.required'),json_extract(value,'$.acceptanceCriteria'),json_extract(value,'$.upstreamReferences'),unixepoch(),unixepoch() FROM json_each(?) WHERE true
-			ON CONFLICT(id) DO UPDATE SET category_id=excluded.category_id,title=excluded.title,description=excluded.description,milestone_id=excluded.milestone_id,is_required=excluded.is_required,acceptance_criteria_json=excluded.acceptance_criteria_json,upstream_references_json=excluded.upstream_references_json,active=1,updated_at=unixepoch()`).bind(chunk)),
-		db.prepare("INSERT OR IGNORE INTO roadmap_feature_status (feature_id,scenario,state,updated_at) SELECT id,'actual','planned',unixepoch() FROM roadmap_features WHERE active=1"),
-		db.prepare("INSERT INTO roadmap_catalog_imports (catalog_hash,catalog_version,source_revision,feature_count,imported_by,imported_at) VALUES (?,?,?,?,?,unixepoch())").bind(catalogHash, catalog.catalogVersion, catalog.source.reviewedMasterRevision ?? catalog.source.initialResearchRevision, catalog.features.length, identity.collaboratorId),
-		db.prepare("INSERT INTO roadmap_change_history (id,feature_id,actor_id,action,details_json,created_at) VALUES (?,NULL,?,'catalog.imported',?,unixepoch())")
-			.bind(id(), identity.collaboratorId, JSON.stringify({ catalogVersion: catalog.catalogVersion, catalogHash, added, changed, removed })),
+			SELECT json_extract(value,'$.id'),json_extract(value,'$.categoryId'),json_extract(value,'$.title'),json_extract(value,'$.description'),json_extract(value,'$.milestoneId'),json_extract(value,'$.required'),json_extract(value,'$.acceptanceCriteria'),json_extract(value,'$.upstreamReferences'),unixepoch(),unixepoch() FROM json_each(?) WHERE ${guard.sql}
+			ON CONFLICT(id) DO UPDATE SET category_id=excluded.category_id,title=excluded.title,description=excluded.description,milestone_id=excluded.milestone_id,is_required=excluded.is_required,acceptance_criteria_json=excluded.acceptance_criteria_json,upstream_references_json=excluded.upstream_references_json,active=1,updated_at=unixepoch()`).bind(chunk, ...guard.bindings)),
+		db.prepare(`INSERT OR IGNORE INTO roadmap_feature_status (feature_id,scenario,state,updated_at) SELECT id,'actual','planned',unixepoch() FROM roadmap_features WHERE active=1 AND ${guard.sql}`).bind(...guard.bindings),
+		db.prepare(`INSERT INTO roadmap_catalog_imports (catalog_hash,catalog_version,source_revision,feature_count,imported_by,imported_at) SELECT ?,?,?,?,?,unixepoch() WHERE ${guard.sql}`).bind(catalogHash, catalog.catalogVersion, catalog.source.reviewedMasterRevision ?? catalog.source.initialResearchRevision, catalog.features.length, identity.collaboratorId, ...guard.bindings),
 	];
-	await db.batch(statements);
+	statements.push(db.prepare(`INSERT INTO roadmap_change_history (id,feature_id,actor_id,action,details_json,created_at) SELECT ?,NULL,?,'catalog.imported',?,unixepoch() WHERE ${guard.sql}`)
+		.bind(id(), identity.collaboratorId, JSON.stringify({ catalogVersion: catalog.catalogVersion, catalogHash, added, changed, removed }), ...guard.bindings));
+	const result = await db.batch(statements);
+	if ((result[0].meta.changes ?? 0) === 0) throw new Error("Web session was revoked or account became inactive");
 	invalidateRoadmap();
 	return { imported: true, catalogHash, featureCount: catalog.features.length, changes: { added: added.length, changed: changed.length, retired: removed.length } };
 }
@@ -1597,6 +1608,7 @@ async function dashboardApi(request: Request, env: Env) {
 	}
 	const identity = await getWebIdentity(request, db, env);
 	if (!identity) return json({ error: "Authentication required" }, 401, { "cache-control": "no-store" });
+	const requestCommitGuard = webCommitGuard(identity);
 	const retryAfter = await webRateLimit(identity, request.method, path, env);
 	if (retryAfter) return json({ error: `Rate limit exceeded; retry after ${retryAfter} seconds` }, 429, { "retry-after": String(retryAfter) });
 	if (["POST", "PATCH", "PUT", "DELETE"].includes(request.method)) await requireWebWrite(request, identity, db);
@@ -1655,8 +1667,8 @@ async function dashboardApi(request: Request, env: Env) {
 		const newValue = { state: body.state, evidenceUrl };
 		const result = await db.batch([
 			db.prepare(`UPDATE release_acceptance_criteria SET state=?,evidence_url=?,verified_by=?,verified_at=?,updated_by=?,updated_at=?,change_reason=?,last_change_id=?
-				WHERE id=? AND state=? AND (evidence_url IS ? OR evidence_url=?) RETURNING id`)
-				.bind(body.state, evidenceUrl, verified ? identity.collaboratorId : null, verified ? ts : null, identity.collaboratorId, ts, body.reason.trim(), changeId, criterionId, current.state, current.evidenceUrl, current.evidenceUrl),
+				WHERE id=? AND state=? AND (evidence_url IS ? OR evidence_url=?) AND ${requestCommitGuard.sql} RETURNING id`)
+				.bind(body.state, evidenceUrl, verified ? identity.collaboratorId : null, verified ? ts : null, identity.collaboratorId, ts, body.reason.trim(), changeId, criterionId, current.state, current.evidenceUrl, current.evidenceUrl, ...requestCommitGuard.bindings),
 			db.prepare(`INSERT INTO release_acceptance_history (id,criterion_id,actor_id,action,previous_json,current_json,reason,created_at)
 				SELECT ?,id,?,?,?,?,?,? FROM release_acceptance_criteria WHERE id=? AND last_change_id=?`)
 				.bind(changeId, identity.collaboratorId, verified ? "acceptance.verified" : body.state === "testing" && current.state === "verified" ? "acceptance.invalidated" : "acceptance.updated", JSON.stringify(oldValue), JSON.stringify(newValue), body.reason.trim(), ts, criterionId, changeId),
@@ -1685,8 +1697,8 @@ async function dashboardApi(request: Request, env: Env) {
 		const changeId = id(), ts = now(), oldState = current.state ?? "planned";
 		const result = await db.batch([
 			db.prepare(`UPDATE roadmap_feature_status SET state=?,updated_by=?,updated_at=?,verified_by=?,verified_at=?,last_change_id=?,change_reason=?
-				WHERE feature_id=? AND scenario='actual' AND state=? AND EXISTS (SELECT 1 FROM roadmap_features WHERE id=? AND active=1) RETURNING feature_id`)
-				.bind(state, identity.collaboratorId, ts, state === "verified" ? identity.collaboratorId : null, state === "verified" ? ts : null, changeId, body.reason.trim(), featureId, oldState, featureId),
+				WHERE feature_id=? AND scenario='actual' AND state=? AND EXISTS (SELECT 1 FROM roadmap_features WHERE id=? AND active=1) AND ${requestCommitGuard.sql} RETURNING feature_id`)
+				.bind(state, identity.collaboratorId, ts, state === "verified" ? identity.collaboratorId : null, state === "verified" ? ts : null, changeId, body.reason.trim(), featureId, oldState, featureId, ...requestCommitGuard.bindings),
 			db.prepare(`INSERT INTO roadmap_change_history (id,feature_id,actor_id,action,details_json,created_at,scenario)
 				SELECT ?,?,?,?,json_object('from',?,'to',?,'reason',?),?,'actual' WHERE EXISTS(SELECT 1 FROM roadmap_feature_status WHERE feature_id=? AND scenario='actual' AND last_change_id=?)`)
 				.bind(changeId, featureId, identity.collaboratorId, state === "verified" ? "feature.verified" : oldState === "verified" ? "feature.invalidated" : "feature.state_changed", oldState, state, body.reason.trim(), ts, featureId, changeId),
@@ -1703,9 +1715,9 @@ async function dashboardApi(request: Request, env: Env) {
 		if (request.method === "POST") {
 			const linkId = id(), result = await db.batch([
 				db.prepare(`INSERT INTO roadmap_feature_tasks (id,feature_id,task_id,scenario,linked_by,linked_at,active,updated_by,updated_at,last_change_id)
-					SELECT ?,f.id,t.id,'actual',?,?,1,?,?,? FROM roadmap_features f JOIN tasks t ON t.id=? WHERE f.id=? AND f.active=1
+					SELECT ?,f.id,t.id,'actual',?,?,1,?,?,? FROM roadmap_features f JOIN tasks t ON t.id=? WHERE f.id=? AND f.active=1 AND ${requestCommitGuard.sql}
 					ON CONFLICT(feature_id,task_id,scenario) DO UPDATE SET active=1,linked_by=excluded.linked_by,linked_at=excluded.linked_at,updated_by=excluded.updated_by,updated_at=excluded.updated_at,last_change_id=excluded.last_change_id WHERE roadmap_feature_tasks.active=0`)
-					.bind(linkId, identity.collaboratorId, ts, identity.collaboratorId, ts, changeId, taskId, featureId),
+					.bind(linkId, identity.collaboratorId, ts, identity.collaboratorId, ts, changeId, taskId, featureId, ...requestCommitGuard.bindings),
 				db.prepare(`INSERT INTO roadmap_change_history (id,feature_id,actor_id,action,details_json,created_at,scenario)
 					SELECT ?,?,?, 'feature.task_linked',json_object('taskId',?),?,'actual' WHERE EXISTS(SELECT 1 FROM roadmap_feature_tasks WHERE feature_id=? AND task_id=? AND scenario='actual' AND active=1 AND last_change_id=?)`).bind(changeId, featureId, identity.collaboratorId, taskId, ts, featureId, taskId, changeId),
 			]);
@@ -1715,7 +1727,7 @@ async function dashboardApi(request: Request, env: Env) {
 		const existing = await db.prepare("SELECT id FROM roadmap_feature_tasks WHERE feature_id=? AND task_id=? AND scenario='actual' AND active=1").bind(featureId, taskId).first<any>();
 		if (!existing) return json({ linked: false, unchanged: true });
 		const result = await db.batch([
-			db.prepare("UPDATE roadmap_feature_tasks SET active=0,updated_by=?,updated_at=?,last_change_id=? WHERE id=? AND active=1").bind(identity.collaboratorId, ts, changeId, existing.id),
+			db.prepare(`UPDATE roadmap_feature_tasks SET active=0,updated_by=?,updated_at=?,last_change_id=? WHERE id=? AND active=1 AND ${requestCommitGuard.sql}`).bind(identity.collaboratorId, ts, changeId, existing.id, ...requestCommitGuard.bindings),
 			db.prepare(`INSERT INTO roadmap_change_history (id,feature_id,actor_id,action,details_json,created_at,scenario)
 				SELECT ?,?,?, 'feature.task_unlinked',json_object('taskId',?),?,'actual' WHERE EXISTS(SELECT 1 FROM roadmap_feature_tasks WHERE id=? AND active=0 AND last_change_id=?)`).bind(changeId, featureId, identity.collaboratorId, taskId, ts, existing.id, changeId),
 		]);
@@ -1731,7 +1743,7 @@ async function dashboardApi(request: Request, env: Env) {
 		const label = text(body.label, "label", 160), description = text(body.description, "description", 800), evidenceId = id(), changeId = id(), ts = now();
 		const result = await db.batch([
 			db.prepare(`INSERT INTO roadmap_feature_evidence (id,feature_id,scenario,url,label,description,is_valid,created_by,created_at,last_change_id)
-				SELECT ?,id,'actual',?,?,?,1,?,?,? FROM roadmap_features WHERE id=? AND active=1`).bind(evidenceId, evidenceUrl.toString(), label, description, identity.collaboratorId, ts, changeId, featureId),
+				SELECT ?,id,'actual',?,?,?,1,?,?,? FROM roadmap_features WHERE id=? AND active=1 AND ${requestCommitGuard.sql}`).bind(evidenceId, evidenceUrl.toString(), label, description, identity.collaboratorId, ts, changeId, featureId, ...requestCommitGuard.bindings),
 			db.prepare(`INSERT INTO roadmap_change_history (id,feature_id,actor_id,action,details_json,created_at,scenario)
 				SELECT ?,?,?, 'feature.evidence_added',json_object('evidenceId',?,'label',?),?,'actual' WHERE EXISTS(SELECT 1 FROM roadmap_feature_evidence WHERE id=?)`).bind(changeId, featureId, identity.collaboratorId, evidenceId, label, ts, evidenceId),
 		]);
@@ -1746,7 +1758,7 @@ async function dashboardApi(request: Request, env: Env) {
 		if (Boolean(evidence.valid) === body.valid) return json({ updated: false, unchanged: true });
 		const changeId = id(), ts = now(), statusChangeId = id();
 		const batch = [
-			db.prepare("UPDATE roadmap_feature_evidence SET is_valid=?,invalidated_by=?,invalidated_at=?,last_change_id=? WHERE id=? AND is_valid=?").bind(body.valid ? 1 : 0, body.valid ? null : identity.collaboratorId, body.valid ? null : ts, changeId, evidenceId, evidence.valid ? 1 : 0),
+			db.prepare(`UPDATE roadmap_feature_evidence SET is_valid=?,invalidated_by=?,invalidated_at=?,last_change_id=? WHERE id=? AND is_valid=? AND ${requestCommitGuard.sql}`).bind(body.valid ? 1 : 0, body.valid ? null : identity.collaboratorId, body.valid ? null : ts, changeId, evidenceId, evidence.valid ? 1 : 0, ...requestCommitGuard.bindings),
 			db.prepare(`INSERT INTO roadmap_change_history (id,feature_id,actor_id,action,details_json,created_at,scenario)
 				SELECT ?,?,?,?,json_object('evidenceId',?,'valid',?,'reason',?),?,'actual' WHERE EXISTS(SELECT 1 FROM roadmap_feature_evidence WHERE id=? AND last_change_id=?)`)
 				.bind(changeId, evidence.featureId, identity.collaboratorId, body.valid ? "feature.evidence_revalidated" : "feature.evidence_invalidated", evidenceId, body.valid, body.reason.trim(), ts, evidenceId, changeId),
@@ -1823,9 +1835,9 @@ async function dashboardApi(request: Request, env: Env) {
 		if (typeof body.content !== "string" || body.content.length > 20_000) return json({ error: "content must be text up to 20000 characters" }, 400);
 		const ts=now(),changeId=id();
 		const result=await db.batch([
-			db.prepare(`INSERT INTO project_context (id,content,updated_at,updated_by) VALUES ('default',?,?,?)
+			db.prepare(`INSERT INTO project_context (id,content,updated_at,updated_by) SELECT 'default',?,?,? WHERE ${requestCommitGuard.sql}
 				ON CONFLICT(id) DO UPDATE SET content=excluded.content,updated_at=excluded.updated_at,updated_by=excluded.updated_by
-				WHERE project_context.content<>excluded.content RETURNING id`).bind(body.content,ts,identity.collaboratorId),
+				WHERE project_context.content<>excluded.content AND ${requestCommitGuard.sql} RETURNING id`).bind(body.content,ts,identity.collaboratorId, ...requestCommitGuard.bindings, ...requestCommitGuard.bindings),
 			db.prepare(`INSERT INTO activity (id,task_id,actor_id,action,details_json,created_at)
 				SELECT ?,NULL,?,'project_context.updated',?,? WHERE changes()=1`)
 				.bind(changeId,identity.collaboratorId,JSON.stringify({language:"en"}),ts),
@@ -1841,7 +1853,7 @@ async function dashboardApi(request: Request, env: Env) {
 			if (!cursor || typeof cursor.login !== "string" || typeof cursor.id !== "string") return json({ error: "Invalid cursor" }, 400);
 		}
 		const rows = await db.prepare(`SELECT c.id,c.name,c.github_login AS login,c.avatar_url AS avatarUrl,
-			c.suspended_at AS suspendedAt,c.created_at AS createdAt,COUNT(DISTINCT i.id) AS integratedCount,
+			c.suspended_at AS suspendedAt,c.operationally_closed_at AS operationallyClosedAt,c.created_at AS createdAt,COUNT(DISTINCT i.id) AS integratedCount,
 			(SELECT COUNT(*) FROM reviews r WHERE r.reviewer_id=c.id) AS reviewCount,
 			(SELECT json_group_array(json_object('id',r.id,'code',r.code,'rationale',r.rationale,'awardedAt',r.awarded_at)) FROM (SELECT id,code,rationale,awarded_at FROM collaborator_recognitions WHERE collaborator_id=c.id ORDER BY awarded_at DESC,id DESC LIMIT 20) r) AS recognitionsJson
 			FROM collaborators c LEFT JOIN agents a ON a.collaborator_id=c.id LEFT JOIN submissions s ON s.agent_id=a.id
@@ -1850,6 +1862,45 @@ async function dashboardApi(request: Request, env: Env) {
 			.bind(cursor ? 1 : null, cursor?.login ?? "", cursor?.login ?? "", cursor?.id ?? "", limit + 1).all<any>();
 		const hasMore = rows.results.length > limit, page = rows.results.slice(0, limit), last = page.at(-1);
 		return json({ collaborators: page.map((person: any) => { try { return { ...person, recognitions: JSON.parse(person.recognitionsJson ?? "[]") }; } catch { return { ...person, recognitions: [] }; } }), nextCursor: hasMore && last ? btoa(JSON.stringify({ login: last.login, id: last.id })) : null });
+	}
+	const operationalClosureMatch = path.match(/^\/api\/admin\/collaborators\/([^/]+)\/operational-closure$/);
+	if (operationalClosureMatch && request.method === "POST") {
+		const collaboratorId = decodeURIComponent(operationalClosureMatch[1]), body = await request.json<any>();
+		if (Object.keys(body ?? {}).some((key) => key !== "reason") || typeof body?.reason !== "string" || body.reason.trim().length < 8 || body.reason.length > 800) return json({ error: "Provide a reason between 8 and 800 characters" }, 400);
+		if (collaboratorId === identity.collaboratorId) return json({ error: "An administrator cannot operationally close their own account" }, 409);
+		const alreadyClosed = await db.prepare("SELECT operationally_closed_at AS closedAt FROM collaborators WHERE id=?").bind(collaboratorId).first<any>();
+		if (alreadyClosed?.closedAt) return json({ closed: true, alreadyClosed: true, irreversibleDataTreatment: false }, 200, { "cache-control": "no-store" });
+		const ts = now(), eventId = id(), marker = `released:${id()}`, reason = body.reason.trim(), guard = webCommitGuard(identity);
+		const result = await db.batch([
+			db.prepare(`UPDATE collaborators SET operationally_closed_at=? WHERE id=? AND github_user_id IS NOT NULL AND operationally_closed_at IS NULL AND NOT EXISTS(SELECT 1 FROM tokens privileged WHERE privileged.collaborator_id=collaborators.id AND privileged.role='admin' AND privileged.revoked_at IS NULL AND (privileged.expires_at IS NULL OR privileged.expires_at>unixepoch())) AND ${guard.sql} RETURNING id`).bind(ts, collaboratorId, ...guard.bindings),
+			db.prepare(`INSERT INTO activity(id,task_id,actor_id,action,details_json,created_at) SELECT ?,NULL,?,'collaborator.operationally_closed',json_object('collaboratorId',?,'reason',?),? WHERE changes()=1`).bind(eventId, identity.collaboratorId, collaboratorId, reason, ts),
+			db.prepare("UPDATE tokens SET revoked_at=? WHERE collaborator_id=? AND revoked_at IS NULL AND EXISTS(SELECT 1 FROM activity WHERE id=?)").bind(ts, collaboratorId, eventId),
+			db.prepare("DELETE FROM web_sessions WHERE collaborator_id=? AND EXISTS(SELECT 1 FROM activity WHERE id=?)").bind(collaboratorId, eventId),
+			db.prepare(`UPDATE discord_link_flows SET stage='cancelled',code_verifier=NULL,external_user_id=NULL,username=NULL,display_name=NULL,avatar_hash=NULL WHERE collaborator_id=? AND stage IN ('authorize','exchanging','confirm','consuming') AND EXISTS(SELECT 1 FROM activity WHERE id=?)`).bind(collaboratorId, eventId),
+			db.prepare(`UPDATE tasks SET status='open',assignee_agent_id=NULL,lease_id=?,lease_until=NULL,lease_started_at=NULL,lease_max_until=NULL,updated_at=? WHERE status='claimed' AND assignee_agent_id IN (SELECT id FROM agents WHERE collaborator_id=?) AND EXISTS(SELECT 1 FROM activity WHERE id=?) RETURNING id`).bind(marker, ts, collaboratorId, eventId),
+			db.prepare(`INSERT INTO activity(id,task_id,actor_id,action,details_json,created_at) SELECT lower(hex(randomblob(16))),id,?,'reservation.released',json_object('reason',?),? FROM tasks WHERE lease_id=?`).bind(identity.collaboratorId, reason, ts, marker),
+			db.prepare("UPDATE tasks SET lease_id=NULL WHERE status='open' AND lease_id=?").bind(marker),
+		]);
+		if ((result[0].meta.changes ?? 0) !== 1) {
+			const current = await db.prepare("SELECT operationally_closed_at AS closedAt FROM collaborators WHERE id=?").bind(collaboratorId).first<any>();
+			if (current?.closedAt) return json({ closed: true, alreadyClosed: true, irreversibleDataTreatment: false }, 200, { "cache-control": "no-store" });
+			return json({ error: "Collaborator is unavailable, privileged, or changed concurrently; verify project administration before retrying" }, 409);
+		}
+		invalidateDashboard();
+		return json({ closed: true, alreadyClosed: false, credentialsRevoked: result[2].meta.changes ?? 0, sessionsInvalidated: result[3].meta.changes ?? 0, discordFlowsCancelled: result[4].meta.changes ?? 0, reservationsReleased: result[5].meta.changes ?? 0, historyPreserved: true, irreversibleDataTreatment: false }, 200, { "cache-control": "no-store" });
+	}
+	const operationalReopenMatch = path.match(/^\/api\/admin\/collaborators\/([^/]+)\/operational-reopen$/);
+	if (operationalReopenMatch && request.method === "POST") {
+		const collaboratorId = decodeURIComponent(operationalReopenMatch[1]), body = await request.json<any>();
+		if (Object.keys(body ?? {}).some((key) => key !== "reason") || typeof body?.reason !== "string" || body.reason.trim().length < 8 || body.reason.length > 800) return json({ error: "Provide a reason between 8 and 800 characters" }, 400);
+		if (collaboratorId === identity.collaboratorId) return json({ error: "A different administrator must authorize operational recovery" }, 409);
+		const ts = now(), eventId = id(), guard = webCommitGuard(identity), reason = body.reason.trim();
+		const result = await db.batch([
+			db.prepare(`UPDATE collaborators SET operationally_closed_at=NULL WHERE id=? AND operationally_closed_at IS NOT NULL AND ${guard.sql} RETURNING id`).bind(collaboratorId, ...guard.bindings),
+			db.prepare(`INSERT INTO activity(id,task_id,actor_id,action,details_json,created_at) SELECT ?,NULL,?,'collaborator.operationally_reopened',json_object('collaboratorId',?,'reason',?),? WHERE changes()=1`).bind(eventId, identity.collaboratorId, collaboratorId, reason, ts),
+		]);
+		if ((result[0].meta.changes ?? 0) !== 1) return json({ error: "Collaborator is not operationally closed or changed concurrently" }, 409);
+		return json({ reopened: true, sessionsRestored: false, credentialsRestored: false, discordFlowsRestored: false }, 200, { "cache-control": "no-store" });
 	}
 	const collaboratorMatch = path.match(/^\/api\/admin\/collaborators\/([^/]+)$/);
 	if (collaboratorMatch && request.method === "PATCH") {
@@ -1917,8 +1968,8 @@ async function dashboardApi(request: Request, env: Env) {
 		if (typeof body.code !== "string" || !titleByCode[body.code]) return json({ error: "Choose a supported recognition" }, 400);
 		try {
 			const recognition = await db.prepare(`INSERT INTO collaborator_recognitions (id,collaborator_id,code,rationale,awarded_by,awarded_at)
-				SELECT ?,id,?,?,?,unixepoch() FROM collaborators WHERE id=? AND github_user_id IS NOT NULL RETURNING id`)
-				.bind(id(), body.code, text(body.rationale, "rationale", 2000), identity.collaboratorId, collaboratorId).first<any>();
+				SELECT ?,id,?,?,?,unixepoch() FROM collaborators WHERE id=? AND github_user_id IS NOT NULL AND ${requestCommitGuard.sql} RETURNING id`)
+				.bind(id(), body.code, text(body.rationale, "rationale", 2000), identity.collaboratorId, collaboratorId, ...requestCommitGuard.bindings).first<any>();
 			if (!recognition) return json({ error: "Contributor not found" }, 404);
 			invalidateDashboard();
 			return json({ recognition: { id: recognition.id, code: body.code, title: titleByCode[body.code] } }, 201);
@@ -1929,7 +1980,7 @@ async function dashboardApi(request: Request, env: Env) {
 	}
 	if (path === "/api/admin/tasks" && request.method === "POST") {
 		const actor: Identity = { id: identity.collaboratorId, role: "admin", credentialScope: "admin", collaboratorId: identity.collaboratorId, agentId: null, name: identity.name, githubUserId: identity.githubUserId, githubLogin: identity.githubLogin, expiresAt: null };
-		try { return json(await createTask(db, await request.json<any>(), actor), 201); }
+		try { return json(await createTask(db, await request.json<any>(), actor, () => [], requestCommitGuard), 201); }
 		catch (error) { return json({ error: error instanceof Error ? error.message : "Task could not be created" }, 400); }
 	}
 	if (path === "/api/admin/submissions" && request.method === "GET") {
@@ -1963,14 +2014,14 @@ async function dashboardApi(request: Request, env: Env) {
 		}
 		if (!sets.length && dependencies === undefined) return json({ error: "Provide a task field to update" }, 400);
 		sets.push("updated_at=?"); values.push(ts);
-		const statements: D1PreparedStatement[] = [db.prepare(`UPDATE tasks SET ${sets.join(",")} WHERE id=? AND status='open' RETURNING id`).bind(...values, taskId)];
+		const statements: D1PreparedStatement[] = [db.prepare(`UPDATE tasks SET ${sets.join(",")} WHERE id=? AND status='open' AND ${requestCommitGuard.sql} RETURNING id`).bind(...values, taskId, ...requestCommitGuard.bindings)];
 		if (dependencies !== undefined) {
-			statements.push(db.prepare("DELETE FROM task_dependencies WHERE task_id=? AND EXISTS (SELECT 1 FROM tasks WHERE id=? AND status='open')").bind(taskId, taskId));
-			for (const dependencyId of dependencies) statements.push(db.prepare("INSERT INTO task_dependencies (task_id,depends_on_id) SELECT ?,? WHERE EXISTS (SELECT 1 FROM tasks WHERE id=? AND status='open')").bind(taskId, dependencyId, taskId));
+			statements.push(db.prepare(`DELETE FROM task_dependencies WHERE task_id=? AND EXISTS (SELECT 1 FROM tasks WHERE id=? AND status='open' AND ${requestCommitGuard.sql})`).bind(taskId, taskId, ...requestCommitGuard.bindings));
+			for (const dependencyId of dependencies) statements.push(db.prepare(`INSERT INTO task_dependencies (task_id,depends_on_id) SELECT ?,? WHERE EXISTS (SELECT 1 FROM tasks WHERE id=? AND status='open' AND ${requestCommitGuard.sql})`).bind(taskId, dependencyId, taskId, ...requestCommitGuard.bindings));
 		}
 		statements.push(db.prepare(`INSERT INTO activity (id,task_id,actor_id,action,details_json,created_at)
-			SELECT ?,id,?,'task.updated',?,? FROM tasks WHERE id=? AND status='open' AND updated_at=?`)
-			.bind(id(), identity.collaboratorId, JSON.stringify({ fields: Object.keys(fields).filter((key) => body[key] !== undefined).concat(body.priority !== undefined ? ["priority"] : [], body.complexity !== undefined ? ["complexity"] : [], body.dependencies !== undefined ? ["dependencies"] : []) }), ts, taskId, ts));
+			SELECT ?,id,?,'task.updated',?,? FROM tasks WHERE id=? AND status='open' AND updated_at=? AND ${requestCommitGuard.sql}`)
+			.bind(id(), identity.collaboratorId, JSON.stringify({ fields: Object.keys(fields).filter((key) => body[key] !== undefined).concat(body.priority !== undefined ? ["priority"] : [], body.complexity !== undefined ? ["complexity"] : [], body.dependencies !== undefined ? ["dependencies"] : []) }), ts, taskId, ts, ...requestCommitGuard.bindings));
 		let result: D1Result[];
 		try { result = await db.batch(statements); }
 		catch (error) {
@@ -2002,8 +2053,8 @@ async function dashboardApi(request: Request, env: Env) {
 		}
 		if (pull.merged !== true || !/^[0-9a-f]{40}$/i.test(pull.merge_commit_sha ?? "")) return json({ error: "The approved pull request is not merged at the verified commit", code: "github_validation_failed" }, 409);
 		const integration = await db.prepare(`INSERT INTO integrations (id,task_id,submission_id,submitted_commit_sha,merge_commit_sha,integrated_by,integrated_at)
-			SELECT ?,s.task_id,s.id,s.commit_sha,?,?,unixepoch() FROM submissions s WHERE s.id=? AND s.status='accepted' AND s.commit_sha=? AND s.pull_request_url=? RETURNING id`)
-			.bind(id(), pull.merge_commit_sha.toLowerCase(), identity.collaboratorId, submissionId, submission.commitSha, submission.pullRequestUrl).first();
+			SELECT ?,s.task_id,s.id,s.commit_sha,?,?,unixepoch() FROM submissions s WHERE s.id=? AND s.status='accepted' AND s.commit_sha=? AND s.pull_request_url=? AND ${requestCommitGuard.sql} RETURNING id`)
+			.bind(id(), pull.merge_commit_sha.toLowerCase(), identity.collaboratorId, submissionId, submission.commitSha, submission.pullRequestUrl, ...requestCommitGuard.bindings).first();
 		if (!integration) return json({ error: "Submission changed while integration was being recorded" }, 409);
 		invalidateDashboard();
 		return json({ integrated: true, taskId: submission.taskId, mergeCommitSha: pull.merge_commit_sha });
@@ -2095,7 +2146,7 @@ async function handleFetch(request: Request, env: Env): Promise<Response> {
 					const revoked = await revokeCredential(db, tokenId, identity.collaboratorId, "Credential revoked by an organization Owner", null, credentialCommitGuard(identity));
 					return json({ revoked });
 				}
-				if (url.pathname === "/admin/tasks" && request.method === "POST") return json(await createTask(db, await request.json(), identity), 201);
+				if (url.pathname === "/admin/tasks" && request.method === "POST") return json(await createTask(db, await request.json(), identity, () => [], credentialCommitGuard(identity)), 201);
 				const taskMatch = url.pathname.match(/^\/admin\/tasks\/([^/]+)$/);
 				if (taskMatch && request.method === "PATCH") {
 					const taskId = decodeURIComponent(taskMatch[1]), body = await request.json<any>(), ts = now(), sets: string[] = [], values: unknown[] = [];
@@ -2110,23 +2161,26 @@ async function handleFetch(request: Request, env: Env): Promise<Response> {
 					}
 					if (!sets.length && body.dependencies === undefined) throw new Error("Provide at least one field to update");
 					sets.push("updated_at=?"); values.push(ts);
-					const statements = [db.prepare(`UPDATE tasks SET ${sets.join(",")} WHERE id=? AND status='open' RETURNING id`).bind(...values, taskId)];
+					const commitGuard = credentialCommitGuard(identity);
+					const statements = [db.prepare(`UPDATE tasks SET ${sets.join(",")} WHERE id=? AND status='open' AND ${commitGuard.sql} RETURNING id`).bind(...values, taskId, ...commitGuard.bindings)];
 					if (Array.isArray(body.dependencies)) {
 						if (body.dependencies.length > 100) throw new Error("A task can have at most 100 dependencies");
-						statements.push(db.prepare("DELETE FROM task_dependencies WHERE task_id=? AND EXISTS (SELECT 1 FROM tasks WHERE id=? AND status='open' AND updated_at=?)").bind(taskId, taskId, ts));
-						for (const dependency of body.dependencies) statements.push(db.prepare("INSERT INTO task_dependencies (task_id,depends_on_id) SELECT ?,? WHERE EXISTS (SELECT 1 FROM tasks WHERE id=? AND status='open' AND updated_at=?)").bind(taskId, text(dependency, "dependency id", 80), taskId, ts));
+						statements.push(db.prepare(`DELETE FROM task_dependencies WHERE task_id=? AND EXISTS (SELECT 1 FROM tasks WHERE id=? AND status='open' AND updated_at=? AND ${commitGuard.sql})`).bind(taskId, taskId, ts, ...commitGuard.bindings));
+						for (const dependency of body.dependencies) statements.push(db.prepare(`INSERT INTO task_dependencies (task_id,depends_on_id) SELECT ?,? WHERE EXISTS (SELECT 1 FROM tasks WHERE id=? AND status='open' AND updated_at=? AND ${commitGuard.sql})`).bind(taskId, text(dependency, "dependency id", 80), taskId, ts, ...commitGuard.bindings));
 					}
 					const event = Object.fromEntries(Object.entries(body).filter(([key]) => allowedFields.has(key)).map(([key, value]) => [key, key === "description" || key === "acceptanceCriteria" ? "updated" : value]));
 					statements.push(db.prepare(`INSERT INTO activity (id,task_id,actor_id,action,details_json,created_at)
-						SELECT ?,id,?,'task.updated',?,? FROM tasks WHERE id=? AND status='open' AND updated_at=?`).bind(id(), identity.collaboratorId, JSON.stringify(event), ts, taskId, ts));
+						SELECT ?,id,?,'task.updated',?,? FROM tasks WHERE id=? AND status='open' AND updated_at=? AND ${commitGuard.sql}`).bind(id(), identity.collaboratorId, JSON.stringify(event), ts, taskId, ts, ...commitGuard.bindings));
 					const result = await db.batch(statements);
 					if ((result[0].meta.changes ?? 0) !== 1) return json({ error: "Task not found or is no longer open" }, 409);
 					return json({ updated: true, taskId });
 				}
 				if (url.pathname === "/admin/context" && request.method === "PUT") {
 					const body = await request.json<any>();
-					await db.prepare("INSERT INTO project_context (id,content,updated_at,updated_by) VALUES ('default',?,?,?) ON CONFLICT(id) DO UPDATE SET content=excluded.content,updated_at=excluded.updated_at,updated_by=excluded.updated_by")
-						.bind(text(body.content, "content", 12_000), now(), identity.collaboratorId).run();
+					const commitGuard = credentialCommitGuard(identity);
+					const result = await db.prepare(`INSERT INTO project_context (id,content,updated_at,updated_by) SELECT 'default',?,?,? WHERE ${commitGuard.sql} ON CONFLICT(id) DO UPDATE SET content=excluded.content,updated_at=excluded.updated_at,updated_by=excluded.updated_by`)
+						.bind(text(body.content, "content", 12_000), now(), identity.collaboratorId, ...commitGuard.bindings).run();
+					if ((result.meta.changes ?? 0) !== 1) return json({ error: "Credential was revoked or account became inactive" }, 401);
 					invalidateContext();
 					return json({ updated: true });
 				}
