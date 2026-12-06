@@ -2,7 +2,7 @@ import { PRIVACY_EXCLUDED_SOURCES, PRIVACY_REQUIRED_CATEGORIES, PRIVACY_REQUIRED
 
 export type PrivacyTreatment = "DELETE CANDIDATE" | "REDACTION CANDIDATE" | "RETENTION REVIEW" | "EXTERNAL PROVIDER ACTION" | "MANUAL CONTENT REVIEW" | "NO ACTION REQUIRED" | "UNRESOLVED";
 export type PrivacyMode = "inventory" | "export" | "plan";
-type PrivacyRow = Record<string, unknown> & { recordId?: string; relationship?: string; visibility?: string; manualReviewRequired?: boolean; truncatedFields?: string[]; omittedFields?: string[]; reviewFields?: string[] };
+type PrivacyRow = Record<string, unknown> & { recordId?: string; relationship?: string; visibility?: string; manualReviewRequired?: boolean; truncatedFields?: string[]; omittedFields?: string[]; reviewFields?: string[]; sanitizedFields?: string[] };
 type QueryDefinition = {
 	category: string; source: string; purpose: string; relationship: string;
 	visibility: string; treatment: PrivacyTreatment; dependencies: string[]; humanReason?: string; sql: string;
@@ -92,12 +92,12 @@ function paramsFor(query: QueryDefinition, subject: string, limit: number, offse
 }
 
 function utf8Bytes(value: string) { return new TextEncoder().encode(value).byteLength; }
-function truncateUtf8(value: string, maxBytes: number): { value: string; truncated: boolean } {
-	let bytes = 0, result = "";
+function truncateUtf8(value: string, maxBytes: number, maxCharacters = Number.POSITIVE_INFINITY): { value: string; truncated: boolean } {
+	let bytes = 0, characters = 0, result = "";
 	for (const point of value) {
 		const length = utf8Bytes(point);
-		if (bytes + length > maxBytes) return { value:result, truncated:true };
-		result += point; bytes += length;
+		if (bytes + length > maxBytes || characters + 1 > maxCharacters) return { value:result, truncated:true };
+		result += point; bytes += length; characters++;
 	}
 	return { value:result, truncated:false };
 }
@@ -131,7 +131,7 @@ function safeValue(value: unknown, path: string, depth = 0, layer = 0, structure
 		return {value:out,omitted,truncated,changed};
 	}
 	if (typeof value === "string") {
-		const bounded=truncateUtf8(value,MAX_FIELD_BYTES); let text=bounded.value, omitted: string[]=[], changed=bounded.truncated, truncated=bounded.truncated;
+		const bounded=truncateUtf8(value,MAX_FIELD_BYTES,MAX_FIELD_CHARS); let text=bounded.value, omitted: string[]=[], changed=bounded.truncated, truncated=bounded.truncated;
 		const looksStructured=structured || JSON_LIKE.test(text.trim());
 		if (looksStructured) {
 			if (bounded.truncated || utf8Bytes(text)>MAX_JSON_BYTES) return {omitted:[path],truncated:true,changed:true};
@@ -154,19 +154,20 @@ function transformRows(query: QueryDefinition, rows: PrivacyRow[]) {
 		const row={...source,relationship:source.relationship??query.relationship} as PrivacyRow;
 		const truncatedFields=Object.entries(row).filter(([key,value])=>key.endsWith("Truncated")&&Number(value)===1).map(([key])=>key.replace(/Truncated$/,""));
 		for (const key of Object.keys(row)) if (key.endsWith("Truncated")) delete row[key];
-		const omittedFields: string[]=[], reviewFields: string[]=[];
+		const omittedFields: string[]=[], reviewFields: string[]=[], sanitizedFields: string[]=[];
 		for (const [key,value] of Object.entries(row)) {
 			if (key==="relationship" || value===null || value===undefined) continue;
 			if (typeof value === "string" && TEXT_KEY.test(key)) reviewFields.push(key);
 			const safe=safeValue(value,key,0,0,STRUCTURED_KEY.test(key));
 			if (safe.value===undefined) { delete row[key]; omittedFields.push(...(safe.omitted.length?safe.omitted:[key])); }
 			else row[key]=safe.value;
-			omittedFields.push(...safe.omitted); if(safe.truncated)truncatedFields.push(key); if(safe.changed && !safe.omitted.length) reviewFields.push(key);
+			omittedFields.push(...safe.omitted); if(safe.truncated)truncatedFields.push(key); if(safe.changed && !safe.omitted.length){reviewFields.push(key);sanitizedFields.push(key);}
 		}
 		if (truncatedFields.length) omittedFields.push(...truncatedFields.map((key)=>`${key} (truncated)`));
 		row.truncatedFields=[...new Set(truncatedFields)];
 		row.omittedFields=[...new Set(omittedFields)];
 		row.reviewFields=[...new Set(reviewFields)];
+		row.sanitizedFields=[...new Set(sanitizedFields)];
 		row.manualReviewRequired=Boolean(reviewFields.length||omittedFields.length||query.humanReason);
 		return row;
 	});
@@ -203,19 +204,21 @@ function originFor(category:string): string {
 	return "RustKore collaboration data; some references originate in GitHub";
 }
 function selectorFor(category:string,row:PrivacyRow,offset:number,index:number) {
+	if(typeof row.recordType==="string"&&typeof row.recordId==="string")return {key:"recordType+recordId",value:`${row.recordType}:${row.recordId}`,stable:true};
 	if(typeof row.recordId==="string"&&row.recordId) return {key:"recordId",value:row.recordId,stable:true};
 	if(typeof row.taskId==="string"&&typeof row.dependsOnId==="string")return {key:"taskId+dependsOnId",value:`${row.taskId}:${row.dependsOnId}`,stable:true};
 	if(typeof row.taskId==="string")return {key:"taskId",value:row.taskId,stable:true};
 	if(typeof row.provider==="string")return {key:"provider",value:row.provider,stable:true};
-	if(typeof row.recordType==="string"&&typeof row.recordId==="string")return {key:"recordType+recordId",value:`${row.recordType}:${row.recordId}`,stable:true};
 	if(typeof row.createdAt==="number"||typeof row.expiresAt==="number")return {key:"createdAt+expiresAt",value:`${row.createdAt??""}:${row.expiresAt??""}`,stable:false};
 	return {key:"category-page-position",value:`${category}:${offset+index}`,stable:false};
 }
 function exportFields(category:string,row:PrivacyRow) {
 	const safeStringKeys=new Set(["profile: name","profile: githubLogin","external-identities: username","external-identities: displayName","agents: name"]);
+	const profileExportFields=new Set(["name","githubUserId","githubLogin","reviewerEnabled","suspendedAt","createdAt"]);
 	const out:Record<string,unknown>={},withheld:string[]=[];
 	for(const [key,value] of Object.entries(row)){
-		if(["manualReviewRequired","truncatedFields","omittedFields","reviewFields","relationship"].includes(key))continue;
+		if(["manualReviewRequired","truncatedFields","omittedFields","reviewFields","sanitizedFields","relationship"].includes(key))continue;
+		if(category==="profile"&&!profileExportFields.has(key)){withheld.push(key);continue;}
 		if(value===null||typeof value!=="object"&&typeof value!=="string"){out[key]=value;continue;}
 		if(typeof value==="string"&&safeStringKeys.has(`${category}: ${key}`)&&!row.omittedFields?.includes(key)){out[key]=value;continue;}
 		withheld.push(key);
@@ -262,13 +265,14 @@ export async function buildPrivacyInventory(db:D1Database,collaboratorId:string,
 	if(!profileResult)throw new Error("No collaborator was found for the supplied reference.");
 	const profileMeta=(profileQueryResult as unknown as {meta?:D1Meta}).meta;
 	const profileDuration=getMetric(profileMeta,"duration"), profileRowsRead=getMetric(profileMeta,"rows_read");
+	const profileRecord=transformRows(profileQuery,[profileResult])[0];
 	const queries=options.category?queryCatalog.filter((query)=>query.category===options.category):queryCatalog;
 	const outputLimit=mode==="plan"?MAX_PLAN_BYTES:mode==="export"?MAX_JSON_BYTES:MAX_INVENTORY_BYTES;
 	let bytesUsed=32*1024, recordsReturned=0, recordsExamined=0, queryCount=1, totalDurationMs=profileDuration??0, durationSamples=profileDuration===null?0:1, rowsReadTotal=profileRowsRead??0, rowsReadAvailable=profileRowsRead!==null, stopForBudget=false;
 	const categories:Array<Record<string,any>>=[];
 	const makeCategory=(query:QueryDefinition,status:string):Record<string,any>=>({category:query.category,source:query.source,origin:originFor(query.category),purpose:query.purpose,visibility:query.visibility,relationship:query.relationship,treatment:query.treatment,dependencies:query.dependencies,offset,limit,status,records:[] as PrivacyRow[],returned:0,examined:0,hasMore:false,nextOffset:null as number|null,...(query.humanReason?{humanReviewReason:query.humanReason}:{})});
 	const includeProfile=!options.category||options.category==="profile";
-	const initial=includeProfile?[{category:"profile",source:profileQuery.source,origin:originFor("profile"),purpose:profileQuery.purpose,visibility:profileQuery.visibility,relationship:"direct",treatment:profileQuery.treatment,dependencies:profileQuery.dependencies,offset:0,limit:1,status:"complete",records:[{...profileResult,relationship:"direct",manualReviewRequired:false,reviewFields:[],omittedFields:[],truncatedFields:[]}],returned:1,examined:1,hasMore:false,nextOffset:null}]:[];
+	const initial=includeProfile?[{category:"profile",source:profileQuery.source,origin:originFor("profile"),purpose:profileQuery.purpose,visibility:profileQuery.visibility,relationship:"direct",treatment:profileQuery.treatment,dependencies:profileQuery.dependencies,offset:0,limit:1,status:"complete",pageComplete:true,categoryComplete:true,contentComplete:profileRecord.omittedFields?.length===0&&profileRecord.truncatedFields?.length===0&&profileRecord.sanitizedFields?.length===0,records:[profileRecord],returned:1,examined:1,hasMore:false,nextOffset:null}]:[];
 	if(initial.length){categories.push(...initial);recordsReturned++;recordsExamined++;bytesUsed+=compactBytes(initial[0].records[0]);}
 	let humanReviewRequired=false, anyIncomplete=false, omittedRecordCount=0;
 	for(const query of queries.filter((item)=>item.category!=="profile")){
@@ -293,17 +297,22 @@ export async function buildPrivacyInventory(db:D1Database,collaboratorId:string,
 			}
 			if(category.status==="pending")category.status=category.hasMore?"partial-page":"complete";
 			if(category.hasMore){category.nextOffset=category.nextOffset??offset+pageRows.length;anyIncomplete=true;}
+			category.pageComplete=category.status==="complete"||category.status==="partial-page";
+			category.categoryComplete=category.pageComplete&&offset===0&&!category.hasMore;
+			category.contentComplete=category.records.every((row:PrivacyRow)=>row.omittedFields?.length===0&&row.truncatedFields?.length===0&&row.sanitizedFields?.length===0);
 		}catch{
-			queryCount++;category.status="query-failed";category.hasMore=true;category.nextOffset=offset;category.error="query-failed";anyIncomplete=true;
+			queryCount++;category.status="query-failed";category.hasMore=true;category.nextOffset=offset;category.pageComplete=false;category.categoryComplete=false;category.contentComplete=false;category.error="query-failed";anyIncomplete=true;
 		}
 	}
 	const included=new Set(categories.map((category)=>category.category));
 	const omittedCategories=coverage.requiredCategories.filter((category)=>!included.has(category));
 	if(omittedCategories.length)anyIncomplete=true;
 	const generatedAt=new Date().toISOString();
-	const subject={collaboratorId:profileResult.recordId,githubLogin:profileResult.githubLogin??null};
-	const categoryTruncated=categories.some((category)=>category.hasMore||category.status!=="complete");
-	const coverageResult={valid:true,requiredCategories:coverage.requiredCategories,includedCategories:[...included],omittedCategories,queryCount,recordsReturned,recordsExamined,rowsRead:rowsReadAvailable?rowsReadTotal:null,sqlDurationMs:durationSamples?totalDurationMs:null,serializedBytes:bytesUsed,limitPerCategory:limit,offsetPerCategory:offset,complete:!anyIncomplete&&!categoryTruncated,omittedRecordCountAtLeast:omittedRecordCount,excludedSources:PRIVACY_EXCLUDED_SOURCES.map(({table,reason})=>({table,reason}))};
+	const subject={collaboratorId:profileRecord.recordId,githubLogin:typeof profileRecord.githubLogin==="string"?profileRecord.githubLogin:null};
+	const pagesComplete=categories.every((category)=>category.pageComplete===true);
+	const inventoryComplete=coverage.requiredCategories.every((category)=>categories.some((item)=>item.category===category&&item.categoryComplete===true));
+	const contentComplete=categories.every((category)=>category.contentComplete===true);
+	const coverageResult={valid:true,requiredCategories:coverage.requiredCategories,includedCategories:[...included],omittedCategories,queryCount,recordsReturned,recordsExamined,rowsRead:rowsReadAvailable?rowsReadTotal:null,sqlDurationMs:durationSamples?totalDurationMs:null,serializedBytes:bytesUsed,limitPerCategory:limit,offsetPerCategory:offset,pageComplete:pagesComplete,inventoryComplete,contentComplete,complete:inventoryComplete&&contentComplete,omittedRecordCountAtLeast:omittedRecordCount,excludedSources:PRIVACY_EXCLUDED_SOURCES.map(({table,reason})=>({table,reason}))};
 	const reviewCategories=categories.filter((category)=>category.records.some((record:PrivacyRow)=>record.manualReviewRequired)||category.humanReviewReason||category.status!=="complete").map((category)=>category.category);
 	const limitations=["This bounded inventory follows only the explicit covered references; incidental mentions and provider-held copies cannot be discovered exhaustively.","Text and JSON fields have character and UTF-8 byte caps. Truncated or invalid structured content is omitted and requires review.","Rows returned/examined here mean rows materialized by the query. D1 rows_read is null when the runtime does not report scan metrics.","Review a page's nextOffset with --category and --offset to continue local investigation; offsets can shift if source data changes.","Secret-like names and URL credentials are filtered, but this is not universal secret detection. Free text remains restricted and requires review."];
 	const inventory={schemaVersion:"rustkore.privacy-inventory.v2",classification:"restricted-operational",generatedAt,subject,mode,coverage:coverageResult,categories,humanReviewRequired:humanReviewRequired||reviewCategories.length>0,humanReviewCategories:reviewCategories,limitations};
@@ -320,20 +329,23 @@ export async function buildPrivacyInventory(db:D1Database,collaboratorId:string,
 				const selector=selectorFor(category.category,row,category.offset,index);
 				const pending=Boolean(withheld.length||row.manualReviewRequired||!selector.stable||category.humanReviewReason||category.status!=="complete");
 				if(pending)reviewPending.push(`${category.category}:${selector.value}`);
-				return {selector,fields:record,withheldFields:withheld,reviewState:pending?"pending-review":"candidate",...(row.omittedFields?.length?{sanitizationOmissions:row.omittedFields}:{}),...(row.truncatedFields?.length?{truncatedFields:row.truncatedFields}:{})};
+				return {selector,fields:record,withheldFields:withheld,reviewState:pending?"pending-review":"candidate",...(row.omittedFields?.length?{sanitizationOmissions:row.omittedFields}:{}),...(row.sanitizedFields?.length?{sanitizedFields:row.sanitizedFields}:{}),...(row.truncatedFields?.length?{truncatedFields:row.truncatedFields}:{})};
 			});
 			if(!records.length&&(category.status!=="complete"||category.humanReviewReason))withheldCategories.push(category.category);
-			return {category:category.category,source:category.source,origin:category.origin,purpose:category.purpose,visibility:category.visibility,records,status:category.status,returned:category.returned,hasMore:category.hasMore,nextOffset:category.nextOffset,...(category.humanReviewReason?{humanReviewReason:category.humanReviewReason}:{})};
+			const candidateContentComplete=category.categoryComplete===true&&records.every((record:any)=>record.reviewState==="candidate"&&record.withheldFields.length===0&&!record.sanitizationOmissions?.length&&!record.sanitizedFields?.length&&!record.truncatedFields?.length);
+			return {category:category.category,source:category.source,origin:category.origin,purpose:category.purpose,visibility:category.visibility,records,status:category.status,pageComplete:category.pageComplete===true,categoryComplete:category.categoryComplete===true,contentComplete:candidateContentComplete,returned:category.returned,hasMore:category.hasMore,nextOffset:category.nextOffset,...(category.humanReviewReason?{humanReviewReason:category.humanReviewReason}:{})};
 		});
-		const candidate={schemaVersion:"rustkore.privacy-export-candidate.v1",classification:"candidate-not-for-delivery",generatedAt,subject,categories:candidateCategories,omittedCategories,withheldCategories:[...new Set(withheldCategories)],reviewPending,readyForDelivery:false,reviewStatus:"pending-human-review",coverage:coverageResult,limitations};
+		const candidateContentComplete=candidateCategories.every((category)=>category.contentComplete)&&withheldCategories.length===0;
+		const candidateCoverage={...coverageResult,contentComplete:candidateContentComplete,complete:coverageResult.inventoryComplete&&candidateContentComplete};
+		const candidate={schemaVersion:"rustkore.privacy-export-candidate.v1",classification:"candidate-not-for-delivery",generatedAt,subject,categories:candidateCategories,omittedCategories,withheldCategories:[...new Set(withheldCategories)],reviewPending,readyForDelivery:false,reviewStatus:"pending-human-review",coverage:candidateCoverage,limitations};
 		if(setSerializedBytes(candidate)>MAX_JSON_BYTES)throw new Error("Privacy export candidate exceeds the 8 MiB compact JSON safety limit; use --category with a reviewed local page.");
 		return candidate;
 	}
 	const operations=categories.flatMap((category)=>category.records.map((record:PrivacyRow,index:number)=>{
 		const selector=selectorFor(category.category,record,category.offset,index);
-		return {category:category.category,selector,recordId:typeof record.recordId==="string"?record.recordId:undefined,relationship:record.relationship??category.relationship,treatment:category.treatment,dependencies:category.dependencies,visibility:category.visibility,expectedImpact:category.treatment==="DELETE CANDIDATE"?"May invalidate access or remove a provider relation; review dependencies and concurrency.":category.treatment==="MANUAL CONTENT REVIEW"?"Review content, visibility, truncation and third-party references before selecting an action.":"Select any treatment only after purpose, dependencies and applicable decisions are reviewed.",reidentificationRisk:["submissions","integrations","architecture-history","roadmap-authorship","roadmap-linked-records"].includes(category.category)?"high: public URLs, commit SHAs or historical context may identify a contributor":category.relationship.includes("indirect")?"medium: relational links can identify the collaborator":"context-dependent; assess content and joins",manualReviewRequired:Boolean(record.manualReviewRequired||category.humanReviewReason||!selector.stable),reviewFields:record.reviewFields??[],omittedFields:record.omittedFields??[],truncatedFields:record.truncatedFields??[]};
+		return {category:category.category,selector,recordId:typeof record.recordId==="string"?record.recordId:undefined,relationship:record.relationship??category.relationship,treatment:category.treatment,dependencies:category.dependencies,visibility:category.visibility,expectedImpact:category.treatment==="DELETE CANDIDATE"?"May invalidate access or remove a provider relation; review dependencies and concurrency.":category.treatment==="MANUAL CONTENT REVIEW"?"Review content, visibility, truncation and third-party references before selecting an action.":"Select any treatment only after purpose, dependencies and applicable decisions are reviewed.",reidentificationRisk:["submissions","integrations","architecture-history","roadmap-authorship","roadmap-linked-records"].includes(category.category)?"high: public URLs, commit SHAs or historical context may identify a contributor":category.relationship.includes("indirect")?"medium: relational links can identify the collaborator":"context-dependent; assess content and joins",manualReviewRequired:Boolean(record.manualReviewRequired||category.humanReviewReason||!selector.stable),reviewFields:record.reviewFields??[],omittedFields:record.omittedFields??[],sanitizedFields:record.sanitizedFields??[],truncatedFields:record.truncatedFields??[]};
 	}));
-	const plan={schemaVersion:"rustkore.privacy-treatment-plan.v2",classification:"restricted-diagnostic",generatedAt,subject,diagnosticOnly:true,applyAvailable:false,coverage:coverageResult,categories:categories.map(({category,source,status,offset,limit,returned,examined,hasMore,nextOffset,error})=>({category,source,status,offset,limit,returned,examined,hasMore,nextOffset,...(error?{error}:{})})),operations,omittedCategories,humanReviewRequired:humanReviewRequired||anyIncomplete,limitations};
+	const plan={schemaVersion:"rustkore.privacy-treatment-plan.v2",classification:"restricted-diagnostic",generatedAt,subject,diagnosticOnly:true,applyAvailable:false,coverage:coverageResult,categories:categories.map(({category,source,status,offset,limit,returned,examined,hasMore,nextOffset,pageComplete,categoryComplete,contentComplete,error})=>({category,source,status,offset,limit,returned,examined,hasMore,nextOffset,pageComplete:pageComplete===true,categoryComplete:categoryComplete===true,contentComplete:contentComplete===true,...(error?{error}:{})})),operations,omittedCategories,humanReviewRequired:humanReviewRequired||anyIncomplete,limitations};
 	if(setSerializedBytes(plan)>MAX_PLAN_BYTES)throw new Error("Privacy diagnostic plan exceeds its 2 MiB compact JSON safety limit; select one category page.");
 	return plan;
 }

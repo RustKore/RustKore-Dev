@@ -3395,6 +3395,8 @@ describe("RustKore coordinator and stateless MCP", () => {
 			expect(validatePrivacyCoverage().valid).toBe(true);
 			expect(report.coverage.queryCount).toBe(report.coverage.requiredCategories.length);
 			expect(report.coverage.recordsReturned).toBeGreaterThan(10);
+			expect(report.coverage.inventoryComplete).toBe(true);
+			expect(report.coverage.pageComplete).toBe(true);
 			expect(report.coverage.serializedBytes).toBe(new TextEncoder().encode(JSON.stringify(report)).byteLength);
 			expect(category("agents").records).toHaveLength(2);
 			expect(category("external-identities").records[0].externalUserId).toBe(fixture.discordUserId);
@@ -3408,6 +3410,38 @@ describe("RustKore coordinator and stateless MCP", () => {
 			expect(JSON.stringify(report)).not.toContain(fixture.sessionHash);
 			expect(JSON.stringify(report)).not.toContain(fixture.csrfHash);
 			expect(before).toEqual(after);
+		});
+
+		it("sanitizes the initial profile and preserves only reviewed export identity fields", async () => {
+			const fixture = await lifecycleFixture();
+			const secret = "SYNTHETIC-PROFILE-URL-SECRET-" + crypto.randomUUID();
+			await db.prepare("UPDATE collaborators SET name=?,avatar_url=? WHERE id=?")
+				.bind("🚀".repeat(5000),`https://avatar.example/image.png?access_token=${secret}`,fixture.collaboratorId).run();
+			const inventory = await buildPrivacyInventory(db,fixture.collaboratorId,{mode:"inventory",category:"profile"});
+			const profile = inventory.categories[0];
+			const record = profile.records[0];
+			expect(JSON.stringify(inventory)).not.toContain(secret);
+			expect(record.name).toBe("🚀".repeat(4096));
+			expect(record.truncatedFields).toContain("name");
+			expect(record.avatarUrl).toContain("[REDACTED]");
+			expect(record.sanitizedFields).toContain("avatarUrl");
+			expect(record.manualReviewRequired).toBe(true);
+			expect(profile.contentComplete).toBe(false);
+			expect(inventory.coverage.pageComplete).toBe(true);
+			expect(inventory.coverage.inventoryComplete).toBe(false);
+			const candidate = await buildPrivacyInventory(db,fixture.collaboratorId,{mode:"export",category:"profile"});
+			const exportedProfile = candidate.categories[0].records[0];
+			expect(candidate.subject.githubLogin).toBeTruthy();
+			expect(exportedProfile.fields.name).toBe("🚀".repeat(4096));
+			expect(exportedProfile.fields.avatarUrl).toBeUndefined();
+			expect(exportedProfile.withheldFields).toContain("avatarUrl");
+			expect(exportedProfile.sanitizedFields).toContain("avatarUrl");
+			expect(Object.keys(exportedProfile.fields).every((key: string) => ["name","githubUserId","githubLogin","reviewerEnabled","suspendedAt","createdAt"].includes(key))).toBe(true);
+			expect(exportedProfile.reviewState).toBe("pending-review");
+			expect(candidate.readyForDelivery).toBe(false);
+			expect(candidate.coverage.inventoryComplete).toBe(false);
+			expect(candidate.coverage.contentComplete).toBe(false);
+			expect(candidate.categories[0].categoryComplete).toBe(true);
 		});
 
 		it("uses an independent category and table-relation coverage contract", () => {
@@ -3492,9 +3526,11 @@ describe("RustKore coordinator and stateless MCP", () => {
 			await db.batch([0,1,2].map((index) => db.prepare("INSERT INTO activity(id,task_id,actor_id,action,details_json,created_at) VALUES(?,NULL,?,'synthetic.bounded',?,unixepoch()+?)").bind(crypto.randomUUID(),fixture.collaboratorId,JSON.stringify({note:"synthetic row " + index}),index)));
 			const plan = await buildPrivacyInventory(db, fixture.collaboratorId, { mode: "plan", limitPerCategory: 1 });
 			const activity = plan.operations.filter((operation: any) => operation.category === "activity-authored");
+			const architecture = plan.operations.filter((operation: any) => operation.category === "architecture-elements-and-links");
 			const inventory = await buildPrivacyInventory(db, fixture.collaboratorId, { mode: "inventory", limitPerCategory: 1 });
 			expect(plan.diagnosticOnly).toBe(true);
 			expect(plan.applyAvailable).toBe(false);
+			expect(architecture.some((operation: any) => operation.selector.key === "recordType+recordId")).toBe(true);
 			expect(plan.coverage.serializedBytes).toBe(new TextEncoder().encode(JSON.stringify(plan)).byteLength);
 			expect(plan.operations.every((operation: any) => !("apply" in operation))).toBe(true);
 			expect(activity).toHaveLength(1);
@@ -3529,17 +3565,26 @@ describe("RustKore coordinator and stateless MCP", () => {
 			expect(activity.records).toHaveLength(25);
 			expect(activity.hasMore).toBe(true);
 			expect(activity.nextOffset).toBe(25);
+			expect(activity.pageComplete).toBe(true);
+			expect(activity.categoryComplete).toBe(false);
+			expect(report.coverage.pageComplete).toBe(true);
+			expect(report.coverage.inventoryComplete).toBe(false);
 			expect(task.truncatedFields).toContain("description");
+			expect(task.description.length).toBeLessThanOrEqual(4096);
+			expect(new TextEncoder().encode(task.description).byteLength).toBeLessThanOrEqual(16384);
 			expect(task.manualReviewRequired).toBe(true);
-			const seen=new Set(activity.records.map((row:any)=>row.recordId)); let pageOffset=25, nextHasMore=true;
+			const seen=new Set(activity.records.map((row:any)=>row.recordId)); let pageOffset=25, nextHasMore=true, finalCategory=activity;
 			while(nextHasMore&&pageOffset<200){
 				const next=await buildPrivacyInventory(db,fixture.collaboratorId,{mode:"inventory",category:"activity-authored",offsetPerCategory:pageOffset,limitPerCategory:25});
 				const nextCategory=next.categories.find((item:any)=>item.category==="activity-authored");
+				finalCategory=nextCategory;
 				for(const row of nextCategory.records)seen.add(row.recordId);
 				nextHasMore=nextCategory.hasMore; pageOffset=nextCategory.nextOffset??pageOffset+25;
 			}
 			expect(nextHasMore).toBe(false);
 			expect(seen.size).toBeGreaterThan(100);
+			expect(finalCategory.pageComplete).toBe(true);
+			expect(finalCategory.categoryComplete).toBe(false);
 		});
 	});
 

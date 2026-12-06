@@ -112,8 +112,14 @@ try {
 		console.log(JSON.stringify({
 			mode, output: outputPath, schemaVersion: data.schemaVersion,
 			recordCount: data.coverage?.recordsReturned ?? data.operations?.length ?? data.coverage?.implementedCategories?.length ?? 0,
-			humanReviewRequired: data.humanReviewRequired, complete: data.coverage?.complete ?? null, diagnosticOnly: data.diagnosticOnly ?? false,
-			nextPages: data.categories?.filter(category => category.hasMore || category.status !== "complete").map(category => ({ category: category.category, nextOffset: category.nextOffset, status: category.status })) ?? [],
+			humanReviewRequired: data.humanReviewRequired,
+			omittedCategories: data.coverage?.omittedCategories ?? data.omittedCategories ?? [],
+			pageComplete: data.coverage?.pageComplete ?? null,
+			inventoryComplete: data.coverage?.inventoryComplete ?? null,
+			contentComplete: data.coverage?.contentComplete ?? null,
+			complete: data.coverage?.complete ?? null,
+			diagnosticOnly: data.diagnosticOnly ?? false,
+			nextPages: data.categories?.filter(category => category.hasMore || category.status !== "complete").map(category => ({ category: category.category, nextOffset: category.nextOffset, status: category.status, pageComplete: category.pageComplete, categoryComplete: category.categoryComplete, contentComplete: category.contentComplete })) ?? [],
 		}, null, 2));
 	}
 } catch (error) {
