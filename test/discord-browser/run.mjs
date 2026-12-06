@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { chromium } from "@playwright/test";
+import { terminateProcessTree } from "../../scripts/acceptance-results.mjs";
 
 const root = process.cwd();
 const baseUrl = "http://127.0.0.1:8787";
@@ -23,16 +24,24 @@ const d1 = sql => JSON.parse(run(["d1", "execute", "rustkore-discord-browser-tes
 const startServer = async (config, port, withDiscordMock) => {
 	const args = ["wrangler", "dev", "--local", "--persist-to", stateDir, "--port", String(port), "--inspector-port", "0", "--show-interactive-dev-session=false", "-c", config];
 	if (withDiscordMock) args.push("-c", "test/discord-browser/mock.wrangler.jsonc");
-	const process = spawn("npx", args, { cwd: root, stdio: "ignore" });
+	const server = spawn("npx", args, { cwd: root, detached: process.platform !== "win32", stdio: "ignore" });
 	const url = `http://127.0.0.1:${port}`;
 	let ready = false;
-	for (let attempt = 0; attempt < 90; attempt++) {
-		if (process.exitCode !== null) throw new Error(`Local Wrangler exited early with code ${process.exitCode}`);
-		try { const response = await fetch(`${url}/health`); if (response.ok) { ready = true; break; } } catch {}
-		await new Promise(resolve => setTimeout(resolve, 500));
+	try {
+		for (let attempt = 0; attempt < 90; attempt++) {
+			if (server.exitCode !== null) throw new Error(`Local Wrangler exited early with code ${server.exitCode}`);
+			try { const response = await fetch(`${url}/health`); if (response.ok) { ready = true; break; } } catch {}
+			await new Promise(resolve => setTimeout(resolve, 500));
+		}
+		assert(ready, `Local Worker on port ${port} did not become ready`);
+		return server;
+	} catch (error) {
+		await terminateProcessTree(server.pid, process.platform);
+		throw error;
 	}
-	assert(ready, `Local Worker on port ${port} did not become ready`);
-	return process;
+};
+const stopServer = async server => {
+	if (server?.pid) await terminateProcessTree(server.pid, process.platform);
 };
 let server, browser;
 try {
@@ -142,8 +151,8 @@ try {
 	assert.equal(await secondTab.locator("#login-link").getAttribute("href"), "/auth/github");
 	assert.equal((await context.cookies(baseUrl)).some(item => item.name === "rk_session"), false, "web logout must clear only the web session");
 	assert.equal((await context.cookies(baseUrl)).some(item => item.name.startsWith("rk_discord_flow_")), false, "web logout must also clear this session's pending flow cookies");
-	server.kill("SIGTERM");
-	await new Promise(resolve => server.once("exit", resolve));
+	await stopServer(server);
+	server = null;
 	server = await startServer("wrangler.discord-browser-unavailable.jsonc", 8788, false);
 	const unavailableContext = await browser.newContext({ viewport: { width: 390, height: 844 } });
 	await unavailableContext.addCookies([
@@ -159,7 +168,7 @@ try {
 	console.log("Discord Account browser acceptance passed with fixture-backed GitHub session and controlled Discord OAuth.");
 } finally {
 	if (browser) await browser.close();
-	if (server && server.exitCode === null) server.kill("SIGTERM");
+	await stopServer(server);
 	await new Promise(resolve => setTimeout(resolve, 300));
 	await rm(stateDir, { recursive: true, force: true });
 }

@@ -56,7 +56,7 @@
 		logout.hidden = !authenticated;
 		if (account) account.hidden = !authenticated;
 		const capabilities = new Set(session?.capabilities || []);
-		if (admin) admin.hidden = !(capabilities.has("maintain") || capabilities.has("release") || capabilities.has("admin"));
+		if (admin) admin.hidden = !(capabilities.has("maintain") || capabilities.has("admin"));
 		label.textContent = authenticated ? `@${session.githubLogin}` : i18n.t("nav.publicWorkspace");
 		if (menu) menu.open = false;
 		window.dispatchEvent(new CustomEvent("rustkore:accountcontextchange", { detail: { status, session: authenticated ? session : null } }));

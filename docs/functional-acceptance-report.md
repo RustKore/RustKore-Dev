@@ -82,6 +82,29 @@ Inventory basis: the three public HTML pages (`index.html`, `roadmap.html`, `arc
 
 ## Incremental execution evidence
 
+## Automated test infrastructure and consolidated results
+
+PR #21 is integrated into `main` at `020483108ebb91a88e1ee31c5d0122b855eba858`. This test-infrastructure work does not change platform runtime behavior, reservation protocol, or architecture. The original 39 matrix IDs remain the source of truth; the runner reads their IDs, titles, and historical statuses from this report. Institutional Discord simulation remains supplemental `DX-01`, outside the original 39 groups.
+
+`npm test` remains available. `npm run test:acceptance` prepares a fresh local Worker/D1, applies all migrations, seeds disposable identities and representative records, runs Vitest and Node suites, executes rendered Chromium journeys, emits Markdown/JSON reports and sanitized logs, and cleans up its process trees and data on completion or failure. The default is one clean run; `npm run test:acceptance -- --repeat` runs two independent clean environments and compares case identities, outcomes, and coverage.
+
+Final local `--repeat` verification on the tree submitted in PR #25 passed twice:
+
+| Clean pass | Migrations | Vitest Worker/D1 | Node checks | Chromium cases | Lines | Branches | Duration |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 24/24 | 274/274 passed | 16/16 passed | 10/10 passed | 91.46% | 73.80% | 48.4 s |
+| 2 | 24/24 | 274/274 passed | 16/16 passed | 10/10 passed | 91.46% | 73.80% | 49.8 s |
+
+The consolidated runner finished in 98.2 seconds; case identities, outcomes, and coverage matched across both clean environments. Coverage percentages are descriptive signals, not substitutes for behavioral assertions. Playwright and `@vitest/coverage-istanbul` remain development-only dependencies.
+
+The rendered journeys now cover public task details/direct links/pagination, contribution history, credential issue/rotation/revocation/logout, role-appropriate Administration and Roadmap access, reservation release, deterministic MCP contribution and independent integration, Roadmap import/rejection and persisted requirement edits, Architecture proposal/review/application/history/task linking, and Guidance search/recovery. Existing Worker/D1 tests continue to cover negative permissions, privacy, conflicts, atomicity and concurrency. The generated `artifacts/acceptance/report.md` and `report.json` tie executed test cases to each matrix row and expose partial coverage.
+
+Historical functional statuses remain distinct from current test execution. The report retains the prior 36 PASS, C-04 FAIL, and A-01/X-02 BLOCKED outcomes. Real GitHub OAuth, live GitHub contribution verification, Discord publication, autonomous heartbeat/prolonged work, and native browser zoom were not run. The prior heartbeat failure and >10-minute/two-effective-renewal criterion remain unchanged. Editing a saved Architecture alternative is not currently supported by the Worker API and is not claimed as covered. Viewport sizing is not reported as native zoom.
+
+The CI workflow runs acceptance on PRs targeting `main`, preserves the existing npm and Discord browser checks, and uploads sanitized acceptance artifacts. Local usage is documented in `README.md`; live external operations remain opt-in and outside the deterministic command.
+
+## Incremental execution evidence
+
 This section records operation-level results for the same 39 groups. `PASS` applies only where the listed operations have evidence; OAuth and native browser zoom remain blocked, and real-agent lease maintenance remains failed.
 
 | Operation | Result and evidence | Status / boundary |

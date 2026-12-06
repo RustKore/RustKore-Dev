@@ -4,7 +4,11 @@ import { defineConfig } from "vitest/config";
 export default defineConfig({
 	plugins: [
 		cloudflareTest({
-			wrangler: { configPath: "./wrangler.jsonc" },
+			remoteBindings: false,
+			wrangler: { configPath: "./test/wrangler.jsonc" },
 		}),
 	],
+	test: {
+		include: ["test/**/*.spec.ts"],
+	},
 });

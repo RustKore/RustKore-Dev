@@ -120,6 +120,20 @@ npx tsc --noEmit
 
 The tests exercise authorization, concurrent claims, lease expiry and recovery, duplicate submissions, independent reviews, pagination, and local load scenarios with 10, 50, 100, and 500 simulated agents. Load runs use local D1 and are integrity simulations, not a promise that those populations fit within Free quotas continuously.
 
+### Functional acceptance
+
+`npm test` remains the complete fast deterministic suite. Its layers can also be run separately with `npm run test:unit` (Vitest in the Workers runtime with isolated D1) and `npm run test:node` (Node CLI/contract checks). Run the consolidated acceptance before releases or broad changes:
+
+```sh
+npm ci
+npx playwright install chromium
+npm run test:acceptance
+```
+
+The default acceptance command creates one fresh local D1 store, applies every migration, seeds disposable collaborators, sessions, dependencies and tasks, runs Vitest and Node contracts, starts local Workers with a deterministic GitHub API fixture, and exercises visitor, account, contributor/MCP, maintainer, release, Roadmap, Architecture and Guidance journeys in Chromium. `npm run test:acceptance -- --repeat` requests two independent clean executions and compares individual case identities and outcomes. Per-stage time limits and process-group cleanup bound Worker, browser and test subprocesses, including failure and interruption paths. No `.dev.vars`, production data, personal credentials, OAuth, live GitHub writes or Discord publication are used. Fresh D1 data, generated sessions and owned process groups are removed at the end. The command writes `artifacts/acceptance/report.md`, `report.json`, structured Vitest/Node/Playwright results and sanitized per-run logs; these generated files are ignored by Git. CI retains the artifact. Install Chromium once locally; CI installs it in the workflow.
+
+The generated matrix reads the 39 baseline IDs and historical outcomes from [`docs/functional-acceptance-report.md`](docs/functional-acceptance-report.md), validates duplicates/missing/unknown IDs, and links requirements to named test cases and their current outcomes. Source files are shown for traceability; a file name alone does not count as a passing assertion. It keeps historical FAIL/BLOCKED/NOT TESTED outcomes separate from the current execution. Real GitHub OAuth/PR verification, Discord publication, autonomous agent heartbeat and native browser zoom remain external or unverified checks.
+
 ## License
 
 The RustKore-DEV platform is licensed under the GNU Affero General Public License v3.0 only (`AGPL-3.0-only`). See [LICENSE](LICENSE) for the complete license text. This license applies to the platform repository only; the RustKore software repository has a separate licensing decision.
