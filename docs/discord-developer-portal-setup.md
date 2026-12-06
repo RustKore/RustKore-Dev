@@ -1,0 +1,32 @@
+# Discord Developer Portal setup for legal links
+
+This is a post-approval checklist. It records no external configuration changes and does not authorize new scopes, permissions, Gateway intents, message synchronization, or AI processing.
+
+## Readiness gate
+
+Do not enter these links as final public policy links until a human has:
+
+- Identified and approved the legal data controller and the responsible privacy contact.
+- Established and rehearsed an operational process for access, correction and deletion requests, including the Discord-specific steps in `privacy-request-runbook.md`.
+- Reviewed and approved both the English and Brazilian Portuguese documents and their factual statements.
+- Chosen the effective date and removed the draft status from the pages in a separate reviewed change.
+
+The current pages are expressly drafts without an effective date. The privacy-request procedure in the runbook is proposed and not operational; this is a publication blocker.
+
+## Portal checklist after approval
+
+1. Open the RustKore application in the Discord Developer Portal and confirm that it is the intended application and owner account.
+2. Set the Terms of Service URL to `https://rustkore.dev/terms`.
+3. Set the Privacy Policy URL to `https://rustkore.dev/privacy`.
+4. Save the application profile and inspect the public-facing application profile or directory listing, if one is used, to confirm both links are displayed and open the canonical pages.
+5. Verify each URL in a signed-out browser: HTTP 200, no redirect to the dashboard, no session cookie requirement, and no dependency on GitHub, Discord OAuth or D1. Check the default English document and select Portuguese (Brazil); verify direct links and refresh on both variants.
+6. Record the operator, date, application identifier in the internal change record, and the observed URL checks. Do not put credentials in the record.
+7. Recheck the current Discord Developer Terms and Developer Policy when making the change; platform requirements may change.
+
+This checklist updates only the application's public legal-link metadata after the readiness gate. It does not require or authorize any OAuth scope, bot permission, Gateway intent, data synchronization, or messaging change.
+
+## Official references
+
+- [Discord Developer Terms of Service](https://support-dev.discord.com/hc/en-us/articles/8562894815383)
+- [Discord Developer Policy](https://support-dev.discord.com/hc/en-us/articles/8563934450327)
+- [Discord App Directory application profile pages](https://support-dev.discord.com/hc/en-us/articles/6378525413143-App-Directory-App-profile-pages)
