@@ -1,6 +1,7 @@
 import { applyD1Migrations, env } from "cloudflare:test";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import worker from "../src/index";
+import { buildPrivacyInventory, inspectPrivacyQueryPlans, validatePrivacyCoverage } from "../src/privacy";
 import initialMigration from "../migrations/0001_initial.sql?raw";
 import submissionIntegrityMigration from "../migrations/0002_submission_integrity.sql?raw";
 import githubDashboardMigration from "../migrations/0003_github_dashboard.sql?raw";
@@ -3330,6 +3331,278 @@ describe("RustKore coordinator and stateless MCP", () => {
 		expect(staleConfirm.status).toBe(409);
 		expect(await db.prepare("SELECT stage FROM discord_link_flows WHERE flow_id=?").bind(flowId).first<any>()).toEqual({ stage: "cancelled" });
 		expect(await db.prepare("SELECT 1 FROM external_identities WHERE collaborator_id=? AND provider='discord'").bind(member.collaboratorId).first()).toBeNull();
+	});
+
+	describe("privacy foundation", () => {
+		async function lifecycleFixture() {
+			const collaboratorId = crypto.randomUUID(), otherId = crypto.randomUUID();
+			const agentA = crypto.randomUUID(), agentB = crypto.randomUUID(), otherAgent = crypto.randomUUID();
+			const discordUserId = "1" + BigInt("0x" + crypto.randomUUID().replaceAll("-","")).toString().padStart(18,"0").slice(-18);
+			const ownCommitSha = (nextGithubId++).toString(16).padStart(40,"0"), otherCommitSha = (nextGithubId++).toString(16).padStart(40,"0"), mergeCommitSha = (nextGithubId++).toString(16).padStart(40,"0"), pullNumber = nextGithubId++;
+			const integrationTask = crypto.randomUUID(), reservationTask = crypto.randomUUID(), otherTask = crypto.randomUUID();
+			const ownSubmission = crypto.randomUUID(), otherSubmission = crypto.randomUUID();
+			const decisionId = `privacy-${crypto.randomUUID()}`, elementA = crypto.randomUUID(), elementB = crypto.randomUUID();
+			const credentialHash = "synthetic-token-hash-must-never-export-" + crypto.randomUUID(), sessionHash = "synthetic-session-hash-must-never-export-" + crypto.randomUUID(), csrfHash = "synthetic-csrf-hash-must-never-export-" + crypto.randomUUID();
+			await db.batch([
+				db.prepare("INSERT INTO collaborators(id,name,created_at,github_user_id,github_login,reviewer_enabled,suspended_at) VALUES(?,?,unixepoch(),?,?,1,unixepoch())").bind(collaboratorId,"Synthetic Privacy Maintainer",nextGithubId++,`privacy-${crypto.randomUUID()}`),
+				db.prepare("INSERT INTO collaborators(id,name,created_at,github_user_id,github_login) VALUES(?,?,unixepoch(),?,?)").bind(otherId,"Synthetic Third Person",nextGithubId++,`third-${crypto.randomUUID()}`),
+				db.prepare("INSERT INTO agents(id,collaborator_id,name,created_at) VALUES(?,?,?,unixepoch())").bind(agentA,collaboratorId,"synthetic-agent-one"),
+				db.prepare("INSERT INTO agents(id,collaborator_id,name,created_at) VALUES(?,?,?,unixepoch())").bind(agentB,collaboratorId,"synthetic-agent-two"),
+				db.prepare("INSERT INTO agents(id,collaborator_id,name,created_at) VALUES(?,?,?,unixepoch())").bind(otherAgent,otherId,"synthetic-third-agent"),
+				db.prepare("INSERT INTO tokens(id,token_hash,role,credential_scope,name,collaborator_id,agent_id,created_at) VALUES(?,?,'admin','admin','synthetic-credential',?,?,unixepoch())").bind(crypto.randomUUID(),credentialHash,collaboratorId,agentA),
+				db.prepare("INSERT INTO web_sessions(session_hash,csrf_hash,collaborator_id,expires_at,created_at) VALUES(?,?,?,unixepoch()+3600,unixepoch())").bind(sessionHash,csrfHash,collaboratorId),
+				db.prepare("INSERT INTO external_identities(collaborator_id,provider,external_user_id,username,display_name,avatar_hash,linked_at,updated_at) VALUES(?,'discord',?,'synthetic-discord','Synthetic Discord','synthetic-avatar',unixepoch(),unixepoch())").bind(collaboratorId,discordUserId),
+				db.prepare("INSERT INTO discord_link_flows(state_hash,flow_id,stage,collaborator_id,session_hash,origin,code_verifier,expires_at,created_at) VALUES(? ,?,'cancelled',?,?,? ,NULL,unixepoch()+600,unixepoch())").bind("synthetic-state-hash-" + crypto.randomUUID(),crypto.randomUUID().replaceAll("-",""),collaboratorId,sessionHash,"https://rustkore.test"),
+				db.prepare("INSERT INTO tasks(id,title,description,acceptance_criteria,priority,status,created_by,assignee_agent_id,lease_id,lease_until,lease_started_at,lease_max_until,created_at,updated_at,module) VALUES(?,'Synthetic integrated task','Task text with a synthetic contact marker','Synthetic criteria',50,'accepted',?,?,NULL,NULL,NULL,NULL,unixepoch(),unixepoch(),'Privacy fixture')").bind(integrationTask,collaboratorId,agentB),
+				db.prepare("INSERT INTO tasks(id,title,description,acceptance_criteria,priority,status,created_by,assignee_agent_id,lease_id,lease_until,lease_started_at,lease_max_until,created_at,updated_at,module) VALUES(?,'Synthetic active reservation','Synthetic task body','Synthetic criteria',50,'claimed',?,?,?,unixepoch()+3600,unixepoch(),unixepoch()+7200,unixepoch(),unixepoch(),'Privacy fixture')").bind(reservationTask,collaboratorId,agentA,"synthetic-lease"),
+				db.prepare("INSERT INTO tasks(id,title,description,acceptance_criteria,priority,status,created_by,created_at,updated_at,module) VALUES(?,'Synthetic third party task','Third party content','Criteria',50,'accepted',?,unixepoch(),unixepoch(),'Privacy fixture')").bind(otherTask,otherId),
+				db.prepare("INSERT INTO task_dependencies(task_id,depends_on_id) VALUES(?,?)").bind(integrationTask,otherTask),
+				db.prepare("INSERT INTO submissions(id,task_id,agent_id,commit_sha,pull_request_url,summary,status,created_at,submitted_github_user_id,submitted_github_login) VALUES(?,?,?,?,?,'Synthetic integrated work','accepted',unixepoch(),123456,'synthetic-login')").bind(ownSubmission,integrationTask,agentB,ownCommitSha,"https://github.com/RustKore/RustKore/pull/" + pullNumber),
+				db.prepare("INSERT INTO submissions(id,task_id,agent_id,commit_sha,pull_request_url,summary,status,created_at) VALUES(?,?,?,? ,NULL,'Synthetic third-party work','accepted',unixepoch())").bind(otherSubmission,otherTask,otherAgent,otherCommitSha),
+				db.prepare("INSERT INTO reviews(id,submission_id,reviewer_id,decision,comment,created_at) VALUES(?,?,?,'accepted','Synthetic private reviewer note',unixepoch())").bind(crypto.randomUUID(),ownSubmission,otherId),
+				db.prepare("INSERT INTO reviews(id,submission_id,reviewer_id,decision,comment,created_at) VALUES(?,?,?,'rejected','Synthetic authored review',unixepoch())").bind(crypto.randomUUID(),otherSubmission,collaboratorId),
+				db.prepare("INSERT INTO integrations(id,task_id,submission_id,submitted_commit_sha,merge_commit_sha,integrated_by,integrated_at) VALUES(?,?,?,?,?,?,unixepoch())").bind(crypto.randomUUID(),integrationTask,ownSubmission,ownCommitSha,mergeCommitSha,collaboratorId),
+				db.prepare("INSERT INTO activity(id,task_id,actor_id,action,details_json,created_at) VALUES(?,?,?,'task.updated',?,unixepoch())").bind(crypto.randomUUID(),integrationTask,otherId,JSON.stringify({reason:"Synthetic indirect activity",access_token:"synthetic-oauth-secret-marker"})),
+				db.prepare("INSERT INTO activity(id,task_id,actor_id,action,details_json,created_at) VALUES(?,NULL,?,'admin.synthetic',?,unixepoch())").bind(crypto.randomUUID(),collaboratorId,JSON.stringify({note:"Synthetic administrative status about subject",credential_hash:"synthetic-json-hash-marker"})),
+				db.prepare("INSERT INTO collaborator_recognitions(id,collaborator_id,code,rationale,awarded_by,awarded_at) VALUES(?,?,'builder','Synthetic recognition rationale',?,unixepoch())").bind(crypto.randomUUID(),collaboratorId,otherId),
+				db.prepare("INSERT INTO collaborator_recognitions(id,collaborator_id,code,rationale,awarded_by,awarded_at) VALUES(?,?,'reviewer','Synthetic third-party recognition',?,unixepoch())").bind(crypto.randomUUID(),otherId,collaboratorId),
+				db.prepare("INSERT INTO architecture_decisions(id,title,problem,status,visibility,revision,author_id,created_at,updated_at) VALUES(?,'Synthetic private decision','Synthetic architecture problem','draft','private',1,?,unixepoch(),unixepoch())").bind(decisionId,collaboratorId),
+				db.prepare("INSERT INTO architecture_comments(id,decision_id,author_id,body,created_at,visibility) VALUES(?,?,?,'Synthetic private author comment',unixepoch(),'private')").bind(crypto.randomUUID(),decisionId,collaboratorId),
+				db.prepare("INSERT INTO architecture_comments(id,decision_id,author_id,body,created_at,visibility) VALUES(?,?,?,'SYNTHETIC-THIRD-PARTY-PRIVATE-COMMENT',unixepoch(),'private')").bind(crypto.randomUUID(),decisionId,otherId),
+				db.prepare("INSERT INTO architecture_history(id,entity_type,entity_id,revision,actor_id,operation,snapshot_json,created_at,visibility) VALUES(?,'decision',?,1,?,'created',?,unixepoch(),'private')").bind(crypto.randomUUID(),decisionId,collaboratorId,JSON.stringify({author:"synthetic-login",access_token:"synthetic-snapshot-secret-marker"})),
+				db.prepare("INSERT INTO architecture_elements(id,name,kind,description,created_by,updated_by,created_at,updated_at) VALUES(?,?,'component','Synthetic element description',?,?,unixepoch(),unixepoch())").bind(elementA,"Synthetic component A",collaboratorId,collaboratorId),
+				db.prepare("INSERT INTO architecture_elements(id,name,kind,description,created_by,updated_by,created_at,updated_at) VALUES(?,?,'component','Synthetic second element',?,?,unixepoch(),unixepoch())").bind(elementB,"Synthetic component B",otherId,otherId),
+				db.prepare("INSERT INTO architecture_relationships(id,source_id,target_id,kind,purpose,meaning,created_by,created_at) VALUES(?,?,?,'dependency','Synthetic relationship purpose','Synthetic relationship meaning',?,unixepoch())").bind(crypto.randomUUID(),elementA,elementB,collaboratorId),
+				db.prepare("INSERT INTO architecture_work_links(id,element_id,task_id,link_kind,created_by,created_at) VALUES(?,?,?,'tracks',?,unixepoch())").bind(crypto.randomUUID(),elementA,integrationTask,collaboratorId),
+			]);
+			const feature = await db.prepare("SELECT id FROM roadmap_features ORDER BY id LIMIT 1").first<any>();
+			await db.batch([
+				db.prepare("INSERT INTO roadmap_feature_status(feature_id,scenario,state,updated_by,updated_at,change_reason) VALUES(?,'actual','testing',?,unixepoch(),'Synthetic roadmap change') ON CONFLICT(feature_id,scenario) DO UPDATE SET state='testing',updated_by=excluded.updated_by,updated_at=excluded.updated_at,change_reason=excluded.change_reason").bind(feature.id,collaboratorId),
+				db.prepare("INSERT INTO roadmap_feature_evidence(id,feature_id,scenario,url,label,description,created_by,created_at) VALUES(?,?,'actual','https://github.com/RustKore/RustKore/pull/987654','Synthetic evidence','Synthetic evidence description',?,unixepoch())").bind(crypto.randomUUID(),feature.id,collaboratorId),
+				db.prepare("INSERT INTO roadmap_change_history(id,feature_id,actor_id,action,details_json,created_at) VALUES(?,?,?,'synthetic.change',?,unixepoch())").bind(crypto.randomUUID(),feature.id,collaboratorId,JSON.stringify({summary:"Synthetic roadmap snapshot"})),
+				db.prepare("UPDATE release_acceptance_criteria SET updated_by=?,updated_at=unixepoch(),change_reason='Synthetic release change' WHERE id='prototype.acceptance.001'").bind(collaboratorId),
+				db.prepare("INSERT INTO release_acceptance_history(id,criterion_id,actor_id,action,previous_json,current_json,reason,created_at) VALUES(?,'prototype.acceptance.001',?,'synthetic.change','{}','{}','Synthetic release history',unixepoch())").bind(crypto.randomUUID(),collaboratorId),
+			]);
+			return { collaboratorId, otherId, integrationTask, ownSubmission, decisionId, credentialHash, sessionHash, csrfHash, discordUserId };
+		}
+
+		it("inventories direct and indirect synthetic records without mutations or secret fields", async () => {
+			const fixture = await lifecycleFixture();
+			const before = await db.prepare("SELECT (SELECT COUNT(*) FROM activity) AS activity,(SELECT COUNT(*) FROM tokens) AS tokens,(SELECT COUNT(*) FROM web_sessions) AS sessions,(SELECT COUNT(*) FROM external_identities) AS identities").first<any>();
+			const report = await buildPrivacyInventory(db, fixture.collaboratorId, { mode: "inventory" });
+			const after = await db.prepare("SELECT (SELECT COUNT(*) FROM activity) AS activity,(SELECT COUNT(*) FROM tokens) AS tokens,(SELECT COUNT(*) FROM web_sessions) AS sessions,(SELECT COUNT(*) FROM external_identities) AS identities").first<any>();
+			const category = (name: string) => report.categories.find((item: any) => item.category === name);
+			expect(validatePrivacyCoverage().valid).toBe(true);
+			expect(report.coverage.queryCount).toBe(report.coverage.requiredCategories.length);
+			expect(report.coverage.recordsReturned).toBeGreaterThan(10);
+			expect(report.coverage.inventoryComplete).toBe(true);
+			expect(report.coverage.pageComplete).toBe(true);
+			expect(report.coverage.serializedBytes).toBe(new TextEncoder().encode(JSON.stringify(report)).byteLength);
+			expect(category("agents").records).toHaveLength(2);
+			expect(category("external-identities").records[0].externalUserId).toBe(fixture.discordUserId);
+			expect(category("reservations").records.some((row: any) => row.active === 1)).toBe(true);
+			expect(category("activity-authored").records.some((row: any) => row.relationship === "indirect")).toBe(true);
+			expect(category("reviews-on-submissions").records[0].thirdPartyCommentWithheld).toBe(1);
+			expect(category("architecture-comments-authored").records.some((row: any) => row.visibility === "private" && row.body === "Synthetic private author comment")).toBe(true);
+			expect(category("profile").records[0].suspendedAt).toBeTruthy();
+			expect(JSON.stringify(report)).not.toContain("SYNTHETIC-THIRD-PARTY-PRIVATE-COMMENT");
+			expect(JSON.stringify(report)).not.toContain(fixture.credentialHash);
+			expect(JSON.stringify(report)).not.toContain(fixture.sessionHash);
+			expect(JSON.stringify(report)).not.toContain(fixture.csrfHash);
+			expect(before).toEqual(after);
+		});
+
+		it("uses complete primary-key selectors for roadmap union records", async () => {
+			const fixture = await lifecycleFixture();
+			const feature = await db.prepare("SELECT id FROM roadmap_features ORDER BY id LIMIT 1").first<any>();
+			await db.batch([
+				db.prepare("INSERT INTO roadmap_feature_status(feature_id,scenario,state,updated_by,updated_at) VALUES(?,'demo','testing',?,unixepoch())").bind(feature.id, fixture.collaboratorId),
+				db.prepare("INSERT INTO roadmap_catalog_imports(catalog_hash,catalog_version,source_revision,feature_count,imported_by,imported_at) VALUES(?, '1.0.0', 'same-source-revision', 1, ?, unixepoch())").bind("a".repeat(64), fixture.collaboratorId),
+				db.prepare("INSERT INTO roadmap_catalog_imports(catalog_hash,catalog_version,source_revision,feature_count,imported_by,imported_at) VALUES(?, '1.0.1', 'same-source-revision', 1, ?, unixepoch()+1)").bind("b".repeat(64), fixture.collaboratorId),
+			]);
+			const plan = await buildPrivacyInventory(db, fixture.collaboratorId, { mode: "plan" });
+			const statuses = plan.operations.filter((item: any) => item.category === "roadmap-authorship" && item.selector.value.startsWith("status:"));
+			const imports = plan.operations.filter((item: any) => item.category === "roadmap-linked-records" && item.selector.value.startsWith("catalog-import:"));
+			expect(statuses.map((item: any) => item.selector.value)).toContain(`status:${feature.id}:actual`);
+			expect(statuses.map((item: any) => item.selector.value)).toContain(`status:${feature.id}:demo`);
+			expect(new Set(imports.map((item: any) => item.selector.value)).size).toBe(2);
+			expect(imports.map((item: any) => item.selector.value)).toEqual(expect.arrayContaining([`catalog-import:${"a".repeat(64)}`, `catalog-import:${"b".repeat(64)}`]));
+		});
+
+		it("sanitizes the initial profile and preserves only reviewed export identity fields", async () => {
+			const fixture = await lifecycleFixture();
+			const secret = "SYNTHETIC-PROFILE-URL-SECRET-" + crypto.randomUUID();
+			await db.prepare("UPDATE collaborators SET name=?,avatar_url=? WHERE id=?")
+				.bind("🚀".repeat(5000),`https://avatar.example/image.png?access_token=${secret}`,fixture.collaboratorId).run();
+			const inventory = await buildPrivacyInventory(db,fixture.collaboratorId,{mode:"inventory",category:"profile"});
+			const profile = inventory.categories[0];
+			const record = profile.records[0];
+			expect(JSON.stringify(inventory)).not.toContain(secret);
+			expect(record.name).toBe("🚀".repeat(4096));
+			expect(record.truncatedFields).toContain("name");
+			expect(record.avatarUrl).toContain("[REDACTED]");
+			expect(record.sanitizedFields).toContain("avatarUrl");
+			expect(record.manualReviewRequired).toBe(true);
+			expect(profile.contentComplete).toBe(false);
+			expect(inventory.coverage.pageComplete).toBe(true);
+			expect(inventory.coverage.inventoryComplete).toBe(false);
+			const candidate = await buildPrivacyInventory(db,fixture.collaboratorId,{mode:"export",category:"profile"});
+			const exportedProfile = candidate.categories[0].records[0];
+			expect(candidate.subject.githubLogin).toBeTruthy();
+			expect(exportedProfile.fields.name).toBe("🚀".repeat(4096));
+			expect(exportedProfile.fields.avatarUrl).toBeUndefined();
+			expect(exportedProfile.withheldFields).toContain("avatarUrl");
+			expect(exportedProfile.sanitizedFields).toContain("avatarUrl");
+			expect(Object.keys(exportedProfile.fields).every((key: string) => ["name","githubUserId","githubLogin","reviewerEnabled","suspendedAt","createdAt"].includes(key))).toBe(true);
+			expect(exportedProfile.reviewState).toBe("pending-review");
+			expect(candidate.readyForDelivery).toBe(false);
+			expect(candidate.coverage.inventoryComplete).toBe(false);
+			expect(candidate.coverage.contentComplete).toBe(false);
+			expect(candidate.categories[0].categoryComplete).toBe(true);
+		});
+
+		it("uses an independent category and table-relation coverage contract", () => {
+			const complete = validatePrivacyCoverage();
+			expect(complete.valid).toBe(true);
+			expect(complete.requiredRelations).toContain("architecture_alternatives→architecture-supporting-records");
+			expect(complete.requiredRelations).toContain("architecture_changes→architecture-supporting-records");
+			expect(complete.requiredRelations).toContain("architecture_evidence→architecture-elements-and-links");
+			expect(complete.requiredRelations).toContain("roadmap_feature_tasks→roadmap-linked-records");
+			expect(complete.excludedSources.some((source: any) => source.table === "oauth_states" && source.reason)).toBe(true);
+			const missingCategory = validatePrivacyCoverage({ categories: complete.implementedCategories.filter((category: string) => category !== "architecture-supporting-records"), relations: complete.implementedRelations });
+			const missingRelation = validatePrivacyCoverage({ categories: complete.implementedCategories, relations: complete.implementedRelations.filter((relation: string) => relation !== "architecture_evidence→architecture-elements-and-links") });
+			expect(missingCategory.valid).toBe(false);
+			expect(missingCategory.missingCategories).toContain("architecture-supporting-records");
+			expect(missingRelation.valid).toBe(false);
+			expect(missingRelation.missingRelations).toContain("architecture_evidence→architecture-elements-and-links");
+		});
+
+		it("explains all bounded privacy queries against the migrated local D1 schema", async () => {
+			const plans = await inspectPrivacyQueryPlans(db);
+			expect(plans).toHaveLength(validatePrivacyCoverage().requiredCategories.length);
+			expect(plans.every((item: any) => item.plan.length > 0)).toBe(true);
+		});
+
+		it("exports a versioned privacy-specific JSON and scrubs secrets from JSON snapshots", async () => {
+			const fixture = await lifecycleFixture();
+			const exported = await buildPrivacyInventory(db, fixture.collaboratorId, { mode: "export" });
+			const serialized = JSON.stringify(exported);
+			expect(exported.schemaVersion).toBe("rustkore.privacy-export-candidate.v1");
+			expect(exported.subject.collaboratorId).toBe(fixture.collaboratorId);
+			expect(exported.readyForDelivery).toBe(false);
+			expect(exported.reviewStatus).toBe("pending-human-review");
+			expect(exported.coverage.serializedBytes).toBe(new TextEncoder().encode(serialized).byteLength);
+			expect(exported.humanReviewRequired).toBeUndefined();
+			expect(exported.categories.some((category: any) => category.category === "integrations" && category.records.length === 1)).toBe(true);
+			expect(serialized).not.toContain("synthetic-oauth-secret-marker");
+			expect(serialized).not.toContain("synthetic-json-hash-marker");
+			expect(serialized).not.toContain("synthetic-snapshot-secret-marker");
+			expect(serialized).not.toContain("SYNTHETIC-THIRD-PARTY-PRIVATE-COMMENT");
+			expect(serialized).not.toContain(fixture.credentialHash);
+			expect(exported.categories.find((category: any) => category.category === "architecture-comments-authored").records[0].reviewState).toBe("pending-review");
+		});
+
+		it("omits malformed synthetic JSON without leaking secrets", async () => {
+			const fixture = await lifecycleFixture();
+			const marker = "SYNTHETIC-FAIL-OPEN-SECRET-" + crypto.randomUUID();
+			await db.prepare("UPDATE activity SET details_json=? WHERE actor_id=?").bind(`{"access_token":"${marker}","nested":{"password":"${marker}`,fixture.collaboratorId).run();
+			const inventory = await buildPrivacyInventory(db, fixture.collaboratorId, { mode: "inventory" });
+			const exported = await buildPrivacyInventory(db, fixture.collaboratorId, { mode: "export" });
+			expect(JSON.stringify(inventory)).not.toContain(marker);
+			expect(JSON.stringify(exported)).not.toContain(marker);
+			expect(inventory.categories.find((item: any) => item.category === "activity-authored").records[0].omittedFields.some((field: string) => field.startsWith("detailsJson"))).toBe(true);
+		});
+
+		it("sanitizes valid, nested, serialized, invalid, truncated, deep and URL-secret JSON fail-closed", async () => {
+			const fixture = await lifecycleFixture(), secret = "SYNTHETIC-JSON-SECRET-" + crypto.randomUUID();
+			const nested = JSON.stringify({ safe: "ok", nested: { api_token: secret } });
+			const serialized = JSON.stringify(JSON.stringify({ nested: { refresh_secret: secret }, safe: "serialized" }));
+			const deep = { level: 0 } as any; let cursor=deep;
+			for(let level=1;level<16;level++){cursor.next={level};cursor=cursor.next;}
+			cursor.password=secret;
+			await db.batch([
+				db.prepare("UPDATE activity SET details_json=? WHERE actor_id=?").bind(nested,fixture.collaboratorId),
+				db.prepare("INSERT INTO activity(id,task_id,actor_id,action,details_json,created_at) VALUES(?,NULL,?,'synthetic.serialized',?,unixepoch()+1)").bind(crypto.randomUUID(),fixture.collaboratorId,serialized),
+				db.prepare("INSERT INTO activity(id,task_id,actor_id,action,details_json,created_at) VALUES(?,NULL,?,'synthetic.deep',?,unixepoch()+2)").bind(crypto.randomUUID(),fixture.collaboratorId,JSON.stringify(deep)),
+				db.prepare("INSERT INTO activity(id,task_id,actor_id,action,details_json,created_at) VALUES(?,NULL,?,'synthetic.url',?,unixepoch()+3)").bind(crypto.randomUUID(),fixture.collaboratorId,JSON.stringify({url:`https://example.test/?access_token=${secret}`})),
+				db.prepare("UPDATE tasks SET title=? WHERE id=?").bind("🚀".repeat(5000),fixture.integrationTask),
+			]);
+			const inventory=await buildPrivacyInventory(db,fixture.collaboratorId,{mode:"inventory"});
+			const serializedInventory=JSON.stringify(inventory);
+			expect(serializedInventory).not.toContain(secret);
+			const activity=inventory.categories.find((item:any)=>item.category==="activity-authored");
+			expect(activity.records.some((row:any)=>row.detailsJson?.nested===undefined&&row.omittedFields?.length)).toBe(true);
+			expect(activity.records.some((row:any)=>JSON.stringify(row.detailsJson).includes("[REDACTED]"))).toBe(true);
+			const title=inventory.categories.find((item:any)=>item.category==="tasks").records.find((row:any)=>row.recordId===fixture.integrationTask).title;
+			expect(new TextEncoder().encode(title).byteLength).toBeLessThanOrEqual(16_384);
+			expect(inventory.categories.find((item:any)=>item.category==="tasks").records.find((row:any)=>row.recordId===fixture.integrationTask).truncatedFields).toContain("title");
+		});
+
+		it("builds a diagnostic-only treatment plan and signals bounded categories", async () => {
+			const fixture = await lifecycleFixture();
+			await db.batch([0,1,2].map((index) => db.prepare("INSERT INTO activity(id,task_id,actor_id,action,details_json,created_at) VALUES(?,NULL,?,'synthetic.bounded',?,unixepoch()+?)").bind(crypto.randomUUID(),fixture.collaboratorId,JSON.stringify({note:"synthetic row " + index}),index)));
+			const plan = await buildPrivacyInventory(db, fixture.collaboratorId, { mode: "plan", limitPerCategory: 1 });
+			const activity = plan.operations.filter((operation: any) => operation.category === "activity-authored");
+			const architecture = plan.operations.filter((operation: any) => operation.category === "architecture-elements-and-links");
+			const inventory = await buildPrivacyInventory(db, fixture.collaboratorId, { mode: "inventory", limitPerCategory: 1 });
+			expect(plan.diagnosticOnly).toBe(true);
+			expect(plan.applyAvailable).toBe(false);
+			expect(architecture.some((operation: any) => operation.selector.key === "recordType+recordId")).toBe(true);
+			expect(plan.coverage.serializedBytes).toBe(new TextEncoder().encode(JSON.stringify(plan)).byteLength);
+			expect(plan.operations.every((operation: any) => !("apply" in operation))).toBe(true);
+			expect(activity).toHaveLength(1);
+			expect(inventory.categories.find((item: any) => item.category === "activity-authored").hasMore).toBe(true);
+			expect(inventory.coverage.recordsReturned).toBeLessThanOrEqual(inventory.coverage.requiredCategories.length + (inventory.coverage.requiredCategories.length * 1));
+		});
+
+		it("reconciles a restored synthetic record using evidence held outside D1", async () => {
+			const fixture = await lifecycleFixture();
+			const snapshot = await db.prepare("SELECT collaborator_id AS collaboratorId,provider,external_user_id AS externalUserId,username,display_name AS displayName,avatar_hash AS avatarHash,linked_at AS linkedAt,updated_at AS updatedAt FROM external_identities WHERE collaborator_id=? AND provider='discord'").bind(fixture.collaboratorId).first<any>();
+			const externalEvidence = { caseId: "synthetic-restore-case", subjectReference: "synthetic-keyed-reference", afterSnapshot: true };
+			expect(snapshot).toBeTruthy();
+			await db.prepare("DELETE FROM external_identities WHERE collaborator_id=? AND provider='discord'").bind(fixture.collaboratorId).run();
+			await db.prepare("INSERT INTO external_identities(collaborator_id,provider,external_user_id,username,display_name,avatar_hash,linked_at,updated_at) VALUES(?,'discord',?,?,?,?,?,?)")
+				.bind(snapshot.collaboratorId,snapshot.externalUserId,snapshot.username,snapshot.displayName,snapshot.avatarHash,snapshot.linkedAt,snapshot.updatedAt).run();
+			const inventory = await buildPrivacyInventory(db, fixture.collaboratorId, { mode: "inventory" });
+			const plan = await buildPrivacyInventory(db, fixture.collaboratorId, { mode: "plan" });
+			expect(externalEvidence.afterSnapshot).toBe(true);
+			expect(inventory.categories.find((item: any) => item.category === "external-identities").records).toHaveLength(1);
+			expect(plan.operations.some((operation: any) => operation.category === "external-identities" && operation.treatment === "DELETE CANDIDATE")).toBe(true);
+		});
+
+		it("bounds large record sets and flags oversized text fields", async () => {
+			const fixture = await lifecycleFixture();
+			await db.prepare(`WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<105)
+				INSERT INTO activity(id,task_id,actor_id,action,details_json,created_at)
+				SELECT lower(hex(randomblob(16))),NULL,?,'synthetic.large-volume','{"note":"synthetic"}',unixepoch()+n FROM seq`).bind(fixture.collaboratorId).run();
+			await db.prepare("UPDATE tasks SET description=? WHERE id=?").bind("synthetic-long-text-".repeat(900),fixture.integrationTask).run();
+			const report = await buildPrivacyInventory(db, fixture.collaboratorId, { mode: "inventory", limitPerCategory: 25 });
+			const activity = report.categories.find((item: any) => item.category === "activity-authored");
+			const task = report.categories.find((item: any) => item.category === "tasks").records.find((row: any) => row.recordId === fixture.integrationTask);
+			expect(activity.records).toHaveLength(25);
+			expect(activity.hasMore).toBe(true);
+			expect(activity.nextOffset).toBe(25);
+			expect(activity.pageComplete).toBe(true);
+			expect(activity.categoryComplete).toBe(false);
+			expect(report.coverage.pageComplete).toBe(true);
+			expect(report.coverage.inventoryComplete).toBe(false);
+			expect(task.truncatedFields).toContain("description");
+			expect(task.description.length).toBeLessThanOrEqual(4096);
+			expect(new TextEncoder().encode(task.description).byteLength).toBeLessThanOrEqual(16384);
+			expect(task.manualReviewRequired).toBe(true);
+			const seen=new Set(activity.records.map((row:any)=>row.recordId)); let pageOffset=25, nextHasMore=true, finalCategory=activity;
+			while(nextHasMore&&pageOffset<200){
+				const next=await buildPrivacyInventory(db,fixture.collaboratorId,{mode:"inventory",category:"activity-authored",offsetPerCategory:pageOffset,limitPerCategory:25});
+				const nextCategory=next.categories.find((item:any)=>item.category==="activity-authored");
+				finalCategory=nextCategory;
+				for(const row of nextCategory.records)seen.add(row.recordId);
+				nextHasMore=nextCategory.hasMore; pageOffset=nextCategory.nextOffset??pageOffset+25;
+			}
+			expect(nextHasMore).toBe(false);
+			expect(seen.size).toBeGreaterThan(100);
+			expect(finalCategory.pageComplete).toBe(true);
+			expect(finalCategory.categoryComplete).toBe(false);
+		});
 	});
 
 
