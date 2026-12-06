@@ -1,26 +1,26 @@
 # Privacy request handling runbook (proposed; not yet operational)
 
-**Status:** proposed control for operator approval and a supervised dry run. The repository does not currently implement a complete access, correction or erasure workflow. This document must not be presented as proof that requests are being serviced.
+**Status:** proposed operating procedure, not yet a demonstrated end-to-end service. The operator confirms that `contact@rustkore.dev` receives messages forwarded to the operator's personal email. The Core Team currently has one member, who accepts operational responsibility for intake. This assignment does not identify the legal controller or establish a legal contact role. The application still lacks a complete access-delivery, correction and erasure workflow.
 
 ## 1. Readiness gate
 
-Before accepting requests under a published Privacy Policy, the project operator must:
+Before representing that requests can be fulfilled, the project operator must:
 
 - Name the legal data controller and assign an accountable privacy contact.
-- Verify that `contact@rustkore.dev` exists, is monitored and has a documented backup owner. DNS MX/SPF records alone are not sufficient.
+- Keep the confirmed contact route monitored and document who has operational responsibility. There is currently one Core Team handler and no confirmed backup or second reviewer; do not imply otherwise.
 - Approve a secure request intake and case-record location, with least-privilege access and an audit trail.
 - Define applicable response/retention deadlines with qualified counsel and the current law and Discord rules. Do not invent or copy a deadline without determining applicability.
 - Confirm production D1, Cloudflare observability, GitHub, Discord and backup access/retention procedures.
 - Rehearse this runbook on synthetic data; no production deletion or migration is part of the rehearsal.
 
-Until all readiness gates are met, privacy requests may be directed to an existing channel only if a responsible person can actually receive and respond to them. Publication of the policy remains blocked.
+Requests may be sent to `contact@rustkore.dev`; the current Core Team member receives them through forwarding. Receipt is confirmed, but the current implementation and this proposed runbook do not yet establish that every request can be completed. Publication of the definitive Privacy Policy remains blocked while the legal controller, applicable duties and effective fulfillment process are unresolved.
 
 ## 2. Intake and case logging
 
 1. Assign a unique case ID. Record received time, requester contact, requested rights/actions, affected account identifiers supplied by the requester, and applicable jurisdiction. Keep case notes separate from the application database.
 2. Acknowledge receipt through the verified return channel. Do not ask for passwords, OAuth tokens, MCP credentials, full payment data, or unnecessary identity documents.
 3. Explain the scope of the request and ask only for information needed to locate the correct record. If identity is uncertain, use a proportionate verification step tied to the account (for example, confirmation through the already authenticated account). Do not send a response to a GitHub or Discord identity solely because a requester names it.
-4. Restrict the case file to the assigned handler and reviewer. Record each access, decision, action, external request and completion evidence in a tamper-evident case history. Do not put secrets or unnecessary personal data into issue trackers, public repository commits, MCP task results or general application logs.
+4. Restrict case material to the assigned handler. Record each access, decision, action, external request and completion evidence in an approved case record. Do not call a single-operator record tamper-evident or independently reviewed. Do not put secrets or unnecessary personal data into issue trackers, public repository commits, MCP task results or general application logs.
 5. Determine the controller, processor/provider roles, jurisdiction, request type, legal basis, applicable exception/retention duties and due date with the accountable operator/counsel. Notify the requester of any clarification or lawful limitation and its reason.
 
 ## 3. Locate and classify records
@@ -43,14 +43,14 @@ Use read-only queries and provider consoles first. Export a case-scoped inventor
 ## 4. Decision and execution controls
 
 1. Prepare a record-by-record action plan: access copy, correction source of truth, unlink, credential revocation, restriction, deletion, justified retention, provider request, and backup/log treatment. Note dependencies, foreign keys and public-history effects.
-2. Have a second authorized reviewer approve the plan. The requester handler must not approve a destructive action they prepared alone.
+2. For any material or destructive action, obtain review by an independent, authorized person outside the current one-member Core Team. If no such reviewer is available, defer the action, preserve state, document the limitation and tell the requester that review is pending. Do not treat the requester handler's own review as independent approval.
 3. Use existing supported functions only after the exact account and side effects are confirmed. Currently, supported actions include session logout, token revocation/rotation, administrator suspension and Discord unlinking; none is a general account-erasure workflow.
 4. Do not use direct SQL deletion, add a cascade, modify migrations, delete repository history, or alter Discord messages as part of this runbook without a separately approved change and tested rollback/restore plan.
 5. For Discord API data, identify the data, source, permitted purpose and every copy/recipient. Apply the current Discord Developer Terms/Policy requirements for access, purpose limitation, disclosure, deletion and service-provider transfers. If data has been sent to a provider, document the provider and approved deletion request/confirmation. Never send Discord message content to AI services as part of this workflow.
 6. For backups and immutable logs, identify actual copies, provider controls, expiry/rotation and restoration behavior. If immediate selective deletion is not supported, obtain counsel/operator approval for the exact restriction and eventual expiry process; ensure a restore cannot silently reintroduce a completed deletion. Do not promise deletion from a backup until verified.
-7. After action, run scoped read-only checks and verify access behavior. Record before/after identifiers/counts, query or provider receipt, reviewer approval, exceptions and any remaining retained data. Avoid storing the deleted content itself in the evidence log.
+7. After action, run scoped read-only checks and verify access behavior. Record before/after identifiers/counts, query or provider receipt, independent review where required, exceptions and any remaining retained data. Avoid storing the deleted content itself in the evidence log.
 8. Respond through the verified channel with the outcome, scope, any retained record categories and reason, provider limitations, and available escalation/authority route. Record sent time and response evidence without unnecessary content.
-9. Close only after an independent reviewer checks the evidence and schedules any required follow-up. Keep the case file only under the approved case-retention schedule.
+9. Close only after required independent review has checked the evidence and scheduled any follow-up. If no reviewer is available, keep the case open and report the limitation. Keep the case file only under an approved case-retention schedule.
 
 ## 5. Evidence checklist
 
@@ -58,7 +58,7 @@ Use read-only queries and provider consoles first. Export a case-scoped inventor
 - [ ] Controller, jurisdiction, applicable right, legal basis/exception and deadline were reviewed.
 - [ ] Data inventory covers D1, public records, OAuth/session and credentials, Discord, derived records, logs, backups, exports and relevant providers.
 - [ ] Integrity/dependency and public-history impacts were assessed.
-- [ ] Two-person approval exists for material or destructive actions.
+- [ ] Independent review exists for material or destructive actions; if no reviewer is available, the action remains deferred and the requester is informed.
 - [ ] Every performed change has an actor, timestamp, scope, result and verification record.
 - [ ] Discord-specific source, destination, recipients and deletion requirements were checked.
 - [ ] Backup restoration and provider copies are accounted for or explicitly recorded as unresolved.
@@ -67,4 +67,4 @@ Use read-only queries and provider consoles first. Export a case-scoped inventor
 
 ## 6. Current implementation boundary
 
-This is a proposed manual operating procedure. It is not currently connected to a request inbox, case-management system, backup deletion tool, or complete account erasure API. The application has no user-facing account deletion route. Do not tell users that a request can be completed until an operator has approved, staffed and successfully rehearsed this process.
+This procedure is not connected to a case-management system, backup reconciliation tool or complete account erasure API. P1 supplies local diagnostic and candidate-export capabilities but does not provide secure delivery of an approved export. P3.1 adds operational account closure only; it does not erase or anonymize personal data and remains a separate, stacked Draft PR until accepted. The application has no user-facing account deletion route. The single current handler must not claim a second reviewer or backup operator. Do not tell users that a request has been completed until the applicable process is approved, executable and verified.

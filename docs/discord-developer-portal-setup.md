@@ -11,6 +11,8 @@ Do not enter these links as final public policy links until a human has:
 - Reviewed and approved both the English and Brazilian Portuguese documents and their factual statements.
 - Chosen the effective date and removed the draft status from the pages in a separate reviewed change.
 
+The operator has already reported a Developer Portal review: Guild Install enabled; User Install and Public Client disabled; the production callback URI configured; Presence, Server Members and Message Content intents disabled; RustKore was the only app identified in the server; no webhook, followed channel, Twitch or YouTube integration identified; and no listed high-impact management permissions on the bot. The implementation requests `identify` for optional linking. Treat these as operator-reported observations, not a live verification performed by this checklist, and reconfirm before publication. Channel-level permission overwrites can change the bot's effective permissions. The institutional publisher can read history in configured channels during an explicit reconciliation to find its own stable markers; do not describe its API access as write-only or claim the application never reads messages.
+
 The current pages are expressly drafts without an effective date. The privacy-request procedure in the runbook is proposed and not operational; this is a publication blocker.
 
 ## Portal checklist after approval
