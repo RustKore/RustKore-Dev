@@ -3412,6 +3412,23 @@ describe("RustKore coordinator and stateless MCP", () => {
 			expect(before).toEqual(after);
 		});
 
+		it("uses complete primary-key selectors for roadmap union records", async () => {
+			const fixture = await lifecycleFixture();
+			const feature = await db.prepare("SELECT id FROM roadmap_features ORDER BY id LIMIT 1").first<any>();
+			await db.batch([
+				db.prepare("INSERT INTO roadmap_feature_status(feature_id,scenario,state,updated_by,updated_at) VALUES(?,'demo','testing',?,unixepoch())").bind(feature.id, fixture.collaboratorId),
+				db.prepare("INSERT INTO roadmap_catalog_imports(catalog_hash,catalog_version,source_revision,feature_count,imported_by,imported_at) VALUES(?, '1.0.0', 'same-source-revision', 1, ?, unixepoch())").bind("a".repeat(64), fixture.collaboratorId),
+				db.prepare("INSERT INTO roadmap_catalog_imports(catalog_hash,catalog_version,source_revision,feature_count,imported_by,imported_at) VALUES(?, '1.0.1', 'same-source-revision', 1, ?, unixepoch()+1)").bind("b".repeat(64), fixture.collaboratorId),
+			]);
+			const plan = await buildPrivacyInventory(db, fixture.collaboratorId, { mode: "plan" });
+			const statuses = plan.operations.filter((item: any) => item.category === "roadmap-authorship" && item.selector.value.startsWith("status:"));
+			const imports = plan.operations.filter((item: any) => item.category === "roadmap-linked-records" && item.selector.value.startsWith("catalog-import:"));
+			expect(statuses.map((item: any) => item.selector.value)).toContain(`status:${feature.id}:actual`);
+			expect(statuses.map((item: any) => item.selector.value)).toContain(`status:${feature.id}:demo`);
+			expect(new Set(imports.map((item: any) => item.selector.value)).size).toBe(2);
+			expect(imports.map((item: any) => item.selector.value)).toEqual(expect.arrayContaining([`catalog-import:${"a".repeat(64)}`, `catalog-import:${"b".repeat(64)}`]));
+		});
+
 		it("sanitizes the initial profile and preserves only reviewed export identity fields", async () => {
 			const fixture = await lifecycleFixture();
 			const secret = "SYNTHETIC-PROFILE-URL-SECRET-" + crypto.randomUUID();
