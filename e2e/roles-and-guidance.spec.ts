@@ -19,6 +19,51 @@ async function mcpCall(page: Page, token: string, method: string, params: Record
 	}, { token, method, params, id });
 }
 
+test("simulated GitHub OAuth creates a common collaborator session and an MCP credential usable by the Worker", async ({ page }) => {
+	let observedState = "";
+	await page.route("**/auth/github", async route => {
+		const response = await route.fetch({ maxRedirects: 0 });
+		expect(response.status()).toBe(302);
+		const authorize = new URL(response.headers()["location"]);
+		expect(authorize.hostname).toBe("github.com");
+		expect(authorize.pathname).toBe("/login/oauth/authorize");
+		observedState = authorize.searchParams.get("state") ?? "";
+		expect(observedState).toMatch(/^[A-Za-z0-9_-]{32,}$/);
+		expect(authorize.searchParams.get("code_challenge_method")).toBe("S256");
+		expect(authorize.searchParams.get("code_challenge")).toMatch(/^[A-Za-z0-9_-]{43}$/);
+		const callback = new URL(authorize.searchParams.get("redirect_uri")!);
+		callback.searchParams.set("code", "playwright-fixture-code");
+		callback.searchParams.set("state", observedState);
+		await route.fulfill({ response, headers: { ...response.headers(), location: callback.toString() } });
+	});
+	await page.goto("/");
+	const login = page.waitForResponse(response => response.url().endsWith("/auth/github") && response.request().method() === "GET");
+	await page.locator(".account-menu > summary").click();
+	await page.locator("#login-link").click();
+	expect((await login).status()).toBe(302);
+	await expect(page).toHaveURL(/127\.0\.0\.1:\d+\/$/);
+	await page.goto("/#account");
+	await expect.poll(async () => page.evaluate(async () => (await fetch("/api/me", { cache: "no-store" })).json())).toMatchObject({
+		authenticated: true, githubLogin: "acceptance-collaborator", isAdmin: false, capabilities: ["collaborate"], teams: [],
+	});
+	await page.locator(".account-menu > summary").click();
+	await expect(page.locator("#admin-nav")).toBeHidden();
+	await expect(page.locator("#account-label")).toContainText("acceptance-collaborator");
+	const adminAttempt = await page.evaluate(async () => fetch("/api/admin/tasks", { cache: "no-store" }).then(response => response.status));
+	expect(adminAttempt).toBe(403);
+	await page.locator('#token-form [name="name"]').fill("oauth Codex acceptance");
+	await page.locator('#token-form [name="scope"]').selectOption("collaborate");
+	const createResponse = page.waitForResponse(response => response.url().endsWith("/api/tokens") && response.request().method() === "POST");
+	await page.getByRole("button", { name: "Create credential" }).click();
+	expect((await createResponse).status()).toBe(201);
+	await expect(page.locator("#new-token")).toBeVisible();
+	const credential = (await page.locator(".new-token-value").textContent())!;
+	expect(credential).toMatch(/^rk_/);
+	const tools = await mcpCall(page, credential, "tools/list");
+	expect(tools.status).toBe(200);
+	expect(tools.body.result.tools.map((tool: { name: string }) => tool.name)).toContain("claim_task");
+});
+
 test("collaborator issues, rotates, revokes a scoped credential and logs out", async ({ page }) => {
 	await useFixtureSession(page, "COLLAB_ACCOUNT");
 	await page.goto("/#account");
@@ -38,13 +83,14 @@ test("collaborator issues, rotates, revokes a scoped credential and logs out", a
 	expect(firstToken).toMatch(/^rk_/);
 	await page.once("dialog", dialog => dialog.accept());
 	const rotateResponse = page.waitForResponse(response => /\/api\/tokens\/[^/]+\/rotate$/.test(response.url()));
-	await page.locator("#token-list").getByRole("button", { name: "Rotate" }).click();
+	const createdCredential = page.locator("#token-list .token-row").filter({ hasText: "browser acceptance client" });
+	await createdCredential.getByRole("button", { name: "Rotate" }).click();
 	expect((await rotateResponse).ok()).toBeTruthy();
 	const rotatedToken = await page.locator(".new-token-value").textContent();
 	expect(rotatedToken).toMatch(/^rk_/);
 	expect(rotatedToken).not.toBe(firstToken);
 	const revokeResponse = page.waitForResponse(response => /\/api\/tokens\/[^/]+$/.test(response.url()) && response.request().method() === "DELETE");
-	await page.locator("#token-list").getByRole("button", { name: "Revoke" }).click();
+	await page.locator("#token-list .token-row").filter({ hasText: "browser acceptance client" }).getByRole("button", { name: "Revoke" }).click();
 	expect((await revokeResponse).ok()).toBeTruthy();
 	await expect(page.locator("#token-revoked-list")).toContainText("browser acceptance client");
 	const logoutResponse = page.waitForResponse(response => response.url().endsWith("/api/logout"));
@@ -320,7 +366,7 @@ test("deterministic MCP contribution is independently reviewed, integrated, and 
 	expect(task.leaseId).toBeTruthy();
 	const commitSha = "a".repeat(40), pullRequestUrl = "https://github.com/RustKore/RustKore/pull/1001";
 	const submission = await mcpCall(page, collaboratorToken, "tools/call", { name: "submit_task", arguments: { taskId: task.id, leaseId: task.leaseId, commitSha, pullRequestUrl, summary: "Deterministic end-to-end contribution." } }, 5);
-	expect(submission.body.result.isError).not.toBe(true);
+	expect(submission.body.result.isError, JSON.stringify(submission.body.result)).not.toBe(true);
 	expect(submission.body.result.structuredContent.status).toBe("pending");
 	const submissionId = submission.body.result.structuredContent.submissionId;
 	expect(submissionId).toBeTruthy();

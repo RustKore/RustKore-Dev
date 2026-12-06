@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash, randomBytes } from "node:crypto";
-import { compareExecutions, evaluateNodeTap, evaluatePlaywright, evaluateVitest, installAcceptanceSignalHandlers, matrixFailures, readJsonReport, runManagedProcess, terminateProcessTree, validateMatrix } from "./acceptance-results.mjs";
+import { compareExecutions, evaluateNodeTap, evaluatePlaywright, evaluateVitest, installAcceptanceSignalHandlers, matrixFailures, readJsonReport, runManagedProcess, sanitizeRunFixture, terminateProcessTree, validateMatrix } from "./acceptance-results.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const outputDir = join(root, "artifacts", "acceptance");
@@ -87,7 +87,7 @@ const report = {
 	testedCommit: { sha: commit, githubSha: process.env.GITHUB_SHA ?? null, pullRequestHeadSha: pullRequest?.headSha ?? null, pullRequestBaseSha: pullRequest?.baseSha ?? null, headRef: process.env.GITHUB_HEAD_REF ?? null, baseRef: process.env.GITHUB_BASE_REF ?? null },
 	generatedAt: new Date().toISOString(),
 	durationMs: Date.now() - startedAt,
-	runs,
+	runs: runs.map(sanitizeRunFixture),
 	failures,
 	groups: [...matrix, ...Object.entries(coverageEvidence).filter(([id]) => !matrix.some(group => group.id === id)).map(([id, evidence]) => ({ id, title: evidence.title, priorStatus: evidence.priorStatus }))].map(group => {
 		const evidence = coverageEvidence[group.id] ?? { testFiles: [], classification: ["manual"], assertionEvidence: "No matching automated behavioral assertion is currently mapped.", gaps: "The prior report's manual evidence is not replayed by this deterministic run." };
@@ -141,12 +141,15 @@ async function runPlaywright(run, evidenceDir, persistDir, index) {
 	const configPath = join(persistDir, "wrangler.jsonc");
 	const fixtureConfigPath = join(persistDir, "github-api-fixture.jsonc");
 	await writeFile(fixtureConfigPath, JSON.stringify({ "$schema": join(root, "node_modules/wrangler/config-schema.json"), name: "rustkore-acceptance-github-api", main: join(root, "test/fixtures/github-api.ts"), compatibility_date: "2026-11-23" }, null, 2));
+	const githubApiToken = randomBytes(32).toString("hex");
+	const oauthClientId = randomBytes(16).toString("hex");
+	const oauthClientSecret = randomBytes(32).toString("hex");
 	await writeFile(configPath, JSON.stringify({
 		"$schema": join(root, "node_modules/wrangler/config-schema.json"),
 		name: "rustkore-acceptance",
 		main: join(root, "src/index.ts"),
 		compatibility_date: "2026-11-23",
-		vars: { GITHUB_REPOSITORY: "RustKore/RustKore", GITHUB_REPOSITORY_ID: "1472554035", GITHUB_API_TOKEN: "acceptance-fixture-token" },
+		vars: { GITHUB_REPOSITORY: "RustKore/RustKore", GITHUB_REPOSITORY_ID: "1472554035", GITHUB_API_TOKEN: githubApiToken, GITHUB_OAUTH_CLIENT_ID: oauthClientId, GITHUB_OAUTH_CLIENT_SECRET: oauthClientSecret, GITHUB_OAUTH_CALLBACK_URL: `http://127.0.0.1:${port}/auth/callback` },
 		services: [{ binding: "github_api", service: "rustkore-acceptance-github-api" }],
 		assets: { directory: join(root, "public"), binding: "ASSETS", not_found_handling: "single-page-application", run_worker_first: ["/api/*", "/auth/*", "/mcp", "/health", "/setup", "/admin/*"] },
 		d1_databases: [{ binding: "rustkore_db", database_name: "rustkore-db", database_id: "0e4a8136-e767-4c7e-9a85-b8df8ee5afc1", migrations_dir: join(root, "migrations") }],
@@ -200,7 +203,7 @@ async function waitForWorker(url, child) {
 
 async function seedBrowserFixture(persistDir, evidenceDir) {
 	const identities = [
-		{ key: "collaborator", id: "acceptance-collaborator", name: "Acceptance Collaborator", login: "acceptance-collaborator", githubId: 1001 },
+		{ key: "collaborator", id: "acceptance-collaborator", name: "Acceptance Collaborator", login: "acceptance-collaborator", githubId: 990001 },
 		{ key: "maintainer", id: "acceptance-maintainer", name: "Acceptance Maintainer", login: "acceptance-maintainer", githubId: 1002 },
 		{ key: "release", id: "acceptance-release", name: "Acceptance Release Manager", login: "acceptance-release", githubId: 1003 },
 		{ key: "reviewer", id: "acceptance-architecture-reviewer", name: "Acceptance Architecture Reviewer", login: "acceptance-architecture-reviewer", githubId: 1004 },

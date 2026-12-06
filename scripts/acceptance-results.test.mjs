@@ -10,6 +10,7 @@ import {
 	matrixFailures,
 	readJsonReport,
 	runManagedProcess,
+	sanitizeRunFixture,
 	validateMatrix,
 } from "./acceptance-results.mjs";
 
@@ -96,6 +97,12 @@ describe("acceptance result interpretation fails closed", () => {
 		assert.deepEqual(matrixFailures(valid), []);
 		assert.equal(matrixFailures(invalid).length, invalid.issues.length);
 		assert(matrixFailures(invalid).every(issue => issue.startsWith("functional matrix reconciliation failed:")));
+	});
+
+	it("report summaries retain fixture names without serializing session or CSRF values", () => {
+		const safe = sanitizeRunFixture({ number: 1, fixture: { collaborator: { session: "synthetic-session", csrf: "synthetic-csrf" } } });
+		assert.deepEqual(safe, { number: 1, fixture: { preparedSessions: ["collaborator"] } });
+		assert.equal(JSON.stringify(safe).includes("synthetic-"), false);
 	});
 
 	it("repeatability compares passing case identities and outcomes, not matching failure counts", () => {

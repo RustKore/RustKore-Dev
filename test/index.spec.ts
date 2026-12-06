@@ -28,6 +28,7 @@ import discordFlowLifecycleMigration from "../migrations/0024_discord_flow_lifec
 import { hasPublicTranslation, translatePublicContent } from "../public/content-i18n.js";
 import roadmapCatalogFixture from "./fixtures/feature-roadmap-import.json";
 import roadmapMigrationReference from "./fixtures/feature-roadmap-migration-reference.json";
+import { createGitHubApiFixture } from "./fixtures/github-api";
 
 const db = (env as any).rustkore_db as D1Database;
 let githubHeadSha: string | null = null;
@@ -148,6 +149,21 @@ async function credential(name: string, role: "collaborator" | "reviewer", agent
 	return { token, tokenId, collaboratorId, githubUserId };
 }
 
+async function isolatedAdminCredential(name: string) {
+	const githubUserId = nextGithubId++, collaboratorId = crypto.randomUUID(), tokenId = crypto.randomUUID();
+	const githubLogin = `${name.toLowerCase().replaceAll(" ", "-")}-${crypto.randomUUID()}`;
+	const token = `local-admin-token-${crypto.randomUUID()}`;
+	const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token));
+	const tokenHash = [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, "0")).join("");
+	orgMemberships.set(githubLogin, "admin");
+	userIdsByLogin.set(githubLogin, githubUserId);
+	await db.batch([
+		db.prepare("INSERT INTO collaborators (id,name,created_at,github_user_id,github_login) VALUES (?,?,unixepoch(),?,?)").bind(collaboratorId, name, githubUserId, githubLogin),
+		db.prepare("INSERT INTO tokens (id,token_hash,role,credential_scope,collaborator_id,created_at) VALUES (?,?,?,?,?,unixepoch())").bind(tokenId, tokenHash, "admin", "admin", collaboratorId),
+	]);
+	return token;
+}
+
 async function createWebSession(collaboratorId: string) {
 	const session = `local-session-${crypto.randomUUID()}`, csrf = `local-csrf-${crypto.randomUUID()}`;
 	const digest = async (value: string) => {
@@ -244,8 +260,8 @@ function migrationQueries(source: string) {
 	}
 	if (pending.trim()) queries.push(pending.trim()); return queries;
 }
-async function addTask(title: string, priority = 50, dependencies?: string[], module = "General") {
-	const response = await request("/admin/tasks", "POST", adminToken, { title, description: `Work on ${title}`, acceptanceCriteria: "Implementation is reviewed", priority, dependencies, module });
+async function addTask(title: string, priority = 50, dependencies?: string[], module = "General", token = adminToken) {
+	const response = await request("/admin/tasks", "POST", token, { title, description: `Work on ${title}`, acceptanceCriteria: "Implementation is reviewed", priority, dependencies, module });
 	if (response.status !== 201) throw new Error(`Task creation failed: ${await response.text()}`);
 	return json<any>(response);
 }
@@ -682,6 +698,58 @@ describe("persistent architecture workspace", () => {
 });
 
 describe("RustKore coordinator and stateless MCP", () => {
+	it("authenticates an ordinary GitHub fixture through OAuth, issues its own MCP credential, and keeps administration forbidden", async () => {
+		const github = createGitHubApiFixture();
+		const oauthEnv = { ...runtimeEnv, API_RATE_LIMITER: undefined, GITHUB_OAUTH_CLIENT_ID: crypto.randomUUID(), GITHUB_OAUTH_CLIENT_SECRET: crypto.randomUUID(), GITHUB_OAUTH_CALLBACK_URL: "https://rustkore.test/auth/callback", github_api: github };
+		const started = await worker.fetch(new Request("https://rustkore.test/auth/github"), oauthEnv as any);
+		expect(started.status).toBe(302);
+		const authorize = new URL(started.headers.get("location")!);
+		const state = authorize.searchParams.get("state")!, cookie = started.headers.get("set-cookie")!.split(";")[0];
+		expect(authorize.searchParams.get("code_challenge_method")).toBe("S256");
+		expect(authorize.searchParams.get("scope")).toBe("read:user");
+		const hash = async (value: string) => [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value)))].map(byte => byte.toString(16).padStart(2, "0")).join("");
+		const stateRow = await db.prepare("SELECT code_verifier AS verifier FROM oauth_states WHERE state_hash=? AND expires_at>unixepoch()").bind(await hash(state)).first<{ verifier: string }>();
+		expect(stateRow?.verifier).toBeTruthy();
+		const challengeBytes = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(stateRow!.verifier)));
+		const expectedChallenge = btoa(String.fromCharCode(...challengeBytes)).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+		expect(authorize.searchParams.get("code_challenge")).toBe(expectedChallenge);
+
+		const callback = await worker.fetch(new Request(`https://rustkore.test/auth/callback?code=fixture-code&state=${encodeURIComponent(state)}`, { headers: { cookie } }), oauthEnv as any);
+		expect(callback.status).toBe(303);
+		const cookies = responseSetCookies(callback).filter(value => value.startsWith("rk_session=") || value.startsWith("rk_csrf="));
+		const cookieHeader = cookies.map(value => value.split(";")[0]).join("; ");
+		const csrf = decodeURIComponent(cookies.find(value => value.startsWith("rk_csrf="))!.split(";")[0].split("=")[1]);
+		const profile = await json<any>(await worker.fetch(new Request("https://rustkore.test/api/me", { headers: { cookie: cookieHeader } }), oauthEnv as any));
+		expect(profile).toMatchObject({ authenticated: true, githubLogin: "acceptance-collaborator", isAdmin: false, capabilities: ["collaborate"], teams: [] });
+		for (const forbidden of ["review", "maintain", "release", "admin"]) expect(profile.capabilities).not.toContain(forbidden);
+		const collaborator = await db.prepare("SELECT id,github_user_id AS githubUserId,github_login AS githubLogin FROM collaborators WHERE github_user_id=990001").first<any>();
+		expect(collaborator).toMatchObject({ githubUserId: 990001, githubLogin: "acceptance-collaborator" });
+		expect(await db.prepare("SELECT COUNT(*) AS count FROM web_sessions WHERE collaborator_id=? AND expires_at>unixepoch()").bind(collaborator.id).first<any>()).toEqual({ count: 1 });
+		expect(await db.prepare("SELECT COUNT(*) AS count FROM oauth_states WHERE state_hash=?").bind(await hash(state)).first<any>()).toEqual({ count: 0 });
+		expect(github.requests.map(request => request.path)).toContain("/login/oauth/access_token");
+		expect(github.requests.map(request => request.path)).toContain("/user");
+
+		const adminScope = await worker.fetch(new Request("https://rustkore.test/api/tokens", { method: "POST", headers: { cookie: cookieHeader, origin: "https://rustkore.test", "content-type": "application/json", "x-csrf-token": csrf }, body: JSON.stringify({ name: "forbidden-admin", scope: "admin" }) }), oauthEnv as any);
+		expect(adminScope.status).toBe(403);
+		const adminApi = await worker.fetch(new Request("https://rustkore.test/api/admin/tasks", { headers: { cookie: cookieHeader } }), oauthEnv as any);
+		expect(adminApi.status).toBe(403);
+		expect(await db.prepare("SELECT COUNT(*) AS count FROM tokens WHERE collaborator_id=?").bind(collaborator.id).first<any>()).toEqual({ count: 0 });
+
+		const created = await worker.fetch(new Request("https://rustkore.test/api/tokens", { method: "POST", headers: { cookie: cookieHeader, origin: "https://rustkore.test", "content-type": "application/json", "x-csrf-token": csrf }, body: JSON.stringify({ name: "oauth-codex-agent", scope: "collaborate" }) }), oauthEnv as any);
+		expect(created.status).toBe(201);
+		const credential = await json<any>(created);
+		expect(credential.token).toMatch(/^rk_/);
+		const tokenRow = await db.prepare("SELECT role,credential_scope AS scope,collaborator_id AS collaboratorId FROM tokens WHERE id=?").bind(credential.tokenId).first<any>();
+		expect(tokenRow).toEqual({ role: "collaborator", scope: "collaborate", collaboratorId: collaborator.id });
+		const task = await addTask("OAuth-issued credential claim", 100);
+		const tools = await rpc(credential.token, "tools/list", {}, 1, oauthEnv);
+		expect(tools.response.status).toBe(200);
+		const claim = await tool(credential.token, "claim_task", {}, 2, oauthEnv);
+		expect(claim.body.result.isError).not.toBe(true);
+		expect(claim.output.task.id).toBe(task.id);
+		expect((await db.prepare("SELECT status,assignee_agent_id AS agentId FROM tasks WHERE id=?").bind(task.id).first<any>()).status).toBe("claimed");
+	});
+
 	it("bounds legacy Worker credential and lease writes on the post-0016 schema", async () => {
 		const target = await credential("Legacy schema compatibility", "collaborator", "legacy-schema-agent");
 		const adminTokenId = crypto.randomUUID(), revokedTokenId = crypto.randomUUID();
@@ -2843,7 +2911,8 @@ describe("RustKore coordinator and stateless MCP", () => {
 	it("validates canonical-host MCP lease, heartbeat, release, and submission against isolated D1", async () => {
 		const agent = await credential("Canonical MCP cycle", "collaborator", "canonical-mcp-cycle-agent");
 		githubPullOverrides = {}; githubHeadSha = null;
-		const abandonedTask = await addTask("Canonical MCP release fixture", 100), submittedTask = await addTask("Canonical MCP submission fixture", 99);
+		const taskAdmin = await isolatedAdminCredential("Canonical MCP task admin");
+		const abandonedTask = await addTask("Canonical MCP release fixture", 100, undefined, "General", taskAdmin), submittedTask = await addTask("Canonical MCP submission fixture", 99, undefined, "General", taskAdmin);
 		await db.prepare("UPDATE tasks SET created_at=1 WHERE id=?").bind(abandonedTask.id).run();
 		await db.prepare("UPDATE tasks SET status='accepted' WHERE id NOT IN (?,?)").bind(abandonedTask.id, submittedTask.id).run();
 		const mcpEnv = { ...runtimeEnv, API_RATE_LIMITER: undefined };
