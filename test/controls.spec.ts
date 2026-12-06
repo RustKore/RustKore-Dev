@@ -1,9 +1,77 @@
 import { describe, expect, it } from "vitest";
+import { env } from "cloudflare:test";
 import indexHtml from "../public/index.html?raw";
 import roadmapHtml from "../public/roadmap.html?raw";
 import architectureHtml from "../public/architecture.html?raw";
+import appScript from "../public/app.js?raw";
+import roadmapScript from "../public/roadmap.js?raw";
+import siteShellScript from "../public/site-shell.js?raw";
+import guidanceScript from "../public/guidance.js?raw";
 
 describe("shared control indicators", () => {
+	it("sends Roadmap mutations with the Worker's CSRF header", () => {
+		expect(roadmapScript).toContain('csrfHeader: "x-csrf-token"');
+		expect(roadmapScript).not.toContain("x-rustkore-csrf");
+	});
+
+	it("refreshes the selected Roadmap feature after unlinking a task", () => {
+		expect(roadmapScript).toMatch(/await refresh\(\); await refreshFeatureDetails\(feature\);/);
+		expect(roadmapScript).toMatch(/async function refreshFeatureDetails\(feature\)[\s\S]*?renderTable\(\);\n\}/);
+	});
+
+	it("refreshes the selected Roadmap feature after state, evidence, and link submissions", () => {
+		expect(roadmapScript).toMatch(/ui\.clearFormState\(form\); await refresh\(\); await refreshFeatureDetails\(feature\);/);
+	});
+
+	it("bypasses cached Roadmap GET responses when reloading state after mutations", () => {
+		expect(roadmapScript).toContain('request(`/api/roadmap/features?${params}`, { cache: "no-store" })');
+		expect(roadmapScript).toContain('request(`/api/roadmap${scenario === "demo" ? "?scenario=demo" : ""}`, { cache: "no-store" })');
+	});
+
+	it("shows the Roadmap change history only to maintainers", () => {
+		expect(roadmapScript).toContain('$("#roadmap-admin").hidden = !canMaintain;');
+	});
+
+	it("keeps the task form reference across the asynchronous create request", () => {
+		const handler = appScript.match(/\$\("#task-form"\)\.addEventListener\("submit", async event => \{[\s\S]*?\n\}\);/)?.[0] ?? "";
+		const postRequest = handler.split('await api("/api/admin/tasks"')[1] ?? "";
+		expect(handler).toContain("const formElement = event.currentTarget");
+		expect(postRequest).toContain("formElement.reset()");
+		expect(postRequest).not.toContain("event.currentTarget");
+	});
+
+	it("bypasses cached dashboard and task responses when refreshing after task mutations", () => {
+		expect(appScript).toContain('api(`/api/tasks?${query}`, { cache: "no-store" })');
+		expect(appScript).toContain('api("/api/dashboard", force ? { cache: "no-store" } : {})');
+	});
+
+	it("appends the next Administration reservation page instead of replacing the first page", () => {
+		expect(appScript).toContain("reservationMore.onclick=()=>{if(reservations.nextCursor)loadAdminReservations(reservations.nextCursor,true);}");
+	});
+
+	it("restores dynamic overview metrics after static translations apply", () => {
+		expect(appScript).toMatch(/document\.addEventListener\("DOMContentLoaded",\s*\(\) => \{ if \(dashboard\) updateMetrics\(dashboard\); \}\);/);
+	});
+
+	it("restores the authenticated account label after static translations apply", () => {
+		expect(siteShellScript).toMatch(/document\.addEventListener\("DOMContentLoaded",\s*\(\) => \{\s*if \(accountSession && label\) label\.textContent = `@\$\{accountSession\.githubLogin\}`;\s*\}\);/);
+	});
+
+	it("keeps Guidance available and retryable when its topic catalog fails to load", () => {
+		expect(guidanceScript).toContain('catalogLoadPromise = import("/guidance/catalog.mjs")');
+		expect(guidanceScript).toContain('dataset.guidanceCatalogRetry = "true"');
+		expect(guidanceScript).toContain("Help topics are temporarily unavailable. Try again or reload the page.");
+		expect(guidanceScript).toContain("Os assuntos de ajuda estão temporariamente indisponíveis. Tente novamente ou recarregue a página.");
+	});
+
+	it("moves the header navigation to a second row at tablet desktop widths", () => {
+		return (env as any).ASSETS.fetch(new Request("https://rustkore.test/styles.css")).then(async (response: Response) => {
+			const styles = await response.text();
+			expect(response.status).toBe(200);
+			expect(styles).toMatch(/@media\s*\(min-width:\s*901px\)\s*and\s*\(max-width:\s*1100px\)\s*\{[\s\S]*?\.site-header\s*\{[^}]*flex-wrap:\s*wrap[\s\S]*?\.site-header nav\s*\{[^}]*order:\s*3/);
+		});
+	});
+
 	it.each([
 		["Overview", indexHtml],
 		["Roadmap", roadmapHtml],

@@ -17,13 +17,14 @@ function loadShell(pathname: string, hash = "", session: any = null, status = se
 	let headerHeight = 66.2;
 	let resize: (() => void) | null = null;
 	let observedHeader: unknown = null;
+	let domReady: (() => void) | null = null;
 	const header = { querySelectorAll: () => anchors, getBoundingClientRect: () => ({ height: headerHeight }) };
   const nodes = new Map<string, any>([
     [".site-header", header], ["#login-link", { hidden: false }], ["#account-nav", { hidden: true }], ["#admin-nav", { hidden: true }],
     ["#logout-button", { hidden: true, addEventListener() {} }], ["#account-label", { textContent: "" }], [".account-menu", { open: true }]
   ]);
 	const rootStyles = new Map<string, string>();
-	const document = { documentElement: { style: { setProperty: (key: string, value: string) => rootStyles.set(key, value) } }, querySelector: (selector: string) => nodes.get(selector) ?? null };
+	const document = { documentElement: { style: { setProperty: (key: string, value: string) => rootStyles.set(key, value) } }, querySelector: (selector: string) => nodes.get(selector) ?? null, addEventListener: (type: string, listener: () => void) => { if (type === "DOMContentLoaded") domReady = listener; } };
 	const events: any[] = [];
 	const window: any = { RustKoreUI: { getSessionContext: async () => ({ status, session: status === "ready" ? session : null }) }, RustKoreI18n: { t: () => "Public workspace", bindSelect() {} }, addEventListener() {}, dispatchEvent: (event: any) => events.push(event) };
   const location = { pathname, hash, assign() {} };
@@ -38,7 +39,7 @@ function loadShell(pathname: string, hash = "", session: any = null, status = se
 		if (priorResizeObserver === undefined) delete (globalThis as any).ResizeObserver;
 		else (globalThis as any).ResizeObserver = priorResizeObserver;
 	}
-	return { anchors, rootStyles, events, get observedHeader() { return observedHeader; }, resize: () => resize?.(), setHeaderHeight: (height: number) => { headerHeight = height; } };
+	return { anchors, rootStyles, events, get observedHeader() { return observedHeader; }, resize: () => resize?.(), domReady: () => domReady?.(), accountLabel: nodes.get("#account-label"), setHeaderHeight: (height: number) => { headerHeight = height; } };
 }
 
 describe("shared site navigation", () => {
@@ -68,6 +69,16 @@ describe("shared site navigation", () => {
 		await Promise.resolve();
 		await Promise.resolve();
 		expect(shell.events.some((event) => event.type === "rustkore:accountcontextchange" && event.detail.status === "ready" && event.detail.session === session)).toBe(true);
+	});
+
+	it("restores the authenticated account label after static translations", async () => {
+		const session = { authenticated: true, githubLogin: "contributor", personal: { activeCredentials: 1 } };
+		const shell = loadShell("/architecture.html", "", session);
+		await Promise.resolve();
+		await Promise.resolve();
+		shell.accountLabel.textContent = "Public workspace";
+		shell.domReady();
+		expect(shell.accountLabel.textContent).toBe("@contributor");
 	});
 
 	it.each(["visitor", "unavailable"]) ("preserves the %s session state for contextual guidance", async (status) => {

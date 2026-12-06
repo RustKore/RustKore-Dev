@@ -89,6 +89,9 @@ describe("interface translations", () => {
     expect(api.t("architecture.expandDiagram")).toBe("Expandir diagrama");
     expect(api.t("architecture.restorePanels")).toBe("Restaurar painéis");
     expect(architectureSource).toContain('t(state.focusDiagram?"architecture.restorePanels":"architecture.expandDiagram")');
+    expect(api.t("architecture.updateRelationship")).toBe("Atualizar relacionamento");
+    expect(api.t("architecture.archiveRelationship")).toBe("Arquivar relacionamento");
+    expect(architectureSource).toContain('change.op==="update"?t("architecture.updateRelationship"):t("architecture.archiveRelationship")');
     expect(architectureSource).toContain('t("architecture.selectedAlternative")');
     expect(architectureSource).toContain('t("architecture.reviewPrivateProposal")');
     expect(appSource).toContain('t("admin.dynamic.verifyIntegration")');

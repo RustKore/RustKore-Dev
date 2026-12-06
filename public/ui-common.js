@@ -50,6 +50,7 @@
 		if (status === 401) return t(/expired|session/i.test(message) ? "common.sessionExpired" : "common.authenticationRequired");
 		if (status === 403) return t("common.permissionDenied");
 		if (status === 409) {
+			if (body?.code === "github_validation_failed") return t("common.githubValidationFailed");
 			if (/revision|changed concurrently|reload and retry|changed since you opened/i.test(normalized)) return t("common.revisionConflict");
 			if (/evidence/.test(normalized)) return t("common.evidenceRequired");
 			if (/dependenc/.test(normalized)) return t(/unsatisfied|pending|blocked|waiting/.test(normalized) ? "common.dependenciesPending" : "common.invalidDependencies");

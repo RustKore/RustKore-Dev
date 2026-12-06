@@ -25,7 +25,7 @@ export function closeHelpForInternalRoute(destination, current, { close, focus }
 
 const guidanceActionAttributes = [
 	"data-guidance-route", "data-guidance-open", "data-guidance-category", "data-guidance-copy",
-	"data-guidance-permalink", "data-guidance-client-topic", "data-guidance-retry", "data-guidance-hint-retry", "data-guidance-results",
+	"data-guidance-permalink", "data-guidance-client-topic", "data-guidance-retry", "data-guidance-hint-retry", "data-guidance-catalog-retry", "data-guidance-results",
 ];
 
 export function findGuidanceActionTarget(start) {

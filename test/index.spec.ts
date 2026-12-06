@@ -1005,6 +1005,7 @@ describe("RustKore coordinator and stateless MCP", () => {
 		const discoverBody = await json<any>(discover);
 		expect(discover.status).toBe(200);
 		expect(discoverBody.result.supportedVersions).toContain("2026-07-28");
+		expect(discoverBody.result.instructions).toContain("Reservation lifecycle:");
 		const modernList = await worker.fetch(new Request("https://rustkore.test/mcp", {
 			method: "POST", headers: { authorization: `Bearer ${adminToken}`, accept: "application/json, text/event-stream", "content-type": "application/json", "mcp-protocol-version": "2026-07-28" },
 			body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", _meta: { "io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {} } }),
@@ -1030,6 +1031,126 @@ describe("RustKore coordinator and stateless MCP", () => {
 		expect(spoofedPull.body.result.content[0].text).toMatch(/pull request must be opened/i);
 		pullAuthors.delete(contributor.githubUserId);
 		expect((await db.prepare("SELECT COUNT(*) AS n FROM submissions WHERE task_id=?").bind(task.id).first<any>()).n).toBe(0);
+	});
+
+	it("publishes reservation lifecycle guidance through MCP discovery, tools, and project context", async () => {
+		const requiredInstructions = [
+			"Claiming a task makes this agent responsible for maintaining and finalizing that reservation.",
+			"Before permanently ending work, confirm submit_task succeeded or successfully call release_task while the lease is valid.",
+			"If no pull request is authorized and you are abandoning the work, release the reservation instead of inventing or publishing a pull request.",
+			"A transient submit_task error is not automatic abandonment.",
+			"A model turn ending is not necessarily task finalization.",
+			"Renew only while work is actively progressing or a real continuation is planned; do not renew an idle reservation just to hold a slot.",
+			"After a definitive missing, expired, or foreign-reservation error, stop every operation that depends on that reservation. Do not reuse stale task or lease IDs.",
+			"These instructions and an MCP credential do not grant GitHub write permission or authorize publication, privilege changes, or other external side effects.",
+		];
+		const discoveryResponse = await worker.fetch(new Request("https://rustkore.test/mcp", {
+			method: "POST", headers: { accept: "application/json, text/event-stream", "content-type": "application/json", "mcp-protocol-version": "2026-07-28" },
+			body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "server/discover", _meta: { "io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {} } }),
+		}), runtimeEnv as any);
+		const discovery = await json<any>(discoveryResponse);
+		const initialize = await worker.fetch(new Request("https://rustkore.test/mcp", {
+			method: "POST", headers: { accept: "application/json, text/event-stream", "content-type": "application/json" },
+			body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "initialize", params: { protocolVersion: "2025-11-25" } }),
+		}), runtimeEnv as any);
+		const initialized = await json<any>(initialize);
+		for (const instruction of requiredInstructions) {
+			expect(discovery.result.instructions).toContain(instruction);
+			expect(initialized.result.instructions).toContain(instruction);
+		}
+
+		const contributor = await credential("Lifecycle instructions", "collaborator", "lifecycle-instructions-agent");
+		const listed = await rpc(contributor.token, "tools/list");
+		const descriptions = Object.fromEntries(listed.body.result.tools.map((entry: any) => [entry.name, entry.description]));
+		expect(descriptions.claim_task).toContain("After claiming, follow the server reservation lifecycle instructions");
+		expect(descriptions.heartbeat).toContain("Renew only for active work or a genuine continuation");
+		expect(descriptions.release_task).toContain("including when no pull request is authorized");
+		expect(descriptions.submit_task).toContain("A transient submission error is not automatic abandonment");
+		expect(descriptions.get_project_context).toContain("reservation lifecycle instructions");
+
+		const context = await tool(contributor.token, "get_project_context");
+		for (const instruction of requiredInstructions) expect(context.output.content).toContain(instruction);
+	});
+
+	it("preserves shared content and reservation guidance on cached project-context reads", async () => {
+		const adminId = (await db.prepare("SELECT id FROM collaborators WHERE github_user_id=99999").first<any>()).id;
+		const adminSession = await createWebSession(adminId);
+		const sharedContent = "Shared context for cached lifecycle regression.";
+		const saved = await webRequest("/api/admin/context", "PUT", adminSession, { content: sharedContent });
+		expect(saved.status).toBe(200);
+		const expectedContext = await db.prepare("SELECT content,updated_at AS updatedAt FROM project_context WHERE id='default'").first<any>();
+		const contributor = await credential("Cached context reader", "collaborator", "cached-context-reader");
+		const requiredInstructions = [
+			"Reservation lifecycle:",
+			"Claiming a task makes this agent responsible for maintaining and finalizing that reservation.",
+			"Before permanently ending work, confirm submit_task succeeded or successfully call release_task while the lease is valid.",
+			"If no pull request is authorized and you are abandoning the work, release the reservation instead of inventing or publishing a pull request.",
+			"A transient submit_task error is not automatic abandonment.",
+			"A model turn ending is not necessarily task finalization.",
+			"Renew only while work is actively progressing or a real continuation is planned; do not renew an idle reservation just to hold a slot.",
+			"After a definitive missing, expired, or foreign-reservation error, stop every operation that depends on that reservation. Do not reuse stale task or lease IDs.",
+			"These instructions and an MCP credential do not grant GitHub write permission or authorize publication, privilege changes, or other external side effects.",
+		];
+
+		const initial = await tool(contributor.token, "get_project_context", {}, 1);
+		const cached = await tool(contributor.token, "get_project_context", {}, 2);
+		for (const result of [initial, cached]) {
+			expect(result.output.content).toContain(sharedContent);
+			expect(result.output.updatedAt).toBe(expectedContext.updatedAt);
+			for (const instruction of requiredInstructions) {
+				expect(result.output.content.split(instruction)).toHaveLength(2);
+			}
+		}
+		expect(cached.output).toEqual(initial.output);
+	});
+
+	it("enforces strict MCP tool schemas before dispatch without mutating state", async () => {
+		const contributor = await credential("Strict MCP arguments", "collaborator", "strict-arguments-agent");
+		const listed = await rpc(contributor.token, "tools/list");
+		const schemas = Object.fromEntries(listed.body.result.tools.map((entry: any) => [entry.name, entry.inputSchema]));
+		for (const name of ["claim_task", "get_progress", "get_project_context"]) expect(schemas[name].additionalProperties).toBe(false);
+
+		const progress = await tool(contributor.token, "get_progress");
+		const context = await tool(contributor.token, "get_project_context");
+		expect(progress.body.error).toBeUndefined();
+		expect(context.body.error).toBeUndefined();
+
+		const leasesBefore = await db.prepare("SELECT COUNT(*) AS n FROM tasks WHERE status='claimed' AND lease_id IS NOT NULL").first<any>();
+		for (const [name, args] of [["claim_task", { unexpected: true }], ["get_progress", { unexpected: true }], ["get_project_context", { unexpected: true }]] as const) {
+			const invalid = await tool(contributor.token, name, args);
+			expect(invalid.response.status, name).toBe(400);
+			expect(invalid.body.error.code, name).toBe(-32602);
+			expect(invalid.body.error.message, name).toBe("Unexpected tool argument");
+		}
+		const leasesAfter = await db.prepare("SELECT COUNT(*) AS n FROM tasks WHERE status='claimed' AND lease_id IS NOT NULL").first<any>();
+		expect(leasesAfter.n).toBe(leasesBefore.n);
+	});
+
+	it("rejects explicit null MCP arguments before claiming eligible work", async () => {
+		const previousClaims = await db.prepare(`SELECT id,status,assignee_agent_id AS assigneeAgentId,lease_id AS leaseId,lease_until AS leaseUntil,
+			lease_started_at AS leaseStartedAt,lease_max_until AS leaseMaxUntil,updated_at AS updatedAt FROM tasks WHERE status IN ('open','claimed')`).all<any>();
+		const taskId = crypto.randomUUID();
+		try {
+			await db.prepare("UPDATE tasks SET status='accepted',assignee_agent_id=NULL,lease_id=NULL,lease_until=NULL,lease_started_at=NULL,lease_max_until=NULL WHERE status IN ('open','claimed')").run();
+			const contributor = await credential("Null MCP arguments", "collaborator", "null-arguments-agent");
+			await db.prepare(`INSERT INTO tasks (id,title,description,acceptance_criteria,priority,created_by,created_at,updated_at)
+				VALUES (?,'Null MCP arguments must not claim','Fixture for MCP argument validation','Explicit null must be rejected before dispatch',100,?,unixepoch(),unixepoch())`)
+				.bind(taskId, contributor.collaboratorId).run();
+			const activityBefore = await db.prepare("SELECT COUNT(*) AS n FROM activity WHERE task_id=?").bind(taskId).first<any>();
+			const invalid = await tool(contributor.token, "claim_task", null);
+
+			const persisted = await db.prepare("SELECT status,assignee_agent_id AS assigneeAgentId,lease_id AS leaseId,lease_until AS leaseUntil FROM tasks WHERE id=?").bind(taskId).first<any>();
+			expect(persisted).toEqual({ status: "open", assigneeAgentId: null, leaseId: null, leaseUntil: null });
+			const activityAfter = await db.prepare("SELECT COUNT(*) AS n FROM activity WHERE task_id=?").bind(taskId).first<any>();
+			expect(activityAfter.n).toBe(activityBefore.n);
+			expect(invalid.response.status).toBe(400);
+			expect(invalid.body.error).toEqual({ code: -32602, message: "Invalid tool name or arguments" });
+		} finally {
+			await db.prepare("DELETE FROM activity WHERE task_id=?").bind(taskId).run();
+			await db.prepare("DELETE FROM tasks WHERE id=?").bind(taskId).run();
+			if (previousClaims.results.length) await db.batch(previousClaims.results.map((row: any) => db.prepare(`UPDATE tasks SET status=?,assignee_agent_id=?,lease_id=?,lease_until=?,lease_started_at=?,
+				lease_max_until=?,updated_at=? WHERE id=?`).bind(row.status,row.assigneeAgentId,row.leaseId,row.leaseUntil,row.leaseStartedAt,row.leaseMaxUntil,row.updatedAt,row.id)));
+		}
 	});
 
 	it("rejects source dumps in administrative event details", async () => {
@@ -1213,6 +1334,56 @@ describe("RustKore coordinator and stateless MCP", () => {
 			const afterMaximum = await tool(client.token, "heartbeat", { taskId: task.id, leaseId: reacquired.output.task.leaseId }, 41, requestEnv, "198.18.120.2");
 			expect(afterMaximum.body.result.isError).toBe(true);
 		} finally { latestJitter.mockRestore(); }
+	});
+
+	it("recovers the same active lease after a transient heartbeat storage failure", async () => {
+		await db.prepare("UPDATE tasks SET status='accepted',assignee_agent_id=NULL,lease_id=NULL,lease_until=NULL,lease_started_at=NULL,lease_max_until=NULL WHERE status IN ('open','claimed')").run();
+		const client = await credential("Transient heartbeat recovery", "collaborator", "transient-heartbeat-agent"), taskId = crypto.randomUUID();
+		const ownerId = String((await db.prepare("SELECT id FROM collaborators WHERE github_user_id=99999").first<any>()).id);
+		await db.prepare("INSERT INTO tasks (id,title,description,acceptance_criteria,priority,status,created_by,created_at,updated_at,module) VALUES (?,?,?,'reviewed',100,'open',?,unixepoch(),unixepoch(),'General')")
+			.bind(taskId, "Transient heartbeat recovery task", "controlled transient heartbeat storage failure", ownerId).run();
+		const clock = { now: Number((await db.prepare("SELECT unixepoch() AS now").first<any>()).now) };
+		let failNextRenewal = true;
+		const instrumentedDb = instrumentDatabase(db, { statements: 0 }, clock);
+		const transientDb = new Proxy(instrumentedDb as D1Database, { get(target, property) {
+			if (property === "prepare") return (sql: string) => {
+				const statement = target.prepare(sql);
+				if (!/^UPDATE tasks SET lease_until=/i.test(sql)) return statement;
+				const wrap = (prepared: D1PreparedStatement): D1PreparedStatement => new Proxy(prepared, { get(inner, method) {
+					if (method === "bind") return (...values: unknown[]) => wrap(inner.bind(...values));
+					if (method === "first") return async (...args: unknown[]) => {
+						if (failNextRenewal) { failNextRenewal = false; throw new Error("D1_ERROR: transient connection failure"); }
+						return (inner as any).first(...args);
+					};
+					const value = Reflect.get(inner, method, inner);
+					return typeof value === "function" ? value.bind(inner) : value;
+				} });
+				return wrap(statement);
+			};
+			const value = Reflect.get(target, property, target);
+			return typeof value === "function" ? value.bind(target) : value;
+		} });
+		const requestEnv = { ...runtimeEnv, rustkore_db: transientDb, API_RATE_LIMITER: undefined };
+		const start = clock.now, claim = await tool(client.token, "claim_task", {}, 1, requestEnv);
+		expect(claim.response.status).toBe(200);
+		expect(claim.output.task.id).toBe(taskId);
+		const leaseBefore = await db.prepare("SELECT lease_id AS leaseId,lease_until AS leaseUntil FROM tasks WHERE id=?").bind(taskId).first<any>();
+		expect(leaseBefore.leaseId).toBe(claim.output.task.leaseId);
+
+		clock.now = start + 300;
+		const failedHeartbeat = await tool(client.token, "heartbeat", { taskId, leaseId: leaseBefore.leaseId }, 2, requestEnv);
+		expect(failedHeartbeat.response.status).toBe(503);
+		expect(failedHeartbeat.response.headers.get("retry-after")).toBe("30");
+		expect(failedHeartbeat.body.error.code).toBe(-32003);
+		expect(await db.prepare("SELECT lease_id AS leaseId,lease_until AS leaseUntil FROM tasks WHERE id=?").bind(taskId).first<any>()).toEqual(leaseBefore);
+
+		clock.now = start + 330;
+		const recoveredHeartbeat = await tool(client.token, "heartbeat", { taskId, leaseId: leaseBefore.leaseId }, 3, requestEnv);
+		expect(recoveredHeartbeat.response.status).toBe(200);
+		expect(recoveredHeartbeat.output.renewed).toBe(true);
+		expect(Number(recoveredHeartbeat.output.leaseUntil)).toBe(start + 930);
+		const leaseAfter = await db.prepare("SELECT lease_id AS leaseId,lease_until AS leaseUntil FROM tasks WHERE id=?").bind(taskId).first<any>();
+		expect(leaseAfter).toEqual({ leaseId: leaseBefore.leaseId, leaseUntil: start + 930 });
 	});
 
 	it("keeps lease recovery margin at the supported heartbeat interval boundaries", async () => {
@@ -1570,9 +1741,16 @@ describe("RustKore coordinator and stateless MCP", () => {
 		commitOwners.set(unmergedSha, 75000); pullHeads.set(75001, unmergedSha); pullAuthors.set(75001, 75000);
 		const unmergedSubmission = await tool(issued.token, "submit_task", { taskId: unmergedTask.id, leaseId: unmergedClaim.output.task.leaseId, commitSha: unmergedSha, pullRequestUrl: "https://github.com/RustKore/RustKore/pull/75001", summary: "Awaiting a merge" });
 		const unmergedReview = await tool(independentReviewer.token, "review_task", { submissionId: unmergedSubmission.output.submissionId, decision: "accepted" });
-		expect(unmergedReview.output.decision).toBe("accepted"); githubPullOverrides = { merged: false };
+		expect(unmergedReview.output.decision).toBe("accepted");
+		pullHeads.set(75001, "e".repeat(40));
+		const mismatchedIntegration = await worker.fetch(new Request(`https://rustkore.test/api/admin/submissions/${unmergedSubmission.output.submissionId}/integrate`, { method: "POST", headers: { cookie: cookieHeader, origin: "https://rustkore.test", "content-type": "application/json", "x-csrf-token": csrf } }), oauthEnv as any);
+		expect(mismatchedIntegration.status).toBe(409);
+		expect((await json<any>(mismatchedIntegration)).code).toBe("github_validation_failed");
+		expect(await db.prepare("SELECT 1 FROM integrations WHERE submission_id=?").bind(unmergedSubmission.output.submissionId).first()).toBeNull();
+		pullHeads.set(75001, unmergedSha); githubPullOverrides = { merged: false };
 		const unmergedIntegration = await worker.fetch(new Request(`https://rustkore.test/api/admin/submissions/${unmergedSubmission.output.submissionId}/integrate`, { method: "POST", headers: { cookie: cookieHeader, origin: "https://rustkore.test", "content-type": "application/json", "x-csrf-token": csrf } }), oauthEnv as any);
 		expect(unmergedIntegration.status).toBe(409);
+		expect((await json<any>(unmergedIntegration)).code).toBe("github_validation_failed");
 		expect(await db.prepare("SELECT 1 FROM integrations WHERE submission_id=?").bind(unmergedSubmission.output.submissionId).first()).toBeNull();
 		githubPullOverrides = {};
 		const publicProgress = await json<any>(await worker.fetch(new Request("https://rustkore.test/api/dashboard"), oauthEnv as any));
@@ -2013,6 +2191,39 @@ describe("RustKore coordinator and stateless MCP", () => {
 		expect(contributor.contributions[0].pullRequestUrl).toContain("github.com/");
 	});
 
+	it("rejects unknown task prerequisites without leaking D1 errors or partial writes", async () => {
+		const adminId = (await db.prepare("SELECT id FROM collaborators WHERE github_user_id=99999").first<any>()).id;
+		const session = await createWebSession(adminId), suffix = crypto.randomUUID();
+		const prerequisite = await webRequest("/api/admin/tasks", "POST", session, {
+			title: `Dependency validation prerequisite ${suffix}`, module: "Acceptance", priority: 10,
+			description: "Disposable prerequisite.", acceptanceCriteria: "Exists before the child is created.",
+		});
+		expect(prerequisite.status).toBe(201);
+		const prerequisiteTask = await json<any>(prerequisite);
+		const rejected = await webRequest("/api/admin/tasks", "POST", session, {
+			title: `Dependency validation rejected ${suffix}`, module: "Acceptance", priority: 10,
+			description: "Must not persist with an unknown prerequisite.", acceptanceCriteria: "No task, dependency or activity row is created.",
+			dependencies: [prerequisiteTask.id, `missing-${suffix}`],
+		});
+		expect(rejected.status).toBe(400);
+		const rejectedBody = await json<any>(rejected);
+		expect(rejectedBody.error).toMatch(/prerequisite tasks could not be found/i);
+		expect(rejectedBody.error).not.toMatch(/D1_ERROR|SQLITE|FOREIGN KEY/i);
+		expect(await db.prepare("SELECT COUNT(*) AS count FROM tasks WHERE title=?").bind(`Dependency validation rejected ${suffix}`).first<any>()).toMatchObject({ count: 0 });
+		expect(await db.prepare("SELECT COUNT(*) AS count FROM activity a JOIN tasks t ON t.id=a.task_id WHERE a.action='task.created' AND t.title=?").bind(`Dependency validation rejected ${suffix}`).first<any>()).toMatchObject({ count: 0 });
+		expect(await db.prepare("SELECT COUNT(*) AS count FROM task_dependencies WHERE depends_on_id=?").bind(prerequisiteTask.id).first<any>()).toMatchObject({ count: 0 });
+
+		const duplicate = await webRequest("/api/admin/tasks", "POST", session, {
+			title: `Dependency validation duplicate ${suffix}`, module: "Acceptance", priority: 10,
+			description: "Repeated prerequisite IDs are normalized.", acceptanceCriteria: "Exactly one relation is stored.",
+			dependencies: [prerequisiteTask.id, prerequisiteTask.id],
+		});
+		expect(duplicate.status).toBe(201);
+		const duplicateTask = await json<any>(duplicate);
+		expect(duplicateTask.dependencies).toEqual([prerequisiteTask.id]);
+		expect(await db.prepare("SELECT COUNT(*) AS count FROM task_dependencies WHERE task_id=?").bind(duplicateTask.id).first<any>()).toMatchObject({ count: 1 });
+	});
+
 	it("protects task registry, context, and permanent recognition management", async () => {
 		const adminId = (await db.prepare("SELECT id FROM collaborators WHERE github_user_id=99999").first<any>()).id;
 		const adminSession = await createWebSession(adminId), contributor = await credential("Recognition recipient", "collaborator", "recognition-agent"), contributorSession = await createWebSession(contributor.collaboratorId);
@@ -2440,6 +2651,16 @@ describe("RustKore coordinator and stateless MCP", () => {
 		const adminId = (await db.prepare("SELECT id FROM collaborators WHERE github_user_id=99999").first<any>()).id;
 		const adminSession = await createWebSession(adminId), contributor = await credential("Roadmap denied contributor", "collaborator", "roadmap-denied");
 		const contributorSession = await createWebSession(contributor.collaboratorId);
+		const featurePath = "/api/admin/roadmap/features/networking.authentication";
+		const browserHeaderRequest = await worker.fetch(new Request(`https://rustkore.test${featurePath}`, {
+			method: "PATCH", headers: { cookie: adminSession.cookie, origin: "https://rustkore.test", "content-type": "application/json", "x-rustkore-csrf": adminSession.csrf },
+			body: JSON.stringify({ state: "developing", reason: "Browser shaped Roadmap state change" }),
+		}), runtimeEnv as any);
+		expect(browserHeaderRequest.status).toBe(403);
+		expect(await db.prepare("SELECT state FROM roadmap_feature_status WHERE feature_id='networking.authentication' AND scenario='actual'").first<any>()).toEqual({ state: "planned" });
+		const correctedBrowserRequest = await webRequest(featurePath, "PATCH", adminSession, { state: "developing", reason: "Browser shaped Roadmap state change" });
+		expect(correctedBrowserRequest.status).toBe(200);
+		expect(await db.prepare("SELECT state,updated_by FROM roadmap_feature_status WHERE feature_id='networking.authentication' AND scenario='actual'").first<any>()).toEqual({ state: "developing", updated_by: adminId });
 		const deniedOperations = await Promise.all([
 			webRequest("/api/admin/roadmap/features/commerce.barter", "PATCH", contributorSession, { state: "verified", reason: "Attempt unauthorized verification" }),
 			webRequest("/api/admin/roadmap/features/commerce.barter/evidence", "POST", contributorSession, { url: "https://example.org/unauthorized-proof", label: "Unauthorized evidence", description: "Must not be accepted from a contributor." }),

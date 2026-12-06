@@ -30,6 +30,20 @@ const organizationPermissionCache = new Map<number, OrganizationPermissions>();
 const lastUseWrites = new Map<string, number>();
 const githubValidationInflight = new Map<string, Promise<any>>();
 
+const mcpLifecycleInstructions = [
+	"Reservation lifecycle:",
+	"Claiming a task makes this agent responsible for maintaining and finalizing that reservation.",
+	"Before permanently ending work, confirm submit_task succeeded or successfully call release_task while the lease is valid. If no pull request is authorized and you are abandoning the work, release the reservation instead of inventing or publishing a pull request.",
+	"A transient submit_task error is not automatic abandonment. If work is still active or a genuine continuation is planned, honor Retry-After, keep the lease valid, and retry. If you are stopping, release the reservation.",
+	"A model turn ending is not necessarily task finalization. Renew only while work is actively progressing or a real continuation is planned; do not renew an idle reservation just to hold a slot.",
+	"After a definitive missing, expired, or foreign-reservation error, stop every operation that depends on that reservation. Do not reuse stale task or lease IDs.",
+	"These instructions and an MCP credential do not grant GitHub write permission or authorize publication, privilege changes, or other external side effects. Follow explicit task and user authorization.",
+].join("\n");
+
+function projectContextWithMcpInstructions(context: { content: string; updatedAt: number | null }) {
+	const content = [typeof context.content === "string" ? context.content.trim() : "", mcpLifecycleInstructions].filter(Boolean).join("\n\n");
+	return { ...context, content };
+}
 const json = (body: unknown, status = 200, extraHeaders?: HeadersInit) => {
 	const headers = new Headers(extraHeaders);
 	headers.set("content-type", "application/json; charset=utf-8");
@@ -184,6 +198,7 @@ async function githubFetch(request: Request, env: Env) {
 class RetryableServiceError extends Error {
 	constructor(message: string, readonly retryAfterSeconds: number, readonly status = 503) { super(message); }
 }
+class SubmissionValidationError extends Error {}
 function isStorageError(error: unknown) {
 	const message = error instanceof Error ? error.message : "";
 	const expectedConflict = /commit has already been submitted|pull request has already been submitted|pull request already belongs to another task|active token limit reached|task dependency cycle|submission requires a current unexpired lease|integration requires an accepted matching submission/i.test(message);
@@ -643,9 +658,9 @@ function configuredGitHubRepository(env: Env) {
 }
 
 function assertPullRequestRepository(pull: any, identity: { repository: string; repositoryId: string }, commitSha: string) {
-	if (String(pull.base?.repo?.id ?? "") !== identity.repositoryId || String(pull.base?.repo?.full_name ?? "").toLowerCase() !== identity.repository.toLowerCase()) throw new Error("Pull request base repository identity does not match the configured software repository");
-	if (pull.base?.ref !== "main") throw new Error("Pull request must target the main branch of the configured software repository");
-	if (String(pull.head?.sha ?? "").toLowerCase() !== commitSha.toLowerCase()) throw new Error("Pull request head SHA does not match the submitted commit SHA");
+	if (String(pull.base?.repo?.id ?? "") !== identity.repositoryId || String(pull.base?.repo?.full_name ?? "").toLowerCase() !== identity.repository.toLowerCase()) throw new SubmissionValidationError("Pull request base repository identity does not match the configured software repository");
+	if (pull.base?.ref !== "main") throw new SubmissionValidationError("Pull request must target the main branch of the configured software repository");
+	if (String(pull.head?.sha ?? "").toLowerCase() !== commitSha.toLowerCase()) throw new SubmissionValidationError("Pull request head SHA does not match the submitted commit SHA");
 }
 
 async function githubRepositoryPath(path: string, env: Env) {
@@ -663,7 +678,7 @@ async function requestGitHubRepository(path: string, env: Env) {
 	const request = new Request(`https://api.github.com/repos/${repository}${path}`, { headers, signal: AbortSignal.timeout(5000) });
 	const response = await githubFetch(request, env);
 	if (!response.ok) {
-		if (response.status === 404) throw new Error("Commit or pull request does not exist in the configured repository");
+		if (response.status === 404) throw new SubmissionValidationError("Commit or pull request does not exist in the configured repository");
 		if (response.status === 403 || response.status === 429 || response.status >= 500) {
 			const retryHeader = response.headers.get("retry-after"), reset = Number(response.headers.get("x-ratelimit-reset"));
 			const retryAfter = retryHeader && /^\d+$/.test(retryHeader) ? Number(retryHeader) : Number.isFinite(reset) && reset > now() ? reset - now() : 60;
@@ -676,20 +691,20 @@ async function requestGitHubRepository(path: string, env: Env) {
 
 async function verifyGitHubSubmission(commitSha: string, pullRequestUrl: string | null, githubUserId: number | null, env: Env) {
 	const identity = configuredGitHubRepository(env), repository = identity.repository;
-	if (!githubUserId) throw new Error("Link this MCP credential to a GitHub account before submitting work");
-	if (!pullRequestUrl) throw new Error("A pull request in the configured repository is required");
+	if (!githubUserId) throw new SubmissionValidationError("Link this MCP credential to a GitHub account before submitting work");
+	if (!pullRequestUrl) throw new SubmissionValidationError("A pull request in the configured repository is required");
 	const commit = await githubRepositoryPath(`/commits/${commitSha}`, env);
 	if (String(commit.sha).toLowerCase() !== commitSha.toLowerCase()) throw new Error("GitHub commit SHA does not match the submitted commit");
 	let parsed: URL;
-	try { parsed = new URL(pullRequestUrl); } catch { throw new Error("pullRequestUrl must be a GitHub pull request URL"); }
+	try { parsed = new URL(pullRequestUrl); } catch { throw new SubmissionValidationError("pullRequestUrl must be a GitHub pull request URL"); }
 	const match = parsed.hostname === "github.com" && parsed.protocol === "https:" &&
 		parsed.pathname.match(/^\/(?:RustKore\/RustKore|boscv\/RustKore)\/pull\/(\d+)\/?$/i);
-	if (!match || parsed.search || parsed.hash || parsed.username || parsed.password) throw new Error("pullRequestUrl must point to a pull request in the configured repository");
+	if (!match || parsed.search || parsed.hash || parsed.username || parsed.password) throw new SubmissionValidationError("pullRequestUrl must point to a pull request in the configured repository");
 	const pullNumber = Number(match[1]);
 	const pull = await githubRepositoryPath(`/pulls/${pullNumber}`, env);
 	assertPullRequestRepository(pull, identity, commitSha);
-	if (Number(pull.user?.id) !== githubUserId) throw new Error("The pull request must be opened by the GitHub account linked to this MCP credential");
-	if (Number(commit.author?.id) !== githubUserId) throw new Error("The submitted commit must be authored by the GitHub account linked to this MCP credential");
+	if (Number(pull.user?.id) !== githubUserId) throw new SubmissionValidationError("The pull request must be opened by the GitHub account linked to this MCP credential");
+	if (Number(commit.author?.id) !== githubUserId) throw new SubmissionValidationError("The submitted commit must be authored by the GitHub account linked to this MCP credential");
 	return { pullRequestUrl: `https://github.com/${repository}/pull/${pullNumber}`, commitAuthorId: Number(commit.author.id) };
 }
 
@@ -708,8 +723,17 @@ async function createTask(db: D1Database, input: any, actor: Identity | WebIdent
 	const module = input.module == null ? "General" : text(input.module, "module", 100);
 	const complexity = input.complexity == null || input.complexity === "" ? null : text(input.complexity, "complexity", 20);
 	if (complexity !== null && !["small", "medium", "large", "extra_large"].includes(complexity)) throw new Error("complexity must be small, medium, large, or extra_large");
-	const dependencies: string[] = Array.isArray(input.dependencies) ? input.dependencies.map((x: unknown) => text(x, "dependency id", 80)) : [];
-	if (dependencies.length > 100) throw new Error("A task can have at most 100 dependencies");
+	const dependencyInput: string[] = Array.isArray(input.dependencies) ? input.dependencies.map((x: unknown) => text(x, "dependency id", 80)) : [];
+	if (dependencyInput.length > 100) throw new Error("A task can have at most 100 dependencies");
+	const dependencies = [...new Set(dependencyInput)];
+	if (dependencies.length) {
+		const placeholders = dependencies.map(() => "?").join(",");
+		const existing = await db.prepare(`SELECT id FROM tasks WHERE id IN (${placeholders})`).bind(...dependencies).all<{ id: string }>();
+		const existingIds = new Set(existing.results.map((row) => row.id));
+		if (dependencies.some((dependency) => !existingIds.has(dependency))) {
+			throw new Error("One or more prerequisite tasks could not be found. Refresh the task list and choose existing tasks.");
+		}
+	}
 	const taskInsert = commitGuard
 		? db.prepare(`INSERT INTO tasks (id,title,description,acceptance_criteria,priority,status,created_by,created_at,updated_at,module,complexity)
 			SELECT ?,?,?,?,?, 'open',?,?,?, ?,? WHERE ${commitGuard.sql}`).bind(taskId,text(input.title,"title",200),text(input.description,"description",4000),text(input.acceptanceCriteria,"acceptanceCriteria",4000),priority,typeof actor==="string"?actor:actor.collaboratorId,now(),now(),module,complexity,...commitGuard.bindings)
@@ -720,7 +744,14 @@ async function createTask(db: D1Database, input: any, actor: Identity | WebIdent
 	stmts.push(db.prepare(`INSERT INTO activity (id,task_id,actor_id,action,details_json,created_at)
 		SELECT ?,id,?,'task.created',?,? FROM tasks WHERE id=?`).bind(id(), typeof actor === "string" ? actor : actor.collaboratorId, JSON.stringify({ title: text(input.title, "title", 200), priority, dependencies }), now(), taskId));
 	stmts.push(...relatedStatements(taskId));
-	await db.batch(stmts);
+	try { await db.batch(stmts); }
+	catch (error) {
+		const message = error instanceof Error ? error.message : "";
+		if (/FOREIGN KEY constraint failed|SQLITE_CONSTRAINT_FOREIGNKEY/i.test(message)) {
+			throw new Error("One or more prerequisite tasks could not be found. Refresh the task list and choose existing tasks.");
+		}
+		throw error;
+	}
 	invalidateDashboard();
 	return { id: taskId, title: text(input.title, "title", 200), module, description: text(input.description, "description", 4000), acceptance_criteria: text(input.acceptanceCriteria, "acceptanceCriteria", 4000), priority, complexity, status: "open", dependencies, submissions: [] };
 }
@@ -956,15 +987,15 @@ async function callTool(name: string, args: Record<string, any>, identity: Ident
 			return { activities, nextCursor: hasMore && last ? btoa(JSON.stringify({ createdAt: last.createdAt, id: last.id })) : null };
 		}
 		case "get_project_context": {
-			if (cachedContext && cachedContext.expires > Date.now()) return { content: cachedContext.content, updatedAt: cachedContext.updatedAt };
-			if (contextBuild) return contextBuild;
+			if (cachedContext && cachedContext.expires > Date.now()) return projectContextWithMcpInstructions({ content: cachedContext.content, updatedAt: cachedContext.updatedAt });
+			if (contextBuild) return projectContextWithMcpInstructions(await contextBuild);
 			const generation = contextGeneration, pending = (async () => {
 				const row = await db.prepare("SELECT content,updated_at AS updatedAt FROM project_context WHERE id='default'").first<any>(), value = row ?? { content: "", updatedAt: null };
 				if (contextGeneration === generation) cachedContext = { content: value.content, updatedAt: value.updatedAt, expires: Date.now() + 15_000 };
 				return value;
 			})();
 			contextBuild = pending;
-			try { return await pending; } finally { if (contextBuild === pending) contextBuild = null; }
+			try { return projectContextWithMcpInstructions(await pending); } finally { if (contextBuild === pending) contextBuild = null; }
 		}
 		default: throw new Error(`Unknown tool: ${name}`);
 	}
@@ -972,15 +1003,15 @@ async function callTool(name: string, args: Record<string, any>, identity: Ident
 
 const toolDefinitions = [
 	{ name: "list_tasks", description: "List tasks ordered by priority. Use nextCursor for the next page.", inputSchema: { type: "object", properties: { status: { type: "string" }, limit: { type: "integer", minimum: 1, maximum: 100 }, cursor: { type: "string" } } } },
-	{ name: "claim_task", description: "Atomically reserve the highest-priority eligible task, or return this agent's active reservation without extending it. One active reservation per agent and three per collaborator by default. Do not poll concurrently while this agent holds a lease. Heartbeat near the returned heartbeatIntervalSeconds. Empty results distinguish queue_empty, dependencies_blocked, collaborator_reservation_limit and claim_race; pass nextBackoffAttempt for bounded exponential backoff with jitter. On HTTP 429, wait the Retry-After header before retrying and retain the last backoffAttempt; do not retry in a tight loop.", inputSchema: { type: "object", properties: { backoffAttempt: { type: "integer", minimum: 0, maximum: 10 } }, additionalProperties: false } },
+	{ name: "claim_task", description: "Atomically reserve the highest-priority eligible task, or return this agent's active reservation without extending it. One active reservation per agent and three per collaborator by default. Do not poll concurrently while this agent holds a lease. Heartbeat near the returned heartbeatIntervalSeconds. After claiming, follow the server reservation lifecycle instructions: renew only for active work or a genuine continuation; before permanently stopping, confirm submit_task succeeded or release the lease. A turn ending alone is not finalization. Empty results distinguish queue_empty, dependencies_blocked, collaborator_reservation_limit and claim_race; pass nextBackoffAttempt for bounded exponential backoff with jitter. On HTTP 429, wait the Retry-After header before retrying and retain the last backoffAttempt; do not retry in a tight loop.", inputSchema: { type: "object", properties: { backoffAttempt: { type: "integer", minimum: 0, maximum: 10 } }, additionalProperties: false } },
 	{ name: "get_task", description: "Get task details, dependencies, and submissions.", inputSchema: { type: "object", properties: { taskId: { type: "string" } }, required: ["taskId"] } },
-	{ name: "heartbeat", description: "Confirm communication and renew a current task lease up to its complexity-based maximum lifetime. Use the heartbeatIntervalSeconds returned by claim_task; when HTTP 429 is returned, honor Retry-After and retry only while leaseUntil is still in the future. A definitive 'Lease is missing, expired, or belongs to another agent' error means stop work and claim again; heartbeats never bypass expiry or the maximum lifetime. Heartbeats do not prove development progress.", inputSchema: { type: "object", properties: { taskId: { type: "string" }, leaseId: { type: "string" } }, required: ["taskId", "leaseId"] } },
-	{ name: "release_task", description: "Release a task held by your current lease.", inputSchema: { type: "object", properties: { taskId: { type: "string" }, leaseId: { type: "string" } }, required: ["taskId", "leaseId"] } },
-	{ name: "submit_task", description: "Submit a commit and pull request targeting the main branch for independent review.", inputSchema: { type: "object", properties: { taskId: { type: "string" }, leaseId: { type: "string" }, commitSha: { type: "string" }, pullRequestUrl: { type: "string" }, summary: { type: "string" } }, required: ["taskId", "leaseId", "commitSha", "pullRequestUrl", "summary"] } },
+	{ name: "heartbeat", description: "Confirm communication and renew a current task lease up to its complexity-based maximum lifetime. Renew only for active work or a genuine continuation, not just to hold a slot. Use the heartbeatIntervalSeconds returned by claim_task; when HTTP 429 is returned, honor Retry-After and retry only while leaseUntil is still in the future. A definitive 'Lease is missing, expired, or belongs to another agent' error means stop every operation that depends on this reservation; heartbeats never bypass expiry or the maximum lifetime. Heartbeats do not prove development progress.", inputSchema: { type: "object", properties: { taskId: { type: "string" }, leaseId: { type: "string" } }, required: ["taskId", "leaseId"] } },
+	{ name: "release_task", description: "Release a task held by your current lease. Call when abandoning work, including when no pull request is authorized, or when permanently ending without a successful submission. Do not release merely because a model turn ended if task work will genuinely continue.", inputSchema: { type: "object", properties: { taskId: { type: "string" }, leaseId: { type: "string" } }, required: ["taskId", "leaseId"] } },
+	{ name: "submit_task", description: "Submit an authorized commit and pull request targeting the main branch for independent review. A transient submission error is not automatic abandonment: honor Retry-After and retry only while the reservation remains valid if work continues. If no pull request is authorized and you are stopping, release the lease instead of inventing or publishing a PR.", inputSchema: { type: "object", properties: { taskId: { type: "string" }, leaseId: { type: "string" }, commitSha: { type: "string" }, pullRequestUrl: { type: "string" }, summary: { type: "string" } }, required: ["taskId", "leaseId", "commitSha", "pullRequestUrl", "summary"] } },
 	{ name: "review_task", description: "Independently accept or reject a pending submission.", inputSchema: { type: "object", properties: { submissionId: { type: "string" }, decision: { type: "string", enum: ["accepted", "rejected"] }, comment: { type: "string" } }, required: ["submissionId", "decision"] } },
 	{ name: "get_progress", description: "Summarize task states and activity.", inputSchema: { type: "object", properties: {}, additionalProperties: false } },
 	{ name: "get_activity", description: "Read paginated task or project activity history.", inputSchema: { type: "object", properties: { taskId: { type: "string" }, limit: { type: "integer", minimum: 1, maximum: 100 }, cursor: { type: "string" } } } },
-	{ name: "get_project_context", description: "Read the shared project context.", inputSchema: { type: "object", properties: {}, additionalProperties: false } },
+	{ name: "get_project_context", description: "Read the shared project context and reservation lifecycle instructions before requesting work or continuing a task.", inputSchema: { type: "object", properties: {}, additionalProperties: false } },
 ];
 
 function validateToolInput(name: string, args: Record<string, any>) {
@@ -990,6 +1021,11 @@ function validateToolInput(name: string, args: Record<string, any>) {
 		review_task: { submissionId: 80, decision: 20, comment: 4000 }, get_activity: { taskId: 80, cursor: 2048 }, get_progress: {}, get_project_context: {},
 	};
 	const fields = limits[name]; if (!fields) return `Unknown tool: ${name}`;
+	const strictFields: Record<string, string[]> = {
+		claim_task: ["backoffAttempt"], get_progress: [], get_project_context: [],
+	};
+	const allowedFields = strictFields[name];
+	if (allowedFields && Object.keys(args).some(key => !allowedFields.includes(key))) return "Unexpected tool argument";
 	for (const [key, max] of Object.entries(fields)) if (args[key] !== undefined && (typeof args[key] !== "string" || args[key].length > max)) return `${key} must be a string up to ${max} characters`;
 	for (const key of ["taskId", "leaseId", "submissionId"]) if (args[key] !== undefined && !args[key].trim()) return `${key} must not be empty`;
 	if (args.limit !== undefined && (!Number.isInteger(args.limit) || args.limit < 1 || args.limit > 100)) return "limit must be an integer from 1 to 100";
@@ -1013,7 +1049,7 @@ async function mcp(request: Request, env: Env) {
 		(requestId !== undefined && requestId !== null && !((typeof requestId === "string" && requestId.length <= 128) || (typeof requestId === "number" && Number.isFinite(requestId)))) ||
 		(params !== undefined && params !== null && (typeof params !== "object" || Array.isArray(params)))) return json({ jsonrpc: "2.0", id: requestId ?? null, error: { code: -32600, message: "Invalid request" } }, 400);
 	if (method === "tools/call") {
-		const paramsObject = obj(params), name = paramsObject.name, args = paramsObject.arguments ?? {};
+		const paramsObject = obj(params), name = paramsObject.name, args = paramsObject.arguments === undefined ? {} : paramsObject.arguments;
 		if (typeof name !== "string" || name.length > 80 || !args || typeof args !== "object" || Array.isArray(args)) return json({ jsonrpc: "2.0", id: requestId ?? null, error: { code: -32602, message: "Invalid tool name or arguments" } }, 400);
 		const invalid = validateToolInput(name, args); if (invalid) return json({ jsonrpc: "2.0", id: requestId ?? null, error: { code: -32602, message: invalid } }, 400);
 	}
@@ -1030,11 +1066,11 @@ async function mcp(request: Request, env: Env) {
 	if (modern && !body?._meta?.["io.modelcontextprotocol/clientCapabilities"]) return json({ jsonrpc: "2.0", id: requestId ?? null, error: { code: -32600, message: "Modern MCP requests require clientCapabilities metadata" } }, 400);
 	let result: unknown;
 	try {
-		if (method === "server/discover" && modern) result = { supportedVersions: [MODERN_PROTOCOL], capabilities: { tools: {} }, ttlMs: 300_000, cacheScope: "public" };
+		if (method === "server/discover" && modern) result = { supportedVersions: [MODERN_PROTOCOL], capabilities: { tools: {} }, instructions: mcpLifecycleInstructions, ttlMs: 300_000, cacheScope: "public" };
 		else if (method === "initialize") {
 			const requested = params.protocolVersion;
 			if (requested && !LEGACY_PROTOCOLS.includes(requested)) return json({ jsonrpc: "2.0", id: requestId ?? null, error: { code: -32022, message: "Unsupported protocol version", data: { supported: LEGACY_PROTOCOLS, requested } } }, 400);
-			result = { protocolVersion: requested ?? "2025-11-25", capabilities: { tools: {} }, serverInfo: { name: "rustkore", version: "0.1.0" } };
+			result = { protocolVersion: requested ?? "2025-11-25", capabilities: { tools: {} }, serverInfo: { name: "rustkore", version: "0.1.0" }, instructions: mcpLifecycleInstructions };
 		}
 		else if (method === "ping") result = {};
 		else {
@@ -1953,19 +1989,24 @@ async function dashboardApi(request: Request, env: Env) {
 			s.submitted_github_user_id AS githubUserId FROM submissions s WHERE s.id=? AND s.status='accepted' AND s.pull_request_url IS NOT NULL`)
 			.bind(submissionId).first<any>();
 		if (!submission) return json({ error: "Only an approved submission with a pull request can be integrated" }, 409);
+		let pull: any;
 		try {
 			await verifyGitHubSubmission(submission.commitSha, submission.pullRequestUrl, submission.githubUserId, env);
 			const pullNumber = Number(new URL(submission.pullRequestUrl).pathname.split("/").at(-1));
-			const pull = await githubRepositoryPath(`/pulls/${pullNumber}`, env);
+			pull = await githubRepositoryPath(`/pulls/${pullNumber}`, env);
 			assertPullRequestRepository(pull, configuredGitHubRepository(env), submission.commitSha);
-			if (pull.merged !== true || !/^[0-9a-f]{40}$/i.test(pull.merge_commit_sha ?? "")) return json({ error: "The approved pull request is not merged at the verified commit" }, 409);
-			const integration = await db.prepare(`INSERT INTO integrations (id,task_id,submission_id,submitted_commit_sha,merge_commit_sha,integrated_by,integrated_at)
-				SELECT ?,s.task_id,s.id,s.commit_sha,?,?,unixepoch() FROM submissions s WHERE s.id=? AND s.status='accepted' AND s.commit_sha=? AND s.pull_request_url=? RETURNING id`)
-				.bind(id(), pull.merge_commit_sha.toLowerCase(), identity.collaboratorId, submissionId, submission.commitSha, submission.pullRequestUrl).first();
-			if (!integration) return json({ error: "Submission changed while integration was being recorded" }, 409);
-			invalidateDashboard();
-			return json({ integrated: true, taskId: submission.taskId, mergeCommitSha: pull.merge_commit_sha });
-		} catch (error) { return json({ error: error instanceof Error ? error.message : "GitHub could not verify the merge" }, 502); }
+		} catch (error) {
+			if (error instanceof SubmissionValidationError) return json({ error: error.message, code: "github_validation_failed" }, 409);
+			if (error instanceof RetryableServiceError) return json({ error: error.message }, error.status, { "retry-after": String(error.retryAfterSeconds) });
+			throw error;
+		}
+		if (pull.merged !== true || !/^[0-9a-f]{40}$/i.test(pull.merge_commit_sha ?? "")) return json({ error: "The approved pull request is not merged at the verified commit", code: "github_validation_failed" }, 409);
+		const integration = await db.prepare(`INSERT INTO integrations (id,task_id,submission_id,submitted_commit_sha,merge_commit_sha,integrated_by,integrated_at)
+			SELECT ?,s.task_id,s.id,s.commit_sha,?,?,unixepoch() FROM submissions s WHERE s.id=? AND s.status='accepted' AND s.commit_sha=? AND s.pull_request_url=? RETURNING id`)
+			.bind(id(), pull.merge_commit_sha.toLowerCase(), identity.collaboratorId, submissionId, submission.commitSha, submission.pullRequestUrl).first();
+		if (!integration) return json({ error: "Submission changed while integration was being recorded" }, 409);
+		invalidateDashboard();
+		return json({ integrated: true, taskId: submission.taskId, mergeCommitSha: pull.merge_commit_sha });
 	}
 	return json({ error: "Not found" }, 404);
 }
