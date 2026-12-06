@@ -132,6 +132,11 @@ export function matrixFailures(matrixCheck) {
 	return matrixCheck.issues.map(issue => `functional matrix reconciliation failed: ${issue}`);
 }
 
+export function sanitizeRunFixture(run) {
+	const { fixture, ...summary } = run;
+	return { ...summary, fixture: fixture ? { preparedSessions: Object.keys(fixture) } : null };
+}
+
 export function compareExecutions(first, second) {
 	if (!first || !second) return { consistent: false, details: "repeatability requires two completed runs" };
 	const differences = [];
