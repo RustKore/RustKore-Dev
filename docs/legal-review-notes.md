@@ -1,6 +1,6 @@
 # Institutional legal-document status
 
-The Terms of Service and Privacy Policy, Version 1.0 in EN and PT-BR, were approved for publication. The approved effective date is December 6, 2026 (Brasília time); if publication occurs on another Brasília date, update the four public metadata fields before deployment. Production publication remains pending the approved merge and deploy sequence.
+The Terms of Service and Privacy Policy, Version 1.0 in EN and PT-BR, were approved for publication. The approved effective date is December 7, 2026 (Brasília time); if publication occurs on another Brasília date, update the four public metadata fields before deployment. Production publication remains pending the approved merge and deploy sequence.
 
 | Topic | Current text/evidence | Human decision remaining |
 |---|---|---|
@@ -13,7 +13,7 @@ The Terms of Service and Privacy Policy, Version 1.0 in EN and PT-BR, were appro
 | International transfers | The approved Privacy Policy uses LGPD art. 33, IX combined with art. 7, V only for strictly necessary user-requested contractual/preliminary flows when statutory conditions are met. Cloudflare DPA safeguards are described without claiming Brazilian standard clauses were incorporated or every flow is covered. | Approved limited wording; it is not a blanket basis or a declaration that every transfer is regularized. |
 | Terms scope | Open-source licenses remain separate and are not overridden. No law/forum selection is made; mandatory rights remain. Future Discord sync/AI use is outside authorization. | Approved for Version 1.0. |
 | Discord portal | Operator-reported configuration and the publisher’s narrow history reconciliation are documented. | After deployment, the operator still needs to enter or confirm the canonical Terms and Privacy URLs in the portal. No new portal verification is requested here. |
-| Effective date | Version 1.0; December 6, 2026 (Brasília time). | Approved. Update before deployment if the actual publication date changes. |
+| Effective date | Version 1.0; December 7, 2026 (Brasília time). | Approved. Update before deployment if the actual publication date changes. |
 
 ## Publication status and separate authorizations
 
