@@ -108,4 +108,10 @@ describe("shared control indicators", () => {
 		expect(architectureHtml).toMatch(/class="button button-quiet decisions-toggle"[^>]*><span data-i18n="architecture\.openDecisions">Architectural decisions<\/span> <span id="decision-total">/);
 	});
 
+	it("keeps irreversible privacy treatment unavailable in the interface unless the plan explicitly enables it", () => {
+		expect(appScript).toContain('currentPlan?.treatmentExecutionEnabled!==true');
+		expect(appScript).toContain('t("privacy.treatmentDisabled")');
+		expect(appScript).toMatch(/if\(!currentPlan\?\.readyForApproval\|\|currentPlan\?\.treatmentExecutionEnabled!==true\)return/);
+	});
+
 });

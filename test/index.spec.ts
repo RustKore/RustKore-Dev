@@ -28,6 +28,7 @@ import architectureHistoryVisibilityMigration from "../migrations/0022_architect
 import discordIdentityLinkingMigration from "../migrations/0023_discord_identity_linking.sql?raw";
 import discordFlowLifecycleMigration from "../migrations/0024_discord_flow_lifecycle.sql?raw";
 import accountOperationalClosureMigration from "../migrations/0025_account_operational_closure.sql?raw";
+import privacyTreatmentSubjectIndexesMigration from "../migrations/0026_privacy_treatment_subject_indexes.sql?raw";
 import { hasPublicTranslation, translatePublicContent } from "../public/content-i18n.js";
 import roadmapCatalogFixture from "./fixtures/feature-roadmap-import.json";
 import roadmapMigrationReference from "./fixtures/feature-roadmap-migration-reference.json";
@@ -323,6 +324,7 @@ beforeAll(async () => {
 	await applyD1Migrations(db, [{ name: "0023_discord_identity_linking.sql", queries: migrationQueries(discordIdentityLinkingMigration) }]);
 	await applyD1Migrations(db, [{ name: "0024_discord_flow_lifecycle.sql", queries: migrationQueries(discordFlowLifecycleMigration) }]);
 	await applyD1Migrations(db, [{ name: "0025_account_operational_closure.sql", queries: migrationQueries(accountOperationalClosureMigration) }]);
+	await applyD1Migrations(db, [{ name: "0026_privacy_treatment_subject_indexes.sql", queries: migrationQueries(privacyTreatmentSubjectIndexesMigration) }]);
 	const collaboratorId = crypto.randomUUID(), tokenId = crypto.randomUUID();
 	adminToken = `local-admin-token-${crypto.randomUUID()}`;
 	const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(adminToken));
@@ -3730,6 +3732,108 @@ describe("P3.2 local privacy treatment", () => {
 		await insertActivity(target.collaboratorId,"collaborator.operationally_closed",{collaboratorId:target.collaboratorId});
 		return {...target,closedAt};
 	}
+
+	it("blocks treatment of an administratively suspended account so re-registration cannot bypass suspension", async () => {
+		const target=await credential("Synthetic suspended treatment subject","collaborator","suspended-treatment-agent");
+		await db.batch([
+			db.prepare("UPDATE collaborators SET suspended_at=unixepoch(),operationally_closed_at=unixepoch() WHERE id=?").bind(target.collaboratorId),
+			db.prepare("UPDATE tokens SET revoked_at=unixepoch() WHERE collaborator_id=?").bind(target.collaboratorId),
+		]);
+		await insertActivity(target.collaboratorId,"collaborator.operationally_closed",{collaboratorId:target.collaboratorId});
+		const plan=await buildPrivacyTreatmentPlan(db,target.collaboratorId);
+		expect(plan.readyForApproval).toBe(false);
+		expect(plan.blockedReasons).toContain("administrative-suspension-review");
+	});
+
+	it("fails closed when a privacy snapshot exceeds its byte budget", async () => {
+		const target=await closedFixture("Oversized snapshot subject");
+		const oversizedDb=new Proxy(db,{get(targetDb,property){
+			if(property==="prepare")return (sql:string)=>{
+				if(sql.includes("CASE WHEN length(CAST(snapshot AS BLOB))")&&sql.includes("FROM web_sessions WHERE collaborator_id=?"))return {bind(){return this;},first:async()=>({snapshot:null})};
+				const value=Reflect.get(targetDb,property);return value.bind(targetDb)(sql);
+			};
+			const value=Reflect.get(targetDb,property);return typeof value==="function"?value.bind(targetDb):value;
+		}}) as D1Database;
+		await expect(buildPrivacyTreatmentPlan(oversizedDb,target.collaboratorId)).rejects.toThrow(/supported snapshot limit; no treatment changes were made/);
+		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM tokens WHERE collaborator_id=?").bind(target.collaboratorId).first<any>()).count)).toBeGreaterThan(0);
+		const oversizedCategoryDb=new Proxy(db,{get(targetDb,property){if(property==="prepare")return (sql:string)=>{if(sql.includes("CASE WHEN length(CAST(snapshot AS BLOB))")&&sql.includes("FROM web_sessions WHERE collaborator_id=?"))return {bind(){return this;},first:async()=>({snapshot:JSON.stringify(Array.from({length:2001},()=>["s",null,1,1]))})};const value=Reflect.get(targetDb,property);return value.bind(targetDb)(sql);};const value=Reflect.get(targetDb,property);return typeof value==="function"?value.bind(targetDb):value;}}) as D1Database;
+		await expect(buildPrivacyTreatmentPlan(oversizedCategoryDb,target.collaboratorId)).rejects.toThrow(/supported record limit; no treatment changes were made/);
+	});
+
+	it("uses a subject-scoped activity index for the closure-cycle lookup", async () => {
+		const target=await closedFixture("Indexed closure cycle subject");
+		const queryPlan=await db.prepare(`EXPLAIN QUERY PLAN SELECT json_array(action,id) AS snapshot FROM activity
+			WHERE action IN ('collaborator.operationally_closed','collaborator.operationally_reopened')
+			AND json_extract(details_json,'$.collaboratorId')=? ORDER BY rowid DESC LIMIT 1`).bind(target.collaboratorId).all<any>();
+		const detail=queryPlan.results.map((row:any)=>String(row.detail)).join(" ");
+		expect(detail).toContain("activity_public_page");
+		expect(detail).toContain("SEARCH activity");
+		expect(detail).not.toMatch(/SCAN activity\b/i);
+	});
+
+	it("rejects an admin whose web session is revoked at the D1 write boundary", async () => {
+		const target=await closedFixture("Admin guard race subject"),sessionHash=`synthetic-session-${crypto.randomUUID()}`;
+		await db.prepare("INSERT INTO web_sessions(session_hash,csrf_hash,collaborator_id,expires_at,created_at) VALUES(?,?,?,unixepoch()+3600,unixepoch())").bind(sessionHash,`csrf-${crypto.randomUUID()}`,target.collaboratorId).run();
+		const plan=await buildPrivacyTreatmentPlan(db,target.collaboratorId);
+		const guardRaceDb=new Proxy(db,{get(targetDb,property){if(property==="batch")return async(statements:any[])=>{await targetDb.prepare("DELETE FROM web_sessions WHERE session_hash=?").bind(sessionHash).run();return targetDb.batch(statements);};const value=Reflect.get(targetDb,property);return typeof value==="function"?value.bind(targetDb):value;}}) as D1Database;
+		await expect(applyPrivacyTreatment(guardRaceDb,target.collaboratorId,{approved:true,approvedPlanFingerprint:plan.planFingerprint},{sql:"EXISTS(SELECT 1 FROM web_sessions WHERE session_hash=?)",bindings:[sessionHash]})).rejects.toThrow(/batch failed/);
+		expect((await db.prepare("SELECT name FROM collaborators WHERE id=?").bind(target.collaboratorId).first<any>()).name).not.toBe("Former contributor");
+	});
+
+	it("serves restricted synthetic inventory/export and applies only after an admin confirms the current plan", async () => {
+		const target=await credential("Synthetic admin workflow subject","collaborator","admin-workflow-agent");
+		const adminId=(await db.prepare("SELECT id FROM collaborators WHERE github_user_id=99999").first<any>()).id,adminSession=await createWebSession(adminId),base=`/api/admin/collaborators/${target.collaboratorId}/privacy`;
+		const inventory=await webRequest(`${base}/inventory`,"GET",adminSession),inventoryBody=await json<any>(inventory);
+		expect(inventory.status).toBe(200);expect(inventory.headers.get("cache-control")).toBe("no-store");
+		expect(inventoryBody.categories.some((category:any)=>category.category==="profile")).toBe(true);
+		const exportResponse=await webRequest(`${base}/export`,"GET",adminSession),exportBody=await json<any>(exportResponse);
+		expect(exportBody.readyForDelivery).toBe(false);expect(JSON.stringify(exportBody)).not.toContain(target.token);
+		const closure=await webRequest(`/api/admin/collaborators/${target.collaboratorId}/operational-closure`,"POST",adminSession,{reason:"Privacy request CASE-12345"});expect(closure.status).toBe(200);
+		const plan=await json<any>(await webRequest(`${base}/plan`,"GET",adminSession));
+		expect(plan.treatmentExecutionEnabled).toBe(false);
+		const approval={approved:true,approvedPlanFingerprint:plan.planFingerprint,caseReference:"CASE-12345"};
+		const disabled=await webRequest(`${base}/apply`,"POST",adminSession,approval);
+		expect(disabled.status).toBe(503);
+		expect(await json<any>(disabled)).toMatchObject({error:"Irreversible privacy treatment is disabled in this environment"});
+		expect((await db.prepare("SELECT name,github_user_id AS githubUserId FROM collaborators WHERE id=?").bind(target.collaboratorId).first<any>())).toMatchObject({name:"Synthetic admin workflow subject",githubUserId:target.githubUserId});
+		const enabledEnv={...runtimeEnv,PRIVACY_TREATMENT_ENABLED:"true"};
+		const enabledPlan=await json<any>(await webRequest(`${base}/plan`,"GET",adminSession,undefined,enabledEnv));
+		expect(enabledPlan.treatmentExecutionEnabled).toBe(true);
+		const applied=await webRequest(`${base}/apply`,"POST",adminSession,approval,enabledEnv);
+		expect(applied.status).toBe(200);expect(await json<any>(applied)).toMatchObject({applied:true,verified:true});
+		expect(await json<any>(await webRequest(`${base}/verify`,"GET",adminSession,undefined,enabledEnv))).toMatchObject({valid:true});
+	});
+
+	it("withholds database diagnostics from privacy endpoint errors", async () => {
+		const target=await credential("Synthetic database error subject","collaborator","database-error-agent");
+		const adminId=(await db.prepare("SELECT id FROM collaborators WHERE github_user_id=99999").first<any>()).id,adminSession=await createWebSession(adminId);
+		const marker="SQL_PARAM_SECRET_snapshot-personal-data_hash-secret";
+		const failingDb=new Proxy(db,{get(targetDb,property){if(property==="prepare")return (sql:string)=>{if(sql.includes("github_user_id AS githubUserId")&&sql.includes("FROM collaborators WHERE id=?"))throw new Error(`D1_ERROR ${marker} SQL: ${sql}`);const value=targetDb.prepare(sql);return value;};const value=Reflect.get(targetDb,property);return typeof value==="function"?value.bind(targetDb):value;}}) as D1Database;
+		const response=await webRequest(`/api/admin/collaborators/${target.collaboratorId}/privacy/plan`,"GET",adminSession,undefined,{...runtimeEnv,rustkore_db:failingDb});
+		const body=await response.text();
+		expect(response.status).toBe(500);
+		expect(body).toContain("Privacy operation could not be completed");
+		expect(body).not.toContain(marker);
+		expect(body).not.toContain("SELECT");
+	});
+
+	it("simulates isolated restore to the pre-treatment snapshot and reapplies the synthetic suppression", async () => {
+		const target=await closedFixture("Synthetic restore reconciliation subject"),discordId=`9${String(Date.now()).slice(-13)}${String(Math.floor(Math.random()*1000)).padStart(3,"0")}`;
+		await db.prepare("INSERT INTO external_identities(collaborator_id,provider,external_user_id,username,display_name,avatar_hash,linked_at,updated_at) VALUES(?,'discord',?,'synthetic-restore-user','Synthetic restore profile',NULL,unixepoch(),unixepoch())").bind(target.collaboratorId,discordId).run();
+		const before=(await db.prepare("SELECT name,github_user_id AS githubUserId,github_login AS githubLogin,avatar_url AS avatarUrl,reviewer_enabled AS reviewerEnabled,suspended_at AS suspendedAt,operationally_closed_at AS closedAt FROM collaborators WHERE id=?").bind(target.collaboratorId).first<any>());
+		const firstPlan=await buildPrivacyTreatmentPlan(db,target.collaboratorId);await applyPrivacyTreatment(db,target.collaboratorId,{approved:true,approvedPlanFingerprint:firstPlan.planFingerprint});
+		expect((await verifyPrivacyTreatment(db,target.collaboratorId)).valid).toBe(true);
+		// Restore only synthetic subject rows from the isolated pre-treatment fixture; never touch a real or shared database.
+		await db.batch([
+			db.prepare("UPDATE collaborators SET name=?,github_user_id=?,github_login=?,avatar_url=?,reviewer_enabled=?,suspended_at=?,operationally_closed_at=? WHERE id=?").bind(before.name,before.githubUserId,before.githubLogin,before.avatarUrl,before.reviewerEnabled,before.suspendedAt,before.closedAt,target.collaboratorId),
+			db.prepare("UPDATE agents SET name=? WHERE id=?").bind("synthetic-restore-reconciliation-agent",target.agentId),
+			db.prepare("INSERT INTO external_identities(collaborator_id,provider,external_user_id,username,display_name,avatar_hash,linked_at,updated_at) VALUES(?,'discord',?,'synthetic-restore-user','Synthetic restore profile',NULL,unixepoch(),unixepoch())").bind(target.collaboratorId,discordId),
+		]);
+		const restoredPlan=await buildPrivacyTreatmentPlan(db,target.collaboratorId);
+		expect(restoredPlan.readyForApproval).toBe(true);expect(restoredPlan.planFingerprint).not.toBe(firstPlan.planFingerprint);
+		await applyPrivacyTreatment(db,target.collaboratorId,{approved:true,approvedPlanFingerprint:restoredPlan.planFingerprint});
+		expect((await verifyPrivacyTreatment(db,target.collaboratorId)).valid).toBe(true);
+	});
 
 	it("reproduces approval reuse when affected rows change without changing category counts", async () => {
 		const target=await closedFixture("Equal count change subject");

@@ -167,6 +167,24 @@ test("maintainer creates a task while release manager keeps maintainer controls 
 	await administratorPage.locator("#admin-nav").click();
 	await expect(administratorPage.locator("#administration")).toBeVisible();
 	expect(await administratorPage.evaluate(async () => (await fetch("/api/admin/submissions", { cache: "no-store" })).status)).toBe(200);
+	await administratorPage.locator("#admin-tab-collaborators").click();
+	const privacyRow=administratorPage.locator("#admin-collaborators .collaborator-admin-row").first();await expect(privacyRow).toBeVisible();
+	await privacyRow.getByRole("button",{name:"Privacy workflow"}).click();
+	const privacyDialog=administratorPage.locator("#privacy-dialog");await expect(privacyDialog).toBeVisible();
+	const inventoryButton=privacyDialog.getByRole("button",{name:"Build inventory"});await expect(inventoryButton).toBeDisabled();
+	await privacyDialog.getByLabel("Non-identifying case reference").fill("UI-CASE-12345");
+	await privacyDialog.getByRole("checkbox").check();await expect(inventoryButton).toBeEnabled();
+	const inventoryResponse=administratorPage.waitForResponse(response=>response.url().includes("/privacy/inventory")&&response.request().method()==="GET");
+	await inventoryButton.click();expect((await inventoryResponse).ok()).toBeTruthy();await expect(privacyDialog.locator(".privacy-output")).toContainText("rustkore.privacy-inventory.v2");
+	const offset=privacyDialog.locator('[aria-label="Page offset"]'),category=privacyDialog.locator('select[name="category"]'),exportButton=privacyDialog.getByRole("button",{name:"Download export candidate"}),inventoryUrls:string[]=[],exportUrls:string[]=[];
+	await administratorPage.route("**/privacy/inventory**",async route=>{inventoryUrls.push(route.request().url());await route.fulfill({status:200,contentType:"application/json",body:JSON.stringify({schema:"rustkore.privacy-inventory.v2",coverage:{requiredCategories:["profile"],inventoryComplete:false,contentComplete:true},categories:[{category:"profile",nextOffset:25,records:[]}]})});});
+	await administratorPage.route("**/privacy/export**",async route=>{exportUrls.push(route.request().url());await route.fulfill({status:200,contentType:"application/json",body:JSON.stringify({schema:"rustkore.privacy-export.v1",readyForDelivery:false,coverage:{complete:false}})});});
+	await offset.fill("50");await category.selectOption("profile");await expect(offset).toHaveValue("0");
+	const firstPage=administratorPage.waitForResponse(response=>response.url().includes("/privacy/inventory")&&response.request().method()==="GET");await inventoryButton.click();expect((await firstPage).ok()).toBeTruthy();await expect(offset).toHaveValue("0");
+	const firstExport=administratorPage.waitForRequest(request=>request.url().includes("/privacy/export")&&request.method()==="GET");await exportButton.click();await firstExport;expect(new URL(exportUrls.at(-1)!).searchParams.get("offset")).toBeNull();expect(new URL(exportUrls.at(-1)!).searchParams.get("category")).toBe("profile");
+	await offset.fill("25");const nextPage=administratorPage.waitForResponse(response=>response.url().includes("/privacy/inventory")&&response.request().method()==="GET");await inventoryButton.click();expect((await nextPage).ok()).toBeTruthy();await expect(offset).toHaveValue("25");
+	const nextExport=administratorPage.waitForRequest(request=>request.url().includes("/privacy/export")&&request.method()==="GET");await exportButton.click();await nextExport;expect(new URL(exportUrls.at(-1)!).searchParams.get("offset")).toBe("25");expect(new URL(inventoryUrls.at(-1)!).searchParams.get("offset")).toBe("25");
+	await administratorPage.locator("#privacy-dialog-close").click();
 });
 
 test("Roadmap search and Architecture C1/C2/C3 navigation retain real catalog data", async ({ page }) => {

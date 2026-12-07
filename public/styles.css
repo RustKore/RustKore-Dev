@@ -54,7 +54,7 @@ button, input, select, textarea { font-size: inherit; }
 .site-header nav a:hover, .site-header nav a:focus-visible { color: var(--text); background: var(--elevated); }
 .site-header nav a.current-page { color: var(--accent-soft); box-shadow: inset 0 -2px var(--accent); }
 .account-actions { display: flex; flex: none; align-items: center; gap: 12px; }
-.language-control { display: inline-flex; align-items: center; }
+.language-control { display: inline-flex; align-items: center; gap: 8px; }
 .language-control select { min-height: var(--header-control-height); max-width: 142px; padding: 5px 9px; border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--surface); color: var(--muted); font-size: 12px; }
 .account-menu { position: relative; }
 .account-menu > summary { display: inline-flex; min-height: var(--header-control-height); align-items: center; gap: 9px; padding: 0 10px; border: 1px solid var(--line); border-radius: var(--radius); color: var(--muted); cursor: pointer; font-size: 12px; list-style: none; }
@@ -393,6 +393,14 @@ input::placeholder, textarea::placeholder { color: #7c828a; opacity: 1; }
 .collaborator-admin-row .admin-actions { align-self: center; }
 
 .task-dialog { width: min(760px, calc(100% - 24px)); max-width: 760px; max-height: min(88dvh, 900px); overflow: auto; padding: 0; border: 1px solid var(--line-strong); background: var(--bg); color: var(--text); }
+.privacy-dialog { width:min(820px,calc(100% - 24px)); }
+.privacy-dialog .dialog-content { display:grid; gap:12px; }
+.privacy-dialog h2 { margin:0; font-size:22px; letter-spacing:-.03em; }
+.privacy-dialog label { display:grid; gap:6px; color:var(--muted); font-size:12px; }
+.privacy-dialog label input:not([type="checkbox"]) { min-height:42px; padding:8px 10px; border:1px solid var(--line-strong); border-radius:var(--radius); background:var(--elevated); color:var(--text); }
+.privacy-dialog .privacy-verified { display:flex; align-items:center; gap:9px; }
+.privacy-dialog .privacy-verified input { width:18px; height:18px; accent-color:var(--accent); }
+.privacy-output { max-height:34dvh; overflow:auto; margin:0; padding:12px; border:1px solid var(--line); background:var(--elevated); color:var(--muted); font:11px/1.55 ui-monospace,monospace; white-space:pre-wrap; overflow-wrap:anywhere; }
 .task-dialog::backdrop { background: #050607d9; }
 .dialog-head { position: sticky; z-index: 2; top: 0; display: flex; min-height: 56px; align-items: center; justify-content: space-between; padding: 7px 14px; border-bottom: 1px solid var(--line); background: var(--bg); }
 .dialog-head .status, .dialog-head .section-kicker { margin: 0; }
