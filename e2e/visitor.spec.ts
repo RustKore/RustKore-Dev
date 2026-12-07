@@ -47,3 +47,13 @@ test("renders the dashboard without horizontal overflow at desktop and mobile vi
 		expect(dimensions.documentWidth, `horizontal overflow at ${width}px`).toBeLessThanOrEqual(dimensions.viewportWidth);
 	}
 });
+
+test("keeps Terms and Privacy links visible after expanding GitHub sign-in guidance", async ({ page }) => {
+	await page.goto("/#get-started");
+	const signIn = page.locator('details[data-guidance-inline="account.github"]');
+	const legalNotice = signIn.locator(":scope > .field-help");
+	await signIn.locator("summary").click();
+	await expect(signIn.locator("[data-guidance-content] .guidance-step-summary")).toBeVisible();
+	await expect(legalNotice.locator('a[href="/terms"]')).toBeVisible();
+	await expect(legalNotice.locator('a[href="/privacy"]')).toBeVisible();
+});
