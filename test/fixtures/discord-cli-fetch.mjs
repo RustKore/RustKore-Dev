@@ -6,6 +6,7 @@ const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const discord = join(root, "integrations/discord");
 const config = JSON.parse(await readFile(join(discord, "channels.json"), "utf8"));
 const files = ["rules.json", "community-roles.json", "welcome.json", "introductions.json", "project-status.json", "announcements.json"];
+const footers = { rules: "RustKore · Community Rules", community_roles: "RustKore · Community Roles", welcome: "RustKore · Welcome", introductions: "RustKore · Introductions", project_status: "RustKore · About the Project", announcements: "RustKore · Announcements" };
 const publications = await Promise.all(files.map(async (file) => JSON.parse(await readFile(join(discord, "content", file), "utf8"))));
 const registryPath = process.env.RUSTKORE_DISCORD_REGISTRY;
 let entries = {};
@@ -23,7 +24,7 @@ for (const publication of publications) {
 		id: entry.messageId,
 		channel_id: entry.channelId,
 		author: { id: botId, username: "RustKore", bot: true },
-		embeds: [{ type: "rich", title: publication.title, ...(description ? { description } : {}), color: 0xc67446, ...(publication.fields?.length ? { fields: publication.fields.map((field) => ({ ...field, inline: false })) } : {}), footer: { text: `rk:official:${publication.key}` } }],
+		embeds: [{ type: "rich", title: publication.title, ...(description ? { description } : {}), color: 0xc67446, ...(publication.fields?.length ? { fields: publication.fields.map((field) => ({ ...field, inline: false })) } : {}), footer: { text: footers[publication.key] } }],
 		pinned: publication.pin,
 	};
 	messages.set(entry.messageId, message);

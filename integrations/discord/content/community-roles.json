@@ -1,6 +1,6 @@
 {
   "key": "community_roles",
-  "channel": "rules",
+  "channel": "project-status",
   "title": "Community Roles",
   "fields": [
     { "name": "Core Team", "value": "Responsible for project governance, infrastructure, security and official releases." },

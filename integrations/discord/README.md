@@ -15,7 +15,7 @@ This local command publishes the six versioned institutional messages in `conten
 - Before editing or pinning, a registered message must match its exact ID, allowlisted channel, bot author, non-webhook status and publication-specific footer marker. A registry marker mismatch is blocked; use explicit `--recover KEY` only after reviewing the unique matching candidate.
 - `check` reports an empty registry as `UNPUBLISHED` with success, while invalid identity, missing messages, ownership mismatches, content differences and pin differences have distinct diagnostics. `plan` exits nonzero for any `BLOCKED` row. `verify` exits successfully only when all six publications are fully verified.
 - A message configured with `pin: false` that is already pinned is reported as `BLOCKED`; the publisher never unpins automatically. Remove the pin manually, if appropriate, before verifying again.
-- Only `apply` accepts `--confirm`, `--key` and `--recover`. Other commands reject options, and duplicate or incomplete options fail.
+- Only `apply` accepts `--key` and `--recover`; `apply` and `relocate-roles` require explicit `--confirm`. Other commands reject options, and duplicate or incomplete options fail.
 - An exclusive lock file prevents two publisher runs from writing concurrently. The registry is written through a synced temporary file and atomic rename.
 
 ## Requirements and configuration
@@ -75,6 +75,19 @@ To provide the token without placing its value in the command line, export it in
 
 If the history scan reaches 5,000 messages, the publisher blocks creation rather than assuming that no older copy exists. Investigate the channel and recover/adopt the unique marked message explicitly before continuing.
 
+## Migration from the original publications
+
+The registry keys and internal markers remain stable. New embeds use distinct human-readable RustKore footers. Both old and new footers are recognized for ownership and recovery, but only the new footer verifies as current content.
+
+Community Roles now belongs in project-status. Discord cannot move a message between channels; only this publication receives a new Message ID. Use the original registry and existing bot credentials. Do not delete the registry or source manually.
+
+1. Run validate, preview and plan. The legacy roles destination is intentionally BLOCKED.
+2. Review the original roles message and destination, then run `npm run discord -- relocate-roles --confirm`. This checks both channel histories and the original registered identity, creates and pins the replacement, reads it back, and only then deletes the original bot-authored message. The original registry is retained until the old message is confirmed absent.
+3. Run plan and then `npm run discord -- apply --confirm` to update the five other footers in place.
+4. Run verify and plan; expect six UNCHANGED and one roles publication in project-status.
+
+If interrupted, rerun the explicit relocation command to reconcile a unique destination candidate. A pending create with no matching destination is blocked for manual investigation; do not blindly retry or clear the pending flag. A missing original registry or ambiguous candidate also blocks the operation. No channel creation, permission changes, OAuth changes or arbitrary message deletion is involved.
+
 ## Updates and recovery
 
 Edit the JSON for the stable key, then run `validate`, `preview`, `check` and `plan`. An existing message is edited in place; its Message ID is preserved. A registered message that has disappeared or whose ID/marker association differs is blocked until an operator explicitly uses `apply --confirm --recover KEY`. The recovery scan must find exactly one bot-authored, non-webhook message with the matching publication marker; otherwise the publisher stops for manual resolution. `check` and `verify` separately report a missing message, a wrong author/webhook, content mismatch, marker mismatch and pin mismatch.
@@ -98,7 +111,7 @@ The content and execution order are:
 | Order | Key | Destination | Title | Pin |
 |---:|---|---|---|---|
 | 1 | `rules` | `rules` | Community Rules | Yes |
-| 2 | `community_roles` | `rules` | Community Roles | Yes |
+| 2 | `community_roles` | `project-status` | Community Roles | Yes |
 | 3 | `welcome` | `general` | Welcome to RustKore! | Yes |
 | 4 | `introductions` | `introductions` | Introduce yourself! | Yes |
 | 5 | `project_status` | `project-status` | About RustKore | Yes |
@@ -115,7 +128,7 @@ The embed color `#C67446` matches the RustKore-DEV accent already used in `publi
 - Discord API references checked 2026-12-05: [Message Resource](https://docs.discord.com/developers/resources/message), [Channel Resource](https://docs.discord.com/developers/resources/channel), [Guild Resource](https://docs.discord.com/developers/resources/guild), [Permissions](https://docs.discord.com/developers/topics/permissions), [Rate Limits](https://docs.discord.com/developers/topics/rate-limits).
 - RustKore-DEV `main` at `e463dd748a3a686f79e237063ce9b6220d1ab6eb` was inspected before implementation. The official OpenKore research reference was `master` at `a7cfa512f7cda4d71f404ded71c9e1ccf2978a2d` on 2026-12-05; no OpenKore source was imported or changed.
 
-### Operational acceptance reported by the project owner
+### Historical operational acceptance reported by the project owner (before the footer/channel migration)
 
 The owner reports that live Discord API authentication, guild/channel identity and permissions all passed. The authorized apply preserved the original pinned `rules` message and created the five remaining publications. A live `verify` returned six `UNCHANGED` results, and the subsequent `plan` reported no further changes.
 

@@ -20,7 +20,7 @@ type ChannelDefinition = { id: string; type: number };
 type ChannelConfig = { guildId: string; applicationIdEnv: string; channels: Record<string, ChannelDefinition> };
 type Embed = { title: string; description?: string; color: number; fields?: Field[]; footer: { text: string } };
 type Message = { id: string; channel_id: string; author: { id: string; bot?: boolean }; webhook_id?: string; embeds?: Array<Record<string, unknown>>; pinned: boolean };
-type RegistryEntry = { key: string; guildId: string; channelId: string; messageId: string; botId: string; contentHash: string; marker: string; status: "published" | "pending" };
+type RegistryEntry = { key: string; guildId: string; channelId: string; messageId: string; botId: string; contentHash: string; marker: string; status: "published" | "pending"; relocationPending?: true };
 type Registry = { version: 1; entries: Record<string, RegistryEntry> };
 
 export const BRAND_COLOR = 0xc67446;
@@ -45,6 +45,22 @@ function stableJson(value: unknown): string {
 
 export function markerFor(key: string): string { return `${EMBED_MARKER_PREFIX}${key}`; }
 
+const FOOTERS: Record<string, string> = {
+	rules: "RustKore · Community Rules",
+	community_roles: "RustKore · Community Roles",
+	welcome: "RustKore · Welcome",
+	introductions: "RustKore · Introductions",
+	project_status: "RustKore · About the Project",
+	announcements: "RustKore · Announcements",
+};
+export function footerFor(key: string): string {
+	const footer = FOOTERS[key];
+	if (!footer) throw new Error("Unknown institutional publication key");
+	return footer;
+}
+function matchesFooter(value: unknown, key: string): boolean {
+	return value === markerFor(key) || value === footerFor(key);
+}
 export function renderEmbed(publication: Publication): Embed {
 	const description = [publication.description, publication.closing].filter(Boolean).join("\n\n");
 	return {
@@ -52,7 +68,7 @@ export function renderEmbed(publication: Publication): Embed {
 		...(description ? { description } : {}),
 		color: BRAND_COLOR,
 		...(publication.fields?.length ? { fields: publication.fields } : {}),
-		footer: { text: markerFor(publication.key) },
+		footer: { text: footerFor(publication.key) },
 	};
 }
 
@@ -215,7 +231,7 @@ function assessMessage(message: Message, expectedId: string, expectedChannelId: 
 	if (message.channel_id !== expectedChannelId) return { ok: false, issue: "channel_id", detail: "Message is in a different channel than the configured destination" };
 	if (message.webhook_id) return { ok: false, issue: "webhook", detail: "Message was authored by a webhook" };
 	if (message.author?.id !== botId) return { ok: false, issue: "author", detail: "Message was authored by a different user or bot" };
-	if (markerFromMessage(message) !== markerFor(publication.key)) return { ok: false, issue: "marker", detail: `Institutional marker does not match ${publication.key}` };
+	if (!matchesFooter(markerFromMessage(message), publication.key)) return { ok: false, issue: "marker", detail: `Institutional marker does not match ${publication.key}` };
 	if (!publication.pin && message.pinned) return { ok: false, issue: "pin", detail: "Message is pinned but this publication is configured not to pin; unpin manually if desired" };
 	if (!messageMatches(message, embed)) return { ok: false, issue: "content", detail: "Message Embed content differs from the configured publication" };
 	if (publication.pin && !message.pinned) return { ok: false, issue: "pin", detail: "Message is not pinned but this publication requires a pin" };
@@ -231,7 +247,7 @@ async function getMessage(client: DiscordClient, channelId: string, messageId: s
 	catch (error) { if (error instanceof DiscordApiError && error.status === 404) return null; throw error; }
 }
 
-async function scanForMarker(client: DiscordClient, channelId: string, marker: string): Promise<{ messages: Message[]; complete: boolean }> {
+async function scanForMarker(client: DiscordClient, channelId: string, key: string): Promise<{ messages: Message[]; complete: boolean }> {
 	const matches: Message[] = [];
 	let before: string | undefined;
 	let count = 0;
@@ -241,7 +257,7 @@ async function scanForMarker(client: DiscordClient, channelId: string, marker: s
 		const page = await client.get<Message[]>(`/channels/${channelId}/messages?${query}`);
 		if (!Array.isArray(page)) throw new Error(`Invalid history response for channel ${channelId}`);
 		for (const message of page) {
-			if (message.embeds?.some((embed) => (embed.footer as { text?: string } | undefined)?.text === marker)) matches.push(message);
+			if (message.embeds?.some((embed) => matchesFooter((embed.footer as { text?: string } | undefined)?.text, key))) matches.push(message);
 		}
 		count += page.length;
 		if (page.length < limit) return { messages: matches, complete: true };
@@ -266,12 +282,17 @@ async function inspectPublication(client: DiscordClient, config: ChannelConfig, 
 	const embed = renderEmbed(publication);
 	const hash = contentHash(embed);
 	const entry = registry.entries[publication.key];
+	if (publication.key === "community_roles") {
+		const old = await scanForMarker(client, config.channels.rules.id, publication.key);
+		if (!old.complete || old.messages.length || entry?.channelId === config.channels.rules.id)
+			return { row: { key: publication.key, channel: publication.channel, action: "BLOCKED", detail: "Legacy roles destination: review and run relocate-roles --confirm" }, embed, hash };
+	}
 	if (entry) {
 		if (!validRegistryEntry(entry, config, inspection.botId, publication.key, publication.channel)) return { row: { key: publication.key, channel: publication.channel, action: "BLOCKED", detail: "Registry identity or destination differs from configuration" }, embed, hash };
 		const existing = entry.messageId ? await getMessage(client, channel.id, entry.messageId) : null;
 		if (!existing) {
 			if (!recover && entry.status !== "pending") return { row: { key: publication.key, channel: publication.channel, action: "BLOCKED", detail: "Registered message is missing; explicit --recover is required" }, embed, hash };
-			const scan = await scanForMarker(client, channel.id, markerFor(publication.key));
+			const scan = await scanForMarker(client, channel.id, publication.key);
 			if (!scan.complete) return { row: { key: publication.key, channel: publication.channel, action: "BLOCKED", detail: "History scan limit reached; cannot safely recover" }, embed, hash };
 			if (scan.messages.length > 1) return { row: { key: publication.key, channel: publication.channel, action: "BLOCKED", detail: "Multiple messages carry this publication marker" }, embed, hash };
 			if (scan.messages.length === 1) {
@@ -286,7 +307,7 @@ async function inspectPublication(client: DiscordClient, config: ChannelConfig, 
 		const row = planFromMessage(existing, entry.messageId, channel.id, inspection.botId, publication);
 		if (row.action === "BLOCKED" && row.detail?.includes("marker")) {
 			if (recover) {
-				const scan = await scanForMarker(client, channel.id, markerFor(publication.key));
+				const scan = await scanForMarker(client, channel.id, publication.key);
 				if (!scan.complete || scan.messages.length !== 1) return { row: { ...row, detail: scan.messages.length > 1 ? "Multiple messages carry this publication marker" : "Registered marker mismatch; recovery requires one unique matching message" }, embed, hash };
 				const candidate = scan.messages[0];
 				const candidateRow = planFromMessage(candidate, candidate.id, channel.id, inspection.botId, publication);
@@ -297,7 +318,7 @@ async function inspectPublication(client: DiscordClient, config: ChannelConfig, 
 		}
 		return { row, ...(row.action === "BLOCKED" ? {} : { message: existing }), embed, hash };
 	}
-	const scan = await scanForMarker(client, channel.id, markerFor(publication.key));
+	const scan = await scanForMarker(client, channel.id, publication.key);
 	if (!scan.complete) return { row: { key: publication.key, channel: publication.channel, action: "BLOCKED", detail: "History scan reached 5000 messages; absence is not established" }, embed, hash };
 	if (scan.messages.length > 1) return { row: { key: publication.key, channel: publication.channel, action: "BLOCKED", detail: "Multiple messages carry this publication marker" }, embed, hash };
 	if (scan.messages.length === 1) {
@@ -335,6 +356,13 @@ export async function runReadOnly(mode: "check" | "plan" | "verify", options: { 
 	const rows: PlanRow[] = [];
 	for (const publication of publications) {
 		const entry = registry.entries[publication.key];
+		if (publication.key === "community_roles" && mode !== "plan") {
+			const old = await scanForMarker(client, config.channels.rules.id, publication.key);
+			if (!old.complete || old.messages.length || entry?.channelId === config.channels.rules.id) {
+				rows.push({ key: publication.key, channel: publication.channel, action: "BLOCKED", detail: "Legacy roles destination: review and run relocate-roles --confirm" });
+				continue;
+			}
+		}
 		if (mode === "verify") {
 			if (!entry) { rows.push({ key: publication.key, channel: publication.channel, action: "BLOCKED", detail: "No publication is registered" }); continue; }
 			if (!validRegistryEntry(entry, config, inspection.botId, publication.key, publication.channel)) { rows.push({ key: publication.key, channel: publication.channel, action: "BLOCKED", detail: "Registry identity or destination differs from configuration" }); continue; }
@@ -424,11 +452,89 @@ export async function apply(options: { key?: string; recover?: string; confirm: 
 	});
 }
 
+// Explicit one-time migration. Retain the source registry until the destination
+// has been verified and the original message is confirmed absent.
+export async function relocateRoles(options: { confirm: boolean; fetcher?: typeof fetch; registryPath?: string }): Promise<void> {
+	if (!options.confirm) throw new Error("Relocation requires --confirm");
+	const [publications, config] = await Promise.all([loadContent(), loadChannelConfig()]);
+	const problems = validateContent(publications, config);
+	if (problems.length) throw new Error(problems.join("\n"));
+	const publication = publications.find((item) => item.key === "community_roles")!;
+	if (publication.channel !== "project-status") throw new Error("Unexpected roles destination");
+	const token = process.env.DISCORD_BOT_TOKEN;
+	if (!token) throw new TypeError("DISCORD_BOT_TOKEN is required for this operation");
+	const client = new DiscordClient({ token, ...(options.fetcher ? { fetcher: options.fetcher } : {}) });
+	const registryPath = options.registryPath ?? defaultRegistryPath();
+	await withLock(registryPath, async () => {
+		const inspection = await inspectEnvironment(client, config, true, new Set(["project-status"]));
+		const registry = await loadRegistry(registryPath);
+		const entry = registry.entries.community_roles;
+		const source = config.channels.rules.id;
+		const target = config.channels["project-status"].id;
+		const embed = renderEmbed(publication);
+		const hash = contentHash(embed);
+		const old = await scanForMarker(client, source, publication.key);
+		const next = await scanForMarker(client, target, publication.key);
+		if (!old.complete || !next.complete || old.messages.length > 1 || next.messages.length > 1) throw new Error("Ambiguous or incomplete relocation history; no writes made");
+		if (entry && validRegistryEntry(entry, config, inspection.botId, publication.key, publication.channel)) {
+			if (old.messages.length || next.messages.length !== 1 || next.messages[0].id !== entry.messageId || !assessMessage(next.messages[0], entry.messageId, target, inspection.botId, publication, embed).ok) throw new Error("Registered destination is not fully verified; inspect before proceeding");
+			console.log("Community Roles already relocated");
+			return;
+		}
+		if (!entry || !validRegistryEntry(entry, config, inspection.botId, publication.key, "rules") || entry.status !== "published" || !entry.messageId) throw new Error("Original registered Community Roles message is required; restore the original registry");
+		const sourceId = entry.messageId;
+		function assertOwned(message: Message, id: string, channel: string): void {
+			if (message.id !== id || message.channel_id !== channel || message.author?.id !== inspection.botId || message.webhook_id || !matchesFooter(markerFromMessage(message), publication.key)) throw new Error("Relocation message identity mismatch");
+		}
+		const original = await getMessage(client, source, sourceId);
+		if (original) {
+			assertOwned(original, sourceId, source);
+			if (old.messages.length !== 1 || old.messages[0].id !== sourceId) throw new Error("Original message not uniquely found");
+		} else if (old.messages.length || !entry.relocationPending || next.messages.length !== 1) throw new Error("Original message missing; cannot establish relocation history");
+		let replacement: Message | undefined = next.messages[0];
+		if (!replacement) {
+			if (entry.relocationPending) throw new Error("Prior create outcome is uncertain and no replacement was found; stop for manual reconciliation");
+			registry.entries.community_roles = { ...entry, relocationPending: true };
+			await saveRegistry(registryPath, registry);
+			const nonce = createHash("sha256").update("relocate:" + sourceId + ":" + hash).digest("hex").slice(0, 25);
+			try {
+				replacement = await client.post<Message>("/channels/" + target + "/messages", { embeds: [embed], allowed_mentions: { parse: [] }, nonce, enforce_nonce: true });
+			} catch (error) {
+				if (error instanceof DiscordApiError && error.status >= 400 && error.status < 500) {
+					registry.entries.community_roles = entry;
+					await saveRegistry(registryPath, registry);
+				}
+				throw error;
+			}
+		} else if (!entry.relocationPending) throw new Error("Unregistered destination candidate exists; inspect before relocation");
+		if (!replacement?.id || !/^\d{17,20}$/.test(replacement.id)) throw new Error("Invalid relocation response; registry remains pending");
+		assertOwned(replacement, replacement.id, target);
+		const replacementId = replacement.id;
+		const candidate = await getMessage(client, target, replacementId);
+		if (!candidate) throw new Error("Replacement not found; original retained");
+		assertOwned(candidate, replacementId, target);
+		if (!messageMatches(candidate, embed)) throw new Error("Replacement content differs; original retained");
+		if (!candidate.pinned) await client.put("/channels/" + target + "/messages/pins/" + replacementId);
+		const verified = await getMessage(client, target, replacementId);
+		if (!verified || !assessMessage(verified, replacementId, target, inspection.botId, publication, embed).ok) throw new Error("Replacement verification failed; original retained");
+		const current = await getMessage(client, source, sourceId);
+		if (current) {
+			assertOwned(current, sourceId, source);
+			await client.delete("/channels/" + source + "/messages/" + sourceId);
+		}
+		if (await getMessage(client, source, sourceId)) throw new Error("Original still exists; registry remains pending");
+		registry.entries.community_roles = { key: publication.key, guildId: config.guildId, channelId: target, messageId: replacementId, botId: inspection.botId, contentHash: hash, marker: markerFor(publication.key), status: "published" };
+		await saveRegistry(registryPath, registry);
+		console.log("Community Roles relocated and verified");
+	});
+}
+
 function parseArgs(argv: string[]): { command: string; key?: string; recover?: string; confirm: boolean } {
 	const [command = "help", ...args] = argv;
 	const options = { command, confirm: false } as { command: string; key?: string; recover?: string; confirm: boolean };
-	if (!new Set(["preview", "validate", "check", "plan", "apply", "verify"]).has(command)) throw new Error("Commands: preview | validate | check | plan | apply --confirm [--key KEY] [--recover KEY] | verify");
-	if (command !== "apply" && args.length) throw new Error(`Command ${command} does not accept options`);
+	if (!new Set(["preview", "validate", "check", "plan", "apply", "verify", "relocate-roles"]).has(command)) throw new Error("Commands: preview | validate | check | plan | apply --confirm [--key KEY] [--recover KEY] | verify | relocate-roles --confirm");
+	if (command === "relocate-roles" && (args.length !== 1 || args[0] !== "--confirm")) throw new Error("Relocation requires exactly --confirm");
+	if (command !== "apply" && command !== "relocate-roles" && args.length) throw new Error(`Command ${command} does not accept options`);
 	const seen = new Set<string>();
 	for (let i = 0; i < args.length; i++) {
 		if (seen.has(args[i])) throw new Error(`Duplicate option: ${args[i]}`);
@@ -452,6 +558,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
 		if (options.command === "verify" && (rows.length !== PUBLICATION_ORDER.length || rows.some((row) => row.action !== "UNCHANGED"))) throw new Error("Verification failed; every expected publication must be present and match");
 	}
 	else if (options.command === "apply") await apply(options);
+	else if (options.command === "relocate-roles") await relocateRoles(options);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

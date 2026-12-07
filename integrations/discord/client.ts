@@ -117,4 +117,5 @@ export class DiscordClient {
 	post<T>(route: string, body: unknown): Promise<T> { return this.request<T>("POST", route, body); }
 	patch<T>(route: string, body: unknown): Promise<T> { return this.request<T>("PATCH", route, body); }
 	put(route: string): Promise<void> { return this.request<void>("PUT", route); }
+	delete(route: string): Promise<void> { return this.request<void>("DELETE", route); }
 }
