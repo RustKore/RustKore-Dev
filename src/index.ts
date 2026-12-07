@@ -470,8 +470,9 @@ async function startDiscordLink(request: Request, env: Env, identity: WebIdentit
 	try {
 		const statements = [
 			env.rustkore_db.prepare("DELETE FROM discord_link_flows WHERE expires_at<=unixepoch()"),
-			...(restart && orphanedFlows.length ? [env.rustkore_db.prepare(`UPDATE discord_link_flows SET stage='cancelled',code_verifier=NULL,external_user_id=NULL,username=NULL,display_name=NULL,avatar_hash=NULL WHERE collaborator_id=? AND session_hash=? AND origin=? AND stage IN ('authorize','exchanging','confirm','consuming') AND expires_at>unixepoch() AND ${guard.sql}`)
-				.bind(identity.collaboratorId, identity.sessionHash, new URL(request.url).origin, ...guard.bindings)] : []),
+			...(restart ? orphanedFlows.map(flow => env.rustkore_db.prepare(`UPDATE discord_link_flows SET stage='cancelled',code_verifier=NULL,external_user_id=NULL,username=NULL,display_name=NULL,avatar_hash=NULL
+				WHERE flow_id=? AND state_hash=? AND collaborator_id=? AND session_hash=? AND origin=? AND stage IN ('authorize','exchanging','confirm','consuming') AND expires_at>unixepoch() AND ${guard.sql}`)
+				.bind(flow.flowId, flow.stateHash, identity.collaboratorId, identity.sessionHash, new URL(request.url).origin, ...guard.bindings)) : []),
 			env.rustkore_db.prepare(`INSERT INTO discord_link_flows(state_hash,flow_id,stage,collaborator_id,session_hash,origin,code_verifier,expires_at,created_at)
 				SELECT ?,?,'authorize',?,?,?, ?,?,unixepoch() WHERE ${guard.sql}
 				AND NOT EXISTS(SELECT 1 FROM discord_link_flows WHERE collaborator_id=? AND stage IN ('authorize','exchanging','confirm','consuming') AND expires_at>unixepoch())`)

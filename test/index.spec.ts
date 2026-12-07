@@ -3396,11 +3396,43 @@ describe("RustKore coordinator and stateless MCP", () => {
 		expect(foreignRestart.status).toBe(409);
 		expect(await db.prepare("SELECT stage FROM discord_link_flows WHERE flow_id=?").bind(firstFlowId).first<any>()).toEqual({ stage: "authorize" });
 
-		const restarted = await webRequest("/api/me/discord/link", "POST", sessionA, { restart: true }, discordEnv);
-		expect(restarted.status).toBe(200);
+		let orphanReads = 0, releaseOrphanReads!: () => void;
+		const bothOrphanReads = new Promise<void>(resolve => { releaseOrphanReads = resolve; });
+		const concurrentDb = new Proxy(db, { get(targetDb, property) {
+			if (property === "prepare") return (sql: string) => {
+				const statement = targetDb.prepare(sql);
+				if (!sql.includes("SELECT flow_id AS flowId,state_hash AS stateHash FROM discord_link_flows")) return statement;
+				const wrap = (prepared: D1PreparedStatement): D1PreparedStatement => new Proxy(prepared, { get(target, method) {
+					if (method === "bind") return (...values: unknown[]) => wrap(target.bind(...values));
+					if (method === "all") return async (...args: unknown[]) => {
+						const result = await target.all(...args);
+						orphanReads++;
+						if (orphanReads === 2) releaseOrphanReads();
+						await bothOrphanReads;
+						return result;
+					};
+					const value = Reflect.get(target, method, target);
+					return typeof value === "function" ? value.bind(target) : value;
+				} });
+				return wrap(statement);
+			};
+			const value = Reflect.get(targetDb, property, targetDb);
+			return typeof value === "function" ? value.bind(targetDb) : value;
+		} }) as D1Database;
+		const concurrentEnv = { ...discordEnv, rustkore_db: concurrentDb };
+		const restarts = await Promise.all([
+			webRequest("/api/me/discord/link", "POST", sessionA, { restart: true }, concurrentEnv),
+			webRequest("/api/me/discord/link", "POST", sessionA, { restart: true }, concurrentEnv),
+		]);
+		expect(orphanReads).toBe(2);
+		expect(restarts.map(response => response.status).sort()).toEqual([200, 409]);
+		const restarted = restarts.find(response => response.status === 200)!;
+		const conflict = restarts.find(response => response.status === 409)!;
+		expect(await json<any>(conflict)).toMatchObject({ code: "discord_flow_in_progress" });
 		const restartedCookie = discordFlowSetCookie(restarted), restartedFlowId = restartedCookie.match(/^rk_discord_flow_([^=]+)=/)![1];
 		expect(restartedFlowId).not.toBe(firstFlowId);
 		expect(await db.prepare("SELECT stage,code_verifier,external_user_id FROM discord_link_flows WHERE flow_id=?").bind(firstFlowId).first<any>()).toEqual({ stage: "cancelled", code_verifier: null, external_user_id: null });
+		expect(await db.prepare("SELECT flow_id AS flowId,stage,code_verifier,expires_at>unixepoch() AS valid FROM discord_link_flows WHERE collaborator_id=? AND stage IN ('authorize','exchanging','confirm','consuming') AND expires_at>unixepoch()").bind(member.collaboratorId).all<any>()).toMatchObject({ results: [{ flowId: restartedFlowId, stage: "authorize", valid: 1 }] });
 
 		await db.prepare("UPDATE discord_link_flows SET expires_at=unixepoch()-1 WHERE flow_id=?").bind(restartedFlowId).run();
 		const expired = await json<any>(await webRequest("/api/me", "GET", sessionA, undefined, discordEnv));
