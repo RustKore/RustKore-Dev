@@ -559,11 +559,11 @@ async function startDiscordLink(request: Request, env: Env, identity: WebIdentit
 
 type DiscordProfile = { id: string; username: string; displayName: string | null; avatar: string | null };
 
-async function discordLinkedEventId(flow: { stateHash: string }, externalUserId: string) {
-	return `discord-linked:${await sha256(`${flow.stateHash}\n${externalUserId}`)}`;
+async function discordLinkedEventId(flow: { flowId: string; stateHash: string }, externalUserId: string) {
+	return `discord-linked:${await sha256(`${flow.flowId}\n${flow.stateHash}\n${externalUserId}`)}`;
 }
 
-async function discordFlowWasLinked(db: D1Database, identity: WebIdentity, flow: { stateHash: string }) {
+async function discordFlowWasLinked(db: D1Database, identity: WebIdentity, flow: { flowId: string; stateHash: string }) {
 	const linked = await db.prepare(`SELECT e.external_user_id AS externalUserId,e.linked_at AS linkedAt FROM external_identities e
 		WHERE e.collaborator_id=? AND e.provider='discord' AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id
 			WHERE s.session_hash=? AND s.collaborator_id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL AND c.operationally_closed_at IS NULL)`)
@@ -616,7 +616,13 @@ async function completeDiscordLink(request: Request, env: Env) {
 	const candidate = await env.rustkore_db.prepare("SELECT flow_id AS flowId,stage,expires_at AS expiresAt FROM discord_link_flows WHERE state_hash=? AND collaborator_id=? AND session_hash=? AND origin=?")
 		.bind(stateHash, identity.collaboratorId, identity.sessionHash, origin).first<{ flowId: string; stage: string; expiresAt: number }>();
 	if (!candidate) {
-		return redirectResult(await discordFlowWasLinked(env.rustkore_db, identity, { stateHash }) ? "linked" : "failed");
+		let completedFlow: { flowId: string; stateHash: string } | null = null;
+		try {
+			const match = Object.entries(parseCookies(request)).find(([name, value]) => name.startsWith("rk_discord_flow_") && value === state);
+			const flowId = match?.[0].slice("rk_discord_flow_".length);
+			if (flowId && /^[A-Za-z0-9_-]{32,64}$/.test(flowId)) completedFlow = { flowId, stateHash };
+		} catch { /* Malformed cookies cannot prove a completed flow. */ }
+		return redirectResult(completedFlow && await discordFlowWasLinked(env.rustkore_db, identity, completedFlow) ? "linked" : "failed");
 	}
 	if (discordFlowCookieFromRequest(request, candidate.flowId) !== state) return redirectResult("failed", candidate.flowId);
 	const staleCallbackResult = (stage: string, expiresAt: number) => {
@@ -635,7 +641,7 @@ async function completeDiscordLink(request: Request, env: Env) {
 		const current = await env.rustkore_db.prepare("SELECT stage,expires_at AS expiresAt FROM discord_link_flows WHERE flow_id=? AND state_hash=? AND collaborator_id=? AND session_hash=? AND origin=?")
 			.bind(candidate.flowId, stateHash, identity.collaboratorId, identity.sessionHash, origin).first<{ stage: string; expiresAt: number }>();
 		if (current) return staleCallbackResult(current.stage, current.expiresAt);
-		return redirectResult(await discordFlowWasLinked(env.rustkore_db, identity, { stateHash }) ? "linked" : "failed", candidate.flowId);
+		return redirectResult(await discordFlowWasLinked(env.rustkore_db, identity, { flowId: candidate.flowId, stateHash }) ? "linked" : "failed", candidate.flowId);
 	}
 	const failExchange = async (reason: string) => {
 		console.warn("Discord OAuth link stopped", { reason });

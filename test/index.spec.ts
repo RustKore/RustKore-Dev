@@ -3098,7 +3098,7 @@ describe("RustKore coordinator and stateless MCP", () => {
 		expect(JSON.stringify(privateMe)).not.toContain(externalId);
 		expect(JSON.stringify(privateMe)).not.toContain("temporary-discord-token");
 		const duplicateWithoutFlowCookie = await worker.fetch(new Request(`https://rustkore.test/auth/discord/callback?code=local-code&state=${encodeURIComponent(state)}&iss=https%3A%2F%2Fdiscord.com`, { headers: { cookie: session.cookie } }), discordEnv as any);
-		expect(duplicateWithoutFlowCookie.headers.get("location")).toContain("discord-link=linked");
+		expect(duplicateWithoutFlowCookie.headers.get("location")).toContain("discord-link=failed");
 		const duplicateCallback = await worker.fetch(new Request(`https://rustkore.test/auth/discord/callback?code=local-code&state=${encodeURIComponent(state)}&iss=https%3A%2F%2Fdiscord.com`, { headers: { cookie: `${session.cookie}; ${flowCookie}` } }), discordEnv as any);
 		expect(duplicateCallback.headers.get("location")).toContain("discord-link=linked");
 		expect(await db.prepare("SELECT COUNT(*) AS count FROM account_identity_audit WHERE collaborator_id=? AND provider='discord' AND action='linked'").bind(member.collaboratorId).first<any>()).toEqual({ count: 1 });
