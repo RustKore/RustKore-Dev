@@ -2093,6 +2093,19 @@ async function handleFetch(request: Request, env: Env): Promise<Response> {
 			return request.method === "HEAD" ? new Response(null, { status: 200 }) : json({ name: "RustKore", status: "ok" });
 		}
 		if (!["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"].includes(request.method)) return json({ error: "Method not allowed" }, 405, { allow: "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS" });
+		if (url.pathname === "/terms" || url.pathname === "/privacy") {
+			if (request.method !== "GET" && request.method !== "HEAD") return json({ error: "Method not allowed" }, 405, { allow: "GET, HEAD" });
+			if (!env.ASSETS) return json({ error: "Static legal documents are unavailable" }, 503);
+			const documentName = url.pathname === "/terms" ? "terms" : "privacy";
+			const locale = url.searchParams.get("lang") === "pt-BR" ? ".pt-BR" : "";
+			const assetUrl = new URL(`/${documentName}${locale}.html`, url);
+			const assetRequest = new Request(assetUrl, { method: request.method, headers: { accept: "text/html" } });
+			const response = await env.ASSETS.fetch(assetRequest);
+			if (response.status !== 200) return new Response("Legal document unavailable", { status: 404, headers: { "content-type": "text/plain; charset=utf-8" } });
+			const headers = new Headers(response.headers);
+			headers.set("cache-control", "public, max-age=0, must-revalidate");
+			return new Response(request.method === "HEAD" ? null : response.body, { status: 200, headers });
+		}
 		if (url.pathname === "/mcp") {
 			if (request.method !== "POST") return new Response("Streamable HTTP MCP accepts POST requests", { status: 405, headers: { allow: "POST" } });
 			const origin = request.headers.get("origin"), accept = request.headers.get("accept") ?? "", contentType = (request.headers.get("content-type") ?? "").split(";", 1)[0].trim().toLowerCase();
