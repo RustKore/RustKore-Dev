@@ -45,8 +45,7 @@
 		const message = String(body?.error || "");
 		const normalized = message.toLowerCase();
 		const t = (key) => i18n?.t(key);
-		if (body?.code === "discord_flow_expired") return t("account.discordFlowExpired");
-		if (body?.code === "discord_identity_conflict") return t("account.discordIdentityConflict");
+		if (body?.code === "discord_already_linked") return t("account.discordAlreadyLinked");
 		if (body?.code === "discord_flow_in_progress") return t("account.discordFlowInProgress");
 		if (status === 401) return t(/expired|session/i.test(message) ? "common.sessionExpired" : "common.authenticationRequired");
 		if (status === 403) return t("common.permissionDenied");

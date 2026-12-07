@@ -326,21 +326,19 @@ function renderAccount(session) {
  $$('[data-requires-owner]').forEach(tab => { tab.hidden = !isOwner; });
 }
 function renderDiscordAccount(session) {
- const linked = session.discordAccount, pending = session.discordLinkPending, processing = session.discordLinkProcessing, busy = Boolean(session.discordLinkBusy), recoveryRequired = Boolean(session.discordLinkRecoveryRequired), otherSessionBusy = Boolean(session.discordLinkOtherSessionBusy), status = $("#discord-account-status"), connect = $("#discord-connect"), refresh = $("#discord-refresh"), disconnect = $("#discord-disconnect"), confirmation = $("#discord-pending");
+ const linked = session.discordAccount, processing = session.discordLinkProcessing, busy = Boolean(session.discordLinkBusy), recoveryRequired = Boolean(session.discordLinkRecoveryRequired), otherSessionBusy = Boolean(session.discordLinkOtherSessionBusy), status = $("#discord-account-status"), connect = $("#discord-connect"), refresh = $("#discord-refresh"), disconnect = $("#discord-disconnect"), flowControls = $("#discord-flow-controls");
  const identityLabel = value => value ? (value.displayName && value.displayName !== value.username ? `${value.displayName} (@${value.username})` : `@${value.username}`) : "";
- const activeFlow = pending || processing, needsManualCheck = busy || recoveryRequired || discordPollingExhausted || (!linked && session.discordLinkAvailable);
+ const activeFlow = processing, needsManualCheck = busy || recoveryRequired || discordPollingExhausted || (!linked && session.discordLinkAvailable);
  status.textContent = linked ? t("account.discordLinked", { name: identityLabel(linked) })
-  : pending ? t("account.discordPending", { identity: identityLabel(pending) })
   : processing ? t("account.discordProcessing") : recoveryRequired ? t("account.discordRecoveryRequired")
   : otherSessionBusy ? t("account.discordBusy") : discordPollingExhausted ? t("account.discordPollingPaused") : t("account.discordNotLinked");
  connect.hidden = Boolean(linked || activeFlow || (busy && !recoveryRequired)); connect.disabled = !session.discordLinkAvailable || discordConnectRequestActive;
  connect.textContent = t(recoveryRequired ? "account.discordRestart" : "account.discordConnect");
  refresh.hidden = !needsManualCheck; refresh.disabled = discordRefreshActive;
- disconnect.hidden = !linked; confirmation.hidden = !activeFlow;
- $("#discord-pending-label").textContent = pending ? t("account.discordPending", { identity: identityLabel(pending) }) : processing ? t("account.discordProcessing") : "";
+ disconnect.hidden = !linked; flowControls.hidden = !activeFlow;
+ $("#discord-flow-label").textContent = processing ? t("account.discordProcessing") : "";
 	$("#discord-continue").hidden = !(processing?.stage === "authorize" && session.discordLinkAuthorizationUrl);
- $("#discord-confirm").hidden = !pending;
- $("#discord-cancel").hidden = !(pending || processing);
+	$("#discord-cancel").hidden = !processing;
  if (!session.discordLinkAvailable && !linked && !activeFlow && !busy && !recoveryRequired) status.textContent = t("account.discordUnavailable");
 }
 function renderPersonalList(selector, values, label, empty, onSelect) {
@@ -503,11 +501,11 @@ async function loadSession() {
 	const discordResult = new URLSearchParams(location.search).get("discord-link");
 	const query = new URLSearchParams(location.search);
 	if (discordResult) {
-		const message = ({ processing: "account.discordProcessing", pending: "account.discordCallbackPending", cancelled: "account.discordCallbackCancelled", failed: "account.discordCallbackFailed" })[discordResult];
+		const message = ({ linked: "account.discordLinkedSuccess", conflict: "account.discordIdentityConflict", processing: "account.discordProcessing", cancelled: "account.discordCallbackCancelled", failed: "account.discordCallbackFailed" })[discordResult];
 		if (message) notice(t(message));
 		query.delete("discord-link");
 	}
-	if (!session.discordLinkPending && !session.discordLinkProcessing && !session.discordLinkBusy) query.delete("discord-flow");
+	if (!session.discordLinkProcessing && !session.discordLinkBusy) query.delete("discord-flow");
 	if (query.toString() !== location.search.replace(/^\?/, "")) history.replaceState(null, "", `${location.pathname}${query.size ? `?${query}` : ""}${location.hash}`);
 	try { await loadTokens(); } catch (error) { $("#account").dataset.guidanceContextStatus = "unavailable"; window.dispatchEvent(new CustomEvent("rustkore:accountcontextchange", { detail: { status: "unavailable", session } })); throw error; }
 	$("#account").dataset.guidanceContextStatus = "ready";
@@ -576,7 +574,7 @@ async function refreshDiscordFlowStatus(restartPolling = true) {
   if (context.status !== "ready" || !context.session?.authenticated) throw new Error(t("account.discordCheckFailed"));
   account = context.session; csrf = context.session.csrfToken || ""; renderDiscordAccount(account);
   const query = new URLSearchParams(location.search);
-  if (!account.discordLinkBusy && !account.discordLinkPending && !account.discordLinkProcessing) {
+  if (!account.discordLinkBusy && !account.discordLinkProcessing) {
    query.delete("discord-flow");
    if (query.toString() !== location.search.replace(/^\?/, "")) history.replaceState(null, "", `${location.pathname}${query.size ? `?${query}` : ""}${location.hash}`);
   }
@@ -719,15 +717,8 @@ $("#discord-continue").addEventListener("click", () => {
 	if (!url || !account?.discordLinkProcessing || account.discordLinkProcessing.stage !== "authorize") return;
 	$("#discord-continue").disabled = true; location.assign(url);
 });
-$("#discord-confirm").addEventListener("click", async () => {
- const button = $("#discord-confirm"), flowId = account?.discordLinkPending?.flowId; if (!flowId || button.disabled) return;
- button.disabled = true;
- try { await api("/api/me/discord/confirm", { method: "POST", body: JSON.stringify({ flowId }) }); notice(t("account.discordLinkedSuccess")); await loadSession(); }
- catch (error) { notice(error.message); }
- finally { button.disabled = false; }
-});
 $("#discord-cancel").addEventListener("click", async () => {
- const button = $("#discord-cancel"), flowId = account?.discordLinkPending?.flowId || account?.discordLinkProcessing?.flowId; if (!flowId || button.disabled) return;
+ const button = $("#discord-cancel"), flowId = account?.discordLinkProcessing?.flowId; if (!flowId || button.disabled) return;
  button.disabled = true;
  try { await api("/api/me/discord/cancel", { method: "POST", body: JSON.stringify({ flowId }) }); await loadSession(); }
  catch (error) { notice(error.message); }
