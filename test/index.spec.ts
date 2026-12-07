@@ -3144,20 +3144,27 @@ describe("RustKore coordinator and stateless MCP", () => {
 		expect(await db.prepare("SELECT stage FROM discord_link_flows WHERE flow_id=?").bind(flowId).first<any>()).toEqual({ stage: "cancelled" });
 	});
 
-	it("finalizes a legacy confirmation only for the matching cookie and session during recovery", async () => {
+	it("keeps legacy confirmations read-only and allows their safe restart", async () => {
 		const member = await credential("Discord legacy flow", "collaborator", "discord-legacy-flow"), session = await createWebSession(member.collaboratorId);
 		const flowId = crypto.randomUUID().replaceAll("-", ""), state = crypto.randomUUID().replaceAll("-", "") + crypto.randomUUID().replaceAll("-", ""), digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(state))), stateHash = [...digest].map(value => value.toString(16).padStart(2, "0")).join(""), sessionValue = session.cookie.match(/rk_session=([^;]+)/)![1], sessionDigest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(sessionValue))), sessionHash = [...sessionDigest].map(value => value.toString(16).padStart(2, "0")).join("");
 		await db.prepare("INSERT INTO discord_link_flows(state_hash,flow_id,stage,collaborator_id,session_hash,origin,code_verifier,external_user_id,username,display_name,avatar_hash,expires_at,created_at) VALUES (?,?,'confirm',?,?,?,NULL,?,'legacy-user','Legacy User',NULL,unixepoch()+600,unixepoch())")
 			.bind(stateHash, flowId, member.collaboratorId, sessionHash, "https://rustkore.test", "777777777777777779").run();
-		const withoutCookie = await json<any>(await webRequest("/api/me", "GET", session, undefined, runtimeEnv));
-		expect(withoutCookie.discordLinkProcessing).toBeNull();
-		expect(await db.prepare("SELECT stage FROM discord_link_flows WHERE flow_id=?").bind(flowId).first<any>()).toEqual({ stage: "confirm" });
 		const ownerSession = { ...session, cookie: `${session.cookie}; rk_discord_flow_${flowId}=${state}` };
-		const recovered = await json<any>(await webRequest("/api/me", "GET", ownerSession, undefined, runtimeEnv));
-		expect(recovered.discordAccount).toMatchObject({ username: "legacy-user", displayName: "Legacy User" });
-		expect(recovered).not.toHaveProperty("discordLinkPending");
-		expect(await db.prepare("SELECT 1 FROM discord_link_flows WHERE flow_id=?").bind(flowId).first()).toBeNull();
-		expect(await db.prepare("SELECT action FROM account_identity_audit WHERE collaborator_id=? AND provider='discord'").bind(member.collaboratorId).first<any>()).toEqual({ action: "linked" });
+		const before = await db.prepare("SELECT stage,external_user_id,username FROM discord_link_flows WHERE flow_id=?").bind(flowId).first<any>();
+		const legacyRead = await json<any>(await webRequest("/api/me", "GET", ownerSession, undefined, runtimeEnv));
+		expect(legacyRead.discordAccount).toBeNull();
+		expect(legacyRead).toMatchObject({ discordLinkBusy: true, discordLinkRecoveryRequired: true, discordLinkProcessing: null });
+		expect(legacyRead).not.toHaveProperty("discordLinkPending");
+		expect(await db.prepare("SELECT stage,external_user_id,username FROM discord_link_flows WHERE flow_id=?").bind(flowId).first<any>()).toEqual(before);
+		expect(await db.prepare("SELECT COUNT(*) AS count FROM account_identity_audit WHERE collaborator_id=? AND provider='discord'").bind(member.collaboratorId).first<any>()).toEqual({ count: 0 });
+		const configured = { ...runtimeEnv, DISCORD_OAUTH_CLIENT_ID: "client", DISCORD_OAUTH_CLIENT_SECRET: "secret", DISCORD_OAUTH_CALLBACK_URL: "https://rustkore.test/auth/discord/callback" };
+		const restarted = await webRequest("/api/me/discord/link", "POST", ownerSession, { restart: true }, configured);
+		expect(restarted.status).toBe(200);
+		const restartedFlowId = [...restarted.headers.get("set-cookie")!.matchAll(/rk_discord_flow_([^=]+)=/g)].at(-1)![1];
+		expect(restartedFlowId).not.toBe(flowId);
+		expect(await db.prepare("SELECT stage,external_user_id,username FROM discord_link_flows WHERE flow_id=?").bind(flowId).first<any>()).toEqual({ stage: "cancelled", external_user_id: null, username: null });
+		expect(await db.prepare("SELECT stage,external_user_id,username,display_name FROM discord_link_flows WHERE flow_id=?").bind(restartedFlowId).first<any>()).toMatchObject({ stage: "authorize", external_user_id: null, username: null, display_name: null });
+		expect(await db.prepare("SELECT COUNT(*) AS count FROM account_identity_audit WHERE collaborator_id=? AND provider='discord'").bind(member.collaboratorId).first<any>()).toEqual({ count: 0 });
 	});
 
 	it("rejects Discord linking without a valid web session, same-origin CSRF, or complete OAuth configuration", async () => {
@@ -3367,7 +3374,7 @@ describe("RustKore coordinator and stateless MCP", () => {
 		const concurrentDb = new Proxy(db, { get(targetDb, property) {
 			if (property === "prepare") return (sql: string) => {
 				const statement = targetDb.prepare(sql);
-				if (!sql.includes("SELECT flow_id AS flowId,state_hash AS stateHash FROM discord_link_flows")) return statement;
+				if (!sql.includes("SELECT flow_id AS flowId,state_hash AS stateHash,stage FROM discord_link_flows")) return statement;
 				const wrap = (prepared: D1PreparedStatement): D1PreparedStatement => new Proxy(prepared, { get(target, method) {
 					if (method === "bind") return (...values: unknown[]) => wrap(target.bind(...values));
 					if (method === "all") return async (...args: unknown[]) => {
