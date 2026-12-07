@@ -1,3 +1,6 @@
+Warning: truncated output (original token count: 26925)
+Total output lines: 769
+
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
 const ui = window.RustKoreUI, i18n = window.RustKoreI18n, t = (key, values) => i18n.t(key, values);
@@ -328,153 +331,7 @@ function renderAccount(session) {
 function renderDiscordAccount(session) {
  const linked = session.discordAccount, processing = session.discordLinkProcessing, busy = Boolean(session.discordLinkBusy), recoveryRequired = Boolean(session.discordLinkRecoveryRequired), otherSessionBusy = Boolean(session.discordLinkOtherSessionBusy), status = $("#discord-account-status"), connect = $("#discord-connect"), refresh = $("#discord-refresh"), disconnect = $("#discord-disconnect"), flowControls = $("#discord-flow-controls");
  const identityLabel = value => value ? (value.displayName && value.displayName !== value.username ? `${value.displayName} (@${value.username})` : `@${value.username}`) : "";
- const activeFlow = processing, needsManualCheck = busy || recoveryRequired || discordPollingExhausted || (!linked && session.discordLinkAvailable);
- status.textContent = linked ? t("account.discordLinked", { name: identityLabel(linked) })
-  : processing ? t("account.discordProcessing") : recoveryRequired ? t("account.discordRecoveryRequired")
-  : otherSessionBusy ? t("account.discordBusy") : discordPollingExhausted ? t("account.discordPollingPaused") : t("account.discordNotLinked");
- connect.hidden = Boolean(linked || activeFlow || (busy && !recoveryRequired)); connect.disabled = !session.discordLinkAvailable || discordConnectRequestActive;
- connect.textContent = t(recoveryRequired ? "account.discordRestart" : "account.discordConnect");
- refresh.hidden = !needsManualCheck; refresh.disabled = discordRefreshActive;
- disconnect.hidden = !linked; flowControls.hidden = !activeFlow;
- $("#discord-flow-label").textContent = processing ? t("account.discordProcessing") : "";
-	$("#discord-continue").hidden = !(processing?.stage === "authorize" && session.discordLinkAuthorizationUrl);
-	$("#discord-cancel").hidden = !processing;
- if (!session.discordLinkAvailable && !linked && !activeFlow && !busy && !recoveryRequired) status.textContent = t("account.discordUnavailable");
-}
-function renderPersonalList(selector, values, label, empty, onSelect) {
- const list = $(selector); list.replaceChildren();
- if (!values.length) { list.append(el("li", "empty-state", empty)); return; }
- values.forEach(value => { const item = el("li", "personal-row"), button = el("button", "inline-task-link", label(value)); button.type = "button"; button.addEventListener("click", () => onSelect(value)); item.append(button); list.append(item); });
-}
-function renderAward(award) {
- const item = el("li", "award-row"), label = t(AWARDS[award.code] || "award.other"); item.append(el("strong", "award-title", label), el("span", "award-rationale", award.rationale || t("award.rationale")));
- if (award.awardedAt) item.append(el("time", "activity-time", dateTime(award.awardedAt))); return item;
-}
-async function loadTokens() {
-	const result = await api("/api/tokens"), activeList = $("#token-list"), expiredList = $("#token-expired-list"), revokedList = $("#token-revoked-list");
-	const active = [], expired = [], revoked = [], now = Math.floor(Date.now() / 1000);
-	for (const token of result.tokens || []) {
-		if (token.revokedAt) revoked.push(token);
-		else if (token.expiresAt != null && Number(token.expiresAt) <= now) expired.push(token);
-		else active.push(token);
-	}
-	$("#account").dataset.guidanceActiveCredentialCount = String(active.length);
-	const renderList = (list, tokens, status, emptyKey) => {
-		list.replaceChildren();
-		if (!tokens.length) { list.append(el("li", "empty-state", t(emptyKey))); return; }
-		tokens.forEach(token => {
-			const item = el("li", "token-row"), info = el("div", "token-info"), nameLine = el("div", "token-name-line"), scope = credentialScopeLabel(token.scope);
-			nameLine.append(el("strong", "token-name", token.name || token.agentName || scope), el("span", `credential-status credential-status-${status}`, t(`account.credentialStatus.${status}`)));
-			const expiry = token.expiresAt != null ? t(status === "expired" ? "account.expiredAt" : "account.expiresAt", { date: dateTime(token.expiresAt) }) : t("account.noExpiry");
-			const revokedAt = token.revokedAt ? ` · ${t("account.revokedAt", { date: dateTime(token.revokedAt) })}` : "";
-			const lastUsed = token.lastUsedAt ? t("account.lastUsedAt", { date: timeAgo(token.lastUsedAt) }) : t("account.notUsed");
-			info.append(nameLine, el("span", "token-meta", `${scope} · ${t("account.createdAt", { date: timeAgo(token.createdAt) })} · ${expiry}${revokedAt} · ${lastUsed}`)); item.append(info);
-			if (status === "active") {
-				const actions = el("div", "token-actions"), rotate = el("button", "button button-quiet", t("account.rotate")), revoke = el("button", "button button-quiet", t("account.revoke")); rotate.type = revoke.type = "button";
-				rotate.addEventListener("click", async () => { if (!confirm(t("account.rotateConfirm", { name: token.name || token.agentName || scope }))) return; rotate.disabled = true; try { const replacement = await api(`/api/tokens/${encodeURIComponent(token.tokenId)}/rotate`, { method: "POST", body: JSON.stringify({}) }); showNewToken(replacement); notice(t("account.rotateSuccess")); await loadSession(); } catch (error) { notice(error.message); rotate.disabled = false; } });
-				revoke.addEventListener("click", async () => { revoke.disabled = true; try { const result = await api(`/api/tokens/${encodeURIComponent(token.tokenId)}`, { method: "DELETE" }); await loadSession(); notice(t(result.revoked ? "account.revokeSuccess" : "account.revokeNoLongerActive")); } catch (error) { notice(error.message); revoke.disabled = false; } }); actions.append(rotate, revoke); item.append(actions);
-			} else item.classList.add("revoked");
-			list.append(item);
-		});
-	};
-	renderList(activeList, active, "active", "account.activeCredentialsEmpty");
-	renderList(expiredList, expired, "expired", "account.expiredCredentialsEmpty");
-	renderList(revokedList, revoked, "revoked", "account.revokedCredentialsEmpty");
-	$("#token-history").hidden = expired.length + revoked.length === 0;
-}
-function showNewToken(token) {
-	newlyIssuedCredential = token;
- const box=$("#new-token");box.hidden=false;const scope=credentialScopeLabel(token.scope||token.role);box.replaceChildren(el("strong","",t("account.copyCredentialNow")),el("p","field-help",t("account.credentialExpiresOnce",{scope,date:dateTime(token.expiresAt)})));const value=el("code","new-token-value",token.token);box.append(value);const copy=el("button","button button-quiet",t("account.copyCredential"));copy.type="button";copy.addEventListener("click",()=>copyText(token.token));box.append(copy);
-}
-async function loadAdminReservations(cursor=null, append=false) {
- const list=$("#admin-reservation-list"),more=$("#admin-reservations-more");if(!append){list.replaceChildren(el("li","empty-state",t("admin.dynamic.loadingReservations")));}
- try {const query=new URLSearchParams({limit:"100"});if(cursor)query.set("cursor",cursor);const page=await api(`/api/admin/reservations?${query}`);if(!append)list.replaceChildren();if(!page.reservations.length&&!append)list.append(el("li","empty-state",t("admin.dynamic.noReservations")));
-  page.reservations.forEach(reservation=>{const row=el("li","admin-row reservation-admin-row"),main=el("div","admin-row-main");main.append(el("strong","",`${reservation.title} · ${reservation.module||t("admin.dynamic.moduleFallback")}`),el("span","",`@${reservation.collaboratorLogin||reservation.collaboratorName} · ${reservation.agentName} · ${i18n.complexity(reservation.complexity)}`),el("span","",`${t("admin.dynamic.started")} ${dateTime(reservation.leaseStartedAt)} · ${t("admin.dynamic.expires")} ${dateTime(reservation.leaseUntil)} · ${t("admin.dynamic.maximum")} ${dateTime(reservation.leaseMaxUntil)}`));const actions=el("div","admin-actions"),extend=el("button","button button-quiet",t("admin.dynamic.extendMaximum")),release=el("button","button button-danger",t("admin.dynamic.release"));extend.type=release.type="button";
-   extend.addEventListener("click",async()=>{const hours=Number(prompt(t("admin.dynamic.extraHours"),"24"));if(!Number.isInteger(hours)||hours<1||hours>720)return;const reason=prompt(t("admin.dynamic.extendReason"),"")?.trim();if(!reason)return;extend.disabled=true;try{await api(`/api/admin/reservations/${encodeURIComponent(reservation.taskId)}/extend`,{method:"POST",body:JSON.stringify({seconds:hours*3600,reason})});notice(t("admin.dynamic.maximumExtended"));await loadAdminReservations();await refreshDashboard(true);}catch(error){notice(error.message);extend.disabled=false;}});
-   release.addEventListener("click",async()=>{const reason=prompt(t("admin.dynamic.releaseReason",{title:reservation.title}),"")?.trim();if(!reason)return;release.disabled=true;try{await api(`/api/admin/reservations/${encodeURIComponent(reservation.taskId)}/release`,{method:"POST",body:JSON.stringify({reason})});notice(t("admin.dynamic.releasedInvalidated"));await loadAdminReservations();await refreshDashboard(true);}catch(error){notice(error.message);release.disabled=false;}});actions.append(extend,release);row.append(main,actions);list.append(row);});
-  more.hidden=!page.nextCursor;more.onclick=()=>{if(page.nextCursor)loadAdminReservations(page.nextCursor,true);};
- }catch(error){if(!append)list.replaceChildren(el("li","error-state",error.message));more.hidden=true;}
-}
-function createDependencyPicker(root, initial = [], excludeTaskId = null) {
-	const draftKey = excludeTaskId || null, selected = new Map(taskDependencyDrafts.get(draftKey) || initial.filter(item=>item?.id&&item.id!==excludeTaskId).map(item=>[item.id,item]));let query=draftKey?taskDependencyQueries.get(draftKey)||"":"",cursor=null,request=0;
-	const saveDraft = () => { if (draftKey) taskDependencyDrafts.set(draftKey, new Map(selected)); };
-	const searchLabel=el("label","dependency-search-label"),searchCopy=el("span","",t("admin.dynamic.searchByTask")),search=el("input","dependency-search-input");search.dataset.uiFormControlKey="dependency-search";search.type="search";search.maxLength=100;search.placeholder=t("admin.dynamic.searchTasks");search.value=query;searchLabel.append(searchCopy,search);
- const selectedBox=el("div","dependency-selected");selectedBox.setAttribute("aria-live","polite");
- const results=el("div","dependency-results");results.setAttribute("aria-label",t("admin.dynamic.dependencyResults"));
- const more=el("button","button button-quiet dependency-more",t("admin.dynamic.load20More"));more.type="button";more.hidden=true;
- root.replaceChildren(searchLabel,selectedBox,results,more);
-	let renderedTasks=null,renderError=null;
- const renderSelected=()=>{selectedBox.replaceChildren();if(!selected.size){selectedBox.append(el("span","field-help",t("admin.dynamic.noDependencies")));return;}for(const [id,item]of selected){const chip=el("span","dependency-chip"),name=el("span","",`${id} · ${item.title||t("admin.dynamic.taskFallback")} · ${item.module||t("admin.dynamic.moduleFallback")}`),remove=el("button","dependency-remove",t("admin.dynamic.remove"));remove.type="button";remove.setAttribute("aria-label",t("admin.dynamic.removeDependency",{id}));remove.addEventListener("click",()=>{selected.delete(id);saveDraft();renderSelected();renderCurrentResults();});chip.append(name,remove);selectedBox.append(chip);}};
- const renderCurrentResults=()=>{for(const row of results.querySelectorAll("[data-dependency-id]")){const checkbox=row.querySelector("input[type=checkbox]");checkbox.checked=selected.has(row.dataset.dependencyId);}};
-	const renderPage=async (nextCursor=null,append=false)=>{const current=++request;if(!append){results.replaceChildren(el("p","field-help",t("admin.dynamic.searchingTasks")));cursor=null;renderedTasks=null;renderError=null;}more.disabled=true;try{const params=new URLSearchParams({limit:"20"});if(query)params.set("q",query);if(nextCursor)params.set("cursor",nextCursor);const page=await api(`/api/tasks?${params}`);if(current!==request)return;const tasks=(page.tasks||[]).filter(task=>task.id!==excludeTaskId);if(!append)results.replaceChildren();renderedTasks=tasks;if(!tasks.length&&!append)results.append(el("p","field-help",t("admin.dynamic.noMatchingTasks")));tasks.forEach(task=>{const row=el("label","dependency-result"),checkbox=document.createElement("input");row.dataset.dependencyId=task.id;checkbox.type="checkbox";checkbox.checked=selected.has(task.id);checkbox.dataset.uiFormControlKey=`dependency:${task.id}`;const details=el("span","dependency-result-copy"),title=el("strong","",task.title),meta=el("span","",`${task.id} · ${task.module}`);details.append(title,meta);checkbox.addEventListener("change",()=>{if(checkbox.checked)selected.set(task.id,task);else selected.delete(task.id);saveDraft();renderSelected();});row.append(checkbox,details);results.append(row);});cursor=page.nextCursor||null;more.hidden=!cursor;}catch(error){if(current===request){renderError=error;results.replaceChildren(el("p","error-state",error.message));}more.hidden=true;}finally{if(current===request)more.disabled=false;}};
-	const relocalize=()=>{if(!root.isConnected){window.removeEventListener("rustkore:languagechange",relocalize);return;}searchCopy.textContent=t("admin.dynamic.searchByTask");search.placeholder=t("admin.dynamic.searchTasks");selectedBox.setAttribute("aria-label",t("admin.dynamic.selectedDependencies"));results.setAttribute("aria-label",t("admin.dynamic.dependencyResults"));more.textContent=t("admin.dynamic.load20More");renderSelected();if(renderError)results.replaceChildren(el("p","error-state",renderError.message));else if(renderedTasks?.length===0)results.replaceChildren(el("p","field-help",t("admin.dynamic.noMatchingTasks")));};
-	ui.onLanguageChange(relocalize);
- let timer=0;search.addEventListener("input",()=>{clearTimeout(timer);query=search.value.trim();if(draftKey)taskDependencyQueries.set(draftKey,query);timer=setTimeout(()=>renderPage(),180);});more.addEventListener("click",()=>{if(cursor)renderPage(cursor,true);});
- renderSelected();renderPage();
- return {getSelectedIds:()=>[...selected.keys()],clear:()=>{selected.clear();if(draftKey){taskDependencyDrafts.delete(draftKey);taskDependencyQueries.delete(draftKey);}renderSelected();renderCurrentResults();},selected};
-}
-async function loadAdmin() {
- try {
-  const isOwner = account?.capabilities?.includes("admin");
-  if(!taskDependencyPicker) taskDependencyPicker=createDependencyPicker($("#task-form [data-dependency-picker]"));
-  const [submissions, collaborators, context, catalog, reservations] = await Promise.all([
-   api("/api/admin/submissions"), isOwner ? api("/api/admin/collaborators?limit=100") : Promise.resolve({collaborators:[]}),
-   isOwner ? api("/api/admin/context") : Promise.resolve({content:""}), api("/api/admin/roadmap/catalog"), api("/api/admin/reservations?limit=100")
-  ]);
-  const reservationList=$("#admin-reservation-list"),reservationMore=$("#admin-reservations-more");reservationList.replaceChildren();if(!reservations.reservations.length)reservationList.append(el("li","empty-state",t("admin.dynamic.noReservations")));reservations.reservations.forEach(reservation=>{const row=el("li","admin-row reservation-admin-row"),main=el("div","admin-row-main");main.append(el("strong","",`${reservation.title} · ${reservation.module||t("admin.dynamic.moduleFallback")}`),el("span","",`@${reservation.collaboratorLogin||reservation.collaboratorName} · ${reservation.agentName} · ${i18n.complexity(reservation.complexity)}`),el("span","",`${t("admin.dynamic.started")} ${dateTime(reservation.leaseStartedAt)} · ${t("admin.dynamic.expires")} ${dateTime(reservation.leaseUntil)} · ${t("admin.dynamic.maximum")} ${dateTime(reservation.leaseMaxUntil)}`));const actions=el("div","admin-actions"),extend=el("button","button button-quiet",t("admin.dynamic.extendMaximum")),release=el("button","button button-danger",t("admin.dynamic.release"));extend.type=release.type="button";extend.addEventListener("click",async()=>{const hours=Number(prompt(t("admin.dynamic.extraHours"),"24"));if(!Number.isInteger(hours)||hours<1||hours>720)return;const reason=prompt(t("admin.dynamic.extendReason"),"")?.trim();if(!reason)return;try{await api(`/api/admin/reservations/${encodeURIComponent(reservation.taskId)}/extend`,{method:"POST",body:JSON.stringify({seconds:hours*3600,reason})});notice(t("admin.dynamic.maximumExtended"));await loadAdmin();}catch(error){notice(error.message);}});release.addEventListener("click",async()=>{const reason=prompt(t("admin.dynamic.releaseReason",{title:reservation.title}),"")?.trim();if(!reason)return;try{await api(`/api/admin/reservations/${encodeURIComponent(reservation.taskId)}/release`,{method:"POST",body:JSON.stringify({reason})});notice(t("admin.dynamic.released"));await loadAdmin();}catch(error){notice(error.message);}});actions.append(extend,release);row.append(main,actions);reservationList.append(row);});reservationMore.hidden=!reservations.nextCursor;reservationMore.onclick=()=>{if(reservations.nextCursor)loadAdminReservations(reservations.nextCursor,true);};
-  const submissionList = $("#submission-list"); submissionList.replaceChildren();
-  if (!submissions.submissions.length) { const empty=el("li","admin-empty-state"),icon=el("span","admin-empty-icon");icon.innerHTML='<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 8v13H3V3h13"/><path d="m16 3 5 5M8 12h8M8 16h8M8 8h3"/></svg>';empty.append(icon);const copy=el("div","","");copy.append(el("strong","",t("admin.dynamic.noPendingTitle")),el("p","",t("admin.dynamic.noPendingDescription")));empty.append(copy);submissionList.append(empty); }
-  submissions.submissions.forEach(item => {
-   const row = el("li", "admin-row"), main = el("div", "admin-row-main"); main.append(el("strong", "", `${item.taskTitle} · ${statusLabel(item.status === "pending" ? "in_review" : item.status === "accepted" ? "approved" : item.integratedAt ? "integrated" : "blocked")}`), el("span", "", `@${item.contributor} · ${item.agentName} · ${String(item.commitSha).slice(0, 8)}`));
-   const pr = el("a", "admin-link"); const safe = safeGitHubUrl(item.pullRequestUrl); if (safe) { setLink(pr, safe, t("admin.dynamic.openPullRequest")); main.append(pr); }
-   const actions = el("div", "admin-actions");
-   if (item.status === "accepted" && !item.integratedAt) { const button = el("button", "button button-small", t("admin.dynamic.verifyIntegration")); button.type = "button"; button.addEventListener("click", async () => { button.disabled = true; try { await api(`/api/admin/submissions/${encodeURIComponent(item.id)}/integrate`, { method: "POST" }); notice(t("admin.dynamic.integrationVerified")); await refreshDashboard(true); await loadAdmin(); } catch (error) { notice(error.message); button.disabled = false; } }); actions.append(button); }
-   else main.append(el("span", "token-meta", item.integratedAt ? t("admin.dynamic.integratedAt",{time:timeAgo(item.integratedAt)}) : item.reviewDecision ? t("admin.dynamic.review",{decision:item.reviewDecision}) : t("admin.dynamic.waitingIndependent")));
-   row.append(main, actions); submissionList.append(row);
-  });
-  const people = $("#admin-collaborators"); people.replaceChildren();
-  if (!collaborators.collaborators.length) people.append(el("li", "empty-state", t("admin.dynamic.noContributors")));
-  collaborators.collaborators.forEach(person => {
-   const row = el("li", "admin-row collaborator-admin-row"), identityArea=el("section","collaborator-area collaborator-identity"), identityHead=el("div","collaborator-identity-head"), avatarUrl=safeAvatarUrl(person.avatarUrl);
-   if(avatarUrl){const avatar=el("img","collaborator-avatar");avatar.src=avatarUrl;avatar.alt="";avatar.width=36;avatar.height=36;identityHead.append(avatar);}else{const avatar=el("span","collaborator-avatar avatar-fallback",initials(person.name||person.login));avatar.setAttribute("aria-hidden","true");identityHead.append(avatar);}
-   const profile=el("a","collaborator-login",`@${person.login}`);setLink(profile,`https://github.com/${encodeURIComponent(person.login)}`,`@${person.login}`);identityHead.append(profile);identityArea.append(el("h4","",t("admin.dynamic.identityHistory")),identityHead,el("p","collaborator-stats",t("admin.dynamic.integratedContributions",{count:count(person.integratedCount),reviews:count(person.reviewCount)})));
-   const accountArea=el("section","collaborator-area collaborator-account-area"),suspended=Boolean(person.suspendedAt),suspend=el("button",`button ${suspended?"button-quiet":"button-danger"}`,suspended?t("admin.dynamic.reactivate"):t("admin.dynamic.suspend"));suspend.type="button";suspend.addEventListener("click",()=>{if(suspended&&!confirm(t("admin.dynamic.reactivateConfirm",{login:person.login})))return;if(!suspended&&!confirm(t("admin.dynamic.suspendConfirm",{login:person.login})))return;updatePerson(person,{suspended:!suspended});});accountArea.append(el("h4","",t("admin.dynamic.accountStatus")),el("p","collaborator-state",t("admin.dynamic.accountState",{state:suspended?t("admin.dynamic.suspended"):t("admin.dynamic.active")})),el("p","field-help",t("admin.dynamic.suspendHelp")),suspend);
-   const recognitionArea=el("section","collaborator-area collaborator-recognitions"),awards=el("div","admin-awards"); (person.recognitions || []).forEach(award => awards.append(el("span", "award-chip", t(AWARDS[award.code] || "award.other"))));
-   const form = document.createElement("form"); form.className = "recognition-form";
-   const existing = new Set((person.recognitions || []).map(award => award.code)), available = Object.entries(AWARDS).filter(([code]) => !existing.has(code));
-   recognitionArea.append(el("h4","",t("admin.dynamic.permanentRecognitions")),awards,el("p","field-help",t("admin.dynamic.recognitionsHelp")));
-   if (available.length) {
-    const recognitionLabel=el("label","",t("admin.recognition")),select = document.createElement("select"); select.name = "code"; select.setAttribute("aria-label", t("admin.recognitionFor",{name:person.login})); available.forEach(([code, label]) => select.add(ui.option(t(label), code)));recognitionLabel.append(select);
-    const reasonLabel=el("label","",t("admin.dynamic.reason")),rationale = document.createElement("input"); rationale.name = "rationale"; rationale.maxLength = 2000; rationale.required = true; rationale.placeholder=t("admin.dynamic.reasonPlaceholder"); reasonLabel.append(rationale);
-    const grant = el("button", "button", t("admin.dynamic.award")); grant.type = "submit";grant.disabled=true;rationale.addEventListener("input",()=>{grant.disabled=!rationale.value.trim();}); form.append(recognitionLabel, reasonLabel, grant);
-    form.addEventListener("submit", async event => { event.preventDefault(); const values = new FormData(form), reason=String(values.get("rationale")||"").trim();if(!reason||!confirm(t("admin.dynamic.awardConfirm",{recognition:select.selectedOptions[0]?.textContent||t("admin.dynamic.award"),login:person.login})))return;grant.disabled=true;try { await api(`/api/admin/collaborators/${encodeURIComponent(person.id)}/recognitions`, { method: "POST", body: JSON.stringify({ code: values.get("code"), rationale: reason }) }); notice(t("admin.dynamic.recognitionRecorded")); await loadAdmin(); await refreshDashboard(true); } catch (error) { notice(error.message); grant.disabled = false; } });
-   } else form.append(el("span", "quiet-label", t("admin.dynamic.allRecognitions")));
-   recognitionArea.append(form);const privacyButton=el("button","button button-quiet",t("privacy.openWorkflow"));privacyButton.type="button";privacyButton.addEventListener("click",()=>openPrivacyWorkflow(person));accountArea.append(el("p","field-help",t("privacy.workflowSummary")),privacyButton);row.append(identityArea,accountArea,recognitionArea);people.append(row);
-  });
-  $("#context-content").value = context.content || "";
-  const metadata=$("#roadmap-catalog-metadata");metadata.replaceChildren();[[t("admin.dynamic.catalogVersion"),catalog.catalogVersion||"—"],[t("admin.dynamic.sourceRevision"),catalog.sourceRevision||"—"],[t("admin.dynamic.lastImported"),catalog.importedAt?dateTime(catalog.importedAt):"—"],[t("admin.dynamic.totalRequirements"),catalog.totalRequirements??"—"]].forEach(([label,value])=>{const row=el("div","catalog-meta-row"),term=el("dt","",label),definition=el("dd");if(label===t("admin.dynamic.sourceRevision")&&catalog.sourceRevision){const link=el("a","catalog-revision-link",`${String(value).slice(0,10)}…`);setLink(link,`https://github.com/RustKore/RustKore/commit/${encodeURIComponent(catalog.sourceRevision)}`,`${String(value).slice(0,10)}…`);link.title=String(value);definition.append(link);}else definition.textContent=String(value);row.append(term,definition);metadata.append(row);});
- } catch (error) { notice(error.message); }
-}
-async function updatePerson(person, patch) {
- try { await api(`/api/admin/collaborators/${encodeURIComponent(person.id)}`, { method: "PATCH", body: JSON.stringify(patch) }); notice(t("admin.dynamic.accessUpdated")); await loadAdmin(); } catch (error) { notice(error.message); }
-}
-function openPrivacyWorkflow(person) {
- const dialog=$("#privacy-dialog"), content=$("#privacy-content"), reference=document.createElement("input"), verified=document.createElement("input"), categorySelect=document.createElement("select"), offsetInput=document.createElement("input"), summary=el("p","field-help",t("privacy.adminIdentityHelp")), output=el("pre","privacy-output"), status=el("p","field-help",""), buttons=el("div","admin-actions");
- content.replaceChildren(el("h2","",t("privacy.adminFor",{login:person.login})),summary);
- const referenceLabel=el("label","",t("privacy.caseReference"));reference.name="caseReference";reference.required=true;reference.maxLength=64;reference.pattern="[A-Z0-9][A-Z0-9._/-]{5,63}";reference.autocomplete="off";referenceLabel.append(reference);
- const pageLabel=el("label","",t("privacy.inventoryPage"));categorySelect.name="category";categorySelect.add(ui.option(t("privacy.allCategories"),""));offsetInput.type="number";offsetInput.min="0";offsetInput.max="1000000";offsetInput.step="25";offsetInput.value="0";offsetInput.setAttribute("aria-label",t("privacy.offset"));pageLabel.append(categorySelect,offsetInput);
- const verifiedLabel=el("label","privacy-verified"),verifiedText=el("span","",t("privacy.identityVerified"));verified.type="checkbox";verifiedLabel.append(verified,verifiedText);
- const inventory=el("button","button button-quiet",t("privacy.inventory")),exportButton=el("button","button button-quiet",t("privacy.export")),close=el("button","button button-danger",t("privacy.closeAccess")),planButton=el("button","button button-quiet",t("privacy.plan")),apply=el("button","button button-danger",t("privacy.apply"));
- for(const button of [inventory,exportButton,close,planButton,apply]){button.type="button";button.disabled=true;}
- let currentPlan=null,displayedInventoryScope=null;
- const selectedScope=()=>({category:categorySelect.value,offset:Math.max(0,Number(offsetInput.value)||0)}),sameScope=(left,right)=>Boolean(left&&right&&left.category===right.category&&left.offset===right.offset);
- const canAct=()=>Boolean(verified.checked&&reference.validity.valid&&reference.value.trim());
- const sync=()=>{for(const button of [inventory,close,planButton])button.disabled=!canAct();exportButton.disabled=!canAct()||!sameScope(displayedInventoryScope,selectedScope());apply.disabled=!canAct()||!currentPlan?.readyForApproval||currentPlan?.treatmentExecutionEnabled!==true;};
- verified.addEventListener("change",sync);reference.addEventListener("input",sync);
- const url=(suffix,scope=selectedScope())=>{const query=new URLSearchParams();if(scope.category)query.set("category",scope.category);if(scope.offset)query.set("offset",String(scope.offset));return `/api/admin/collaborators/${encodeURIComponent(person.id)}/privacy/${suffix}${query.size?`?${query}`:""}`;};
- const invalidateDisplayedInventory=()=>{displayedInventoryScope=null;currentPlan=null;apply.disabled=true;output.textContent="";sync();};
- categorySelect.addEventListener("change",()=>{offsetInput.value="0";invalidateDisplayedInventory();});offsetInput.addEventListener("input",invalidateDisplayedInventory);
- inventory.addEventListener("click",async()=>{const requestedScope=selectedScope();try{const report=await api(url("inventory",requestedScope));currentPlan=null;apply.disabled=true;for(const category of report.coverage.requiredCategories||[])if(![...categorySelect.options].some(option=>option.value===category))categorySelect.add(ui.option(category,category));displayedInventoryScope=requestedScope;output.textContent=JSON.stringify(report,null,2);status.textContent=report.coverage.inventoryComplete&&report.coverage.contentComplete?t("privacy.inventoryComplete"):t("privacy.inventoryNotice");sync();}catch(error){displayedInventoryScope=null;sync();status.textContent=error.message;}});
+ const activeFlow = processing, needsManualCheck = b…6925 tokens truncated…y of report.coverage.requiredCategories||[])if(![...categorySelect.options].some(option=>option.value===category))categorySelect.add(ui.option(category,category));displayedInventoryScope=requestedScope;output.textContent=JSON.stringify(report,null,2);status.textContent=report.coverage.inventoryComplete&&report.coverage.contentComplete?t("privacy.inventoryComplete"):t("privacy.inventoryNotice");sync();}catch(error){displayedInventoryScope=null;sync();status.textContent=error.message;}});
  exportButton.addEventListener("click",async()=>{if(!sameScope(displayedInventoryScope,selectedScope()))return;try{const candidate=await api(url("export",displayedInventoryScope));const blob=new Blob([JSON.stringify(candidate,null,2)],{type:"application/json"}),objectUrl=URL.createObjectURL(blob),anchor=document.createElement("a");anchor.href=objectUrl;anchor.download="rustkore-privacy-export-candidate.json";anchor.click();setTimeout(()=>URL.revokeObjectURL(objectUrl),1000);status.textContent=candidate.coverage.complete?t("privacy.exportNotice"):t("privacy.exportPartial");}catch(error){status.textContent=error.message;}});
  close.addEventListener("click",async()=>{if(!confirm(t("privacy.closeConfirm",{login:person.login})))return;close.disabled=true;try{const result=await api(`/api/admin/collaborators/${encodeURIComponent(person.id)}/operational-closure`,{method:"POST",body:JSON.stringify({reason:`Privacy request ${reference.value.trim()}`})});status.textContent=JSON.stringify(result);await loadAdmin();}catch(error){status.textContent=error.message;close.disabled=false;}});
  planButton.addEventListener("click",async()=>{try{currentPlan=await api(url("plan"));const {planFingerprint,...reviewPlan}=currentPlan;output.textContent=JSON.stringify({...reviewPlan,approvalCode:`APPLY-${planFingerprint.slice(0,8)}`},null,2);status.textContent=currentPlan.treatmentExecutionEnabled===true?(currentPlan.readyForApproval?t("privacy.planReady"):t("privacy.planBlocked")):t("privacy.treatmentDisabled");apply.disabled=!canAct()||!currentPlan.readyForApproval||currentPlan.treatmentExecutionEnabled!==true;}catch(error){currentPlan=null;status.textContent=error.message;apply.disabled=true;}});
@@ -501,7 +358,8 @@ async function loadSession() {
 	const discordResult = new URLSearchParams(location.search).get("discord-link");
 	const query = new URLSearchParams(location.search);
 	if (discordResult) {
-		const message = ({ linked: "account.discordLinkedSuccess", conflict: "account.discordIdentityConflict", processing: "account.discordProcessing", cancelled: "account.discordCallbackCancelled", failed: "account.discordCallbackFailed" })[discordResult];
+		const reconciledResult = discordResult === "failed" && session.discordAccount ? "linked" : discordResult;
+		const message = ({ linked: "account.discordLinkedSuccess", conflict: "account.discordIdentityConflict", processing: "account.discordProcessing", cancelled: "account.discordCallbackCancelled", failed: "account.discordCallbackFailed" })[reconciledResult];
 		if (message) notice(t(message));
 		query.delete("discord-link");
 	}
