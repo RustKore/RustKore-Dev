@@ -501,8 +501,8 @@ async function loadSession() {
 	const discordResult = new URLSearchParams(location.search).get("discord-link");
 	const query = new URLSearchParams(location.search);
 	if (discordResult) {
-		const reconciledResult = discordResult === "failed" && session.discordAccount ? "linked" : discordResult;
-		const message = ({ linked: "account.discordLinkedSuccess", conflict: "account.discordIdentityConflict", processing: "account.discordProcessing", cancelled: "account.discordCallbackCancelled", failed: "account.discordCallbackFailed" })[reconciledResult];
+		const reconciledResult = discordResult === "failed" && session.discordAccount ? null : discordResult;
+		const message = reconciledResult ? ({ linked: "account.discordLinkedSuccess", conflict: "account.discordIdentityConflict", processing: "account.discordProcessing", cancelled: "account.discordCallbackCancelled", failed: "account.discordCallbackFailed" })[reconciledResult] : null;
 		if (message) notice(t(message));
 		query.delete("discord-link");
 	}

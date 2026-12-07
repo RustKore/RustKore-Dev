@@ -435,6 +435,7 @@ async function discordFetch(request: Request, env: Env) {
 }
 
 const DISCORD_CALLBACK_BUDGET_MS = 20_000;
+const DISCORD_REVOCATION_BUDGET_MS = 5_000;
 const DISCORD_UPSTREAM_TIMEOUT_MS = 5_000;
 const DISCORD_SAFE_RETRY_LIMIT = 3;
 
@@ -600,6 +601,7 @@ async function finalizeDiscordFlow(db: D1Database, identity: WebIdentity, flow: 
 
 async function completeDiscordLink(request: Request, env: Env) {
 	const deadline = Date.now() + DISCORD_CALLBACK_BUDGET_MS;
+	const upstreamWorkDeadline = deadline - DISCORD_REVOCATION_BUDGET_MS;
 	const callbackUrl = discordCallbackUrl(request, env), identity = await getWebIdentity(request, env.rustkore_db, env);
 	const url = new URL(request.url), state = url.searchParams.get("state");
 	const redirectResult = (result: "processing" | "linked" | "conflict" | "cancelled" | "failed", flowId?: string, clear = true) => {
@@ -635,7 +637,8 @@ async function completeDiscordLink(request: Request, env: Env) {
 		if (current) return staleCallbackResult(current.stage, current.expiresAt);
 		return redirectResult(await discordFlowWasLinked(env.rustkore_db, identity, { stateHash }) ? "linked" : "failed", candidate.flowId);
 	}
-	const failExchange = async () => {
+	const failExchange = async (reason: string) => {
+		console.warn("Discord OAuth link stopped", { reason });
 		await env.rustkore_db.prepare("UPDATE discord_link_flows SET stage='cancelled',code_verifier=NULL WHERE flow_id=? AND stage='exchanging'").bind(candidate.flowId).run();
 		return redirectResult("failed", candidate.flowId);
 	};
@@ -644,8 +647,8 @@ async function completeDiscordLink(request: Request, env: Env) {
 	const basic = btoa(`${env.DISCORD_OAUTH_CLIENT_ID}:${env.DISCORD_OAUTH_CLIENT_SECRET}`);
 	const form = new URLSearchParams({ grant_type: "authorization_code", code: url.searchParams.get("code")!, redirect_uri: callbackUrl, code_verifier: claimed.codeVerifier });
 	try {
-		tokenResponse = await exchangeDiscordCode(signal => new Request("https://discord.com/api/v10/oauth2/token", { method: "POST", headers: { authorization: `Basic ${basic}`, "content-type": "application/x-www-form-urlencoded", accept: "application/json" }, body: form, signal }), env, deadline);
-	} catch { failure = "token_exchange_failed"; }
+		tokenResponse = await exchangeDiscordCode(signal => new Request("https://discord.com/api/v10/oauth2/token", { method: "POST", headers: { authorization: `Basic ${basic}`, "content-type": "application/x-www-form-urlencoded", accept: "application/json" }, body: form, signal }), env, upstreamWorkDeadline);
+	} catch { failure = "discord_request_failed"; }
 	if (!failure && tokenResponse) {
 		if (!tokenResponse.ok) failure = "token_exchange_rejected";
 		else {
@@ -659,15 +662,16 @@ async function completeDiscordLink(request: Request, env: Env) {
 					const grantedScope = token.scope === undefined ? "identify" : token.scope;
 					const optionalFieldsValid = (!Object.hasOwn(token, "expires_in") || (Number.isSafeInteger(token.expires_in) && token.expires_in >= 0))
 						&& (!Object.hasOwn(token, "refresh_token") || (typeof token.refresh_token === "string" && /^[\x21-\x7e]+$/.test(token.refresh_token)));
-					if (typeof token.token_type !== "string" || token.token_type.toLowerCase() !== "bearer" || !discordTokenScopeIsAllowed(grantedScope) || !optionalFieldsValid) failure = "token_response_invalid";
+					if (typeof token.token_type !== "string" || token.token_type.toLowerCase() !== "bearer" || !discordTokenScopeIsAllowed(grantedScope)) failure = "token_scope_invalid";
+					else if (!optionalFieldsValid) failure = "token_response_invalid";
 				}
 			}
 		}
 	}
 	if (!failure && accessToken) {
 		let userResponse: Response | null = null;
-		try { userResponse = await lookupDiscordIdentity(signal => new Request("https://discord.com/api/v10/users/@me", { headers: { authorization: `Bearer ${accessToken}`, accept: "application/json" }, signal }), env, deadline); }
-		catch { failure = "identity_lookup_failed"; }
+		try { userResponse = await lookupDiscordIdentity(signal => new Request("https://discord.com/api/v10/users/@me", { headers: { authorization: `Bearer ${accessToken}`, accept: "application/json" }, signal }), env, upstreamWorkDeadline); }
+		catch { failure = "discord_request_failed"; }
 		if (!failure && userResponse) {
 			if (!userResponse.ok) failure = "identity_lookup_rejected";
 			else {
@@ -690,7 +694,7 @@ async function completeDiscordLink(request: Request, env: Env) {
 			else failure = "token_revocation_failed";
 		}
 	}
-	if (failure || !profile || !revoked) return await failExchange();
+	if (failure || !profile || !revoked) return await failExchange(failure || (!profile ? "identity_processing_failed" : "token_revocation_failed"));
 	let finalized: "linked" | "stale" | "conflict";
 	try {
 		finalized = await finalizeDiscordFlow(env.rustkore_db, identity, { flowId: candidate.flowId, stateHash, origin }, profile);
@@ -704,7 +708,7 @@ async function completeDiscordLink(request: Request, env: Env) {
 		await env.rustkore_db.prepare("UPDATE discord_link_flows SET stage='cancelled',code_verifier=NULL,external_user_id=NULL,username=NULL,display_name=NULL,avatar_hash=NULL WHERE flow_id=? AND stage='exchanging'").bind(candidate.flowId).run().catch(() => {});
 		return redirectResult("conflict", candidate.flowId);
 	}
-	if (finalized !== "linked") return await failExchange();
+	if (finalized !== "linked") return await failExchange("session_or_flow_invalidated");
 	return redirectResult("linked", candidate.flowId);
 }
 

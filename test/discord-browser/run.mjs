@@ -110,7 +110,7 @@ try {
 	await page.goto(`${baseUrl}/?discord-link=failed#account`);
 	await page.locator("#discord-disconnect").waitFor({ state: "visible" });
 	assert.equal(await page.locator("#discord-account-status").innerText(), "Discord · Browser User A (@browser-user-a)");
-	assert.equal(await page.locator("#notice").innerText(), "Discord account connected.");
+	assert.notEqual(await page.locator("#notice").innerText(), "Discord account connected.", "the UI reports the persisted account state without claiming the failed callback succeeded");
 
 	// Disconnect is a real Account button and a persisted Worker/D1 transition.
 	page.once("dialog", dialog => dialog.accept());

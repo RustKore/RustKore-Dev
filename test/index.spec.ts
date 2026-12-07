@@ -3133,14 +3133,15 @@ describe("RustKore coordinator and stateless MCP", () => {
 	});
 
 	it.each([
-		{ label: "additional scope", tokenType: "Bearer", scope: "identify email", expires_in: undefined },
-		{ label: "empty scope", tokenType: "Bearer", scope: "", expires_in: undefined },
-		{ label: "non-string scope", tokenType: "Bearer", scope: 42, expires_in: undefined },
-		{ label: "incompatible token type", tokenType: "MAC", scope: "identify", expires_in: undefined },
-		{ label: "malformed expiration", tokenType: "Bearer", scope: "identify", expires_in: "soon" },
-	])("rejects Discord token response with $label", async ({ tokenType, scope, expires_in }) => {
+		{ label: "additional scope", tokenType: "Bearer", scope: "identify email", expires_in: undefined, expectedReason: "token_scope_invalid" },
+		{ label: "empty scope", tokenType: "Bearer", scope: "", expires_in: undefined, expectedReason: "token_scope_invalid" },
+		{ label: "non-string scope", tokenType: "Bearer", scope: 42, expires_in: undefined, expectedReason: "token_scope_invalid" },
+		{ label: "incompatible token type", tokenType: "MAC", scope: "identify", expires_in: undefined, expectedReason: "token_scope_invalid" },
+		{ label: "malformed expiration", tokenType: "Bearer", scope: "identify", expires_in: "soon", expectedReason: "token_response_invalid" },
+	])("rejects Discord token response with $label", async ({ tokenType, scope, expires_in, expectedReason }) => {
 		const member = await credential(`Discord malformed token response ${tokenType}-${String(scope)}`, "collaborator", `discord-malformed-token-${tokenType}-${String(scope)}`), session = await createWebSession(member.collaboratorId);
 		let identityCalls = 0, revokeCalls = 0;
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
 		const discordEnv = { ...runtimeEnv, DISCORD_OAUTH_CLIENT_ID: "client", DISCORD_OAUTH_CLIENT_SECRET: "secret", DISCORD_OAUTH_CALLBACK_URL: "https://rustkore.test/auth/discord/callback",
 			discord_api: { async fetch(request: Request) {
 				if (request.url.endsWith("/oauth2/token")) return Response.json({ access_token: "temporary-token", token_type: tokenType, scope, ...(expires_in === undefined ? {} : { expires_in }) });
@@ -3148,12 +3149,15 @@ describe("RustKore coordinator and stateless MCP", () => {
 				if (request.url.endsWith("/token/revoke")) { revokeCalls++; return new Response(null, { status: 204 }); }
 				return new Response("unexpected", { status: 404 });
 			} } };
-		const started = await webRequest("/api/me/discord/link", "POST", session, {}, discordEnv), authorization = new URL((await json<any>(started)).authorizationUrl), flowCookie = started.headers.get("set-cookie")!.split(";")[0];
-		const callback = await worker.fetch(new Request(`https://rustkore.test/auth/discord/callback?code=code&state=${encodeURIComponent(authorization.searchParams.get("state")!)}&iss=https%3A%2F%2Fdiscord.com`, { headers: { cookie: `${session.cookie}; ${flowCookie}` } }), discordEnv as any);
-		expect(callback.headers.get("location")).toContain("discord-link=failed");
-		expect(identityCalls).toBe(0);
-		expect(revokeCalls).toBe(1);
-		expect(await db.prepare("SELECT 1 FROM external_identities WHERE collaborator_id=? AND provider='discord'").bind(member.collaboratorId).first()).toBeNull();
+		try {
+			const started = await webRequest("/api/me/discord/link", "POST", session, {}, discordEnv), authorization = new URL((await json<any>(started)).authorizationUrl), flowCookie = started.headers.get("set-cookie")!.split(";")[0];
+			const callback = await worker.fetch(new Request(`https://rustkore.test/auth/discord/callback?code=code&state=${encodeURIComponent(authorization.searchParams.get("state")!)}&iss=https%3A%2F%2Fdiscord.com`, { headers: { cookie: `${session.cookie}; ${flowCookie}` } }), discordEnv as any);
+			expect(callback.headers.get("location")).toContain("discord-link=failed");
+			expect(identityCalls).toBe(0);
+			expect(revokeCalls).toBe(1);
+			expect(await db.prepare("SELECT 1 FROM external_identities WHERE collaborator_id=? AND provider='discord'").bind(member.collaboratorId).first()).toBeNull();
+			expect(warn).toHaveBeenCalledWith("Discord OAuth link stopped", { reason: expectedReason });
+		} finally { warn.mockRestore(); }
 	});
 
 	it("does not retry an uncertain Discord authorization-code exchange", async () => {
@@ -3165,6 +3169,29 @@ describe("RustKore coordinator and stateless MCP", () => {
 		const callback = await worker.fetch(new Request(`https://rustkore.test/auth/discord/callback?code=uncertain&state=${encodeURIComponent(authorization.searchParams.get("state")!)}&iss=https%3A%2F%2Fdiscord.com`, { headers: { cookie: `${session.cookie}; ${flowCookie}` } }), discordEnv as any);
 		expect(callback.headers.get("location")).toContain("discord-link=failed");
 		expect(exchangeCalls).toBe(1);
+	});
+
+	it("reserves callback time for token revocation when identity lookup exhausts its budget", async () => {
+		const member = await credential("Discord OAuth revocation reserve", "collaborator", "discord-oauth-revocation-reserve"), session = await createWebSession(member.collaboratorId);
+		let exchangeCalls = 0, identityCalls = 0, revokeCalls = 0, clock = 0;
+		const discordEnv = { ...runtimeEnv, DISCORD_OAUTH_CLIENT_ID: "client", DISCORD_OAUTH_CLIENT_SECRET: "secret", DISCORD_OAUTH_CALLBACK_URL: "https://rustkore.test/auth/discord/callback",
+			discord_api: { async fetch(request: Request) {
+				if (request.url.endsWith("/oauth2/token")) { exchangeCalls++; clock += 5_000; return Response.json({ access_token: "temporary-token", token_type: "Bearer", scope: "identify" }); }
+				if (request.url.endsWith("/users/@me")) { identityCalls++; clock += 5_000; return new Response("temporarily unavailable", { status: 503 }); }
+				if (request.url.endsWith("/token/revoke")) { revokeCalls++; return new Response(null, { status: 204 }); }
+				return new Response("unexpected", { status: 404 });
+			} } };
+		const started = await webRequest("/api/me/discord/link", "POST", session, {}, discordEnv), authorization = new URL((await json<any>(started)).authorizationUrl), flowCookie = started.headers.get("set-cookie")!.split(";")[0];
+		clock = Date.now();
+		const dateNow = vi.spyOn(Date, "now").mockImplementation(() => clock);
+		try {
+			const callback = await worker.fetch(new Request(`https://rustkore.test/auth/discord/callback?code=code&state=${encodeURIComponent(authorization.searchParams.get("state")!)}&iss=https%3A%2F%2Fdiscord.com`, { headers: { cookie: `${session.cookie}; ${flowCookie}` } }), discordEnv as any);
+			expect(callback.headers.get("location")).toContain("discord-link=failed");
+			expect(exchangeCalls).toBe(1);
+			expect(identityCalls).toBe(2);
+			expect(revokeCalls).toBe(1);
+			expect(await db.prepare("SELECT 1 FROM external_identities WHERE collaborator_id=? AND provider='discord'").bind(member.collaboratorId).first()).toBeNull();
+		} finally { dateNow.mockRestore(); }
 	});
 
 	it("retries transient Discord identity and revocation failures while keeping the flow reserved", async () => {
