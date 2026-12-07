@@ -12,6 +12,8 @@ const baseUrl = "http://127.0.0.1:8787";
 const stateDir = await mkdtemp(join(tmpdir(), "rustkore-discord-browser-"));
 const session = `browser-session-${randomBytes(18).toString("hex")}`;
 const csrf = `browser-csrf-${randomBytes(18).toString("hex")}`;
+const observerSession = `browser-observer-session-${randomBytes(18).toString("hex")}`;
+const observerCsrf = `browser-observer-csrf-${randomBytes(18).toString("hex")}`;
 const recoverySession = `browser-recovery-session-${randomBytes(18).toString("hex")}`;
 const recoveryCsrf = `browser-recovery-csrf-${randomBytes(18).toString("hex")}`;
 const unavailableSession = `browser-session-${randomBytes(18).toString("hex")}`;
@@ -49,7 +51,7 @@ let server, browser;
 try {
 	run(["d1", "migrations", "apply", "rustkore-discord-browser-test", "--local", "--force", "--config", "wrangler.discord-browser.jsonc", "--persist-to", stateDir]);
 	const seedPath = join(stateDir, "seed.sql");
-	await writeFile(seedPath, `INSERT INTO collaborators(id,name,github_user_id,github_login,created_at) VALUES ('browser-member','Browser Member',991122,'browser-member',unixepoch()),('browser-recovery-member','Browser Recovery Member',991123,'browser-recovery-member',unixepoch());\nINSERT INTO web_sessions(session_hash,csrf_hash,collaborator_id,expires_at,created_at) VALUES ('${sha256(session)}','${sha256(csrf)}','browser-member',unixepoch()+3600,unixepoch()),('${sha256(unavailableSession)}','${sha256(unavailableCsrf)}','browser-member',unixepoch()+3600,unixepoch()),('${sha256(recoverySession)}','${sha256(recoveryCsrf)}','browser-recovery-member',unixepoch()+3600,unixepoch());\n`);
+	await writeFile(seedPath, `INSERT INTO collaborators(id,name,github_user_id,github_login,created_at) VALUES ('browser-member','Browser Member',991122,'browser-member',unixepoch()),('browser-recovery-member','Browser Recovery Member',991123,'browser-recovery-member',unixepoch());\nINSERT INTO web_sessions(session_hash,csrf_hash,collaborator_id,expires_at,created_at) VALUES ('${sha256(session)}','${sha256(csrf)}','browser-member',unixepoch()+3600,unixepoch()),('${sha256(observerSession)}','${sha256(observerCsrf)}','browser-member',unixepoch()+3600,unixepoch()),('${sha256(unavailableSession)}','${sha256(unavailableCsrf)}','browser-member',unixepoch()+3600,unixepoch()),('${sha256(recoverySession)}','${sha256(recoveryCsrf)}','browser-recovery-member',unixepoch()+3600,unixepoch());\n`);
 	run(["d1", "execute", "rustkore-discord-browser-test", "--local", "--file", seedPath, "--config", "wrangler.discord-browser.jsonc", "--persist-to", stateDir]);
 	server = await startServer("wrangler.discord-browser.jsonc", 8787, true);
 	browser = await chromium.launch({ headless: true });
@@ -76,8 +78,26 @@ try {
 	assert.equal(await page.locator("#admin-nav").isVisible(), false, "common collaborator must not see administration navigation");
 	assert.equal(await page.locator("#discord-account-status").innerText(), "Discord is not connected.");
 
-	// Browser cookie storage enforces Path here; the page can read pending state only if the flow cookie is sent to /api/me.
+	// Lose the initial authorization response after D1 creates its flow, so the browser never receives the matching cookie.
+	const dropFirstAuthorizationResponse = async route => {
+		const response = await route.fetch();
+		assert.equal(response.status(), 200);
+		const issuedFlowCookie = response.headers()["set-cookie"]?.split(";")[0]?.split("=")[0];
+		assert.match(issuedFlowCookie || "", /^rk_discord_flow_/);
+		await context.clearCookies({ name: issuedFlowCookie });
+		await route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ error: "synthetic lost authorization response" }) });
+	};
+	await page.route("**/api/me/discord/link", dropFirstAuthorizationResponse);
 	await page.locator("#discord-connect").click();
+	try { await page.waitForFunction(() => document.querySelector("#discord-connect")?.textContent?.includes("Restart")); }
+	catch { throw new Error(`Lost OAuth response did not expose recovery: status=${await page.locator("#discord-account-status").innerText()}, notice=${await page.locator("#notice").innerText()}, cookies=${JSON.stringify((await context.cookies(baseUrl)).map(item => item.name))}, rows=${JSON.stringify(d1("SELECT stage,session_hash FROM discord_link_flows WHERE collaborator_id='browser-member'"))}`); }
+	assert.match(await page.locator("#discord-account-status").innerText(), /confirmation cookie is missing/i);
+	assert.equal(await page.locator("#discord-confirm").isVisible(), false, "a missing flow cookie must not expose pending identity or confirmation");
+	await page.unroute("**/api/me/discord/link", dropFirstAuthorizationResponse);
+	page.once("dialog", dialog => dialog.accept());
+	await page.locator("#discord-connect").click();
+
+	// Browser cookie storage enforces Path here; the page can read pending state only if the flow cookie is sent to /api/me.
 	try { await page.locator("#discord-confirm").waitFor({ state: "visible", timeout: 8000 }); }
 	catch { throw new Error(`Pending Discord flow did not render; notice: ${await page.locator("#notice").innerText().catch(() => "none")}; current URL: ${page.url()}`); }
 	const pendingText = await page.locator("#discord-pending-label").innerText();
@@ -143,6 +163,66 @@ try {
 	await secondTab.locator("#discord-disconnect").click();
 	await secondTab.locator("#discord-connect").waitFor({ state: "visible" });
 
+	// A cookie-matched authorize flow can resume, while a second session cannot recover its URL or identity.
+	const resumeFlowId = randomBytes(24).toString("base64url"), resumeState = randomBytes(32).toString("base64url"), resumeVerifier = randomBytes(32).toString("base64url");
+	await d1(`INSERT INTO discord_link_flows(state_hash,flow_id,stage,collaborator_id,session_hash,origin,code_verifier,expires_at,created_at) VALUES ('${sha256(resumeState)}','${resumeFlowId}','authorize','browser-member','${sha256(session)}','${baseUrl}','${resumeVerifier}',unixepoch()+600,unixepoch())`);
+	await context.addCookies([{ name: `rk_discord_flow_${resumeFlowId}`, value: resumeState, url: baseUrl, httpOnly: true, sameSite: "Lax" }]);
+	await secondTab.goto(`${baseUrl}/?discord-flow=${resumeFlowId}#account`);
+	await secondTab.locator("#discord-continue").waitFor({ state: "visible" });
+
+	// A distinct authenticated session tracks busy/cancel/complete/expiry without receiving pending identity data.
+	const observerContext = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+	await observerContext.addCookies([
+		{ name: "rk_session", value: observerSession, url: baseUrl, httpOnly: true, sameSite: "Lax" },
+		{ name: "rk_csrf", value: observerCsrf, url: baseUrl, httpOnly: true, sameSite: "Lax" },
+	]);
+	const observerPage = await observerContext.newPage();
+	await observerPage.clock.install();
+	await observerPage.goto(`${baseUrl}/#account`);
+	await observerPage.waitForFunction(() => /active in another session/i.test(document.querySelector("#discord-account-status")?.textContent || ""));
+	assert.equal(await observerPage.locator("#discord-connect").isVisible(), false);
+	assert.equal(await observerPage.locator("#discord-cancel").isVisible(), false, "another session cannot cancel the active flow");
+	const isolatedState = await observerPage.evaluate(async ({ flowId, csrfToken }) => {
+		const me = await fetch(`/api/me?discordFlow=${encodeURIComponent(flowId)}`).then(response => response.json());
+		const confirm = await fetch("/api/me/discord/confirm", { method: "POST", headers: { "content-type": "application/json", "x-csrf-token": csrfToken }, body: JSON.stringify({ flowId }) });
+		return { pending: me.discordLinkPending, processing: me.discordLinkProcessing, authorizationUrl: me.discordLinkAuthorizationUrl, otherSessionBusy: me.discordLinkOtherSessionBusy, confirmStatus: confirm.status };
+	}, { flowId: resumeFlowId, csrfToken: observerCsrf });
+	assert.deepEqual(isolatedState, { pending: null, processing: null, authorizationUrl: null, otherSessionBusy: true, confirmStatus: 400 });
+	nextAccount = "a";
+	await secondTab.locator("#discord-continue").click();
+	await secondTab.locator("#discord-confirm").waitFor({ state: "visible" });
+	assert.match(await secondTab.locator("#discord-pending-label").innerText(), /Browser User A/);
+	await secondTab.locator("#discord-cancel").click();
+	await observerPage.locator("#discord-connect").waitFor({ state: "visible" });
+	assert.equal(await observerPage.locator("#discord-account-status").innerText(), "Discord is not connected.", "cancelled flow state clears in the other session without reload");
+
+	nextAccount = "b";
+	await secondTab.locator("#discord-connect").click();
+	await secondTab.locator("#discord-confirm").waitFor({ state: "visible" });
+	await observerPage.clock.fastForward(15000);
+	await observerPage.locator("#discord-refresh").waitFor({ state: "visible" });
+	await observerPage.waitForFunction(() => /active in another session/i.test(document.querySelector("#discord-account-status")?.textContent || ""));
+	await secondTab.locator("#discord-confirm").click();
+	await observerPage.locator("#discord-disconnect").waitFor({ state: "visible" });
+	assert.equal(await observerPage.locator("#discord-pending").isVisible(), false, "a completed link never exposes another session's pending confirmation");
+	assert.match(await observerPage.locator("#discord-account-status").innerText(), /Browser User B/);
+	secondTab.once("dialog", dialog => dialog.accept());
+	await secondTab.locator("#discord-disconnect").click();
+	await observerPage.locator("#discord-connect").waitFor({ state: "visible" });
+
+	nextAccount = "expire-sync";
+	await secondTab.locator("#discord-connect").click();
+	await secondTab.locator("#discord-confirm").waitFor({ state: "visible" });
+	const expiredSyncFlow = new URL(secondTab.url()).searchParams.get("discord-flow");
+	await observerPage.clock.fastForward(15000);
+	await observerPage.locator("#discord-refresh").waitFor({ state: "visible" });
+	await observerPage.waitForFunction(() => /active in another session/i.test(document.querySelector("#discord-account-status")?.textContent || ""));
+	await d1(`UPDATE discord_link_flows SET expires_at=unixepoch()-1 WHERE flow_id='${expiredSyncFlow}'`);
+	await observerPage.locator("#discord-connect").waitFor({ state: "visible" });
+	await secondTab.locator("#discord-connect").waitFor({ state: "visible" });
+	assert.equal(await observerPage.locator("#discord-pending").isVisible(), false);
+	await observerContext.close();
+
 	// Responsive layout and web logout remain usable in the real browser.
 	await secondTab.setViewportSize({ width: 390, height: 844 });
 	assert((await secondTab.evaluate(() => document.documentElement.scrollWidth)) <= 390, "mobile Account page must not overflow horizontally");
@@ -204,6 +284,44 @@ try {
 	assert.equal(await recoveryPage.locator("#discord-account-status").innerText(), "Discord · Recovered User (@recovered-user)");
 	assert.deepEqual(d1("SELECT external_user_id,username FROM external_identities WHERE collaborator_id='browser-recovery-member'"), [{ external_user_id: "112222222222222222", username: "recovered-user" }]);
 	await recoveryContext.close();
+
+	// Bounded active-flow polling stops with an explicit manual check; checking never starts OAuth.
+	const pollFlowId = randomBytes(24).toString("base64url"), pollState = randomBytes(32).toString("base64url");
+	await d1(`INSERT INTO discord_link_flows(state_hash,flow_id,stage,collaborator_id,session_hash,origin,code_verifier,expires_at,created_at) VALUES ('${sha256(pollState)}','${pollFlowId}','exchanging','browser-member','${sha256(observerSession)}','${baseUrl}','synthetic-verifier',unixepoch()+600,unixepoch())`);
+	const pollContext = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+	await pollContext.addCookies([
+		{ name: "rk_session", value: observerSession, url: baseUrl, httpOnly: true, sameSite: "Lax" },
+		{ name: "rk_csrf", value: observerCsrf, url: baseUrl, httpOnly: true, sameSite: "Lax" },
+		{ name: `rk_discord_flow_${pollFlowId}`, value: pollState, url: baseUrl, httpOnly: true, sameSite: "Lax" },
+	]);
+	const pollPage = await pollContext.newPage();
+	await pollPage.clock.install();
+	let pollMeRequests = 0, pollStartRequests = 0;
+	pollPage.on("request", request => {
+		const url = new URL(request.url());
+		if (url.pathname === "/api/me") pollMeRequests++;
+		if (url.pathname === "/api/me/discord/link") pollStartRequests++;
+	});
+	await pollPage.goto(`${baseUrl}/#account`);
+	await pollPage.waitForFunction(() => /linking is underway/i.test(document.querySelector("#discord-account-status")?.textContent || ""));
+	for (const delay of [500, 1000, 2000, 3000, 5000, 8000, 12000]) {
+		const before = pollMeRequests;
+		const checked = pollPage.waitForResponse(response => new URL(response.url()).pathname === "/api/me");
+		await pollPage.clock.fastForward(delay);
+		await checked;
+		assert.equal(pollMeRequests, before + 1, "each bounded polling interval makes one session-state query");
+	}
+	assert.equal(await pollPage.locator("#discord-cancel").isVisible(), true, "the owner retains cancellation while bounded polling is active");
+	await d1(`UPDATE discord_link_flows SET stage='confirm',code_verifier=NULL,external_user_id='133333333333333333',username='late-recovery',display_name='Late Recovery' WHERE flow_id='${pollFlowId}'`);
+	await pollPage.locator("#discord-refresh").click();
+	await pollPage.locator("#discord-confirm").waitFor({ state: "visible" });
+	assert.match(await pollPage.locator("#discord-pending-label").innerText(), /Late Recovery \(@late-recovery\)/);
+	await pollPage.locator("#discord-cancel").click();
+	await pollPage.locator("#discord-connect").waitFor({ state: "visible" });
+	assert.equal(pollStartRequests, 0, "manual status checking must not initiate another OAuth flow");
+	assert(pollMeRequests >= 9, "manual status check runs after the bounded active-flow polling window");
+	await pollContext.close();
+
 	await stopServer(server);
 	server = null;
 	server = await startServer("wrangler.discord-browser-unavailable.jsonc", 8788, false);

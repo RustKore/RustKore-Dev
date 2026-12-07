@@ -13,7 +13,7 @@ let taskDependencyPicker = null;
 const taskDependencyDrafts = new Map();
 const taskDependencyQueries = new Map();
 let newlyIssuedCredential = null;
-let discordRecoveryGeneration = 0, discordConnectRequestActive = false;
+let discordRecoveryGeneration = 0, discordConnectRequestActive = false, discordPollingExhausted = false, discordRefreshActive = false, discordStatusTimer = null, discordIdleChecks = 0;
 
 function notice(message) {
  ui.notice(message, $("#notice"));
@@ -326,17 +326,22 @@ function renderAccount(session) {
  $$('[data-requires-owner]').forEach(tab => { tab.hidden = !isOwner; });
 }
 function renderDiscordAccount(session) {
- const linked = session.discordAccount, pending = session.discordLinkPending, processing = session.discordLinkProcessing, busy = Boolean(session.discordLinkBusy), status = $("#discord-account-status"), connect = $("#discord-connect"), disconnect = $("#discord-disconnect"), confirmation = $("#discord-pending");
+ const linked = session.discordAccount, pending = session.discordLinkPending, processing = session.discordLinkProcessing, busy = Boolean(session.discordLinkBusy), recoveryRequired = Boolean(session.discordLinkRecoveryRequired), otherSessionBusy = Boolean(session.discordLinkOtherSessionBusy), status = $("#discord-account-status"), connect = $("#discord-connect"), refresh = $("#discord-refresh"), disconnect = $("#discord-disconnect"), confirmation = $("#discord-pending");
  const identityLabel = value => value ? (value.displayName && value.displayName !== value.username ? `${value.displayName} (@${value.username})` : `@${value.username}`) : "";
- const activeFlow = pending || processing;
+ const activeFlow = pending || processing, needsManualCheck = busy || recoveryRequired || discordPollingExhausted || (!linked && session.discordLinkAvailable);
  status.textContent = linked ? t("account.discordLinked", { name: identityLabel(linked) })
-  : processing ? t("account.discordProcessing") : busy ? t("account.discordBusy") : t("account.discordNotLinked");
- connect.hidden = Boolean(linked || activeFlow || busy); connect.disabled = !session.discordLinkAvailable || discordConnectRequestActive;
+  : pending ? t("account.discordPending", { identity: identityLabel(pending) })
+  : processing ? t("account.discordProcessing") : recoveryRequired ? t("account.discordRecoveryRequired")
+  : otherSessionBusy ? t("account.discordBusy") : discordPollingExhausted ? t("account.discordPollingPaused") : t("account.discordNotLinked");
+ connect.hidden = Boolean(linked || activeFlow || (busy && !recoveryRequired)); connect.disabled = !session.discordLinkAvailable || discordConnectRequestActive;
+ connect.textContent = t(recoveryRequired ? "account.discordRestart" : "account.discordConnect");
+ refresh.hidden = !needsManualCheck; refresh.disabled = discordRefreshActive;
  disconnect.hidden = !linked; confirmation.hidden = !activeFlow;
  $("#discord-pending-label").textContent = pending ? t("account.discordPending", { identity: identityLabel(pending) }) : processing ? t("account.discordProcessing") : "";
+	$("#discord-continue").hidden = !(processing?.stage === "authorize" && session.discordLinkAuthorizationUrl);
  $("#discord-confirm").hidden = !pending;
- $("#discord-cancel").hidden = !activeFlow;
- if (!session.discordLinkAvailable && !linked && !activeFlow && !busy) status.textContent = t("account.discordUnavailable");
+ $("#discord-cancel").hidden = !(pending || processing);
+ if (!session.discordLinkAvailable && !linked && !activeFlow && !busy && !recoveryRequired) status.textContent = t("account.discordUnavailable");
 }
 function renderPersonalList(selector, values, label, empty, onSelect) {
  const list = $(selector); list.replaceChildren();
@@ -481,6 +486,7 @@ function openPrivacyWorkflow(person) {
 $("#privacy-dialog-close").addEventListener("click",()=>$("#privacy-dialog").close());
 async function loadSession() {
  const recoveryGeneration = ++discordRecoveryGeneration;
+ discordPollingExhausted = false; discordIdleChecks = 0;
  $("#account").dataset.guidanceContextStatus = "loading";
  const discordFlow = new URLSearchParams(location.search).get("discord-flow") || "";
  const context = await ui.getSessionContext({ refresh: true, discordFlow });
@@ -492,7 +498,8 @@ async function loadSession() {
  }
  account = session; csrf = session.csrfToken; $("#login-link").hidden = true; $("#logout-button").hidden = false; $("#account-label").textContent = `@${session.githubLogin}`;
  renderAccount(session);
-	if (session.discordLinkProcessing) pollDiscordSession(recoveryGeneration, 0);
+	if (session.discordLinkBusy || session.discordLinkProcessing) pollDiscordSession(recoveryGeneration, 0);
+	else scheduleDiscordIdleCheck(recoveryGeneration);
 	const discordResult = new URLSearchParams(location.search).get("discord-link");
 	const query = new URLSearchParams(location.search);
 	if (discordResult) {
@@ -509,6 +516,7 @@ async function loadSession() {
 }
 
 const discordRecoveryDelays = [500, 1000, 2000, 3000, 5000, 8000, 12000];
+const discordIdleCheckDelay = 15000;
 function retryDiscordSessionRecovery(generation, attempt) {
  if (attempt >= discordRecoveryDelays.length) return;
  setTimeout(async () => {
@@ -520,8 +528,11 @@ function retryDiscordSessionRecovery(generation, attempt) {
  }, discordRecoveryDelays[attempt]);
 }
 function pollDiscordSession(generation, attempt) {
- if (attempt >= discordRecoveryDelays.length) return;
- setTimeout(async () => {
+	clearTimeout(discordStatusTimer); discordStatusTimer = null;
+	if (attempt === 0) discordIdleChecks = 0;
+	if (attempt >= discordRecoveryDelays.length) { discordPollingExhausted = true; if (account) renderDiscordAccount(account); return; }
+ discordStatusTimer = setTimeout(async () => {
+  discordStatusTimer = null;
   if (generation !== discordRecoveryGeneration) return;
   const context = await ui.getSessionContext({ refresh: true });
   if (generation !== discordRecoveryGeneration) return;
@@ -529,14 +540,54 @@ function pollDiscordSession(generation, attempt) {
    if (context.status === "unavailable") pollDiscordSession(generation, attempt + 1);
    return;
   }
-  account = context.session; csrf = context.session.csrfToken || ""; renderDiscordAccount(context.session);
-  if (context.session.discordLinkProcessing) pollDiscordSession(generation, attempt + 1);
-  else if (!context.session.discordLinkPending && !context.session.discordLinkBusy) {
+  account = context.session; csrf = context.session.csrfToken || ""; discordPollingExhausted = false; renderDiscordAccount(context.session);
+  if (context.session.discordLinkBusy || context.session.discordLinkProcessing) pollDiscordSession(generation, attempt + 1);
+  else {
    const query = new URLSearchParams(location.search); query.delete("discord-flow");
    if (query.toString() !== location.search.replace(/^\?/, "")) history.replaceState(null, "", `${location.pathname}${query.size ? `?${query}` : ""}${location.hash}`);
+   scheduleDiscordIdleCheck(generation);
   }
  }, discordRecoveryDelays[attempt]);
 }
+function scheduleDiscordIdleCheck(generation) {
+	clearTimeout(discordStatusTimer); discordStatusTimer = null;
+	if (!account || document.visibilityState !== "visible") return;
+	if (discordIdleChecks >= 4) { discordPollingExhausted = true; renderDiscordAccount(account); return; }
+	discordStatusTimer = setTimeout(async () => {
+		discordStatusTimer = null;
+		if (generation !== discordRecoveryGeneration || document.visibilityState !== "visible") return;
+		discordIdleChecks++;
+		const context = await ui.getSessionContext({ refresh: true });
+		if (generation !== discordRecoveryGeneration) return;
+		if (context.status === "ready" && context.session?.authenticated) {
+			account = context.session; csrf = context.session.csrfToken || ""; renderDiscordAccount(account);
+			if (account.discordLinkBusy || account.discordLinkProcessing) { discordPollingExhausted = false; pollDiscordSession(generation, 0); return; }
+		}
+		scheduleDiscordIdleCheck(generation);
+	}, discordIdleCheckDelay);
+}
+async function refreshDiscordFlowStatus(restartPolling = true) {
+ if (discordRefreshActive) return;
+ discordRefreshActive = true; discordPollingExhausted = false; discordIdleChecks = 0; discordRecoveryGeneration++;
+ if (account) renderDiscordAccount(account);
+ try {
+  const flowId = new URLSearchParams(location.search).get("discord-flow") || "";
+  const context = await ui.getSessionContext({ refresh: true, discordFlow: flowId });
+  if (context.status !== "ready" || !context.session?.authenticated) throw new Error(t("account.discordCheckFailed"));
+  account = context.session; csrf = context.session.csrfToken || ""; renderDiscordAccount(account);
+  const query = new URLSearchParams(location.search);
+  if (!account.discordLinkBusy && !account.discordLinkPending && !account.discordLinkProcessing) {
+   query.delete("discord-flow");
+   if (query.toString() !== location.search.replace(/^\?/, "")) history.replaceState(null, "", `${location.pathname}${query.size ? `?${query}` : ""}${location.hash}`);
+  }
+  if (restartPolling && (account.discordLinkBusy || account.discordLinkProcessing)) pollDiscordSession(discordRecoveryGeneration, 0);
+	  else scheduleDiscordIdleCheck(discordRecoveryGeneration);
+ } catch { notice(t("account.discordCheckFailed")); discordPollingExhausted = true; }
+ finally { discordRefreshActive = false; if (account) renderDiscordAccount(account); }
+}
+document.addEventListener("visibilitychange", () => {
+	if (document.visibilityState === "visible" && account) void refreshDiscordFlowStatus(true);
+});
 async function refreshDashboard(force = false) {
  try {
   const data = await api("/api/dashboard", force ? { cache: "no-store" } : {}); const next = fingerprint(data);
@@ -655,10 +706,18 @@ $$('[data-copy]').forEach(button => button.addEventListener("click", () => copyT
 $$('[data-copy-target]').forEach(button => button.addEventListener("click", () => copyText($("#" + button.dataset.copyTarget).textContent)));
 $("#discord-connect").addEventListener("click", async () => {
  if (discordConnectRequestActive) return;
+ const restart = Boolean(account?.discordLinkRecoveryRequired);
+ if (restart && !window.confirm(t("account.discordRestartConfirm"))) return;
  discordConnectRequestActive = true; $("#discord-connect").disabled = true;
- try { const result = await api("/api/me/discord/link", { method: "POST", body: "{}" }); location.assign(result.authorizationUrl); }
- catch (error) { notice(error.message || t("account.discordUnavailable")); if (error.code === "discord_flow_in_progress") await loadSession(); }
+ try { const result = await api("/api/me/discord/link", { method: "POST", body: JSON.stringify({ restart }) }); location.assign(result.authorizationUrl); }
+ catch (error) { notice(error.message || t("account.discordUnavailable")); await loadSession(); }
  finally { discordConnectRequestActive = false; if (account) renderDiscordAccount(account); }
+});
+$("#discord-refresh").addEventListener("click", () => refreshDiscordFlowStatus(true));
+$("#discord-continue").addEventListener("click", () => {
+	const url = account?.discordLinkAuthorizationUrl;
+	if (!url || !account?.discordLinkProcessing || account.discordLinkProcessing.stage !== "authorize") return;
+	$("#discord-continue").disabled = true; location.assign(url);
 });
 $("#discord-confirm").addEventListener("click", async () => {
  const button = $("#discord-confirm"), flowId = account?.discordLinkPending?.flowId; if (!flowId || button.disabled) return;
