@@ -12,6 +12,8 @@ const baseUrl = "http://127.0.0.1:8787";
 const stateDir = await mkdtemp(join(tmpdir(), "rustkore-discord-browser-"));
 const session = `browser-session-${randomBytes(18).toString("hex")}`;
 const csrf = `browser-csrf-${randomBytes(18).toString("hex")}`;
+const recoverySession = `browser-recovery-session-${randomBytes(18).toString("hex")}`;
+const recoveryCsrf = `browser-recovery-csrf-${randomBytes(18).toString("hex")}`;
 const unavailableSession = `browser-session-${randomBytes(18).toString("hex")}`;
 const unavailableCsrf = `browser-csrf-${randomBytes(18).toString("hex")}`;
 const sha256 = value => createHash("sha256").update(value).digest("hex");
@@ -47,7 +49,7 @@ let server, browser;
 try {
 	run(["d1", "migrations", "apply", "rustkore-discord-browser-test", "--local", "--force", "--config", "wrangler.discord-browser.jsonc", "--persist-to", stateDir]);
 	const seedPath = join(stateDir, "seed.sql");
-	await writeFile(seedPath, `INSERT INTO collaborators(id,name,github_user_id,github_login,created_at) VALUES ('browser-member','Browser Member',991122,'browser-member',unixepoch());\nINSERT INTO web_sessions(session_hash,csrf_hash,collaborator_id,expires_at,created_at) VALUES ('${sha256(session)}','${sha256(csrf)}','browser-member',unixepoch()+3600,unixepoch()),('${sha256(unavailableSession)}','${sha256(unavailableCsrf)}','browser-member',unixepoch()+3600,unixepoch());\n`);
+	await writeFile(seedPath, `INSERT INTO collaborators(id,name,github_user_id,github_login,created_at) VALUES ('browser-member','Browser Member',991122,'browser-member',unixepoch()),('browser-recovery-member','Browser Recovery Member',991123,'browser-recovery-member',unixepoch());\nINSERT INTO web_sessions(session_hash,csrf_hash,collaborator_id,expires_at,created_at) VALUES ('${sha256(session)}','${sha256(csrf)}','browser-member',unixepoch()+3600,unixepoch()),('${sha256(unavailableSession)}','${sha256(unavailableCsrf)}','browser-member',unixepoch()+3600,unixepoch()),('${sha256(recoverySession)}','${sha256(recoveryCsrf)}','browser-recovery-member',unixepoch()+3600,unixepoch());\n`);
 	run(["d1", "execute", "rustkore-discord-browser-test", "--local", "--file", seedPath, "--config", "wrangler.discord-browser.jsonc", "--persist-to", stateDir]);
 	server = await startServer("wrangler.discord-browser.jsonc", 8787, true);
 	browser = await chromium.launch({ headless: true });
@@ -121,7 +123,7 @@ try {
 	assert.equal((await context.cookies(baseUrl)).some(item => item.name.startsWith("rk_discord_flow_")), false);
 	assert.deepEqual(d1("SELECT COUNT(*) AS count FROM external_identities WHERE collaborator_id='browser-member'"), [{ count: 0 }]);
 
-	// A second tab gets a new flow ID and cookie. The old pending UI cannot confirm the replacement identity.
+	// A second tab recovers the same session-bound flow and cannot start another authorization.
 	await page.selectOption("#language-select", "en");
 	nextAccount = "a";
 	await page.locator("#discord-connect").click();
@@ -129,16 +131,17 @@ try {
 	const firstTab = page;
 	const secondTab = await context.newPage();
 	await secondTab.goto(`${baseUrl}/#account`);
-	await secondTab.locator("#discord-connect").waitFor({ state: "visible" });
-	nextAccount = "b";
-	await secondTab.locator("#discord-connect").click();
 	await secondTab.locator("#discord-confirm").waitFor({ state: "visible" });
-	assert.match(await secondTab.locator("#discord-pending-label").innerText(), /Browser User B \(@browser-user-b\)/);
-	const staleConfirmResponse = firstTab.waitForResponse(response => response.url().includes("/api/me/discord/confirm"));
-	await firstTab.locator("#discord-confirm").click();
-	assert.equal((await staleConfirmResponse).status(), 400);
-	await firstTab.waitForFunction(() => /confirmation is no longer current/i.test(document.querySelector("#notice")?.textContent ?? ""));
-	assert.deepEqual(d1("SELECT COUNT(*) AS count FROM external_identities WHERE collaborator_id='browser-member'"), [{ count: 0 }]);
+	assert.match(await secondTab.locator("#discord-pending-label").innerText(), /Browser User A \(@browser-user-a\)/);
+	assert.equal(await secondTab.locator("#discord-connect").isVisible(), false, "a second tab must not start a replacement authorization");
+	assert.equal(lastAuthorize.searchParams.get("scope"), "identify", "the second tab must reuse the existing OAuth flow");
+	await secondTab.locator("#discord-confirm").click();
+	await secondTab.locator("#discord-disconnect").waitFor({ state: "visible" });
+	assert.equal(await secondTab.locator("#discord-account-status").innerText(), "Discord · Browser User A (@browser-user-a)");
+	assert.deepEqual(d1("SELECT external_user_id,username FROM external_identities WHERE collaborator_id='browser-member'"), [{ external_user_id: "111111111111111111", username: "browser-user-a" }]);
+	secondTab.once("dialog", dialog => dialog.accept());
+	await secondTab.locator("#discord-disconnect").click();
+	await secondTab.locator("#discord-connect").waitFor({ state: "visible" });
 
 	// Responsive layout and web logout remain usable in the real browser.
 	await secondTab.setViewportSize({ width: 390, height: 844 });
@@ -151,6 +154,56 @@ try {
 	assert.equal(await secondTab.locator("#login-link").getAttribute("href"), "/auth/github");
 	assert.equal((await context.cookies(baseUrl)).some(item => item.name === "rk_session"), false, "web logout must clear only the web session");
 	assert.equal((await context.cookies(baseUrl)).some(item => item.name.startsWith("rk_discord_flow_")), false, "web logout must also clear this session's pending flow cookies");
+
+	// A duplicate callback during exchange stays recoverable if the URL parameter is lost,
+	// the original operation completes, and the first refreshed session requests fail temporarily.
+	const recoveryFlowId = randomBytes(24).toString("base64url"), recoveryState = randomBytes(32).toString("base64url");
+	await d1(`INSERT INTO discord_link_flows(state_hash,flow_id,stage,collaborator_id,session_hash,origin,code_verifier,expires_at,created_at) VALUES ('${sha256(recoveryState)}','${recoveryFlowId}','exchanging','browser-recovery-member','${sha256(recoverySession)}','${baseUrl}','synthetic-verifier',unixepoch()+600,unixepoch())`);
+	const recoveryContext = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
+	await recoveryContext.addCookies([
+		{ name: "rk_session", value: recoverySession, url: baseUrl, httpOnly: true, sameSite: "Lax" },
+		{ name: "rk_csrf", value: recoveryCsrf, url: baseUrl, httpOnly: true, sameSite: "Lax" },
+		{ name: `rk_discord_flow_${recoveryFlowId}`, value: recoveryState, url: baseUrl, httpOnly: true, sameSite: "Lax" },
+	]);
+	const recoveryPage = await recoveryContext.newPage();
+	let failedSessionRequests = 0;
+	await recoveryPage.route("**/api/me*", async route => {
+		if (failedSessionRequests > 0) {
+			failedSessionRequests--;
+			await route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ error: "temporary fixture failure" }) });
+			return;
+		}
+		await route.continue();
+	});
+	const firstSessionResponse = recoveryPage.waitForResponse(response => new URL(response.url()).pathname === "/api/me");
+	const duplicateCallback = new URL("/auth/discord/callback", baseUrl);
+	duplicateCallback.searchParams.set("code", "duplicate-callback");
+	duplicateCallback.searchParams.set("state", recoveryState);
+	duplicateCallback.searchParams.set("iss", "https://discord.com");
+	await recoveryPage.goto(duplicateCallback.toString());
+	const initialSession = await firstSessionResponse;
+	assert.equal(initialSession.status(), 200);
+	assert.deepEqual((await initialSession.json()).discordLinkProcessing, { flowId: recoveryFlowId, stage: "exchanging" });
+	await recoveryPage.locator("#discord-pending").waitFor({ state: "visible" });
+	assert.match(await recoveryPage.locator("#discord-account-status").innerText(), /Discord linking is underway/i);
+	assert.equal(await recoveryPage.locator("#discord-confirm").isVisible(), false);
+	assert.equal(await recoveryPage.locator("#discord-connect").isVisible(), false);
+	assert.match(new URL(recoveryPage.url()).search, new RegExp(`discord-flow=${recoveryFlowId}`));
+	await d1(`UPDATE discord_link_flows SET stage='confirm',code_verifier=NULL,external_user_id='112222222222222222',username='recovered-user',display_name='Recovered User',avatar_hash=NULL WHERE flow_id='${recoveryFlowId}' AND stage='exchanging'`);
+	await recoveryPage.evaluate(() => {
+		const url = new URL(location.href); url.searchParams.delete("discord-flow"); history.replaceState(null, "", url.toString());
+	});
+	failedSessionRequests = 2;
+	await recoveryPage.reload();
+	await recoveryPage.locator("#discord-confirm").waitFor({ state: "visible" });
+	assert.equal(failedSessionRequests, 0, "temporary session request failures are retried while the flow is recoverable");
+	assert.match(await recoveryPage.locator("#discord-pending-label").innerText(), /Recovered User \(@recovered-user\)/);
+	assert.equal(new URL(recoveryPage.url()).searchParams.has("discord-flow"), false, "the flow is recovered from the session cookie after the URL ID is lost");
+	await recoveryPage.locator("#discord-confirm").click();
+	await recoveryPage.locator("#discord-disconnect").waitFor({ state: "visible" });
+	assert.equal(await recoveryPage.locator("#discord-account-status").innerText(), "Discord · Recovered User (@recovered-user)");
+	assert.deepEqual(d1("SELECT external_user_id,username FROM external_identities WHERE collaborator_id='browser-recovery-member'"), [{ external_user_id: "112222222222222222", username: "recovered-user" }]);
+	await recoveryContext.close();
 	await stopServer(server);
 	server = null;
 	server = await startServer("wrangler.discord-browser-unavailable.jsonc", 8788, false);
