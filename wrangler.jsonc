@@ -14,6 +14,7 @@
 	],
 	"triggers": { "crons": ["*/5 * * * *"] },
 	"vars": {
+		"PRIVACY_TREATMENT_ENABLED": "false",
 		"GITHUB_OAUTH_CLIENT_ID": "Ov23ligWeQeA1W2oSAsI",
 		"GITHUB_OAUTH_CALLBACK_URL": "https://rustkore.dev/auth/callback",
 		"DISCORD_OAUTH_CLIENT_ID": "1578814293993066649",
