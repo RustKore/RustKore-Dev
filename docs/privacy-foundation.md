@@ -165,15 +165,15 @@ Existing tests substantiate unlink cancellation and stale callback safety: `disc
 
 | ID | Decision | Alternatives / question | Technical recommendation | Why reserved | Blocks definitive Privacy Policy? |
 |---|---|---|---|---|---|
-| L1 | Controller identity | Individual, organization or other legally determined controller | Identify and approve the responsible legal entity/person before publication | Not inferable from code | Yes |
-| L2 | Request owner and contact process | Owner-only; named delegate; independent reviewer | Follow the P4 single-operator runbook and record minimum case evidence in a restricted operational record | The one current Core Team member handles requests through the confirmed institutional email | Operationally addressed; legal identity/contact requirements remain under L1 |
-| L3 | Legal bases and purposes | Determine basis per processing category | Map purposes in inventory, then obtain legal review for bases | Technical purpose strings are not legal bases | Yes |
-| L4 | Retention and exceptions | Per-category schedule, justified exceptions, provider windows | Approve durations and deletion/backup behavior for every category | No durations are assumed by code | Yes |
-| L5 | Discord processing | Scope of identity data, unlink effects, logs/backups and provider obligations | Keep data use limited to linking; do not claim complete deletion from unlink alone | Portal and production configuration not verified | Yes for accurate Discord statements |
-| L6 | Logs, backups and international transfers | Provider plans/configuration and transfer arrangements | Verify actual Cloudflare/email/GitHub/Discord settings and document them | Environment-specific | Yes |
-| L7 | Legal document approval and effective date | Approve revised content and date | Leave effective date unset until approval | Requires project/legal approval | Yes |
+| L1 | Controller identity | Individual, organization or other legally determined controller | Use the operator-approved natural-person controller identification in the Privacy Policy only | This is the approved institutional decision; it does not assert a separate legal entity | No for approved Version 1.0 |
+| L2 | Request owner and contact process | Owner-only; named delegate; independent reviewer | Follow the P4 single-operator runbook and record minimum case evidence in a restricted operational record | The one current Core Team member handles requests through the confirmed institutional email | No for approved publication; exceptional cases remain case-specific |
+| L3 | Legal bases and purposes | Determine basis per processing category | Use the purposes and selected bases stated in the approved Privacy Policy | The text is not a legal opinion or compliance certification | No for approved Version 1.0 |
+| L4 | Retention and exceptions | Per-category schedule, justified exceptions, provider windows | Publish the approved 180-day security-evidence and 12-month request-evidence review points as reviews, not automatic deletion periods | Category-specific necessity and provider limits remain bounded as described in the Policy | No for approved publication |
+| L5 | Discord processing | Scope of identity data, unlink effects, logs/backups and provider obligations | Use the source-backed, limited Discord description; do not claim unlink erases provider copies | Prior operator-reported portal settings are distinguished from source behavior | No for approved Version 1.0 |
+| L6 | Logs, backups and international transfers | Provider plans/configuration and transfer arrangements | Keep the adopted art. 33(IX) + art. 7(V) transfer basis limited to necessary user-requested contractual/preliminary flows; describe provider scope and safeguards without a blanket claim | Not every flow is declared regularized; documented limitations remain in the approved Policy | No for technical publication |
+| L7 | Legal document approval and effective date | Approve revised content and date | Version 1.0 approved; effective date December 6, 2026 (Brasília time), subject to adjustment before deployment if the publication date changes | Operator authorized publication; this table records status | No for approved publication |
 
-No legal basis, retention period, controller, certification, processing location, anonymization guarantee or compliance status is determined by this document.
+The approved Privacy Policy states the selected purposes, bases, controller and review periods. This proposal is not a legal opinion or compliance certification and does not state that every transfer is regularized.
 
 ## 8. Incremental milestones
 
