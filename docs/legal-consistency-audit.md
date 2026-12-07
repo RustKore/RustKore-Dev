@@ -57,10 +57,10 @@ For ordinary non-sensitive processing, the Privacy Policy adopts legitimate inte
 
 For an international transfer strictly necessary to perform the user-requested contractual relationship or preliminary steps, the Privacy Policy applies article 33(IX) combined with article 7(V), only where the statutory requirements are met. Do not extend this basis to other purposes, recipients or data not necessary to the requested service. The Cloudflare DPA description is factual: purpose and written-instruction limits, no advertising use, security/confidentiality, breach notice, rights assistance and subprocessor obligations. This does not claim Brazilian standard clauses are incorporated or that every flow is legally regularized. These are human-approved drafting directions, not a legal opinion or compliance certification. See official [LGPD](https://www.planalto.gov.br/ccivil_03/_ato2015-2018/2018/lei/l13709compilado.htm), [ANPD Resolution 19/2024](https://www.gov.br/anpd/pt-br/acesso-a-informacao/institucional/atos-normativos/regulamentacoes_anpd/resolucao-cd-anpd-no-19-de-23-de-agosto-de-2024), and [Cloudflare DPA](https://www.cloudflare.com/cloudflare-customer-dpa/).
 
-## Remaining human approval
+## Publication and separate authorization status
 
-1. **Final text and effective date.** Approve both language versions and set the effective date. Controller identity and the drafting approach for strictly necessary, user-requested contractual transfers have been decided. No effective date is assigned.
-2. **Real-data use.** Any approval to enable irreversible treatment on real data remains separate from this technical PR and its merge.
+1. **Publication.** Both language versions and the effective date of December 6, 2026 (Brasília time) are approved. The production pages await the authorized merge/deploy sequence; if publication moves to another Brasília date, update the four public metadata fields before deployment.
+2. **Real-data use.** Authorization to enable irreversible treatment on real data remains separate; the feature stays disabled by default. This does not block publication of the legal pages.
 
 This audit records evidence and proposals only. It is not a legal opinion, production attestation or statement of LGPD/Discord compliance.
 

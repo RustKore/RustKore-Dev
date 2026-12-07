@@ -10,11 +10,11 @@ const legalEnv = { rustkore_db: noDatabase, ASSETS: assets } as any;
 
 describe("public legal documents", () => {
 	it.each([
-		["/terms", "Terms of Service", "lang=\"en\""],
-		["/terms?lang=pt-BR", "Termos de Serviço", "lang=\"pt-BR\""],
-		["/privacy", "Privacy Policy", "lang=\"en\""],
-		["/privacy?lang=pt-BR", "Política de Privacidade", "lang=\"pt-BR\""],
-	])("serves %s without authentication or D1", async (path, title, htmlLang) => {
+		["/terms", "Terms of Service", "lang=\"en\"", "December 6, 2026"],
+		["/terms?lang=pt-BR", "Termos de Serviço", "lang=\"pt-BR\"", "6 de dezembro de 2026"],
+		["/privacy", "Privacy Policy", "lang=\"en\"", "December 6, 2026"],
+		["/privacy?lang=pt-BR", "Política de Privacidade", "lang=\"pt-BR\"", "6 de dezembro de 2026"],
+	])("serves %s without authentication or D1", async (path, title, htmlLang, effectiveDate) => {
 		const response = await worker.fetch(new Request(`https://rustkore.test${path}`), legalEnv);
 		const html = await response.text();
 		expect(response.status).toBe(200);
@@ -24,6 +24,9 @@ describe("public legal documents", () => {
 		expect(response.headers.get("location")).toBeNull();
 		expect(html).toContain(`<html ${htmlLang}>`);
 		expect(html).toContain(`<h1>${title}</h1>`);
+		expect(html).toContain(effectiveDate);
+		expect(html).not.toContain("Not yet in effect");
+		expect(html).not.toContain("Documento ainda não vigente");
 		expect(html).toContain('rel="canonical"');
 		expect(html).toContain('href="/controls.css"');
 		expect(html).toContain('class="language-icon" aria-hidden="true"');
