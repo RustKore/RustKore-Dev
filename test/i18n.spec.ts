@@ -76,6 +76,15 @@ describe("interface translations", () => {
     expect(api.locale).toBe("pt-BR");
   });
 
+  it("keeps privacy case-record guidance aligned in both locales and excludes plan fingerprints", () => {
+    const { api } = loadI18n();
+    expect(api.t("privacy.manualRecordHelp")).toContain("Do not record plan fingerprints");
+    expect(api.t("privacy.manualRecordHelp")).not.toContain("plan fingerprint,");
+    api.setLocale("pt-BR");
+    expect(api.t("privacy.manualRecordHelp")).toContain("Não registre fingerprints de planos");
+    expect(api.t("privacy.manualRecordHelp")).not.toContain("fingerprint do plano");
+  });
+
   it("translates administrative controls and Architecture decision actions", () => {
     const { api } = loadI18n();
     api.setLocale("pt-BR");
