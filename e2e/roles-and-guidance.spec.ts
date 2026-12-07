@@ -206,6 +206,58 @@ test("Roadmap search and Architecture C1/C2/C3 navigation retain real catalog da
 	await expect(page.locator("#search-results")).toBeVisible();
 });
 
+test("Roadmap preserves the latest search entered while initialization APIs are pending", async ({ page }) => {
+	let releaseSession!: () => void, releaseRoadmap!: () => void;
+	let sessionStarted!: () => void, roadmapStarted!: () => void;
+	const sessionGate = new Promise<void>((resolve) => { releaseSession = resolve; });
+	const roadmapGate = new Promise<void>((resolve) => { releaseRoadmap = resolve; });
+	const sessionRequest = new Promise<void>((resolve) => { sessionStarted = resolve; });
+	const roadmapRequest = new Promise<void>((resolve) => { roadmapStarted = resolve; });
+	let firstCatalogPages = 0;
+	await page.clock.install();
+	await page.addInitScript(() => {
+		const original = Element.prototype.replaceChildren;
+		Object.defineProperty(window, "__roadmapSearchRenderCount", { value: 0, writable: true });
+		Element.prototype.replaceChildren = function (...nodes) {
+			if (this.id === "roadmap-search-list") {
+				const target = window as unknown as { __roadmapSearchRenderCount: number };
+				target.__roadmapSearchRenderCount += 1;
+			}
+			return original.apply(this, nodes);
+		};
+	});
+	await page.route((url) => url.pathname === "/api/me", async (route) => {
+		sessionStarted();
+		await sessionGate;
+		await route.continue();
+	});
+	await page.route((url) => url.pathname === "/api/roadmap", async (route) => {
+		roadmapStarted();
+		await roadmapGate;
+		await route.continue();
+	});
+	page.on("request", (request) => {
+		const url = new URL(request.url());
+		if (url.pathname === "/api/roadmap/features" && url.searchParams.get("limit") === "100" && !url.searchParams.has("cursor")) firstCatalogPages += 1;
+	});
+
+	await page.goto("/roadmap.html");
+	await sessionRequest;
+	const search = page.locator("#roadmap-search");
+	await search.fill("cred");
+	await page.clock.fastForward(250);
+	releaseSession();
+	await roadmapRequest;
+	await search.fill("credential");
+	await page.clock.fastForward(250);
+	releaseRoadmap();
+
+	await expect(page.locator("#roadmap-search-status")).toContainText(/matching|result/i);
+	await expect(page.locator("#roadmap-search-list li").first()).toBeVisible();
+	expect(firstCatalogPages).toBe(1);
+	expect(await page.evaluate(() => (window as unknown as { __roadmapSearchRenderCount: number }).__roadmapSearchRenderCount)).toBe(1);
+});
+
 test("Architecture proposal moves from private draft through independent approval, application, history, and linked task", async ({ page }) => {
 	test.setTimeout(30_000);
 	await useFixtureSession(page, "COLLAB_ARCH");

@@ -8,7 +8,7 @@ const ui = window.RustKoreUI, i18n = window.RustKoreI18n, t = (key, values) => i
 const publicText = (kind, item, field) => translatePublicContent(kind, item.id, field, item[field], i18n.locale);
 const stateName = (state) => state === "complete" || state === "current" ? t(state === "complete" ? "roadmap.complete" : "roadmap.inProgress") : i18n.status(state);
 const stateOrder = ["planned", "developing", "testing", "verified"];
-let roadmap = null, categories = [], featureCursor = null, expandedCell = null, expandedFeatures = [], canMaintain = false, canRelease = false, csrf = "", historyCursor = null, activeAcceptanceCriterion = null, acceptanceBaseline = null, searchCursor = null, searchTimer = null, searchGeneration = 0;
+let roadmap = null, categories = [], featureCursor = null, expandedCell = null, expandedFeatures = [], canMaintain = false, canRelease = false, csrf = "", historyCursor = null, activeAcceptanceCriterion = null, acceptanceBaseline = null, searchCursor = null, searchTimer = null, searchGeneration = 0, roadmapReady = false, pendingSearch = false;
 const query = new URLSearchParams(location.search), localHost = ["localhost", "127.0.0.1", "::1"].includes(location.hostname);
 let scenario = localHost && query.get("scenario") === "demo" ? "demo" : "actual";
 const featureCatalog = createFeatureCatalogLoader(async (requestedScenario) => {
@@ -375,13 +375,38 @@ async function searchFeatures(append = false, focusId = null) {
 	} catch (error) { if (generation !== searchGeneration) return; status.textContent = t("roadmap.searchError", { error: error.message }); $("#roadmap-search-more").hidden = true; }
 }
 
+function searchWhenReady() {
+	if (!roadmapReady) { pendingSearch = Boolean($("#roadmap-search").value.trim()); return; }
+	pendingSearch = false;
+	void searchFeatures(false);
+}
+
+function finishRoadmapInitialization() {
+	roadmapReady = true;
+	if (!pendingSearch) return;
+	pendingSearch = false;
+	clearTimeout(searchTimer); searchTimer = null;
+	if ($("#roadmap-search").value.trim()) void searchFeatures(false);
+}
+
+function bindEarlySearchEvents() {
+	const input = $("#roadmap-search");
+	input.addEventListener("input", () => {
+		clearTimeout(searchTimer);
+		searchTimer = setTimeout(() => { searchTimer = null; searchWhenReady(); }, 220);
+	});
+	input.addEventListener("keydown", (event) => {
+		if (event.key === "Enter") { event.preventDefault(); clearTimeout(searchTimer); searchTimer = null; searchWhenReady(); }
+	});
+}
+
 function handleFeatureHash() {
 	const match = /^#feature\/(.+)$/.exec(location.hash);
 	if (!match) return;
 	let id; try { id = decodeURIComponent(match[1]); } catch { return; }
 	if (expandedFeatures.some((feature) => feature.id === id)) { requestAnimationFrame(() => document.getElementById(`feature-${CSS.escape(id)}`)?.scrollIntoView({ block: "start" })); return; }
 	const input = $("#roadmap-search"); if (!input) return;
-	input.value = id;
+	input.value = id; pendingSearch = false; clearTimeout(searchTimer); searchTimer = null;
 	searchFeatures(false, id);
 }
 
@@ -485,6 +510,7 @@ async function refresh() {
 }
 
 async function init() {
+	bindEarlySearchEvents();
 	try {
 		if (localHost) {
 			$("#scenario-switch").hidden = false;
@@ -497,8 +523,6 @@ async function init() {
 		window.selectedMilestoneIndex = Math.max(0, roadmap.milestones.findIndex((milestone) => milestone.status === "planned"));
 		updateFilterOptions(); renderHeroContent(); renderMilestones(); renderAcceptance(); renderTable(); handleFeatureHash();
 		["#filter-category", "#filter-milestone", "#filter-state"].forEach((selector) => $(selector).addEventListener("change", () => { expandedCell = null; expandedFeatures = []; featureCursor = null; renderTable(); if ($("#roadmap-search").value.trim()) searchFeatures(false); }));
-		$("#roadmap-search").addEventListener("input", () => { clearTimeout(searchTimer); searchTimer = setTimeout(() => searchFeatures(false), 220); });
-		$("#roadmap-search").addEventListener("keydown", (event) => { if (event.key === "Enter") { event.preventDefault(); clearTimeout(searchTimer); searchFeatures(false); } });
 		$("#roadmap-search-more").addEventListener("click", () => searchFeatures(true));
 		window.addEventListener("hashchange", handleFeatureHash);
 		window.addEventListener("rustkore:languagechange", () => ui.preserveFormState(async () => { renderHeroContent(); renderMilestones(); renderAcceptance(); renderTable(); if (roadmap) updateFilterOptions(); if ($("#roadmap-search").value.trim()) await searchFeatures(false); }));
@@ -509,8 +533,10 @@ async function init() {
 		$("#acceptance-editor-form").addEventListener("submit", submitAcceptanceEditor);
 		$("#clear-roadmap-filters").addEventListener("click", () => { ["#filter-category", "#filter-milestone", "#filter-state"].forEach((selector) => { $(selector).value = ""; }); expandedCell = null; expandedFeatures = []; featureCursor = null; renderTable(); if ($("#roadmap-search").value.trim()) searchFeatures(false); });
 		$("#load-roadmap-history").addEventListener("click", () => loadHistory(false)); $("#roadmap-history-more").addEventListener("click", () => loadHistory(true));
+		finishRoadmapInitialization();
 	} catch (error) {
 		$("#coverage-body").replaceChildren(); const row = node("tr"), cell = node("td", "", t("roadmap.loadError", { error: error.message })); cell.colSpan = 7; row.append(cell); $("#coverage-body").append(row);
+		finishRoadmapInitialization();
 	}
 }
 

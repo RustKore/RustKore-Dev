@@ -59,7 +59,7 @@ For an international transfer strictly necessary to perform the user-requested c
 
 ## Publication and separate authorization status
 
-1. **Publication.** Both language versions and the effective date of December 6, 2026 (Brasília time) are approved. The production pages await the authorized merge/deploy sequence; if publication moves to another Brasília date, update the four public metadata fields before deployment.
+1. **Publication.** Both language versions and the effective date of December 7, 2026 (Brasília time) are approved. The production pages await the authorized merge/deploy sequence; if publication moves to another Brasília date, update the four public metadata fields before deployment.
 2. **Real-data use.** Authorization to enable irreversible treatment on real data remains separate; the feature stays disabled by default. This does not block publication of the legal pages.
 
 This audit records evidence and proposals only. It is not a legal opinion, production attestation or statement of LGPD/Discord compliance.

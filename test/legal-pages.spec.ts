@@ -10,10 +10,10 @@ const legalEnv = { rustkore_db: noDatabase, ASSETS: assets } as any;
 
 describe("public legal documents", () => {
 	it.each([
-		["/terms", "Terms of Service", "lang=\"en\"", "December 6, 2026"],
-		["/terms?lang=pt-BR", "Termos de Serviço", "lang=\"pt-BR\"", "6 de dezembro de 2026"],
-		["/privacy", "Privacy Policy", "lang=\"en\"", "December 6, 2026"],
-		["/privacy?lang=pt-BR", "Política de Privacidade", "lang=\"pt-BR\"", "6 de dezembro de 2026"],
+		["/terms", "Terms of Service", "lang=\"en\"", "December 7, 2026"],
+		["/terms?lang=pt-BR", "Termos de Serviço", "lang=\"pt-BR\"", "7 de dezembro de 2026"],
+		["/privacy", "Privacy Policy", "lang=\"en\"", "December 7, 2026"],
+		["/privacy?lang=pt-BR", "Política de Privacidade", "lang=\"pt-BR\"", "7 de dezembro de 2026"],
 	])("serves %s without authentication or D1", async (path, title, htmlLang, effectiveDate) => {
 		const response = await worker.fetch(new Request(`https://rustkore.test${path}`), legalEnv);
 		const html = await response.text();
