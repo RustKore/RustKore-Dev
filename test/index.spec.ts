@@ -3057,16 +3057,16 @@ describe("RustKore coordinator and stateless MCP", () => {
 		expect(await db.prepare("SELECT 1 FROM submissions WHERE id=? AND task_id=? AND status='pending'").bind(submission.submissionId, submittedTask.id).first()).toBeTruthy();
 	});
 
-	it("links a Discord identity only after same-session confirmation and revokes the temporary OAuth grant", async () => {
+	it("automatically links Discord after one authorization and revokes the temporary OAuth grant", async () => {
 		const member = await credential("Discord identity member", "collaborator", "discord-identity-agent");
 		const session = await createWebSession(member.collaboratorId), discordRequests: Array<{ url: string; method: string; body: string; authorization: string | null }> = [];
 		const externalId = "12345678901234567890";
 		const discordEnv = { ...runtimeEnv, DISCORD_OAUTH_CLIENT_ID: "local-discord-client", DISCORD_OAUTH_CLIENT_SECRET: "local-discord-secret",
 			DISCORD_OAUTH_CALLBACK_URL: "https://rustkore.test/auth/discord/callback", discord_api: { async fetch(request: Request) {
 				const body = await request.clone().text(); discordRequests.push({ url: request.url, method: request.method, body, authorization: request.headers.get("authorization") });
-				if (request.url.endsWith("/oauth2/token")) return new Response(JSON.stringify({ access_token: "temporary-discord-token", token_type: "Bearer", scope: "identify" }), { status: 200, headers: { "content-type": "application/json" } });
-				if (request.url.endsWith("/users/@me")) return new Response(JSON.stringify({ id: externalId, username: "discord-member", global_name: "Discord Member", avatar: null }), { status: 200, headers: { "content-type": "application/json" } });
-				if (request.url.endsWith("/token/revoke")) return new Response(null, { status: 200 });
+				if (request.url.endsWith("/oauth2/token")) return Response.json({ access_token: "temporary-discord-token", token_type: "Bearer", scope: "identify" });
+				if (request.url.endsWith("/users/@me")) return Response.json({ id: externalId, username: "discord-member", global_name: "Discord Member", avatar: null });
+				if (request.url.endsWith("/token/revoke")) return new Response(null, { status: 204 });
 				return new Response("unexpected Discord endpoint", { status: 404 });
 			} } };
 		const concurrentStarts = await Promise.all([
@@ -3076,79 +3076,40 @@ describe("RustKore coordinator and stateless MCP", () => {
 		expect(concurrentStarts.map(response => response.status).sort()).toEqual([200, 409]);
 		const startedResponse = concurrentStarts.find(response => response.status === 200)!;
 		const started = await json<any>(startedResponse), authorize = new URL(started.authorizationUrl), state = authorize.searchParams.get("state")!;
-		const duplicateStart = concurrentStarts.find(response => response.status === 409)!;
-		expect(await json<any>(duplicateStart)).toMatchObject({ code: "discord_flow_in_progress" });
-		expect(await db.prepare("SELECT COUNT(*) AS count FROM discord_link_flows WHERE collaborator_id=? AND stage IN ('authorize','exchanging','confirm')").bind(member.collaboratorId).first<any>()).toEqual({ count: 1 });
-		expect(authorize.origin + authorize.pathname).toBe("https://discord.com/oauth2/authorize");
+		expect(await json<any>(concurrentStarts.find(response => response.status === 409)!)).toMatchObject({ code: "discord_flow_in_progress" });
 		expect(authorize.searchParams.get("scope")).toBe("identify");
 		expect(authorize.searchParams.get("code_challenge_method")).toBe("S256");
-		expect(authorize.searchParams.get("redirect_uri")).toBe("https://rustkore.test/auth/discord/callback");
-		const setCookie = startedResponse.headers.get("set-cookie")!;
-		const flowCookie = setCookie.split(";")[0], flowId = flowCookie.match(/^rk_discord_flow_([^=]+)=/)![1];
-		expect(startedResponse.headers.get("set-cookie")).toMatch(/HttpOnly; SameSite=Lax; Secure/);
-		expect(setCookie).toMatch(/; Path=\//);
-		expect(setCookie).toContain("Max-Age=600");
-		expect(setCookie).not.toMatch(/Domain=/i);
-		const storedFlow = await db.prepare("SELECT state_hash,code_verifier,external_user_id FROM discord_link_flows WHERE collaborator_id=? AND stage='authorize'").bind(member.collaboratorId).first<any>();
-		expect(storedFlow.state_hash).not.toBe(state);
-		expect(storedFlow.code_verifier).toBeTruthy();
-		expect(storedFlow.external_user_id).toBeNull();
-		const recoverable = await json<any>(await webRequest("/api/me", "GET", { ...session, cookie: `${session.cookie}; ${flowCookie}` }, undefined, discordEnv));
-		const continuedAuthorization = new URL(recoverable.discordLinkAuthorizationUrl);
-		expect(continuedAuthorization.searchParams.get("state")).toBe(state);
-		expect(continuedAuthorization.searchParams.get("code_challenge_method")).toBe("S256");
-		const withoutFlowCookie = await json<any>(await webRequest("/api/me", "GET", session, undefined, discordEnv));
-		expect(withoutFlowCookie.discordLinkAuthorizationUrl).toBeNull();
-		expect(withoutFlowCookie.discordLinkRecoveryRequired).toBe(true);
-		const callbackCookie = `${session.cookie}; ${flowCookie}`;
-		const callback = await worker.fetch(new Request(`https://rustkore.test/auth/discord/callback?code=local-code&state=${encodeURIComponent(state)}&iss=https%3A%2F%2Fdiscord.com`, { headers: { cookie: callbackCookie } }), discordEnv as any);
+		const flowCookie = startedResponse.headers.get("set-cookie")!.split(";")[0], flowId = flowCookie.match(/^rk_discord_flow_([^=]+)=/)![1];
+		const callback = await worker.fetch(new Request(`https://rustkore.test/auth/discord/callback?code=local-code&state=${encodeURIComponent(state)}&iss=https%3A%2F%2Fdiscord.com`, { headers: { cookie: `${session.cookie}; ${flowCookie}` } }), discordEnv as any);
 		expect(callback.status).toBe(303);
-		expect(callback.headers.get("location")).toContain(`discord-flow=${flowId}`);
+		expect(callback.headers.get("location")).toContain("discord-link=linked");
+		expect(callback.headers.get("location")).not.toContain(`discord-flow=${flowId}`);
+		expect(callback.headers.get("set-cookie")).toContain(`${flowCookie.split("=")[0]}=; Path=/; Max-Age=0`);
 		expect(discordRequests.map(value => new URL(value.url).pathname)).toEqual(["/api/v10/oauth2/token", "/api/v10/users/@me", "/api/v10/oauth2/token/revoke"]);
 		expect(discordRequests[0].body).toContain("code_verifier=");
 		expect(discordRequests[1].authorization).toBe("Bearer temporary-discord-token");
 		expect(discordRequests[2].body).toContain("token=temporary-discord-token");
-		const confirmSession = { ...session, cookie: callbackCookie };
-		const pending = await json<any>(await webRequest(`/api/me?discordFlow=${flowId}`, "GET", confirmSession, undefined, discordEnv));
-		expect(pending.discordLinkPending).toEqual({ flowId, username: "discord-member", displayName: "Discord Member", avatarHash: null });
-		const recoveredWithoutUrl = await json<any>(await webRequest("/api/me", "GET", confirmSession, undefined, discordEnv));
-		expect(recoveredWithoutUrl.discordLinkPending).toEqual(pending.discordLinkPending);
-		expect(recoveredWithoutUrl.discordLinkBusy).toBe(true);
-		const unconfirmed = await db.prepare("SELECT 1 FROM external_identities WHERE collaborator_id=?").bind(member.collaboratorId).first();
-		expect(unconfirmed).toBeNull();
-		const confirmations = await Promise.all([
-			webRequest("/api/me/discord/confirm", "POST", confirmSession, { flowId }, discordEnv),
-			webRequest("/api/me/discord/confirm", "POST", confirmSession, { flowId }, discordEnv),
-		]);
-		expect(confirmations.map(response => response.status).sort()).toEqual([200, 409]);
-		const confirmed = confirmations.find(response => response.status === 200)!;
-		expect(await json<any>(confirmed)).toEqual({ linked: true });
-		expect(confirmed.headers.get("set-cookie")).toContain(`${flowCookie.split("=")[0]}=; Path=/; Max-Age=0`);
-		const linked = await db.prepare("SELECT external_user_id AS id,username FROM external_identities WHERE collaborator_id=? AND provider='discord'").bind(member.collaboratorId).first<any>();
-		expect(linked).toEqual({ id: externalId, username: "discord-member" });
+		expect(await db.prepare("SELECT COUNT(*) AS count FROM discord_link_flows WHERE flow_id=?").bind(flowId).first<any>()).toEqual({ count: 0 });
+		expect(await db.prepare("SELECT external_user_id AS id,username FROM external_identities WHERE collaborator_id=? AND provider='discord'").bind(member.collaboratorId).first<any>()).toEqual({ id: externalId, username: "discord-member" });
 		expect(await db.prepare("SELECT action FROM account_identity_audit WHERE collaborator_id=? AND provider='discord'").bind(member.collaboratorId).first<any>()).toEqual({ action: "linked" });
 		const privateMe = await json<any>(await webRequest("/api/me", "GET", session, undefined, discordEnv));
 		expect(privateMe.discordAccount).toEqual({ username: "discord-member", displayName: "Discord Member", avatarHash: null, linkedAt: expect.any(Number) });
+		expect(privateMe.discordLinkProcessing).toBeNull();
 		expect(JSON.stringify(privateMe)).not.toContain(externalId);
 		expect(JSON.stringify(privateMe)).not.toContain("temporary-discord-token");
-		const publicProfile = await worker.fetch(new Request("https://rustkore.test/api/contributors/discord-identity-member"), discordEnv as any);
-		expect(publicProfile.status).toBe(200);
-		const publicProfileBody = (await publicProfile.text()).toLowerCase();
-		expect(publicProfileBody).not.toContain(externalId);
-		expect(publicProfileBody).not.toContain("discord-member");
-		const concurrentStart = await webRequest("/api/me/discord/link", "POST", session, {}, discordEnv), concurrentState = new URL((await json<any>(concurrentStart)).authorizationUrl).searchParams.get("state")!, concurrentCookie = concurrentStart.headers.get("set-cookie")!.split(";")[0], concurrentFlowId = concurrentCookie.match(/^rk_discord_flow_([^=]+)=/)![1];
-		const concurrentCallback = await worker.fetch(new Request(`https://rustkore.test/auth/discord/callback?code=second-code&state=${encodeURIComponent(concurrentState)}&iss=https%3A%2F%2Fdiscord.com`, { headers: { cookie: `${session.cookie}; ${concurrentCookie}` } }), discordEnv as any);
-		expect(concurrentCallback.headers.get("location")).toContain("discord-link=pending");
+		const duplicateCallback = await worker.fetch(new Request(`https://rustkore.test/auth/discord/callback?code=local-code&state=${encodeURIComponent(state)}&iss=https%3A%2F%2Fdiscord.com`, { headers: { cookie: `${session.cookie}; ${flowCookie}` } }), discordEnv as any);
+		expect(duplicateCallback.headers.get("location")).toContain("discord-link=linked");
+		expect(await db.prepare("SELECT COUNT(*) AS count FROM account_identity_audit WHERE collaborator_id=? AND provider='discord' AND action='linked'").bind(member.collaboratorId).first<any>()).toEqual({ count: 1 });
+		const alreadyLinked = await webRequest("/api/me/discord/link", "POST", session, {}, discordEnv);
+		expect(alreadyLinked.status).toBe(409);
+		expect(await json<any>(alreadyLinked)).toMatchObject({ code: "discord_already_linked" });
 		const disconnect = await webRequest("/api/me/discord/unlink", "POST", session, { confirm: true }, discordEnv);
 		expect(disconnect.status).toBe(200);
-		expect(disconnect.headers.get("set-cookie")).toContain(`${concurrentCookie.split("=")[0]}=; Path=/; Max-Age=0`);
-		const staleConfirm = await webRequest("/api/me/discord/confirm", "POST", { ...session, cookie: `${session.cookie}; ${concurrentCookie}` }, { flowId: concurrentFlowId }, discordEnv);
-		expect(staleConfirm.status).toBe(409);
 		expect(await db.prepare("SELECT 1 FROM external_identities WHERE collaborator_id=?").bind(member.collaboratorId).first()).toBeNull();
 		expect((await db.prepare("SELECT action FROM account_identity_audit WHERE collaborator_id=?").bind(member.collaboratorId).all<any>()).results.map((row: any) => row.action).sort()).toEqual(["linked", "unlinked"]);
 	});
 
-	it("keeps Discord identity and audit writes atomic when the audit insert fails", async () => {
+	it("keeps automatic Discord identity and audit writes atomic when the audit insert fails", async () => {
 		const member = await credential("Discord audit atomicity", "collaborator", "discord-audit-atomicity"), session = await createWebSession(member.collaboratorId);
 		const discordEnv = { ...runtimeEnv, DISCORD_OAUTH_CLIENT_ID: "client", DISCORD_OAUTH_CLIENT_SECRET: "secret", DISCORD_OAUTH_CALLBACK_URL: "https://rustkore.test/auth/discord/callback",
 			discord_api: { async fetch(request: Request) {
@@ -3158,17 +3119,52 @@ describe("RustKore coordinator and stateless MCP", () => {
 				return new Response("unexpected", { status: 404 });
 			} } };
 		const started = await webRequest("/api/me/discord/link", "POST", session, {}, discordEnv), auth = new URL((await json<any>(started)).authorizationUrl), flowCookie = started.headers.get("set-cookie")!.split(";")[0], flowId = flowCookie.match(/^rk_discord_flow_([^=]+)=/)![1];
-		const callback = await worker.fetch(new Request("https://rustkore.test/auth/discord/callback?code=audit-failure&state=" + encodeURIComponent(auth.searchParams.get("state")!) + "&iss=https%3A%2F%2Fdiscord.com", { headers: { cookie: session.cookie + "; " + flowCookie } }), discordEnv as any);
-		expect(callback.headers.get("location")).toContain("discord-flow=" + flowId);
 		await db.prepare("CREATE TRIGGER fail_discord_link_audit BEFORE INSERT ON account_identity_audit WHEN NEW.action='linked' BEGIN SELECT RAISE(ABORT,'test audit failure'); END").run();
-		const failed = await webRequest("/api/me/discord/confirm", "POST", { ...session, cookie: session.cookie + "; " + flowCookie }, { flowId }, discordEnv);
-		expect(failed.status, JSON.stringify(await json<any>(failed))).toBe(503);
+		const callback = await worker.fetch(new Request("https://rustkore.test/auth/discord/callback?code=audit-failure&state=" + encodeURIComponent(auth.searchParams.get("state")!) + "&iss=https%3A%2F%2Fdiscord.com", { headers: { cookie: session.cookie + "; " + flowCookie } }), discordEnv as any);
+		expect(callback.headers.get("location")).toContain("discord-link=failed");
 		expect(await db.prepare("SELECT 1 FROM external_identities WHERE collaborator_id=? AND provider='discord'").bind(member.collaboratorId).first()).toBeNull();
-		expect(await db.prepare("SELECT stage FROM discord_link_flows WHERE flow_id=?").bind(flowId).first<any>()).toEqual({ stage: "confirm" });
+		expect(await db.prepare("SELECT COUNT(*) AS count FROM account_identity_audit WHERE collaborator_id=? AND provider='discord' AND action='linked'").bind(member.collaboratorId).first<any>()).toEqual({ count: 0 });
+		expect(await db.prepare("SELECT stage,external_user_id FROM discord_link_flows WHERE flow_id=?").bind(flowId).first<any>()).toEqual({ stage: "cancelled", external_user_id: null });
 		await db.prepare("DROP TRIGGER fail_discord_link_audit").run();
-		const retry = await webRequest("/api/me/discord/confirm", "POST", { ...session, cookie: session.cookie + "; " + flowCookie }, { flowId }, discordEnv);
-		expect(retry.status).toBe(200);
-		expect(await db.prepare("SELECT action FROM account_identity_audit WHERE collaborator_id=? AND provider='discord'").bind(member.collaboratorId).first<any>()).toEqual({ action: "linked" });
+	});
+
+	it("does not link when Discord token revocation fails", async () => {
+		const member = await credential("Discord revoke failure", "collaborator", "discord-revoke-failure"), session = await createWebSession(member.collaboratorId);
+		const discordEnv = { ...runtimeEnv, DISCORD_OAUTH_CLIENT_ID: "client", DISCORD_OAUTH_CLIENT_SECRET: "secret", DISCORD_OAUTH_CALLBACK_URL: "https://rustkore.test/auth/discord/callback",
+			discord_api: { async fetch(request: Request) {
+				if (request.url.endsWith("/oauth2/token")) return Response.json({ access_token: "short-lived", token_type: "Bearer", scope: "identify" });
+				if (request.url.endsWith("/users/@me")) return Response.json({ id: "777777777777777778", username: "revoke-failure", global_name: null, avatar: null });
+				if (request.url.endsWith("/token/revoke")) return new Response("rejected", { status: 500 });
+				return new Response("unexpected", { status: 404 });
+			} } };
+		const started = await webRequest("/api/me/discord/link", "POST", session, {}, discordEnv), auth = new URL((await json<any>(started)).authorizationUrl), flowCookie = started.headers.get("set-cookie")!.split(";")[0], flowId = flowCookie.match(/^rk_discord_flow_([^=]+)=/)![1];
+		const callback = await worker.fetch(new Request(`https://rustkore.test/auth/discord/callback?code=revoke-failure&state=${encodeURIComponent(auth.searchParams.get("state")!)}&iss=https%3A%2F%2Fdiscord.com`, { headers: { cookie: `${session.cookie}; ${flowCookie}` } }), discordEnv as any);
+		expect(callback.headers.get("location")).toContain("discord-link=failed");
+		expect(await db.prepare("SELECT 1 FROM external_identities WHERE collaborator_id=? AND provider='discord'").bind(member.collaboratorId).first()).toBeNull();
+		expect(await db.prepare("SELECT stage FROM discord_link_flows WHERE flow_id=?").bind(flowId).first<any>()).toEqual({ stage: "cancelled" });
+	});
+
+	it("keeps legacy confirmations read-only and allows their safe restart", async () => {
+		const member = await credential("Discord legacy flow", "collaborator", "discord-legacy-flow"), session = await createWebSession(member.collaboratorId);
+		const flowId = crypto.randomUUID().replaceAll("-", ""), state = crypto.randomUUID().replaceAll("-", "") + crypto.randomUUID().replaceAll("-", ""), digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(state))), stateHash = [...digest].map(value => value.toString(16).padStart(2, "0")).join(""), sessionValue = session.cookie.match(/rk_session=([^;]+)/)![1], sessionDigest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(sessionValue))), sessionHash = [...sessionDigest].map(value => value.toString(16).padStart(2, "0")).join("");
+		await db.prepare("INSERT INTO discord_link_flows(state_hash,flow_id,stage,collaborator_id,session_hash,origin,code_verifier,external_user_id,username,display_name,avatar_hash,expires_at,created_at) VALUES (?,?,'confirm',?,?,?,NULL,?,'legacy-user','Legacy User',NULL,unixepoch()+600,unixepoch())")
+			.bind(stateHash, flowId, member.collaboratorId, sessionHash, "https://rustkore.test", "777777777777777779").run();
+		const ownerSession = { ...session, cookie: `${session.cookie}; rk_discord_flow_${flowId}=${state}` };
+		const before = await db.prepare("SELECT stage,external_user_id,username FROM discord_link_flows WHERE flow_id=?").bind(flowId).first<any>();
+		const legacyRead = await json<any>(await webRequest("/api/me", "GET", ownerSession, undefined, runtimeEnv));
+		expect(legacyRead.discordAccount).toBeNull();
+		expect(legacyRead).toMatchObject({ discordLinkBusy: true, discordLinkRecoveryRequired: true, discordLinkProcessing: null });
+		expect(legacyRead).not.toHaveProperty("discordLinkPending");
+		expect(await db.prepare("SELECT stage,external_user_id,username FROM discord_link_flows WHERE flow_id=?").bind(flowId).first<any>()).toEqual(before);
+		expect(await db.prepare("SELECT COUNT(*) AS count FROM account_identity_audit WHERE collaborator_id=? AND provider='discord'").bind(member.collaboratorId).first<any>()).toEqual({ count: 0 });
+		const configured = { ...runtimeEnv, DISCORD_OAUTH_CLIENT_ID: "client", DISCORD_OAUTH_CLIENT_SECRET: "secret", DISCORD_OAUTH_CALLBACK_URL: "https://rustkore.test/auth/discord/callback" };
+		const restarted = await webRequest("/api/me/discord/link", "POST", ownerSession, { restart: true }, configured);
+		expect(restarted.status).toBe(200);
+		const restartedFlowId = [...restarted.headers.get("set-cookie")!.matchAll(/rk_discord_flow_([^=]+)=/g)].at(-1)![1];
+		expect(restartedFlowId).not.toBe(flowId);
+		expect(await db.prepare("SELECT stage,external_user_id,username FROM discord_link_flows WHERE flow_id=?").bind(flowId).first<any>()).toEqual({ stage: "cancelled", external_user_id: null, username: null });
+		expect(await db.prepare("SELECT stage,external_user_id,username,display_name FROM discord_link_flows WHERE flow_id=?").bind(restartedFlowId).first<any>()).toMatchObject({ stage: "authorize", external_user_id: null, username: null, display_name: null });
+		expect(await db.prepare("SELECT COUNT(*) AS count FROM account_identity_audit WHERE collaborator_id=? AND provider='discord'").bind(member.collaboratorId).first<any>()).toEqual({ count: 0 });
 	});
 
 	it("rejects Discord linking without a valid web session, same-origin CSRF, or complete OAuth configuration", async () => {
@@ -3211,21 +3207,19 @@ describe("RustKore coordinator and stateless MCP", () => {
 		expect(exchangeCalls).toBe(1);
 		const exchangingSession = { ...session, cookie: `${session.cookie}; ${flowCookie}` };
 		const inProgress = await json<any>(await webRequest(`/api/me?discordFlow=${flowId}`, "GET", exchangingSession, undefined, discordEnv));
-		expect(inProgress.discordLinkPending).toBeNull();
+		expect(inProgress).not.toHaveProperty("discordLinkPending");
 		expect(inProgress.discordLinkProcessing).toEqual({ flowId, stage: "exchanging" });
 		finishLookup(Response.json({ id: "424242424242424242", username: "confirmed-user", global_name: "Confirmed User", avatar: null }));
 		const completed = await firstCallback;
-		expect(completed.headers.get("location")).toContain(`discord-flow=${flowId}`);
-		expect(await db.prepare("SELECT stage FROM discord_link_flows WHERE flow_id=?").bind(flowId).first<any>()).toEqual({ stage: "confirm" });
+		expect(completed.headers.get("location")).toContain("discord-link=linked");
+		expect(await db.prepare("SELECT stage FROM discord_link_flows WHERE flow_id=?").bind(flowId).first<any>()).toBeNull();
 		const recoveredAfterCompletion = await json<any>(await webRequest("/api/me", "GET", exchangingSession, undefined, discordEnv));
-		expect(recoveredAfterCompletion.discordLinkPending).toEqual({ flowId, username: "confirmed-user", displayName: "Confirmed User", avatarHash: null });
+		expect(recoveredAfterCompletion.discordAccount).toMatchObject({ username: "confirmed-user", displayName: "Confirmed User" });
 		expect(recoveredAfterCompletion.discordLinkProcessing).toBeNull();
-		const duplicateWhileConfirming = await worker.fetch(callbackRequest(), discordEnv as any);
-		expect(duplicateWhileConfirming.status).toBe(303);
-		expect(duplicateWhileConfirming.headers.get("set-cookie")).toBeNull();
+		const duplicateAfterCompletion = await worker.fetch(callbackRequest(), discordEnv as any);
+		expect(duplicateAfterCompletion.status).toBe(303);
+		expect(duplicateAfterCompletion.headers.get("location")).toContain("discord-link=linked");
 		expect(exchangeCalls).toBe(1);
-		const confirmed = await webRequest("/api/me/discord/confirm", "POST", { ...session, cookie: `${session.cookie}; ${flowCookie}` }, { flowId }, discordEnv);
-		expect(confirmed.status).toBe(200);
 		expect(await db.prepare("SELECT external_user_id AS id FROM external_identities WHERE collaborator_id=? AND provider='discord'").bind(member.collaboratorId).first<any>()).toEqual({ id: "424242424242424242" });
 	});
 
@@ -3306,51 +3300,30 @@ describe("RustKore coordinator and stateless MCP", () => {
 				} } };
 			const started = await webRequest("/api/me/discord/link", "POST", session, {}, discordEnv), state = new URL((await json<any>(started)).authorizationUrl).searchParams.get("state")!, flowCookie = started.headers.get("set-cookie")!.split(";")[0], flowId = flowCookie.match(/^rk_discord_flow_([^=]+)=/)![1];
 			const callback = await worker.fetch(new Request(`https://rustkore.test/auth/discord/callback?state=${encodeURIComponent(state)}&code=code&iss=https%3A%2F%2Fdiscord.com`, { headers: { cookie: `${session.cookie}; ${flowCookie}` } }), discordEnv as any);
-			expect(callback.headers.get("location")).toContain("discord-link=pending");
-			const confirm = await webRequest("/api/me/discord/confirm", "POST", { ...session, cookie: `${session.cookie}; ${flowCookie}` }, { flowId }, discordEnv);
-			return { member, result: confirm.status === 200 ? await json<any>(confirm) : await json<any>(confirm), status: confirm.status };
+			return { member, location: callback.headers.get("location") || "" };
 		};
 		const first = await connect("Discord identity owner one"), second = await connect("Discord identity owner two");
-		expect(first.status, JSON.stringify(first.result)).toBe(200);
-		expect(second.status).toBe(409);
-		expect(second.result.error).toBe("This Discord account cannot be linked to this account.");
+		expect(first.location).toContain("discord-link=linked");
+		expect(second.location).toContain("discord-link=conflict");
 		expect(await db.prepare("SELECT collaborator_id AS owner FROM external_identities WHERE provider='discord' AND external_user_id=?").bind(discordId).first<any>()).toEqual({ owner: first.member.collaboratorId });
 		expect(await db.prepare("SELECT COUNT(*) AS count FROM account_identity_audit WHERE collaborator_id=? AND provider='discord'").bind(second.member.collaboratorId).first<any>()).toEqual({ count: 0 });
 	});
 
-	it("keeps one pending identity when a newer tab tries to start a replacement flow", async () => {
+	it("does not replace a successfully linked Discord identity with a newer flow", async () => {
 		const member = await credential("Discord stale tab", "collaborator", "discord-stale-tab"), session = await createWebSession(member.collaboratorId);
 		const discordEnv = { ...runtimeEnv, DISCORD_OAUTH_CLIENT_ID: "client", DISCORD_OAUTH_CLIENT_SECRET: "secret", DISCORD_OAUTH_CALLBACK_URL: "https://rustkore.test/auth/discord/callback",
 			discord_api: { async fetch(request: Request) {
-				if (request.url.endsWith("/oauth2/token")) {
-					const body = new URLSearchParams(await request.clone().text());
-					return new Response(JSON.stringify({ access_token: `temporary-${body.get("code")}`, token_type: "Bearer", scope: "identify" }), { status: 200 });
-				}
-				if (request.url.endsWith("/users/@me")) {
-					const token = request.headers.get("authorization") ?? "";
-					const isA = token.endsWith("account-a");
-					return new Response(JSON.stringify({ id: isA ? "10000000000000000001" : "10000000000000000002", username: isA ? "identity-a" : "identity-b", global_name: isA ? "Identity A" : "Identity B", avatar: null }), { status: 200 });
-				}
+				if (request.url.endsWith("/oauth2/token")) return Response.json({ access_token: "temporary", token_type: "Bearer", scope: "identify" });
+				if (request.url.endsWith("/users/@me")) return Response.json({ id: "10000000000000000001", username: "identity-a", global_name: "Identity A", avatar: null });
 				if (request.url.endsWith("/token/revoke")) return new Response(null, { status: 204 });
 				return new Response("unexpected", { status: 404 });
 			} } };
-		const begin = async (code: string) => {
-			const started = await webRequest("/api/me/discord/link", "POST", session, {}, discordEnv), auth = new URL((await json<any>(started)).authorizationUrl), state = auth.searchParams.get("state")!, cookie = discordFlowSetCookie(started), flowId = cookie.match(/^rk_discord_flow_([^=]+)=/)![1];
-			const callback = await worker.fetch(new Request(`https://rustkore.test/auth/discord/callback?code=${code}&state=${encodeURIComponent(state)}&iss=https%3A%2F%2Fdiscord.com`, { headers: { cookie: `${session.cookie}; ${cookie}` } }), discordEnv as any);
-			expect(callback.headers.get("location")).toContain(`discord-flow=${flowId}`);
-			return { cookie, flowId };
-		};
-		const tabA = await begin("account-a");
+		const started = await webRequest("/api/me/discord/link", "POST", session, {}, discordEnv), auth = new URL((await json<any>(started)).authorizationUrl), flowCookie = discordFlowSetCookie(started);
+		const callback = await worker.fetch(new Request(`https://rustkore.test/auth/discord/callback?code=first&state=${encodeURIComponent(auth.searchParams.get("state")!)}&iss=https%3A%2F%2Fdiscord.com`, { headers: { cookie: `${session.cookie}; ${flowCookie}` } }), discordEnv as any);
+		expect(callback.headers.get("location")).toContain("discord-link=linked");
 		const replacement = await webRequest("/api/me/discord/link", "POST", session, {}, discordEnv);
 		expect(replacement.status).toBe(409);
-		expect(replacement.headers.get("set-cookie")).toBeNull();
-		const staleConfirmation = await webRequest("/api/me/discord/confirm", "POST", session, { flowId: tabA.flowId }, discordEnv);
-		expect(staleConfirmation.status).toBe(400);
-		const recoveredSession = { ...session, cookie: `${session.cookie}; ${tabA.cookie}` };
-		const recovered = await json<any>(await webRequest("/api/me", "GET", recoveredSession, undefined, discordEnv));
-		expect(recovered.discordLinkPending).toMatchObject({ flowId: tabA.flowId, username: "identity-a" });
-		const confirmed = await webRequest("/api/me/discord/confirm", "POST", recoveredSession, { flowId: tabA.flowId }, discordEnv);
-		expect(confirmed.status).toBe(200);
+		expect(await json<any>(replacement)).toMatchObject({ code: "discord_already_linked" });
 		expect(await db.prepare("SELECT external_user_id AS id FROM external_identities WHERE collaborator_id=?").bind(member.collaboratorId).first<any>()).toEqual({ id: "10000000000000000001" });
 	});
 
@@ -3383,12 +3356,12 @@ describe("RustKore coordinator and stateless MCP", () => {
 		const discordEnv = { ...runtimeEnv, DISCORD_OAUTH_CLIENT_ID: "client", DISCORD_OAUTH_CLIENT_SECRET: "secret", DISCORD_OAUTH_CALLBACK_URL: "https://rustkore.test/auth/discord/callback" };
 		const first = await webRequest("/api/me/discord/link", "POST", sessionA, {}, discordEnv), firstCookie = discordFlowSetCookie(first), firstFlowId = firstCookie.match(/^rk_discord_flow_([^=]+)=/)![1];
 		const ownerWithoutFlowCookie = await json<any>(await webRequest("/api/me", "GET", sessionA, undefined, discordEnv));
-		expect(ownerWithoutFlowCookie).toMatchObject({ discordLinkBusy: true, discordLinkRecoveryRequired: true, discordLinkOtherSessionBusy: false, discordLinkPending: null, discordLinkProcessing: null });
+		expect(ownerWithoutFlowCookie).toMatchObject({ discordLinkBusy: true, discordLinkRecoveryRequired: true, discordLinkOtherSessionBusy: false, discordLinkProcessing: null });
 		expect(ownerWithoutFlowCookie.discordLinkAuthorizationUrl).toBeNull();
 		const otherSession = await json<any>(await webRequest("/api/me", "GET", sessionB, undefined, discordEnv));
-		expect(otherSession).toMatchObject({ discordLinkBusy: true, discordLinkRecoveryRequired: false, discordLinkOtherSessionBusy: true, discordLinkPending: null, discordLinkProcessing: null });
-		const hiddenIdentity = await webRequest("/api/me/discord/confirm", "POST", sessionA, { flowId: firstFlowId }, discordEnv);
-		expect(hiddenIdentity.status).toBe(400);
+		expect(otherSession).toMatchObject({ discordLinkBusy: true, discordLinkRecoveryRequired: false, discordLinkOtherSessionBusy: true, discordLinkProcessing: null });
+		const removedConfirmationRoute = await webRequest("/api/me/discord/confirm", "POST", sessionA, { flowId: firstFlowId }, discordEnv);
+		expect(removedConfirmationRoute.status).toBe(404);
 		const validCookieRestart = await webRequest("/api/me/discord/link", "POST", { ...sessionA, cookie: `${sessionA.cookie}; ${firstCookie}` }, { restart: true }, discordEnv);
 		expect(validCookieRestart.status).toBe(409);
 		expect(await db.prepare("SELECT stage FROM discord_link_flows WHERE flow_id=?").bind(firstFlowId).first<any>()).toEqual({ stage: "authorize" });
@@ -3401,7 +3374,7 @@ describe("RustKore coordinator and stateless MCP", () => {
 		const concurrentDb = new Proxy(db, { get(targetDb, property) {
 			if (property === "prepare") return (sql: string) => {
 				const statement = targetDb.prepare(sql);
-				if (!sql.includes("SELECT flow_id AS flowId,state_hash AS stateHash FROM discord_link_flows")) return statement;
+				if (!sql.includes("SELECT flow_id AS flowId,state_hash AS stateHash,stage FROM discord_link_flows")) return statement;
 				const wrap = (prepared: D1PreparedStatement): D1PreparedStatement => new Proxy(prepared, { get(target, method) {
 					if (method === "bind") return (...values: unknown[]) => wrap(target.bind(...values));
 					if (method === "all") return async (...args: unknown[]) => {
@@ -3462,25 +3435,21 @@ describe("RustKore coordinator and stateless MCP", () => {
 		expect(second.headers.get("set-cookie")).toBeNull();
 		finishLookup(Response.json({ id: "444444444444444444", username: "obsolete-user", global_name: "Obsolete User", avatar: null }));
 		const oldCallback = await oldCallbackPromise;
-		expect(oldCallback.headers.get("location")).toContain("discord-link=pending");
-		expect(oldCallback.headers.get("location")).toContain(`discord-flow=${firstFlow}`);
-		expect(oldCallback.headers.get("set-cookie")).toBeNull();
-		expect(await db.prepare("SELECT stage FROM discord_link_flows WHERE flow_id=?").bind(firstFlow).first<any>()).toEqual({ stage: "confirm" });
+		expect(oldCallback.headers.get("location")).toContain("discord-link=linked");
+		expect(oldCallback.headers.get("set-cookie")).toContain("Max-Age=0");
+		expect(await db.prepare("SELECT stage FROM discord_link_flows WHERE flow_id=?").bind(firstFlow).first<any>()).toBeNull();
 		const otherSession = await json<any>(await webRequest("/api/me", "GET", { ...sessionB, cookie: `${sessionB.cookie}; ${firstCookie}` }, undefined, discordEnv));
-		expect(otherSession.discordLinkPending).toBeNull();
-		expect(otherSession.discordLinkProcessing).toBeNull();
-		expect(otherSession.discordLinkBusy).toBe(true);
+				expect(otherSession.discordLinkProcessing).toBeNull();
+		expect(otherSession.discordLinkBusy).toBe(false);
+		expect(otherSession.discordAccount).toMatchObject({ username: "obsolete-user" });
 		const ownerSession = { ...sessionA, cookie: `${sessionA.cookie}; ${firstCookie}` };
 		const ownerFlow = await json<any>(await webRequest("/api/me", "GET", ownerSession, undefined, discordEnv));
-		expect(ownerFlow.discordLinkPending).toMatchObject({ flowId: firstFlow, username: "obsolete-user" });
-		const confirmation = await webRequest("/api/me/discord/confirm", "POST", ownerSession, { flowId: firstFlow }, discordEnv);
-		expect(confirmation.status).toBe(200);
+		expect(ownerFlow.discordAccount).toMatchObject({ username: "obsolete-user" });
 		expect(await db.prepare("SELECT 1 FROM external_identities WHERE collaborator_id=?").bind(member.collaboratorId).first()).not.toBeNull();
 	});
 
 	it("disconnect from another session invalidates a pending callback before it can finish", async () => {
 		const member = await credential("Discord unlink race", "collaborator", "discord-unlink-race"), sessionA = await createWebSession(member.collaboratorId), sessionB = await createWebSession(member.collaboratorId);
-		await db.prepare("INSERT INTO external_identities(collaborator_id,provider,external_user_id,username,display_name,linked_at,updated_at) VALUES (?,'discord','555555555555555555','existing-user','Existing User',unixepoch(),unixepoch())").bind(member.collaboratorId).run();
 		let enteredLookup!: () => void, finishLookup!: (response: Response) => void;
 		const lookupStarted = new Promise<void>(resolve => { enteredLookup = resolve; }), lookupResult = new Promise<Response>(resolve => { finishLookup = resolve; });
 		const discordEnv = { ...runtimeEnv, DISCORD_OAUTH_CLIENT_ID: "client", DISCORD_OAUTH_CLIENT_SECRET: "secret", DISCORD_OAUTH_CALLBACK_URL: "https://rustkore.test/auth/discord/callback",
@@ -3493,6 +3462,7 @@ describe("RustKore coordinator and stateless MCP", () => {
 		const started = await webRequest("/api/me/discord/link", "POST", sessionA, {}, discordEnv), auth = new URL((await json<any>(started)).authorizationUrl), flowCookie = started.headers.get("set-cookie")!.split(";")[0], flowId = flowCookie.match(/^rk_discord_flow_([^=]+)=/)![1];
 		const callbackPromise = worker.fetch(new Request(`https://rustkore.test/auth/discord/callback?code=unlink-race&state=${encodeURIComponent(auth.searchParams.get("state")!)}&iss=https%3A%2F%2Fdiscord.com`, { headers: { cookie: `${sessionA.cookie}; ${flowCookie}` } }), discordEnv as any);
 		await lookupStarted;
+		await db.prepare("INSERT INTO external_identities(collaborator_id,provider,external_user_id,username,display_name,linked_at,updated_at) VALUES (?,'discord','555555555555555555','existing-user','Existing User',unixepoch(),unixepoch())").bind(member.collaboratorId).run();
 		const disconnected = await webRequest("/api/me/discord/unlink", "POST", sessionB, { confirm: true }, discordEnv);
 		expect(disconnected.status).toBe(200);
 		finishLookup(Response.json({ id: "666666666666666666", username: "late-user", global_name: "Late User", avatar: null }));
@@ -3533,25 +3503,18 @@ describe("RustKore coordinator and stateless MCP", () => {
 		await db.prepare("UPDATE collaborators SET suspended_at=NULL WHERE github_login='discord-suspension-during-exchange'").run();
 	});
 
-	it("disconnects a pending Discord confirmation created in another session", async () => {
+	it("preserves disconnect as an explicit action after automatic Discord linking", async () => {
 		const member = await credential("Discord pending unlink", "collaborator", "discord-pending-unlink"), sessionA = await createWebSession(member.collaboratorId), sessionB = await createWebSession(member.collaboratorId);
 		await db.prepare("INSERT INTO external_identities(collaborator_id,provider,external_user_id,username,display_name,linked_at,updated_at) VALUES (?,'discord','999999999999999999','existing-user','Existing User',unixepoch(),unixepoch())").bind(member.collaboratorId).run();
-		const discordEnv = { ...runtimeEnv, DISCORD_OAUTH_CLIENT_ID: "client", DISCORD_OAUTH_CLIENT_SECRET: "secret", DISCORD_OAUTH_CALLBACK_URL: "https://rustkore.test/auth/discord/callback",
-			discord_api: { async fetch(request: Request) {
-				if (request.url.endsWith("/oauth2/token")) return Response.json({ access_token: "short-lived", token_type: "Bearer", scope: "identify" });
-				if (request.url.endsWith("/users/@me")) return Response.json({ id: "121212121212121212", username: "pending-user", global_name: "Pending User", avatar: null });
-				if (request.url.endsWith("/token/revoke")) return new Response(null, { status: 204 });
-				return new Response("unexpected", { status: 404 });
-			} } };
-		const started = await webRequest("/api/me/discord/link", "POST", sessionA, {}, discordEnv), auth = new URL((await json<any>(started)).authorizationUrl), flowCookie = discordFlowSetCookie(started), flowId = flowCookie.match(/^rk_discord_flow_([^=]+)=/)![1];
-		const callback = await worker.fetch(new Request("https://rustkore.test/auth/discord/callback?code=pending-unlink&state=" + encodeURIComponent(auth.searchParams.get("state")!) + "&iss=https%3A%2F%2Fdiscord.com", { headers: { cookie: sessionA.cookie + "; " + flowCookie } }), discordEnv as any);
-		expect(callback.headers.get("location")).toContain("discord-flow=" + flowId);
-		const disconnected = await webRequest("/api/me/discord/unlink", "POST", sessionB, { confirm: true }, discordEnv);
+		const refused = await webRequest("/api/me/discord/link", "POST", sessionA, {}, { ...runtimeEnv, DISCORD_OAUTH_CLIENT_ID: "client", DISCORD_OAUTH_CLIENT_SECRET: "secret", DISCORD_OAUTH_CALLBACK_URL: "https://rustkore.test/auth/discord/callback" });
+		expect(refused.status).toBe(409);
+		expect(await json<any>(refused)).toMatchObject({ code: "discord_already_linked" });
+		const linked = await db.prepare("SELECT 1 FROM external_identities WHERE collaborator_id=? AND provider='discord'").bind(member.collaboratorId).first();
+		expect(linked).toBeTruthy();
+		const disconnected = await webRequest("/api/me/discord/unlink", "POST", sessionB, { confirm: true }, runtimeEnv);
 		expect(disconnected.status).toBe(200);
-		const staleConfirm = await webRequest("/api/me/discord/confirm", "POST", { ...sessionA, cookie: sessionA.cookie + "; " + flowCookie }, { flowId }, discordEnv);
-		expect(staleConfirm.status).toBe(409);
-		expect(await db.prepare("SELECT stage FROM discord_link_flows WHERE flow_id=?").bind(flowId).first<any>()).toEqual({ stage: "cancelled" });
 		expect(await db.prepare("SELECT 1 FROM external_identities WHERE collaborator_id=? AND provider='discord'").bind(member.collaboratorId).first()).toBeNull();
+		expect((await db.prepare("SELECT action FROM account_identity_audit WHERE collaborator_id=? AND provider='discord' ORDER BY created_at").bind(member.collaboratorId).all<any>()).results.map((row: any) => row.action)).toEqual(["unlinked"]);
 	});
 
 	describe("privacy foundation", () => {

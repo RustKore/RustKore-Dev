@@ -453,16 +453,18 @@ function discordAuthorizationUrl(env: Env, callbackUrl: string, state: string, c
 async function startDiscordLink(request: Request, env: Env, identity: WebIdentity) {
 	const callbackUrl = discordCallbackUrl(request, env);
 	if (!discordClientReady(env) || !callbackUrl) return json({ error: "Discord linking is not configured for this address" }, 503);
+	if (await env.rustkore_db.prepare("SELECT 1 FROM external_identities WHERE collaborator_id=? AND provider='discord'").bind(identity.collaboratorId).first())
+		return json({ error: "A Discord account is already connected. Disconnect it before linking another account.", code: "discord_already_linked" }, 409, { "cache-control": "no-store" });
 	const state = randomSecret(32), flowId = randomSecret(32), verifier = randomSecret(48), challenge = base64url(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier))));
 	const stateHash = await sha256(state), expiresAt = now() + DISCORD_FLOW_TTL_SECONDS, guard = webCommitGuard(identity);
 	const restart = (await request.json<any>().catch(() => null))?.restart === true;
 	let orphanedFlows: { flowId: string; stateHash: string }[] = [];
 	if (restart) {
-		const current = await env.rustkore_db.prepare("SELECT flow_id AS flowId,state_hash AS stateHash FROM discord_link_flows WHERE collaborator_id=? AND session_hash=? AND origin=? AND stage IN ('authorize','exchanging','confirm','consuming') AND expires_at>unixepoch()")
-			.bind(identity.collaboratorId, identity.sessionHash, new URL(request.url).origin).all<{ flowId: string; stateHash: string }>();
+		const current = await env.rustkore_db.prepare("SELECT flow_id AS flowId,state_hash AS stateHash,stage FROM discord_link_flows WHERE collaborator_id=? AND session_hash=? AND origin=? AND stage IN ('authorize','exchanging','confirm','consuming') AND expires_at>unixepoch()")
+			.bind(identity.collaboratorId, identity.sessionHash, new URL(request.url).origin).all<{ flowId: string; stateHash: string; stage: string }>();
 			for (const flow of current.results || []) {
 				const cookieState = discordFlowCookieFromRequest(request, flow.flowId);
-				if (cookieState && await sha256(cookieState) === flow.stateHash) return json({ error: "A Discord authorization is already recoverable in this session.", code: "discord_flow_in_progress" }, 409, { "cache-control": "no-store" });
+				if (flow.stage !== "confirm" && cookieState && await sha256(cookieState) === flow.stateHash) return json({ error: "A Discord authorization is already recoverable in this session.", code: "discord_flow_in_progress" }, 409, { "cache-control": "no-store" });
 				orphanedFlows.push(flow);
 			}
 	}
@@ -475,8 +477,9 @@ async function startDiscordLink(request: Request, env: Env, identity: WebIdentit
 				.bind(flow.flowId, flow.stateHash, identity.collaboratorId, identity.sessionHash, new URL(request.url).origin, ...guard.bindings)) : []),
 			env.rustkore_db.prepare(`INSERT INTO discord_link_flows(state_hash,flow_id,stage,collaborator_id,session_hash,origin,code_verifier,expires_at,created_at)
 				SELECT ?,?,'authorize',?,?,?, ?,?,unixepoch() WHERE ${guard.sql}
-				AND NOT EXISTS(SELECT 1 FROM discord_link_flows WHERE collaborator_id=? AND stage IN ('authorize','exchanging','confirm','consuming') AND expires_at>unixepoch())`)
-				.bind(stateHash, flowId, identity.collaboratorId, identity.sessionHash, new URL(request.url).origin, verifier, expiresAt, ...guard.bindings, identity.collaboratorId),
+				AND NOT EXISTS(SELECT 1 FROM discord_link_flows WHERE collaborator_id=? AND stage IN ('authorize','exchanging','confirm','consuming') AND expires_at>unixepoch())
+				AND NOT EXISTS(SELECT 1 FROM external_identities WHERE collaborator_id=? AND provider='discord')`)
+				.bind(stateHash, flowId, identity.collaboratorId, identity.sessionHash, new URL(request.url).origin, verifier, expiresAt, ...guard.bindings, identity.collaboratorId, identity.collaboratorId),
 		];
 		result = await env.rustkore_db.batch(statements);
 	} catch (error) {
@@ -487,7 +490,10 @@ async function startDiscordLink(request: Request, env: Env, identity: WebIdentit
 	}
 	if ((result[result.length - 1].meta.changes ?? 0) !== 1) {
 		const active = await env.rustkore_db.prepare("SELECT 1 FROM discord_link_flows WHERE collaborator_id=? AND stage IN ('authorize','exchanging','confirm','consuming') AND expires_at>unixepoch() LIMIT 1").bind(identity.collaboratorId).first();
-		return active
+		const linked = await env.rustkore_db.prepare("SELECT 1 FROM external_identities WHERE collaborator_id=? AND provider='discord'").bind(identity.collaboratorId).first();
+		return linked
+			? json({ error: "A Discord account is already connected. Disconnect it before linking another account.", code: "discord_already_linked" }, 409, { "cache-control": "no-store" })
+			: active
 			? json({ error: "A Discord authorization is already in progress for this account.", code: "discord_flow_in_progress" }, 409, { "cache-control": "no-store" })
 			: json({ error: "Your session changed. Sign in again and retry." }, 401, { "cache-control": "no-store" });
 	}
@@ -497,11 +503,36 @@ async function startDiscordLink(request: Request, env: Env, identity: WebIdentit
 	return json({ authorizationUrl: discordAuthorizationUrl(env, callbackUrl, state, challenge) }, 200, headers);
 }
 
+type DiscordProfile = { id: string; username: string; displayName: string | null; avatar: string | null };
+
+async function finalizeDiscordFlow(db: D1Database, identity: WebIdentity, flow: { flowId: string; stateHash: string; origin: string }, profile: DiscordProfile) {
+	const ts = now(), eventId = id();
+	try {
+		const result = await db.batch([
+			db.prepare(`UPDATE discord_link_flows SET stage='consuming',external_user_id=?,username=?,display_name=?,avatar_hash=?,code_verifier=NULL WHERE flow_id=? AND state_hash=? AND stage='exchanging' AND collaborator_id=? AND session_hash=? AND origin=? AND expires_at>unixepoch()
+				AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND s.collaborator_id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL AND c.operationally_closed_at IS NULL)
+				AND NOT EXISTS(SELECT 1 FROM external_identities WHERE collaborator_id=? AND provider='discord')`)
+				.bind(profile.id, profile.username, profile.displayName, profile.avatar, flow.flowId, flow.stateHash, identity.collaboratorId, identity.sessionHash, flow.origin, identity.sessionHash, identity.collaboratorId, identity.collaboratorId),
+			db.prepare(`INSERT INTO external_identities(collaborator_id,provider,external_user_id,username,display_name,avatar_hash,linked_at,updated_at)
+				SELECT ?, 'discord',external_user_id,username,display_name,avatar_hash,?,? FROM discord_link_flows WHERE flow_id=? AND state_hash=? AND stage='consuming' AND changes()=1
+				AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND s.collaborator_id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL AND c.operationally_closed_at IS NULL)`)
+				.bind(identity.collaboratorId, ts, ts, flow.flowId, flow.stateHash, identity.sessionHash, identity.collaboratorId),
+			db.prepare("INSERT INTO account_identity_audit(id,collaborator_id,provider,action,created_at) SELECT ?,?,'discord','linked',? WHERE changes()=1")
+				.bind(eventId, identity.collaboratorId, ts),
+			db.prepare("DELETE FROM discord_link_flows WHERE flow_id=? AND stage='consuming' AND changes()=1").bind(flow.flowId),
+		]);
+		return result[0].meta.changes === 1 && result[1].meta.changes === 1 ? "linked" as const : "stale" as const;
+	} catch (error) {
+		if (/UNIQUE constraint failed: external_identities\./i.test(error instanceof Error ? error.message : "")) return "conflict" as const;
+		throw error;
+	}
+}
+
 async function completeDiscordLink(request: Request, env: Env) {
 	const callbackUrl = discordCallbackUrl(request, env), identity = await getWebIdentity(request, env.rustkore_db, env);
 	const url = new URL(request.url), state = url.searchParams.get("state");
-	const redirectResult = (result: "processing" | "pending" | "cancelled" | "failed", flowId?: string, clear = true) => {
-		const location = new URL("/", request.url); location.searchParams.set("discord-link", result); if (flowId) location.searchParams.set("discord-flow", flowId); location.hash = "account";
+	const redirectResult = (result: "processing" | "linked" | "conflict" | "cancelled" | "failed", flowId?: string, clear = true) => {
+		const location = new URL("/", request.url); location.searchParams.set("discord-link", result); if (flowId && result !== "linked") location.searchParams.set("discord-flow", flowId); location.hash = "account";
 		const headers = new Headers({ location: location.toString(), "cache-control": "no-store" }); if (flowId && clear) headers.append("set-cookie", clearDiscordFlowCookie(request, flowId));
 		return new Response(null, { status: 303, headers });
 	};
@@ -511,10 +542,13 @@ async function completeDiscordLink(request: Request, env: Env) {
 	const stateHash = await sha256(state), origin = new URL(request.url).origin;
 	const candidate = await env.rustkore_db.prepare("SELECT flow_id AS flowId,stage,expires_at AS expiresAt FROM discord_link_flows WHERE state_hash=? AND collaborator_id=? AND session_hash=? AND origin=?")
 		.bind(stateHash, identity.collaboratorId, identity.sessionHash, origin).first<{ flowId: string; stage: string; expiresAt: number }>();
-	if (!candidate) return redirectResult("failed");
+	if (!candidate) {
+		const linked = await env.rustkore_db.prepare("SELECT 1 FROM external_identities WHERE collaborator_id=? AND provider='discord'").bind(identity.collaboratorId).first();
+		return redirectResult(linked ? "linked" : "failed");
+	}
 	if (discordFlowCookieFromRequest(request, candidate.flowId) !== state) return redirectResult("failed", candidate.flowId);
 	const staleCallbackResult = (stage: string, expiresAt: number) => {
-		if (expiresAt > now() && stage === "confirm") return redirectResult("pending", candidate.flowId, false);
+		if (expiresAt > now() && stage === "confirm") return redirectResult("processing", candidate.flowId, false);
 		if (expiresAt > now() && stage === "exchanging") return redirectResult("processing", candidate.flowId, false);
 		return redirectResult("failed", candidate.flowId);
 	};
@@ -530,7 +564,8 @@ async function completeDiscordLink(request: Request, env: Env) {
 			.bind(candidate.flowId, stateHash, identity.collaboratorId, identity.sessionHash, origin).first<{ stage: string; expiresAt: number }>();
 		return current ? staleCallbackResult(current.stage, current.expiresAt) : redirectResult("failed", candidate.flowId);
 	}
-	const failExchange = async () => {
+	const failExchange = async (reason: string) => {
+		console.warn("Discord OAuth link stopped", { reason });
 		await env.rustkore_db.prepare("UPDATE discord_link_flows SET stage='cancelled',code_verifier=NULL WHERE flow_id=? AND stage='exchanging'").bind(candidate.flowId).run();
 		return redirectResult("failed", candidate.flowId);
 	};
@@ -539,18 +574,18 @@ async function completeDiscordLink(request: Request, env: Env) {
 		const form = new URLSearchParams({ grant_type: "authorization_code", code: url.searchParams.get("code")!, redirect_uri: callbackUrl, code_verifier: claimed.codeVerifier });
 		const basic = btoa(`${env.DISCORD_OAUTH_CLIENT_ID}:${env.DISCORD_OAUTH_CLIENT_SECRET}`);
 		const tokenResponse = await discordFetch(new Request("https://discord.com/api/v10/oauth2/token", { method: "POST", headers: { authorization: `Basic ${basic}`, "content-type": "application/x-www-form-urlencoded", accept: "application/json" }, body: form }), env);
-		if (!tokenResponse.ok) return await failExchange();
+		if (!tokenResponse.ok) return await failExchange("token_exchange_rejected");
 		const token = await tokenResponse.json<any>();
-		if (typeof token.access_token !== "string" || !token.access_token) return await failExchange();
+		if (typeof token.access_token !== "string" || !token.access_token) return await failExchange("token_response_invalid");
 		accessToken = token.access_token;
-		if (token.token_type !== "Bearer" || typeof token.scope !== "string" || token.scope.split(/\s+/).sort().join(" ") !== "identify") return await failExchange();
+		if (token.token_type !== "Bearer" || typeof token.scope !== "string" || token.scope.split(/\s+/).sort().join(" ") !== "identify") return await failExchange("token_scope_invalid");
 		const userResponse = await discordFetch(new Request("https://discord.com/api/v10/users/@me", { headers: { authorization: `Bearer ${accessToken}`, accept: "application/json" } }), env);
-		if (!userResponse.ok) return await failExchange();
+		if (!userResponse.ok) return await failExchange("identity_lookup_rejected");
 		const user = await userResponse.json<any>();
-		if (typeof user.id !== "string" || !/^[0-9]{17,20}$/.test(user.id) || typeof user.username !== "string" || !user.username.trim() || (user.global_name != null && typeof user.global_name !== "string") || (user.avatar != null && typeof user.avatar !== "string")) return await failExchange();
+		if (typeof user.id !== "string" || !/^[0-9]{17,20}$/.test(user.id) || typeof user.username !== "string" || !user.username.trim() || (user.global_name != null && typeof user.global_name !== "string") || (user.avatar != null && typeof user.avatar !== "string")) return await failExchange("identity_response_invalid");
 		profile = { id: user.id, username: user.username.slice(0, 100), displayName: typeof user.global_name === "string" ? user.global_name.slice(0, 100) : null, avatar: typeof user.avatar === "string" ? user.avatar.slice(0, 128) : null };
 	} catch {
-		return await failExchange();
+		return await failExchange("discord_request_failed");
 	} finally {
 		if (accessToken) {
 			try {
@@ -560,38 +595,22 @@ async function completeDiscordLink(request: Request, env: Env) {
 			} catch { revoked = false; }
 		}
 	}
-	if (!profile || !revoked) return await failExchange();
-	const updated = await env.rustkore_db.prepare(`UPDATE discord_link_flows SET stage='confirm',code_verifier=NULL,external_user_id=?,username=?,display_name=?,avatar_hash=? WHERE flow_id=? AND stage='exchanging' AND expires_at>unixepoch() AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND s.collaborator_id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL AND c.operationally_closed_at IS NULL)`)
-		.bind(profile.id, profile.username, profile.displayName, profile.avatar, candidate.flowId, identity.sessionHash, identity.collaboratorId).run();
-	if ((updated.meta.changes ?? 0) !== 1) return await failExchange();
-	return redirectResult("pending", candidate.flowId, false);
-}
-
-async function confirmDiscordLink(request: Request, env: Env, identity: WebIdentity) {
-	const body = await request.json<any>(), flowId = typeof body?.flowId === "string" ? body.flowId : "";
-	if (!/^[A-Za-z0-9_-]{32,64}$/.test(flowId)) return json({ error: "The Discord confirmation expired. Start linking again." , code: "discord_flow_expired" }, 400);
-	const state = discordFlowCookieFromRequest(request, flowId);
-	if (!state) return json({ error: "The Discord confirmation expired. Start linking again." , code: "discord_flow_expired" }, 400);
-	const stateHash = await sha256(state), eventId = id(), guard = webCommitGuard(identity), ts = now();
+	if (!profile || !revoked) return await failExchange(profile ? "token_revocation_failed" : "identity_processing_failed");
+	let finalized: "linked" | "stale" | "conflict";
 	try {
-		const result = await env.rustkore_db.batch([
-			env.rustkore_db.prepare(`UPDATE discord_link_flows SET stage='consuming' WHERE flow_id=? AND state_hash=? AND stage='confirm' AND collaborator_id=? AND session_hash=? AND origin=? AND expires_at>unixepoch() AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND s.collaborator_id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL AND c.operationally_closed_at IS NULL)`)
-				.bind(flowId, stateHash, identity.collaboratorId, identity.sessionHash, new URL(request.url).origin, identity.sessionHash, identity.collaboratorId),
-			env.rustkore_db.prepare(`INSERT INTO external_identities(collaborator_id,provider,external_user_id,username,display_name,avatar_hash,linked_at,updated_at)
-				SELECT ?, 'discord',external_user_id,username,display_name,avatar_hash,?,? FROM discord_link_flows WHERE flow_id=? AND state_hash=? AND stage='consuming' AND changes()=1 AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND s.collaborator_id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL AND c.operationally_closed_at IS NULL)`)
-				.bind(identity.collaboratorId, ts, ts, flowId, stateHash, identity.sessionHash, identity.collaboratorId),
-			env.rustkore_db.prepare(`INSERT INTO account_identity_audit(id,collaborator_id,provider,action,created_at) SELECT ?,?,'discord','linked',? WHERE changes()=1`).bind(eventId, identity.collaboratorId, ts),
-			env.rustkore_db.prepare("DELETE FROM discord_link_flows WHERE flow_id=? AND stage='consuming' AND changes()=1").bind(flowId),
-		]);
-		if ((result[0].meta.changes ?? 0) !== 1 || (result[1].meta.changes ?? 0) !== 1) return json({ error: "The Discord confirmation expired or your session changed. Start linking again." , code: "discord_flow_expired" }, 409, { "set-cookie": clearDiscordFlowCookie(request, flowId) });
+		finalized = await finalizeDiscordFlow(env.rustkore_db, identity, { flowId: candidate.flowId, stateHash, origin }, profile);
 	} catch (error) {
-		if (/UNIQUE constraint failed: external_identities\./i.test(error instanceof Error ? error.message : "")) {
-			await env.rustkore_db.prepare("UPDATE discord_link_flows SET stage='cancelled',code_verifier=NULL,external_user_id=NULL,username=NULL,display_name=NULL,avatar_hash=NULL WHERE flow_id=? AND stage='confirm'").bind(flowId).run();
-			return json({ error: "This Discord account cannot be linked to this account.", code: "discord_identity_conflict" }, 409, { "set-cookie": clearDiscordFlowCookie(request, flowId) });
-		}
-		throw error;
+		console.warn("Discord OAuth link stopped", { reason: "identity_persistence_failed" });
+		await env.rustkore_db.prepare("UPDATE discord_link_flows SET stage='cancelled',code_verifier=NULL,external_user_id=NULL,username=NULL,display_name=NULL,avatar_hash=NULL WHERE flow_id=? AND stage='exchanging'").bind(candidate.flowId).run().catch(() => {});
+		return redirectResult("failed", candidate.flowId);
 	}
-	return json({ linked: true }, 200, { "cache-control": "no-store", "set-cookie": clearDiscordFlowCookie(request, flowId) });
+	if (finalized === "conflict") {
+		console.warn("Discord OAuth link stopped", { reason: "identity_conflict" });
+		await env.rustkore_db.prepare("UPDATE discord_link_flows SET stage='cancelled',code_verifier=NULL,external_user_id=NULL,username=NULL,display_name=NULL,avatar_hash=NULL WHERE flow_id=? AND stage='exchanging'").bind(candidate.flowId).run().catch(() => {});
+		return redirectResult("conflict", candidate.flowId);
+	}
+	if (finalized !== "linked") return await failExchange("session_or_flow_invalidated");
+	return redirectResult("linked", candidate.flowId);
 }
 
 async function unlinkDiscord(request: Request, env: Env, identity: WebIdentity) {
@@ -1609,7 +1628,7 @@ async function dashboardApi(request: Request, env: Env) {
 		const discordFlowId = new URL(request.url).searchParams.get("discordFlow") ?? "", origin = new URL(request.url).origin;
 		const [discordAccount, activeDiscordFlows] = await Promise.all([
 			db.prepare("SELECT username,display_name AS displayName,avatar_hash AS avatarHash,linked_at AS linkedAt FROM external_identities WHERE collaborator_id=? AND provider='discord'").bind(identity.collaboratorId).first<any>(),
-			 db.prepare(`SELECT flow_id AS flowId,state_hash AS stateHash,stage,code_verifier AS codeVerifier,username,display_name AS displayName,avatar_hash AS avatarHash,
+			db.prepare(`SELECT flow_id AS flowId,state_hash AS stateHash,stage,code_verifier AS codeVerifier,
 				(session_hash=? AND origin=?) AS currentSession FROM discord_link_flows
 				WHERE collaborator_id=? AND stage IN ('authorize','exchanging','confirm','consuming') AND expires_at>unixepoch()
 				ORDER BY created_at DESC,flow_id LIMIT 2`).bind(identity.sessionHash, origin, identity.collaboratorId).all<any>(),
@@ -1617,6 +1636,7 @@ async function dashboardApi(request: Request, env: Env) {
 		let recoveredDiscordFlow: any = null;
 		const flowCandidates = activeDiscordFlows.results || [];
 		for (const candidate of flowCandidates) {
+			if (candidate.stage === "confirm") continue;
 			if (!candidate.currentSession) continue;
 			if (discordFlowId && candidate.flowId !== discordFlowId) continue;
 			const flowCookie = discordFlowCookieFromRequest(request, candidate.flowId);
@@ -1626,6 +1646,7 @@ async function dashboardApi(request: Request, env: Env) {
 		}
 		if (!recoveredDiscordFlow && discordFlowId) {
 			for (const candidate of flowCandidates) {
+				if (candidate.stage === "confirm") continue;
 				if (!candidate.currentSession) continue;
 				const flowCookie = discordFlowCookieFromRequest(request, candidate.flowId);
 				if (!flowCookie || await sha256(flowCookie) !== candidate.stateHash) continue;
@@ -1633,11 +1654,7 @@ async function dashboardApi(request: Request, env: Env) {
 				break;
 			}
 		}
-		const pendingDiscord = recoveredDiscordFlow?.stage === "confirm" ? {
-			flowId: recoveredDiscordFlow.flowId, username: recoveredDiscordFlow.username,
-			displayName: recoveredDiscordFlow.displayName, avatarHash: recoveredDiscordFlow.avatarHash,
-		} : null;
-		const processingDiscord = recoveredDiscordFlow && ["authorize", "exchanging"].includes(recoveredDiscordFlow.stage)
+		const processingDiscord = recoveredDiscordFlow && ["authorize", "exchanging", "confirm", "consuming"].includes(recoveredDiscordFlow.stage)
 			? { flowId: recoveredDiscordFlow.flowId, stage: recoveredDiscordFlow.stage } : null;
 		let discordLinkAuthorizationUrl: string | null = null;
 		if (recoveredDiscordFlow?.stage === "authorize" && recoveredDiscordFlow.codeVerifier) {
@@ -1647,14 +1664,14 @@ async function dashboardApi(request: Request, env: Env) {
 				discordLinkAuthorizationUrl = discordAuthorizationUrl(env, callbackUrl, flowState, challenge);
 			}
 		}
-		const discordLinkBusy = flowCandidates.length > 0;
+		const discordLinkBusy = flowCandidates.length > 0 && !discordAccount;
 		const discordLinkRecoveryRequired = !recoveredDiscordFlow && flowCandidates.some(candidate => Boolean(candidate.currentSession));
 		const discordLinkOtherSessionBusy = !recoveredDiscordFlow && flowCandidates.some(candidate => !candidate.currentSession);
 		const authorization = await capabilitiesForWeb(identity, env);
 		return json({ authenticated: true, collaboratorId: identity.collaboratorId, githubLogin: identity.githubLogin, name: identity.name,
 			avatarUrl: identity.avatarUrl, ...authorization, isAdmin: authorization.capabilities.includes("admin"), reviewerEnabled: authorization.capabilities.includes("review"), csrfToken: parseCookies(request).rk_csrf ?? "",
 			discordLinkAvailable: discordClientReady(env) && Boolean(discordCallbackUrl(request, env)), discordAccount: discordAccount ?? null,
-			discordLinkPending: pendingDiscord, discordLinkProcessing: processingDiscord, discordLinkAuthorizationUrl, discordLinkBusy, discordLinkRecoveryRequired, discordLinkOtherSessionBusy,
+			discordLinkProcessing: processingDiscord, discordLinkAuthorizationUrl, discordLinkBusy, discordLinkRecoveryRequired, discordLinkOtherSessionBusy,
 			personal: { agents: personal?.agents ?? 0, activeCredentials: personal?.activeCredentials ?? 0, reservations: personal?.reservations ?? 0, submissions: personal?.submissions ?? 0, integrated: personal?.integrated ?? 0, reviews: personal?.reviews ?? 0,
 				reservationsList: parseJson(personal?.reservationJson), submissionsList: parseJson(personal?.submissionJson), recognitions: parseJson(personal?.recognitionJson) } }, 200, { "cache-control": "no-store" });
 	}
@@ -1682,7 +1699,6 @@ async function dashboardApi(request: Request, env: Env) {
 	if (retryAfter) return json({ error: `Rate limit exceeded; retry after ${retryAfter} seconds` }, 429, { "retry-after": String(retryAfter) });
 	if (["POST", "PATCH", "PUT", "DELETE"].includes(request.method)) await requireWebWrite(request, identity, db);
 	if (path === "/api/me/discord/link" && request.method === "POST") return startDiscordLink(request, env, identity);
-	if (path === "/api/me/discord/confirm" && request.method === "POST") return confirmDiscordLink(request, env, identity);
 	if (path === "/api/me/discord/unlink" && request.method === "POST") return unlinkDiscord(request, env, identity);
 	if (path === "/api/me/discord/cancel" && request.method === "POST") return cancelDiscordLink(request, env, identity);
 	if (path.startsWith("/api/admin/")) {
