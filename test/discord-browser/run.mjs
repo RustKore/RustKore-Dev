@@ -106,6 +106,12 @@ try {
 	const rowsAfterCallback = d1("SELECT external_user_id,username,display_name FROM external_identities WHERE collaborator_id='browser-member'");
 	assert.deepEqual(rowsAfterCallback, [{ external_user_id: "111111111111111111", username: "browser-user-a", display_name: "Browser User A" }]);
 
+	// A stale generic callback failure is reconciled against the authenticated /api/me identity.
+	await page.goto(`${baseUrl}/?discord-link=failed#account`);
+	await page.locator("#discord-disconnect").waitFor({ state: "visible" });
+	assert.equal(await page.locator("#discord-account-status").innerText(), "Discord · Browser User A (@browser-user-a)");
+	assert.notEqual(await page.locator("#notice").innerText(), "Discord account connected.", "the UI reports the persisted account state without claiming the failed callback succeeded");
+
 	// Disconnect is a real Account button and a persisted Worker/D1 transition.
 	page.once("dialog", dialog => dialog.accept());
 	await page.locator("#discord-disconnect").click();

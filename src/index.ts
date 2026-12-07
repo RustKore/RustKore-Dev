@@ -434,6 +434,60 @@ async function discordFetch(request: Request, env: Env) {
 	catch { throw new RetryableServiceError("Discord is temporarily unavailable", 30, 502); }
 }
 
+const DISCORD_CALLBACK_BUDGET_MS = 20_000;
+const DISCORD_REVOCATION_BUDGET_MS = 5_000;
+const DISCORD_UPSTREAM_TIMEOUT_MS = 5_000;
+const DISCORD_SAFE_RETRY_LIMIT = 3;
+
+function discordRetryAfterMs(response: Response, attempt: number) {
+	const header = response.headers.get("retry-after");
+	if (header === null) return 200 * attempt;
+	if (/^\d+$/.test(header)) return Number(header) * 1000;
+	const date = Date.parse(header);
+	return Number.isFinite(date) ? Math.max(0, date - Date.now()) : 200 * attempt;
+}
+
+async function discordRequest(factory: (signal: AbortSignal) => Request, env: Env, deadline: number, retrySafe: boolean) {
+	const maxAttempts = retrySafe ? DISCORD_SAFE_RETRY_LIMIT : 1;
+	for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+		const remaining = deadline - Date.now();
+		if (remaining <= 0) throw new RetryableServiceError("Discord request budget expired", 1, 504);
+		let response: Response;
+		try {
+			response = await discordFetch(factory(AbortSignal.timeout(Math.min(DISCORD_UPSTREAM_TIMEOUT_MS, remaining))), env);
+		} catch (error) {
+			if (!retrySafe || attempt === maxAttempts) throw error;
+			const delay = Math.min(200 * attempt, 1000);
+			if (delay >= deadline - Date.now()) throw error;
+			await new Promise(resolve => setTimeout(resolve, delay));
+			continue;
+		}
+		if (!retrySafe || !(response.status === 429 || response.status >= 500) || attempt === maxAttempts) return response;
+		const delay = discordRetryAfterMs(response, attempt);
+		if (delay >= deadline - Date.now()) return response;
+		await response.body?.cancel().catch(() => {});
+		if (delay > 0) await new Promise(resolve => setTimeout(resolve, delay));
+	}
+	throw new RetryableServiceError("Discord request budget expired", 1, 504);
+}
+
+function exchangeDiscordCode(factory: (signal: AbortSignal) => Request, env: Env, deadline: number) {
+	return discordRequest(factory, env, deadline, false);
+}
+
+function lookupDiscordIdentity(factory: (signal: AbortSignal) => Request, env: Env, deadline: number) {
+	return discordRequest(factory, env, deadline, true);
+}
+
+function revokeDiscordToken(factory: (signal: AbortSignal) => Request, env: Env, deadline: number) {
+	return discordRequest(factory, env, deadline, true);
+}
+
+function discordTokenScopeIsAllowed(scope: unknown): boolean {
+	if (typeof scope !== "string" || scope !== scope.trim() || !/^[\x21-\x7e ]+$/.test(scope)) return false;
+	return scope.split(" ").length === 1 && scope === "identify";
+}
+
 function discordClientReady(env: Env) {
 	return Boolean(env.DISCORD_OAUTH_CLIENT_ID && env.DISCORD_OAUTH_CLIENT_SECRET && env.DISCORD_OAUTH_CALLBACK_URL);
 }
@@ -546,6 +600,8 @@ async function finalizeDiscordFlow(db: D1Database, identity: WebIdentity, flow: 
 }
 
 async function completeDiscordLink(request: Request, env: Env) {
+	const deadline = Date.now() + DISCORD_CALLBACK_BUDGET_MS;
+	const upstreamWorkDeadline = deadline - DISCORD_REVOCATION_BUDGET_MS;
 	const callbackUrl = discordCallbackUrl(request, env), identity = await getWebIdentity(request, env.rustkore_db, env);
 	const url = new URL(request.url), state = url.searchParams.get("state");
 	const redirectResult = (result: "processing" | "linked" | "conflict" | "cancelled" | "failed", flowId?: string, clear = true) => {
@@ -592,33 +648,59 @@ async function completeDiscordLink(request: Request, env: Env) {
 		await env.rustkore_db.prepare("UPDATE discord_link_flows SET stage='cancelled',code_verifier=NULL WHERE flow_id=? AND stage='exchanging'").bind(candidate.flowId).run();
 		return redirectResult("failed", candidate.flowId);
 	};
-	let accessToken: string | null = null, profile: { id: string; username: string; displayName: string | null; avatar: string | null } | null = null, revoked = false;
+	let accessToken: string | null = null, profile: { id: string; username: string; displayName: string | null; avatar: string | null } | null = null, revoked = false, failure: string | null = null;
+	let tokenResponse: Response | null = null;
+	const basic = btoa(`${env.DISCORD_OAUTH_CLIENT_ID}:${env.DISCORD_OAUTH_CLIENT_SECRET}`);
+	const form = new URLSearchParams({ grant_type: "authorization_code", code: url.searchParams.get("code")!, redirect_uri: callbackUrl, code_verifier: claimed.codeVerifier });
 	try {
-		const form = new URLSearchParams({ grant_type: "authorization_code", code: url.searchParams.get("code")!, redirect_uri: callbackUrl, code_verifier: claimed.codeVerifier });
-		const basic = btoa(`${env.DISCORD_OAUTH_CLIENT_ID}:${env.DISCORD_OAUTH_CLIENT_SECRET}`);
-		const tokenResponse = await discordFetch(new Request("https://discord.com/api/v10/oauth2/token", { method: "POST", headers: { authorization: `Basic ${basic}`, "content-type": "application/x-www-form-urlencoded", accept: "application/json" }, body: form }), env);
-		if (!tokenResponse.ok) return await failExchange("token_exchange_rejected");
-		const token = await tokenResponse.json<any>();
-		if (typeof token.access_token !== "string" || !token.access_token) return await failExchange("token_response_invalid");
-		accessToken = token.access_token;
-		if (token.token_type !== "Bearer" || typeof token.scope !== "string" || token.scope.split(/\s+/).sort().join(" ") !== "identify") return await failExchange("token_scope_invalid");
-		const userResponse = await discordFetch(new Request("https://discord.com/api/v10/users/@me", { headers: { authorization: `Bearer ${accessToken}`, accept: "application/json" } }), env);
-		if (!userResponse.ok) return await failExchange("identity_lookup_rejected");
-		const user = await userResponse.json<any>();
-		if (typeof user.id !== "string" || !/^[0-9]{17,20}$/.test(user.id) || typeof user.username !== "string" || !user.username.trim() || (user.global_name != null && typeof user.global_name !== "string") || (user.avatar != null && typeof user.avatar !== "string")) return await failExchange("identity_response_invalid");
-		profile = { id: user.id, username: user.username.slice(0, 100), displayName: typeof user.global_name === "string" ? user.global_name.slice(0, 100) : null, avatar: typeof user.avatar === "string" ? user.avatar.slice(0, 128) : null };
-	} catch {
-		return await failExchange("discord_request_failed");
-	} finally {
-		if (accessToken) {
-			try {
-				const basic = btoa(`${env.DISCORD_OAUTH_CLIENT_ID}:${env.DISCORD_OAUTH_CLIENT_SECRET}`);
-				const revoke = await discordFetch(new Request("https://discord.com/api/v10/oauth2/token/revoke", { method: "POST", headers: { authorization: `Basic ${basic}`, "content-type": "application/x-www-form-urlencoded", accept: "application/json" }, body: new URLSearchParams({ token: accessToken, token_type_hint: "access_token" }) }), env);
-				revoked = revoke.ok;
-			} catch { revoked = false; }
+		tokenResponse = await exchangeDiscordCode(signal => new Request("https://discord.com/api/v10/oauth2/token", { method: "POST", headers: { authorization: `Basic ${basic}`, "content-type": "application/x-www-form-urlencoded", accept: "application/json" }, body: form, signal }), env, upstreamWorkDeadline);
+	} catch { failure = "discord_request_failed"; }
+	if (!failure && tokenResponse) {
+		if (!tokenResponse.ok) failure = "token_exchange_rejected";
+		else {
+			let token: any;
+			try { token = await tokenResponse.json<any>(); }
+			catch { failure = "token_response_invalid"; }
+			if (!failure) {
+				if (!token || typeof token !== "object" || Array.isArray(token) || typeof token.access_token !== "string" || !/^[\x21-\x7e]+$/.test(token.access_token)) failure = "token_response_invalid";
+				else {
+					accessToken = token.access_token;
+					const grantedScope = token.scope === undefined ? "identify" : token.scope;
+					const optionalFieldsValid = (!Object.hasOwn(token, "expires_in") || (Number.isSafeInteger(token.expires_in) && token.expires_in >= 0))
+						&& (!Object.hasOwn(token, "refresh_token") || (typeof token.refresh_token === "string" && /^[\x21-\x7e]+$/.test(token.refresh_token)));
+					if (typeof token.token_type !== "string" || token.token_type.toLowerCase() !== "bearer" || !discordTokenScopeIsAllowed(grantedScope)) failure = "token_scope_invalid";
+					else if (!optionalFieldsValid) failure = "token_response_invalid";
+				}
+			}
 		}
 	}
-	if (!profile || !revoked) return await failExchange(profile ? "token_revocation_failed" : "identity_processing_failed");
+	if (!failure && accessToken) {
+		let userResponse: Response | null = null;
+		try { userResponse = await lookupDiscordIdentity(signal => new Request("https://discord.com/api/v10/users/@me", { headers: { authorization: `Bearer ${accessToken}`, accept: "application/json" }, signal }), env, upstreamWorkDeadline); }
+		catch { failure = "discord_request_failed"; }
+		if (!failure && userResponse) {
+			if (!userResponse.ok) failure = "identity_lookup_rejected";
+			else {
+				let user: any;
+				try { user = await userResponse.json<any>(); }
+				catch { failure = "identity_response_invalid"; }
+				if (!failure) {
+					if (!user || typeof user !== "object" || Array.isArray(user) || typeof user.id !== "string" || !/^[0-9]{17,20}$/.test(user.id) || typeof user.username !== "string" || !user.username.trim() || (user.global_name != null && typeof user.global_name !== "string") || (user.avatar != null && typeof user.avatar !== "string")) failure = "identity_response_invalid";
+					else profile = { id: user.id, username: user.username.slice(0, 100), displayName: typeof user.global_name === "string" ? user.global_name.slice(0, 100) : null, avatar: typeof user.avatar === "string" ? user.avatar.slice(0, 128) : null };
+				}
+			}
+		}
+	}
+	if (accessToken) {
+		let revoke: Response | null = null;
+		try { revoke = await revokeDiscordToken(signal => new Request("https://discord.com/api/v10/oauth2/token/revoke", { method: "POST", headers: { authorization: `Basic ${basic}`, "content-type": "application/x-www-form-urlencoded", accept: "application/json" }, body: new URLSearchParams({ token: accessToken!, token_type_hint: "access_token" }), signal }), env, deadline); }
+		catch { failure = "token_revocation_failed"; }
+		if (!failure && revoke) {
+			if (revoke.ok) revoked = true;
+			else failure = "token_revocation_failed";
+		}
+	}
+	if (failure || !profile || !revoked) return await failExchange(failure || (!profile ? "identity_processing_failed" : "token_revocation_failed"));
 	let finalized: "linked" | "stale" | "conflict";
 	try {
 		finalized = await finalizeDiscordFlow(env.rustkore_db, identity, { flowId: candidate.flowId, stateHash, origin }, profile);
@@ -2190,7 +2272,7 @@ async function dashboardApi(request: Request, env: Env) {
 	return json({ error: "Not found" }, 404);
 }
 
-async function handleFetch(request: Request, env: Env): Promise<Response> {
+async function handleFetch(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
 		const url = new URL(request.url), db = env.rustkore_db;
 		if ((request.headers.get("authorization")?.length ?? 0) > 4096 || (request.headers.get("cookie")?.length ?? 0) > 8192 || (request.headers.get("accept")?.length ?? 0) > 512 || (request.headers.get("content-type")?.length ?? 0) > 256 || (request.headers.get("mcp-protocol-version")?.length ?? 0) > 64) return json({ error: "Request header exceeds the endpoint limit" }, 431);
 		if (url.href.length > 8192) return json({ error: "Request URL exceeds the endpoint limit" }, 414);
@@ -2248,7 +2330,12 @@ async function handleFetch(request: Request, env: Env): Promise<Response> {
 		}
 		if (url.pathname === "/auth/github" && request.method === "GET") return startGitHubLogin(request, env);
 		if (url.pathname === "/auth/callback" && request.method === "GET") return completeGitHubLogin(request, env);
-		if (url.pathname === "/auth/discord/callback" && request.method === "GET") return completeDiscordLink(request, env);
+		if (url.pathname === "/auth/discord/callback" && request.method === "GET") {
+			const completion = completeDiscordLink(request, env);
+			// Keep the same single callback promise alive after a client disconnect; the response still awaits it.
+			ctx?.waitUntil(completion.then(() => undefined, () => undefined));
+			return await completion;
+		}
 		if (url.pathname.startsWith("/api/")) {
 			try { return await dashboardApi(request, env); }
 			catch (error) {
@@ -2344,10 +2431,10 @@ export default {
 	async scheduled(_event: ScheduledController, env: Env): Promise<void> {
 		await env.rustkore_db.prepare("DELETE FROM discord_link_flows WHERE expires_at<=unixepoch()").run();
 	},
-	async fetch(request: Request, env: Env): Promise<Response> {
+	async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
 		const started = performance.now();
 		let response: Response;
-		try { response = await handleFetch(request, env); }
+		try { response = await handleFetch(request, env, ctx); }
 		catch (error) { console.error(JSON.stringify({ event: "http.failure", category: error instanceof RetryableServiceError ? "upstream" : isStorageError(error) ? "storage" : "internal", name: error instanceof Error ? error.name : "Error" })); response = json({ error: "Internal server error" }, 500); }
 		if (response.status >= 500) console.error(JSON.stringify({ event: "http.failure_response", method: request.method, path: new URL(request.url).pathname, status: response.status }));
 		if (response.status >= 500 || Math.random() < 0.01) console.log(JSON.stringify({ event: "http.request", method: request.method, path: new URL(request.url).pathname, status: response.status, durationMs: Math.round((performance.now() - started) * 100) / 100 }));
