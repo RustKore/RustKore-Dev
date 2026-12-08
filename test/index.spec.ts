@@ -31,6 +31,7 @@ import discordFlowLifecycleMigration from "../migrations/0024_discord_flow_lifec
 import accountOperationalClosureMigration from "../migrations/0025_account_operational_closure.sql?raw";
 import privacyTreatmentSubjectIndexesMigration from "../migrations/0026_privacy_treatment_subject_indexes.sql?raw";
 import discordEventOutboxMigration from "../migrations/0027_discord_event_outbox.sql?raw";
+import discordTaskDeliveryProgressMigration from "../migrations/0028_discord_task_delivery_progress.sql?raw";
 import { hasPublicTranslation, translatePublicContent } from "../public/content-i18n.js";
 import roadmapCatalogFixture from "./fixtures/feature-roadmap-import.json";
 import roadmapMigrationReference from "./fixtures/feature-roadmap-migration-reference.json";
@@ -328,6 +329,31 @@ beforeAll(async () => {
 	await applyD1Migrations(db, [{ name: "0025_account_operational_closure.sql", queries: migrationQueries(accountOperationalClosureMigration) }]);
 	await applyD1Migrations(db, [{ name: "0026_privacy_treatment_subject_indexes.sql", queries: migrationQueries(privacyTreatmentSubjectIndexesMigration) }]);
 	await applyD1Migrations(db, [{ name: "0027_discord_event_outbox.sql", queries: migrationQueries(discordEventOutboxMigration) }]);
+	const migrationOwner=crypto.randomUUID(),migrationTask=crypto.randomUUID(),publishedEvent=crypto.randomUUID(),pendingNoticeEvent=crypto.randomUUID(),pendingSilentEvent=crypto.randomUUID();
+	await db.batch([
+		db.prepare("INSERT INTO collaborators(id,name,created_at) VALUES(?, 'synthetic migration owner', unixepoch())").bind(migrationOwner),
+		db.prepare("INSERT INTO tasks(id,title,description,acceptance_criteria,created_by,created_at,updated_at) VALUES(?, 'synthetic migration task', '', '', ?, unixepoch(), unixepoch())").bind(migrationTask,migrationOwner),
+		db.prepare("INSERT INTO activity(id,task_id,actor_id,action,details_json,created_at) VALUES(?,?,?,'task.created','{}',unixepoch()),(?,?,?,'task.submitted','{}',unixepoch()),(?,?,?,'task.updated','{}',unixepoch())").bind(publishedEvent,migrationTask,migrationOwner,pendingNoticeEvent,migrationTask,migrationOwner,pendingSilentEvent,migrationTask,migrationOwner),
+		db.prepare(`INSERT INTO discord_event_outbox(id,source_activity_id,entity_type,entity_id,destination_key,aggregate_revision,status,attempts,next_attempt_at,created_at,updated_at,published_at)
+			VALUES(?,?,'task',?,'tasks',1,'published',1,unixepoch(),unixepoch(),unixepoch(),unixepoch()),
+			(?,?,'task',?,'tasks',2,'pending',0,unixepoch(),unixepoch(),unixepoch(),NULL),
+			(?,?,'task',?,'tasks',3,'pending',0,unixepoch(),unixepoch(),unixepoch(),NULL)`)
+			.bind(publishedEvent,publishedEvent,migrationTask,pendingNoticeEvent,pendingNoticeEvent,migrationTask,pendingSilentEvent,pendingSilentEvent,migrationTask),
+	]);
+	await applyD1Migrations(db,[{name:"0028_discord_task_delivery_progress.sql",queries:migrationQueries(discordTaskDeliveryProgressMigration)}]);
+	const migrationProgress=await db.prepare(`SELECT source_activity_id AS sourceActivityId,notification_required AS notificationRequired,snapshot_completed AS snapshotCompleted,
+		notification_completed AS notificationCompleted,notification_reconcile_required AS reconcileRequired FROM discord_event_outbox WHERE entity_id=? ORDER BY aggregate_revision`).bind(migrationTask).all<any>();
+	expect(migrationProgress.results).toEqual([
+		{sourceActivityId:publishedEvent,notificationRequired:0,snapshotCompleted:1,notificationCompleted:1,reconcileRequired:0},
+		{sourceActivityId:pendingNoticeEvent,notificationRequired:1,snapshotCompleted:0,notificationCompleted:0,reconcileRequired:0},
+		{sourceActivityId:pendingSilentEvent,notificationRequired:0,snapshotCompleted:0,notificationCompleted:1,reconcileRequired:0},
+	]);
+	await db.batch([
+		db.prepare("DELETE FROM discord_event_outbox WHERE entity_id=?").bind(migrationTask),
+		db.prepare("DELETE FROM activity WHERE task_id=?").bind(migrationTask),
+		db.prepare("DELETE FROM tasks WHERE id=?").bind(migrationTask),
+		db.prepare("DELETE FROM collaborators WHERE id=?").bind(migrationOwner),
+	]);
 	const collaboratorId = crypto.randomUUID(), tokenId = crypto.randomUUID();
 	adminToken = `local-admin-token-${crypto.randomUUID()}`;
 	const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(adminToken));
@@ -4581,6 +4607,32 @@ describe("Discord transactional task outbox", () => {
 		expect(rows.results.map((row:any)=>row.status)).toEqual(["published","published","published","published"]);
 		expect(rows.results.map((row:any)=>row.notificationRequired)).toEqual([0,0,0,1]);
 		expect(starter.embeds[0].title.replaceAll("\\","")).toBe("silent edit two");
+	});
+
+	it("lets the first silent task event establish its topic before coalescing later pre-link events", async () => {
+		const created=await createTask(true,`Pre-link silent events ${crypto.randomUUID()}`),taskId=created.body.id;
+		const owner=await db.prepare("SELECT created_by AS id FROM tasks WHERE id=?").bind(taskId).first<any>();
+		const editEvent=await insertActivity(owner.id,"task.updated",{title:"Synthetic edit before first delivery"},taskId);
+		await taskEventOutboxStatement(db,taskId,editEvent).run();
+		let threadId="",thread:any,starter:any,creates=0;
+		const api=baseDiscordApi({
+			onCreate:async(request,row)=>{creates++;const body=await request.json<any>();threadId=nextId();thread=forumThread(row.entityId,row.sourceActivityId,threadId,{name:body.name});starter={id:threadId,channel_id:threadId,author:{id:botId},embeds:body.message.embeds};return response({...thread,message:starter});},
+			extra:async(request,url)=>{
+				if(url.pathname===`/api/v10/channels/${threadId}`&&request.method==="GET")return response(thread);
+				if(url.pathname===`/api/v10/channels/${threadId}`&&request.method==="PATCH"){thread={...thread,...await request.json<any>()};return response(thread);}
+				if(url.pathname===`/api/v10/channels/${threadId}/messages/${threadId}`&&request.method==="GET")return response(starter);
+				if(url.pathname===`/api/v10/channels/${threadId}/messages/${threadId}`&&request.method==="PATCH"){starter={...starter,...await request.json<any>()};return response(starter);}
+				return null;
+			},onMessageRead:async()=>response(starter),
+		},await eventFor(taskId));
+		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM discord_entity_links WHERE entity_id=?").bind(taskId).first<any>()).count)).toBe(0);
+		expect((await run({discord_api:api},taskId)).reason).toBe("published");
+		expect(creates).toBe(1);
+		expect((await run({discord_api:api},taskId)).reason).toBe("published");
+		expect(creates).toBe(1);
+		const rows=await db.prepare("SELECT status FROM discord_event_outbox WHERE entity_id=? ORDER BY aggregate_revision").bind(taskId).all<any>();
+		expect(rows.results).toEqual([{status:"published"},{status:"published"}]);
+		expect(Number((await db.prepare("SELECT processed_revision AS revision FROM discord_entity_links WHERE entity_id=?").bind(taskId).first<any>()).revision)).toBe(2);
 	});
 
 	it("recovers a notification accepted by Discord before a D1 completion failure without reposting", async () => {
