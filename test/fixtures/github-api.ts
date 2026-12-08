@@ -11,6 +11,7 @@ type GitHubFixtureEnv = {
 	GITHUB_FIXTURE_USER_ID?: string;
 	GITHUB_FIXTURE_LOGIN?: string;
 	GITHUB_FIXTURE_NAME?: string;
+	GITHUB_FIXTURE_AVATAR_URL?: string;
 	GITHUB_FIXTURE_PULL_NUMBER?: string;
 	GITHUB_FIXTURE_HEAD_SHA?: string;
 	GITHUB_FIXTURE_MERGED?: string;
@@ -39,7 +40,7 @@ export function createGitHubApiFixture() {
 			if (url.hostname === "api.github.com" && path === "/user") {
 				const authorization = request.headers.get("authorization") ?? "";
 				if (!oauthAccessTokens.has(authorization.replace(/^Bearer /, ""))) return Response.json({ message: "Bad credentials" }, { status: 401 });
-				return Response.json({ id: fixtureId, login: fixtureLogin, name: env.GITHUB_FIXTURE_NAME || "Acceptance Collaborator", avatar_url: `https://avatars.githubusercontent.com/u/${fixtureId}` });
+				return Response.json({ id: fixtureId, login: fixtureLogin, name: env.GITHUB_FIXTURE_NAME || "Acceptance Collaborator", avatar_url: env.GITHUB_FIXTURE_AVATAR_URL || `https://avatars.githubusercontent.com/u/${fixtureId}` });
 			}
 			if (path === "/orgs/RustKore") return Response.json({ id: 361817169, login: "RustKore" });
 			if (path === "/orgs/RustKore/teams") return Response.json([

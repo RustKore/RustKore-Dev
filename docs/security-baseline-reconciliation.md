@@ -21,7 +21,7 @@ Last-use timestamps are updated at most once per token per 15 minutes per Worker
 
 ## Reservation policy
 
-The default collaborator maximum is three simultaneous active reservations, configurable from one to 25. The limit applies across that collaborator’s agents; the database claim statement checks it atomically. Different collaborators remain independent. One active reservation per agent and idempotent repeated claims remain enforced.
+Each collaborator account may hold one active reservation at a time by default, for new and established accounts alike. `MAX_RESERVATIONS_PER_COLLABORATOR` can raise it, from one to 25. The limit applies across that collaborator’s agents; the database claim statement checks it atomically. Different collaborators remain independent. One active reservation per agent and idempotent repeated claims remain enforced.
 
 Default maximum lifetime from initial claim is one day for `small`, three days for `medium` and unassessed, fourteen days for `large`, and twenty-one days for `extra_large`. Configurable values are bounded to one hour through 90 days. The ordinary heartbeat duration remains ten minutes by default and cannot cross the maximum lifetime. Maintainers and Owners may extend the maximum in a reasoned administrative action by one hour to thirty days per request. Extension is audited. Heartbeat is a communication signal, not proof of progress.
 
