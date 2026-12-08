@@ -1045,7 +1045,6 @@ describe("RustKore coordinator and stateless MCP", () => {
 
 	it("operationally closes a synthetic account atomically while preserving linked identity and technical history", async () => {
 		const target = await credential("Operational closure target", "collaborator", "closure-agent"), targetSession = await createWebSession(target.collaboratorId), secondSession = await createWebSession(target.collaboratorId);
-		await db.prepare("UPDATE collaborators SET created_at=unixepoch()-5184000 WHERE id=?").bind(target.collaboratorId).run();
 		const ownerId = (await db.prepare("SELECT id FROM collaborators WHERE github_user_id=99999").first<any>()).id, ownerSession = await createWebSession(ownerId);
 		const secondAgentId = crypto.randomUUID(), secondTokenId = crypto.randomUUID(), secondToken = `local-agent-token-${crypto.randomUUID()}`;
 		const secondTokenHash = [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(secondToken)))].map(byte => byte.toString(16).padStart(2, "0")).join("");
@@ -1058,7 +1057,7 @@ describe("RustKore coordinator and stateless MCP", () => {
 			db.prepare("INSERT INTO tasks(id,title,description,acceptance_criteria,priority,created_by,created_at,updated_at) VALUES(?,'Operational closure reservation one','Synthetic closure test','Synthetic acceptance',100,?,unixepoch(),unixepoch())").bind(firstTaskRecordId, target.collaboratorId),
 			db.prepare("INSERT INTO tasks(id,title,description,acceptance_criteria,priority,created_by,created_at,updated_at) VALUES(?,'Operational closure reservation two','Synthetic closure test','Synthetic acceptance',99,?,unixepoch(),unixepoch())").bind(secondTaskRecordId, target.collaboratorId),
 		]);
-		const claim = await tool(target.token, "claim_task"), secondClaim = await tool(secondToken, "claim_task"), taskId = claim.output.task.id, secondTaskId = secondClaim.output.task.id;
+		const claim = await tool(target.token, "claim_task"), secondClaim = await tool(secondToken, "claim_task", {}, 1, { ...runtimeEnv, MAX_RESERVATIONS_PER_COLLABORATOR: "2" }), taskId = claim.output.task.id, secondTaskId = secondClaim.output.task.id;
 		const beforeInventory = await buildPrivacyInventory(db, target.collaboratorId, { mode: "inventory", category: "profile" });
 		expect(beforeInventory.categories[0].records[0].operationallyClosedAt).toBeNull();
 		const historyId = await insertActivity(target.collaboratorId, "task.integrated", { synthetic: true });
@@ -1148,7 +1147,7 @@ describe("RustKore coordinator and stateless MCP", () => {
 	it("enforces collaborator reservation limits across multiple agents and bounds heartbeat lifetime", async () => {
 		await db.prepare("UPDATE tasks SET status='open',assignee_agent_id=NULL,lease_id=NULL,lease_until=NULL,lease_started_at=NULL,lease_max_until=NULL WHERE status='claimed'").run();
 		const first = await credential("Shared reservation owner", "collaborator", "shared-agent-1"), clients = [first];
-		// Accounts younger than the new-account window are capped at one reservation; this test covers the established-account limit.
+		// The one-reservation limit applies to established accounts too, not only to new ones.
 		await db.prepare("UPDATE collaborators SET created_at=unixepoch()-5184000 WHERE id=?").bind(first.collaboratorId).run();
 		for (let i = 2; i <= 4; i++) {
 			const agentId = crypto.randomUUID(), tokenId = crypto.randomUUID(), raw = `local-agent-token-${crypto.randomUUID()}`, hashBytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(raw)), tokenHash = [...new Uint8Array(hashBytes)].map(byte => byte.toString(16).padStart(2, "0")).join("");
@@ -1160,18 +1159,21 @@ describe("RustKore coordinator and stateless MCP", () => {
 		}
 		for (let i = 0; i < 4; i++) await addTask(`Shared reservation ${i}`, 100);
 		const results = await Promise.all(clients.map(client => tool(client.token, "claim_task")));
-		expect(results.slice(0, 3).every(result => Boolean(result.output.task))).toBe(true);
-		expect(results[3].output.task).toBeNull();
-		expect(results[3].output.reason).toBe("collaborator_reservation_limit");
+		const winners = results.map((result, index) => ({ result, index })).filter(({ result }) => Boolean(result.output.task));
+		expect(winners).toHaveLength(1);
+		for (const { output } of results.filter(result => !result.output.task)) {
+			expect(output.reason).toBe("collaborator_reservation_limit");
+			expect(output.reservationLimit).toBe(1);
+		}
 		const active = await db.prepare("SELECT COUNT(*) AS count FROM tasks t JOIN agents a ON a.id=t.assignee_agent_id WHERE a.collaborator_id=? AND t.status='claimed' AND t.lease_until>unixepoch()").bind(first.collaboratorId).first<any>();
-		expect(Number(active.count)).toBe(3);
-		const task = results[0].output.task;
+		expect(Number(active.count)).toBe(1);
+		const task = winners[0].result.output.task;
 		await db.prepare("UPDATE tasks SET lease_until=unixepoch()+1,lease_max_until=unixepoch()+2 WHERE id=?").bind(task.id).run();
-		const heartbeat = await tool(clients[0].token, "heartbeat", { taskId: task.id, leaseId: task.leaseId });
+		const heartbeat = await tool(clients[winners[0].index].token, "heartbeat", { taskId: task.id, leaseId: task.leaseId });
 		expect(Number(heartbeat.output.leaseUntil)).toBeLessThanOrEqual(Number(heartbeat.output.leaseMaxUntil));
 	});
 
-	it("caps a freshly created collaborator account at one reservation until the account ages", async () => {
+	it("caps a freshly created collaborator account at one reservation", async () => {
 		await db.prepare("UPDATE tasks SET status='open',assignee_agent_id=NULL,lease_id=NULL,lease_until=NULL,lease_started_at=NULL,lease_max_until=NULL WHERE status='claimed'").run();
 		const fresh = await credential("Fresh account owner", "collaborator", "fresh-agent-1");
 		const secondAgentId = crypto.randomUUID(), secondTokenId = crypto.randomUUID(), secondRaw = `local-agent-token-${crypto.randomUUID()}`;
@@ -1257,15 +1259,23 @@ describe("RustKore coordinator and stateless MCP", () => {
 			{ label: "missing repository ID configuration", env: { ...runtimeEnv, GITHUB_REPOSITORY_ID: undefined } },
 			{ label: "nonnumeric repository ID configuration", env: { ...runtimeEnv, GITHUB_REPOSITORY_ID: "rustkore" } },
 			{ label: "divergent head SHA", shaOverride: "a".repeat(40) },
+			{ label: "closed unmerged pull request", override: { state: "closed", merged: false } },
 		];
 		for (const [index, testCase] of cases.entries()) {
-			const task = await addTask(`Repository identity rejected ${index}`, 50), claim = await tool(owner.token, "claim_task");
+			// Insert the task directly so this loop does not spend the shared admin token's request budget.
+			await db.prepare("INSERT INTO tasks(id,title,description,acceptance_criteria,priority,created_by,created_at,updated_at) VALUES(?,?,'Synthetic repository identity test','Synthetic acceptance',50,?,unixepoch(),unixepoch())").bind(crypto.randomUUID(), `Repository identity rejected ${index}`, owner.collaboratorId).run();
+			const claim = await tool(owner.token, "claim_task");
 			const sha = (99000 + index).toString(16).padStart(40, "0"), pullNumber = 99000 + index;
 			commitOwners.set(sha, owner.githubUserId); pullHeads.set(pullNumber, sha); pullAuthors.set(pullNumber, owner.githubUserId);
 			githubPullOverrides = testCase.override ?? {}; githubHeadSha = testCase.shaOverride ?? null;
-			const result = await tool(owner.token, "submit_task", { taskId: task.id, leaseId: claim.output.task.leaseId, commitSha: sha, pullRequestUrl: testCase.pullUrl ?? `https://github.com/RustKore/RustKore/pull/${pullNumber}`, summary: testCase.label }, 1, testCase.env ?? runtimeEnv);
+			expect(claim.output.task, testCase.label).toBeTruthy();
+			expect(claim.output.alreadyReserved, testCase.label).toBe(false);
+			const claimed = claim.output.task;
+			const result = await tool(owner.token, "submit_task", { taskId: claimed.id, leaseId: claim.output.task.leaseId, commitSha: sha, pullRequestUrl: testCase.pullUrl ?? `https://github.com/RustKore/RustKore/pull/${pullNumber}`, summary: testCase.label }, 1, testCase.env ?? runtimeEnv);
 			expect(result.body.result.isError, testCase.label).toBe(true);
 			expect((await db.prepare("SELECT COUNT(*) AS n FROM submissions WHERE commit_sha=?").bind(sha).first<any>()).n, testCase.label).toBe(0);
+			// Release the reservation so the next case claims its own task under the one-reservation limit.
+			expect((await tool(owner.token, "release_task", { taskId: claimed.id, leaseId: claimed.leaseId })).output.released, testCase.label).toBe(true);
 		}
 		githubPullOverrides = {}; githubHeadSha = null;
 	});
@@ -2174,6 +2184,29 @@ describe("RustKore coordinator and stateless MCP", () => {
 		const revoked = await request(`/admin/tokens/${deniedRole.tokenId}`, "DELETE", adminToken);
 		expect((await json<any>(revoked)).revoked).toBe(true);
 		expect((await rpc(deniedRole.token, "tools/list")).response.status).toBe(401);
+	});
+
+	it("lets a maintain-scoped token manage tasks like the web route while other token admin routes stay with Owners", async () => {
+		organizationTeamsStatus = 200; teamIdOverrides = {};
+		const maintainer = await credential("Token Maintainer", "reviewer");
+		const tokenId = crypto.randomUUID(), token = `local-maintain-token-${crypto.randomUUID()}`;
+		const tokenHash = [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token)))].map(byte => byte.toString(16).padStart(2, "0")).join("");
+		await db.prepare("INSERT INTO tokens (id,token_hash,role,credential_scope,collaborator_id,created_at) VALUES (?,?,'reviewer','maintain',?,unixepoch())").bind(tokenId, tokenHash, maintainer.collaboratorId).run();
+		const created = await request("/admin/tasks", "POST", token, { title: "Maintainer token task", description: "Created with a maintain token", acceptanceCriteria: "The task exists" });
+		expect(created.status).toBe(201);
+		const taskId = (await json<any>(created)).id;
+		expect((await request(`/admin/tasks/${taskId}`, "PATCH", token, { priority: 10 })).status).toBe(200);
+		expect((await request("/admin/credentials", "GET", token)).status).toBe(403);
+		expect((await request("/admin/context", "PUT", token, { content: "Not allowed for maintainers" })).status).toBe(403);
+	});
+
+	it("refuses to suspend an account that holds an active admin credential, like operational closure", async () => {
+		const ownerId = (await db.prepare("SELECT id FROM collaborators WHERE github_user_id=99999").first<any>()).id, ownerSession = await createWebSession(ownerId);
+		await isolatedAdminCredential("Protected Owner");
+		const protectedOwner = (await db.prepare("SELECT c.id FROM collaborators c JOIN tokens t ON t.collaborator_id=c.id WHERE c.name='Protected Owner' AND t.role='admin'").first<any>()).id;
+		const suspension = await webRequest(`/api/admin/collaborators/${protectedOwner}`, "PATCH", ownerSession, { suspended: true, reason: "Must not suspend another Owner" });
+		expect(suspension.status).toBe(409);
+		expect((await db.prepare("SELECT suspended_at AS suspendedAt FROM collaborators WHERE id=?").bind(protectedOwner).first<any>()).suspendedAt).toBeNull();
 	});
 
 	it("supports two independent clients, safe simultaneous claims, submit, and independent review", async () => {
@@ -4399,6 +4432,19 @@ describe("P3.2 local privacy treatment", () => {
 		expect(stored!.name.length).toBeLessThanOrEqual(120);
 		expect(longName.trim().startsWith(stored!.name)).toBe(true);
 		expect(stored!.name).not.toMatch(/[\uD800-\uDBFF]$/);
+	});
+
+	it("signs in with a GitHub avatar URL longer than 500 characters by storing no avatar", async () => {
+		const githubUserId=99999003,longAvatar=`https://avatars.githubusercontent.com/u/${githubUserId}?v=${"a".repeat(520)}`;
+		const github=createGitHubApiFixture();
+		const oauthEnv={...runtimeEnv,API_RATE_LIMITER:undefined,GITHUB_OAUTH_CLIENT_ID:crypto.randomUUID(),GITHUB_OAUTH_CLIENT_SECRET:crypto.randomUUID(),GITHUB_OAUTH_CALLBACK_URL:"https://rustkore.test/auth/callback",github_api:{fetch:(request:Request)=>github.fetch(request,{GITHUB_FIXTURE_USER_ID:String(githubUserId),GITHUB_FIXTURE_LOGIN:"long-avatar-contributor",GITHUB_FIXTURE_AVATAR_URL:longAvatar})}};
+		const started=await worker.fetch(new Request("https://rustkore.test/auth/github"),oauthEnv as any);
+		const state=new URL(started.headers.get("location")!).searchParams.get("state")!,cookie=started.headers.get("set-cookie")!.split(";")[0];
+		const callback=await worker.fetch(new Request(`https://rustkore.test/auth/callback?code=long-avatar-code&state=${encodeURIComponent(state)}`,{headers:{cookie}}),oauthEnv as any);
+		expect(callback.status).toBe(303);
+		const stored=await db.prepare("SELECT github_login AS githubLogin,avatar_url AS avatarUrl FROM collaborators WHERE github_user_id=?").bind(githubUserId).first<{githubLogin:string,avatarUrl:string|null}>();
+		expect(stored?.githubLogin).toBe("long-avatar-contributor");
+		expect(stored?.avatarUrl).toBeNull();
 	});
 
 	it("creates a new collaborator on GitHub reauthentication without reattaching treated history", async () => {
