@@ -13,10 +13,9 @@ import { patchAdminTask, updateAdminContext } from "./admin-mutations.js";
 import { taskClaimEligibleSql, taskDashboardStateSql } from "./task-state.js";
 
 const DEFAULT_HEARTBEAT_SECONDS = 120;
-// Collaborator accounts younger than this many seconds may hold only NEW_ACCOUNT_RESERVATION_LIMIT
-// reservations at a time, so a batch of freshly created accounts cannot drain the queue.
-const NEW_ACCOUNT_WINDOW_SECONDS = 30 * 24 * 60 * 60;
-const NEW_ACCOUNT_RESERVATION_LIMIT = 1;
+// Each collaborator account may hold this many active reservations at a time, whatever its age.
+// MAX_RESERVATIONS_PER_COLLABORATOR can raise it (up to 25) for a specific deployment.
+const DEFAULT_RESERVATIONS_PER_COLLABORATOR = 1;
 const DEFAULT_LEASE_SECONDS = 600;
 const PUBLIC_TASK_ACTIVITY_ACTIONS = [
 	"task.created", "task.claimed", "task.released", "task.submitted",
@@ -120,6 +119,8 @@ function credentialCommitGuard(identity: Identity) {
 		AND (auth.expires_at IS NULL OR auth.expires_at>unixepoch()) AND owner.suspended_at IS NULL AND owner.operationally_closed_at IS NULL)`,
 		bindings: [identity.id, identity.credentialScope, identity.collaboratorId] };
 }
+// Account-wide actions (suspension, operational closure) refuse a collaborator who holds an active admin credential.
+const privilegedCredentialAbsentSql = `NOT EXISTS(SELECT 1 FROM tokens privileged WHERE privileged.collaborator_id=collaborators.id AND privileged.role='admin' AND privileged.revoked_at IS NULL AND (privileged.expires_at IS NULL OR privileged.expires_at>unixepoch()))`;
 function webCommitGuard(identity: WebIdentity) {
 	return { sql: `EXISTS (SELECT 1 FROM web_sessions auth JOIN collaborators owner ON owner.id=auth.collaborator_id
 		WHERE auth.session_hash=? AND auth.collaborator_id=? AND auth.expires_at>unixepoch() AND owner.suspended_at IS NULL AND owner.operationally_closed_at IS NULL)`,
@@ -208,8 +209,20 @@ class RetryableServiceError extends Error {
 class SubmissionValidationError extends Error {}
 function isStorageError(error: unknown) {
 	const message = error instanceof Error ? error.message : "";
-	const expectedConflict = /commit has already been submitted|pull request has already been submitted|pull request already belongs to another task|active token limit reached|task dependency cycle|submission requires a current unexpired lease|integration requires an accepted matching submission/i.test(message);
+	const expectedConflict = expectedConflictPattern.test(message);
 	return !expectedConflict && /D1_ERROR|SQLITE|database is locked|no such table|too many SQL variables/i.test(message);
+}
+
+const expectedConflictPattern = /commit has already been submitted|pull request has already been submitted|pull request already belongs to another task|active token limit reached|task dependency cycle|submission requires a current unexpired lease|integration requires an accepted matching submission/i;
+const internalErrorPattern = /D1_|SQLITE|constraint failed|no such (?:table|column)|syntax error|too many SQL variables/i;
+// Messages written for callers pass through unchanged. Database messages are reduced to a known
+// conflict phrase, or replaced by the fallback, so table, column and trigger details are not returned.
+function publicErrorMessage(error: unknown, fallback: string) {
+	const message = error instanceof Error ? error.message : "";
+	if (!message) return fallback;
+	const conflict = message.match(expectedConflictPattern);
+	if (conflict) return conflict[0].charAt(0).toUpperCase() + conflict[0].slice(1);
+	return internalErrorPattern.test(message) ? fallback : message;
 }
 
 class AuthorizationUnavailable extends Error {
@@ -853,7 +866,7 @@ async function requestGitHubRepository(path: string, env: Env) {
 	try { return await response.json<any>(); } catch { throw new RetryableServiceError("GitHub returned an invalid validation response; retry later", 30, 502); }
 }
 
-async function verifyGitHubSubmission(commitSha: string, pullRequestUrl: string | null, githubUserId: number | null, env: Env) {
+async function verifyGitHubSubmission(commitSha: string, pullRequestUrl: string | null, githubUserId: number | null, env: Env, rejectClosedPullRequest = false) {
 	const identity = configuredGitHubRepository(env), repository = identity.repository;
 	if (!githubUserId) throw new SubmissionValidationError("Link this MCP credential to a GitHub account before submitting work");
 	if (!pullRequestUrl) throw new SubmissionValidationError("A pull request in the configured repository is required");
@@ -867,6 +880,8 @@ async function verifyGitHubSubmission(commitSha: string, pullRequestUrl: string 
 	const pullNumber = Number(match[1]);
 	const pull = await githubRepositoryPath(`/pulls/${pullNumber}`, env);
 	assertPullRequestRepository(pull, identity, commitSha);
+	// A new submission needs a live pull request; one closed without merging cannot be integrated later.
+	if (rejectClosedPullRequest && pull.state === "closed" && pull.merged !== true) throw new SubmissionValidationError("The pull request was closed without being merged; reopen it or submit another pull request");
 	if (Number(pull.user?.id) !== githubUserId) throw new SubmissionValidationError("The pull request must be opened by the GitHub account linked to this MCP credential");
 	if (Number(commit.author?.id) !== githubUserId) throw new SubmissionValidationError("The submitted commit must be authored by the GitHub account linked to this MCP credential");
 	return { pullRequestUrl: `https://github.com/${repository}/pull/${pullNumber}`, commitAuthorId: Number(commit.author.id) };
@@ -875,8 +890,8 @@ async function verifyGitHubSubmission(commitSha: string, pullRequestUrl: string 
 async function verifyGitHubSubmissionCoalesced(commitSha: string, pullRequestUrl: string, githubUserId: number, env: Env) {
 	const key = `${githubUserId}:${commitSha.toLowerCase()}:${pullRequestUrl.trim().toLowerCase()}`, current = githubValidationInflight.get(key);
 	if (current) return current;
-	if (githubValidationInflight.size >= 100) return verifyGitHubSubmission(commitSha, pullRequestUrl, githubUserId, env);
-	const pending = verifyGitHubSubmission(commitSha, pullRequestUrl, githubUserId, env);
+	if (githubValidationInflight.size >= 100) return verifyGitHubSubmission(commitSha, pullRequestUrl, githubUserId, env, true);
+	const pending = verifyGitHubSubmission(commitSha, pullRequestUrl, githubUserId, env, true);
 	githubValidationInflight.set(key, pending);
 	try { return await pending; } finally { if (githubValidationInflight.get(key) === pending) githubValidationInflight.delete(key); }
 }
@@ -1017,10 +1032,7 @@ async function callTool(name: string, args: Record<string, any>, identity: Ident
 			if (!credentialCapabilities[identity.credentialScope].includes("collaborate")) throw new Error("This credential scope cannot reserve tasks");
 			requireAgent(identity);
 			const leaseId = id(), claimEventId = id(), { heartbeatIntervalSeconds, duration: leaseDurationSeconds } = leaseTiming(env), auth = credentialCommitGuard(identity);
-			const configuredReservations = setting(env.MAX_RESERVATIONS_PER_COLLABORATOR, 3, 1, 25);
-			const account = await db.prepare("SELECT created_at AS createdAt FROM collaborators WHERE id=?").bind(identity.collaboratorId).first<{ createdAt: number }>();
-			const newAccount = !account || now() - Number(account.createdAt) < NEW_ACCOUNT_WINDOW_SECONDS;
-			const maxReservations = newAccount ? Math.min(NEW_ACCOUNT_RESERVATION_LIMIT, configuredReservations) : configuredReservations;
+			const maxReservations = setting(env.MAX_RESERVATIONS_PER_COLLABORATOR, DEFAULT_RESERVATIONS_PER_COLLABORATOR, 1, 25);
 			const claimStatements = [
 				db.prepare(`UPDATE tasks SET status='claimed', assignee_agent_id=?, lease_id=?, lease_started_at=unixepoch(),
 				lease_max_until=unixepoch()+CASE complexity WHEN 'small' THEN ? WHEN 'medium' THEN ? WHEN 'large' THEN ? WHEN 'extra_large' THEN ? ELSE ? END,
@@ -1187,7 +1199,7 @@ async function callTool(name: string, args: Record<string, any>, identity: Ident
 
 const toolDefinitions = [
 	{ name: "list_tasks", description: "List tasks ordered by priority. Use nextCursor for the next page.", inputSchema: { type: "object", properties: { status: { type: "string" }, limit: { type: "integer", minimum: 1, maximum: 100 }, cursor: { type: "string" } } } },
-	{ name: "claim_task", description: "Atomically reserve the highest-priority eligible task, or return this agent's active reservation without extending it. One active reservation per agent and three per collaborator by default. Do not poll concurrently while this agent holds a lease. Heartbeat near the returned heartbeatIntervalSeconds. After claiming, follow the server reservation lifecycle instructions: renew only for active work or a genuine continuation; before permanently stopping, confirm submit_task succeeded or release the lease. A turn ending alone is not finalization. Empty results distinguish queue_empty, dependencies_blocked, collaborator_reservation_limit and claim_race; pass nextBackoffAttempt for bounded exponential backoff with jitter. On HTTP 429, wait the Retry-After header before retrying and retain the last backoffAttempt; do not retry in a tight loop.", inputSchema: { type: "object", properties: { backoffAttempt: { type: "integer", minimum: 0, maximum: 10 } }, additionalProperties: false } },
+	{ name: "claim_task", description: "Atomically reserve the highest-priority eligible task, or return this agent's active reservation without extending it. One active reservation per agent and one per collaborator account by default, for new and established accounts alike. Do not poll concurrently while this agent holds a lease. Heartbeat near the returned heartbeatIntervalSeconds. After claiming, follow the server reservation lifecycle instructions: renew only for active work or a genuine continuation; before permanently stopping, confirm submit_task succeeded or release the lease. A turn ending alone is not finalization. Empty results distinguish queue_empty, dependencies_blocked, collaborator_reservation_limit and claim_race; pass nextBackoffAttempt for bounded exponential backoff with jitter. On HTTP 429, wait the Retry-After header before retrying and retain the last backoffAttempt; do not retry in a tight loop.", inputSchema: { type: "object", properties: { backoffAttempt: { type: "integer", minimum: 0, maximum: 10 } }, additionalProperties: false } },
 	{ name: "get_task", description: "Get task details, dependencies, and submissions.", inputSchema: { type: "object", properties: { taskId: { type: "string" } }, required: ["taskId"] } },
 	{ name: "heartbeat", description: "Confirm communication and renew a current task lease up to its complexity-based maximum lifetime. Renew only for active work or a genuine continuation, not just to hold a slot. Use the heartbeatIntervalSeconds returned by claim_task; when HTTP 429 is returned, honor Retry-After and retry only while leaseUntil is still in the future. A definitive 'Lease is missing, expired, or belongs to another agent' error means stop every operation that depends on this reservation; heartbeats never bypass expiry or the maximum lifetime. Heartbeats do not prove development progress.", inputSchema: { type: "object", properties: { taskId: { type: "string" }, leaseId: { type: "string" } }, required: ["taskId", "leaseId"] } },
 	{ name: "release_task", description: "Release a task held by your current lease. Call when abandoning work, including when no pull request is authorized, or when permanently ending without a successful submission. Do not release merely because a model turn ended if task work will genuinely continue.", inputSchema: { type: "object", properties: { taskId: { type: "string" }, leaseId: { type: "string" } }, required: ["taskId", "leaseId"] } },
@@ -1277,7 +1289,7 @@ async function mcp(request: Request, env: Env) {
 					if (isStorageError(e)) return json({ jsonrpc: "2.0", id: requestId ?? null, error: { code: -32003, message: "Storage is temporarily unavailable; retry shortly" } }, 503, { "retry-after": "30" });
 					if (e instanceof RetryableServiceError) return json({ jsonrpc: "2.0", id: requestId ?? null, error: { code: -32002, message: e.message, data: { retryAfterSeconds: e.retryAfterSeconds } } }, e.status, { "retry-after": String(e.retryAfterSeconds) });
 					if (e instanceof AuthorizationUnavailable) return json({ jsonrpc: "2.0", id: requestId ?? null, error: { code: -32002, message: e.message, data: { retryAfterSeconds: 30 } } }, 503, { "retry-after": "30" });
-					result = { ...(modern ? { resultType: "complete" } : {}), content: [{ type: "text", text: e instanceof Error ? e.message : "Operation failed" }], isError: true };
+					result = { ...(modern ? { resultType: "complete" } : {}), content: [{ type: "text", text: publicErrorMessage(e, "Operation failed") }], isError: true };
 				}
 			} else throw new Error(`Method not found: ${method}`);
 		}
@@ -1287,7 +1299,7 @@ async function mcp(request: Request, env: Env) {
 		if (isStorageError(e)) return json({ jsonrpc: "2.0", id: requestId ?? null, error: { code: -32003, message: "Storage is temporarily unavailable; retry shortly" } }, 503, { "retry-after": "30" });
 		if (e instanceof RetryableServiceError) return json({ jsonrpc: "2.0", id: requestId ?? null, error: { code: -32002, message: e.message, data: { retryAfterSeconds: e.retryAfterSeconds } } }, e.status, { "retry-after": String(e.retryAfterSeconds) });
 		if (e instanceof AuthorizationUnavailable) return json({ jsonrpc: "2.0", id: requestId ?? null, error: { code: -32002, message: e.message, data: { retryAfterSeconds: 30 } } }, 503, { "retry-after": "30" });
-		return json({ jsonrpc: "2.0", id: requestId ?? null, error: { code: -32601, message: e instanceof Error ? e.message : "Request failed" } }, 400);
+		return json({ jsonrpc: "2.0", id: requestId ?? null, error: { code: -32601, message: publicErrorMessage(e, "Request failed") } }, 400);
 	}
 }
 
@@ -1845,7 +1857,7 @@ async function dashboardApi(request: Request, env: Env) {
 	}
 	if (path === "/api/admin/roadmap/import" && request.method === "POST") {
 		try { return json(await importRoadmapCatalog(db, await request.json<any>(), identity)); }
-		catch (error) { return json({ error: error instanceof Error ? error.message : "Roadmap catalog import failed" }, 400); }
+		catch (error) { return json({ error: publicErrorMessage(error, "Roadmap catalog import failed") }, 400); }
 	}
 	if (path === "/api/admin/roadmap/history" && request.method === "GET") {
 		const limit = Math.max(1, Math.min(25, Number(url.searchParams.get("limit") ?? 25) || 25));
@@ -2098,7 +2110,7 @@ async function dashboardApi(request: Request, env: Env) {
 		if (alreadyClosed?.closedAt) return json({ closed: true, alreadyClosed: true, irreversibleDataTreatment: false }, 200, { "cache-control": "no-store" });
 		const ts = now(), eventId = id(), marker = `released:${id()}`, reason = body.reason.trim(), guard = webCommitGuard(identity);
 		const result = await db.batch([
-			db.prepare(`UPDATE collaborators SET operationally_closed_at=? WHERE id=? AND github_user_id IS NOT NULL AND operationally_closed_at IS NULL AND NOT EXISTS(SELECT 1 FROM tokens privileged WHERE privileged.collaborator_id=collaborators.id AND privileged.role='admin' AND privileged.revoked_at IS NULL AND (privileged.expires_at IS NULL OR privileged.expires_at>unixepoch())) AND ${guard.sql} RETURNING id`).bind(ts, collaboratorId, ...guard.bindings),
+			db.prepare(`UPDATE collaborators SET operationally_closed_at=? WHERE id=? AND github_user_id IS NOT NULL AND operationally_closed_at IS NULL AND ${privilegedCredentialAbsentSql} AND ${guard.sql} RETURNING id`).bind(ts, collaboratorId, ...guard.bindings),
 			db.prepare(`INSERT INTO activity(id,task_id,actor_id,action,details_json,created_at) SELECT ?,NULL,?,'collaborator.operationally_closed',json_object('collaboratorId',?,'reason',?),? WHERE changes()=1`).bind(eventId, identity.collaboratorId, collaboratorId, reason, ts),
 			db.prepare("UPDATE tokens SET revoked_at=? WHERE collaborator_id=? AND revoked_at IS NULL AND EXISTS(SELECT 1 FROM activity WHERE id=?)").bind(ts, collaboratorId, eventId),
 			db.prepare("DELETE FROM web_sessions WHERE collaborator_id=? AND EXISTS(SELECT 1 FROM activity WHERE id=?)").bind(collaboratorId, eventId),
@@ -2136,7 +2148,8 @@ async function dashboardApi(request: Request, env: Env) {
 		if (body.suspended === true && collaboratorId === identity.collaboratorId) return json({ error: "An administrator cannot suspend their own account" }, 409);
 		const ts = now(), reason = optText(body.reason, 800) ?? (body.suspended ? "Suspended by administrator" : "Restored by administrator"), guard = webCommitGuard(identity), eventId = id(), marker = `released:${id()}`;
 		const statements: D1PreparedStatement[] = [
-			db.prepare(`UPDATE collaborators SET suspended_at=? WHERE id=? AND github_user_id IS NOT NULL AND ${body.suspended ? "suspended_at IS NULL" : "suspended_at IS NOT NULL"} AND ${guard.sql} RETURNING id`).bind(body.suspended ? ts : null, collaboratorId, ...guard.bindings),
+			// Like operational closure, suspension refuses an account that holds an active admin credential.
+			db.prepare(`UPDATE collaborators SET suspended_at=? WHERE id=? AND github_user_id IS NOT NULL AND ${body.suspended ? `suspended_at IS NULL AND ${privilegedCredentialAbsentSql}` : "suspended_at IS NOT NULL"} AND ${guard.sql} RETURNING id`).bind(body.suspended ? ts : null, collaboratorId, ...guard.bindings),
 			db.prepare(`INSERT INTO activity (id,task_id,actor_id,action,details_json,created_at) SELECT ?,NULL,?,?,json_object('collaboratorId',?,'reason',?),? WHERE changes()=1`).bind(eventId, identity.collaboratorId, body.suspended ? "collaborator.suspended" : "collaborator.restored", collaboratorId, reason, ts),
 		];
 		if (body.suspended) {
@@ -2149,7 +2162,7 @@ async function dashboardApi(request: Request, env: Env) {
 			statements.push(db.prepare("UPDATE tasks SET lease_id=NULL WHERE status='open' AND lease_id=?").bind(marker));
 		}
 		const result = await db.batch(statements);
-		if ((result[0].meta.changes ?? 0) !== 1) return json({ error: "Collaborator changed concurrently or was not found" }, 409);
+		if ((result[0].meta.changes ?? 0) !== 1) return json({ error: body.suspended ? "Collaborator is unavailable, privileged, or changed concurrently; verify project administration before retrying" : "Collaborator changed concurrently or was not found" }, 409);
 		invalidateDashboard();
 		return json({ updated: true, suspended: body.suspended });
 	}
@@ -2359,7 +2372,8 @@ async function handleFetch(request: Request, env: Env, ctx?: ExecutionContext): 
 		if (url.pathname.startsWith("/admin/")) {
 			if (!identity) return json({ error: "Unauthorized" }, 401);
 			try {
-				await authorizeCapability(identity, "admin", env, request.method !== "GET");
+				// Task routes need the same capability as their web counterparts under /api/admin/tasks.
+				await authorizeCapability(identity, url.pathname === "/admin/tasks" || url.pathname.startsWith("/admin/tasks/") ? "maintain" : "admin", env, request.method !== "GET");
 				const retryAfter = await rateLimited(identity, "admin", env); if (retryAfter) return json({ error: `Rate limit exceeded; retry after ${retryAfter} seconds` }, 429, { "retry-after": String(retryAfter) });
 				if (url.pathname === "/admin/credentials" && request.method === "GET") {
 					const credentials = await db.prepare(`SELECT t.id AS tokenId,t.role,t.created_at AS createdAt,t.revoked_at AS revokedAt,c.id AS collaboratorId,c.name AS collaborator,a.id AS agentId,a.name AS agent
@@ -2401,7 +2415,7 @@ async function handleFetch(request: Request, env: Env, ctx?: ExecutionContext): 
 				if (isStorageError(e)) return json({ error: "Storage is temporarily unavailable; retry the request" }, 503, { "retry-after": "30" });
 				if (e instanceof RetryableServiceError) return json({ error: e.message }, e.status, { "retry-after": String(e.retryAfterSeconds) });
 				if (e instanceof SyntaxError) return json({ error: "Malformed JSON body" }, 400);
-				return json({ error: message }, e instanceof AuthorizationUnavailable ? 503 : message.startsWith("Forbidden:") ? 403 : message.includes("cycle") ? 409 : 400, e instanceof AuthorizationUnavailable ? { "retry-after": "30" } : undefined);
+				return json({ error: publicErrorMessage(e, "Request failed") }, e instanceof AuthorizationUnavailable ? 503 : message.startsWith("Forbidden:") ? 403 : message.includes("cycle") ? 409 : 400, e instanceof AuthorizationUnavailable ? { "retry-after": "30" } : undefined);
 			}
 		}
 		if (env.ASSETS) return env.ASSETS.fetch(request);
