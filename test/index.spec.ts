@@ -4508,6 +4508,37 @@ describe("Discord transactional task outbox", () => {
 		expect((await db.prepare("SELECT status FROM discord_event_outbox WHERE entity_id=?").bind(interrupted.body.id).first<any>()).status).toBe("published");
 	});
 
+	it("recovers expired delivery leases from the write-intent marker and blocks exhausted attempts", async () => {
+		const beforeWrite = await createTask(true, `Interrupted before forum write ${crypto.randomUUID()}`);
+		await db.prepare("UPDATE discord_event_outbox SET status='processing',lease_token='expired-before-write',lease_until=unixepoch()-1,attempts=1,reconcile_required=0 WHERE entity_id=?").bind(beforeWrite.body.id).run();
+		let createdTopics = 0, reconciliationReads = 0;
+		const beforeWriteApi = baseDiscordApi({
+			onCall: (_request, url) => { if (url.pathname.includes("/threads/active") || url.pathname.includes("/archived/")) reconciliationReads++; },
+			onCreate: async (_request, row) => { createdTopics++; const id = nextId(); return response({ ...forumThread(row.entityId, row.sourceActivityId, id), message: starterMessage(row.entityId, row.sourceActivityId, id) }); },
+		}, await eventFor(beforeWrite.body.id));
+		expect(await run({ discord_api: beforeWriteApi }, beforeWrite.body.id)).toMatchObject({ reason: "published" });
+		expect(createdTopics).toBe(1); expect(reconciliationReads).toBe(0);
+
+		const afterWrite = await createTask(true, `Interrupted after forum write intent ${crypto.randomUUID()}`), afterWriteEvent = await eventFor(afterWrite.body.id), threadId = nextId();
+		await db.prepare("UPDATE discord_event_outbox SET status='processing',lease_token='expired-after-write-intent',lease_until=unixepoch()-1,attempts=1,reconcile_required=1 WHERE entity_id=?").bind(afterWrite.body.id).run();
+		const existingTopic = forumThread(afterWrite.body.id, afterWriteEvent.sourceActivityId, threadId);
+		let duplicateCreates = 0, starterReads = 0;
+		const afterWriteApi = baseDiscordApi({
+			activeThreads: [existingTopic],
+			onMessageRead: async (_request, id, row) => { starterReads++; return response(starterMessage(row.entityId, row.sourceActivityId, id)); },
+			onCreate: async () => { duplicateCreates++; return response({}); },
+		}, afterWriteEvent);
+		expect(await run({ discord_api: afterWriteApi }, afterWrite.body.id)).toMatchObject({ reason: "published" });
+		expect(starterReads).toBe(1); expect(duplicateCreates).toBe(0);
+
+		const exhausted = await createTask(true, `Expired lease exhausted ${crypto.randomUUID()}`);
+		await db.prepare("UPDATE discord_event_outbox SET status='processing',lease_token='expired-at-limit',lease_until=unixepoch()-1,attempts=12,reconcile_required=0 WHERE entity_id=?").bind(exhausted.body.id).run();
+		let exhaustedApiCalls = 0;
+		expect(await run({ discord_api: { async fetch() { exhaustedApiCalls++; return response({}); } } }, exhausted.body.id)).toMatchObject({ reason: "empty" });
+		expect(exhaustedApiCalls).toBe(0);
+		expect(await db.prepare("SELECT status,attempts,last_error_code AS code FROM discord_event_outbox WHERE entity_id=?").bind(exhausted.body.id).first<any>()).toEqual({ status: "blocked", attempts: 12, code: "upstream_uncertain" });
+	});
+
 	it("fails closed when forum ID is missing, the channel is not an eligible forum, tags are required, or permissions are insufficient", async () => {
 		const missing = await createTask(true, `Missing forum ID ${crypto.randomUUID()}`); let calls = 0;
 		const noConfig = await processOneDiscordEvent(db, { ...runtimeEnv, DISCORD_EVENT_DELIVERY_ENABLED: "true", discord_api: { async fetch() { calls++; return response({}); } } } as any);

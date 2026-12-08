@@ -108,15 +108,18 @@ async function taskEventIsStillPublic(db: Database, row: ClaimedEvent) {
 
 async function claim(db: Database): Promise<ClaimedEvent | null> {
 	const leaseToken = crypto.randomUUID();
-	return db.prepare(`UPDATE discord_event_outbox SET reconcile_required=CASE WHEN status IN ('uncertain','processing') THEN 1 ELSE reconcile_required END,status='processing',lease_token=?,lease_until=unixepoch()+?,attempts=attempts+1,updated_at=unixepoch()
+	await db.prepare(`UPDATE discord_event_outbox SET status='blocked',lease_token=NULL,lease_until=NULL,last_error_code='upstream_uncertain',updated_at=unixepoch()
+		WHERE id=(SELECT id FROM discord_event_outbox WHERE status='processing' AND lease_until<=unixepoch() AND attempts>=? ORDER BY lease_until,id LIMIT 1)`)
+		.bind(MAX_ATTEMPTS).run();
+	return db.prepare(`UPDATE discord_event_outbox SET status='processing',lease_token=?,lease_until=unixepoch()+?,attempts=attempts+1,updated_at=unixepoch()
 		WHERE id=(SELECT q.id FROM discord_event_outbox q
-			WHERE ((q.status IN ('pending','uncertain') AND q.attempts<? AND q.next_attempt_at<=unixepoch()) OR (q.status='processing' AND q.lease_until<=unixepoch()))
+			WHERE ((q.status IN ('pending','uncertain') AND q.attempts<? AND q.next_attempt_at<=unixepoch()) OR (q.status='processing' AND q.lease_until<=unixepoch() AND q.attempts<?))
 			AND NOT EXISTS (SELECT 1 FROM discord_event_outbox earlier WHERE earlier.entity_type=q.entity_type AND earlier.entity_id=q.entity_id AND earlier.destination_key=q.destination_key
 				AND earlier.aggregate_revision<q.aggregate_revision AND earlier.status NOT IN ('published','disabled'))
 			ORDER BY q.created_at,q.id LIMIT 1)
-		AND ((status IN ('pending','uncertain') AND attempts<? AND next_attempt_at<=unixepoch()) OR (status='processing' AND lease_until<=unixepoch()))
+		AND ((status IN ('pending','uncertain') AND attempts<? AND next_attempt_at<=unixepoch()) OR (status='processing' AND lease_until<=unixepoch() AND attempts<?))
 		RETURNING id,source_activity_id AS sourceActivityId,entity_id AS entityId,destination_key AS destinationKey,aggregate_revision AS aggregateRevision,status,attempts,reconcile_required AS reconcileRequired,lease_token AS leaseToken`)
-		.bind(leaseToken, LEASE_SECONDS, MAX_ATTEMPTS, MAX_ATTEMPTS).first<ClaimedEvent>();
+		.bind(leaseToken, LEASE_SECONDS, MAX_ATTEMPTS, MAX_ATTEMPTS, MAX_ATTEMPTS, MAX_ATTEMPTS).first<ClaimedEvent>();
 }
 
 async function finishFailure(db: Database, row: ClaimedEvent, state: "pending" | "uncertain" | "blocked", code: string, options: { retryAfterMs?: number; reconcileRequired?: boolean } = {}) {
