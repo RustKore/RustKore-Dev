@@ -4301,7 +4301,7 @@ describe("Discord transactional task outbox", () => {
 	const guildId = "1578496950393639105";
 	let nextThreadId = 157999999999900000n;
 	const nextId = () => String(++nextThreadId);
-	const permissions = String((1n << 10n) | (1n << 11n) | (1n << 16n));
+	const permissions = String((1n << 10n) | (1n << 11n) | (1n << 14n) | (1n << 16n) | (1n << 38n));
 	const response = (body: unknown, status = 200, headers?: HeadersInit) => new Response(JSON.stringify(body), { status, headers });
 	async function createTask(enabled: boolean, title: string) {
 		const token = await isolatedAdminCredential(`Discord outbox ${crypto.randomUUID()}`);
@@ -4309,18 +4309,18 @@ describe("Discord transactional task outbox", () => {
 			method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
 			body: JSON.stringify({ title, description: "Synthetic private marker description", acceptanceCriteria: "Synthetic criteria", priority: 50 }),
 		}), { ...runtimeEnv, DISCORD_EVENT_DELIVERY_ENABLED: enabled ? "true" : "false" } as any);
-		return { response, body: await response.json<any>() };
+		return { response, body: await response.json<any>(), token };
 	}
-	function marker(entityId: string, activityId: string) { return `rk:t:${entityId}:${activityId}`; }
-	function topicName(entityId: string, activityId: string) { return `Task ${entityId.slice(0, 8)} ${marker(entityId, activityId)}`; }
+	function marker(entityId: string, _activityId?: string) { return `rk-task:${entityId}`; }
+	function topicName(entityId: string, _activityId?: string) { return `Synthetic task [rk-task:${entityId}]`; }
 	async function eventFor(entityId: string) {
 		return db.prepare("SELECT id,source_activity_id AS sourceActivityId,entity_id AS entityId FROM discord_event_outbox WHERE entity_id=?").bind(entityId).first<any>();
 	}
 	function forumThread(entityId: string, activityId: string, threadId = nextId(), options: Record<string, unknown> = {}) {
-		return { id: threadId, guild_id: guildId, parent_id: forumId, type: 11, name: topicName(entityId, activityId), owner_id: botId, ...options };
+		return { id: threadId, guild_id: guildId, parent_id: forumId, type: 11, name: topicName(entityId, activityId), owner_id: botId, thread_metadata: { archived: false, locked: false }, ...options };
 	}
 	function starterMessage(entityId: string, activityId: string, threadId: string, options: Record<string, unknown> = {}) {
-		return { id: threadId, channel_id: threadId, author: { id: botId }, content: `A new RustKore task is available. ${marker(entityId, activityId)}`, ...options };
+		return { id: threadId, channel_id: threadId, author: { id: botId }, embeds: [{ title: "Synthetic task", footer: { text: `${marker(entityId, activityId)} · rk-snapshot:${entityId}:1` } }], ...options };
 	}
 	function baseDiscordApi(options: {
 		activeThreads?: any[];
@@ -4344,12 +4344,14 @@ describe("Discord transactional task outbox", () => {
 			if (path === `/api/v10/channels/${forumId}`) return response({ id: forumId, guild_id: guildId, type: 15, flags: 0, available_tags: [], ...options.channel });
 			if (path === `/api/v10/channels/${forumId}/permissions/member/${botId}`) return response({ permissions: options.permissionBits ?? permissions });
 			if (path === `/api/v10/channels/${forumId}/threads/archived/public`) return response(options.archivedPages?.[archivedPage++] ?? { threads: [], has_more: false });
+			const threadMatch = path.match(new RegExp(`^/api/v10/channels/(\\d+)$`));
+			if (threadMatch && threadMatch[1] !== forumId) return response({ id: threadMatch[1], guild_id: guildId, parent_id: forumId, type: 11, thread_metadata: { archived: false, locked: false } });
 			const starterMatch = path.match(new RegExp(`^/api/v10/channels/(\\d+)/messages/\\1$`));
 			if (starterMatch && request.method === "GET" && entity && options.onMessageRead) return options.onMessageRead(request, starterMatch[1], entity);
 			if (path === `/api/v10/channels/${forumId}/threads` && request.method === "POST" && entity && options.onCreate) return options.onCreate(request, entity);
 			if (path === `/api/v10/channels/${forumId}/threads` && request.method === "POST" && entity) {
 				const body = await request.json<any>();
-				return response({ ...forumThread(entity.entityId, entity.sourceActivityId, createdThreadId), message: { ...starterMessage(entity.entityId, entity.sourceActivityId, createdThreadId), content: body.message.content } });
+				return response({ ...forumThread(entity.entityId, entity.sourceActivityId, createdThreadId, { name: body.name }), message: { id: createdThreadId, channel_id: createdThreadId, author: { id: botId }, embeds: body.message.embeds } });
 			}
 			return response({ error: "unexpected" }, 500);
 		} };
@@ -4380,7 +4382,7 @@ describe("Discord transactional task outbox", () => {
 		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM tasks WHERE title=?").bind(rollbackTitle).first<any>()).count)).toBe(0);
 	});
 
-	it("creates one forum topic and its initial message in one request, stores the link, and is idempotent", async () => {
+	it("creates one useful forum topic and its initial task summary in one request, stores the link, and is idempotent", async () => {
 		const title = `Private marker must not leave platform ${crypto.randomUUID()}`, created = await createTask(true, title);
 		const event = await eventFor(created.body.id), threadId = nextId();
 		let creates = 0, threadPosts = 0, publishedBody: any;
@@ -4395,10 +4397,11 @@ describe("Discord transactional task outbox", () => {
 		expect(outcome).toMatchObject({ reason: "published" });
 		expect(creates).toBe(1); expect(threadPosts).toBe(0);
 		expect(publishedBody.message.allowed_mentions).toEqual({ parse: [] });
-		expect(publishedBody.message.content).toContain(marker(created.body.id, event.sourceActivityId));
-		expect(publishedBody.message.content).toContain(`https://rustkore.dev/#task/${created.body.id}`);
-		expect(JSON.stringify(publishedBody)).not.toContain(title);
-		expect(JSON.stringify(publishedBody)).not.toContain("Synthetic private marker description");
+		expect(publishedBody.name).toContain(marker(created.body.id));
+		expect(publishedBody.message.embeds[0].footer.text).toContain(marker(created.body.id));
+		expect(publishedBody.message.embeds[0].description).toContain(`https://rustkore.dev/#task/${created.body.id}`);
+		expect(publishedBody.message.embeds[0].title.replaceAll("\\", "")).toContain(title);
+		expect(JSON.stringify(publishedBody)).not.toContain("Synthetic criteria");
 		expect(publishedBody.nonce).toBeUndefined();
 		expect((await db.prepare("SELECT status FROM discord_event_outbox WHERE entity_id=?").bind(created.body.id).first<any>()).status).toBe("published");
 		const link = await db.prepare("SELECT entity_type AS entityType,entity_id AS entityId,destination_key AS destinationKey,guild_id AS guildId,channel_id AS channelId,thread_id AS threadId,starter_message_id AS starterMessageId FROM discord_entity_links WHERE entity_id=?").bind(created.body.id).first<any>();
@@ -4411,6 +4414,118 @@ describe("Discord transactional task outbox", () => {
 		expect((await buildPrivacyTreatmentPlan(db, owner)).protectedCategories).toContain("discord-publications");
 		await run({ discord_api: { async fetch() { throw new Error("published event must not call Discord again"); } } }, created.body.id);
 		expect(creates).toBe(1);
+	});
+
+	it("queues task edits, reservation transitions, submission, and review from their real application flows while excluding heartbeats", async () => {
+		githubPullOverrides = {}; githubHeadSha = null;
+		const created = await createTask(true, `Lifecycle event flow ${crypto.randomUUID()}`), taskId = created.body.id;
+		await db.prepare("UPDATE tasks SET status='accepted' WHERE id<>? AND status IN ('open','claimed','submitted')").bind(taskId).run();
+		const update = await worker.fetch(new Request(`https://rustkore.test/admin/tasks/${taskId}`, { method: "PATCH", headers: { authorization: `Bearer ${created.token}`, "content-type": "application/json" }, body: JSON.stringify({ title: "Edited lifecycle task" }) }), { ...runtimeEnv, DISCORD_EVENT_DELIVERY_ENABLED: "true" } as any);
+		expect(update.status).toBe(200);
+		const agent = await credential("Discord lifecycle submitter", "collaborator", "lifecycle-agent"), mcpEnv = { ...runtimeEnv, API_RATE_LIMITER: undefined, DISCORD_EVENT_DELIVERY_ENABLED: "true" };
+		const claim = await tool(agent.token, "claim_task", {}, 1, mcpEnv);
+		expect(claim.output.task.id).toBe(taskId);
+		const afterClaim = Number((await db.prepare("SELECT COUNT(*) AS count FROM discord_event_outbox WHERE entity_id=?").bind(taskId).first<any>()).count);
+		const heartbeat = await tool(agent.token, "heartbeat", { taskId, leaseId: claim.output.task.leaseId }, 2, mcpEnv);
+		expect(heartbeat.body.result?.isError).not.toBe(true);
+		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM discord_event_outbox WHERE entity_id=?").bind(taskId).first<any>()).count)).toBe(afterClaim);
+		const released = await tool(agent.token, "release_task", { taskId, leaseId: claim.output.task.leaseId }, 3, mcpEnv);
+		expect(released.output.released).toBe(true);
+		const secondClaim = await tool(agent.token, "claim_task", {}, 4, mcpEnv);
+		expect(secondClaim.output.task.id).toBe(taskId);
+		const submitted = await tool(agent.token, "submit_task", { taskId, leaseId: secondClaim.output.task.leaseId, commitSha: agent.commitSha, pullRequestUrl: agent.pullRequestUrl, summary: "Synthetic submission summary" }, 5, mcpEnv);
+		expect(submitted.output.status).toBe("pending");
+		const reviewer = await credential("Discord lifecycle reviewer", "reviewer");
+		const reviewed = await tool(reviewer.token, "review_task", { submissionId: submitted.output.submissionId, decision: "accepted", comment: "Synthetic private review comment" }, 6, mcpEnv);
+		expect(reviewed.output.decision).toBe("accepted");
+		const queued = await db.prepare(`SELECT a.action,o.notification_required AS notificationRequired FROM discord_event_outbox o JOIN activity a ON a.id=o.source_activity_id WHERE o.entity_id=? ORDER BY o.aggregate_revision`).bind(taskId).all<any>();
+		expect(queued.results.map((event: any) => event.action)).toEqual(["task.created", "task.updated", "task.claimed", "task.released", "task.claimed", "task.submitted", "submission.accepted"]);
+		expect(queued.results.map((event: any) => event.notificationRequired)).toEqual([0, 0, 0, 0, 0, 1, 1]);
+	});
+
+	it("queues reservation release after credential revocation and records expired leases once", async () => {
+		const revokedTask = await createTask(true, `Credential release outbox ${crypto.randomUUID()}`);
+		await db.prepare("UPDATE tasks SET status='accepted' WHERE id<>?").bind(revokedTask.body.id).run();
+		const agent = await credential("Discord revoke reservation", "collaborator", "revoke-outbox-agent"), mcpEnv = { ...runtimeEnv, API_RATE_LIMITER: undefined, DISCORD_EVENT_DELIVERY_ENABLED: "true" };
+		const claim = await tool(agent.token, "claim_task", {}, 1, mcpEnv); expect(claim.output.task.id).toBe(revokedTask.body.id);
+		const session = await createWebSession(agent.collaboratorId);
+		const revoke = await webRequest(`/api/tokens/${agent.tokenId}`, "DELETE", session, {}, { ...runtimeEnv, DISCORD_EVENT_DELIVERY_ENABLED: "true" });
+		expect(revoke.status).toBe(200);
+		expect(await db.prepare(`SELECT a.action FROM discord_event_outbox o JOIN activity a ON a.id=o.source_activity_id WHERE o.entity_id=? AND a.action='reservation.released'`).bind(revokedTask.body.id).first()).toBeTruthy();
+
+		const expiredTask = await createTask(false, `Expired reservation event ${crypto.randomUUID()}`), expiredAgent = await credential("Discord expired reservation", "collaborator", "expired-outbox-agent");
+		const leaseId = `synthetic-expired-${crypto.randomUUID()}`;
+		await db.prepare(`UPDATE tasks SET status='claimed',assignee_agent_id=?,lease_id=?,lease_started_at=unixepoch()-60,lease_max_until=unixepoch()+3600,lease_until=unixepoch()-1 WHERE id=?`).bind(expiredAgent.agentId, leaseId, expiredTask.body.id).run();
+		const scheduleEnv = { ...runtimeEnv, DISCORD_EVENT_DELIVERY_ENABLED: "true" };
+		await (worker as any).scheduled({ cron: "*/5 * * * *", scheduledTime: Date.now() }, scheduleEnv);
+		const expiredEvents = await db.prepare(`SELECT a.action,o.notification_required AS notificationRequired,o.status FROM discord_event_outbox o JOIN activity a ON a.id=o.source_activity_id WHERE o.entity_id=?`).bind(expiredTask.body.id).all<any>();
+		expect(expiredEvents.results).toHaveLength(1);
+		expect(expiredEvents.results[0]).toMatchObject({ action: "reservation.expired", notificationRequired: 0 });
+		await (worker as any).scheduled({ cron: "*/5 * * * *", scheduledTime: Date.now() }, scheduleEnv);
+		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM activity WHERE id=?").bind(`lease-expired:${leaseId}`).first<any>()).count)).toBe(1);
+	});
+
+	it("updates the task summary and emits one event notification for submission, review, and integration", async () => {
+		githubPullOverrides = {}; githubHeadSha = null;
+		const created = await createTask(true, `Discord task lifecycle delivery ${crypto.randomUUID()}`), taskId = created.body.id;
+		let threadId = "", starter: any, thread: any, creates = 0, patches = 0, topicPatches = 0, loseNextNotificationResponse = false;
+		const notifications: any[] = [];
+		const simulatedDiscord = { async fetch(request: Request) {
+			const url = new URL(request.url), path = url.pathname;
+			if (path === "/api/v10/users/@me") return response({ id: botId, bot: true });
+			if (path === `/api/v10/guilds/${guildId}`) return response({ id: guildId });
+			if (path === `/api/v10/channels/${forumId}`) return response({ id: forumId, guild_id: guildId, type: 15, flags: 0, available_tags: [] });
+			if (path === `/api/v10/channels/${forumId}/permissions/member/${botId}`) return response({ permissions });
+			if (path === `/api/v10/guilds/${guildId}/threads/active`) return response({ threads: [] });
+			if (path === `/api/v10/channels/${forumId}/threads/archived/public`) return response({ threads: [], has_more: false });
+			if (path === `/api/v10/channels/${forumId}/threads` && request.method === "POST") {
+				creates++; const body = await request.json<any>(); threadId = nextId();
+				thread = forumThread(taskId, "create", threadId, { name: body.name });
+				starter = { id: threadId, channel_id: threadId, author: { id: botId }, embeds: body.message.embeds };
+				return response({ ...thread, message: starter });
+			}
+			if (path === `/api/v10/channels/${threadId}` && request.method === "GET") return response(thread);
+			if (path === `/api/v10/channels/${threadId}` && request.method === "PATCH") { topicPatches++; thread = { ...thread, ...await request.json<any>() }; return response(thread); }
+			if (path === `/api/v10/channels/${threadId}/messages/${threadId}` && request.method === "GET") return response(starter);
+			if (path === `/api/v10/channels/${threadId}/messages/${threadId}` && request.method === "PATCH") { patches++; const body = await request.json<any>(); starter = { ...starter, embeds: body.embeds }; return response(starter); }
+			if (path === `/api/v10/channels/${threadId}/messages` && request.method === "POST") { const body = await request.json<any>(), message = { id: nextId(), channel_id: threadId, author: { id: botId }, embeds: body.embeds }; notifications.push(message); if (loseNextNotificationResponse) { loseNextNotificationResponse = false; throw new Error("synthetic response loss after Discord accepted notification"); } return response(message); }
+			if (path === `/api/v10/channels/${threadId}/messages` && request.method === "GET") return response(notifications);
+			return response({ error: "unexpected simulated Discord request" }, 500);
+		} };
+		const deliveryEnv = { discord_api: simulatedDiscord };
+		expect((await run(deliveryEnv, taskId)).reason).toBe("published"); expect(creates).toBe(1);
+		const update = await worker.fetch(new Request(`https://rustkore.test/admin/tasks/${taskId}`, { method: "PATCH", headers: { authorization: `Bearer ${created.token}`, "content-type": "application/json" }, body: JSON.stringify({ title: "Lifecycle summary after edit" }) }), { ...runtimeEnv, DISCORD_EVENT_DELIVERY_ENABLED: "true" } as any);
+		expect(update.status).toBe(200);
+		expect((await run(deliveryEnv, taskId)).reason).toBe("published");
+		expect(patches).toBe(1); expect(topicPatches).toBe(1); expect(starter.embeds[0].title).toBe("Lifecycle summary after edit"); expect(thread.name).toContain("Lifecycle summary after edit");
+		await db.prepare("UPDATE tasks SET status='accepted' WHERE id<>?").bind(taskId).run();
+		const agent = await credential("Discord delivery submitter", "collaborator", "discord-delivery-agent"), mcpEnv = { ...runtimeEnv, API_RATE_LIMITER: undefined, DISCORD_EVENT_DELIVERY_ENABLED: "true" };
+		const claim = await tool(agent.token, "claim_task", {}, 1, mcpEnv); expect(claim.output.task.id).toBe(taskId);
+		expect((await run(deliveryEnv, taskId)).reason).toBe("published");
+		expect(notifications).toHaveLength(0);
+		const submitted = await tool(agent.token, "submit_task", { taskId, leaseId: claim.output.task.leaseId, commitSha: agent.commitSha, pullRequestUrl: agent.pullRequestUrl, summary: "Synthetic work summary" }, 2, mcpEnv);
+		expect(submitted.output.status).toBe("pending");
+		loseNextNotificationResponse = true;
+		expect((await run(deliveryEnv, taskId)).reason).toBe("upstream_uncertain");
+		expect(patches).toBe(3); // The task snapshot was updated before the notification attempt.
+		await db.prepare("UPDATE discord_event_outbox SET next_attempt_at=unixepoch()-1 WHERE entity_id=? AND source_activity_id IN (SELECT id FROM activity WHERE task_id=? AND action='task.submitted')").bind(taskId,taskId).run();
+		expect((await run(deliveryEnv, taskId)).reason).toBe("published");
+		expect(notifications).toHaveLength(1); expect(JSON.stringify(notifications[0])).toContain(agent.pullRequestUrl);
+		const reviewer = await credential("Discord delivery reviewer", "reviewer");
+		const review = await tool(reviewer.token, "review_task", { submissionId: submitted.output.submissionId, decision: "accepted", comment: "must not be sent to Discord" }, 3, mcpEnv);
+		expect(review.output.decision).toBe("accepted");
+		expect((await run(deliveryEnv, taskId)).reason).toBe("published");
+		expect(notifications).toHaveLength(2); expect(JSON.stringify(notifications)).not.toContain("must not be sent to Discord");
+		const adminGithubId = nextGithubId++, adminCollaboratorId = crypto.randomUUID(), adminLogin = `discord-lifecycle-admin-${crypto.randomUUID()}`;
+		orgMemberships.set(adminLogin, "admin"); userIdsByLogin.set(adminLogin, adminGithubId);
+		await db.prepare("INSERT INTO collaborators(id,name,created_at,github_user_id,github_login) VALUES(?,?,unixepoch(),?,?)").bind(adminCollaboratorId,"Discord lifecycle integration admin",adminGithubId,adminLogin).run();
+		const session = await createWebSession(adminCollaboratorId);
+		githubPullOverrides = { merge_commit_sha: "e".repeat(40) };
+		const integrationResponse = await webRequest(`/api/admin/submissions/${submitted.output.submissionId}/integrate`, "POST", session, {}, { ...runtimeEnv, DISCORD_EVENT_DELIVERY_ENABLED: "true" });
+		expect(integrationResponse.status).toBe(200);
+		expect((await run(deliveryEnv, taskId)).reason).toBe("published");
+		expect(notifications).toHaveLength(3); expect(JSON.stringify(notifications[2])).toContain("Task integrated");
+		expect((await db.prepare("SELECT COUNT(*) AS count FROM discord_entity_links WHERE entity_id=?").bind(taskId).first<any>()).count).toBe(1);
 	});
 
 	it("allows only one concurrent scheduled invocation to claim and create a forum topic", async () => {
@@ -4548,7 +4663,7 @@ describe("Discord transactional task outbox", () => {
 		for (const [name, channel, permissionBits, expected] of [
 			["wrong type", { type: 0 }, permissions, "destination_mismatch"],
 			["wrong guild", { guild_id: "1578496950393639111" }, permissions, "destination_mismatch"],
-			["required tag", { flags: 1 << 4, available_tags: [{ id: "1578496955555555556" }] }, permissions, "destination_mismatch"],
+			["required tag", { flags: 1 << 4, available_tags: [{ id: "1578496955555555556" }] }, permissions, "configuration"],
 			["missing read permission", {}, String((1n << 10n) | (1n << 11n)), "permissions"],
 		] as const) {
 			const created = await createTask(true, `${name} ${crypto.randomUUID()}`); let writes = 0;
@@ -4556,6 +4671,22 @@ describe("Discord transactional task outbox", () => {
 			const result = await run({ discord_api: api }, created.body.id);
 			expect(result.reason).toBe(expected); expect(writes).toBe(0);
 		}
+	});
+
+	it("validates configured task status tags against the forum and applies only the configured tag", async () => {
+		const validTag = "1578496955555555557", created = await createTask(true, `Validated tag ${crypto.randomUUID()}`);
+		let createBody: any;
+		const api = baseDiscordApi({ channel: { available_tags: [{ id: validTag, moderated: false }] }, onCreate: async (request, row) => {
+			createBody = await request.json<any>(); const threadId = nextId();
+			return response({ ...forumThread(row.entityId, row.sourceActivityId, threadId, { name: createBody.name }), message: { id: threadId, channel_id: threadId, author: { id: botId }, embeds: createBody.message.embeds } });
+		} }, await eventFor(created.body.id));
+		expect((await run({ discord_api: api, DISCORD_TASKS_TAG_IDS: JSON.stringify({ available: validTag }) }, created.body.id)).reason).toBe("published");
+		expect(createBody.applied_tags).toEqual([validTag]);
+
+		const invalid = await createTask(true, `Rejected status tag ${crypto.randomUUID()}`); let writes = 0;
+		const invalidApi = baseDiscordApi({ channel: { available_tags: [{ id: validTag, moderated: false }] }, onCreate: async () => { writes++; return response({}); } }, await eventFor(invalid.body.id));
+		expect((await run({ discord_api: invalidApi, DISCORD_TASKS_TAG_IDS: JSON.stringify({ available: "1578496955555555558" }) }, invalid.body.id)).reason).toBe("configuration");
+		expect(writes).toBe(0);
 	});
 
 	it("revalidates public task eligibility, lease ownership, and remaining execution budget before forum writes", async () => {
