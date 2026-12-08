@@ -151,7 +151,7 @@ export async function inspectDiscordOutbox(db: Database, enabled = false, forumC
 	return { dryRun: true as const, deliveryEnabled: enabled, forumConfigured: validSnowflake(forumChannelId), outboundRequests: 0 as const, counts: counts.results, inspectable: eligible.results, wouldProcess: enabled && validSnowflake(forumChannelId) ? due.results : [] };
 }
 
-type ClientContext = { client: DiscordClient; writeMayHaveBeenSent: () => boolean };
+type ClientContext = { client: DiscordClient; writeMayHaveBeenSent: () => boolean; requestCount: () => number };
 function clientFor(env: EventEnv, deadline: number): ClientContext {
 	if (!env.DISCORD_BOT_TOKEN || !/^\d{17,20}$/.test(env.DISCORD_APPLICATION_ID ?? "") || !validSnowflake(env.DISCORD_TASKS_FORUM_CHANNEL_ID)) throw new Error("configuration");
 	let calls = 0, writeMayHaveBeenSent = false;
@@ -168,7 +168,7 @@ function clientFor(env: EventEnv, deadline: number): ClientContext {
 		if (method.toUpperCase() === "POST") writeMayHaveBeenSent = true;
 		return env.discord_api ? env.discord_api.fetch(request) : fetch(request);
 	};
-	return { client: new DiscordClient({ token: env.DISCORD_BOT_TOKEN, fetcher, timeoutMs: MAX_REST_CALL_MS, maxRetries: 0 }), writeMayHaveBeenSent: () => writeMayHaveBeenSent };
+	return { client: new DiscordClient({ token: env.DISCORD_BOT_TOKEN, fetcher, timeoutMs: MAX_REST_CALL_MS, maxRetries: 0 }), writeMayHaveBeenSent: () => writeMayHaveBeenSent, requestCount: () => calls };
 }
 
 async function preflight(client: DiscordClient, env: EventEnv): Promise<{ botId: string; forum: ForumChannel; statusTags: Record<string, string> }> {
@@ -252,6 +252,15 @@ async function finishFailure(db: Database, row: ClaimedEvent, state: "pending" |
 	const finalState = row.attempts >= MAX_ATTEMPTS && state !== "blocked" ? "blocked" : state;
 	await db.prepare(`UPDATE discord_event_outbox SET status=?,next_attempt_at=?,lease_token=NULL,lease_until=NULL,reconcile_required=?,last_error_code=?,updated_at=unixepoch()
 		WHERE id=? AND status='processing' AND lease_token=?`).bind(finalState, next, options.reconcileRequired ? 1 : 0, cleanCode(code), row.id, row.leaseToken).run();
+}
+
+async function finishNotificationNotSent(db: Database, row: ClaimedEvent, code: string, retryAfterMs?: number) {
+	const next = retryTime(row.attempts, retryAfterMs);
+	const finalState = row.attempts >= MAX_ATTEMPTS ? "blocked" : "pending";
+	const result = await db.prepare(`UPDATE discord_event_outbox SET status=?,next_attempt_at=?,notification_reconcile_required=0,lease_token=NULL,lease_until=NULL,last_error_code=?,updated_at=unixepoch()
+		WHERE id=? AND status='processing' AND lease_token=? AND lease_until>unixepoch() AND notification_reconcile_required=1 AND notification_completed=0`)
+		.bind(finalState, next, cleanCode(code), row.id, row.leaseToken).run();
+	if ((result.meta.changes ?? 0) !== 1) throw new Error("lease_lost");
 }
 
 async function assertLeaseAndMarkPossibleWrite(db: Database, row: ClaimedEvent) {
@@ -545,7 +554,22 @@ export async function processOneDiscordEvent(db: Database, env: EventEnv) {
 				if (!await taskEventIsStillPublic(db, row)) throw new Error("destination_mismatch");
 				// This conditional write is the final lease check immediately before the external POST.
 				if (!row.notificationReconcileRequired) await markNotificationCheckpoint(db, row);
-				const sent = await client.post<ForumMessage>(`/channels/${link.threadId}/messages`, { embeds: [notificationEmbed(row, event.action, event.details)], allowed_mentions: { parse: [] } });
+				const requestCountBefore = context.requestCount();
+				let sent: ForumMessage;
+				try {
+					sent = await client.post<ForumMessage>(`/channels/${link.threadId}/messages`, { embeds: [notificationEmbed(row, event.action, event.details)], allowed_mentions: { parse: [] } });
+				} catch (error) {
+					if (error instanceof DiscordApiError && error.status === 429) {
+						await finishNotificationNotSent(db, row, "rate_limited", error.retryAfterMs);
+						return { processed: true, reason: "rate_limited" };
+					}
+					if (context.requestCount() === requestCountBefore) {
+						const code = error instanceof Error && safeCodes.has(error.message) ? error.message : "upstream_uncertain";
+						await finishNotificationNotSent(db, row, code);
+						return { processed: true, reason: code };
+					}
+					throw error;
+				}
 				if (sent.channel_id !== link.threadId || sent.author?.id !== botId || !sent.embeds?.some((embed) => embed.footer?.text === notificationMarkerFor(row))) throw new Error("invalid_response");
 				await markNotificationComplete(db, row);
 			}

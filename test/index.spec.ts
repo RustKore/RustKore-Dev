@@ -4609,6 +4609,90 @@ describe("Discord transactional task outbox", () => {
 		expect(notices).toHaveLength(1);
 	});
 
+	it("clears only an unsent or rate-limited notification intent and continues later task events", async () => {
+		const created=await createTask(true,`Notification rate limit ${crypto.randomUUID()}`),taskId=created.body.id;
+		let threadId="",thread:any,starter:any,noticePosts=0,rateLimitNext=true,readReconcileCalls=0;
+		const api=baseDiscordApi({
+			onCreate:async(request,row)=>{const body=await request.json<any>();threadId=nextId();thread=forumThread(row.entityId,row.sourceActivityId,threadId,{name:body.name});starter={id:threadId,channel_id:threadId,author:{id:botId},embeds:body.message.embeds};return response({...thread,message:starter});},
+			extra:async(request,url)=>{
+				if(url.pathname===`/api/v10/channels/${threadId}`&&request.method==="GET")return response(thread);
+				if(url.pathname===`/api/v10/channels/${threadId}`&&request.method==="PATCH"){thread={...thread,...await request.json<any>()};return response(thread);}
+				if(url.pathname===`/api/v10/channels/${threadId}/messages/${threadId}`&&request.method==="GET")return response(starter);
+				if(url.pathname===`/api/v10/channels/${threadId}/messages/${threadId}`&&request.method==="PATCH"){starter={...starter,...await request.json<any>()};return response(starter);}
+				if(url.pathname===`/api/v10/channels/${threadId}/messages`&&request.method==="GET"){readReconcileCalls++;return response([]);}
+				if(url.pathname===`/api/v10/channels/${threadId}/messages`&&request.method==="POST"){
+					noticePosts++;
+					if(rateLimitNext){rateLimitNext=false;return response({message:"synthetic rate limit"},429,{"retry-after":"60"});}
+					const body=await request.json<any>();return response({id:nextId(),channel_id:threadId,author:{id:botId},embeds:body.embeds});
+				}
+				return null;
+			},
+			onMessageRead:async()=>response(starter),
+		},await eventFor(taskId));
+		expect((await run({discord_api:api},taskId)).reason).toBe("published");
+		const owner=await db.prepare("SELECT created_by AS id FROM tasks WHERE id=?").bind(taskId).first<any>();
+		const firstEvent=await insertActivity(owner.id,"task.submitted",{pullRequestUrl:"https://github.com/RustKore/RustKore/pull/130"},taskId);
+		await taskEventOutboxStatement(db,taskId,firstEvent).run();
+		const laterEvent=await insertActivity(owner.id,"submission.accepted",{submissionId:"synthetic-later-submission"},taskId);
+		await taskEventOutboxStatement(db,taskId,laterEvent).run();
+
+		// Exhaust the local execution budget after the checkpoint but before fetch() starts the POST.
+		let fakeNow=performance.now();const spy=vi.spyOn(performance,"now").mockImplementation(()=>fakeNow);
+		try {
+			const noSendApi=baseDiscordApi({onCall:async(request,url)=>{if(request.method==="PATCH"&&url.pathname===`/api/v10/channels/${threadId}/messages/${threadId}`)fakeNow+=9_000;},extra:async(request,url)=>{
+				if(url.pathname===`/api/v10/channels/${threadId}`&&request.method==="GET")return response(thread);
+				if(url.pathname===`/api/v10/channels/${threadId}`&&request.method==="PATCH"){thread={...thread,...await request.json<any>()};return response(thread);}
+				if(url.pathname===`/api/v10/channels/${threadId}/messages/${threadId}`&&request.method==="GET")return response(starter);
+				if(url.pathname===`/api/v10/channels/${threadId}/messages/${threadId}`&&request.method==="PATCH"){starter={...starter,...await request.json<any>()};return response(starter);}
+				if(url.pathname===`/api/v10/channels/${threadId}/messages`&&request.method==="POST"){noticePosts++;return response({});}
+				return null;
+			},onMessageRead:async()=>response(starter)},await eventFor(taskId));
+			expect((await run({discord_api:noSendApi},taskId)).reason).toBe("upstream_uncertain");
+		} finally { spy.mockRestore(); }
+		let state=await db.prepare("SELECT status,notification_reconcile_required AS reconcile,last_error_code AS code FROM discord_event_outbox WHERE source_activity_id=?").bind(firstEvent).first<any>();
+		expect(state).toMatchObject({status:"pending",reconcile:0,code:"upstream_uncertain"});
+		expect(noticePosts).toBe(0);
+
+		await db.prepare("UPDATE discord_event_outbox SET next_attempt_at=unixepoch()-1 WHERE source_activity_id=?").bind(firstEvent).run();
+		expect((await run({discord_api:api},taskId)).reason).toBe("rate_limited");
+		state=await db.prepare("SELECT status,notification_reconcile_required AS reconcile,last_error_code AS code,next_attempt_at AS nextAttempt FROM discord_event_outbox WHERE source_activity_id=?").bind(firstEvent).first<any>();
+		expect(state).toMatchObject({status:"pending",reconcile:0,code:"rate_limited"});
+		expect(state.nextAttempt).toBeGreaterThanOrEqual(Math.floor(Date.now()/1000)+59);
+		expect(noticePosts).toBe(1);
+		expect(Number((await db.prepare("SELECT status FROM discord_event_outbox WHERE source_activity_id=?").bind(laterEvent).first<any>()).status === "pending")).toBe(1);
+
+		await db.prepare("UPDATE discord_event_outbox SET next_attempt_at=unixepoch()-1 WHERE source_activity_id=?").bind(firstEvent).run();
+		expect((await run({discord_api:api},taskId)).reason).toBe("published");
+		expect((await run({discord_api:api},taskId)).reason).toBe("published");
+		expect(noticePosts).toBe(3); // One rejected request, then one successful notification for each ordered event.
+		expect(readReconcileCalls).toBe(0);
+		expect((await db.prepare("SELECT status,notification_completed AS completed,notification_reconcile_required AS reconcile FROM discord_event_outbox WHERE source_activity_id=?").bind(firstEvent).first<any>()).status).toBe("published");
+		expect((await db.prepare("SELECT status,notification_completed AS completed FROM discord_event_outbox WHERE source_activity_id=?").bind(laterEvent).first<any>())).toMatchObject({status:"published",completed:1});
+	});
+
+	it("preserves an earlier uncertain notification intent when reconciliation itself receives HTTP 429", async () => {
+		const created=await createTask(true,`Notification reconciliation rate limit ${crypto.randomUUID()}`),taskId=created.body.id,threadId=nextId(),eventId=crypto.randomUUID();
+		const topicEvent=await eventFor(taskId),starter=starterMessage(taskId,topicEvent.sourceActivityId,threadId);
+		await db.prepare(`INSERT INTO discord_entity_links(entity_type,entity_id,destination_key,guild_id,channel_id,thread_id,starter_message_id,source_activity_id,processed_revision,created_at,updated_at)
+			SELECT 'task',entity_id,'tasks',?,?,?, ?,source_activity_id,aggregate_revision,unixepoch(),unixepoch() FROM discord_event_outbox WHERE entity_id=? ORDER BY aggregate_revision LIMIT 1`)
+			.bind(guildId,forumId,threadId,threadId,taskId).run();
+		await db.prepare("UPDATE discord_event_outbox SET status='published',snapshot_completed=1 WHERE entity_id=?").bind(taskId).run();
+		await db.prepare("INSERT INTO activity(id,task_id,actor_id,action,details_json,created_at) SELECT ?,id,created_by,'task.submitted','{}',unixepoch() FROM tasks WHERE id=?").bind(eventId,taskId).run();
+		await db.prepare("INSERT INTO discord_event_outbox(id,source_activity_id,entity_type,entity_id,destination_key,aggregate_revision,notification_required,snapshot_completed,notification_completed,notification_reconcile_required,status,next_attempt_at,created_at,updated_at) VALUES(?,?, 'task',?, 'tasks',2,1,1,0,1,'pending',unixepoch(),unixepoch(),unixepoch())").bind(eventId,eventId,taskId).run();
+		let postCalls=0,readCalls=0;
+		const api=baseDiscordApi({extra:async(request,url)=>{
+			if(url.pathname===`/api/v10/channels/${threadId}`)return response(forumThread(taskId,eventId,threadId));
+			if(url.pathname===`/api/v10/channels/${threadId}/messages`&&request.method==="GET"){readCalls++;return response({},429,{"retry-after":"45"});}
+			if(url.pathname===`/api/v10/channels/${threadId}/messages`&&request.method==="POST"){postCalls++;return response({});}
+			return null;
+		},onMessageRead:async()=>response(starter)},await eventFor(taskId));
+		expect((await run({discord_api:api},taskId)).reason).toBe("rate_limited");
+		const state=await db.prepare("SELECT status,notification_reconcile_required AS reconcile,last_error_code AS code,next_attempt_at AS nextAttempt FROM discord_event_outbox WHERE source_activity_id=?").bind(eventId).first<any>();
+		expect(state).toMatchObject({status:"pending",reconcile:1,code:"rate_limited"});
+		expect(state.nextAttempt).toBeGreaterThanOrEqual(Math.floor(Date.now()/1000)+44);
+		expect(readCalls).toBe(1);expect(postCalls).toBe(0);
+	});
+
 	it("reopens only automatically archived unlocked topics and respects moderation locks", async () => {
 		for(const locked of [false,true]){
 			const created=await createTask(true,`Archived topic ${locked} ${crypto.randomUUID()}`),taskId=created.body.id,initial=await eventFor(created.body.id),threadId=nextId();
