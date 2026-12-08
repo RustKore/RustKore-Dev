@@ -1,6 +1,8 @@
 GITHUB_API_TOKEN=replace-with-a-read-only-github-token
 GITHUB_REPOSITORY=RustKore/RustKore
 GITHUB_REPOSITORY_ID=1472554035
+DISCORD_ISSUES_FORUM_CHANNEL_ID=replace-with-an-authorized-forum-id
+DISCORD_RELEASES_CHANNEL_ID=replace-with-an-authorized-announcement-channel-id
 GITHUB_OAUTH_CLIENT_ID=replace-with-github-oauth-client-id
 GITHUB_OAUTH_CLIENT_SECRET=replace-with-github-oauth-client-secret
 GITHUB_OAUTH_CALLBACK_URL=http://localhost:8787/auth/callback

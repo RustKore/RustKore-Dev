@@ -1,6 +1,7 @@
 import { DiscordApiError, DiscordClient, DiscordRequestUncertainError } from "../integrations/discord/client.js";
 import channelConfig from "../integrations/discord/channels.json";
 import { taskDashboardStateSql } from "./task-state.js";
+import { validatePublicGitHubEntity } from "./github-events.js";
 
 type Database = D1Database;
 type EventEnv = {
@@ -9,17 +10,22 @@ type EventEnv = {
 	DISCORD_APPLICATION_ID?: string;
 	DISCORD_TASKS_FORUM_CHANNEL_ID?: string;
 	DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID?: string;
+	DISCORD_ISSUES_FORUM_CHANNEL_ID?: string;
+	DISCORD_RELEASES_CHANNEL_ID?: string;
 	DISCORD_TASKS_TAG_IDS?: string;
+	GITHUB_API_TOKEN?: string;
+	github_api?: { fetch(request: Request): Promise<Response> };
 	discord_api?: { fetch(request: Request): Promise<Response> };
 };
 type ClaimedEvent = {
-	id: string; sourceActivityId: string; entityType: "task" | "decision"; entityId: string; destinationKey: string; aggregateRevision: number;
+	id: string; sourceActivityId: string; entityType: "task" | "decision" | "issue" | "release"; entityId: string; destinationKey: "tasks" | "discussions" | "issues" | "releases"; aggregateRevision: number;
 	status: "pending" | "uncertain" | "processing"; attempts: number; reconcileRequired: number; leaseToken: string;
 	notificationRequired: number; snapshotCompleted: number; notificationCompleted: number; notificationReconcileRequired: number;
 };
 type ForumChannel = { id?: string; guild_id?: string; type?: number; flags?: number; available_tags?: Array<{ id?: string; moderated?: boolean }> };
 type ForumThread = { id?: string; guild_id?: string; parent_id?: string; type?: number; name?: string; owner_id?: string; applied_tags?: string[]; thread_metadata?: { archive_timestamp?: string; archived?: boolean; locked?: boolean } };
 type ForumMessage = { id?: string; channel_id?: string; author?: { id?: string }; content?: string; embeds?: Array<{ footer?: { text?: string } }> };
+type PublicGitHubSnapshot = { repository:string; repositoryId:string; remoteId:string; issueNumber?:number; title:string; body:string; state:string; labels:string[]; url:string; createdAt:string; updatedAt:string; publishedAt:string|null; prerelease:boolean; downloads:Array<{name:string;url:string}> };
 type TaskSnapshot = { id: string; title: string; description: string; module: string; priority: number; complexity: string | null; state: string; agentName: string | null; dependencies: Array<{ id: string; title: string }> };
 
 const GUILD_ID = channelConfig.guildId;
@@ -48,6 +54,7 @@ const RUN_WALL_BUDGET_MS = 60_000;
 // failure write, so another delivery only starts while D1_QUERIES_PER_DELIVERY queries remain.
 const D1_QUERY_BUDGET_PER_RUN = 50;
 const D1_QUERIES_PER_DELIVERY = 30;
+const MIN_REST_CALLS_PER_DELIVERY = 18;
 const MAX_RECONCILED_PAGES = 5;
 const permissions = { VIEW_CHANNEL: 1n << 10n, SEND_MESSAGES: 1n << 11n, EMBED_LINKS: 1n << 14n, READ_MESSAGE_HISTORY: 1n << 16n, SEND_MESSAGES_IN_THREADS: 1n << 38n };
 const requiredPermissions = Object.values(permissions).reduce((all, permission) => all | permission, 0n);
@@ -69,7 +76,7 @@ function safeDiscordText(value: unknown, max: number) {
 	const clean = String(value ?? "").replace(/[\u0000-\u001f\u007f]/g, " ").replace(/@(everyone|here)/gi, "@\u200b$1").replace(/<@([!&]?\d+)>/g, "@\u200b$1").replace(/([\\`*_{}\[\]()#+\-.!|>~])/g, "\\$1").trim();
 	return [...clean].slice(0, max).join("") || "—";
 }
-function markerFor(row: Pick<ClaimedEvent, "entityId" | "entityType">) { return row.entityType === "decision" ? `rk-decision:${row.entityId}` : `rk-task:${row.entityId}`; }
+function markerFor(row: Pick<ClaimedEvent, "entityId" | "entityType">) { return row.entityType === "decision" ? `rk-decision:${row.entityId}` : row.entityType === "issue" ? `rk-issue:${row.entityId}` : row.entityType === "release" ? `rk-release:${row.entityId}` : `rk-task:${row.entityId}`; }
 function legacyMarkerFor(entityId: string, sourceActivityId: string) { return `rk:t:${entityId}:${sourceActivityId}`; }
 function legacyStarterContent(entityId: string, sourceActivityId: string) {
 	return `A new RustKore task is available to discuss: https://rustkore.dev/#task/${encodeURIComponent(entityId)}\n${legacyMarkerFor(entityId,sourceActivityId)}`;
@@ -84,8 +91,8 @@ function starterHasTaskMarker(message: ForumMessage, row: Pick<ClaimedEvent,"ent
 	if (message.embeds?.some((embed) => embed.footer?.text?.includes(markerFor(row)))) return true;
 	return message.content === legacyStarterContent(row.entityId,sourceActivityId);
 }
-function snapshotMarkerFor(row: Pick<ClaimedEvent, "entityId" | "entityType" | "aggregateRevision">) { return row.entityType === "task" ? `rk-snapshot:${row.entityId}:${row.aggregateRevision}` : `rk-snapshot:decision:${row.entityId}:${row.aggregateRevision}`; }
-function notificationMarkerFor(row: Pick<ClaimedEvent, "entityId" | "sourceActivityId" | "entityType">) { return row.entityType === "task" ? `rk-event:${row.entityId}:${row.sourceActivityId}` : `rk-event:decision:${row.entityId}:${row.sourceActivityId}`; }
+function snapshotMarkerFor(row: Pick<ClaimedEvent, "entityId" | "entityType" | "aggregateRevision">) { return row.entityType === "task" ? `rk-snapshot:${row.entityId}:${row.aggregateRevision}` : `rk-snapshot:${row.entityType}:${row.entityId}:${row.aggregateRevision}`; }
+function notificationMarkerFor(row: Pick<ClaimedEvent, "entityId" | "sourceActivityId" | "entityType">) { return row.entityType === "task" ? `rk-event:${row.entityId}:${row.sourceActivityId}` : `rk-event:${row.entityType}:${row.entityId}:${row.sourceActivityId}`; }
 function topicNameFor(row: Pick<ClaimedEvent, "entityId" | "entityType">, title = "Task") {
 	const suffix = ` [${markerFor(row)}]`;
 	return `${safeTopicText(title, 100 - suffix.length)}${suffix}`;
@@ -184,22 +191,27 @@ export async function inspectDiscordOutbox(db: Database, enabled = false, forumC
 }
 
 type ClientContext = { client: DiscordClient; writeMayHaveBeenSent: () => boolean; requestCount: () => number };
-function forumIdFor(env: EventEnv, row: Pick<ClaimedEvent,"destinationKey">) { return row.destinationKey === "discussions" ? env.DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID : env.DISCORD_TASKS_FORUM_CHANNEL_ID; }
-function clientFor(env: EventEnv, deadline: number, forumId: string, beforeRequest?: () => Promise<boolean>, onRestCall?: () => void): ClientContext {
+function destinationIdFor(env: EventEnv, row: Pick<ClaimedEvent,"destinationKey">) {
+	if (row.destinationKey === "discussions") return env.DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID;
+	if (row.destinationKey === "issues") return env.DISCORD_ISSUES_FORUM_CHANNEL_ID;
+	if (row.destinationKey === "releases") return env.DISCORD_RELEASES_CHANNEL_ID;
+	return env.DISCORD_TASKS_FORUM_CHANNEL_ID;
+}
+function clientFor(env: EventEnv, deadline: number, forumId: string, beforeRequest?: () => Promise<boolean>, onRestCall?: () => void, validateBeforeWritesOnly = false): ClientContext {
 	if (!env.DISCORD_BOT_TOKEN || !/^\d{17,20}$/.test(env.DISCORD_APPLICATION_ID ?? "") || !validSnowflake(forumId)) throw new Error("configuration");
 	let calls = 0, writeMayHaveBeenSent = false;
 	const fetcher: typeof fetch = async (input, init) => {
-		if (beforeRequest && !await beforeRequest()) throw new Error("decision_private");
 		if (calls >= MAX_REST_CALLS_PER_DELIVERY) throw new Error("budget_exhausted");
 		const remaining = deadline - performance.now();
 		const timeoutMs = Math.floor(Math.min(MAX_REST_CALL_MS, remaining - FINALIZE_RESERVE_MS));
 		if (!Number.isFinite(timeoutMs) || timeoutMs < MIN_REST_CALL_MS) throw new Error("budget_exhausted");
 		const method = init?.method ?? (input instanceof Request ? input.method : "GET");
+		if (beforeRequest && (!validateBeforeWritesOnly || method.toUpperCase() !== "GET") && !await beforeRequest()) throw new Error("decision_private");
 		const signal = AbortSignal.timeout(timeoutMs);
 		const boundedInit = { ...init, signal };
 		const request = input instanceof Request ? new Request(input, { signal }) : new Request(input, boundedInit);
-		calls++;
 		onRestCall?.();
+		calls++;
 		if (method.toUpperCase() === "POST") writeMayHaveBeenSent = true;
 		return env.discord_api ? env.discord_api.fetch(request) : fetch(request);
 	};
@@ -231,6 +243,19 @@ async function preflight(client: DiscordClient, env: EventEnv, forumId: string, 
 	cachedPreflight = { key, api: env.discord_api, expiresAt: Date.now() + PREFLIGHT_CACHE_MS, result };
 	try { return await result; }
 	catch (error) { if (cachedPreflight?.result === result) cachedPreflight = null; throw error; }
+}
+
+async function preflightReleaseChannel(client: DiscordClient, env: EventEnv, channelId: string) {
+	const bot = await client.get<{ id?: string; bot?: boolean }>("/users/@me");
+	if (!validSnowflake(bot.id) || bot.id !== env.DISCORD_APPLICATION_ID || bot.bot !== true) throw new Error("identity_mismatch");
+	const guild = await client.get<{ id?: string }>(`/guilds/${GUILD_ID}`);
+	if (guild.id !== GUILD_ID) throw new Error("destination_mismatch");
+	const channel = await client.get<{ id?: string; guild_id?: string; type?: number }>(`/channels/${channelId}`);
+	if (channel.id !== channelId || channel.guild_id !== GUILD_ID || channel.type !== 5) throw new Error("destination_mismatch");
+	const access = await client.get<{ permissions?: string }>(`/channels/${channelId}/permissions/member/${bot.id}`);
+	const required = permissions.VIEW_CHANNEL | permissions.SEND_MESSAGES | permissions.EMBED_LINKS | permissions.READ_MESSAGE_HISTORY;
+	if (typeof access.permissions !== "string" || !/^\d+$/.test(access.permissions) || (BigInt(access.permissions) & required) !== required) throw new Error("permissions");
+	return { botId: bot.id, channel };
 }
 
 async function taskEventIsStillPublic(db: Database, row: ClaimedEvent) {
@@ -279,6 +304,52 @@ function decisionNotificationEmbed(row: ClaimedEvent, operation: string) {
 	return {title,description:`[View decision](${permalink})\n${marker}`,color:0xc67446,footer:{text:marker}};
 }
 
+async function publicGitHubSnapshot(db: Database, row: ClaimedEvent): Promise<PublicGitHubSnapshot | null> {
+	const entity = await db.prepare("SELECT public_json AS publicJson,active,repository_id AS repositoryId,entity_type AS entityType FROM discord_github_entities WHERE entity_type=? AND entity_id=?")
+		.bind(row.entityType, row.entityId).first<any>();
+	if (!entity || entity.active !== 1 || entity.entityType !== row.entityType) return null;
+	try {
+		const data = JSON.parse(entity.publicJson);
+		if (data.repositoryId !== entity.repositoryId || !["RustKore/RustKore", "RustKore/RustKore-Dev"].includes(data.repository)
+			|| typeof data.title !== "string" || typeof data.body !== "string" || typeof data.url !== "string") return null;
+		return data as PublicGitHubSnapshot;
+	} catch { return null; }
+}
+
+function issueEmbed(snapshot: PublicGitHubSnapshot, row: ClaimedEvent) {
+	const description = safeDiscordText(snapshot.body.replace(/\s+/g, " "), 1600);
+	const labels = snapshot.labels.map((label) => safeDiscordText(label, 60)).slice(0, 12).join(", ") || "None";
+	return {
+		title: safeDiscordText(snapshot.title, 256),
+		description: `${description}\n\n[View GitHub issue](${snapshot.url})`,
+		color: 0xc67446,
+		fields: [
+			{ name: "Repository · issue", value: `${snapshot.repository} #${snapshot.issueNumber}`, inline: true },
+			{ name: "State", value: safeDiscordText(snapshot.state, 20), inline: true },
+			{ name: "Labels", value: labels.slice(0, 1000), inline: false },
+		],
+		footer: { text: `${markerFor(row)} · ${snapshotMarkerFor(row)}` },
+	};
+}
+
+function releaseEmbed(snapshot: PublicGitHubSnapshot, row: ClaimedEvent) {
+	const notes = safeDiscordText(snapshot.body.replace(/\s+/g, " "), 1900);
+	const downloads = snapshot.downloads.map((asset) => `• [${safeDiscordText(asset.name, 80)}](${asset.url})`).join("\n");
+	return {
+		title: safeDiscordText(`${snapshot.repository} · ${snapshot.title}${snapshot.prerelease ? " (Pre-release)" : ""}`, 256),
+		description: `${notes}\n\n[View release](${snapshot.url})${downloads ? `\n\n**Downloads**\n${downloads}` : ""}`.slice(0, 4000),
+		color: 0xc67446,
+		footer: { text: `${markerFor(row)} · ${snapshotMarkerFor(row)}` },
+	};
+}
+
+function issueNotificationEmbed(row: ClaimedEvent, operation: string, snapshot: PublicGitHubSnapshot) {
+	if (operation !== "closed" && operation !== "reopened") throw new Error("destination_mismatch");
+	const title = operation === "closed" ? "GitHub issue closed" : "GitHub issue reopened";
+	const marker = notificationMarkerFor(row);
+	return { title, description: `[${snapshot.repository} #${snapshot.issueNumber}: ${safeDiscordText(snapshot.title, 180)}](${snapshot.url})\n${marker}`, color: 0xc67446, footer: { text: marker } };
+}
+
 function taskEmbed(snapshot: TaskSnapshot, row: Pick<ClaimedEvent, "entityId" | "entityType" | "aggregateRevision">) {
 	const description = safeDiscordText(snapshot.description.replace(/\s+/g, " "), 700);
 	const dependencies = snapshot.dependencies.map((dependency) => safeDiscordText(dependency.title, 70)).join(", ");
@@ -305,7 +376,7 @@ async function claim(db: Database, env: EventEnv): Promise<ClaimedEvent | null> 
 	return db.prepare(`UPDATE discord_event_outbox SET status='processing',lease_token=?,lease_until=unixepoch()+?,attempts=attempts+1,updated_at=unixepoch()
 		WHERE id=(SELECT q.id FROM discord_event_outbox q
 			WHERE ((q.status IN ('pending','uncertain') AND q.attempts<? AND q.next_attempt_at<=unixepoch()) OR (q.status='processing' AND q.lease_until<=unixepoch() AND q.attempts<?))
-			AND ((q.destination_key='tasks' AND ?=1) OR (q.destination_key='discussions' AND ?=1))
+			AND ((q.destination_key='tasks' AND ?=1) OR (q.destination_key='discussions' AND ?=1) OR (q.destination_key='issues' AND ?=1) OR (q.destination_key='releases' AND ?=1))
 			AND NOT EXISTS (SELECT 1 FROM discord_event_outbox active WHERE active.entity_type=q.entity_type AND active.entity_id=q.entity_id AND active.destination_key=q.destination_key AND active.status='processing' AND active.id<>q.id AND active.lease_until>unixepoch())
 			AND NOT EXISTS (SELECT 1 FROM discord_event_outbox earlier WHERE earlier.entity_type=q.entity_type AND earlier.entity_id=q.entity_id AND earlier.destination_key=q.destination_key
 				AND earlier.aggregate_revision<q.aggregate_revision AND earlier.status NOT IN ('published','disabled')
@@ -315,9 +386,9 @@ async function claim(db: Database, env: EventEnv): Promise<ClaimedEvent | null> 
 				AND NOT EXISTS(SELECT 1 FROM discord_event_outbox barrier WHERE barrier.entity_type=q.entity_type AND barrier.entity_id=q.entity_id AND barrier.destination_key=q.destination_key AND barrier.notification_required=1 AND barrier.aggregate_revision>q.aggregate_revision AND barrier.aggregate_revision<later.aggregate_revision AND barrier.status NOT IN ('published','disabled'))))
 			ORDER BY q.notification_required DESC,q.aggregate_revision DESC,q.created_at,q.id LIMIT 1)
 		AND ((status IN ('pending','uncertain') AND attempts<? AND next_attempt_at<=unixepoch()) OR (status='processing' AND lease_until<=unixepoch() AND attempts<?))
-		RETURNING id,COALESCE(source_activity_id,source_history_id) AS sourceActivityId,entity_type AS entityType,entity_id AS entityId,destination_key AS destinationKey,aggregate_revision AS aggregateRevision,status,attempts,reconcile_required AS reconcileRequired,lease_token AS leaseToken,
+		RETURNING id,COALESCE(source_activity_id,source_history_id,source_github_event_id) AS sourceActivityId,entity_type AS entityType,entity_id AS entityId,destination_key AS destinationKey,aggregate_revision AS aggregateRevision,status,attempts,reconcile_required AS reconcileRequired,lease_token AS leaseToken,
 			notification_required AS notificationRequired,snapshot_completed AS snapshotCompleted,notification_completed AS notificationCompleted,notification_reconcile_required AS notificationReconcileRequired`)
-		.bind(leaseToken, LEASE_SECONDS, MAX_ATTEMPTS, MAX_ATTEMPTS, validSnowflake(env.DISCORD_TASKS_FORUM_CHANNEL_ID)?1:0, validSnowflake(env.DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID)?1:0, MAX_ATTEMPTS, MAX_ATTEMPTS).first<ClaimedEvent>();
+		.bind(leaseToken, LEASE_SECONDS, MAX_ATTEMPTS, MAX_ATTEMPTS, validSnowflake(env.DISCORD_TASKS_FORUM_CHANNEL_ID)?1:0, validSnowflake(env.DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID)?1:0, validSnowflake(env.DISCORD_ISSUES_FORUM_CHANNEL_ID)?1:0, validSnowflake(env.DISCORD_RELEASES_CHANNEL_ID)?1:0, MAX_ATTEMPTS, MAX_ATTEMPTS).first<ClaimedEvent>();
 }
 
 async function finishFailure(db: Database, row: ClaimedEvent, state: "pending" | "uncertain" | "blocked", code: string, options: { retryAfterMs?: number; reconcileRequired?: boolean } = {}) {
@@ -353,14 +424,15 @@ async function publishLink(db: Database, row: ClaimedEvent, thread: ForumThread,
 	if (thread.id !== message.id || !validSnowflake(thread.id) || message.channel_id !== thread.id || message.author?.id !== botId
 		|| thread.guild_id !== GUILD_ID || thread.parent_id !== forumId || thread.type !== 11 || thread.owner_id !== botId
 		|| !thread.name?.includes(markerFor(row)) || !message.embeds?.some((embed) => embed.footer?.text?.includes(markerFor(row)))) throw new Error("destination_mismatch");
-	const isTask = row.entityType === "task", sourceColumn = isTask ? "source_activity_id" : "source_history_id", typedColumn = isTask ? "task_id" : "decision_id";
+	const sourceColumn = row.entityType === "task" ? "source_activity_id" : row.entityType === "decision" ? "source_history_id" : "source_github_event_id";
+	const sourceMatch = row.entityType === "issue" ? "1=1" : `l.${sourceColumn}=discord_event_outbox.${sourceColumn}`;
 	const result = await db.batch([
-		db.prepare(`INSERT INTO discord_entity_links(entity_type,entity_id,${typedColumn},destination_key,guild_id,channel_id,thread_id,starter_message_id,${sourceColumn},processed_revision,created_at,updated_at)
-			SELECT ?,entity_id,entity_id,destination_key,?,?,?, ?,${sourceColumn},aggregate_revision,unixepoch(),unixepoch() FROM discord_event_outbox
+		db.prepare(`INSERT INTO discord_entity_links(entity_type,entity_id,task_id,decision_id,github_entity_type,github_entity_id,destination_key,target_kind,guild_id,channel_id,thread_id,starter_message_id,message_id,source_activity_id,source_history_id,source_github_event_id,processed_revision,created_at,updated_at)
+			SELECT entity_type,entity_id,task_id,decision_id,github_entity_type,github_entity_id,destination_key,'forum_thread',?,?,?, ?,NULL,source_activity_id,source_history_id,source_github_event_id,aggregate_revision,unixepoch(),unixepoch() FROM discord_event_outbox
 			WHERE id=? AND status='processing' AND lease_token=? AND lease_until>unixepoch() ON CONFLICT(entity_type,entity_id,destination_key) DO NOTHING`)
-			.bind(row.entityType, GUILD_ID, forumId, thread.id, message.id, row.id, row.leaseToken),
+			.bind(GUILD_ID, forumId, thread.id, message.id, row.id, row.leaseToken),
 		db.prepare(`UPDATE discord_event_outbox SET snapshot_completed=1,updated_at=unixepoch(),reconcile_required=0,last_error_code=NULL
-			WHERE id=? AND status='processing' AND lease_token=? AND lease_until>unixepoch() AND EXISTS(SELECT 1 FROM discord_entity_links l WHERE l.entity_type=discord_event_outbox.entity_type AND l.entity_id=discord_event_outbox.entity_id AND l.destination_key=discord_event_outbox.destination_key AND l.guild_id=? AND l.channel_id=? AND l.thread_id=? AND l.starter_message_id=? AND l.${sourceColumn}=discord_event_outbox.${sourceColumn})`)
+			WHERE id=? AND status='processing' AND lease_token=? AND lease_until>unixepoch() AND EXISTS(SELECT 1 FROM discord_entity_links l WHERE l.entity_type=discord_event_outbox.entity_type AND l.entity_id=discord_event_outbox.entity_id AND l.destination_key=discord_event_outbox.destination_key AND l.guild_id=? AND l.channel_id=? AND l.thread_id=? AND l.starter_message_id=? AND ${sourceMatch})`)
 			.bind(row.id, row.leaseToken, GUILD_ID, forumId, thread.id, message.id),
 	]);
 	if ((result[1]?.meta.changes ?? 0) !== 1) throw new Error("storage");
@@ -510,6 +582,10 @@ async function finishPublished(db: Database, row: ClaimedEvent) {
 }
 
 function upstreamFailure(error: unknown, writeMayHaveBeenSent: boolean, priorReconciliationRequired: boolean) {
+	if (error instanceof Error && error.message === "rate_limited") {
+		const retry = Number((error as Error & { retryAfter?: number }).retryAfter);
+		return { status: priorReconciliationRequired ? "uncertain" as const : "pending" as const, code: "rate_limited", retryAfterMs: Number.isFinite(retry) ? Math.max(1000,retry*1000) : undefined, reconcileRequired: priorReconciliationRequired };
+	}
 	if (error instanceof DiscordApiError) {
 		if (error.status === 429) return { status: priorReconciliationRequired ? "uncertain" as const : "pending" as const, code: "rate_limited", retryAfterMs: error.retryAfterMs, reconcileRequired: priorReconciliationRequired };
 		if (error.status >= 500) return { status: writeMayHaveBeenSent || priorReconciliationRequired ? "uncertain" as const : "pending" as const, code: "upstream_uncertain", reconcileRequired: writeMayHaveBeenSent || priorReconciliationRequired };
@@ -525,7 +601,7 @@ function upstreamFailure(error: unknown, writeMayHaveBeenSent: boolean, priorRec
 	return { status: code === "storage" ? writeMayHaveBeenSent || priorReconciliationRequired ? "uncertain" as const : "pending" as const : "blocked" as const, code, reconcileRequired: writeMayHaveBeenSent || priorReconciliationRequired };
 }
 
-type DeliveryUsage = { restCalls: number; d1Queries: number };
+type DeliveryUsage = { restCalls: number; d1Queries: number; restCallBudget?: number };
 const rawStatement = Symbol("rawStatement");
 function countingDatabase(db: Database, usage: DeliveryUsage): Database {
 	const wrap = (statement: D1PreparedStatement): D1PreparedStatement => new Proxy(statement, { get(target, property) {
@@ -598,18 +674,136 @@ async function processDecisionEvent(db: Database, env: EventEnv, row: ClaimedEve
 	}catch(error){writeMayHaveBeenSent||=writeStatus();if(error instanceof Error&&error.message==="lease_lost")return {processed:false,reason:"lease_lost"};if(error instanceof Error&&error.message==="decision_private"){try{await finishFailure(db,row,"blocked","destination_mismatch");}catch{}return {processed:true,reason:"decision_not_public"};}const failure=upstreamFailure(error,creatingTopic&&writeMayHaveBeenSent,row.reconcileRequired===1);try{await finishFailure(db,row,failure.status,failure.code,{retryAfterMs:failure.retryAfterMs,reconcileRequired:failure.reconcileRequired});}catch{}return {processed:true,reason:failure.code};}
 }
 
+async function persistReleaseLink(db: Database, row: ClaimedEvent, channelId: string, message: ForumMessage, botId: string) {
+	if (!validSnowflake(message.id) || message.channel_id !== channelId || message.author?.id !== botId
+		|| !message.embeds?.some((embed) => embed.footer?.text?.includes(markerFor(row)))) throw new Error("invalid_response");
+	const result = await db.batch([
+		db.prepare(`INSERT INTO discord_entity_links(entity_type,entity_id,task_id,decision_id,github_entity_type,github_entity_id,destination_key,target_kind,guild_id,channel_id,thread_id,starter_message_id,message_id,source_activity_id,source_history_id,source_github_event_id,processed_revision,created_at,updated_at)
+			SELECT 'release',entity_id,NULL,NULL,'release',entity_id,'releases','channel_message',?,?,NULL,NULL,?,NULL,NULL,source_github_event_id,aggregate_revision,unixepoch(),unixepoch() FROM discord_event_outbox
+			WHERE id=? AND status='processing' AND lease_token=? AND lease_until>unixepoch() ON CONFLICT(entity_type,entity_id,destination_key) DO NOTHING`)
+			.bind(GUILD_ID,channelId,message.id,row.id,row.leaseToken),
+		db.prepare(`UPDATE discord_event_outbox SET snapshot_completed=1,updated_at=unixepoch(),reconcile_required=0,last_error_code=NULL
+			WHERE id=? AND status='processing' AND lease_token=? AND lease_until>unixepoch() AND EXISTS(SELECT 1 FROM discord_entity_links l WHERE l.entity_type='release' AND l.entity_id=discord_event_outbox.entity_id AND l.destination_key='releases' AND l.guild_id=? AND l.channel_id=? AND l.message_id=?)`)
+			.bind(row.id,row.leaseToken,GUILD_ID,channelId,message.id),
+	]);
+	if ((result[1]?.meta.changes ?? 0) !== 1) throw new Error("storage");
+}
+
+async function markReleaseSnapshotComplete(db: Database,row: ClaimedEvent,channelId:string,messageId:string) {
+	const result=await db.batch([
+		db.prepare(`UPDATE discord_entity_links SET processed_revision=MAX(processed_revision,?),updated_at=unixepoch() WHERE entity_type='release' AND entity_id=? AND destination_key='releases' AND guild_id=? AND channel_id=? AND message_id=? AND EXISTS(SELECT 1 FROM discord_event_outbox q WHERE q.id=? AND q.status='processing' AND q.lease_token=? AND q.lease_until>unixepoch())`).bind(row.aggregateRevision,row.entityId,GUILD_ID,channelId,messageId,row.id,row.leaseToken),
+		db.prepare(`UPDATE discord_event_outbox SET snapshot_completed=1,updated_at=unixepoch(),reconcile_required=0,last_error_code=NULL WHERE id=? AND status='processing' AND lease_token=? AND lease_until>unixepoch()`).bind(row.id,row.leaseToken),
+	]);
+	if((result[1]?.meta.changes??0)!==1)throw new Error("lease_lost");
+}
+
+async function reconcileReleaseMessage(client: DiscordClient,row:ClaimedEvent,channelId:string,botId:string) {
+	let before:string|undefined;
+	for(let page=0;page<MAX_RECONCILED_PAGES;page++){
+		const query=new URLSearchParams({limit:String(MAX_RECONCILED_MESSAGES)});if(before)query.set("before",before);
+		const messages=await client.get<ForumMessage[]>(`/channels/${channelId}/messages?${query}`);
+		if(!Array.isArray(messages)||messages.length>MAX_RECONCILED_MESSAGES)throw new Error("invalid_response");
+		const matches=messages.filter((message)=>message.embeds?.some((embed)=>embed.footer?.text?.includes(markerFor(row))));
+		if(matches.length>1||matches.some((message)=>message.author?.id!==botId))return {state:"blocked" as const};
+		if(matches.length===1)return {state:"found" as const,message:matches[0]};
+		if(messages.length<MAX_RECONCILED_MESSAGES)return {state:"absent" as const};
+		const oldest=messages.at(-1)?.id;if(!validSnowflake(oldest)||oldest===before)return {state:"ambiguous" as const};before=oldest;
+	}
+	return {state:"ambiguous" as const};
+}
+
+async function processGitHubEvent(db: Database,env: EventEnv,row: ClaimedEvent,channelId:string,usage?:DeliveryUsage) {
+	const deadline=performance.now()+DELIVERY_WALL_BUDGET_MS;
+	let writeMayHaveBeenSent=false,writeStatus=()=>false,creating=false;
+	try{
+		const snapshot=await publicGitHubSnapshot(db,row);
+		if(!snapshot){await finishFailure(db,row,"blocked","destination_mismatch");return {processed:true,reason:"public_snapshot_unavailable"};}
+		const operationRow=await db.prepare("SELECT operation FROM discord_github_events WHERE id=? AND entity_type=? AND entity_id=?").bind(row.sourceActivityId,row.entityType,row.entityId).first<{operation:string}>();
+		if(!operationRow){await finishFailure(db,row,"blocked","destination_mismatch");return {processed:true,reason:"source_event_unavailable"};}
+		const verify=async()=>{
+			if(!usage)throw new Error("configuration");
+			const budget=usage.restCallBudget??REST_CALL_BUDGET_PER_RUN;
+			if(usage.restCalls+2>budget)throw new Error("budget_exhausted");
+			return validatePublicGitHubEntity(env,row.entityType as "issue"|"release",row.entityId,usage,budget);
+		};
+		const context=clientFor(env,deadline,channelId,verify,usage?()=>{if(usage.restCalls>=(usage.restCallBudget??REST_CALL_BUDGET_PER_RUN))throw new Error("budget_exhausted");usage.restCalls++;}:undefined,true);
+		const client=context.client;writeStatus=context.writeMayHaveBeenSent;
+		const {botId}=row.entityType==="issue"?await (async()=>{const result=await preflight(client,env,channelId,false);return {botId:result.botId};})():await preflightReleaseChannel(client,env,channelId);
+		if(row.entityType==="issue"){
+			let link=await db.prepare("SELECT guild_id AS guildId,channel_id AS channelId,thread_id AS threadId,starter_message_id AS starterMessageId,source_github_event_id AS sourceActivityId FROM discord_entity_links WHERE entity_type='issue' AND entity_id=? AND destination_key='issues'").bind(row.entityId).first<any>();
+			let linked:{thread:ForumThread;message:ForumMessage}|null=null;
+			if(row.reconcileRequired===1){
+				const recovered=await reconcileForumTopic(client,row,channelId,botId);
+				if(recovered.state!=="found"){await finishFailure(db,row,"blocked","upstream_uncertain",{reconcileRequired:true});return {processed:true,reason:"issue_topic_reconciliation_inconclusive"};}
+				await publishLink(db,row,recovered.thread,recovered.message,channelId,botId);linked={thread:recovered.thread,message:recovered.message};row.reconcileRequired=0;
+				link={guildId:GUILD_ID,channelId,threadId:recovered.thread.id,starterMessageId:recovered.message.id,sourceActivityId:row.sourceActivityId};
+			}
+			if(!link){
+				const prior=await db.prepare("SELECT 1 AS found FROM discord_event_outbox WHERE entity_type='issue' AND entity_id=? AND destination_key='issues' AND aggregate_revision<? AND (status='published' OR snapshot_completed=1 OR reconcile_required=1) LIMIT 1").bind(row.entityId,row.aggregateRevision).first();
+				if(prior){await finishFailure(db,row,"blocked","destination_mismatch");return {processed:true,reason:"issue_topic_missing_no_recreation"};}
+				await assertLeaseAndMarkPossibleWrite(db,row);creating=true;
+				const created=await client.post<any>(`/channels/${channelId}/threads`,{name:topicNameFor(row,snapshot.title),auto_archive_duration:1440,message:{embeds:[issueEmbed(snapshot,row)],allowed_mentions:{parse:[]}}});
+				writeMayHaveBeenSent=context.writeMayHaveBeenSent();
+				if(!created.message||created.id!==created.message.id||created.parent_id!==channelId||created.guild_id!==GUILD_ID||created.type!==11||created.message.author?.id!==botId)throw new Error("invalid_response");
+				await publishLink(db,row,created,created.message,channelId,botId);linked={thread:created,message:created.message};creating=false;
+				link={guildId:GUILD_ID,channelId,threadId:created.id,starterMessageId:created.message.id,sourceActivityId:row.sourceActivityId};
+			}
+			if(!link||link.guildId!==GUILD_ID||link.channelId!==channelId||!validSnowflake(link.threadId)||!validSnowflake(link.starterMessageId))throw new Error("destination_mismatch");
+			let thread=linked?.thread??await client.get<ForumThread>(`/channels/${link.threadId}`);
+			if(thread.id!==link.threadId||thread.parent_id!==channelId||thread.guild_id!==GUILD_ID||thread.type!==11||!topicHasTaskMarker(thread,row,link.sourceActivityId)||thread.thread_metadata?.locked){await finishFailure(db,row,"blocked","destination_mismatch");return {processed:true,reason:"issue_topic_unavailable_or_moderated"};}
+			if(thread.thread_metadata?.archived){await assertLease(db,row);thread=await client.patch<ForumThread>(`/channels/${link.threadId}`,{archived:false});if(thread.thread_metadata?.locked||thread.thread_metadata?.archived)throw new Error("destination_mismatch");}
+			const name=topicNameFor(row,snapshot.title);if(thread.name!==name){await assertLease(db,row);thread=await client.patch<ForumThread>(`/channels/${link.threadId}`,{name});}
+			let starter=linked?.message??await client.get<ForumMessage>(`/channels/${link.threadId}/messages/${link.starterMessageId}`);
+			if(starter.id!==link.starterMessageId||starter.channel_id!==link.threadId||starter.author?.id!==botId||!starterHasTaskMarker(starter,row,link.sourceActivityId))throw new Error("destination_mismatch");
+			if(!row.snapshotCompleted){
+				const current=await db.prepare("SELECT processed_revision AS revision FROM discord_entity_links WHERE entity_type='issue' AND entity_id=? AND destination_key='issues'").bind(row.entityId).first<any>();
+				if(Number(current?.revision??0)<row.aggregateRevision){await assertLease(db,row);starter=await client.patch<ForumMessage>(`/channels/${link.threadId}/messages/${link.starterMessageId}`,{content:"",embeds:[issueEmbed(snapshot,row)],allowed_mentions:{parse:[]}});}
+				await markSnapshotComplete(db,row,channelId,link.threadId,link.starterMessageId);
+			}
+			if(row.notificationRequired&&!row.notificationCompleted){
+				let send=true;if(row.notificationReconcileRequired){const found=await reconcileNotification(client,row,link.threadId,botId,()=>usage?.restCalls??0);if(found==="found"){await markNotificationComplete(db,row);send=false;}else{await finishFailure(db,row,"blocked","upstream_uncertain");return {processed:true,reason:"issue_notification_reconciliation_inconclusive"};}}
+				if(send){if(!row.notificationReconcileRequired)await markNotificationCheckpoint(db,row);const before=context.requestCount();let sent:ForumMessage;try{sent=await client.post<ForumMessage>(`/channels/${link.threadId}/messages`,{embeds:[issueNotificationEmbed(row,operationRow.operation,snapshot)],allowed_mentions:{parse:[]}});}catch(error){if(error instanceof DiscordApiError&&error.status===429){await finishNotificationNotSent(db,row,"rate_limited",error.retryAfterMs);return {processed:true,reason:"rate_limited"};}if(context.requestCount()===before){await finishNotificationNotSent(db,row,error instanceof Error&&safeCodes.has(error.message)?error.message:"upstream_uncertain");return {processed:true,reason:"upstream_uncertain"};}throw error;}if(sent.channel_id!==link.threadId||sent.author?.id!==botId||!sent.embeds?.some((embed)=>embed.footer?.text===notificationMarkerFor(row)))throw new Error("invalid_response");await markNotificationComplete(db,row);}
+			}
+			await finishPublished(db,row);return {processed:true,reason:"published"};
+		}
+		const releaseLink=await db.prepare("SELECT guild_id AS guildId,channel_id AS channelId,message_id AS messageId FROM discord_entity_links WHERE entity_type='release' AND entity_id=? AND destination_key='releases'").bind(row.entityId).first<any>();
+		let message:ForumMessage|undefined;
+		if(row.reconcileRequired===1){const recovered=await reconcileReleaseMessage(client,row,channelId,botId);if(recovered.state!=="found"){await finishFailure(db,row,"blocked","upstream_uncertain",{reconcileRequired:true});return {processed:true,reason:"release_message_reconciliation_inconclusive"};}message=recovered.message;await persistReleaseLink(db,row,channelId,message,botId);row.reconcileRequired=0;}
+		if(!releaseLink&&!message){
+			const prior=await db.prepare("SELECT 1 AS found FROM discord_event_outbox WHERE entity_type='release' AND entity_id=? AND destination_key='releases' AND aggregate_revision<? AND (status='published' OR snapshot_completed=1 OR reconcile_required=1) LIMIT 1").bind(row.entityId,row.aggregateRevision).first();
+			if(prior){await finishFailure(db,row,"blocked","destination_mismatch");return {processed:true,reason:"release_message_missing_no_recreation"};}
+			await assertLeaseAndMarkPossibleWrite(db,row);creating=true;
+			message=await client.post<ForumMessage>(`/channels/${channelId}/messages`,{embeds:[releaseEmbed(snapshot,row)],allowed_mentions:{parse:[]}});writeMayHaveBeenSent=context.writeMayHaveBeenSent();
+			await persistReleaseLink(db,row,channelId,message,botId);creating=false;
+		}else if(!message){
+			if(releaseLink.guildId!==GUILD_ID||releaseLink.channelId!==channelId||!validSnowflake(releaseLink.messageId))throw new Error("destination_mismatch");
+			message=await client.get<ForumMessage>(`/channels/${channelId}/messages/${releaseLink.messageId}`);
+			if(message.id!==releaseLink.messageId||message.channel_id!==channelId||message.author?.id!==botId||!message.embeds?.some((embed)=>embed.footer?.text?.includes(markerFor(row)))){await finishFailure(db,row,"blocked","destination_mismatch");return {processed:true,reason:"release_message_unavailable_or_moderated"};}
+		}
+		if(!message||!validSnowflake(message.id))throw new Error("invalid_response");
+		if(!row.snapshotCompleted){
+			const current=await db.prepare("SELECT processed_revision AS revision FROM discord_entity_links WHERE entity_type='release' AND entity_id=? AND destination_key='releases'").bind(row.entityId).first<any>();
+			if(Number(current?.revision??0)<row.aggregateRevision){await assertLease(db,row);message=await client.patch<ForumMessage>(`/channels/${channelId}/messages/${message.id}`,{content:"",embeds:[releaseEmbed(snapshot,row)],allowed_mentions:{parse:[]}});if(message.channel_id!==channelId||message.author?.id!==botId||!message.embeds?.some((embed)=>embed.footer?.text?.includes(markerFor(row))))throw new Error("invalid_response");}
+			if(!validSnowflake(message.id))throw new Error("invalid_response");
+			await markReleaseSnapshotComplete(db,row,channelId,message.id);
+		}
+		await finishPublished(db,row);return {processed:true,reason:"published"};
+	}catch(error){writeMayHaveBeenSent||=writeStatus();if(error instanceof Error&&error.message==="lease_lost")return {processed:false,reason:"lease_lost"};if(error instanceof Error&&error.message==="decision_private"){await finishFailure(db,row,"blocked","identity_mismatch");return {processed:true,reason:"github_entity_not_public"};}const failure=upstreamFailure(error,creating&&writeMayHaveBeenSent,row.reconcileRequired===1);try{await finishFailure(db,row,failure.status,failure.code,{retryAfterMs:failure.retryAfterMs,reconcileRequired:failure.reconcileRequired});}catch{}return {processed:true,reason:failure.code};}
+}
+
 export async function processOneDiscordEvent(db: Database, env: EventEnv, usage?: DeliveryUsage) {
 	if (env.DISCORD_EVENT_DELIVERY_ENABLED !== "true") return { processed: false, reason: "disabled" };
-	if(!validSnowflake(env.DISCORD_TASKS_FORUM_CHANNEL_ID)&&!validSnowflake(env.DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID))return {processed:false,reason:"configuration"};
+	if(!validSnowflake(env.DISCORD_TASKS_FORUM_CHANNEL_ID)&&!validSnowflake(env.DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID)&&!validSnowflake(env.DISCORD_ISSUES_FORUM_CHANNEL_ID)&&!validSnowflake(env.DISCORD_RELEASES_CHANNEL_ID))return {processed:false,reason:"configuration"};
 	let row: ClaimedEvent | null;
 	try { row = await claim(db,env); }
 	catch { return { processed: false, reason: "storage" }; }
 	if (!row) return { processed: false, reason: "empty" };
-	const forumId = forumIdFor(env,row);
+	const forumId = destinationIdFor(env,row);
 	if (!validSnowflake(forumId)) {
 		await finishFailure(db,row,"pending","configuration");
 		return {processed:true,reason:"configuration"};
 	}
+	if(row.entityType==="issue"||row.entityType==="release")return processGitHubEvent(db,env,row,forumId,usage);
 	if (row.entityType === "decision") return processDecisionEvent(db,env,row,forumId,usage);
 	const deadline = performance.now() + DELIVERY_WALL_BUDGET_MS;
 	let writeMayHaveBeenSent = false;
@@ -800,10 +994,10 @@ export async function processOneDiscordEvent(db: Database, env: EventEnv, usage?
 export async function processDiscordEventBatch(db: Database, env: EventEnv, options: { maxEvents?: number; restCallBudget?: number; d1QueryBudget?: number; d1QueriesAlreadyUsed?: number; wallBudgetMs?: number } = {}) {
 	const maxEvents = options.maxEvents ?? MAX_EVENTS_PER_RUN, restCallBudget = options.restCallBudget ?? REST_CALL_BUDGET_PER_RUN, d1QueryBudget = options.d1QueryBudget ?? D1_QUERY_BUDGET_PER_RUN;
 	const deadline = performance.now() + (options.wallBudgetMs ?? RUN_WALL_BUDGET_MS);
-	const usage: DeliveryUsage = { restCalls: 0, d1Queries: options.d1QueriesAlreadyUsed ?? 0 };
+	const usage: DeliveryUsage = { restCalls: 0, d1Queries: options.d1QueriesAlreadyUsed ?? 0, restCallBudget };
 	const countedDb = countingDatabase(db, usage);
 	const results: Array<{ processed: boolean; reason: string }> = [];
-	while (results.length < maxEvents && restCallBudget - usage.restCalls >= MAX_REST_CALLS_PER_DELIVERY && d1QueryBudget - usage.d1Queries >= D1_QUERIES_PER_DELIVERY && deadline - performance.now() >= DELIVERY_WALL_BUDGET_MS) {
+	while (results.length < maxEvents && restCallBudget - usage.restCalls >= MIN_REST_CALLS_PER_DELIVERY && d1QueryBudget - usage.d1Queries >= D1_QUERIES_PER_DELIVERY && deadline - performance.now() >= DELIVERY_WALL_BUDGET_MS) {
 		const result = await processOneDiscordEvent(countedDb, env, usage);
 		results.push(result);
 		if (!result.processed || safeCodes.has(result.reason) || result.reason.startsWith("budget_exhausted")) break;

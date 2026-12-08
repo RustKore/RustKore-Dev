@@ -1,4 +1,4 @@
-/** Independent privacy coverage contract derived from migrations/0001–0024. */
+/** Independent privacy coverage contract derived from the complete migration history. */
 export const PRIVACY_REQUIRED_CATEGORIES = [
 	"profile", "external-identities", "external-identity-audit", "external-oauth-flows", "sessions", "agents", "credential-metadata",
 	"tasks", "task-dependencies", "reservations", "submissions", "reviews-authored", "reviews-on-submissions", "integrations", "activity-authored",
@@ -60,6 +60,9 @@ export const PRIVACY_REQUIRED_SOURCES: PrivacyCoverageSource[] = [
 
 /** Deliberate exclusions are explicit; they are not claims that the tables contain no personal values. */
 export const PRIVACY_EXCLUDED_SOURCES = [
+	{ table:"discord_github_entities", fields:["repository_id","repository_name","remote_id","issue_number","public_json","content_hash","state","created_at","updated_at","published_at","prerelease","active","revision","last_event_id","last_operation","observed_at"], reason:"Contains bounded summaries copied from currently public issues and releases in the two allowlisted repositories. Author identities and comments are not collected, so these shared external records have no safe collaborator attribution. Public text can still contain incidental personal or third-party information and requires a manual review before any global deletion decision." },
+	{ table:"discord_github_events", fields:["id","entity_type","entity_id","aggregate_revision","operation","notification_required","created_at"], reason:"Delivery event metadata has no author or collaborator reference; it is linked only to a public GitHub entity identity." },
+	{ table:"discord_github_poll_sources", fields:["source_key","repository_id","repository_name","entity_type","activated_at","watermark","scan_since","page","initialized","next_attempt_at","last_error_code","updated_at"], reason:"Incremental polling checkpoints contain no subject identity or public content." },
 	{ table:"oauth_states", fields:["state_hash","code_verifier","expires_at"], reason:"Transient GitHub OAuth state has no collaborator foreign key or stable subject mapping. It contains authentication secrets and expired/unused attempts cannot safely be attributed to a person by this inventory." },
 	{ table:"roadmap_categories", fields:["id","name","position"], reason:"Shared static taxonomy with no collaborator reference; feature content and attributable changes are covered through linked roadmap records." },
 	{ table:"roadmap_milestones", fields:["name","objective","release_acceptance_json"], reason:"Shared release catalog has no subject reference; subject-linked release criteria/history and task-linked roadmap features are covered separately. Incidental mentions cannot be enumerated without a whole-content scan." },
