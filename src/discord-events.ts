@@ -43,10 +43,11 @@ const MAX_EVENTS_PER_RUN = 10;
 const REST_CALL_BUDGET_PER_RUN = 48;
 const RUN_WALL_BUDGET_MS = 60_000;
 // D1 allows 50 queries per invocation on Workers Free (a batch counts as one). The scheduled run
-// spends 2 before delivering. The costliest delivery path in the test suite (legacy topic upgrade)
-// uses 18, so another delivery only starts while D1_QUERIES_PER_DELIVERY queries remain.
+// spends 2 before delivering. The costliest delivery path (a notification on an archived legacy
+// topic: reopen, rename, starter upgrade, snapshot and notification) uses about 24, plus 1 for its
+// failure write, so another delivery only starts while D1_QUERIES_PER_DELIVERY queries remain.
 const D1_QUERY_BUDGET_PER_RUN = 50;
-const D1_QUERIES_PER_DELIVERY = 20;
+const D1_QUERIES_PER_DELIVERY = 30;
 const permissions = { VIEW_CHANNEL: 1n << 10n, SEND_MESSAGES: 1n << 11n, EMBED_LINKS: 1n << 14n, READ_MESSAGE_HISTORY: 1n << 16n, SEND_MESSAGES_IN_THREADS: 1n << 38n };
 const requiredPermissions = Object.values(permissions).reduce((all, permission) => all | permission, 0n);
 const REQUIRE_TAG_FLAG = 1 << 4;

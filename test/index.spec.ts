@@ -4457,8 +4457,11 @@ describe("Discord transactional task outbox", () => {
 		const env = { ...runtimeEnv, DISCORD_EVENT_DELIVERY_ENABLED: "true", DISCORD_BOT_TOKEN: "synthetic-bot-secret", DISCORD_APPLICATION_ID: botId, DISCORD_TASKS_FORUM_CHANNEL_ID: forumId, discord_api: api } as any;
 		const statuses = async () => (await Promise.all(taskIds.map((id) => db.prepare("SELECT status FROM discord_event_outbox WHERE entity_id=?").bind(id).first<any>()))).map((row) => row.status);
 
-		const first = await processDiscordEventBatch(db, env, { maxEvents: 3 });
-		expect(first.results.map((result) => result.reason)).toEqual(["published", "published", "published"]);
+		const capped = await processDiscordEventBatch(db, env, { maxEvents: 1 });
+		expect(capped.results.map((result) => result.reason)).toEqual(["published"]);
+		const first = await processDiscordEventBatch(db, env);
+		// The D1 reservation (30 of 50 queries) admits two ordinary deliveries per Workers Free run.
+		expect(first.results.map((result) => result.reason)).toEqual(["published", "published"]);
 		expect(creates).toBe(3);
 		expect(first.restCalls).toBeLessThanOrEqual(48);
 		expect(first.d1Queries).toBeGreaterThan(0);
@@ -4468,11 +4471,11 @@ describe("Discord transactional task outbox", () => {
 		const tight = await processDiscordEventBatch(db, env, { restCallBudget: 11 });
 		expect(tight.results).toEqual([]);
 		expect(tight.restCalls).toBe(0);
-		const d1Tight = await processDiscordEventBatch(db, env, { d1QueryBudget: 50, d1QueriesAlreadyUsed: 31 });
+		const d1Tight = await processDiscordEventBatch(db, env, { d1QueryBudget: 50, d1QueriesAlreadyUsed: 21 });
 		expect(d1Tight.results).toEqual([]);
-		expect(d1Tight.d1Queries).toBe(31);
+		expect(d1Tight.d1Queries).toBe(21);
 
-		const second = await processDiscordEventBatch(db, env);
+		const second = await processDiscordEventBatch(db, env, { d1QueryBudget: 1000 });
 		expect(second.results.map((result) => result.reason)).toEqual(["published", "empty"]);
 		expect(await statuses()).toEqual(["published", "published", "published", "published"]);
 
