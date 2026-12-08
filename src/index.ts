@@ -155,9 +155,11 @@ function randomSecret(bytes = 32) {
 }
 
 function parseCookies(request: Request) {
-	return Object.fromEntries((request.headers.get("cookie") ?? "").split(";").map((part) => part.trim()).filter(Boolean).map((part) => {
+	return Object.fromEntries((request.headers.get("cookie") ?? "").split(";").map((part) => part.trim()).filter(Boolean).flatMap((part) => {
 		const index = part.indexOf("=");
-		return index < 0 ? [part, ""] : [part.slice(0, index), decodeURIComponent(part.slice(index + 1))];
+		if (index < 0) return [[part, ""]];
+		// A value with invalid percent-encoding is ignored, so a malformed cookie reads as absent instead of failing the request.
+		try { return [[part.slice(0, index), decodeURIComponent(part.slice(index + 1))]]; } catch { return []; }
 	}));
 }
 
