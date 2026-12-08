@@ -60,6 +60,15 @@ const text = (v: unknown, name: string, max = 10_000): string => {
 	return v.trim();
 };
 const optText = (v: unknown, max = 2000): string | null => v == null || v === "" ? null : text(v, "value", max);
+// GitHub profile names are free-form and unbounded; fall back to the login when blank and
+// truncate by code point so an oversized name cannot fail sign-in or split a surrogate pair.
+const githubDisplayName = (name: unknown, login: string, max = 120): string => {
+	const trimmed = typeof name === "string" ? name.trim() : "";
+	if (!trimmed) return login;
+	let out = "";
+	for (const char of trimmed) { if (out.length + char.length > max) break; out += char; }
+	return out.trim();
+};
 const authHeader = (r: Request) => r.headers.get("authorization")?.match(/^Bearer\s+(.+)$/i)?.[1] ?? null;
 const invalidateDashboard = () => { cachedDashboard = null; dashboardGeneration++; dashboardBuild = null; };
 const invalidateRoadmap = () => { cachedRoadmap = null; roadmapGeneration++; roadmapBuild = null; };
@@ -398,7 +407,7 @@ async function completeGitHubLogin(request: Request, env: Env) {
 		env.rustkore_db.prepare(`INSERT INTO collaborators (id,name,created_at,github_user_id,github_login,avatar_url)
 			SELECT ?,?,?,?, ?,? WHERE changes()=1
 			ON CONFLICT(github_user_id) WHERE github_user_id IS NOT NULL DO UPDATE SET name=excluded.name,github_login=excluded.github_login,avatar_url=excluded.avatar_url WHERE collaborators.suspended_at IS NULL AND collaborators.operationally_closed_at IS NULL`)
-			.bind(collaboratorId, text(user.name || user.login, "GitHub name", 120), now(), user.id, text(user.login, "GitHub login", 80), optText(user.avatar_url, 500)),
+			.bind(collaboratorId, githubDisplayName(user.name, text(user.login, "GitHub login", 80)), now(), user.id, text(user.login, "GitHub login", 80), optText(user.avatar_url, 500)),
 		env.rustkore_db.prepare(`INSERT INTO web_sessions (session_hash,csrf_hash,collaborator_id,expires_at,created_at)
 			SELECT ?,?,id,unixepoch()+?,unixepoch() FROM collaborators WHERE github_user_id=? AND suspended_at IS NULL AND operationally_closed_at IS NULL AND changes()=1`)
 			.bind(await sha256(sessionToken), await sha256(csrfToken), expiresIn, user.id),
