@@ -1388,6 +1388,19 @@ describe("RustKore coordinator and stateless MCP", () => {
 		expect(probe.status).toBe(429);
 	});
 
+	it("treats a malformed session cookie as an unauthenticated request", async () => {
+		const cookie = "rk_session=%E0%A4%A; rk_csrf=%";
+		const me = await worker.fetch(new Request("https://rustkore.test/api/me", { headers: { cookie } }), runtimeEnv as any);
+		expect(me.status).toBe(200);
+		expect(await json<any>(me)).toEqual({ authenticated: false });
+		const tokens = await worker.fetch(new Request("https://rustkore.test/api/tokens", { headers: { cookie } }), runtimeEnv as any);
+		expect(tokens.status).toBe(401);
+		expect(await json<any>(tokens)).toEqual({ error: "Authentication required" });
+		const logout = await worker.fetch(new Request("https://rustkore.test/api/logout", { method: "POST", headers: { cookie, origin: "https://rustkore.test", "content-type": "application/json" } }), runtimeEnv as any);
+		expect(logout.status).toBe(200);
+		expect(await json<any>(logout)).toEqual({ loggedOut: true });
+	});
+
 	it("keeps application observability logs free of request secrets and query values", async () => {
 		const output: string[] = [], log = vi.spyOn(console, "log").mockImplementation((...values: unknown[]) => { output.push(values.map(String).join(" ")); }), random = vi.spyOn(Math, "random").mockReturnValue(0);
 		try {
