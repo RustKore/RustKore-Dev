@@ -180,11 +180,28 @@ async function runPlaywright(run, evidenceDir, persistDir, index) {
 	}
 	let parsed; try { parsed = readJsonReport(e2eResult.stdout, "Playwright"); } catch (error) { parsed = null; e2eResult.stderr += `${error.message}\n`; }
 	const summary = evaluatePlaywright(parsed, e2eResult.exitCode);
+	// The JSON report only reaches the uploaded artifact, so print each failed browser test and its first
+	// error to the job log; otherwise a one-off CI failure cannot be diagnosed after the run.
+	for (const failure of playwrightFailures(parsed)) console.error(`Browser test ${failure.status}: ${failure.title}\n${failure.error}`);
 	run.phases[`browser-${index}`] = { exitCode: e2eResult.exitCode, durationMs: Date.now() - phaseStarted, ...summary };
 	if (parsed) await writeFile(join(evidenceDir, "playwright.json"), JSON.stringify(parsed, null, 2));
 	await writeFile(join(evidenceDir, "playwright-summary.json"), JSON.stringify(summary, null, 2));
 	await writeFile(join(evidenceDir, "browser.log"), sanitizeLog(`${e2eResult.stdout}${e2eResult.stderr}`));
 	return { exitCode: summary.status === "passed" ? 0 : e2eResult.exitCode || 1, summary };
+}
+
+function playwrightFailures(report) {
+	const failures = [];
+	const visit = (suite, titles) => {
+		for (const spec of suite?.specs ?? []) for (const test of spec.tests ?? []) for (const result of test.results ?? []) {
+			if (result.status === "passed" || result.status === "skipped") continue;
+			const message = (result.errors ?? []).map(error => error.message ?? "").find(Boolean) ?? "No error message was reported";
+			failures.push({ title: [...titles, spec.title].filter(Boolean).join(" > "), status: result.status, error: sanitizeLog(message.replace(/\u001b\[[0-9;]*m/g, "")).slice(0, 2000) });
+		}
+		for (const child of suite?.suites ?? []) visit(child, [...titles, child.title]);
+	};
+	for (const suite of report?.suites ?? []) visit(suite, [suite.title]);
+	return failures;
 }
 
 async function waitForWorker(url, child) {
