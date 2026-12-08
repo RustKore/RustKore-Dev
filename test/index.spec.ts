@@ -435,7 +435,7 @@ describe("M3.4 GitHub event schema and discovery", () => {
 			db.prepare("DELETE FROM discord_github_entities"),
 			db.prepare("DELETE FROM discord_github_poll_sources"),
 		]);
-		let issueMode: "old" | "closed" | "reopened" = "old", releaseMode: "old" | "updated" = "old", issueQueryHadStateAll = false, repositoryIdentity = 1472554035, issueFailure: "none" | "rate_limited" | "timeout" = "none", nextIssuePageOnce = true;
+		let issueMode: "old" | "closed" | "reopened" = "old", releaseMode: "old" | "updated" = "old", issueQueryHadStateAll = false, issueBaselineHadNoSince = false, issueBaselineUsedStableSort = false, repositoryIdentity = 1472554035, issueFailure: "none" | "rate_limited" | "timeout" = "none", nextIssuePageOnce = true;
 		const old = new Date("2020-01-01T00:00:00Z").toISOString(), current = new Date(Date.now() + 60_000).toISOString();
 		const apiResponse = (body: unknown, status = 200, headers?: HeadersInit) => new Response(JSON.stringify(body), { status, headers });
 		const issue = (number: number, state: "open" | "closed", createdAt: string, updatedAt: string, isPull = false) => ({ id: number + 900_000, number, title: `Issue ${number}`, body: "public body", state, html_url: `https://github.com/RustKore/RustKore/issues/${number}`, repository_url: "https://api.github.com/repos/RustKore/RustKore", created_at: createdAt, updated_at: updatedAt, labels: [{ name: "public" }], ...(isPull ? { pull_request: { url: "https://api.github.com/repos/RustKore/RustKore/pulls/10" } } : {}) });
@@ -447,10 +447,13 @@ describe("M3.4 GitHub event schema and discovery", () => {
 			if (url.pathname === "/repos/RustKore/RustKore-Dev") return apiResponse({ id: 1472413946, full_name: "RustKore/RustKore-Dev", private: false });
 			if (url.pathname.endsWith("/issues")) {
 				issueQueryHadStateAll ||= url.searchParams.get("state") === "all";
+				issueBaselineHadNoSince ||= !url.searchParams.has("since");
+				issueBaselineUsedStableSort ||= !url.searchParams.has("since") && url.searchParams.get("sort") === "created";
 				if (url.pathname.includes("RustKore-Dev")) return apiResponse([]);
 				if (issueFailure === "rate_limited") return apiResponse({}, 429, { "retry-after": "45" });
 				if (issueFailure === "timeout") throw new Error("fixture timeout");
-				const values = issueMode === "old" ? [issue(10, "open", old, old), issue(11, "open", old, old, true)] : [issue(10, issueMode === "closed" ? "closed" : "open", old, current)];
+				const listed = issueMode === "old" ? [issue(10, "open", old, old), issue(11, "open", old, old, true)] : [issue(10, issueMode === "closed" ? "closed" : "open", old, current)];
+				const since = url.searchParams.get("since"), values = since ? listed.filter((item) => Date.parse(item.updated_at) >= Date.parse(since)) : listed;
 				if (nextIssuePageOnce && url.searchParams.get("page") === "1") {
 					nextIssuePageOnce = false; const next = new URL(url); next.searchParams.set("page", "2");
 					return apiResponse(values, 200, { link: `<${next.toString()}>; rel="next"` });
@@ -471,6 +474,8 @@ describe("M3.4 GitHub event schema and discovery", () => {
 		const baseline = await discoverPublicGitHubEvents(db, { GITHUB_API_TOKEN: "fixture-token", github_api: api }, usage, options());
 		expect(baseline.reason).toBe("polled");
 		expect(issueQueryHadStateAll).toBe(true);
+		expect(issueBaselineHadNoSince).toBe(true);
+		expect(issueBaselineUsedStableSort).toBe(true);
 		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM discord_event_outbox WHERE entity_type IN ('issue','release')").first<any>()).count)).toBe(0);
 		expect(Number((await db.prepare("SELECT page FROM discord_github_poll_sources WHERE source_key='1472554035:issue'").first<any>()).page)).toBe(2);
 		const beforeIdentityMismatch = await db.prepare("SELECT source_key,watermark,page FROM discord_github_poll_sources ORDER BY source_key").all<any>();

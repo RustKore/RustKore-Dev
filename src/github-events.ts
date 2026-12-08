@@ -95,13 +95,16 @@ function retrySeconds(response: Response) {
 	if (Number.isFinite(reset) && reset > Date.now() / 1000) return Math.min(86_400, Math.ceil(reset - Date.now() / 1000));
 	return RETRY_SECONDS;
 }
-function nextPageFromLink(response: Response, repository: Repository, entityType: PollSource["entity_type"], scanSince: string, currentPage: number) {
+function nextPageFromLink(response: Response, repository: Repository, entityType: PollSource["entity_type"], scanSince: string | null, currentPage: number) {
 	const match = (response.headers.get("link") ?? "").match(/<([^>]+)>\s*;\s*rel="next"/i);
 	if (!match) return null;
 	const next = new URL(match[1]), expectedPath = `/repos/${repository.name}/${entityType === "issue" ? "issues" : "releases"}`;
 	const page = Number(next.searchParams.get("page"));
+	const issueSinceMismatch = entityType === "issue" && (next.searchParams.get("state") !== "all"
+		|| next.searchParams.get("sort") !== (scanSince === null ? "created" : "updated") || next.searchParams.get("direction") !== "asc"
+		|| (scanSince === null ? next.searchParams.has("since") : next.searchParams.get("since") !== scanSince));
 	if (next.origin !== API || next.pathname !== expectedPath || !Number.isSafeInteger(page) || page !== currentPage + 1
-		|| next.searchParams.get("per_page") !== String(PER_PAGE) || entityType === "issue" && (next.searchParams.get("since") !== scanSince || next.searchParams.get("state") !== "all")) throw new Error("invalid_response");
+		|| next.searchParams.get("per_page") !== String(PER_PAGE) || issueSinceMismatch) throw new Error("invalid_response");
 	return page;
 }
 async function githubGet<T>(path: string, env: GitHubEventEnv, usage: Usage, budget: number): Promise<{ value: T; response: Response }> {
@@ -158,7 +161,15 @@ async function snapshotStatements(db: Database, source: PollSource, snapshot: Sn
 	];
 }
 
-function cursorStatement(db: Database, source: PollSource, nextPage: number | null, scanSince: string, scanStartedAt: string) {
+function cursorStatement(db: Database, source: PollSource, nextPage: number | null, scanSince: string | null, scanStartedAt: string) {
+	if (source.entity_type === "issue" && source.initialized === 0) {
+		if (nextPage === null) return db.prepare(`UPDATE discord_github_poll_sources SET watermark=?,scan_since=NULL,page=1,initialized=1,next_attempt_at=0,last_error_code=NULL,updated_at=unixepoch()
+			WHERE source_key=? AND page=? AND initialized=0 AND scan_since IS NULL`)
+			.bind(iso(source.activated_at), source.source_key, source.page);
+		return db.prepare(`UPDATE discord_github_poll_sources SET watermark=NULL,scan_since=NULL,page=?,initialized=0,next_attempt_at=0,last_error_code=NULL,updated_at=unixepoch()
+			WHERE source_key=? AND page=? AND initialized=0 AND scan_since IS NULL`)
+			.bind(nextPage, source.source_key, source.page);
+	}
 	if (nextPage === null) return db.prepare(`UPDATE discord_github_poll_sources SET watermark=?,scan_since=NULL,page=1,initialized=1,next_attempt_at=0,last_error_code=NULL,updated_at=unixepoch()
 		WHERE source_key=? AND page=? AND ((scan_since IS NULL AND ? IS NULL) OR scan_since=?)`)
 		.bind(scanStartedAt, source.source_key, source.page, source.scan_since, source.scan_since);
@@ -194,14 +205,16 @@ export async function validatePublicGitHubEntity(env: GitHubEventEnv, entityType
 }
 
 async function readPage(db: Database, source: PollSource, env: GitHubEventEnv, usage: Usage, budget: number) {
+	const baseline = source.entity_type === "issue" && source.initialized === 0;
 	const scanStartedAt = source.scan_since === null ? iso(Math.floor(Date.now() / 1000)) : source.watermark ?? iso(Math.floor(Date.now() / 1000));
 	const priorWatermark = parseEpoch(source.watermark) ?? source.activated_at;
-	const scanSince = source.scan_since ?? iso(Math.max(source.activated_at, priorWatermark - 300));
+	const scanSince = baseline ? null : source.scan_since ?? iso(Math.max(source.activated_at, priorWatermark - 300));
 	const repo = GITHUB_PUBLIC_REPOSITORIES.find((item) => item.id === source.repository_id);
 	if (!repo || repo.name !== source.repository_name) throw new Error("identity_mismatch");
 	let snapshots: Snapshot[], nextPage: number | null;
 	if (source.entity_type === "issue") {
-		const query = new URLSearchParams({ per_page: String(PER_PAGE), page: String(source.page), sort: "updated", direction: "asc", state: "all", since: scanSince });
+		const query = new URLSearchParams({ per_page: String(PER_PAGE), page: String(source.page), sort: baseline ? "created" : "updated", direction: "asc", state: "all" });
+		if (scanSince !== null) query.set("since", scanSince);
 		const { value, response } = await githubGet<PublicIssue[]>(`/repos/${repo.name}/issues?${query}`, env, usage, budget);
 		if (!Array.isArray(value) || value.length > PER_PAGE) throw new Error("invalid_response");
 		nextPage = nextPageFromLink(response,repo,source.entity_type,scanSince,source.page);
