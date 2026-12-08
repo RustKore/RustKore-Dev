@@ -8,7 +8,7 @@ type WebIdentity = { collaboratorId: string; githubUserId: number; githubLogin: 
 import { architectureApi } from "./architecture.js";
 import { buildPrivacyInventory } from "./privacy.js";
 import { applyPrivacyTreatment, buildPrivacyTreatmentPlan, verifyPrivacyTreatment } from "./privacy-treatment.js";
-import { enqueueExpiredTaskEvents, inspectDiscordOutbox, processOneDiscordEvent, taskCreatedOutboxStatement, taskEventByActivityStatement, taskEventFromSubmissionStatement, taskEventOutboxStatement, taskEventsForDependencyIntegrationStatement, taskEventsForReleasedLeaseStatement } from "./discord-events.js";
+import { enqueueExpiredTaskEvents, inspectDiscordOutbox, processDiscordEventBatch, taskCreatedOutboxStatement, taskEventByActivityStatement, taskEventFromSubmissionStatement, taskEventOutboxStatement, taskEventsForDependencyIntegrationStatement, taskEventsForReleasedLeaseStatement } from "./discord-events.js";
 import { taskCanBeClaimedSql, taskClaimEligibleSql, taskDashboardStateSql, taskDependenciesSatisfiedSql } from "./task-state.js";
 
 const DEFAULT_HEARTBEAT_SECONDS = 120;
@@ -2449,8 +2449,8 @@ export default {
 		await env.rustkore_db.prepare("DELETE FROM discord_link_flows WHERE expires_at<=unixepoch()").run();
 		if (env.DISCORD_EVENT_DELIVERY_ENABLED === "true") {
 			await enqueueExpiredTaskEvents(env.rustkore_db, true);
-			const result = await processOneDiscordEvent(env.rustkore_db, env);
-			if (result.processed && result.reason !== "published") console.log(JSON.stringify({ event: "discord.outbox", outcome: result.reason }));
+			const { results } = await processDiscordEventBatch(env.rustkore_db, env);
+			for (const result of results) if (result.processed && result.reason !== "published") console.log(JSON.stringify({ event: "discord.outbox", outcome: result.reason }));
 		}
 	},
 	async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
