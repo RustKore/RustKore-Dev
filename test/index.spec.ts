@@ -34,6 +34,7 @@ import discordEventOutboxMigration from "../migrations/0027_discord_event_outbox
 import discordTaskDeliveryProgressMigration from "../migrations/0028_discord_task_delivery_progress.sql?raw";
 import repairOrphanedDiscordEventsMigration from "../migrations/0029_repair_orphaned_discord_events.sql?raw";
 import discordArchitectureDecisionsMigration from "../migrations/0030_discord_architecture_decisions.sql?raw";
+import discordOutboxTypedIntegrityMigration from "../migrations/0031_discord_outbox_typed_integrity.sql?raw";
 import { hasPublicTranslation, translatePublicContent } from "../public/content-i18n.js";
 import roadmapCatalogFixture from "./fixtures/feature-roadmap-import.json";
 import roadmapMigrationReference from "./fixtures/feature-roadmap-migration-reference.json";
@@ -353,7 +354,24 @@ beforeAll(async () => {
 	await applyD1Migrations(db,[{name:"0029_repair_orphaned_discord_events.sql",queries:migrationQueries(repairOrphanedDiscordEventsMigration)}]);
 	await applyD1Migrations(db,[{name:"0030_discord_architecture_decisions.sql",queries:migrationQueries(discordArchitectureDecisionsMigration)}]);
 	expect((await db.prepare("SELECT source_activity_id AS sourceActivityId,task_id AS taskId FROM discord_event_outbox WHERE id=?").bind(publishedEvent).first<any>())).toEqual({sourceActivityId:publishedEvent,taskId:migrationTask});
+	const migrationDecision="migration-preserved-decision",migrationDecisionHistory="migration-preserved-decision-history";
 	await db.batch([
+		db.prepare("INSERT INTO discord_entity_links(entity_type,entity_id,task_id,destination_key,guild_id,channel_id,thread_id,starter_message_id,source_activity_id,processed_revision,created_at,updated_at) VALUES('task',?,?,'tasks','1','2','3','3',?,1,unixepoch(),unixepoch())").bind(migrationTask,migrationTask,publishedEvent),
+		db.prepare("INSERT INTO architecture_decisions(id,title,decision_class,problem,status,visibility,created_at,updated_at,published_at) VALUES(?,'Migration decision','C','Exercise 0031 preservation','discussion','public',unixepoch(),unixepoch(),unixepoch())").bind(migrationDecision),
+		db.prepare("INSERT INTO architecture_history(id,entity_type,entity_id,revision,operation,reason,snapshot_json,created_at,visibility) VALUES(?,'decision',?,1,'proposed','','{}',unixepoch(),'public')").bind(migrationDecisionHistory,migrationDecision),
+		db.prepare("INSERT INTO discord_event_outbox(id,source_history_id,entity_type,entity_id,decision_id,destination_key,aggregate_revision,status,attempts,next_attempt_at,created_at,updated_at) VALUES(?,?,'decision',?,?,'discussions',1,'pending',0,unixepoch(),unixepoch(),unixepoch())").bind(migrationDecisionHistory,migrationDecisionHistory,migrationDecision,migrationDecision),
+		db.prepare("INSERT INTO discord_entity_links(entity_type,entity_id,decision_id,destination_key,guild_id,channel_id,thread_id,starter_message_id,source_history_id,processed_revision,created_at,updated_at) VALUES('decision',?,?,'discussions','4','5','6','6',?,1,unixepoch(),unixepoch())").bind(migrationDecision,migrationDecision,migrationDecisionHistory),
+	]);
+	await applyD1Migrations(db,[{name:"0031_discord_outbox_typed_integrity.sql",queries:migrationQueries(discordOutboxTypedIntegrityMigration)}]);
+	expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM discord_event_outbox WHERE entity_type='task' AND entity_id=?").bind(migrationTask).first<any>()).count)).toBe(3);
+	expect(await db.prepare("SELECT task_id,source_activity_id,decision_id,source_history_id,destination_key FROM discord_entity_links WHERE entity_type='task' AND entity_id=?").bind(migrationTask).first<any>()).toEqual({task_id:migrationTask,source_activity_id:publishedEvent,decision_id:null,source_history_id:null,destination_key:"tasks"});
+	expect(await db.prepare("SELECT decision_id,source_history_id,task_id,source_activity_id,destination_key FROM discord_entity_links WHERE entity_type='decision' AND entity_id=?").bind(migrationDecision).first<any>()).toEqual({decision_id:migrationDecision,source_history_id:migrationDecisionHistory,task_id:null,source_activity_id:null,destination_key:"discussions"});
+	expect(await db.prepare("SELECT decision_id,source_history_id,status FROM discord_event_outbox WHERE entity_type='decision' AND entity_id=?").bind(migrationDecision).first<any>()).toEqual({decision_id:migrationDecision,source_history_id:migrationDecisionHistory,status:"pending"});
+	await db.batch([
+		db.prepare("DELETE FROM discord_entity_links WHERE entity_id IN (?,?)").bind(migrationTask,migrationDecision),
+		db.prepare("DELETE FROM discord_event_outbox WHERE entity_id IN (?,?)").bind(migrationTask,migrationDecision),
+		db.prepare("DELETE FROM architecture_history WHERE id=?").bind(migrationDecisionHistory),
+		db.prepare("DELETE FROM architecture_decisions WHERE id=?").bind(migrationDecision),
 		db.prepare("DELETE FROM discord_event_outbox WHERE entity_id=?").bind(migrationTask),
 		db.prepare("DELETE FROM activity WHERE task_id=?").bind(migrationTask),
 		db.prepare("DELETE FROM tasks WHERE id=?").bind(migrationTask),
@@ -369,6 +387,54 @@ beforeAll(async () => {
 	]);
 });
 
+describe("Discord outbox typed integrity", () => {
+	it("rejects missing, mismatched, and cross-entity typed/source references in outbox and links", async () => {
+		const ownerId=String((await db.prepare("SELECT id FROM collaborators WHERE github_user_id=99999").first<any>()).id);
+		const taskA=crypto.randomUUID(),taskB=crypto.randomUUID(),activityA=crypto.randomUUID(),activityB=crypto.randomUUID();
+		const decisionA=`decision-${crypto.randomUUID()}`,decisionB=`decision-${crypto.randomUUID()}`,historyA=crypto.randomUUID(),historyB=crypto.randomUUID();
+		await db.batch([
+			db.prepare("INSERT INTO tasks(id,title,description,acceptance_criteria,created_by,created_at,updated_at) VALUES(?, 'typed integrity A', '', '', ?, unixepoch(), unixepoch()),(?, 'typed integrity B', '', '', ?, unixepoch(), unixepoch())").bind(taskA,ownerId,taskB,ownerId),
+			db.prepare("INSERT INTO activity(id,task_id,actor_id,action,details_json,created_at) VALUES(?,?,?,'task.created','{}',unixepoch()),(?,?,?,'task.created','{}',unixepoch())").bind(activityA,taskA,ownerId,activityB,taskB,ownerId),
+			db.prepare("INSERT INTO architecture_decisions(id,title,decision_class,problem,status,visibility,created_at,updated_at,published_at) VALUES(?, 'typed integrity A','C','A','discussion','public',unixepoch(),unixepoch(),unixepoch()),(?, 'typed integrity B','C','B','discussion','public',unixepoch(),unixepoch(),unixepoch())").bind(decisionA,decisionB),
+			db.prepare("INSERT INTO architecture_history(id,entity_type,entity_id,revision,operation,reason,snapshot_json,created_at,visibility) VALUES(?,'decision',?,1,'proposed','','{}',unixepoch(),'public'),(?,'decision',?,1,'proposed','','{}',unixepoch(),'public')").bind(historyA,decisionA,historyB,decisionB),
+		]);
+		let serial=0;
+		const insertOutbox=(entityType:"task"|"decision",entityId:string,values:{taskId?:string|null;decisionId?:string|null;sourceActivityId?:string|null;sourceHistoryId?:string|null})=>db.prepare(`INSERT INTO discord_event_outbox(id,source_activity_id,source_history_id,entity_type,entity_id,task_id,decision_id,destination_key,aggregate_revision,status,attempts,next_attempt_at,created_at,updated_at)
+			VALUES(?,?,?,?,?,?,?,?,1,'pending',0,unixepoch(),unixepoch(),unixepoch())`).bind(`invalid-outbox-${++serial}`,values.sourceActivityId??null,values.sourceHistoryId??null,entityType,entityId,values.taskId??null,values.decisionId??null,entityType==="task"?"tasks":"discussions");
+		const insertLink=(entityType:"task"|"decision",entityId:string,values:{taskId?:string|null;decisionId?:string|null;sourceActivityId?:string|null;sourceHistoryId?:string|null})=>db.prepare(`INSERT INTO discord_entity_links(entity_type,entity_id,task_id,decision_id,destination_key,guild_id,channel_id,thread_id,starter_message_id,source_activity_id,source_history_id,processed_revision,created_at,updated_at)
+			VALUES(?,?,?,?,?,'g',?,?,?, ?,?,1,unixepoch(),unixepoch())`).bind(entityType,entityId,values.taskId??null,values.decisionId??null,entityType==="task"?"tasks":"discussions",`channel-${++serial}`,`thread-${serial}`,`starter-${serial}`,values.sourceActivityId??null,values.sourceHistoryId??null);
+		try {
+			for(const statement of [
+				insertOutbox("task",taskA,{taskId:null,sourceActivityId:activityA}),
+				insertOutbox("task",taskA,{taskId:taskB,sourceActivityId:activityA}),
+				insertOutbox("task",taskA,{taskId:taskA,sourceActivityId:activityB}),
+				insertOutbox("task",taskA,{taskId:taskA,sourceHistoryId:historyA}),
+				insertOutbox("decision",decisionA,{decisionId:null,sourceHistoryId:historyA}),
+				insertOutbox("decision",decisionA,{decisionId:decisionB,sourceHistoryId:historyA}),
+				insertOutbox("decision",decisionA,{decisionId:decisionA,sourceHistoryId:historyB}),
+				insertOutbox("decision",decisionA,{decisionId:decisionA,sourceActivityId:activityA}),
+				insertLink("task",taskA,{taskId:null,sourceActivityId:activityA}),
+				insertLink("task",taskA,{taskId:taskB,sourceActivityId:activityA}),
+				insertLink("task",taskA,{taskId:taskA,sourceActivityId:activityB}),
+				insertLink("task",taskA,{taskId:taskA,sourceHistoryId:historyA}),
+				insertLink("decision",decisionA,{decisionId:null,sourceHistoryId:historyA}),
+				insertLink("decision",decisionA,{decisionId:decisionB,sourceHistoryId:historyA}),
+				insertLink("decision",decisionA,{decisionId:decisionA,sourceHistoryId:historyB}),
+				insertLink("decision",decisionA,{decisionId:decisionA,sourceActivityId:activityA}),
+			]) await expect(statement.run()).rejects.toThrow();
+		} finally {
+			await db.batch([
+				db.prepare("DELETE FROM discord_event_outbox WHERE id LIKE 'invalid-outbox-%'"),
+				db.prepare("DELETE FROM discord_entity_links WHERE entity_id IN (?,?)").bind(taskA,decisionA),
+				db.prepare("DELETE FROM activity WHERE id IN (?,?)").bind(activityA,activityB),
+				db.prepare("DELETE FROM architecture_history WHERE id IN (?,?)").bind(historyA,historyB),
+				db.prepare("DELETE FROM tasks WHERE id IN (?,?)").bind(taskA,taskB),
+				db.prepare("DELETE FROM architecture_decisions WHERE id IN (?,?)").bind(decisionA,decisionB),
+			]);
+		}
+	});
+});
+
 describe("persistent architecture workspace", () => {
 	async function webMember(login: string, team: "Developers" | "Maintainers" = "Developers") {
 		const member = await credential(login, "collaborator", `${login}-agent`);
@@ -377,6 +443,21 @@ describe("persistent architecture workspace", () => {
 		return { ...member, session: await createWebSession(member.collaboratorId) };
 	}
 	async function responseJson<T>(response: Response): Promise<T> { return response.json() as Promise<T>; }
+
+	it("rolls back decision creation and history if the session expires inside the batch", async () => {
+		const author=await webMember("architecture-create-session-expiry");
+		for(const visibility of ["private","public"] as const){
+			const session=await createWebSession(author.collaboratorId),title=`Session expires during ${visibility} decision ${crypto.randomUUID()}`;
+			const triggerName=`expire_${visibility}_decision_session`;
+			await db.prepare(`CREATE TRIGGER ${triggerName} AFTER INSERT ON architecture_decisions WHEN NEW.title='${title.replaceAll("'","''")}' BEGIN UPDATE web_sessions SET expires_at=0 WHERE collaborator_id='${author.collaboratorId}'; END`).run();
+			let failed:Response;
+			try { failed=await webRequest("/api/architecture/decisions","POST",session,{title,problem:"The session expires before history insertion",visibility,alternatives:[{title:"Option"}]},{...runtimeEnv,DISCORD_EVENT_DELIVERY_ENABLED:"true"}); }
+			finally { await db.prepare(`DROP TRIGGER ${triggerName}`).run(); }
+			expect(failed!.status).toBe(409);
+			expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_decisions WHERE title=?").bind(title).first<any>()).count)).toBe(0);
+			expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_history WHERE json_extract(snapshot_json,'$.title')=?").bind(title).first<any>()).count)).toBe(0);
+		}
+	});
 
 	it("serves the selected C4 baseline from D1 with the original public decision identifiers", async () => {
 		const model = await responseJson<any>(await request("/api/architecture/model", "GET"));
