@@ -10,6 +10,8 @@
     "start": "wrangler dev",
     "demo:local": "wrangler d1 execute rustkore-db --local --file=scripts/seed-local-demo.sql",
     "test": "npm run test:unit && npm run test:node",
+    "lint": "eslint src/**/*.ts",
+    "format:check": "prettier --check src/admin-mutations.ts eslint.config.js .github/dependabot.yml .github/workflows/ci.yml",
     "test:unit": "vitest run",
     "test:node": "node --test --test-reporter=tap scripts/verify-github-organization-file-check.mjs scripts/discord-cli-suite.mjs scripts/discord-wrangler-config-check.mjs scripts/acceptance-results.test.mjs scripts/privacy-cli-suite.mjs",
     "test:acceptance": "node scripts/run-acceptance.mjs",
@@ -22,10 +24,14 @@
   },
   "devDependencies": {
     "@cloudflare/vitest-plugin": "^1.10.3",
+    "@eslint/js": "^10.0.1",
     "@playwright/test": "^1.65.2",
     "@types/node": "^26.6.10",
     "@vitest/coverage-istanbul": "~5.0.3",
+    "eslint": "^10.16.0",
+    "prettier": "^3.10.2",
     "typescript": "^5.5.2",
+    "typescript-eslint": "^8.75.0",
     "vitest": "~5.0.3",
     "wrangler": "^4.171.0"
   }

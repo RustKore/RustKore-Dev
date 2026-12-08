@@ -9,7 +9,8 @@ import { architectureApi } from "./architecture.js";
 import { buildPrivacyInventory } from "./privacy.js";
 import { applyPrivacyTreatment, buildPrivacyTreatmentPlan, verifyPrivacyTreatment } from "./privacy-treatment.js";
 import { enqueueExpiredTaskEvents, inspectDiscordOutbox, processDiscordEventBatch, taskCreatedOutboxStatement, taskEventByActivityStatement, taskEventFromSubmissionStatement, taskEventOutboxStatement, taskEventsForDependencyIntegrationStatement, taskEventsForReleasedLeaseStatement } from "./discord-events.js";
-import { taskCanBeClaimedSql, taskClaimEligibleSql, taskDashboardStateSql, taskDependenciesSatisfiedSql } from "./task-state.js";
+import { patchAdminTask, updateAdminContext } from "./admin-mutations.js";
+import { taskClaimEligibleSql, taskDashboardStateSql } from "./task-state.js";
 
 const DEFAULT_HEARTBEAT_SECONDS = 120;
 const DEFAULT_LEASE_SECONDS = 600;
@@ -283,14 +284,12 @@ async function loadOrganizationPermissions(githubUserId: number, githubLogin: st
 	const teams = await organizationTeams(env);
 	const activeTeams: string[] = [];
 	const teamResults = await Promise.all([...teams.entries()].map(async ([name, team]) => {
-		try {
-			const result = await githubOrganizationRequest(`/organizations/${organizationId}/team/${team.id}/memberships/${encodeURIComponent(verifiedLogin)}`, env);
-			if (result.status === 404) return null;
-			if (result.status !== 200) throw new AuthorizationUnavailable();
-			if (!["member", "maintainer"].includes(result.value?.role)) throw new AuthorizationUnavailable();
-			if (result.value?.state !== "active") return null;
-			return await isDirectTeamMember(team.id, githubUserId, verifiedLogin, env) ? name : null;
-		} catch { return null; }
+		const result = await githubOrganizationRequest(`/organizations/${organizationId}/team/${team.id}/memberships/${encodeURIComponent(verifiedLogin)}`, env);
+		if (result.status === 404) return null;
+		if (result.status !== 200) throw new AuthorizationUnavailable();
+		if (!["member", "maintainer"].includes(result.value?.role)) throw new AuthorizationUnavailable();
+		if (result.value?.state !== "active") return null;
+		return await isDirectTeamMember(team.id, githubUserId, verifiedLogin, env) ? name : null;
 	}));
 	for (const name of teamResults) if (name) activeTeams.push(name);
 	const capabilities: Capability[] = ["collaborate", ...(activeTeams.includes("Maintainers") ? ["review", "maintain"] as Capability[] : []), ...(activeTeams.includes("Release Managers") ? ["release"] as Capability[] : [])];
@@ -322,7 +321,8 @@ async function capabilitiesForWeb(identity: WebIdentity, env: Env) {
 	try {
 		const permissions = await organizationPermissions(identity, env);
 		return { capabilities: permissions.capabilities, teams: permissions.teams, unavailable: false };
-	} catch {
+	} catch (error) {
+		if (!(error instanceof AuthorizationUnavailable)) throw error;
 		return { capabilities: [] as Capability[], teams: [] as string[], unavailable: true };
 	}
 }
@@ -923,7 +923,8 @@ async function createTask(db: D1Database, input: any, actor: Identity | WebIdent
 }
 
 async function getTask(db: D1Database, taskId: string) {
-	const task = await db.prepare(`SELECT t.*, CASE WHEN EXISTS(SELECT 1 FROM integrations i WHERE i.task_id=t.id) THEN 'integrated' WHEN t.status='claimed' AND t.lease_until<=? THEN 'open' ELSE t.status END AS effective_status,
+	const task = await db.prepare(`SELECT t.id,t.title,t.description,t.acceptance_criteria,t.priority,t.status,t.module,t.complexity,t.created_at,t.updated_at,t.lease_until,
+		CASE WHEN EXISTS(SELECT 1 FROM integrations i WHERE i.task_id=t.id) THEN 'integrated' WHEN t.status='claimed' AND t.lease_until<=? THEN 'open' ELSE t.status END AS effective_status,
 		${taskDashboardStateSql("t")} AS state,
 		c.name AS assignee_name FROM tasks t LEFT JOIN agents a ON a.id=t.assignee_agent_id LEFT JOIN collaborators c ON c.id=a.collaborator_id WHERE t.id=?`).bind(now(), taskId).first<any>();
 	if (!task) throw new Error("Task not found");
@@ -932,8 +933,8 @@ async function getTask(db: D1Database, taskId: string) {
 		r.decision AS reviewDecision,r.comment AS reviewComment,r.created_at AS reviewedAt FROM submissions s
 		LEFT JOIN reviews r ON r.submission_id=s.id WHERE s.task_id=? ORDER BY s.created_at DESC LIMIT 51`).bind(taskId).all();
 	const reclaimed = task.status === "claimed" && task.effective_status === "open";
-		return { ...task, status: task.effective_status, assignee_agent_id: reclaimed ? null : task.assignee_agent_id, assignee_name: reclaimed ? null : task.assignee_name,
-		lease_id: reclaimed ? null : task.lease_id, lease_until: reclaimed ? null : task.lease_until,
+		return { ...task, status: task.effective_status, assignee_name: reclaimed ? null : task.assignee_name,
+		lease_until: reclaimed ? null : task.lease_until,
 		dependencies: dependencies.results.map((r) => r.depends_on_id), submissions: submissionRows.results.slice(0, 50), submissionHistoryTruncated: submissionRows.results.length > 50 };
 }
 
@@ -1357,7 +1358,7 @@ async function publicContributorProfile(db: D1Database, login: string) {
 		(SELECT COUNT(*) FROM reviews r WHERE r.reviewer_id=c.id AND r.created_at>=unixepoch()-2592000) AS review30d,
 		(SELECT COUNT(*) FROM reviews r WHERE r.reviewer_id=c.id AND r.created_at>=unixepoch()-7776000) AS review90d,
 		(SELECT json_group_array(json_object('id',r.id,'code',r.code,'rationale',r.rationale,'awardedAt',r.awarded_at)) FROM (SELECT id,code,rationale,awarded_at FROM collaborator_recognitions WHERE collaborator_id=c.id ORDER BY awarded_at DESC,id DESC LIMIT 20) r) AS recognitionsJson
-		FROM collaborators c WHERE c.github_login=? COLLATE NOCASE AND c.github_user_id IS NOT NULL AND c.suspended_at IS NULL`).bind(login).first<any>();
+		FROM collaborators c WHERE c.github_login=? COLLATE NOCASE AND c.github_user_id IS NOT NULL AND c.suspended_at IS NULL AND c.operationally_closed_at IS NULL`).bind(login).first<any>();
 	if (!person) return null;
 	const collaboratorId = person.id, { id: _internalId, recognitionsJson, ...publicPerson } = person;
 	const [modules, contributions, reviews] = await Promise.all([
@@ -1433,7 +1434,7 @@ async function publicReservationPage(db: D1Database, url: URL) {
 	const rows = await db.prepare(`SELECT a.name AS agentName,c.name AS contributorName,c.github_login AS login,c.avatar_url AS avatarUrl,
 		t.id AS taskId,t.title,t.module,t.lease_until AS leaseUntil,t.updated_at AS reservedAt
 		FROM tasks t JOIN agents a ON a.id=t.assignee_agent_id JOIN collaborators c ON c.id=a.collaborator_id
-		WHERE t.status='claimed' AND t.lease_until>unixepoch() AND c.suspended_at IS NULL
+		WHERE t.status='claimed' AND t.lease_until>unixepoch() AND c.suspended_at IS NULL AND c.operationally_closed_at IS NULL
 		AND (? IS NULL OR t.lease_until>? OR (t.lease_until=? AND t.id>?))
 		ORDER BY t.lease_until ASC,t.id ASC LIMIT ?`).bind(cursor?1:null,cursor?.leaseUntil??0,cursor?.leaseUntil??0,cursor?.taskId??"",limit+1).all<any>();
 	const hasMore = rows.results.length > limit, items = rows.results.slice(0, limit), last = items.at(-1);
@@ -1456,7 +1457,7 @@ async function publicRankingPage(db: D1Database, url: URL) {
 	const rows = await db.prepare(`WITH ranked AS (
 		SELECT c.id,c.name,c.github_login AS login,c.avatar_url AS avatarUrl,c.created_at AS joinedAt,${score} AS metric,
 		(SELECT json_group_array(json_object('id',r.id,'code',r.code,'rationale',r.rationale,'awardedAt',r.awarded_at)) FROM (SELECT id,code,rationale,awarded_at FROM collaborator_recognitions WHERE collaborator_id=c.id ORDER BY awarded_at DESC,id DESC LIMIT 20) r) AS recognitionsJson
-		FROM collaborators c WHERE c.github_user_id IS NOT NULL AND c.suspended_at IS NULL)
+		FROM collaborators c WHERE c.github_user_id IS NOT NULL AND c.suspended_at IS NULL AND c.operationally_closed_at IS NULL)
 		SELECT * FROM ranked WHERE metric>0 AND (? IS NULL OR metric<? OR (metric=? AND login>? COLLATE NOCASE))
 		ORDER BY metric DESC,login COLLATE NOCASE ASC LIMIT ?`).bind(...values,cursor?1:null,cursor?.metric??0,cursor?.metric??0,cursor?.login??"",limit+1).all<any>();
 	const hasMore = rows.results.length > limit, items = rows.results.slice(0, limit), last = items.at(-1);
@@ -1478,8 +1479,8 @@ async function buildPublicDashboard(db: D1Database, generation: number) {
 		db.prepare(`SELECT COUNT(*) AS total,
 			SUM(state='integrated') AS integrated,SUM(state='available') AS available,SUM(state='blocked') AS blocked,
 			SUM(state='reserved') AS reserved,SUM(state='in_review') AS inReview,SUM(state='approved') AS approved,
-			(SELECT COUNT(*) FROM collaborators c WHERE c.github_user_id IS NOT NULL AND c.suspended_at IS NULL) AS contributors,
-			(SELECT COUNT(*) FROM tasks t JOIN agents a ON a.id=t.assignee_agent_id JOIN collaborators c ON c.id=a.collaborator_id WHERE t.status='claimed' AND t.lease_until>unixepoch() AND c.suspended_at IS NULL) AS activeAgents
+			(SELECT COUNT(*) FROM collaborators c WHERE c.github_user_id IS NOT NULL AND c.suspended_at IS NULL AND c.operationally_closed_at IS NULL) AS contributors,
+			(SELECT COUNT(*) FROM tasks t JOIN agents a ON a.id=t.assignee_agent_id JOIN collaborators c ON c.id=a.collaborator_id WHERE t.status='claimed' AND t.lease_until>unixepoch() AND c.suspended_at IS NULL AND c.operationally_closed_at IS NULL) AS activeAgents
 			FROM (SELECT ${state} AS state FROM tasks t)`).first<any>(),
 		db.prepare(`SELECT module,COUNT(*) AS total,SUM(state='integrated') AS integrated,SUM(state='available') AS available,
 			SUM(state='blocked') AS blocked,SUM(state='reserved') AS reserved,SUM(state='in_review') AS inReview,SUM(state='approved') AS approved
@@ -1497,14 +1498,14 @@ async function buildPublicDashboard(db: D1Database, generation: number) {
 			(SELECT json_group_array(json_object('module',module,'count',count)) FROM (SELECT t.module,COUNT(*) AS count FROM integrations i JOIN submissions s ON s.id=i.submission_id JOIN agents a ON a.id=s.agent_id JOIN tasks t ON t.id=i.task_id WHERE a.collaborator_id=c.id GROUP BY t.module ORDER BY count DESC,t.module LIMIT 20)) AS moduleCountsJson,
 			(SELECT json_group_array(json_object('module',module,'count',count)) FROM (SELECT t.module,COUNT(*) AS count FROM reviews r JOIN submissions s ON s.id=r.submission_id JOIN tasks t ON t.id=s.task_id WHERE r.reviewer_id=c.id GROUP BY t.module ORDER BY count DESC,t.module LIMIT 20)) AS moduleReviewCountsJson,
 			(SELECT json_group_array(json_object('id',r.id,'code',r.code,'rationale',r.rationale,'awardedAt',r.awarded_at)) FROM (SELECT id,code,rationale,awarded_at FROM collaborator_recognitions WHERE collaborator_id=c.id ORDER BY awarded_at DESC,id DESC LIMIT 20) r) AS recognitionsJson
-			FROM collaborators c WHERE c.github_user_id IS NOT NULL AND c.suspended_at IS NULL
+			FROM collaborators c WHERE c.github_user_id IS NOT NULL AND c.suspended_at IS NULL AND c.operationally_closed_at IS NULL
 			AND (EXISTS (SELECT 1 FROM agents a JOIN submissions s ON s.agent_id=a.id JOIN integrations i ON i.submission_id=s.id WHERE a.collaborator_id=c.id)
 				OR EXISTS (SELECT 1 FROM reviews r WHERE r.reviewer_id=c.id))
 		ORDER BY integratedCount DESC,reviewCount DESC,lastIntegratedAt DESC,c.github_login ASC LIMIT 10`).all<any>(),
 		db.prepare(`SELECT a.name AS agentName,c.name AS contributorName,c.github_login AS login,c.avatar_url AS avatarUrl,
 			t.id AS taskId,t.title,t.module,t.lease_until AS leaseUntil,t.updated_at AS reservedAt FROM tasks t JOIN agents a ON a.id=t.assignee_agent_id
 			JOIN collaborators c ON c.id=a.collaborator_id WHERE t.status='claimed' AND t.lease_until>unixepoch()
-			AND c.suspended_at IS NULL ORDER BY t.lease_until ASC,t.id ASC LIMIT 11`).all<any>(),
+			AND c.suspended_at IS NULL AND c.operationally_closed_at IS NULL ORDER BY t.lease_until ASC,t.id ASC LIMIT 11`).all<any>(),
 		db.prepare(`SELECT t.id AS taskId,t.title,t.module,a.name AS agentName,c.github_login AS login,
 			s.commit_sha AS commitSha,s.pull_request_url AS pullRequestUrl,s.summary,s.created_at AS createdAt,
 			CASE WHEN i.id IS NOT NULL THEN 'integrated' ELSE s.status END AS status,
@@ -2036,18 +2037,11 @@ async function dashboardApi(request: Request, env: Env) {
 	}
 	if (path === "/api/admin/context" && request.method === "PUT") {
 		const body = await request.json<any>();
-		if (typeof body.content !== "string" || body.content.length > 20_000) return json({ error: "content must be text up to 20000 characters" }, 400);
-		const ts=now(),changeId=id();
-		const result=await db.batch([
-			db.prepare(`INSERT INTO project_context (id,content,updated_at,updated_by) SELECT 'default',?,?,? WHERE ${requestCommitGuard.sql}
-				ON CONFLICT(id) DO UPDATE SET content=excluded.content,updated_at=excluded.updated_at,updated_by=excluded.updated_by
-				WHERE project_context.content<>excluded.content AND ${requestCommitGuard.sql} RETURNING id`).bind(body.content,ts,identity.collaboratorId, ...requestCommitGuard.bindings, ...requestCommitGuard.bindings),
-			db.prepare(`INSERT INTO activity (id,task_id,actor_id,action,details_json,created_at)
-				SELECT ?,NULL,?,'project_context.updated',?,? WHERE changes()=1`)
-				.bind(changeId,identity.collaboratorId,JSON.stringify({language:"en"}),ts),
-		]);
+		const result = await updateAdminContext(db, {
+			content: body.content, actorId: identity.collaboratorId, guard: requestCommitGuard, updatedAt: now(), eventId: id(),
+		});
 		invalidateContext();
-		return json({ updated: (result[0].meta.changes??0)===1, auditRecorded:(result[1].meta.changes??0)===1 });
+		return json(result);
 	}
 	if (path === "/api/admin/collaborators" && request.method === "GET") {
 		const limit = Math.max(1, Math.min(100, Number(url.searchParams.get("limit") ?? 50) || 50));
@@ -2140,6 +2134,7 @@ async function dashboardApi(request: Request, env: Env) {
 		if (body.suspended) {
 			statements.push(db.prepare(`UPDATE tokens SET revoked_at=? WHERE collaborator_id=? AND revoked_at IS NULL AND EXISTS(SELECT 1 FROM activity WHERE id=?)`).bind(ts, collaboratorId, eventId));
 			statements.push(db.prepare(`DELETE FROM web_sessions WHERE collaborator_id=? AND EXISTS(SELECT 1 FROM activity WHERE id=?)`).bind(collaboratorId, eventId));
+			statements.push(db.prepare(`UPDATE discord_link_flows SET stage='cancelled',code_verifier=NULL,external_user_id=NULL,username=NULL,display_name=NULL,avatar_hash=NULL WHERE collaborator_id=? AND stage IN ('authorize','exchanging','confirm','consuming') AND EXISTS(SELECT 1 FROM activity WHERE id=?)`).bind(collaboratorId, eventId));
 			statements.push(db.prepare(`UPDATE tasks SET status='open',assignee_agent_id=NULL,lease_id=?,lease_until=NULL,lease_started_at=NULL,lease_max_until=NULL,updated_at=? WHERE status='claimed' AND assignee_agent_id IN (SELECT id FROM agents WHERE collaborator_id=?) AND EXISTS(SELECT 1 FROM activity WHERE id=?) RETURNING id`).bind(marker, ts, collaboratorId, eventId));
 			statements.push(db.prepare(`INSERT INTO activity (id,task_id,actor_id,action,details_json,created_at) SELECT 'reservation-release:'||?||':'||id,id,?,'reservation.released',json_object('reason',?,'releaseMarker',?),? FROM tasks WHERE lease_id=?`).bind(marker, identity.collaboratorId, reason, marker, ts, marker));
 			if (env.DISCORD_EVENT_DELIVERY_ENABLED === "true") statements.push(taskEventsForReleasedLeaseStatement(db, marker));
@@ -2222,42 +2217,12 @@ async function dashboardApi(request: Request, env: Env) {
 	}
 	const taskMatch = path.match(/^\/api\/admin\/tasks\/([^/]+)$/);
 	if (taskMatch && request.method === "PATCH") {
-		const taskId = decodeURIComponent(taskMatch[1]), body = await request.json<any>(), ts = now(), eventId = id(), sets: string[] = [], values: unknown[] = [];
-		const fields: Record<string, string> = { title: "title", description: "description", acceptanceCriteria: "acceptance_criteria", module: "module" };
-		if (Object.keys(body).some((key) => ![...Object.keys(fields), "priority", "complexity", "dependencies"].includes(key))) return json({ error: "Unsupported task field" }, 400);
-		for (const [field, column] of Object.entries(fields)) if (body[field] !== undefined) { sets.push(`${column}=?`); values.push(text(body[field], field, field === "title" ? 200 : field === "module" ? 100 : 4000)); }
-		if (body.priority !== undefined) { if (!Number.isInteger(body.priority) || body.priority < 0 || body.priority > 100) return json({ error: "priority must be an integer from 0 to 100" }, 400); sets.push("priority=?"); values.push(body.priority); }
-		if (body.complexity !== undefined) {
-			const complexity = body.complexity === "" ? null : body.complexity;
-			if (complexity !== null && !["small", "medium", "large", "extra_large"].includes(complexity)) return json({ error: "Invalid task complexity" }, 400);
-			sets.push("complexity=?"); values.push(complexity);
-		}
-		let dependencies: string[] | undefined;
-		if (body.dependencies !== undefined) {
-			if (!Array.isArray(body.dependencies) || body.dependencies.length > 100 || body.dependencies.some((value: unknown) => typeof value !== "string")) return json({ error: "dependencies must be an array of at most 100 task IDs" }, 400);
-			const dependencyIds = body.dependencies.map((value: unknown) => text(value, "dependency id", 80)) as string[];
-			dependencies = [...new Set<string>(dependencyIds)];
-			if (dependencies?.includes(taskId)) return json({ error: "A task cannot depend on itself" }, 400);
-		}
-		if (!sets.length && dependencies === undefined) return json({ error: "Provide a task field to update" }, 400);
-		sets.push("updated_at=?"); values.push(ts);
-		const statements: D1PreparedStatement[] = [db.prepare(`UPDATE tasks SET ${sets.join(",")} WHERE id=? AND status='open' AND ${requestCommitGuard.sql} RETURNING id`).bind(...values, taskId, ...requestCommitGuard.bindings)];
-		if (dependencies !== undefined) {
-			statements.push(db.prepare(`DELETE FROM task_dependencies WHERE task_id=? AND EXISTS (SELECT 1 FROM tasks WHERE id=? AND status='open' AND ${requestCommitGuard.sql})`).bind(taskId, taskId, ...requestCommitGuard.bindings));
-			for (const dependencyId of dependencies) statements.push(db.prepare(`INSERT INTO task_dependencies (task_id,depends_on_id) SELECT ?,? WHERE EXISTS (SELECT 1 FROM tasks WHERE id=? AND status='open' AND ${requestCommitGuard.sql})`).bind(taskId, dependencyId, taskId, ...requestCommitGuard.bindings));
-		}
-		statements.push(db.prepare(`INSERT INTO activity (id,task_id,actor_id,action,details_json,created_at)
-			SELECT ?,id,?,'task.updated',?,? FROM tasks WHERE id=? AND status='open' AND updated_at=? AND ${requestCommitGuard.sql}`)
-			.bind(eventId, identity.collaboratorId, JSON.stringify({ fields: Object.keys(fields).filter((key) => body[key] !== undefined).concat(body.priority !== undefined ? ["priority"] : [], body.complexity !== undefined ? ["complexity"] : [], body.dependencies !== undefined ? ["dependencies"] : []) }), ts, taskId, ts, ...requestCommitGuard.bindings));
-		if (env.DISCORD_EVENT_DELIVERY_ENABLED === "true") statements.push(taskEventOutboxStatement(db, taskId, eventId));
-		let result: D1Result[];
-		try { result = await db.batch(statements); }
-		catch (error) {
-			const message = error instanceof Error ? error.message : "";
-			if (/task dependency cycle|FOREIGN KEY constraint|UNIQUE constraint/i.test(message)) return json({ error: "Dependency update would create an invalid task graph" }, 400);
-			throw error;
-		}
-		if (!result[0].results?.length) return json({ error: "Task not found or is no longer open" }, 409);
+		const taskId = decodeURIComponent(taskMatch[1]), body = await request.json<any>();
+		const updated = await patchAdminTask(db, {
+			taskId, body, actorId: identity.collaboratorId, guard: requestCommitGuard,
+			discordDeliveryEnabled: env.DISCORD_EVENT_DELIVERY_ENABLED === "true", updatedAt: now(), eventId: id(),
+		});
+		if (!updated) return json({ error: "Task not found or is no longer open" }, 409);
 		invalidateDashboard();
 		return json({ updated: true, taskId });
 	}
@@ -2286,7 +2251,7 @@ async function dashboardApi(request: Request, env: Env) {
 			.bind(integrationId, pull.merge_commit_sha.toLowerCase(), identity.collaboratorId, submissionId, submission.commitSha, submission.pullRequestUrl, ...requestCommitGuard.bindings)];
 		if (env.DISCORD_EVENT_DELIVERY_ENABLED === "true") integrationStatements.push(taskEventFromSubmissionStatement(db, submission.taskId, submissionId, "task.integrated"));
 		integrationStatements.push(db.prepare(`INSERT INTO activity(id,task_id,actor_id,action,details_json,created_at)
-			SELECT 'task-dependency-updated:'||?||':'||child.id,child.id,?,'task.updated',json_object('reason','dependency_available','integrationId',?),unixepoch()
+			SELECT 'task-dependency-updated:'||?||':'||child.id,child.id,?,'task.dependency_available',json_object('reason','dependency_available','integrationId',?),unixepoch()
 			FROM tasks child JOIN task_dependencies d ON d.task_id=child.id WHERE d.depends_on_id=? AND ${taskDashboardStateSql("child")}='available'
 			AND EXISTS(SELECT 1 FROM integrations i WHERE i.id=?) AND NOT EXISTS(SELECT 1 FROM activity prior WHERE prior.id='task-dependency-updated:'||?||':'||child.id)`)
 			.bind(integrationId, identity.collaboratorId, integrationId, submission.taskId, integrationId, integrationId));
@@ -2404,41 +2369,22 @@ async function handleFetch(request: Request, env: Env, ctx?: ExecutionContext): 
 				if (url.pathname === "/admin/tasks" && request.method === "POST") return json(await createTask(db, await request.json(), identity, () => [], credentialCommitGuard(identity), env.DISCORD_EVENT_DELIVERY_ENABLED === "true"), 201);
 				const taskMatch = url.pathname.match(/^\/admin\/tasks\/([^/]+)$/);
 				if (taskMatch && request.method === "PATCH") {
-					const taskId = decodeURIComponent(taskMatch[1]), body = await request.json<any>(), ts = now(), eventId = id(), sets: string[] = [], values: unknown[] = [];
-					const allowedFields = new Set(["title", "description", "acceptanceCriteria", "priority", "dependencies"]);
-					if (Object.keys(body).some((field) => !allowedFields.has(field))) throw new Error("Unsupported task field");
-					for (const [field, column, limit] of [["title", "title", 200], ["description", "description", 10_000], ["acceptanceCriteria", "acceptance_criteria", 10_000]] as const) {
-						if (body[field] !== undefined) { sets.push(`${column}=?`); values.push(text(body[field], field, field === "title" ? limit : 4000)); }
-					}
-					if (body.priority !== undefined) {
-						if (!Number.isInteger(body.priority) || body.priority < 0 || body.priority > 100) throw new Error("priority must be an integer from 0 to 100");
-						sets.push("priority=?"); values.push(body.priority);
-					}
-					if (!sets.length && body.dependencies === undefined) throw new Error("Provide at least one field to update");
-					sets.push("updated_at=?"); values.push(ts);
-					const commitGuard = credentialCommitGuard(identity);
-					const statements = [db.prepare(`UPDATE tasks SET ${sets.join(",")} WHERE id=? AND status='open' AND ${commitGuard.sql} RETURNING id`).bind(...values, taskId, ...commitGuard.bindings)];
-					if (Array.isArray(body.dependencies)) {
-						if (body.dependencies.length > 100) throw new Error("A task can have at most 100 dependencies");
-						statements.push(db.prepare(`DELETE FROM task_dependencies WHERE task_id=? AND EXISTS (SELECT 1 FROM tasks WHERE id=? AND status='open' AND updated_at=? AND ${commitGuard.sql})`).bind(taskId, taskId, ts, ...commitGuard.bindings));
-						for (const dependency of body.dependencies) statements.push(db.prepare(`INSERT INTO task_dependencies (task_id,depends_on_id) SELECT ?,? WHERE EXISTS (SELECT 1 FROM tasks WHERE id=? AND status='open' AND updated_at=? AND ${commitGuard.sql})`).bind(taskId, text(dependency, "dependency id", 80), taskId, ts, ...commitGuard.bindings));
-					}
-					const event = Object.fromEntries(Object.entries(body).filter(([key]) => allowedFields.has(key)).map(([key, value]) => [key, key === "description" || key === "acceptanceCriteria" ? "updated" : value]));
-					statements.push(db.prepare(`INSERT INTO activity (id,task_id,actor_id,action,details_json,created_at)
-						SELECT ?,id,?,'task.updated',?,? FROM tasks WHERE id=? AND status='open' AND updated_at=? AND ${commitGuard.sql}`).bind(eventId, identity.collaboratorId, JSON.stringify(event), ts, taskId, ts, ...commitGuard.bindings));
-					if (env.DISCORD_EVENT_DELIVERY_ENABLED === "true") statements.push(taskEventOutboxStatement(db, taskId, eventId));
-					const result = await db.batch(statements);
-					if ((result[0].meta.changes ?? 0) !== 1) return json({ error: "Task not found or is no longer open" }, 409);
+					const taskId = decodeURIComponent(taskMatch[1]), body = await request.json<any>();
+					const updated = await patchAdminTask(db, {
+						taskId, body, actorId: identity.collaboratorId, guard: credentialCommitGuard(identity),
+						discordDeliveryEnabled: env.DISCORD_EVENT_DELIVERY_ENABLED === "true", updatedAt: now(), eventId: id(),
+					});
+					if (!updated) return json({ error: "Task not found or is no longer open" }, 409);
+					invalidateDashboard();
 					return json({ updated: true, taskId });
 				}
 				if (url.pathname === "/admin/context" && request.method === "PUT") {
 					const body = await request.json<any>();
-					const commitGuard = credentialCommitGuard(identity);
-					const result = await db.prepare(`INSERT INTO project_context (id,content,updated_at,updated_by) SELECT 'default',?,?,? WHERE ${commitGuard.sql} ON CONFLICT(id) DO UPDATE SET content=excluded.content,updated_at=excluded.updated_at,updated_by=excluded.updated_by`)
-						.bind(text(body.content, "content", 12_000), now(), identity.collaboratorId, ...commitGuard.bindings).run();
-					if ((result.meta.changes ?? 0) !== 1) return json({ error: "Credential was revoked or account became inactive" }, 401);
+					const result = await updateAdminContext(db, {
+						content: body.content, actorId: identity.collaboratorId, guard: credentialCommitGuard(identity), updatedAt: now(), eventId: id(),
+					});
 					invalidateContext();
-					return json({ updated: true });
+					return json(result);
 				}
 				return json({ error: "Not found" }, 404);
 			} catch (e) {
@@ -2469,6 +2415,12 @@ export default {
 		let response: Response;
 		try { response = await handleFetch(request, env, ctx); }
 		catch (error) { console.error(JSON.stringify({ event: "http.failure", category: error instanceof RetryableServiceError ? "upstream" : isStorageError(error) ? "storage" : "internal", name: error instanceof Error ? error.name : "Error" })); response = json({ error: "Internal server error" }, 500); }
+		const path = new URL(request.url).pathname;
+		if (path.startsWith("/api/admin/") || path === "/api/me" || path.startsWith("/api/me/") || path === "/api/tokens" || path.startsWith("/api/tokens/")) {
+			const headers = new Headers(response.headers);
+			headers.set("cache-control", "no-store");
+			response = new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+		}
 		if (response.status >= 500) console.error(JSON.stringify({ event: "http.failure_response", method: request.method, path: new URL(request.url).pathname, status: response.status }));
 		if (response.status >= 500 || Math.random() < 0.01) console.log(JSON.stringify({ event: "http.request", method: request.method, path: new URL(request.url).pathname, status: response.status, durationMs: Math.round((performance.now() - started) * 100) / 100 }));
 		return response;

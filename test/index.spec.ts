@@ -1864,21 +1864,21 @@ describe("RustKore coordinator and stateless MCP", () => {
 		organizationTeams.delete("inherited-maintainers-child");
 	});
 
-	it("fails closed per privileged team when membership metadata or one lookup is incomplete", async () => {
+	it("fails closed when privileged team membership metadata or a lookup is incomplete", async () => {
 		organizationTeamsStatus = 200; teamIdOverrides = {}; teamPrivacyOverrides = {}; teamParentOverrides = {};
 		const member = await credential("Partial team verification", "reviewer");
 		orgMemberships.set("partial-team-verification", "member");
 		organizationTeams.set("partial-team-verification", new Set(["Maintainers", "Release Managers"]));
 		omitInheritedMembershipMetadata.add("partial-team-verification:Maintainers");
 		const session = await createWebSession(member.collaboratorId);
-		const partial = await json<any>(await webRequest("/api/me", "GET", session, undefined, { ...runtimeEnv, API_RATE_LIMITER: undefined }));
-		expect(partial.capabilities).not.toContain("maintain");
-		expect(partial.capabilities).toContain("release");
+		const partial = await webRequest("/api/me", "GET", session, undefined, { ...runtimeEnv, API_RATE_LIMITER: undefined });
+		expect(partial.status).toBe(200);
+		expect((await json<any>(partial)).unavailable).toBe(true);
 		omitInheritedMembershipMetadata.delete("partial-team-verification:Maintainers");
 		teamMembershipStatusOverrides.set("Maintainers", 503);
-		const unavailable = await json<any>(await webRequest("/api/me", "GET", session, undefined, { ...runtimeEnv, API_RATE_LIMITER: undefined }));
-		expect(unavailable.capabilities).not.toContain("maintain");
-		expect(unavailable.capabilities).toContain("release");
+		const unavailable = await webRequest("/api/me", "GET", session, undefined, { ...runtimeEnv, API_RATE_LIMITER: undefined });
+		expect(unavailable.status).toBe(200);
+		expect((await json<any>(unavailable)).unavailable).toBe(true);
 		teamMembershipStatusOverrides.delete("Maintainers");
 		organizationTeams.delete("partial-team-verification");
 	});
@@ -5003,7 +5003,7 @@ describe("Discord transactional task outbox", () => {
 		expect(notifications).toHaveLength(3); expect(JSON.stringify(notifications[2])).toContain("Task integrated");
 		expect((await db.prepare("SELECT COUNT(*) AS count FROM discord_entity_links WHERE entity_id=?").bind(taskId).first<any>()).count).toBe(1);
 		const dependencyEvent=await db.prepare("SELECT o.source_activity_id AS activityId,o.status,a.action FROM discord_event_outbox o JOIN activity a ON a.id=o.source_activity_id WHERE o.entity_id=? AND json_extract(a.details_json,'$.reason')='dependency_available'").bind(dependentId).first<any>();
-		expect(dependencyEvent).toMatchObject({action:"task.updated"});
+		expect(dependencyEvent).toMatchObject({action:"task.dependency_available"});
 		await db.prepare("UPDATE discord_event_outbox SET status='pending',next_attempt_at=unixepoch()-1 WHERE source_activity_id=? AND status='blocked'").bind(dependencyEvent.activityId).run();
 		const noticesBeforeDependencyRefresh=notifications.length;
 		expect((await run({discord_api:dependentApi},dependentId)).reason).toBe("published");
