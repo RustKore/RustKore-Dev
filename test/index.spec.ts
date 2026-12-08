@@ -5652,28 +5652,34 @@ describe("Discord transactional task outbox", () => {
 		const decisionResponse = await webRequest("/api/architecture/decisions", "POST", authorSession, { title: "M3.4 shared scheduler fixture", problem: "Confirm four entity types use the existing event scheduler.", visibility: "public", alternatives: [{ title: "One shared outbox" }] }, { ...runtimeEnv, DISCORD_EVENT_DELIVERY_ENABLED: "true" });
 		const decision = await json<any>(decisionResponse); expect(decisionResponse.status).toBe(201);
 		const discussionsForum = "1578496955555555558", issuesForum = "1578496955555555556", releaseChannel = "1578496955555555557", issueId = "1472554035:55", releaseId = "1472554035:77";
-		const issueEvent = crypto.randomUUID(), releaseEvent = crypto.randomUUID(), ts = Math.floor(Date.now() / 1000), publishedAt = new Date(ts * 1000).toISOString();
-		const issueSnapshot = { repository: "RustKore/RustKore", repositoryId: "1472554035", remoteId: "900055", issueNumber: 55, title: "Safe @everyone issue", body: "A **public** summary", state: "open", labels: ["bug"], url: "https://github.com/RustKore/RustKore/issues/55", createdAt: publishedAt, updatedAt: publishedAt, publishedAt: null, prerelease: false, downloads: [] };
+		const issueEvent = crypto.randomUUID(), closeEvent = crypto.randomUUID(), releaseEvent = crypto.randomUUID(), ts = Math.floor(Date.now() / 1000), publishedAt = new Date(ts * 1000).toISOString();
+		const issueSnapshot = { repository: "RustKore/RustKore", repositoryId: "1472554035", remoteId: "900055", issueNumber: 55, title: "Safe @everyone issue", body: "A **public** summary", state: "closed", labels: ["bug"], url: "https://github.com/RustKore/RustKore/issues/55", createdAt: publishedAt, updatedAt: publishedAt, publishedAt: null, prerelease: false, downloads: [] };
 		const releaseSnapshot = { repository: "RustKore/RustKore", repositoryId: "1472554035", remoteId: "77", title: "v1.0", body: "Official release notes", state: "published", labels: [], url: "https://github.com/RustKore/RustKore/releases/tag/v1.0", createdAt: publishedAt, updatedAt: publishedAt, publishedAt, prerelease: true, downloads: [{ name: "Source archive", url: "https://github.com/RustKore/RustKore/releases/download/v1.0/source.zip" }] };
 		await db.batch([
-			db.prepare("INSERT INTO discord_github_entities(entity_type,entity_id,repository_id,repository_name,remote_id,issue_number,public_json,content_hash,state,created_at,updated_at,active,revision,observed_at) VALUES('issue',?,'1472554035','RustKore/RustKore','900055',55,?,'issue-hash','open',?,?,1,1,?)")
+			db.prepare("INSERT INTO discord_github_entities(entity_type,entity_id,repository_id,repository_name,remote_id,issue_number,public_json,content_hash,state,created_at,updated_at,active,revision,observed_at) VALUES('issue',?,'1472554035','RustKore/RustKore','900055',55,?,'issue-hash','closed',?,?,1,2,?)")
 				.bind(issueId, JSON.stringify(issueSnapshot), publishedAt, publishedAt, ts),
 			db.prepare("INSERT INTO discord_github_entities(entity_type,entity_id,repository_id,repository_name,remote_id,public_json,content_hash,state,published_at,created_at,updated_at,prerelease,active,revision,observed_at) VALUES('release',?,'1472554035','RustKore/RustKore','77',?,'release-hash','published',?,?,?,1,1,1,?)")
 				.bind(releaseId, JSON.stringify(releaseSnapshot), publishedAt, publishedAt, publishedAt, ts),
-			db.prepare("INSERT INTO discord_github_events(id,entity_type,entity_id,aggregate_revision,operation,notification_required,created_at) VALUES(?,'issue',?,1,'opened',0,?),(?,'release',?,1,'published',0,?)")
-				.bind(issueEvent, issueId, ts, releaseEvent, releaseId, ts),
+			db.prepare("INSERT INTO discord_github_events(id,entity_type,entity_id,aggregate_revision,operation,notification_required,created_at) VALUES(?,'issue',?,1,'opened',0,?),(?,'issue',?,2,'closed',1,?),(?,'release',?,1,'published',0,?)")
+				.bind(issueEvent, issueId, ts, closeEvent, issueId, ts, releaseEvent, releaseId, ts),
 			db.prepare("INSERT INTO discord_event_outbox(id,source_github_event_id,entity_type,entity_id,github_entity_type,github_entity_id,destination_key,aggregate_revision,notification_required,snapshot_completed,notification_completed,status,next_attempt_at,created_at,updated_at) VALUES(?,?,'issue',?,'issue',?,'issues',1,0,0,1,'pending',?,?,?),(?,?,'release',?,'release',?,'releases',1,0,0,1,'pending',?,?,?)")
 				.bind(issueEvent, issueEvent, issueId, issueId, ts, ts, ts, releaseEvent, releaseEvent, releaseId, releaseId, ts, ts, ts),
+			db.prepare("INSERT INTO discord_event_outbox(id,source_github_event_id,entity_type,entity_id,github_entity_type,github_entity_id,destination_key,aggregate_revision,notification_required,notification_reconcile_required,snapshot_completed,notification_completed,status,next_attempt_at,created_at,updated_at) VALUES(?,?,'issue',?,'issue',?,'issues',2,1,1,0,0,'uncertain',?,?,?)")
+				.bind(closeEvent, closeEvent, issueId, issueId, ts, ts, ts),
+			db.prepare("UPDATE discord_event_outbox SET status='uncertain',reconcile_required=1 WHERE id=?").bind(releaseEvent),
 		]);
 		const timestamp = publishedAt;
 		const githubApi = { async fetch(request: Request) {
 			const url = new URL(request.url);
 			if (url.pathname === "/repos/RustKore/RustKore") return response({ id: 1472554035, full_name: "RustKore/RustKore", private: false });
-			if (url.pathname === "/repos/RustKore/RustKore/issues/55") return response({ id: 900055, number: 55, title: issueSnapshot.title, body: issueSnapshot.body, state: "open", html_url: issueSnapshot.url, repository_url: "https://api.github.com/repos/RustKore/RustKore", created_at: timestamp, updated_at: timestamp, labels: [{ name: "bug" }] });
+			if (url.pathname === "/repos/RustKore/RustKore/issues/55") return response({ id: 900055, number: 55, title: issueSnapshot.title, body: issueSnapshot.body, state: issueSnapshot.state, html_url: issueSnapshot.url, repository_url: "https://api.github.com/repos/RustKore/RustKore", created_at: timestamp, updated_at: timestamp, labels: [{ name: "bug" }] });
 			if (url.pathname === "/repos/RustKore/RustKore/releases/77") return response({ id: 77, draft: false, prerelease: true, published_at: timestamp });
 			return response({}, 404);
 		} };
-		let forumCreates = 0, releaseCreates = 0; const posted: any[] = [];
+		let forumCreates = 0, releaseCreates = 0, issueThreadId = "", issueStarter: any, issueNotificationReads = 0, releaseReconcileReads = 0; const posted: any[] = [];
+		const releaseMessageId = nextId(), decoyReleaseMessageId = nextId();
+		const releaseTargetMessage = { id: releaseMessageId, channel_id: releaseChannel, author: { id: botId }, embeds: [{ footer: { text: "rk-release:1472554035:77 · rk-snapshot:release:1472554035:77:1" } }] };
+		const decoyReleaseMessage = { id: decoyReleaseMessageId, channel_id: releaseChannel, author: { id: botId }, embeds: [{ footer: { text: "rk-release:1472554035:770 · rk-snapshot:release:1472554035:770:1" } }] };
 		const forumIds = new Set([forumId, discussionsForum, issuesForum]);
 		const api = { async fetch(request: Request) {
 			const url = new URL(request.url), path = url.pathname;
@@ -5686,28 +5692,44 @@ describe("Discord transactional task outbox", () => {
 			const forumWrite = path.match(/^\/api\/v10\/channels\/(\d+)\/threads$/);
 			if (forumWrite && forumIds.has(forumWrite[1]) && request.method === "POST") {
 				forumCreates++; const body = await request.json<any>(), threadId = nextId(), parentId = forumWrite[1]; posted.push(body);
+				if (parentId === issuesForum) { issueThreadId = threadId; issueStarter = { id: threadId, channel_id: threadId, author: { id: botId }, embeds: body.message.embeds }; }
 				return response({ id: threadId, parent_id: parentId, guild_id: guildId, type: 11, owner_id: botId, name: body.name, thread_metadata: { archived: false, locked: false }, message: { id: threadId, channel_id: threadId, author: { id: botId }, embeds: body.message.embeds } });
+			}
+			if (path === `/api/v10/channels/${releaseChannel}/messages` && request.method === "GET") {
+				releaseReconcileReads++;
+				if (url.searchParams.has("before")) return response([releaseTargetMessage]);
+				const filler = Array.from({ length: 99 }, () => ({ id: nextId(), channel_id: releaseChannel, author: { id: botId }, embeds: [] }));
+				return response([decoyReleaseMessage, ...filler]);
 			}
 			if (path === `/api/v10/channels/${releaseChannel}/messages` && request.method === "POST") {
 				releaseCreates++; const body = await request.json<any>(); posted.push(body); return response({ id: nextId(), channel_id: releaseChannel, author: { id: botId }, embeds: body.embeds });
+			}
+			if (issueThreadId && path === `/api/v10/channels/${issueThreadId}`) return response({ id: issueThreadId, guild_id: guildId, parent_id: issuesForum, type: 11, owner_id: botId, name: `Synthetic issue [rk-issue:${issueId}]`, thread_metadata: { archived: false, locked: false } });
+			if (issueThreadId && path === `/api/v10/channels/${issueThreadId}/messages/${issueThreadId}`) {
+				if (request.method === "PATCH") issueStarter = { ...issueStarter, ...await request.json<any>() };
+				return response(issueStarter);
+			}
+			if (issueThreadId && path === `/api/v10/channels/${issueThreadId}/messages` && request.method === "GET") {
+				issueNotificationReads++;
+				return response([{ id: nextId(), channel_id: issueThreadId, author: { id: botId }, embeds: [{ footer: { text: `rk-event:issue:${issueId}:${closeEvent}` } }] }]);
 			}
 			return response({}, 404);
 		} };
 		const envOverride = { ...runtimeEnv, DISCORD_EVENT_DELIVERY_ENABLED: "true", DISCORD_BOT_TOKEN: "synthetic-bot-secret", DISCORD_APPLICATION_ID: botId, DISCORD_TASKS_FORUM_CHANNEL_ID: forumId, DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: discussionsForum, DISCORD_ISSUES_FORUM_CHANNEL_ID: issuesForum, DISCORD_RELEASES_CHANNEL_ID: releaseChannel, GITHUB_API_TOKEN: "synthetic-read-token", github_api: githubApi, discord_api: api } as any;
 		const deliveries: any[] = [];
-		for (let run = 0; run < 3 && deliveries.length < 4; run++) {
-			const delivery = await processDiscordEventBatch(db, envOverride, { maxEvents: 4, restCallBudget: 48, d1QueryBudget: 50, wallBudgetMs: 55_000 });
-			deliveries.push(...delivery.results);
-		}
-		expect(deliveries).toHaveLength(4);
+		const delivery = await processDiscordEventBatch(db, envOverride, { maxEvents: 8, restCallBudget: 48, d1QueryBudget: 100, wallBudgetMs: 55_000 });
+		deliveries.push(...delivery.results.filter((result) => result.reason !== "empty"));
+		expect(deliveries).toHaveLength(5);
+		expect(delivery.restCalls).toBeGreaterThan(11);
 		expect(deliveries.every((result) => result.reason === "published")).toBe(true);
-		expect(forumCreates).toBe(3); expect(releaseCreates).toBe(1);
+		expect(forumCreates).toBe(3); expect(releaseCreates).toBe(0); expect(releaseReconcileReads).toBe(2); expect(issueNotificationReads).toBe(1);
 		expect(posted.some((payload) => JSON.stringify(payload).includes("@everyone"))).toBe(false);
 		expect(posted.every((payload) => payload.allowed_mentions?.parse?.length === 0 || payload.message?.allowed_mentions?.parse?.length === 0)).toBe(true);
 		expect(await db.prepare("SELECT target_kind AS kind,thread_id AS threadId,starter_message_id AS starterId,message_id AS messageId FROM discord_entity_links WHERE entity_id=?").bind(issueId).first<any>()).toMatchObject({ kind: "forum_thread", messageId: null });
-		expect(await db.prepare("SELECT target_kind AS kind,thread_id AS threadId,starter_message_id AS starterId,message_id AS messageId FROM discord_entity_links WHERE entity_id=?").bind(releaseId).first<any>()).toMatchObject({ kind: "channel_message", threadId: null, starterId: null });
+		expect(await db.prepare("SELECT target_kind AS kind,thread_id AS threadId,starter_message_id AS starterId,message_id AS messageId FROM discord_entity_links WHERE entity_id=?").bind(releaseId).first<any>()).toMatchObject({ kind: "channel_message", threadId: null, starterId: null, messageId: releaseMessageId });
 		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM discord_entity_links WHERE entity_id IN (?,?,?,?)").bind(issueId, releaseId, task.body.id, decision.id).first<any>()).count)).toBe(4);
-		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM discord_event_outbox WHERE entity_id IN (?,?,?,?) AND status='published'").bind(issueId, releaseId, task.body.id, decision.id).first<any>()).count)).toBe(4);
-		await db.batch([db.prepare("DELETE FROM discord_entity_links WHERE entity_id IN (?,?)").bind(issueId, releaseId), db.prepare("DELETE FROM discord_event_outbox WHERE entity_id IN (?,?)").bind(issueId, releaseId), db.prepare("DELETE FROM discord_github_events WHERE id IN (?,?)").bind(issueEvent, releaseEvent), db.prepare("DELETE FROM discord_github_entities WHERE entity_id IN (?,?)").bind(issueId, releaseId)]);
+		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM discord_event_outbox WHERE entity_id IN (?,?,?,?) AND status='published'").bind(issueId, releaseId, task.body.id, decision.id).first<any>()).count)).toBe(5);
+		expect((await db.prepare("SELECT status,notification_completed AS completed FROM discord_event_outbox WHERE id=?").bind(closeEvent).first<any>())).toMatchObject({ status: "published", completed: 1 });
+		await db.batch([db.prepare("DELETE FROM discord_entity_links WHERE entity_id IN (?,?)").bind(issueId, releaseId), db.prepare("DELETE FROM discord_event_outbox WHERE entity_id IN (?,?)").bind(issueId, releaseId), db.prepare("DELETE FROM discord_github_events WHERE id IN (?,?,?)").bind(issueEvent, closeEvent, releaseEvent), db.prepare("DELETE FROM discord_github_entities WHERE entity_id IN (?,?)").bind(issueId, releaseId)]);
 	});
 });
