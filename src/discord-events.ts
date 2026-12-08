@@ -175,7 +175,7 @@ export async function enqueueExpiredTaskEvents(db: Database, discordEnabled: boo
 	return result[0]?.meta.changes ?? 0;
 }
 
-export async function inspectDiscordOutbox(db: Database, enabled = false, forumChannelId?: string, discussionsForumChannelId?: string) {
+export async function inspectDiscordOutbox(db: Database, enabled = false, destinations: { tasks?: string; discussions?: string; issues?: string; releases?: string } = {}) {
 	const [counts, eligible, due] = await Promise.all([
 		db.prepare("SELECT status,COUNT(*) AS count FROM discord_event_outbox GROUP BY status ORDER BY status").all<{ status: string; count: number }>(),
 		db.prepare(`SELECT id,entity_type AS entityType,entity_id AS entityId,destination_key AS destinationKey,aggregate_revision AS revision,status,next_attempt_at AS nextAttemptAt,attempts,last_error_code AS lastErrorCode
@@ -190,8 +190,13 @@ export async function inspectDiscordOutbox(db: Database, enabled = false, forumC
 				AND NOT EXISTS(SELECT 1 FROM discord_event_outbox barrier WHERE barrier.entity_type=q.entity_type AND barrier.entity_id=q.entity_id AND barrier.destination_key=q.destination_key AND barrier.notification_required=1 AND barrier.aggregate_revision>q.aggregate_revision AND barrier.aggregate_revision<later.aggregate_revision AND barrier.status NOT IN ('published','disabled'))))
 			ORDER BY q.notification_required DESC,q.aggregate_revision DESC,q.created_at,q.id LIMIT 10`).bind(MAX_ATTEMPTS).all<any>(),
 	]);
-	const configured=(key:string)=>key==="discussions"?validSnowflake(discussionsForumChannelId):validSnowflake(forumChannelId);
-	return { dryRun: true as const, deliveryEnabled: enabled, forumConfigured: validSnowflake(forumChannelId), discussionsForumConfigured:validSnowflake(discussionsForumChannelId), outboundRequests: 0 as const, counts: counts.results, inspectable: eligible.results, wouldProcess: enabled ? due.results.filter((event:any)=>configured(event.destinationKey)) : [] };
+	const destinationConfigured = {
+		tasks: validSnowflake(destinations.tasks),
+		discussions: validSnowflake(destinations.discussions),
+		issues: validSnowflake(destinations.issues),
+		releases: validSnowflake(destinations.releases),
+	};
+	return { dryRun: true as const, deliveryEnabled: enabled, forumConfigured: destinationConfigured.tasks, discussionsForumConfigured: destinationConfigured.discussions, destinationConfigured, outboundRequests: 0 as const, counts: counts.results, inspectable: eligible.results, wouldProcess: enabled ? due.results.filter((event:any)=>destinationConfigured[event.destinationKey as keyof typeof destinationConfigured]) : [] };
 }
 
 type ClientContext = { client: DiscordClient; writeMayHaveBeenSent: () => boolean; requestCount: () => number };
