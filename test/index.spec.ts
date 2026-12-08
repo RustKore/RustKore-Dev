@@ -4297,6 +4297,21 @@ describe("P3.2 local privacy treatment", () => {
 		expect((await db.prepare("SELECT operationally_closed_at AS closedAt,github_user_id AS githubUserId FROM collaborators WHERE id=?").bind(target.collaboratorId).first<any>()).githubUserId).toBeNull();
 	});
 
+	it("signs in with a GitHub profile name longer than 120 characters by truncating it safely", async () => {
+		const githubUserId=99999002,longName=`${"Nome Muito Longo ".repeat(7)}😀😀 e mais texto`;
+		const github=createGitHubApiFixture();
+		const oauthEnv={...runtimeEnv,API_RATE_LIMITER:undefined,GITHUB_OAUTH_CLIENT_ID:crypto.randomUUID(),GITHUB_OAUTH_CLIENT_SECRET:crypto.randomUUID(),GITHUB_OAUTH_CALLBACK_URL:"https://rustkore.test/auth/callback",github_api:{fetch:(request:Request)=>github.fetch(request,{GITHUB_FIXTURE_USER_ID:String(githubUserId),GITHUB_FIXTURE_LOGIN:"long-name-contributor",GITHUB_FIXTURE_NAME:longName})}};
+		const started=await worker.fetch(new Request("https://rustkore.test/auth/github"),oauthEnv as any);
+		const state=new URL(started.headers.get("location")!).searchParams.get("state")!,cookie=started.headers.get("set-cookie")!.split(";")[0];
+		const callback=await worker.fetch(new Request(`https://rustkore.test/auth/callback?code=long-name-code&state=${encodeURIComponent(state)}`,{headers:{cookie}}),oauthEnv as any);
+		expect(callback.status).toBe(303);
+		const stored=await db.prepare("SELECT name,github_login AS githubLogin FROM collaborators WHERE github_user_id=?").bind(githubUserId).first<{name:string,githubLogin:string}>();
+		expect(stored?.githubLogin).toBe("long-name-contributor");
+		expect(stored!.name.length).toBeLessThanOrEqual(120);
+		expect(longName.trim().startsWith(stored!.name)).toBe(true);
+		expect(stored!.name).not.toMatch(/[\uD800-\uDBFF]$/);
+	});
+
 	it("creates a new collaborator on GitHub reauthentication without reattaching treated history", async () => {
 		const collaboratorId=crypto.randomUUID(),agentId=crypto.randomUUID(),tokenId=crypto.randomUUID(),githubUserId=99999001;
 		const tokenHash=[...new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(crypto.randomUUID())))].map(byte=>byte.toString(16).padStart(2,"0")).join("");
