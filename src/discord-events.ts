@@ -1,5 +1,6 @@
 import { DiscordApiError, DiscordClient, DiscordRequestUncertainError } from "../integrations/discord/client.js";
 import channelConfig from "../integrations/discord/channels.json";
+import { taskDashboardStateSql } from "./task-state.js";
 
 type Database = D1Database;
 type EventEnv = {
@@ -93,15 +94,19 @@ export function taskEventFromSubmissionStatement(db: Database, taskId: string, s
 		ORDER BY a.created_at DESC,a.id DESC LIMIT 1 ON CONFLICT(source_activity_id) DO NOTHING`).bind(taskId,action,submissionId);
 }
 
+export function taskEventsForDependencyIntegrationStatement(db: Database, integrationId: string) {
+	return db.prepare(`INSERT INTO discord_event_outbox(id,source_activity_id,entity_type,entity_id,destination_key,aggregate_revision,notification_required,snapshot_completed,notification_completed,status,next_attempt_at,created_at,updated_at)
+		SELECT a.id,a.id,'task',a.task_id,'tasks',COALESCE((SELECT MAX(q.aggregate_revision)+1 FROM discord_event_outbox q WHERE q.entity_type='task' AND q.entity_id=a.task_id AND q.destination_key='tasks'),1),0,0,1,'pending',unixepoch(),unixepoch(),unixepoch()
+		FROM activity a WHERE a.action='task.updated' AND json_extract(a.details_json,'$.reason')='dependency_available' AND json_extract(a.details_json,'$.integrationId')=?
+		ON CONFLICT(source_activity_id) DO NOTHING`).bind(integrationId);
+}
+
 export function taskEventsForReleasedLeaseStatement(db: Database, leaseMarker: string) {
-	return db.prepare(`WITH eligible AS (
-			SELECT a.id,a.task_id,a.action,a.created_at,ROW_NUMBER() OVER(PARTITION BY a.task_id ORDER BY a.created_at,a.id) AS ordinal
-			FROM activity a JOIN tasks t ON t.id=a.task_id AND t.lease_id=?
-			WHERE a.action IN ('reservation.released','reservation.admin_released')
-		)
-		INSERT INTO discord_event_outbox(id,source_activity_id,entity_type,entity_id,destination_key,aggregate_revision,notification_required,snapshot_completed,notification_completed,status,next_attempt_at,created_at,updated_at)
-		SELECT e.id,e.id,'task',e.task_id,'tasks',COALESCE((SELECT MAX(q.aggregate_revision) FROM discord_event_outbox q WHERE q.entity_type='task' AND q.entity_id=e.task_id AND q.destination_key='tasks'),0)+e.ordinal,0,0,1,'pending',unixepoch(),unixepoch(),unixepoch()
-		FROM eligible e WHERE 1 ON CONFLICT(source_activity_id) DO NOTHING`).bind(leaseMarker);
+	return db.prepare(`INSERT INTO discord_event_outbox(id,source_activity_id,entity_type,entity_id,destination_key,aggregate_revision,notification_required,snapshot_completed,notification_completed,status,next_attempt_at,created_at,updated_at)
+		SELECT a.id,a.id,'task',a.task_id,'tasks',COALESCE((SELECT MAX(q.aggregate_revision)+1 FROM discord_event_outbox q WHERE q.entity_type='task' AND q.entity_id=a.task_id AND q.destination_key='tasks'),1),0,0,1,'pending',unixepoch(),unixepoch(),unixepoch()
+		FROM activity a JOIN tasks t ON t.id=a.task_id AND t.lease_id=?
+		WHERE a.id='reservation-release:'||?||':'||a.task_id AND a.action IN ('reservation.released','reservation.admin_released')
+		ON CONFLICT(source_activity_id) DO NOTHING`).bind(leaseMarker, leaseMarker);
 }
 
 export function taskCreatedOutboxStatement(db: Database, taskId: string) {
@@ -121,7 +126,8 @@ export async function enqueueExpiredTaskEvents(db: Database, enabled: boolean) {
 			ORDER BY t.lease_until,t.id LIMIT 10`),
 		db.prepare(`INSERT INTO discord_event_outbox(id,source_activity_id,entity_type,entity_id,destination_key,aggregate_revision,notification_required,snapshot_completed,notification_completed,status,next_attempt_at,created_at,updated_at)
 			SELECT a.id,a.id,'task',a.task_id,'tasks',COALESCE((SELECT MAX(q.aggregate_revision)+1 FROM discord_event_outbox q WHERE q.entity_type='task' AND q.entity_id=a.task_id AND q.destination_key='tasks'),1),0,0,1,'pending',unixepoch(),unixepoch(),unixepoch()
-			FROM activity a WHERE a.action='reservation.expired' AND a.created_at>=unixepoch()-2
+			FROM activity a JOIN tasks t ON t.id=a.task_id AND t.status='claimed' AND t.lease_until<=unixepoch() AND a.id='lease-expired:'||t.lease_id
+			WHERE a.action='reservation.expired'
 			AND NOT EXISTS(SELECT 1 FROM discord_event_outbox q WHERE q.source_activity_id=a.id)
 			ON CONFLICT(source_activity_id) DO NOTHING`),
 	]);
@@ -135,8 +141,12 @@ export async function inspectDiscordOutbox(db: Database, enabled = false, forumC
 			FROM discord_event_outbox WHERE status IN ('pending','uncertain','processing','blocked') ORDER BY created_at,id LIMIT 10`).all<any>(),
 		db.prepare(`SELECT q.id,q.entity_type AS entityType,q.entity_id AS entityId,q.destination_key AS destinationKey,q.aggregate_revision AS revision,q.status,q.next_attempt_at AS nextAttemptAt,q.attempts
 			FROM discord_event_outbox q WHERE q.status IN ('pending','uncertain') AND q.attempts<? AND q.next_attempt_at<=unixepoch()
-			AND NOT EXISTS(SELECT 1 FROM discord_event_outbox earlier WHERE earlier.entity_type=q.entity_type AND earlier.entity_id=q.entity_id AND earlier.destination_key=q.destination_key AND earlier.aggregate_revision<q.aggregate_revision AND earlier.status NOT IN ('published','disabled'))
-			ORDER BY q.created_at,q.id LIMIT 10`).bind(MAX_ATTEMPTS).all<any>(),
+			AND NOT EXISTS(SELECT 1 FROM discord_event_outbox active WHERE active.entity_type=q.entity_type AND active.entity_id=q.entity_id AND active.destination_key=q.destination_key AND active.status='processing' AND active.id<>q.id AND active.lease_until>unixepoch())
+			AND NOT EXISTS(SELECT 1 FROM discord_event_outbox earlier WHERE earlier.entity_type=q.entity_type AND earlier.entity_id=q.entity_id AND earlier.destination_key=q.destination_key AND earlier.aggregate_revision<q.aggregate_revision AND earlier.status NOT IN ('published','disabled')
+				AND NOT (earlier.notification_required=0 AND EXISTS(SELECT 1 FROM discord_entity_links l WHERE l.entity_type=q.entity_type AND l.entity_id=q.entity_id AND l.destination_key=q.destination_key)))
+			AND NOT (q.notification_required=0 AND EXISTS(SELECT 1 FROM discord_event_outbox later WHERE later.entity_type=q.entity_type AND later.entity_id=q.entity_id AND later.destination_key=q.destination_key AND later.aggregate_revision>q.aggregate_revision AND later.status NOT IN ('published','disabled')
+				AND NOT EXISTS(SELECT 1 FROM discord_event_outbox barrier WHERE barrier.entity_type=q.entity_type AND barrier.entity_id=q.entity_id AND barrier.destination_key=q.destination_key AND barrier.notification_required=1 AND barrier.aggregate_revision>q.aggregate_revision AND barrier.aggregate_revision<later.aggregate_revision AND barrier.status NOT IN ('published','disabled'))))
+			ORDER BY q.notification_required DESC,q.aggregate_revision DESC,q.created_at,q.id LIMIT 10`).bind(MAX_ATTEMPTS).all<any>(),
 	]);
 	return { dryRun: true as const, deliveryEnabled: enabled, forumConfigured: validSnowflake(forumChannelId), outboundRequests: 0 as const, counts: counts.results, inspectable: eligible.results, wouldProcess: enabled && validSnowflake(forumChannelId) ? due.results : [] };
 }
@@ -190,12 +200,7 @@ async function taskEventIsStillPublic(db: Database, row: ClaimedEvent) {
 
 async function taskSnapshot(db: Database, taskId: string): Promise<TaskSnapshot | null> {
 	const task = await db.prepare(`SELECT t.id,t.title,t.description,t.module,t.priority,t.complexity,
-		CASE WHEN EXISTS(SELECT 1 FROM integrations i WHERE i.task_id=t.id) THEN 'integrated'
-		WHEN t.status='accepted' THEN 'approved' WHEN t.status='submitted' THEN 'in_review'
-		WHEN t.status='claimed' AND t.lease_until>unixepoch() THEN 'reserved'
-		WHEN (t.status='open' OR (t.status='claimed' AND t.lease_until<=unixepoch())) AND NOT EXISTS (
-			SELECT 1 FROM task_dependencies d JOIN tasks p ON p.id=d.depends_on_id WHERE d.task_id=t.id AND NOT EXISTS(SELECT 1 FROM integrations i WHERE i.task_id=p.id)
-		) THEN 'available' ELSE 'blocked' END AS state,
+		${taskDashboardStateSql("t")} AS state,
 		CASE WHEN t.status='claimed' AND t.lease_until>unixepoch() THEN a.name END AS agentName
 		FROM tasks t LEFT JOIN agents a ON a.id=t.assignee_agent_id WHERE t.id=?`).bind(taskId).first<any>();
 	if (!task) return null;
@@ -229,9 +234,13 @@ async function claim(db: Database): Promise<ClaimedEvent | null> {
 	return db.prepare(`UPDATE discord_event_outbox SET status='processing',lease_token=?,lease_until=unixepoch()+?,attempts=attempts+1,updated_at=unixepoch()
 		WHERE id=(SELECT q.id FROM discord_event_outbox q
 			WHERE ((q.status IN ('pending','uncertain') AND q.attempts<? AND q.next_attempt_at<=unixepoch()) OR (q.status='processing' AND q.lease_until<=unixepoch() AND q.attempts<?))
+			AND NOT EXISTS (SELECT 1 FROM discord_event_outbox active WHERE active.entity_type=q.entity_type AND active.entity_id=q.entity_id AND active.destination_key=q.destination_key AND active.status='processing' AND active.id<>q.id AND active.lease_until>unixepoch())
 			AND NOT EXISTS (SELECT 1 FROM discord_event_outbox earlier WHERE earlier.entity_type=q.entity_type AND earlier.entity_id=q.entity_id AND earlier.destination_key=q.destination_key
-				AND earlier.aggregate_revision<q.aggregate_revision AND earlier.status NOT IN ('published','disabled'))
-			ORDER BY q.created_at,q.id LIMIT 1)
+				AND earlier.aggregate_revision<q.aggregate_revision AND earlier.status NOT IN ('published','disabled')
+				AND NOT (earlier.notification_required=0 AND EXISTS(SELECT 1 FROM discord_entity_links l WHERE l.entity_type=q.entity_type AND l.entity_id=q.entity_id AND l.destination_key=q.destination_key)))
+			AND NOT (q.notification_required=0 AND EXISTS(SELECT 1 FROM discord_event_outbox later WHERE later.entity_type=q.entity_type AND later.entity_id=q.entity_id AND later.destination_key=q.destination_key AND later.aggregate_revision>q.aggregate_revision AND later.status NOT IN ('published','disabled')
+				AND NOT EXISTS(SELECT 1 FROM discord_event_outbox barrier WHERE barrier.entity_type=q.entity_type AND barrier.entity_id=q.entity_id AND barrier.destination_key=q.destination_key AND barrier.notification_required=1 AND barrier.aggregate_revision>q.aggregate_revision AND barrier.aggregate_revision<later.aggregate_revision AND barrier.status NOT IN ('published','disabled'))))
+			ORDER BY q.notification_required DESC,q.aggregate_revision DESC,q.created_at,q.id LIMIT 1)
 		AND ((status IN ('pending','uncertain') AND attempts<? AND next_attempt_at<=unixepoch()) OR (status='processing' AND lease_until<=unixepoch() AND attempts<?))
 		RETURNING id,source_activity_id AS sourceActivityId,entity_id AS entityId,destination_key AS destinationKey,aggregate_revision AS aggregateRevision,status,attempts,reconcile_required AS reconcileRequired,lease_token AS leaseToken,
 			notification_required AS notificationRequired,snapshot_completed AS snapshotCompleted,notification_completed AS notificationCompleted,notification_reconcile_required AS notificationReconcileRequired`)
@@ -267,7 +276,7 @@ async function publishLink(db: Database, row: ClaimedEvent, thread: ForumThread,
 			SELECT 'task',entity_id,destination_key,?,?,?, ?,source_activity_id,aggregate_revision,unixepoch(),unixepoch() FROM discord_event_outbox
 			WHERE id=? AND status='processing' AND lease_token=? AND lease_until>unixepoch() ON CONFLICT(entity_type,entity_id,destination_key) DO NOTHING`)
 			.bind(GUILD_ID, forumId, thread.id, message.id, row.id, row.leaseToken),
-		db.prepare(`UPDATE discord_event_outbox SET snapshot_completed=1,notification_completed=1,status='published',published_at=unixepoch(),updated_at=unixepoch(),lease_token=NULL,lease_until=NULL,reconcile_required=0,last_error_code=NULL
+		db.prepare(`UPDATE discord_event_outbox SET snapshot_completed=1,updated_at=unixepoch(),reconcile_required=0,last_error_code=NULL
 			WHERE id=? AND status='processing' AND lease_token=? AND lease_until>unixepoch() AND EXISTS(SELECT 1 FROM discord_entity_links l WHERE l.entity_type='task' AND l.entity_id=discord_event_outbox.entity_id AND l.destination_key='tasks' AND l.guild_id=? AND l.channel_id=? AND l.thread_id=? AND l.starter_message_id=? AND l.source_activity_id=discord_event_outbox.source_activity_id)`)
 			.bind(row.id, row.leaseToken, GUILD_ID, forumId, thread.id, message.id),
 	]);
@@ -363,11 +372,18 @@ async function markNotificationComplete(db: Database, row: ClaimedEvent) {
 }
 
 async function finishPublished(db: Database, row: ClaimedEvent) {
-	const result = await db.prepare(`UPDATE discord_event_outbox SET status='published',published_at=unixepoch(),updated_at=unixepoch(),lease_token=NULL,lease_until=NULL,reconcile_required=0,notification_reconcile_required=0,last_error_code=NULL
+	const result = await db.batch([
+		db.prepare(`UPDATE discord_event_outbox SET status='published',published_at=unixepoch(),updated_at=unixepoch(),lease_token=NULL,lease_until=NULL,reconcile_required=0,notification_reconcile_required=0,last_error_code=NULL
 		WHERE id=? AND status='processing' AND lease_token=? AND lease_until>unixepoch() AND snapshot_completed=1 AND notification_completed=1
 		AND EXISTS(SELECT 1 FROM discord_entity_links l WHERE l.entity_type='task' AND l.entity_id=discord_event_outbox.entity_id AND l.destination_key='tasks' AND l.processed_revision>=discord_event_outbox.aggregate_revision)`)
-		.bind(row.id,row.leaseToken).run();
-	if ((result.meta.changes ?? 0) !== 1) throw new Error("storage");
+			.bind(row.id,row.leaseToken),
+		db.prepare(`UPDATE discord_event_outbox SET status='published',snapshot_completed=1,notification_completed=1,published_at=unixepoch(),updated_at=unixepoch(),reconcile_required=0,last_error_code=NULL
+			WHERE entity_type='task' AND entity_id=? AND destination_key='tasks' AND aggregate_revision<? AND notification_required=0 AND status IN ('pending','uncertain','blocked')
+			AND EXISTS(SELECT 1 FROM discord_event_outbox current WHERE current.id=? AND current.status='published' AND current.lease_token IS NULL)
+			AND EXISTS(SELECT 1 FROM discord_entity_links l WHERE l.entity_type='task' AND l.entity_id=? AND l.destination_key='tasks' AND l.processed_revision>=?)`)
+			.bind(row.entityId,row.aggregateRevision,row.id,row.entityId,row.aggregateRevision),
+	]);
+	if ((result[0]?.meta.changes ?? 0) !== 1) throw new Error("storage");
 }
 
 function upstreamFailure(error: unknown, writeMayHaveBeenSent: boolean, priorReconciliationRequired: boolean) {
@@ -397,6 +413,7 @@ export async function processOneDiscordEvent(db: Database, env: EventEnv) {
 	let writeMayHaveBeenSent = false;
 	let writeStatus = () => false;
 	let creatingTopic = false;
+	let linkedTopic: { thread: ForumThread; message: ForumMessage } | null = null;
 	try {
 		if (!await taskEventIsStillPublic(db, row)) {
 			await finishFailure(db, row, "blocked", "destination_mismatch");
@@ -406,6 +423,13 @@ export async function processOneDiscordEvent(db: Database, env: EventEnv) {
 		writeStatus = context.writeMayHaveBeenSent;
 		const { botId, forum, statusTags } = await preflight(client, env);
 		const forumId = env.DISCORD_TASKS_FORUM_CHANNEL_ID!;
+		const snapshot = await taskSnapshot(db, row.entityId);
+		if (!snapshot) {
+			await finishFailure(db, row, "blocked", "destination_mismatch");
+			return { processed: true, reason: "task_missing" };
+		}
+		let link = await db.prepare(`SELECT guild_id AS guildId,channel_id AS channelId,thread_id AS threadId,starter_message_id AS starterMessageId
+			FROM discord_entity_links WHERE entity_type='task' AND entity_id=? AND destination_key='tasks'`).bind(row.entityId).first<any>();
 		if (row.reconcileRequired === 1) {
 			const recovered = await reconcileForumTopic(client, row, forumId, botId);
 			if (recovered.state === "blocked") {
@@ -413,17 +437,16 @@ export async function processOneDiscordEvent(db: Database, env: EventEnv) {
 				return { processed: true, reason: "forum_reconciliation_inconclusive" };
 			}
 			await publishLink(db, row, recovered.thread, recovered.message, forumId, botId);
-			return { processed: true, reason: "published" };
+			linkedTopic = { thread: recovered.thread, message: recovered.message };
+			row.reconcileRequired = 0;
+			link = { guildId: GUILD_ID, channelId: forumId, threadId: recovered.thread.id, starterMessageId: recovered.message.id };
 		}
-		const snapshot = await taskSnapshot(db, row.entityId);
-		if (!snapshot) {
-			await finishFailure(db, row, "blocked", "destination_mismatch");
-			return { processed: true, reason: "task_missing" };
-		}
-		const link = await db.prepare(`SELECT guild_id AS guildId,channel_id AS channelId,thread_id AS threadId,starter_message_id AS starterMessageId
-			FROM discord_entity_links WHERE entity_type='task' AND entity_id=? AND destination_key='tasks'`).bind(row.entityId).first<any>();
 		if (!link) {
-			if (row.sourceActivityId !== (await db.prepare("SELECT id FROM activity WHERE id=? AND action='task.created'").bind(row.sourceActivityId).first<{id:string}>())?.id) {
+			const priorOutbox = await db.prepare("SELECT 1 AS found FROM discord_event_outbox WHERE entity_type='task' AND entity_id=? AND destination_key='tasks' AND aggregate_revision<? LIMIT 1")
+				.bind(row.entityId,row.aggregateRevision).first<{found:number}>();
+			// No link and no previous delivery means this task is eligible for lazy first publication.
+			// A prior delivery without its association means a topic may have been removed; never recreate it.
+			if (priorOutbox) {
 				await finishFailure(db, row, "blocked", "destination_mismatch");
 				return { processed: true, reason: "missing_topic_association" };
 			}
@@ -449,17 +472,24 @@ export async function processOneDiscordEvent(db: Database, env: EventEnv) {
 			writeMayHaveBeenSent = context.writeMayHaveBeenSent();
 			if (!response.message || response.id !== response.message.id || response.parent_id !== forum.id || response.guild_id !== GUILD_ID || response.type !== 11 || response.message.author?.id !== botId) throw new Error("invalid_response");
 			await publishLink(db, row, response, response.message, forumId, botId);
+			linkedTopic = { thread: response, message: response.message };
 			creatingTopic = false;
-			return { processed: true, reason: "published" };
+			link = { guildId: GUILD_ID, channelId: forumId, threadId: response.id, starterMessageId: response.message.id };
 		}
+		if (!link) throw new Error("storage");
 		if (link.guildId !== GUILD_ID || link.channelId !== forumId || !validSnowflake(link.threadId) || !validSnowflake(link.starterMessageId)) {
 			await finishFailure(db, row, "blocked", "destination_mismatch");
 			return { processed: true, reason: "invalid_topic_association" };
 		}
-		const thread = await client.get<ForumThread>(`/channels/${link.threadId}`);
-		if (thread.id !== link.threadId || thread.parent_id !== forumId || thread.guild_id !== GUILD_ID || thread.type !== 11 || !thread.name?.includes(markerFor(row)) || thread.thread_metadata?.archived || thread.thread_metadata?.locked) {
+		const thread = linkedTopic?.thread ?? await client.get<ForumThread>(`/channels/${link.threadId}`);
+		if (thread.id !== link.threadId || thread.parent_id !== forumId || thread.guild_id !== GUILD_ID || thread.type !== 11 || !thread.name?.includes(markerFor(row)) || thread.thread_metadata?.locked) {
 			await finishFailure(db, row, "blocked", "destination_mismatch");
 			return { processed: true, reason: "topic_unavailable_or_moderated" };
+		}
+		if (thread.thread_metadata?.archived) {
+			if (!await taskEventIsStillPublic(db, row)) throw new Error("destination_mismatch");
+			await assertLease(db, row);
+			await client.patch(`/channels/${link.threadId}`, { archived: false });
 		}
 		const configuredTagIds = new Set(Object.values(statusTags));
 		const manualTags = (thread.applied_tags ?? []).filter((tagId) => !configuredTagIds.has(tagId));
@@ -478,7 +508,7 @@ export async function processOneDiscordEvent(db: Database, env: EventEnv) {
 			await assertLease(db, row);
 			await client.patch(`/channels/${link.threadId}`, threadUpdate);
 		}
-		const starter = await client.get<ForumMessage>(`/channels/${link.threadId}/messages/${link.starterMessageId}`);
+		const starter = linkedTopic?.message ?? await client.get<ForumMessage>(`/channels/${link.threadId}/messages/${link.starterMessageId}`);
 		if (starter.id !== link.starterMessageId || starter.channel_id !== link.threadId || starter.author?.id !== botId || !starter.embeds?.some((embed) => embed.footer?.text?.includes(markerFor(row)))) {
 			await finishFailure(db, row, "blocked", "destination_mismatch");
 			return { processed: true, reason: "starter_message_unavailable_or_modified" };
@@ -499,7 +529,9 @@ export async function processOneDiscordEvent(db: Database, env: EventEnv) {
 			if (row.notificationReconcileRequired) {
 				const reconciled = await reconcileNotification(client, row, link.threadId, botId);
 				if (reconciled === "found") { await markNotificationComplete(db, row); sendNotification = false; }
-				else if (reconciled === "ambiguous") {
+				else {
+					// A bounded scan cannot prove absence: messages may be removed or outside the page.
+					// Preserve uncertainty and require an operator decision instead of risking a duplicate.
 					await finishFailure(db, row, "blocked", "upstream_uncertain");
 					return { processed: true, reason: "notification_reconciliation_inconclusive" };
 				}
@@ -511,6 +543,7 @@ export async function processOneDiscordEvent(db: Database, env: EventEnv) {
 					return { processed: true, reason: "notification_event_unavailable" };
 				}
 				if (!await taskEventIsStillPublic(db, row)) throw new Error("destination_mismatch");
+				// This conditional write is the final lease check immediately before the external POST.
 				if (!row.notificationReconcileRequired) await markNotificationCheckpoint(db, row);
 				const sent = await client.post<ForumMessage>(`/channels/${link.threadId}/messages`, { embeds: [notificationEmbed(row, event.action, event.details)], allowed_mentions: { parse: [] } });
 				if (sent.channel_id !== link.threadId || sent.author?.id !== botId || !sent.embeds?.some((embed) => embed.footer?.text === notificationMarkerFor(row))) throw new Error("invalid_response");
