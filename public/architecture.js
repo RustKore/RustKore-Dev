@@ -48,6 +48,7 @@ import { bindClickWithoutEvent, bindFormSubmission } from "./architecture-form-a
     if(!byId.has(state.selectedId)||!isElementVisibleAtLevel(byId.get(state.selectedId),state.level))state.selectedId=state.level==="C1"?"rustkore":state.level==="C2"?"cli-container":"scheduler";
     document.getElementById("new-element").hidden=!data.permissions.maintain;document.getElementById("new-relationship").hidden=!data.permissions.maintain;document.getElementById("new-decision").hidden=!data.permissions.collaborate;
     render();
+    const linkedDecision=new URLSearchParams(location.hash.slice(1)).get("decision");if(linkedDecision&&data.decisions.some(item=>item.id===linkedDecision))await openDecision(linkedDecision);
   }
   function populateSelect(select,items,{placeholder=t("architecture.chooseElement"),selected="",includeId=false}={}){select.replaceChildren();if(!select.multiple)select.append(el("option",{value:""},placeholder));for(const item of items){const option=el("option",{value:item.id},includeId?`${elementName(item)} · ${typeLabel(item.type)}`:elementName(item));if(item.id===selected)option.selected=true;select.append(option);}}
   function refreshElementParentOptions(type,selected=""){
@@ -199,6 +200,7 @@ import { bindClickWithoutEvent, bindFormSubmission } from "./architecture-form-a
   function closeDecisionWorkspace(){state.decisionsOpen=false;dom["decisions-panel"].hidden=true;dom["show-decisions"].setAttribute("aria-pressed","false");const saved=state.decisionReturn;state.decisionReturn=null;if(saved){state.level=saved.level;state.selectedId=saved.selectedId;state.camera=saved.camera;state.baseCamera=saved.baseCamera;state.scale=saved.scale;state.relationshipView=saved.relationshipView;dom["relationship-view"].value=saved.relationshipView;render();requestAnimationFrame(()=>window.scrollTo({top:saved.scrollY,behavior:"auto"}));}else document.getElementById("diagram-panel").scrollIntoView({block:"nearest",behavior:"smooth"});}
   async function openDecision(id){
     const wasOpen=state.decisionsOpen;if(!wasOpen)rememberDecisionContext();state.decisionsOpen=true;state.decisionId=id;state.detail=null;dom["decisions-panel"].hidden=false;dom["show-decisions"].setAttribute("aria-pressed","true");renderDecisions();
+    if(location.hash!==`#decision=${encodeURIComponent(id)}`)history.replaceState(null,"",`#decision=${encodeURIComponent(id)}`);
     if(!wasOpen)dom["decisions-panel"].scrollIntoView({block:"start",behavior:"smooth"});
     try{const response=await api(`/api/architecture/decisions/${encodeURIComponent(id)}`),listed=data.decisions.find(item=>item.id===id);state.detail={...response.decision,author:listed?.author,owner:listed?.owner};renderDecisionDetail();}catch(error){notice(error.message);}
   }
