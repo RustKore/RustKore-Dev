@@ -40,7 +40,7 @@ jobs:
       - if: steps.playwright-cache.outputs.cache-hit == 'true'
         run: |
           if ! compgen -G ~/.cache/playwright-apt/'*.deb' > /dev/null ||
-            ! sudo apt-get install -y --no-download --no-install-recommends ~/.cache/playwright-apt/*.deb; then
+            ! sudo dpkg -i --auto-deconfigure ~/.cache/playwright-apt/*.deb; then
             npx playwright install-deps chromium
           fi
           npx playwright install chromium
