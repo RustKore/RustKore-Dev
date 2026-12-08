@@ -2449,7 +2449,7 @@ export default {
 		await env.rustkore_db.prepare("DELETE FROM discord_link_flows WHERE expires_at<=unixepoch()").run();
 		if (env.DISCORD_EVENT_DELIVERY_ENABLED === "true") {
 			await enqueueExpiredTaskEvents(env.rustkore_db, true);
-			const { results } = await processDiscordEventBatch(env.rustkore_db, env);
+			const { results } = await processDiscordEventBatch(env.rustkore_db, env, { d1QueriesAlreadyUsed: 2 });
 			for (const result of results) if (result.processed && result.reason !== "published") console.log(JSON.stringify({ event: "discord.outbox", outcome: result.reason }));
 		}
 	},

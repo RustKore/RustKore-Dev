@@ -4461,11 +4461,16 @@ describe("Discord transactional task outbox", () => {
 		expect(first.results.map((result) => result.reason)).toEqual(["published", "published", "published"]);
 		expect(creates).toBe(3);
 		expect(first.restCalls).toBeLessThanOrEqual(48);
+		expect(first.d1Queries).toBeGreaterThan(0);
+		expect(first.d1Queries).toBeLessThanOrEqual(50);
 		expect((await statuses()).filter((status) => status === "published")).toHaveLength(3);
 
 		const tight = await processDiscordEventBatch(db, env, { restCallBudget: 11 });
 		expect(tight.results).toEqual([]);
 		expect(tight.restCalls).toBe(0);
+		const d1Tight = await processDiscordEventBatch(db, env, { d1QueryBudget: 50, d1QueriesAlreadyUsed: 31 });
+		expect(d1Tight.results).toEqual([]);
+		expect(d1Tight.d1Queries).toBe(31);
 
 		const second = await processDiscordEventBatch(db, env);
 		expect(second.results.map((result) => result.reason)).toEqual(["published", "empty"]);

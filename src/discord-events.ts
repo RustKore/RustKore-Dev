@@ -42,6 +42,11 @@ const MAX_RECONCILED_MESSAGES = 100;
 const MAX_EVENTS_PER_RUN = 10;
 const REST_CALL_BUDGET_PER_RUN = 48;
 const RUN_WALL_BUDGET_MS = 60_000;
+// D1 allows 50 queries per invocation on Workers Free (a batch counts as one). The scheduled run
+// spends 2 before delivering. The costliest delivery path in the test suite (legacy topic upgrade)
+// uses 18, so another delivery only starts while D1_QUERIES_PER_DELIVERY queries remain.
+const D1_QUERY_BUDGET_PER_RUN = 50;
+const D1_QUERIES_PER_DELIVERY = 20;
 const permissions = { VIEW_CHANNEL: 1n << 10n, SEND_MESSAGES: 1n << 11n, EMBED_LINKS: 1n << 14n, READ_MESSAGE_HISTORY: 1n << 16n, SEND_MESSAGES_IN_THREADS: 1n << 38n };
 const requiredPermissions = Object.values(permissions).reduce((all, permission) => all | permission, 0n);
 const REQUIRE_TAG_FLAG = 1 << 4;
@@ -462,7 +467,24 @@ function upstreamFailure(error: unknown, writeMayHaveBeenSent: boolean, priorRec
 	return { status: code === "storage" ? writeMayHaveBeenSent || priorReconciliationRequired ? "uncertain" as const : "pending" as const : "blocked" as const, code, reconcileRequired: writeMayHaveBeenSent || priorReconciliationRequired };
 }
 
-type DeliveryUsage = { restCalls: number };
+type DeliveryUsage = { restCalls: number; d1Queries: number };
+const rawStatement = Symbol("rawStatement");
+function countingDatabase(db: Database, usage: DeliveryUsage): Database {
+	const wrap = (statement: D1PreparedStatement): D1PreparedStatement => new Proxy(statement, { get(target, property) {
+		if (property === rawStatement) return target;
+		if (property === "bind") return (...values: unknown[]) => wrap(target.bind(...values));
+		const value = Reflect.get(target, property, target);
+		if (typeof value !== "function") return value;
+		if (property === "run" || property === "first" || property === "all" || property === "raw") return (...args: unknown[]) => { usage.d1Queries++; return value.apply(target, args); };
+		return value.bind(target);
+	} });
+	return new Proxy(db, { get(target, property) {
+		if (property === "prepare") return (query: string) => wrap(target.prepare(query));
+		if (property === "batch") return (statements: D1PreparedStatement[]) => { usage.d1Queries++; return target.batch(statements.map((statement) => (statement as any)[rawStatement] ?? statement)); };
+		const value = Reflect.get(target, property, target);
+		return typeof value === "function" ? value.bind(target) : value;
+	} });
+}
 export async function processOneDiscordEvent(db: Database, env: EventEnv, usage?: DeliveryUsage) {
 	if (env.DISCORD_EVENT_DELIVERY_ENABLED !== "true") return { processed: false, reason: "disabled" };
 	if (!validSnowflake(env.DISCORD_TASKS_FORUM_CHANNEL_ID)) return { processed: false, reason: "configuration" };
@@ -653,19 +675,20 @@ export async function processOneDiscordEvent(db: Database, env: EventEnv, usage?
 
 /**
  * Delivers up to MAX_EVENTS_PER_RUN events in one scheduled run, one at a time and in claim order.
- * It stops early when the queue is empty, when the next delivery could exceed the run's REST call
- * or wall-time budget, or when an outcome points at a shared problem (rate limit, Discord or storage
+ * It stops early when the queue is empty, when the next delivery could exceed the run's REST call,
+ * D1 query or wall-time budget, or when an outcome points at a shared problem (rate limit, Discord or storage
  * failure, configuration) so a failing upstream is not hit again for every queued event.
  */
-export async function processDiscordEventBatch(db: Database, env: EventEnv, options: { maxEvents?: number; restCallBudget?: number; wallBudgetMs?: number } = {}) {
-	const maxEvents = options.maxEvents ?? MAX_EVENTS_PER_RUN, restCallBudget = options.restCallBudget ?? REST_CALL_BUDGET_PER_RUN;
+export async function processDiscordEventBatch(db: Database, env: EventEnv, options: { maxEvents?: number; restCallBudget?: number; d1QueryBudget?: number; d1QueriesAlreadyUsed?: number; wallBudgetMs?: number } = {}) {
+	const maxEvents = options.maxEvents ?? MAX_EVENTS_PER_RUN, restCallBudget = options.restCallBudget ?? REST_CALL_BUDGET_PER_RUN, d1QueryBudget = options.d1QueryBudget ?? D1_QUERY_BUDGET_PER_RUN;
 	const deadline = performance.now() + (options.wallBudgetMs ?? RUN_WALL_BUDGET_MS);
-	const usage: DeliveryUsage = { restCalls: 0 };
+	const usage: DeliveryUsage = { restCalls: 0, d1Queries: options.d1QueriesAlreadyUsed ?? 0 };
+	const countedDb = countingDatabase(db, usage);
 	const results: Array<{ processed: boolean; reason: string }> = [];
-	while (results.length < maxEvents && restCallBudget - usage.restCalls >= MAX_REST_CALLS_PER_DELIVERY && deadline - performance.now() >= DELIVERY_WALL_BUDGET_MS) {
-		const result = await processOneDiscordEvent(db, env, usage);
+	while (results.length < maxEvents && restCallBudget - usage.restCalls >= MAX_REST_CALLS_PER_DELIVERY && d1QueryBudget - usage.d1Queries >= D1_QUERIES_PER_DELIVERY && deadline - performance.now() >= DELIVERY_WALL_BUDGET_MS) {
+		const result = await processOneDiscordEvent(countedDb, env, usage);
 		results.push(result);
 		if (!result.processed || safeCodes.has(result.reason) || result.reason.startsWith("budget_exhausted")) break;
 	}
-	return { results, restCalls: usage.restCalls };
+	return { results, restCalls: usage.restCalls, d1Queries: usage.d1Queries };
 }
