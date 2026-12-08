@@ -350,6 +350,12 @@ async function reconcileForumTopic(client: DiscordClient, row: ClaimedEvent, for
 }
 
 async function upgradeRecoveredTopic(db: Database, client: DiscordClient, row: ClaimedEvent, snapshot: TaskSnapshot, thread: ForumThread, message: ForumMessage, botId: string) {
+	if (thread.thread_metadata?.archived) {
+		if (thread.thread_metadata.locked || !await taskEventIsStillPublic(db,row)) throw new Error("destination_mismatch");
+		await assertLease(db,row);
+		thread = await client.patch<ForumThread>(`/channels/${thread.id}`,{archived:false});
+		if (thread.id !== message.channel_id || thread.guild_id !== GUILD_ID || thread.thread_metadata?.archived !== false || thread.thread_metadata.locked) throw new Error("invalid_response");
+	}
 	const desiredName = topicNameFor(row,snapshot.title);
 	if (thread.name !== desiredName) {
 		if (!await taskEventIsStillPublic(db,row)) throw new Error("destination_mismatch");

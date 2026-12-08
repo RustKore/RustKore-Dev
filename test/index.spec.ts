@@ -4595,6 +4595,38 @@ describe("Discord transactional task outbox", () => {
 		expect((await db.prepare("SELECT thread_id AS threadId,source_activity_id AS sourceActivityId FROM discord_entity_links WHERE entity_id=?").bind(taskId).first<any>())).toEqual({threadId,sourceActivityId:event.sourceActivityId});
 	});
 
+	it("reopens an archived uncertain M3.1 topic before upgrading its legacy name and starter", async () => {
+		const created=await createTask(true,`Archived legacy topic ${crypto.randomUUID()}`),taskId=created.body.id,event=await eventFor(taskId),threadId=nextId();
+		const legacyMarker=`rk:t:${taskId}:${event.sourceActivityId}`;
+		let thread:any={id:threadId,guild_id:guildId,parent_id:forumId,type:11,name:`Task ${taskId.slice(0,8)} ${legacyMarker}`,owner_id:botId,thread_metadata:{archived:true,locked:false,archive_timestamp:new Date().toISOString()}},
+			starter:any={id:threadId,channel_id:threadId,author:{id:botId},content:`A new RustKore task is available to discuss: https://rustkore.dev/#task/${encodeURIComponent(taskId)}\n${legacyMarker}`};
+		await db.prepare("UPDATE discord_event_outbox SET status='uncertain',reconcile_required=1,attempts=1 WHERE id=?").bind(event.id).run();
+		const writes:string[]=[];
+		const api=baseDiscordApi({
+			archivedPages:[{threads:[thread],has_more:false}],
+			extra:async(request,url)=>{
+				if(url.pathname===`/api/v10/channels/${threadId}`&&request.method==="PATCH"){
+					const body=await request.json<any>();
+					if(thread.thread_metadata.archived&&body.archived!==false)return response({error:"archived thread is read only"},400);
+					writes.push(body.archived===false?"reopen":"rename");
+					thread={...thread,...body,thread_metadata:{...thread.thread_metadata,archived:body.archived===false?false:thread.thread_metadata.archived}};
+					return response(thread);
+				}
+				if(url.pathname===`/api/v10/channels/${threadId}/messages/${threadId}`&&request.method==="PATCH"){
+					if(thread.thread_metadata.archived)return response({error:"archived thread is read only"},400);
+					writes.push("starter");starter={...starter,...await request.json<any>()};return response(starter);
+				}
+				return null;
+			},onMessageRead:async()=>response(starter),
+		},event);
+		expect((await run({discord_api:api},taskId)).reason).toBe("published");
+		expect(writes).toEqual(["reopen","rename","starter"]);
+		expect(thread.thread_metadata.archived).toBe(false);
+		expect(thread.name).toContain(`rk-task:${taskId}`);
+		expect(starter.content).toBe("");
+		expect((await db.prepare("SELECT thread_id AS threadId FROM discord_entity_links WHERE entity_id=?").bind(taskId).first<any>()).threadId).toBe(threadId);
+	});
+
 	it("does not recover an uncertain legacy topic whose starter was not authored by the configured bot", async () => {
 		const created=await createTask(true,`Foreign legacy starter ${crypto.randomUUID()}`),taskId=created.body.id,event=await eventFor(taskId),threadId=nextId();
 		const legacyMarker=`rk:t:${taskId}:${event.sourceActivityId}`,thread={id:threadId,guild_id:guildId,parent_id:forumId,type:11,name:`Task ${taskId.slice(0,8)} ${legacyMarker}`,owner_id:botId,thread_metadata:{archived:false,locked:false}};
