@@ -1,7 +1,7 @@
 import { applyD1Migrations, env } from "cloudflare:test";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import worker from "../src/index";
-import { enqueueExpiredTaskEvents, processOneDiscordEvent, taskEventOutboxStatement, taskEventsForReleasedLeaseStatement } from "../src/discord-events";
+import { enqueueExpiredTaskEvents, processDiscordEventBatch, processOneDiscordEvent, taskEventOutboxStatement, taskEventsForReleasedLeaseStatement } from "../src/discord-events";
 import { buildPrivacyInventory, inspectPrivacyQueryPlans, validatePrivacyCoverage } from "../src/privacy";
 import { applyPrivacyTreatment, buildPrivacyTreatmentPlan, validatePrivacyTreatmentCoverage, verifyPrivacyTreatment } from "../src/privacy-treatment";
 import initialMigration from "../migrations/0001_initial.sql?raw";
@@ -4468,6 +4468,50 @@ describe("Discord transactional task outbox", () => {
 		expect((await buildPrivacyTreatmentPlan(db, owner)).protectedCategories).toContain("discord-publications");
 		await run({ discord_api: { async fetch() { throw new Error("published event must not call Discord again"); } } }, created.body.id);
 		expect(creates).toBe(1);
+	});
+
+	it("delivers several queued events in one scheduled run and stops on a rate limit", async () => {
+		await db.prepare("UPDATE discord_event_outbox SET status='blocked',last_error_code='upstream_uncertain' WHERE status IN ('pending','uncertain')").run();
+		const taskIds: string[] = [];
+		for (let index = 0; index < 4; index++) taskIds.push((await createTask(true, `Batch delivery ${index} ${crypto.randomUUID()}`)).body.id);
+		let creates = 0, rateLimitCreates = false;
+		const api = baseDiscordApi({ extra: async (request, url) => {
+			if (url.pathname !== `/api/v10/channels/${forumId}/threads` || request.method !== "POST") return null;
+			if (rateLimitCreates) return response({ message: "rate limited", retry_after: 5, global: false }, 429, { "retry-after": "5" });
+			creates++;
+			const body = await request.json<any>(), threadId = nextId();
+			return response({ id: threadId, guild_id: guildId, parent_id: forumId, type: 11, name: body.name, owner_id: botId, thread_metadata: { archived: false, locked: false }, message: { id: threadId, channel_id: threadId, author: { id: botId }, embeds: body.message.embeds } });
+		} });
+		const env = { ...runtimeEnv, DISCORD_EVENT_DELIVERY_ENABLED: "true", DISCORD_BOT_TOKEN: "synthetic-bot-secret", DISCORD_APPLICATION_ID: botId, DISCORD_TASKS_FORUM_CHANNEL_ID: forumId, discord_api: api } as any;
+		const statuses = async () => (await Promise.all(taskIds.map((id) => db.prepare("SELECT status FROM discord_event_outbox WHERE entity_id=?").bind(id).first<any>()))).map((row) => row.status);
+
+		const capped = await processDiscordEventBatch(db, env, { maxEvents: 1 });
+		expect(capped.results.map((result) => result.reason)).toEqual(["published"]);
+		const first = await processDiscordEventBatch(db, env);
+		// The D1 reservation (30 of 50 queries) admits two ordinary deliveries per Workers Free run.
+		expect(first.results.map((result) => result.reason)).toEqual(["published", "published"]);
+		expect(creates).toBe(3);
+		expect(first.restCalls).toBeLessThanOrEqual(48);
+		expect(first.d1Queries).toBeGreaterThan(0);
+		expect(first.d1Queries).toBeLessThanOrEqual(50);
+		expect((await statuses()).filter((status) => status === "published")).toHaveLength(3);
+
+		const tight = await processDiscordEventBatch(db, env, { restCallBudget: 11 });
+		expect(tight.results).toEqual([]);
+		expect(tight.restCalls).toBe(0);
+		const d1Tight = await processDiscordEventBatch(db, env, { d1QueryBudget: 50, d1QueriesAlreadyUsed: 21 });
+		expect(d1Tight.results).toEqual([]);
+		expect(d1Tight.d1Queries).toBe(21);
+
+		const second = await processDiscordEventBatch(db, env, { d1QueryBudget: 1000 });
+		expect(second.results.map((result) => result.reason)).toEqual(["published", "empty"]);
+		expect(await statuses()).toEqual(["published", "published", "published", "published"]);
+
+		for (let index = 0; index < 2; index++) await createTask(true, `Batch rate limit ${index} ${crypto.randomUUID()}`);
+		rateLimitCreates = true;
+		const limited = await processDiscordEventBatch(db, env);
+		expect(limited.results.map((result) => result.reason)).toEqual(["rate_limited"]);
+		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM discord_event_outbox WHERE status='pending'").first<any>()).count)).toBe(2);
 	});
 
 	it("queues task edits, reservation transitions, submission, and review from their real application flows while excluding heartbeats", async () => {
