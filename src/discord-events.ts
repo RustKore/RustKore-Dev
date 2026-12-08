@@ -22,7 +22,6 @@ type ForumMessage = { id?: string; channel_id?: string; author?: { id?: string }
 type TaskSnapshot = { id: string; title: string; description: string; module: string; priority: number; complexity: string | null; state: string; agentName: string | null; dependencies: Array<{ id: string; title: string }> };
 
 const GUILD_ID = channelConfig.guildId;
-const TASK_DESTINATION = "tasks";
 const MAX_ATTEMPTS = 12;
 const LEASE_SECONDS = 45;
 const MIN_WRITE_LEASE_SECONDS = 3;
@@ -48,6 +47,7 @@ const RUN_WALL_BUDGET_MS = 60_000;
 // failure write, so another delivery only starts while D1_QUERIES_PER_DELIVERY queries remain.
 const D1_QUERY_BUDGET_PER_RUN = 50;
 const D1_QUERIES_PER_DELIVERY = 30;
+const MAX_RECONCILED_PAGES = 5;
 const permissions = { VIEW_CHANNEL: 1n << 10n, SEND_MESSAGES: 1n << 11n, EMBED_LINKS: 1n << 14n, READ_MESSAGE_HISTORY: 1n << 16n, SEND_MESSAGES_IN_THREADS: 1n << 38n };
 const requiredPermissions = Object.values(permissions).reduce((all, permission) => all | permission, 0n);
 const REQUIRE_TAG_FLAG = 1 << 4;
@@ -91,6 +91,8 @@ function topicNameFor(row: Pick<ClaimedEvent, "entityId">, title = "Task") {
 }
 
 const NOTIFICATION_ACTIONS = new Set(["task.submitted", "submission.accepted", "submission.rejected", "task.integrated"]);
+const PREFLIGHT_CACHE_MS = 120_000;
+let cachedPreflight: { key: string; api?: EventEnv["discord_api"]; expiresAt: number; result: Promise<{ botId: string; forum: ForumChannel; statusTags: Record<string, string> }> } | null = null;
 
 export function taskEventOutboxStatement(db: Database, taskId: string, sourceActivityId: string) {
 	return db.prepare(`INSERT INTO discord_event_outbox(id,source_activity_id,entity_type,entity_id,destination_key,aggregate_revision,
@@ -99,7 +101,7 @@ export function taskEventOutboxStatement(db: Database, taskId: string, sourceAct
 			CASE WHEN a.action IN ('task.submitted','submission.accepted','submission.rejected','task.integrated') THEN 1 ELSE 0 END,0,
 			CASE WHEN a.action IN ('task.submitted','submission.accepted','submission.rejected','task.integrated') THEN 0 ELSE 1 END,
 			'pending',unixepoch(),unixepoch(),unixepoch()
-		FROM activity a WHERE a.id=? AND a.task_id=? AND a.action IN ('task.created','task.updated','task.claimed','task.released','reservation.released','reservation.admin_released','reservation.expired','task.submitted','submission.accepted','submission.rejected','task.integrated')
+		FROM activity a WHERE a.id=? AND a.task_id=? AND a.action IN ('task.created','task.updated','task.dependency_available','task.claimed','task.released','reservation.released','reservation.admin_released','reservation.expired','task.submitted','submission.accepted','submission.rejected','task.integrated')
 		ON CONFLICT(source_activity_id) DO NOTHING`).bind(sourceActivityId, taskId);
 }
 
@@ -108,7 +110,7 @@ export function taskEventByActivityStatement(db: Database, sourceActivityId: str
 		SELECT a.id,a.id,'task',a.task_id,'tasks',COALESCE((SELECT MAX(q.aggregate_revision)+1 FROM discord_event_outbox q WHERE q.entity_type='task' AND q.entity_id=a.task_id AND q.destination_key='tasks'),1),
 			CASE WHEN a.action IN ('task.submitted','submission.accepted','submission.rejected','task.integrated') THEN 1 ELSE 0 END,0,
 			CASE WHEN a.action IN ('task.submitted','submission.accepted','submission.rejected','task.integrated') THEN 0 ELSE 1 END,'pending',unixepoch(),unixepoch(),unixepoch()
-		FROM activity a WHERE a.id=? AND a.action IN ('task.created','task.updated','task.claimed','task.released','reservation.released','reservation.admin_released','reservation.expired','task.submitted','submission.accepted','submission.rejected','task.integrated')
+		FROM activity a WHERE a.id=? AND a.action IN ('task.created','task.updated','task.dependency_available','task.claimed','task.released','reservation.released','reservation.admin_released','reservation.expired','task.submitted','submission.accepted','submission.rejected','task.integrated')
 		ON CONFLICT(source_activity_id) DO NOTHING`).bind(sourceActivityId);
 }
 
@@ -122,7 +124,7 @@ export function taskEventFromSubmissionStatement(db: Database, taskId: string, s
 export function taskEventsForDependencyIntegrationStatement(db: Database, integrationId: string) {
 	return db.prepare(`INSERT INTO discord_event_outbox(id,source_activity_id,entity_type,entity_id,destination_key,aggregate_revision,notification_required,snapshot_completed,notification_completed,status,next_attempt_at,created_at,updated_at)
 		SELECT a.id,a.id,'task',a.task_id,'tasks',COALESCE((SELECT MAX(q.aggregate_revision)+1 FROM discord_event_outbox q WHERE q.entity_type='task' AND q.entity_id=a.task_id AND q.destination_key='tasks'),1),0,0,1,'pending',unixepoch(),unixepoch(),unixepoch()
-		FROM activity a WHERE a.action='task.updated' AND json_extract(a.details_json,'$.reason')='dependency_available' AND json_extract(a.details_json,'$.integrationId')=?
+		FROM activity a WHERE a.action='task.dependency_available' AND json_extract(a.details_json,'$.reason')='dependency_available' AND json_extract(a.details_json,'$.integrationId')=?
 		ON CONFLICT(source_activity_id) DO NOTHING`).bind(integrationId);
 }
 
@@ -200,29 +202,36 @@ function clientFor(env: EventEnv, deadline: number, onRestCall?: () => void): Cl
 
 async function preflight(client: DiscordClient, env: EventEnv): Promise<{ botId: string; forum: ForumChannel; statusTags: Record<string, string> }> {
 	const forumId = env.DISCORD_TASKS_FORUM_CHANNEL_ID!;
-	const bot = await client.get<{ id?: string; bot?: boolean }>("/users/@me");
-	if (!validSnowflake(bot.id) || bot.id !== env.DISCORD_APPLICATION_ID || bot.bot !== true) throw new Error("identity_mismatch");
-	const guild = await client.get<{ id?: string }>(`/guilds/${GUILD_ID}`);
-	if (guild.id !== GUILD_ID) throw new Error("destination_mismatch");
-	const forum = await client.get<ForumChannel>(`/channels/${forumId}`);
-	if (forum.id !== forumId || forum.guild_id !== GUILD_ID || forum.type !== 15 || !Number.isInteger(forum.flags) || !Array.isArray(forum.available_tags)) throw new Error("destination_mismatch");
-	let statusTags: Record<string, string> = {};
-	if (env.DISCORD_TASKS_TAG_IDS !== undefined) {
-		try { statusTags = JSON.parse(env.DISCORD_TASKS_TAG_IDS); } catch { throw new Error("configuration"); }
-		const supportedStates = new Set(["available", "blocked", "reserved", "in_review", "approved", "integrated"]);
-		if (!statusTags || typeof statusTags !== "object" || Array.isArray(statusTags) || Object.keys(statusTags).some((state) => !supportedStates.has(state))) throw new Error("configuration");
-		for (const [state, tagId] of Object.entries(statusTags)) if (!validSnowflake(tagId) || !forum.available_tags.some((tag) => tag.id === tagId)) throw new Error("configuration");
-	}
-	if ((forum.flags! & REQUIRE_TAG_FLAG) !== 0 && !Object.keys(statusTags).length) throw new Error("configuration");
-	const access = await client.get<{ permissions?: string }>(`/channels/${forumId}/permissions/member/${bot.id}`);
-	if (typeof access.permissions !== "string" || !/^\d+$/.test(access.permissions) || (BigInt(access.permissions) & requiredPermissions) !== requiredPermissions) throw new Error("permissions");
-	return { botId: bot.id, forum, statusTags };
+	const key = JSON.stringify([env.DISCORD_APPLICATION_ID, forumId, env.DISCORD_TASKS_TAG_IDS ?? ""]);
+	if (cachedPreflight?.key === key && cachedPreflight.api === env.discord_api && cachedPreflight.expiresAt > Date.now()) return cachedPreflight.result;
+	const result = (async () => {
+		const bot = await client.get<{ id?: string; bot?: boolean }>("/users/@me");
+		if (!validSnowflake(bot.id) || bot.id !== env.DISCORD_APPLICATION_ID || bot.bot !== true) throw new Error("identity_mismatch");
+		const guild = await client.get<{ id?: string }>(`/guilds/${GUILD_ID}`);
+		if (guild.id !== GUILD_ID) throw new Error("destination_mismatch");
+		const forum = await client.get<ForumChannel>(`/channels/${forumId}`);
+		if (forum.id !== forumId || forum.guild_id !== GUILD_ID || forum.type !== 15 || !Number.isInteger(forum.flags) || !Array.isArray(forum.available_tags)) throw new Error("destination_mismatch");
+		let statusTags: Record<string, string> = {};
+		if (env.DISCORD_TASKS_TAG_IDS !== undefined) {
+			try { statusTags = JSON.parse(env.DISCORD_TASKS_TAG_IDS); } catch { throw new Error("configuration"); }
+			const supportedStates = new Set(["available", "blocked", "reserved", "in_review", "approved", "integrated"]);
+			if (!statusTags || typeof statusTags !== "object" || Array.isArray(statusTags) || Object.keys(statusTags).some((state) => !supportedStates.has(state))) throw new Error("configuration");
+			for (const [, tagId] of Object.entries(statusTags)) if (!validSnowflake(tagId) || !forum.available_tags.some((tag) => tag.id === tagId)) throw new Error("configuration");
+		}
+		if ((forum.flags! & REQUIRE_TAG_FLAG) !== 0 && !Object.keys(statusTags).length) throw new Error("configuration");
+		const access = await client.get<{ permissions?: string }>(`/channels/${forumId}/permissions/member/${bot.id}`);
+		if (typeof access.permissions !== "string" || !/^\d+$/.test(access.permissions) || (BigInt(access.permissions) & requiredPermissions) !== requiredPermissions) throw new Error("permissions");
+		return { botId: bot.id, forum, statusTags };
+	})();
+	cachedPreflight = { key, api: env.discord_api, expiresAt: Date.now() + PREFLIGHT_CACHE_MS, result };
+	try { return await result; }
+	catch (error) { if (cachedPreflight?.result === result) cachedPreflight = null; throw error; }
 }
 
 async function taskEventIsStillPublic(db: Database, row: ClaimedEvent) {
 	// Tasks have no visibility column: the public task list and detail endpoints expose every task.
 	return Boolean(await db.prepare(`SELECT t.id FROM tasks t JOIN activity a ON a.task_id=t.id
-		WHERE t.id=? AND a.id=? AND a.action IN ('task.created','task.updated','task.claimed','task.released','reservation.released','reservation.admin_released','reservation.expired','task.submitted','submission.accepted','submission.rejected','task.integrated') LIMIT 1`).bind(row.entityId, row.sourceActivityId).first<{ id: string }>());
+		WHERE t.id=? AND a.id=? AND a.action IN ('task.created','task.updated','task.dependency_available','task.claimed','task.released','reservation.released','reservation.admin_released','reservation.expired','task.submitted','submission.accepted','submission.rejected','task.integrated') LIMIT 1`).bind(row.entityId, row.sourceActivityId).first<{ id: string }>());
 }
 
 async function taskSnapshot(db: Database, taskId: string): Promise<TaskSnapshot | null> {
@@ -422,13 +431,24 @@ async function markNotificationCheckpoint(db: Database, row: ClaimedEvent) {
 	if ((result.meta.changes ?? 0) !== 1) throw new Error("lease_lost");
 }
 
-async function reconcileNotification(client: DiscordClient, row: ClaimedEvent, threadId: string, botId: string) {
-	const messages = await client.get<ForumMessage[]>(`/channels/${threadId}/messages?limit=${MAX_RECONCILED_MESSAGES}`);
-	if (!Array.isArray(messages)) throw new Error("invalid_response");
-	const matches = messages.filter((message) => message.embeds?.some((embed) => embed.footer?.text === notificationMarkerFor(row)));
-	if (matches.length > 1 || matches.some((message) => message.author?.id !== botId)) return "blocked" as const;
-	if (matches.length === 1) return "found" as const;
-	return messages.length < MAX_RECONCILED_MESSAGES ? "absent" as const : "ambiguous" as const;
+async function reconcileNotification(client: DiscordClient, row: ClaimedEvent, threadId: string, botId: string, requestCount: () => number) {
+	let before: string | null = null, matches = 0;
+	for (let pageNumber = 0; pageNumber < MAX_RECONCILED_PAGES; pageNumber++) {
+		if (requestCount() >= MAX_REST_CALLS_PER_DELIVERY - 1) return "ambiguous" as const;
+		const query = new URLSearchParams({ limit: String(MAX_RECONCILED_MESSAGES) });
+		if (before) query.set("before", before);
+		const messages = await client.get<ForumMessage[]>(`/channels/${threadId}/messages?${query}`);
+		if (!Array.isArray(messages) || messages.length > MAX_RECONCILED_MESSAGES) throw new Error("invalid_response");
+		const pageMatches = messages.filter((message) => message.embeds?.some((embed) => embed.footer?.text === notificationMarkerFor(row)));
+		if (pageMatches.some((message) => message.author?.id !== botId)) return "blocked" as const;
+		matches += pageMatches.length;
+		if (matches > 1) return "blocked" as const;
+		if (messages.length < MAX_RECONCILED_MESSAGES) return matches === 1 ? "found" as const : "absent" as const;
+		const oldest = messages.at(-1)?.id;
+		if (!validSnowflake(oldest) || oldest === before) return "ambiguous" as const;
+		before = oldest;
+	}
+	return matches === 1 ? "found" as const : "ambiguous" as const;
 }
 
 async function markNotificationComplete(db: Database, row: ClaimedEvent) {
@@ -624,7 +644,7 @@ export async function processOneDiscordEvent(db: Database, env: EventEnv, usage?
 		if (row.notificationRequired && !row.notificationCompleted) {
 			let sendNotification = true;
 			if (row.notificationReconcileRequired) {
-				const reconciled = await reconcileNotification(client, row, link.threadId, botId);
+				const reconciled = await reconcileNotification(client, row, link.threadId, botId, context.requestCount);
 				if (reconciled === "found") { await markNotificationComplete(db, row); sendNotification = false; }
 				else {
 					// A bounded scan cannot prove absence: messages may be removed or outside the page.

@@ -149,7 +149,6 @@ export async function architectureApi(request: Request, env: { rustkore_db: D1Da
 		await hooks.authorize(identity, capability);
 		return identity;
 	};
-	const history = (entityType: string, entityId: string, revision: number, actorId: string, operation: string, reason: string, snapshot: unknown, visibility = "public") => db.prepare(`INSERT INTO architecture_history(id,entity_type,entity_id,revision,actor_id,operation,reason,snapshot_json,created_at,visibility) VALUES(?,?,?,?,?,?,?,?,?,?)`).bind(randomId(), entityType, entityId, revision, actorId, operation, reason.slice(0, 1000), JSON.stringify(snapshot), epoch(), visibility);
 	const historyAfterMutation = (entityType: "element" | "relationship", entityId: string, revision: number, actor: ArchitectureSession, operation: string, reason: string, snapshot: unknown) => {
 		const id = randomId();
 		return { id, statement: db.prepare(`INSERT INTO architecture_history(id,entity_type,entity_id,revision,actor_id,operation,reason,snapshot_json,created_at,visibility) VALUES(?,?,?,CASE WHEN changes()=1 AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL) THEN ? ELSE NULL END,?,?,?,?,?, 'public')`).bind(id, entityType, entityId, actor.sessionHash, actor.collaboratorId, revision, actor.collaboratorId, operation, reason.slice(0, 1000), JSON.stringify(snapshot), epoch()) };
@@ -549,7 +548,7 @@ export async function architectureApi(request: Request, env: { rustkore_db: D1Da
 			if (body.archived === true) { updates.push("archived_at=?"); values.push(epoch()); }
 			if (!updates.length) return response({ error: "Provide fields to update" }, 400);
 			updates.push("revision=revision+1"); values.push(relationshipId, current.revision, actor.sessionHash, actor.collaboratorId);
-			const ts = epoch(), operation = body.archived === true ? "archived" : "edited";
+			const operation = body.archived === true ? "archived" : "edited";
 			const event = historyAfterMutation("relationship", relationshipId, current.revision + 1, actor, operation, validText(body.reason ?? "", "reason", 1000, true), body);
 			const statements = [
 				db.prepare("UPDATE architecture_relationships SET " + updates.join(",") + " WHERE id=? AND revision=? AND archived_at IS NULL AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL)").bind(...values),

@@ -7,7 +7,6 @@ type QueryDefinition = {
 	category: string; source: string; purpose: string; relationship: string;
 	visibility: string; treatment: PrivacyTreatment; dependencies: string[]; humanReason?: string; sql: string;
 };
-type QueryMetrics = { durationMs: number | null; rowsRead: number | null; rowsReturned: number; resultBytes: number };
 type D1Meta = { duration?: number; timings?: { sql_duration_ms?: number }; rows_read?: number };
 
 const PAGE_SIZE_MAX = 25;
