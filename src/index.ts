@@ -15,7 +15,7 @@ import { taskClaimEligibleSql, taskDashboardStateSql } from "./task-state.js";
 const DEFAULT_HEARTBEAT_SECONDS = 120;
 // Collaborator accounts younger than this many seconds may hold only NEW_ACCOUNT_RESERVATION_LIMIT
 // reservations at a time, so a batch of freshly created accounts cannot drain the queue.
-const NEW_ACCOUNT_WINDOW_SECONDS = 7 * 24 * 60 * 60;
+const NEW_ACCOUNT_WINDOW_SECONDS = 30 * 24 * 60 * 60;
 const NEW_ACCOUNT_RESERVATION_LIMIT = 1;
 const DEFAULT_LEASE_SECONDS = 600;
 const PUBLIC_TASK_ACTIVITY_ACTIONS = [

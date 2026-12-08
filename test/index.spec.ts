@@ -1004,7 +1004,7 @@ describe("RustKore coordinator and stateless MCP", () => {
 
 	it("operationally closes a synthetic account atomically while preserving linked identity and technical history", async () => {
 		const target = await credential("Operational closure target", "collaborator", "closure-agent"), targetSession = await createWebSession(target.collaboratorId), secondSession = await createWebSession(target.collaboratorId);
-		await db.prepare("UPDATE collaborators SET created_at=unixepoch()-864000 WHERE id=?").bind(target.collaboratorId).run();
+		await db.prepare("UPDATE collaborators SET created_at=unixepoch()-5184000 WHERE id=?").bind(target.collaboratorId).run();
 		const ownerId = (await db.prepare("SELECT id FROM collaborators WHERE github_user_id=99999").first<any>()).id, ownerSession = await createWebSession(ownerId);
 		const secondAgentId = crypto.randomUUID(), secondTokenId = crypto.randomUUID(), secondToken = `local-agent-token-${crypto.randomUUID()}`;
 		const secondTokenHash = [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(secondToken)))].map(byte => byte.toString(16).padStart(2, "0")).join("");
@@ -1108,7 +1108,7 @@ describe("RustKore coordinator and stateless MCP", () => {
 		await db.prepare("UPDATE tasks SET status='open',assignee_agent_id=NULL,lease_id=NULL,lease_until=NULL,lease_started_at=NULL,lease_max_until=NULL WHERE status='claimed'").run();
 		const first = await credential("Shared reservation owner", "collaborator", "shared-agent-1"), clients = [first];
 		// Accounts younger than the new-account window are capped at one reservation; this test covers the established-account limit.
-		await db.prepare("UPDATE collaborators SET created_at=unixepoch()-864000 WHERE id=?").bind(first.collaboratorId).run();
+		await db.prepare("UPDATE collaborators SET created_at=unixepoch()-5184000 WHERE id=?").bind(first.collaboratorId).run();
 		for (let i = 2; i <= 4; i++) {
 			const agentId = crypto.randomUUID(), tokenId = crypto.randomUUID(), raw = `local-agent-token-${crypto.randomUUID()}`, hashBytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(raw)), tokenHash = [...new Uint8Array(hashBytes)].map(byte => byte.toString(16).padStart(2, "0")).join("");
 			await db.batch([
