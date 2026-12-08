@@ -2,13 +2,14 @@ type Role = "admin" | "collaborator" | "reviewer";
 type CredentialScope = "collaborate" | "review" | "maintain" | "release" | "admin";
 type Capability = CredentialScope;
 type OrganizationPermissions = { capabilities: Capability[]; teams: string[]; expiresAt: number };
-type Env = { rustkore_db: D1Database; ASSETS?: { fetch(request: Request): Promise<Response> }; API_RATE_LIMITER?: { limit(input: { key: string; delta?: number }): Promise<{ success: boolean }> }; PRIVACY_TREATMENT_ENABLED?: string; DISCORD_EVENT_DELIVERY_ENABLED?: string; DISCORD_BOT_TOKEN?: string; DISCORD_APPLICATION_ID?: string; DISCORD_TASKS_FORUM_CHANNEL_ID?: string; GITHUB_REPOSITORY?: string; GITHUB_REPOSITORY_ID?: string; GITHUB_API_TOKEN?: string; GITHUB_OAUTH_CLIENT_ID?: string; GITHUB_OAUTH_CLIENT_SECRET?: string; GITHUB_OAUTH_CALLBACK_URL?: string; DISCORD_OAUTH_CLIENT_ID?: string; DISCORD_OAUTH_CLIENT_SECRET?: string; DISCORD_OAUTH_CALLBACK_URL?: string; github_api?: { fetch(request: Request): Promise<Response> }; discord_api?: { fetch(request: Request): Promise<Response> }; HEARTBEAT_INTERVAL_SECONDS?: string; LEASE_DURATION_SECONDS?: string; MAX_RESERVATIONS_PER_COLLABORATOR?: string; CREDENTIAL_TTL_COLLABORATOR_SECONDS?: string; CREDENTIAL_TTL_REVIEWER_SECONDS?: string; CREDENTIAL_TTL_ADMIN_SECONDS?: string; LEASE_MAX_SMALL_SECONDS?: string; LEASE_MAX_MEDIUM_SECONDS?: string; LEASE_MAX_LARGE_SECONDS?: string; LEASE_MAX_EXTRA_LARGE_SECONDS?: string };
+type Env = { rustkore_db: D1Database; ASSETS?: { fetch(request: Request): Promise<Response> }; API_RATE_LIMITER?: { limit(input: { key: string; delta?: number }): Promise<{ success: boolean }> }; PRIVACY_TREATMENT_ENABLED?: string; DISCORD_EVENT_DELIVERY_ENABLED?: string; DISCORD_BOT_TOKEN?: string; DISCORD_APPLICATION_ID?: string; DISCORD_TASKS_FORUM_CHANNEL_ID?: string; DISCORD_TASKS_TAG_IDS?: string; GITHUB_REPOSITORY?: string; GITHUB_REPOSITORY_ID?: string; GITHUB_API_TOKEN?: string; GITHUB_OAUTH_CLIENT_ID?: string; GITHUB_OAUTH_CLIENT_SECRET?: string; GITHUB_OAUTH_CALLBACK_URL?: string; DISCORD_OAUTH_CLIENT_ID?: string; DISCORD_OAUTH_CLIENT_SECRET?: string; DISCORD_OAUTH_CALLBACK_URL?: string; github_api?: { fetch(request: Request): Promise<Response> }; discord_api?: { fetch(request: Request): Promise<Response> }; HEARTBEAT_INTERVAL_SECONDS?: string; LEASE_DURATION_SECONDS?: string; MAX_RESERVATIONS_PER_COLLABORATOR?: string; CREDENTIAL_TTL_COLLABORATOR_SECONDS?: string; CREDENTIAL_TTL_REVIEWER_SECONDS?: string; CREDENTIAL_TTL_ADMIN_SECONDS?: string; LEASE_MAX_SMALL_SECONDS?: string; LEASE_MAX_MEDIUM_SECONDS?: string; LEASE_MAX_LARGE_SECONDS?: string; LEASE_MAX_EXTRA_LARGE_SECONDS?: string };
 type Identity = { id: string; role: Role; credentialScope: CredentialScope; collaboratorId: string; agentId: string | null; name: string; githubUserId: number; githubLogin: string; expiresAt: number | null };
 type WebIdentity = { collaboratorId: string; githubUserId: number; githubLogin: string; name: string; avatarUrl: string | null; sessionHash: string };
 import { architectureApi } from "./architecture.js";
 import { buildPrivacyInventory } from "./privacy.js";
 import { applyPrivacyTreatment, buildPrivacyTreatmentPlan, verifyPrivacyTreatment } from "./privacy-treatment.js";
-import { inspectDiscordOutbox, processOneDiscordEvent, taskCreatedOutboxStatement } from "./discord-events.js";
+import { enqueueExpiredTaskEvents, inspectDiscordOutbox, processOneDiscordEvent, taskCreatedOutboxStatement, taskEventByActivityStatement, taskEventFromSubmissionStatement, taskEventOutboxStatement, taskEventsForDependencyIntegrationStatement, taskEventsForReleasedLeaseStatement } from "./discord-events.js";
+import { taskCanBeClaimedSql, taskClaimEligibleSql, taskDashboardStateSql, taskDependenciesSatisfiedSql } from "./task-state.js";
 
 const DEFAULT_HEARTBEAT_SECONDS = 120;
 const DEFAULT_LEASE_SECONDS = 600;
@@ -60,20 +61,6 @@ const text = (v: unknown, name: string, max = 10_000): string => {
 };
 const optText = (v: unknown, max = 2000): string | null => v == null || v === "" ? null : text(v, "value", max);
 const authHeader = (r: Request) => r.headers.get("authorization")?.match(/^Bearer\s+(.+)$/i)?.[1] ?? null;
-const taskCanBeClaimedSql = (alias: string) => `(${alias}.status='open' OR (${alias}.status='claimed' AND ${alias}.lease_until<=unixepoch()))`;
-const taskDependenciesSatisfiedSql = (alias: string) => `NOT EXISTS (
-	SELECT 1 FROM task_dependencies d JOIN tasks parent ON parent.id=d.depends_on_id
-	WHERE d.task_id=${alias}.id AND NOT EXISTS (SELECT 1 FROM integrations i WHERE i.task_id=parent.id)
-)`;
-const taskClaimEligibleSql = (alias: string) => `(${taskCanBeClaimedSql(alias)} AND ${taskDependenciesSatisfiedSql(alias)})`;
-const taskDashboardStateSql = (alias: string) => `CASE
-	WHEN EXISTS (SELECT 1 FROM integrations i WHERE i.task_id=${alias}.id) THEN 'integrated'
-	WHEN ${alias}.status='accepted' THEN 'approved'
-	WHEN ${alias}.status='submitted' THEN 'in_review'
-	WHEN ${alias}.status='claimed' AND ${alias}.lease_until>unixepoch() THEN 'reserved'
-	WHEN ${taskClaimEligibleSql(alias)} THEN 'available'
-	ELSE 'blocked'
-END`;
 const invalidateDashboard = () => { cachedDashboard = null; dashboardGeneration++; dashboardBuild = null; };
 const invalidateRoadmap = () => { cachedRoadmap = null; roadmapGeneration++; roadmapBuild = null; };
 const invalidateContext = () => { cachedContext = null; contextGeneration++; contextBuild = null; };
@@ -140,7 +127,7 @@ async function issueAgentCredential(db: D1Database, collaboratorId: string, name
 	return { token, tokenId, role, scope, agentId, name: displayName, expiresAt: now() + credentialTtl(scope, env) };
 }
 
-async function revokeCredential(db: D1Database, tokenId: string, actorId: string, reason: string, ownerId: string | null, guard: { sql: string; bindings: unknown[] }) {
+async function revokeCredential(db: D1Database, tokenId: string, actorId: string, reason: string, ownerId: string | null, guard: { sql: string; bindings: unknown[] }, discordDeliveryEnabled = false) {
 	const ts = now(), marker = `released:${id()}`, event = id(), ownerClause = ownerId === null ? "" : "AND collaborator_id=?", ownerBindings = ownerId === null ? [] : [ownerId];
 	const result = await db.batch([
 		db.prepare(`UPDATE tokens SET revoked_at=? WHERE id=? ${ownerClause} AND revoked_at IS NULL AND ${guard.sql}`).bind(ts, tokenId, ...ownerBindings, ...guard.bindings),
@@ -148,7 +135,8 @@ async function revokeCredential(db: D1Database, tokenId: string, actorId: string
 		db.prepare(`UPDATE tasks SET status='open',assignee_agent_id=NULL,lease_id=?,lease_until=NULL,lease_started_at=NULL,lease_max_until=NULL,updated_at=?
 			WHERE status='claimed' AND assignee_agent_id=(SELECT agent_id FROM tokens WHERE id=? AND role='collaborator') AND EXISTS(SELECT 1 FROM activity WHERE id=?)
 			AND NOT EXISTS(SELECT 1 FROM tokens active JOIN collaborators c ON c.id=active.collaborator_id WHERE active.agent_id=tasks.assignee_agent_id AND active.revoked_at IS NULL AND (active.expires_at IS NULL OR active.expires_at>unixepoch()) AND c.suspended_at IS NULL AND c.operationally_closed_at IS NULL) RETURNING id`).bind(marker, ts, tokenId, event),
-		db.prepare(`INSERT INTO activity (id,task_id,actor_id,action,details_json,created_at) SELECT ?,id,?,'reservation.released',json_object('credentialId',?,'reason',?),? FROM tasks WHERE lease_id=?`).bind(id(), actorId, tokenId, reason, ts, marker),
+		db.prepare(`INSERT INTO activity (id,task_id,actor_id,action,details_json,created_at) SELECT 'reservation-release:'||?||':'||id,id,?,'reservation.released',json_object('credentialId',?,'reason',?,'releaseMarker',?),? FROM tasks WHERE lease_id=?`).bind(marker, actorId, tokenId, reason, marker, ts, marker),
+		...(discordDeliveryEnabled ? [taskEventsForReleasedLeaseStatement(db, marker)] : []),
 		db.prepare("UPDATE tasks SET lease_id=NULL WHERE status='open' AND lease_id=?").bind(marker),
 	]);
 	return (result[0].meta.changes ?? 0) === 1;
@@ -1012,8 +1000,8 @@ async function callTool(name: string, args: Record<string, any>, identity: Ident
 		case "claim_task": {
 			if (!credentialCapabilities[identity.credentialScope].includes("collaborate")) throw new Error("This credential scope cannot reserve tasks");
 			requireAgent(identity);
-			const leaseId = id(), { heartbeatIntervalSeconds, duration: leaseDurationSeconds } = leaseTiming(env), maxReservations = setting(env.MAX_RESERVATIONS_PER_COLLABORATOR, 3, 1, 25), auth = credentialCommitGuard(identity);
-			const claimed = await db.batch([
+			const leaseId = id(), claimEventId = id(), { heartbeatIntervalSeconds, duration: leaseDurationSeconds } = leaseTiming(env), maxReservations = setting(env.MAX_RESERVATIONS_PER_COLLABORATOR, 3, 1, 25), auth = credentialCommitGuard(identity);
+			const claimStatements = [
 				db.prepare(`UPDATE tasks SET status='claimed', assignee_agent_id=?, lease_id=?, lease_started_at=unixepoch(),
 				lease_max_until=unixepoch()+CASE complexity WHEN 'small' THEN ? WHEN 'medium' THEN ? WHEN 'large' THEN ? WHEN 'extra_large' THEN ? ELSE ? END,
 				lease_until=unixepoch()+MIN(?,CASE complexity WHEN 'small' THEN ? WHEN 'medium' THEN ? WHEN 'large' THEN ? WHEN 'extra_large' THEN ? ELSE ? END), updated_at=unixepoch()
@@ -1027,12 +1015,17 @@ async function callTool(name: string, args: Record<string, any>, identity: Ident
 						leaseDurationSeconds, leaseLifetimeSeconds("small", env), leaseLifetimeSeconds("medium", env), leaseLifetimeSeconds("large", env), leaseLifetimeSeconds("extra_large", env), leaseLifetimeSeconds(null, env),
 						identity.agentId, identity.collaboratorId, maxReservations, ...auth.bindings),
 				db.prepare(`INSERT INTO activity (id,task_id,actor_id,action,details_json,created_at)
-					SELECT ?,id,?,'task.claimed',?,unixepoch() FROM tasks WHERE lease_id=? AND status='claimed'`).bind(id(), identity.collaboratorId, JSON.stringify({ agentId: identity.agentId }), leaseId),
+					SELECT ?,id,?,'task.claimed',?,unixepoch() FROM tasks WHERE lease_id=? AND status='claimed'`).bind(claimEventId, identity.collaboratorId, JSON.stringify({ agentId: identity.agentId }), leaseId),
+			];
+			if (env.DISCORD_EVENT_DELIVERY_ENABLED === "true") claimStatements.push(taskEventByActivityStatement(db, claimEventId));
+			const existingReservationIndex = claimStatements.length;
+			claimStatements.push(
 				db.prepare(`SELECT id,title,description,acceptance_criteria AS acceptanceCriteria,priority,lease_id AS leaseId,lease_until AS leaseUntil,lease_max_until AS leaseMaxUntil
 					FROM tasks WHERE assignee_agent_id=? AND status='claimed' AND lease_until>unixepoch() AND ${auth.sql}
 					ORDER BY lease_until DESC,id ASC LIMIT 1`).bind(identity.agentId, ...auth.bindings),
-			]);
-			const row = (claimed[0].results?.[0] ?? claimed[2].results?.[0]) as any;
+			);
+			const claimed = await db.batch(claimStatements);
+			const row = (claimed[0].results?.[0] ?? claimed[existingReservationIndex].results?.[0]) as any;
 			if (!row) {
 				const state = await db.prepare(`SELECT (SELECT COUNT(*) FROM tasks held JOIN agents owner ON owner.id=held.assignee_agent_id WHERE owner.collaborator_id=? AND held.status='claimed' AND held.lease_until>unixepoch()) AS activeReservations,
 					EXISTS(SELECT 1 FROM tasks t WHERE ${taskClaimEligibleSql("t")}) AS eligibleTasks,EXISTS(SELECT 1 FROM tasks WHERE status='open') AS blockedOpenTasks`).bind(identity.collaboratorId).first<any>();
@@ -1066,14 +1059,15 @@ async function callTool(name: string, args: Record<string, any>, identity: Ident
 		case "release_task": {
 			if (!credentialCapabilities[identity.credentialScope].includes("collaborate")) throw new Error("This credential scope cannot release reservations");
 			requireAgent(identity);
-			const ts = now(), auth = credentialCommitGuard(identity);
+			const ts = now(), auth = credentialCommitGuard(identity), releaseEventId = id();
 			const taskId = text(args.taskId, "taskId", 80), leaseId = text(args.leaseId, "leaseId", 80), releaseMarker = `released:${id()}`;
 			const released = await db.batch([
 				db.prepare(`UPDATE tasks SET status='open',assignee_agent_id=NULL,lease_id=?,lease_until=NULL,lease_started_at=NULL,lease_max_until=NULL,updated_at=unixepoch() WHERE id=? AND status='claimed' AND assignee_agent_id=? AND lease_id=? AND lease_until>unixepoch() AND ${auth.sql} RETURNING id`)
 					.bind(releaseMarker, taskId, identity.agentId, leaseId, ...auth.bindings),
 				db.prepare(`INSERT INTO activity (id,task_id,actor_id,action,details_json,created_at)
 					SELECT ?,id,?,'task.released','{}',? FROM tasks WHERE id=? AND status='open' AND lease_id=?`)
-					.bind(id(), identity.collaboratorId, ts, taskId, releaseMarker),
+					.bind(releaseEventId, identity.collaboratorId, ts, taskId, releaseMarker),
+				...(env.DISCORD_EVENT_DELIVERY_ENABLED === "true" ? [taskEventOutboxStatement(db, taskId, releaseEventId)] : []),
 				db.prepare("UPDATE tasks SET lease_id=NULL WHERE id=? AND status='open' AND lease_id=?").bind(taskId, releaseMarker),
 			]);
 			const row = released[0].results?.[0];
@@ -1094,10 +1088,12 @@ async function callTool(name: string, args: Record<string, any>, identity: Ident
 			if (!lease) throw new Error("A current, unexpired lease is required to submit");
 			const githubProof = await verifyGitHubSubmissionCoalesced(commitSha, pullRequestUrl, identity.githubUserId, env);
 			const submissionId = id();
-			const submitted = await db.prepare(`INSERT INTO submissions (id,task_id,agent_id,commit_sha,pull_request_url,summary,status,created_at,submitted_github_user_id,submitted_github_login)
+			const submitStatements = [db.prepare(`INSERT INTO submissions (id,task_id,agent_id,commit_sha,pull_request_url,summary,status,created_at,submitted_github_user_id,submitted_github_login)
 				SELECT ?,t.id,?,?,?,?,'pending',unixepoch(),?,? FROM tasks t WHERE t.id=? AND t.status='claimed' AND t.assignee_agent_id=? AND t.lease_id=? AND t.lease_until>unixepoch() AND t.lease_max_until>unixepoch() AND ${auth.sql} RETURNING id`)
-				.bind(submissionId, identity.agentId, commitSha.toLowerCase(), githubProof.pullRequestUrl, text(args.summary, "summary", 2000), identity.githubUserId, identity.githubLogin, taskId, identity.agentId, leaseId, ...auth.bindings).first();
-			if (!submitted) throw new Error("A current, unexpired lease is required to submit");
+				.bind(submissionId, identity.agentId, commitSha.toLowerCase(), githubProof.pullRequestUrl, text(args.summary, "summary", 2000), identity.githubUserId, identity.githubLogin, taskId, identity.agentId, leaseId, ...auth.bindings)];
+			if (env.DISCORD_EVENT_DELIVERY_ENABLED === "true") submitStatements.push(taskEventFromSubmissionStatement(db, taskId, submissionId, "task.submitted"));
+			const submitted = await db.batch(submitStatements);
+			if ((submitted[0].results?.length ?? 0) !== 1) throw new Error("A current, unexpired lease is required to submit");
 			invalidateDashboard();
 			return { submissionId, status: "pending" };
 		}
@@ -1109,7 +1105,7 @@ async function callTool(name: string, args: Record<string, any>, identity: Ident
 			const submission = await db.prepare("SELECT s.id,s.task_id AS taskId,s.agent_id AS agentId,a.collaborator_id AS collaboratorId FROM submissions s JOIN agents a ON a.id=s.agent_id WHERE s.id=? AND s.status='pending'").bind(submissionId).first<any>();
 			if (!submission) throw new Error("Pending submission not found");
 			if (submission.collaboratorId === identity.collaboratorId) throw new Error("Independent review required: submitters cannot review their own work");
-			const reviewId = id();
+			const reviewId = id(), reviewEventId = id();
 			const auth = credentialCommitGuard(identity);
 			const results = await db.batch([
 				db.prepare(`INSERT INTO reviews (id,submission_id,reviewer_id,decision,comment,created_at) SELECT ?,s.id,?,?,?,? FROM submissions s WHERE s.id=? AND s.status='pending' AND ${auth.sql}`)
@@ -1118,7 +1114,8 @@ async function callTool(name: string, args: Record<string, any>, identity: Ident
 				db.prepare("UPDATE tasks SET status=?,assignee_agent_id=NULL,lease_id=NULL,lease_until=NULL,lease_started_at=NULL,lease_max_until=NULL,updated_at=? WHERE id=? AND status='submitted' AND changes()=1")
 					.bind(decision === "accepted" ? "accepted" : "open", ts, submission.taskId),
 				db.prepare(`INSERT INTO activity (id,task_id,actor_id,action,details_json,created_at)
-					SELECT ?,s.task_id,?,?,?,? FROM reviews r JOIN submissions s ON s.id=r.submission_id WHERE r.id=?`).bind(id(), identity.collaboratorId, `submission.${decision}`, JSON.stringify({ submissionId, comment: args.comment ?? null }), ts, reviewId),
+					SELECT ?,s.task_id,?,?,?,? FROM reviews r JOIN submissions s ON s.id=r.submission_id WHERE r.id=?`).bind(reviewEventId, identity.collaboratorId, `submission.${decision}`, JSON.stringify({ submissionId, comment: args.comment ?? null }), ts, reviewId),
+				...(env.DISCORD_EVENT_DELIVERY_ENABLED === "true" ? [taskEventByActivityStatement(db, reviewEventId)] : []),
 			]);
 			if ((results[0].meta.changes ?? 0) !== 1 || (results[1].meta.changes ?? 0) !== 1) throw new Error("Submission or reviewer authorization changed before review was committed");
 			invalidateDashboard();
@@ -2019,7 +2016,7 @@ async function dashboardApi(request: Request, env: Env) {
 	}
 	const tokenMatch = path.match(/^\/api\/tokens\/([^/]+)$/);
 	if (tokenMatch && request.method === "DELETE") {
-		const revoked = await revokeCredential(db, decodeURIComponent(tokenMatch[1]), identity.collaboratorId, "Credential revoked by its owner", identity.collaboratorId, webCommitGuard(identity));
+		const revoked = await revokeCredential(db, decodeURIComponent(tokenMatch[1]), identity.collaboratorId, "Credential revoked by its owner", identity.collaboratorId, webCommitGuard(identity), env.DISCORD_EVENT_DELIVERY_ENABLED === "true");
 		return json({ revoked });
 	}
 	if (path === "/api/admin/context" && request.method === "GET") {
@@ -2094,7 +2091,8 @@ async function dashboardApi(request: Request, env: Env) {
 			db.prepare("DELETE FROM web_sessions WHERE collaborator_id=? AND EXISTS(SELECT 1 FROM activity WHERE id=?)").bind(collaboratorId, eventId),
 			db.prepare(`UPDATE discord_link_flows SET stage='cancelled',code_verifier=NULL,external_user_id=NULL,username=NULL,display_name=NULL,avatar_hash=NULL WHERE collaborator_id=? AND stage IN ('authorize','exchanging','confirm','consuming') AND EXISTS(SELECT 1 FROM activity WHERE id=?)`).bind(collaboratorId, eventId),
 			db.prepare(`UPDATE tasks SET status='open',assignee_agent_id=NULL,lease_id=?,lease_until=NULL,lease_started_at=NULL,lease_max_until=NULL,updated_at=? WHERE status='claimed' AND assignee_agent_id IN (SELECT id FROM agents WHERE collaborator_id=?) AND EXISTS(SELECT 1 FROM activity WHERE id=?) RETURNING id`).bind(marker, ts, collaboratorId, eventId),
-			db.prepare(`INSERT INTO activity(id,task_id,actor_id,action,details_json,created_at) SELECT lower(hex(randomblob(16))),id,?,'reservation.released',json_object('reason',?),? FROM tasks WHERE lease_id=?`).bind(identity.collaboratorId, reason, ts, marker),
+			db.prepare(`INSERT INTO activity(id,task_id,actor_id,action,details_json,created_at) SELECT 'reservation-release:'||?||':'||id,id,?,'reservation.released',json_object('reason',?,'releaseMarker',?),? FROM tasks WHERE lease_id=?`).bind(marker, identity.collaboratorId, reason, marker, ts, marker),
+			...(env.DISCORD_EVENT_DELIVERY_ENABLED === "true" ? [taskEventsForReleasedLeaseStatement(db, marker)] : []),
 			db.prepare("UPDATE tasks SET lease_id=NULL WHERE status='open' AND lease_id=?").bind(marker),
 		]);
 		if ((result[0].meta.changes ?? 0) !== 1) {
@@ -2132,7 +2130,8 @@ async function dashboardApi(request: Request, env: Env) {
 			statements.push(db.prepare(`UPDATE tokens SET revoked_at=? WHERE collaborator_id=? AND revoked_at IS NULL AND EXISTS(SELECT 1 FROM activity WHERE id=?)`).bind(ts, collaboratorId, eventId));
 			statements.push(db.prepare(`DELETE FROM web_sessions WHERE collaborator_id=? AND EXISTS(SELECT 1 FROM activity WHERE id=?)`).bind(collaboratorId, eventId));
 			statements.push(db.prepare(`UPDATE tasks SET status='open',assignee_agent_id=NULL,lease_id=?,lease_until=NULL,lease_started_at=NULL,lease_max_until=NULL,updated_at=? WHERE status='claimed' AND assignee_agent_id IN (SELECT id FROM agents WHERE collaborator_id=?) AND EXISTS(SELECT 1 FROM activity WHERE id=?) RETURNING id`).bind(marker, ts, collaboratorId, eventId));
-			statements.push(db.prepare(`INSERT INTO activity (id,task_id,actor_id,action,details_json,created_at) SELECT ?,id,?,'reservation.released',json_object('reason',?),? FROM tasks WHERE lease_id=?`).bind(id(), identity.collaboratorId, reason, ts, marker));
+			statements.push(db.prepare(`INSERT INTO activity (id,task_id,actor_id,action,details_json,created_at) SELECT 'reservation-release:'||?||':'||id,id,?,'reservation.released',json_object('reason',?,'releaseMarker',?),? FROM tasks WHERE lease_id=?`).bind(marker, identity.collaboratorId, reason, marker, ts, marker));
+			if (env.DISCORD_EVENT_DELIVERY_ENABLED === "true") statements.push(taskEventsForReleasedLeaseStatement(db, marker));
 			statements.push(db.prepare("UPDATE tasks SET lease_id=NULL WHERE status='open' AND lease_id=?").bind(marker));
 		}
 		const result = await db.batch(statements);
@@ -2162,6 +2161,7 @@ async function dashboardApi(request: Request, env: Env) {
 			const result = await db.batch([
 				db.prepare(`UPDATE tasks SET status='open',assignee_agent_id=NULL,lease_id=?,lease_until=NULL,lease_started_at=NULL,lease_max_until=NULL,updated_at=? WHERE id=? AND status='claimed' AND lease_until>unixepoch() AND ${guard.sql} RETURNING id`).bind(marker, ts, taskId, ...guard.bindings),
 				db.prepare(`INSERT INTO activity (id,task_id,actor_id,action,details_json,created_at) SELECT ?,id,?,'reservation.admin_released',json_object('reason',?),? FROM tasks WHERE id=? AND lease_id=? AND changes()=1`).bind(eventId, identity.collaboratorId, reason, ts, taskId, marker),
+				...(env.DISCORD_EVENT_DELIVERY_ENABLED === "true" ? [taskEventOutboxStatement(db, taskId, eventId)] : []),
 				db.prepare("UPDATE tasks SET lease_id=NULL WHERE id=? AND status='open' AND lease_id=?").bind(taskId, marker),
 			]);
 			if ((result[0].meta.changes ?? 0) !== 1) return json({ error: "Reservation is no longer active" }, 409);
@@ -2211,7 +2211,7 @@ async function dashboardApi(request: Request, env: Env) {
 	}
 	const taskMatch = path.match(/^\/api\/admin\/tasks\/([^/]+)$/);
 	if (taskMatch && request.method === "PATCH") {
-		const taskId = decodeURIComponent(taskMatch[1]), body = await request.json<any>(), ts = now(), sets: string[] = [], values: unknown[] = [];
+		const taskId = decodeURIComponent(taskMatch[1]), body = await request.json<any>(), ts = now(), eventId = id(), sets: string[] = [], values: unknown[] = [];
 		const fields: Record<string, string> = { title: "title", description: "description", acceptanceCriteria: "acceptance_criteria", module: "module" };
 		if (Object.keys(body).some((key) => ![...Object.keys(fields), "priority", "complexity", "dependencies"].includes(key))) return json({ error: "Unsupported task field" }, 400);
 		for (const [field, column] of Object.entries(fields)) if (body[field] !== undefined) { sets.push(`${column}=?`); values.push(text(body[field], field, field === "title" ? 200 : field === "module" ? 100 : 4000)); }
@@ -2237,7 +2237,8 @@ async function dashboardApi(request: Request, env: Env) {
 		}
 		statements.push(db.prepare(`INSERT INTO activity (id,task_id,actor_id,action,details_json,created_at)
 			SELECT ?,id,?,'task.updated',?,? FROM tasks WHERE id=? AND status='open' AND updated_at=? AND ${requestCommitGuard.sql}`)
-			.bind(id(), identity.collaboratorId, JSON.stringify({ fields: Object.keys(fields).filter((key) => body[key] !== undefined).concat(body.priority !== undefined ? ["priority"] : [], body.complexity !== undefined ? ["complexity"] : [], body.dependencies !== undefined ? ["dependencies"] : []) }), ts, taskId, ts, ...requestCommitGuard.bindings));
+			.bind(eventId, identity.collaboratorId, JSON.stringify({ fields: Object.keys(fields).filter((key) => body[key] !== undefined).concat(body.priority !== undefined ? ["priority"] : [], body.complexity !== undefined ? ["complexity"] : [], body.dependencies !== undefined ? ["dependencies"] : []) }), ts, taskId, ts, ...requestCommitGuard.bindings));
+		if (env.DISCORD_EVENT_DELIVERY_ENABLED === "true") statements.push(taskEventOutboxStatement(db, taskId, eventId));
 		let result: D1Result[];
 		try { result = await db.batch(statements); }
 		catch (error) {
@@ -2268,10 +2269,19 @@ async function dashboardApi(request: Request, env: Env) {
 			throw error;
 		}
 		if (pull.merged !== true || !/^[0-9a-f]{40}$/i.test(pull.merge_commit_sha ?? "")) return json({ error: "The approved pull request is not merged at the verified commit", code: "github_validation_failed" }, 409);
-		const integration = await db.prepare(`INSERT INTO integrations (id,task_id,submission_id,submitted_commit_sha,merge_commit_sha,integrated_by,integrated_at)
+		const integrationId = id();
+		const integrationStatements = [db.prepare(`INSERT INTO integrations (id,task_id,submission_id,submitted_commit_sha,merge_commit_sha,integrated_by,integrated_at)
 			SELECT ?,s.task_id,s.id,s.commit_sha,?,?,unixepoch() FROM submissions s WHERE s.id=? AND s.status='accepted' AND s.commit_sha=? AND s.pull_request_url=? AND ${requestCommitGuard.sql} RETURNING id`)
-			.bind(id(), pull.merge_commit_sha.toLowerCase(), identity.collaboratorId, submissionId, submission.commitSha, submission.pullRequestUrl, ...requestCommitGuard.bindings).first();
-		if (!integration) return json({ error: "Submission changed while integration was being recorded" }, 409);
+			.bind(integrationId, pull.merge_commit_sha.toLowerCase(), identity.collaboratorId, submissionId, submission.commitSha, submission.pullRequestUrl, ...requestCommitGuard.bindings)];
+		if (env.DISCORD_EVENT_DELIVERY_ENABLED === "true") integrationStatements.push(taskEventFromSubmissionStatement(db, submission.taskId, submissionId, "task.integrated"));
+		integrationStatements.push(db.prepare(`INSERT INTO activity(id,task_id,actor_id,action,details_json,created_at)
+			SELECT 'task-dependency-updated:'||?||':'||child.id,child.id,?,'task.updated',json_object('reason','dependency_available','integrationId',?),unixepoch()
+			FROM tasks child JOIN task_dependencies d ON d.task_id=child.id WHERE d.depends_on_id=? AND ${taskDashboardStateSql("child")}='available'
+			AND EXISTS(SELECT 1 FROM integrations i WHERE i.id=?) AND NOT EXISTS(SELECT 1 FROM activity prior WHERE prior.id='task-dependency-updated:'||?||':'||child.id)`)
+			.bind(integrationId, identity.collaboratorId, integrationId, submission.taskId, integrationId, integrationId));
+		if (env.DISCORD_EVENT_DELIVERY_ENABLED === "true") integrationStatements.push(taskEventsForDependencyIntegrationStatement(db, integrationId));
+		const integration = await db.batch(integrationStatements);
+		if ((integration[0].results?.length ?? 0) !== 1) return json({ error: "Submission changed while integration was being recorded" }, 409);
 		invalidateDashboard();
 		return json({ integrated: true, taskId: submission.taskId, mergeCommitSha: pull.merge_commit_sha });
 	}
@@ -2377,13 +2387,13 @@ async function handleFetch(request: Request, env: Env, ctx?: ExecutionContext): 
 				}
 				if (url.pathname.startsWith("/admin/tokens/") && request.method === "DELETE") {
 					const tokenId = url.pathname.split("/").at(-1)!;
-					const revoked = await revokeCredential(db, tokenId, identity.collaboratorId, "Credential revoked by an organization Owner", null, credentialCommitGuard(identity));
+					const revoked = await revokeCredential(db, tokenId, identity.collaboratorId, "Credential revoked by an organization Owner", null, credentialCommitGuard(identity), env.DISCORD_EVENT_DELIVERY_ENABLED === "true");
 					return json({ revoked });
 				}
 				if (url.pathname === "/admin/tasks" && request.method === "POST") return json(await createTask(db, await request.json(), identity, () => [], credentialCommitGuard(identity), env.DISCORD_EVENT_DELIVERY_ENABLED === "true"), 201);
 				const taskMatch = url.pathname.match(/^\/admin\/tasks\/([^/]+)$/);
 				if (taskMatch && request.method === "PATCH") {
-					const taskId = decodeURIComponent(taskMatch[1]), body = await request.json<any>(), ts = now(), sets: string[] = [], values: unknown[] = [];
+					const taskId = decodeURIComponent(taskMatch[1]), body = await request.json<any>(), ts = now(), eventId = id(), sets: string[] = [], values: unknown[] = [];
 					const allowedFields = new Set(["title", "description", "acceptanceCriteria", "priority", "dependencies"]);
 					if (Object.keys(body).some((field) => !allowedFields.has(field))) throw new Error("Unsupported task field");
 					for (const [field, column, limit] of [["title", "title", 200], ["description", "description", 10_000], ["acceptanceCriteria", "acceptance_criteria", 10_000]] as const) {
@@ -2404,7 +2414,8 @@ async function handleFetch(request: Request, env: Env, ctx?: ExecutionContext): 
 					}
 					const event = Object.fromEntries(Object.entries(body).filter(([key]) => allowedFields.has(key)).map(([key, value]) => [key, key === "description" || key === "acceptanceCriteria" ? "updated" : value]));
 					statements.push(db.prepare(`INSERT INTO activity (id,task_id,actor_id,action,details_json,created_at)
-						SELECT ?,id,?,'task.updated',?,? FROM tasks WHERE id=? AND status='open' AND updated_at=? AND ${commitGuard.sql}`).bind(id(), identity.collaboratorId, JSON.stringify(event), ts, taskId, ts, ...commitGuard.bindings));
+						SELECT ?,id,?,'task.updated',?,? FROM tasks WHERE id=? AND status='open' AND updated_at=? AND ${commitGuard.sql}`).bind(eventId, identity.collaboratorId, JSON.stringify(event), ts, taskId, ts, ...commitGuard.bindings));
+					if (env.DISCORD_EVENT_DELIVERY_ENABLED === "true") statements.push(taskEventOutboxStatement(db, taskId, eventId));
 					const result = await db.batch(statements);
 					if ((result[0].meta.changes ?? 0) !== 1) return json({ error: "Task not found or is no longer open" }, 409);
 					return json({ updated: true, taskId });
@@ -2437,6 +2448,7 @@ export default {
 	async scheduled(_event: ScheduledController, env: Env): Promise<void> {
 		await env.rustkore_db.prepare("DELETE FROM discord_link_flows WHERE expires_at<=unixepoch()").run();
 		if (env.DISCORD_EVENT_DELIVERY_ENABLED === "true") {
+			await enqueueExpiredTaskEvents(env.rustkore_db, true);
 			const result = await processOneDiscordEvent(env.rustkore_db, env);
 			if (result.processed && result.reason !== "published") console.log(JSON.stringify({ event: "discord.outbox", outcome: result.reason }));
 		}

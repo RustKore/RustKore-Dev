@@ -6,7 +6,7 @@ import architectureHtml from "../public/architecture.html?raw";
 import guidanceSource from "../public/guidance.js?raw";
 import appSource from "../public/app.js?raw";
 import i18nSource from "../public/i18n.js?raw";
-import workerSource from "../src/index.ts?raw";
+import { taskDependenciesSatisfiedSql } from "../src/task-state.js";
 
 const html = [indexHtml, roadmapHtml, architectureHtml].join("\n");
 const routeTargets = new Set([
@@ -78,7 +78,7 @@ describe("guidance catalog", () => {
 	});
 
 	it("keeps task dependency guidance aligned with the coordinator eligibility rule", async () => {
-		const eligibility = workerSource.slice(workerSource.indexOf("const taskDependenciesSatisfiedSql"), workerSource.indexOf("const taskClaimEligibleSql"));
+		const eligibility = taskDependenciesSatisfiedSql("task");
 		expect(eligibility).toContain("integrations i WHERE i.task_id=parent.id");
 		expect(appSource).toContain('filter(item => item.state !== "integrated")');
 		expect(i18nSource).toContain('"admin.dependenciesHelp": "A task becomes eligible when every dependency is integrated."');
