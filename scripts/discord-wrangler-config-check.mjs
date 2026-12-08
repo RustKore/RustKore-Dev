@@ -18,6 +18,7 @@ test("Discord task event delivery is disabled by default and bot credentials are
 	assert.doesNotMatch(wranglerConfig, /"DISCORD_EVENT_DELIVERY_ENABLED"\s*:\s*"true"/);
 	assert.doesNotMatch(wranglerConfig, /"DISCORD_BOT_TOKEN"\s*:/);
 	assert.doesNotMatch(wranglerConfig, /"DISCORD_TASKS_FORUM_CHANNEL_ID"\s*:/);
+	assert.doesNotMatch(wranglerConfig, /"DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID"\s*:/);
 	assert.equal(discordChannels.channels.tasks, undefined);
 	assert.equal(discordChannels.channels.general.type, 0); // M1 retains its existing text destination.
 });

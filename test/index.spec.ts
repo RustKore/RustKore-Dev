@@ -32,6 +32,8 @@ import accountOperationalClosureMigration from "../migrations/0025_account_opera
 import privacyTreatmentSubjectIndexesMigration from "../migrations/0026_privacy_treatment_subject_indexes.sql?raw";
 import discordEventOutboxMigration from "../migrations/0027_discord_event_outbox.sql?raw";
 import discordTaskDeliveryProgressMigration from "../migrations/0028_discord_task_delivery_progress.sql?raw";
+import repairOrphanedDiscordEventsMigration from "../migrations/0029_repair_orphaned_discord_events.sql?raw";
+import discordArchitectureDecisionsMigration from "../migrations/0030_discord_architecture_decisions.sql?raw";
 import { hasPublicTranslation, translatePublicContent } from "../public/content-i18n.js";
 import roadmapCatalogFixture from "./fixtures/feature-roadmap-import.json";
 import roadmapMigrationReference from "./fixtures/feature-roadmap-migration-reference.json";
@@ -348,6 +350,9 @@ beforeAll(async () => {
 		{sourceActivityId:pendingNoticeEvent,notificationRequired:1,snapshotCompleted:0,notificationCompleted:0,reconcileRequired:0},
 		{sourceActivityId:pendingSilentEvent,notificationRequired:0,snapshotCompleted:0,notificationCompleted:1,reconcileRequired:0},
 	]);
+	await applyD1Migrations(db,[{name:"0029_repair_orphaned_discord_events.sql",queries:migrationQueries(repairOrphanedDiscordEventsMigration)}]);
+	await applyD1Migrations(db,[{name:"0030_discord_architecture_decisions.sql",queries:migrationQueries(discordArchitectureDecisionsMigration)}]);
+	expect((await db.prepare("SELECT source_activity_id AS sourceActivityId,task_id AS taskId FROM discord_event_outbox WHERE id=?").bind(publishedEvent).first<any>())).toEqual({sourceActivityId:publishedEvent,taskId:migrationTask});
 	await db.batch([
 		db.prepare("DELETE FROM discord_event_outbox WHERE entity_id=?").bind(migrationTask),
 		db.prepare("DELETE FROM activity WHERE task_id=?").bind(migrationTask),
@@ -404,29 +409,31 @@ describe("persistent architecture workspace", () => {
 	});
 
 	it("creates and preserves private proposals without exposing their content or links", async () => {
+		const requestWithDiscord=(path:string,method:string,session:any,body?:unknown)=>webRequest(path,method,session,body,{...runtimeEnv,DISCORD_EVENT_DELIVERY_ENABLED:"true"});
 		const author = await webMember("architecture-private-author"), reviewer = await webMember("architecture-private-reviewer", "Maintainers"), other = await webMember("architecture-private-other");
 		const marker = "synthetic-private-proposal-sentinel-7f4c";
 		const publicBefore = await responseJson<any>(await request("/api/architecture/decisions", "GET"));
 		expect(publicBefore.decisions).toHaveLength(12);
 		const firstBody = { title: `Synthetic proposal ${marker}`, class: "C", problem: `Synthetic question ${marker}`, motivation: "Synthetic test content", recommendation: `Synthetic recommendation ${marker}`, evidence: [`Synthetic evidence ${marker}`], visibility: "private", elementIds: ["protocol"], alternatives: [{ title: "Synthetic alternative", advantages: ["Synthetic advantage"], disadvantages: ["Synthetic disadvantage"], tradeoffs: ["Synthetic trade-off"] }] };
 		const noSession = await request("/api/architecture/decisions", "POST", undefined, firstBody); expect(noSession.status).toBe(403);
-		const invalidVisibility = await webRequest("/api/architecture/decisions", "POST", author.session, { title: "Invalid visibility", problem: "Must not become public", visibility: "secret" }); expect(invalidVisibility.status).toBe(400);
-		const firstResponse = await webRequest("/api/architecture/decisions", "POST", author.session, firstBody); expect(firstResponse.status).toBe(201);
+		const invalidVisibility = await requestWithDiscord("/api/architecture/decisions", "POST", author.session, { title: "Invalid visibility", problem: "Must not become public", visibility: "secret" }); expect(invalidVisibility.status).toBe(400);
+		const firstResponse = await requestWithDiscord("/api/architecture/decisions", "POST", author.session, firstBody); expect(firstResponse.status).toBe(201);
 		const first = await responseJson<any>(firstResponse);
-		const secondResponse = await webRequest("/api/architecture/decisions", "POST", author.session, { title: "Second synthetic private proposal", problem: "Synthetic linked question" }); expect(secondResponse.status).toBe(201);
+		expect(await db.prepare("SELECT id FROM discord_event_outbox WHERE entity_id=?").bind(first.id).first<any>()).toBeNull();
+		const secondResponse = await requestWithDiscord("/api/architecture/decisions", "POST", author.session, { title: "Second synthetic private proposal", problem: "Synthetic linked question" }); expect(secondResponse.status).toBe(201);
 		const second = await responseJson<any>(secondResponse);
 		await db.prepare("INSERT INTO architecture_decision_links(decision_id,related_decision_id,relation) VALUES(?,?,'related')").bind(first.id, second.id).run();
-		const detailBefore = await responseJson<any>(await webRequest(`/api/architecture/decisions/${first.id}`, "GET", author.session));
+		const detailBefore = await responseJson<any>(await requestWithDiscord(`/api/architecture/decisions/${first.id}`, "GET", author.session));
 		expect(detailBefore.decision.visibility).toBe("private"); expect(detailBefore.decision.status).toBe("draft");
 		expect(detailBefore.decision.elementIds).toContain("protocol"); expect(detailBefore.decision.related.map((link: any) => link.id)).toContain(second.id);
 		expect(detailBefore.decision.evidence).toContain(`Synthetic evidence ${marker}`);
 		const privateComment = `Synthetic private comment ${marker}`;
-		expect((await webRequest(`/api/architecture/decisions/${first.id}/comments`, "POST", author.session, { body: privateComment })).status).toBe(201);
-		const reviewerView = await responseJson<any>(await webRequest(`/api/architecture/decisions/${first.id}`, "GET", reviewer.session));
+		expect((await requestWithDiscord(`/api/architecture/decisions/${first.id}/comments`, "POST", author.session, { body: privateComment })).status).toBe(201);
+		const reviewerView = await responseJson<any>(await requestWithDiscord(`/api/architecture/decisions/${first.id}`, "GET", reviewer.session));
 		expect(reviewerView.decision.comments.map((comment: any) => comment.body)).toContain(privateComment);
-		const privateHistory = await responseJson<any>(await webRequest(`/api/architecture/decisions/${first.id}/history`, "GET", author.session));
+		const privateHistory = await responseJson<any>(await requestWithDiscord(`/api/architecture/decisions/${first.id}/history`, "GET", author.session));
 		expect(JSON.stringify(privateHistory)).toContain(marker);
-		expect((await webRequest(`/api/architecture/decisions/${first.id}`, "GET", other.session)).status).toBe(404);
+		expect((await requestWithDiscord(`/api/architecture/decisions/${first.id}`, "GET", other.session)).status).toBe(404);
 		const publicList = await responseJson<any>(await request("/api/architecture/decisions", "GET"));
 		const publicModel = await responseJson<any>(await request("/api/architecture/model", "GET"));
 		expect(publicList.decisions).toHaveLength(12); expect(JSON.stringify(publicList)).not.toContain(marker); expect(JSON.stringify(publicList)).not.toContain(first.id); expect(JSON.stringify(publicList)).not.toContain(second.id);
@@ -434,25 +441,27 @@ describe("persistent architecture workspace", () => {
 		expect((await request(`/api/architecture/decisions/${first.id}`, "GET")).status).toBe(404);
 		expect((await request(`/api/architecture/decisions/${first.id}/history`, "GET")).status).toBe(404);
 
-		const redacted = await webRequest(`/api/architecture/decisions/${first.id}`, "PATCH", author.session, { expectedRevision: reviewerView.decision.revision, title: "Synthetic proposal after review", problem: "Synthetic question without private marker", recommendation: "Synthetic recommendation without private marker", evidence: ["Synthetic evidence without private marker"] }); expect(redacted.status).toBe(200);
-		const beforePublish = await responseJson<any>(await webRequest(`/api/architecture/decisions/${first.id}`, "GET", author.session));
-		const published = await webRequest(`/api/architecture/decisions/${first.id}`, "PATCH", author.session, { expectedRevision: beforePublish.decision.revision, status: "discussion" }); expect(published.status).toBe(200);
+		const redacted = await requestWithDiscord(`/api/architecture/decisions/${first.id}`, "PATCH", author.session, { expectedRevision: reviewerView.decision.revision, title: "Synthetic proposal after review", problem: "Synthetic question without private marker", recommendation: "Synthetic recommendation without private marker", evidence: ["Synthetic evidence without private marker"] }); expect(redacted.status).toBe(200);
+		const beforePublish = await responseJson<any>(await requestWithDiscord(`/api/architecture/decisions/${first.id}`, "GET", author.session));
+		const published = await requestWithDiscord(`/api/architecture/decisions/${first.id}`, "PATCH", author.session, { expectedRevision: beforePublish.decision.revision, status: "discussion" }); expect(published.status).toBe(200);
+		const publishEvent=await db.prepare("SELECT source_history_id AS sourceHistoryId,notification_required AS notificationRequired FROM discord_event_outbox WHERE entity_id=?").bind(first.id).first<any>();expect(publishEvent).toMatchObject({notificationRequired:0});expect(publishEvent.sourceHistoryId).toBeTruthy();
+		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM discord_event_outbox WHERE entity_id=?").bind(first.id).first<any>()).count)).toBe(1);
 		const publicDetail = await responseJson<any>(await request(`/api/architecture/decisions/${first.id}`, "GET"));
 		expect(publicDetail.decision.visibility).toBe("public"); expect(publicDetail.decision.status).toBe("discussion");
 		expect(publicDetail.decision.related).toEqual([]); expect(publicDetail.decision.comments).toEqual([]);
 		expect(JSON.stringify(publicDetail)).not.toContain(privateComment); expect(JSON.stringify(publicDetail)).not.toContain(marker);
 		const publicHistory = await responseJson<any>(await request(`/api/architecture/decisions/${first.id}/history`, "GET"));
 		expect(JSON.stringify(publicHistory)).not.toContain(marker); expect(publicHistory.history.map((event: any) => event.operation)).toEqual(["published"]);
-		const authorHistoryAfterPublish = await responseJson<any>(await webRequest(`/api/architecture/decisions/${first.id}/history`, "GET", author.session));
-		const reviewerHistoryAfterPublish = await responseJson<any>(await webRequest(`/api/architecture/decisions/${first.id}/history`, "GET", reviewer.session));
+		const authorHistoryAfterPublish = await responseJson<any>(await requestWithDiscord(`/api/architecture/decisions/${first.id}/history`, "GET", author.session));
+		const reviewerHistoryAfterPublish = await responseJson<any>(await requestWithDiscord(`/api/architecture/decisions/${first.id}/history`, "GET", reviewer.session));
 		expect(JSON.stringify(authorHistoryAfterPublish)).toContain(marker); expect(JSON.stringify(reviewerHistoryAfterPublish)).toContain(marker);
-		const unauthorizedEdit = await webRequest(`/api/architecture/decisions/${first.id}`, "PATCH", other.session, { expectedRevision: publicDetail.decision.revision, title: "Unauthorized replacement" });
+		const unauthorizedEdit = await requestWithDiscord(`/api/architecture/decisions/${first.id}`, "PATCH", other.session, { expectedRevision: publicDetail.decision.revision, title: "Unauthorized replacement" });
 		expect(unauthorizedEdit.status).toBe(403);
 		const publicAfter = await responseJson<any>(await request("/api/architecture/decisions", "GET"));
 		const publicModelAfter = await responseJson<any>(await request("/api/architecture/model", "GET"));
 		expect(JSON.stringify(publicAfter)).not.toContain(marker); expect(JSON.stringify(publicModelAfter)).not.toContain(marker); expect(publicAfter.decisions).toHaveLength(13); expect(publicAfter.decisions.find((decision: any) => decision.id === first.id).commentCount).toBe(0);
 		expect(publicAfter.decisions.some((decision: any) => decision.id === second.id)).toBe(false);
-		const stillPrivate = await responseJson<any>(await webRequest(`/api/architecture/decisions/${second.id}`, "GET", author.session));
+		const stillPrivate = await responseJson<any>(await requestWithDiscord(`/api/architecture/decisions/${second.id}`, "GET", author.session));
 		expect(stillPrivate.decision.visibility).toBe("private"); expect(stillPrivate.decision.status).toBe("draft");
 	});
 
@@ -528,34 +537,40 @@ describe("persistent architecture workspace", () => {
 	});
 
 	it("discusses, approves a frozen change, applies it once, and creates an existing-catalog task atomically", async () => {
+		const requestWithDiscord=(path:string,method:string,session:any,body?:unknown)=>webRequest(path,method,session,body,{...runtimeEnv,DISCORD_EVENT_DELIVERY_ENABLED:"true"});
 		const contributor=await webMember("architecture-proposer"),discussant=await webMember("architecture-discussant"),maintainer=await webMember("architecture-reviewer","Maintainers");
-		const created=await responseJson<any>(await webRequest("/api/architecture/decisions","POST",contributor.session,{title:"Scheduler evaluation fixture",problem:"Choose an evaluation model",motivation:"Synthetic local validation",alternatives:[{title:"Hybrid",advantages:["Bounded work"],disadvantages:["More policy"],tradeoffs:["Timers plus events"]}],elementIds:["scheduler"]}));
-		const detailBefore=await responseJson<any>(await webRequest(`/api/architecture/decisions/${created.id}`,"GET",contributor.session));
-		await webRequest(`/api/architecture/decisions/${created.id}/comments`,"POST",contributor.session,{body:"We need burst and idle measurements."});
-		const publication=await webRequest(`/api/architecture/decisions/${created.id}`,"PATCH",contributor.session,{expectedRevision:detailBefore.decision.revision,status:"discussion"});expect(publication.status).toBe(200);
-		const beforeAlternative=await responseJson<any>(await webRequest(`/api/architecture/decisions/${created.id}`,"GET",contributor.session));
+		const created=await responseJson<any>(await requestWithDiscord("/api/architecture/decisions","POST",contributor.session,{title:"Scheduler evaluation fixture",problem:"Choose an evaluation model",motivation:"Synthetic local validation",alternatives:[{title:"Hybrid",advantages:["Bounded work"],disadvantages:["More policy"],tradeoffs:["Timers plus events"]}],elementIds:["scheduler"]}));
+		expect(await db.prepare("SELECT id FROM discord_event_outbox WHERE entity_id=?").bind(created.id).first<any>()).toBeNull();
+		const detailBefore=await responseJson<any>(await requestWithDiscord(`/api/architecture/decisions/${created.id}`,"GET",contributor.session));
+		await requestWithDiscord(`/api/architecture/decisions/${created.id}/comments`,"POST",contributor.session,{body:"We need burst and idle measurements."});
+		const publication=await requestWithDiscord(`/api/architecture/decisions/${created.id}`,"PATCH",contributor.session,{expectedRevision:detailBefore.decision.revision,status:"discussion"});expect(publication.status).toBe(200);
+		const initialEvent=await db.prepare("SELECT source_history_id AS sourceHistoryId,notification_required AS notificationRequired FROM discord_event_outbox WHERE entity_id=?").bind(created.id).first<any>();expect(initialEvent).toMatchObject({notificationRequired:0});expect(initialEvent.sourceHistoryId).toBeTruthy();
+		const beforeAlternative=await responseJson<any>(await requestWithDiscord(`/api/architecture/decisions/${created.id}`,"GET",contributor.session));
 		const historyBeforeAlternative=await db.prepare("SELECT COUNT(*) AS count FROM architecture_history WHERE entity_type='decision' AND entity_id=?").bind(created.id).first<any>();
-		const addAlternative=await webRequest(`/api/architecture/decisions/${created.id}/alternatives`,"POST",discussant.session,{expectedRevision:beforeAlternative.decision.revision,title:"Fixed tick",advantages:["Predictable cadence"]});
+		const addAlternative=await requestWithDiscord(`/api/architecture/decisions/${created.id}/alternatives`,"POST",discussant.session,{expectedRevision:beforeAlternative.decision.revision,title:"Fixed tick",advantages:["Predictable cadence"]});
 		expect(addAlternative.status).toBe(201);
 		const addedAlternative=await responseJson<any>(addAlternative);
 		expect(addedAlternative.revision).toBe(beforeAlternative.decision.revision+1);
-		const afterAlternative=await responseJson<any>(await webRequest(`/api/architecture/decisions/${created.id}`,"GET",contributor.session));
+		const afterAlternative=await responseJson<any>(await requestWithDiscord(`/api/architecture/decisions/${created.id}`,"GET",contributor.session));
 		expect(afterAlternative.decision.revision).toBe(addedAlternative.revision);
 		expect(afterAlternative.decision.alternatives.some((entry:any)=>entry.id===addedAlternative.id&&entry.name==="Fixed tick")).toBe(true);
 		const historyAfterAlternative=await db.prepare("SELECT COUNT(*) AS count,MAX(actor_id) AS actorId FROM architecture_history WHERE entity_type='decision' AND entity_id=? AND operation='alternative_added'").bind(created.id).first<any>();
 		expect(Number(historyAfterAlternative.count)).toBe(1);expect(historyAfterAlternative.actorId).toBe(discussant.collaboratorId);
 		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_history WHERE entity_type='decision' AND entity_id=?").bind(created.id).first<any>()).count)).toBe(Number(historyBeforeAlternative.count)+1);
-		const detail=await responseJson<any>(await webRequest(`/api/architecture/decisions/${created.id}`,"GET",maintainer.session));
+		const silentEvent=await db.prepare("SELECT notification_required AS notificationRequired FROM discord_event_outbox WHERE entity_id=? ORDER BY aggregate_revision DESC LIMIT 1").bind(created.id).first<any>();expect(silentEvent.notificationRequired).toBe(0);
+		const detail=await responseJson<any>(await requestWithDiscord(`/api/architecture/decisions/${created.id}`,"GET",maintainer.session));
 		const alternative=detail.decision.alternatives.find((entry:any)=>entry.name==="Hybrid");
-		const denied=await webRequest(`/api/architecture/decisions/${created.id}/approve`,"POST",contributor.session,{expectedRevision:detail.decision.revision,alternativeId:alternative.id,conclusion:"Not authorized",changes:{elements:[],relationships:[]}});expect(denied.status).toBe(403);
-		const approval=await webRequest(`/api/architecture/decisions/${created.id}/approve`,"POST",maintainer.session,{expectedRevision:detail.decision.revision,alternativeId:alternative.id,conclusion:"Select the hybrid approach for this synthetic test.",changes:{elements:[{op:"add",element:{id:"architecture-test-component",name:"Architecture test component",type:"component",parentId:"cli-container",description:"Synthetic local test component",responsibilities:["Exercise the architecture change flow."],boundaries:["Not production architecture."]}}],relationships:[{op:"add",relationship:{id:"architecture-test-relation",sourceId:"scheduler",targetId:"architecture-test-component",kind:"structural",purpose:"Coordinates test behavior",meaning:"The scheduler delegates bounded work."}}]}});expect(approval.status, await approval.clone().text()).toBe(200);
-		const approved=await responseJson<any>(await webRequest(`/api/architecture/decisions/${created.id}`,"GET",maintainer.session));expect(approved.decision.workflowStatus).toBe("approved");expect(approved.decision.frozen_snapshot_json).toContain("Select the hybrid approach");
-		const applied=await webRequest(`/api/architecture/decisions/${created.id}/apply`,"POST",maintainer.session,{expectedModelRevision:approved.decision.expectedModelRevision});expect(applied.status).toBe(200);
-		expect((await webRequest(`/api/architecture/decisions/${created.id}/apply`,"POST",maintainer.session,{expectedModelRevision:approved.decision.expectedModelRevision})).status).toBe(409);
+		const denied=await requestWithDiscord(`/api/architecture/decisions/${created.id}/approve`,"POST",contributor.session,{expectedRevision:detail.decision.revision,alternativeId:alternative.id,conclusion:"Not authorized",changes:{elements:[],relationships:[]}});expect(denied.status).toBe(403);
+		const approval=await requestWithDiscord(`/api/architecture/decisions/${created.id}/approve`,"POST",maintainer.session,{expectedRevision:detail.decision.revision,alternativeId:alternative.id,conclusion:"Select the hybrid approach for this synthetic test.",changes:{elements:[{op:"add",element:{id:"architecture-test-component",name:"Architecture test component",type:"component",parentId:"cli-container",description:"Synthetic local test component",responsibilities:["Exercise the architecture change flow."],boundaries:["Not production architecture."]}}],relationships:[{op:"add",relationship:{id:"architecture-test-relation",sourceId:"scheduler",targetId:"architecture-test-component",kind:"structural",purpose:"Coordinates test behavior",meaning:"The scheduler delegates bounded work."}}]}});expect(approval.status, await approval.clone().text()).toBe(200);
+		const approvalEvent=await db.prepare("SELECT notification_required AS notificationRequired FROM discord_event_outbox WHERE entity_id=? ORDER BY aggregate_revision DESC LIMIT 1").bind(created.id).first<any>();expect(approvalEvent.notificationRequired).toBe(1);
+		const approved=await responseJson<any>(await requestWithDiscord(`/api/architecture/decisions/${created.id}`,"GET",maintainer.session));expect(approved.decision.workflowStatus).toBe("approved");expect(approved.decision.frozen_snapshot_json).toContain("Select the hybrid approach");
+		const applied=await requestWithDiscord(`/api/architecture/decisions/${created.id}/apply`,"POST",maintainer.session,{expectedModelRevision:approved.decision.expectedModelRevision});expect(applied.status).toBe(200);
+		const appliedEvent=await db.prepare("SELECT source_history_id AS sourceHistoryId,notification_required AS notificationRequired FROM discord_event_outbox WHERE entity_id=? ORDER BY aggregate_revision DESC LIMIT 1").bind(created.id).first<any>();expect(appliedEvent.notificationRequired).toBe(1);expect((await db.prepare("SELECT entity_type,operation FROM architecture_history WHERE id=?").bind(appliedEvent.sourceHistoryId).first<any>())).toEqual({entity_type:"model",operation:"applied_decision"});
+		expect((await requestWithDiscord(`/api/architecture/decisions/${created.id}/apply`,"POST",maintainer.session,{expectedModelRevision:approved.decision.expectedModelRevision})).status).toBe(409);
 		const model=await responseJson<any>(await request("/api/architecture/model","GET"));expect(model.elements.some((entry:any)=>entry.id==="architecture-test-component")).toBe(true);expect(model.relationships.some((entry:any)=>entry.id==="architecture-test-relation")).toBe(true);
-		const task=await webRequest(`/api/architecture/decisions/${created.id}/task`,"POST",maintainer.session,{title:"Implement the tested scheduler choice",description:"Synthetic local task",acceptanceCriteria:"Reviewed evidence is linked"});expect(task.status).toBe(201);
-		expect((await webRequest(`/api/architecture/decisions/${created.id}/task`,"POST",maintainer.session,{title:"Duplicate",description:"Should not create",acceptanceCriteria:"No duplicate"})).status).toBe(409);
-		const history=await responseJson<any>(await webRequest(`/api/architecture/decisions/${created.id}/history`,"GET",maintainer.session));expect(history.history.some((event:any)=>event.operation==="approved")).toBe(true);
+		const task=await requestWithDiscord(`/api/architecture/decisions/${created.id}/task`,"POST",maintainer.session,{title:"Implement the tested scheduler choice",description:"Synthetic local task",acceptanceCriteria:"Reviewed evidence is linked"});expect(task.status).toBe(201);
+		expect((await requestWithDiscord(`/api/architecture/decisions/${created.id}/task`,"POST",maintainer.session,{title:"Duplicate",description:"Should not create",acceptanceCriteria:"No duplicate"})).status).toBe(409);
+		const history=await responseJson<any>(await requestWithDiscord(`/api/architecture/decisions/${created.id}/history`,"GET",maintainer.session));expect(history.history.some((event:any)=>event.operation==="approved")).toBe(true);
 	});
 
 	it("validates approved change sets and rolls back when an operation affects zero rows", async () => {
@@ -667,34 +682,60 @@ describe("persistent architecture workspace", () => {
 	});
 
 	it("supersedes an approved decision without changing its approved snapshot or applied work", async () => {
+		const requestWithDiscord=(path:string,method:string,session:any,body?:unknown)=>webRequest(path,method,session,body,{...runtimeEnv,DISCORD_EVENT_DELIVERY_ENABLED:"true"});
 		const contributor = await webMember("architecture-supersession-author"), maintainer = await webMember("architecture-supersession-reviewer", "Maintainers");
-		const created = await responseJson<any>(await webRequest("/api/architecture/decisions", "POST", contributor.session, { title: "Approved synthetic decision", problem: "Exercise successor history", visibility: "public", alternatives: [{ title: "Retained approved approach" }] }));
+		const created = await responseJson<any>(await requestWithDiscord("/api/architecture/decisions", "POST", contributor.session, { title: "Approved synthetic decision", problem: "Exercise successor history", visibility: "public", alternatives: [{ title: "Retained approved approach" }] }));
 		const decisionPath = "/api/architecture/decisions/" + created.id;
-		const discussion = await responseJson<any>(await webRequest(decisionPath, "GET", contributor.session));
+		const discussion = await responseJson<any>(await requestWithDiscord(decisionPath, "GET", contributor.session));
 		const alternative = discussion.decision.alternatives[0];
-		const approval = await webRequest(decisionPath + "/approve", "POST", maintainer.session, { expectedRevision: discussion.decision.revision, alternativeId: alternative.id, conclusion: "Keep this approved conclusion immutable.", changes: { elements: [], relationships: [] } });
+		const approval = await requestWithDiscord(decisionPath + "/approve", "POST", maintainer.session, { expectedRevision: discussion.decision.revision, alternativeId: alternative.id, conclusion: "Keep this approved conclusion immutable.", changes: { elements: [], relationships: [] } });
 		expect(approval.status).toBe(200);
-		const approved = await responseJson<any>(await webRequest(decisionPath, "GET", maintainer.session));
+		const approved = await responseJson<any>(await requestWithDiscord(decisionPath, "GET", maintainer.session));
 		const snapshot = approved.decision.frozen_snapshot_json, hash = approved.decision.content_hash, conclusion = approved.decision.conclusion;
-		const applied = await webRequest(decisionPath + "/apply", "POST", maintainer.session, { expectedModelRevision: approved.decision.expectedModelRevision });
+		const applied = await requestWithDiscord(decisionPath + "/apply", "POST", maintainer.session, { expectedModelRevision: approved.decision.expectedModelRevision });
 		expect(applied.status).toBe(200);
-		const task = await webRequest(decisionPath + "/task", "POST", maintainer.session, { title: "Preserved synthetic work", description: "Keep linked after supersession", acceptanceCriteria: "The approved work remains associated." });
+		const task = await requestWithDiscord(decisionPath + "/task", "POST", maintainer.session, { title: "Preserved synthetic work", description: "Keep linked after supersession", acceptanceCriteria: "The approved work remains associated." });
 		expect(task.status).toBe(201);
 		const before = await db.prepare("SELECT applied_at AS appliedAt,applied_by AS appliedBy FROM architecture_changes WHERE decision_id=?").bind(created.id).first<any>();
 		const workBefore = await db.prepare("SELECT COUNT(*) AS count FROM architecture_work_links WHERE decision_id=?").bind(created.id).first<any>();
 		const modelRevisionBefore = Number((await db.prepare("SELECT next_value FROM architecture_sequences WHERE name='model_revision'").first<any>()).next_value) - 1;
-		const result = await webRequest(decisionPath + "/resolve", "POST", maintainer.session, { expectedRevision: approved.decision.revision, status: "superseded", supersededBy: "D06", conclusion: "A later public decision now carries this question." });
+		const result = await requestWithDiscord(decisionPath + "/resolve", "POST", maintainer.session, { expectedRevision: approved.decision.revision, status: "superseded", supersededBy: "D06", conclusion: "A later public decision now carries this question." });
 		expect(result.status).toBe(200);
-		const after = await responseJson<any>(await webRequest(decisionPath, "GET", maintainer.session));
+		const outcomeEvent=await db.prepare("SELECT q.notification_required AS notificationRequired,h.operation FROM discord_event_outbox q JOIN architecture_history h ON h.id=q.source_history_id WHERE q.entity_id=? ORDER BY q.aggregate_revision DESC LIMIT 1").bind(created.id).first<any>();expect(outcomeEvent).toEqual({notificationRequired:1,operation:"superseded"});
+		const after = await responseJson<any>(await requestWithDiscord(decisionPath, "GET", maintainer.session));
 		expect(after.decision.workflowStatus).toBe("superseded"); expect(after.decision.superseded_by).toBe("D06");
 		expect(after.decision.frozen_snapshot_json).toBe(snapshot); expect(after.decision.content_hash).toBe(hash); expect(after.decision.conclusion).toBe(conclusion);
 		expect(await db.prepare("SELECT applied_at AS appliedAt,applied_by AS appliedBy FROM architecture_changes WHERE decision_id=?").bind(created.id).first<any>()).toEqual(before);
 		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_work_links WHERE decision_id=?").bind(created.id).first<any>()).count)).toBe(Number(workBefore.count));
 		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_decision_links WHERE decision_id='D06' AND related_decision_id=? AND relation='supersedes'").bind(created.id).first<any>()).count)).toBe(1);
 		expect(Number((await db.prepare("SELECT next_value FROM architecture_sequences WHERE name='model_revision'").first<any>()).next_value) - 1).toBe(modelRevisionBefore);
-		const history = await responseJson<any>(await webRequest(decisionPath + "/history", "GET", maintainer.session));
+		const history = await responseJson<any>(await requestWithDiscord(decisionPath + "/history", "GET", maintainer.session));
 		expect(history.history.some((entry: any) => entry.operation === "approved" && entry.snapshot.conclusion === conclusion)).toBe(true);
 		expect(history.history.some((entry: any) => entry.operation === "superseded" && entry.snapshot.supersededBy === "D06" && entry.snapshot.retainedApprovalHash === hash)).toBe(true);
+	});
+
+	it("records public rejection delivery without copying administrative rationale into the outbox", async () => {
+		const requestWithDiscord=(path:string,method:string,session:any,body?:unknown)=>webRequest(path,method,session,body,{...runtimeEnv,DISCORD_EVENT_DELIVERY_ENABLED:"true"});
+		const author=await webMember("architecture-rejection-author"),reviewer=await webMember("architecture-rejection-reviewer","Maintainers"),marker="private-rejection-rationale";
+		const created=await responseJson<any>(await requestWithDiscord("/api/architecture/decisions","POST",author.session,{title:"Rejected synthetic proposal",problem:"Exercise rejection publication",visibility:"public",alternatives:[{title:"Option"}]}));
+		const detail=await responseJson<any>(await requestWithDiscord(`/api/architecture/decisions/${created.id}`,"GET",author.session));
+		const rejected=await requestWithDiscord(`/api/architecture/decisions/${created.id}/resolve`,"POST",reviewer.session,{expectedRevision:detail.decision.revision,status:"rejected",conclusion:marker});expect(rejected.status).toBe(200);
+		const event=await db.prepare("SELECT q.notification_required AS notificationRequired,q.source_history_id AS sourceHistoryId,q.destination_key AS destinationKey,q.entity_type AS entityType FROM discord_event_outbox q JOIN architecture_history h ON h.id=q.source_history_id WHERE q.entity_id=? ORDER BY q.aggregate_revision DESC LIMIT 1").bind(created.id).first<any>();
+		expect(event).toMatchObject({notificationRequired:1,destinationKey:"discussions",entityType:"decision"});
+		expect(JSON.stringify(event)).not.toContain(marker);
+		const history=await db.prepare("SELECT operation,reason,snapshot_json AS snapshotJson FROM architecture_history WHERE id=?").bind(event.sourceHistoryId).first<any>();
+		expect(history).toMatchObject({operation:"rejected",reason:marker});
+	});
+	it("rolls back a public decision and its history when atomic outbox insertion fails", async () => {
+		const member=await credential("Decision outbox atomicity","collaborator");orgMemberships.set("decision-outbox-atomicity","member");organizationTeams.set("decision-outbox-atomicity",new Set(["Developers"]));
+		const session=await createWebSession(member.collaboratorId),title=`Decision outbox rollback ${crypto.randomUUID()}`;
+		await db.prepare("CREATE TRIGGER fail_decision_outbox BEFORE INSERT ON discord_event_outbox WHEN NEW.entity_type='decision' BEGIN SELECT RAISE(ABORT,'synthetic decision outbox rejection'); END").run();
+		let result:Response;
+		try { result=await webRequest("/api/architecture/decisions","POST",session,{title,problem:"Atomic rollback fixture",visibility:"public",alternatives:[{title:"Option"}]},{...runtimeEnv,DISCORD_EVENT_DELIVERY_ENABLED:"true"}); }
+		finally { await db.prepare("DROP TRIGGER fail_decision_outbox").run(); }
+		expect(result!.status).toBe(503);
+		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_decisions WHERE title=?").bind(title).first<any>()).count)).toBe(0);
+		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_history WHERE json_extract(snapshot_json,'$.title')=?").bind(title).first<any>()).count)).toBe(0);
 	});
 	it("validates element and relationship lifecycle, evidence, and links to existing work", async () => {
 		const maintainer = await webMember("architecture-model-maintainer", "Maintainers");
@@ -4446,21 +4487,22 @@ describe("Discord transactional task outbox", () => {
 		}), { ...runtimeEnv, DISCORD_EVENT_DELIVERY_ENABLED: enabled ? "true" : "false" } as any);
 		return { response, body: await response.json<any>(), token };
 	}
-	function marker(entityId: string, _activityId?: string) { return `rk-task:${entityId}`; }
-	function topicName(entityId: string, _activityId?: string) { return `Synthetic task [rk-task:${entityId}]`; }
+	function marker(entityId: string, _activityId?: string, entityType = "task") { return entityType === "decision" ? `rk-decision:${entityId}` : `rk-task:${entityId}`; }
+	function topicName(entityId: string, _activityId?: string, entityType = "task") { return `Synthetic ${entityType} [${marker(entityId,undefined,entityType)}]`; }
 	async function eventFor(entityId: string) {
-		return db.prepare("SELECT id,source_activity_id AS sourceActivityId,entity_id AS entityId FROM discord_event_outbox WHERE entity_id=?").bind(entityId).first<any>();
+		return db.prepare("SELECT id,COALESCE(source_activity_id,source_history_id) AS sourceActivityId,entity_type AS entityType,entity_id AS entityId FROM discord_event_outbox WHERE entity_id=? ORDER BY aggregate_revision LIMIT 1").bind(entityId).first<any>();
 	}
 	function forumThread(entityId: string, activityId: string, threadId = nextId(), options: Record<string, unknown> = {}) {
-		return { id: threadId, guild_id: guildId, parent_id: forumId, type: 11, name: topicName(entityId, activityId), owner_id: botId, thread_metadata: { archived: false, locked: false }, ...options };
+		const type=(options as any).entityType??"task";return { id: threadId, guild_id: guildId, parent_id: (options as any).forumId??forumId, type: 11, name: topicName(entityId, activityId,type), owner_id: botId, thread_metadata: { archived: false, locked: false }, ...options };
 	}
 	function starterMessage(entityId: string, activityId: string, threadId: string, options: Record<string, unknown> = {}) {
-		return { id: threadId, channel_id: threadId, author: { id: botId }, embeds: [{ title: "Synthetic task", footer: { text: `${marker(entityId, activityId)} · rk-snapshot:${entityId}:1` } }], ...options };
+		const type=(options as any).entityType??"task",snapshot=type==="task"?`rk-snapshot:${entityId}:1`:`rk-snapshot:decision:${entityId}:1`;return { id: threadId, channel_id: threadId, author: { id: botId }, embeds: [{ title: `Synthetic ${type}`, footer: { text: `${marker(entityId, activityId,type)} · ${snapshot}` } }], ...options };
 	}
 	function baseDiscordApi(options: {
 		activeThreads?: any[];
 		archivedPages?: any[];
 		channel?: Record<string, unknown>;
+		forumId?: string;
 		permissionBits?: string;
 		extra?: (request: Request, url: URL) => Promise<Response | null> | Response | null;
 		onCreate?: (request: Request, entity: any) => Promise<Response> | Response;
@@ -4468,6 +4510,7 @@ describe("Discord transactional task outbox", () => {
 		onCall?: (request: Request, url: URL) => Promise<void> | void;
 	} = {}, entity?: any) {
 		let archivedPage = 0;
+		const selectedForumId=options.forumId??forumId;
 		const createdThreadId = nextId();
 		return { async fetch(request: Request) {
 			const url = new URL(request.url), path = url.pathname;
@@ -4476,17 +4519,17 @@ describe("Discord transactional task outbox", () => {
 			if (path === "/api/v10/users/@me") return response({ id: botId, bot: true });
 			if (path === `/api/v10/guilds/${guildId}`) return response({ id: guildId });
 			if (path === `/api/v10/guilds/${guildId}/threads/active`) return response({ threads: options.activeThreads ?? [] });
-			if (path === `/api/v10/channels/${forumId}`) return response({ id: forumId, guild_id: guildId, type: 15, flags: 0, available_tags: [], ...options.channel });
-			if (path === `/api/v10/channels/${forumId}/permissions/member/${botId}`) return response({ permissions: options.permissionBits ?? permissions });
-			if (path === `/api/v10/channels/${forumId}/threads/archived/public`) return response(options.archivedPages?.[archivedPage++] ?? { threads: [], has_more: false });
+			if (path === `/api/v10/channels/${selectedForumId}`) return response({ id: selectedForumId, guild_id: guildId, type: 15, flags: 0, available_tags: [], ...options.channel });
+			if (path === `/api/v10/channels/${selectedForumId}/permissions/member/${botId}`) return response({ permissions: options.permissionBits ?? permissions });
+			if (path === `/api/v10/channels/${selectedForumId}/threads/archived/public`) return response(options.archivedPages?.[archivedPage++] ?? { threads: [], has_more: false });
 			const threadMatch = path.match(new RegExp(`^/api/v10/channels/(\\d+)$`));
-			if (threadMatch && threadMatch[1] !== forumId) return response({ id: threadMatch[1], guild_id: guildId, parent_id: forumId, type: 11, thread_metadata: { archived: false, locked: false } });
+			if (threadMatch && threadMatch[1] !== selectedForumId) return response({ id: threadMatch[1], guild_id: guildId, parent_id: selectedForumId, type: 11, thread_metadata: { archived: false, locked: false } });
 			const starterMatch = path.match(new RegExp(`^/api/v10/channels/(\\d+)/messages/\\1$`));
 			if (starterMatch && request.method === "GET" && entity && options.onMessageRead) return options.onMessageRead(request, starterMatch[1], entity);
-			if (path === `/api/v10/channels/${forumId}/threads` && request.method === "POST" && entity && options.onCreate) return options.onCreate(request, entity);
-			if (path === `/api/v10/channels/${forumId}/threads` && request.method === "POST" && entity) {
+			if (path === `/api/v10/channels/${selectedForumId}/threads` && request.method === "POST" && entity && options.onCreate) return options.onCreate(request, entity);
+			if (path === `/api/v10/channels/${selectedForumId}/threads` && request.method === "POST" && entity) {
 				const body = await request.json<any>();
-				return response({ ...forumThread(entity.entityId, entity.sourceActivityId, createdThreadId, { name: body.name }), message: { id: createdThreadId, channel_id: createdThreadId, author: { id: botId }, embeds: body.message.embeds } });
+				return response({ ...forumThread(entity.entityId, entity.sourceActivityId, createdThreadId, { name: body.name,entityType:entity.entityType,forumId:selectedForumId }), message: { id: createdThreadId, channel_id: createdThreadId, author: { id: botId }, embeds: body.message.embeds } });
 			}
 			return response({ error: "unexpected" }, 500);
 		} };
@@ -4494,7 +4537,7 @@ describe("Discord transactional task outbox", () => {
 	async function run(envOverride: Record<string, unknown> = {}, entityId?: string) {
 		if (entityId) await db.prepare("UPDATE discord_event_outbox SET status='blocked',last_error_code='upstream_uncertain' WHERE entity_id<>? AND status IN ('pending','uncertain')").bind(entityId).run();
 		const entity = entityId ? await eventFor(entityId) : undefined;
-		return processOneDiscordEvent(db, { ...runtimeEnv, DISCORD_EVENT_DELIVERY_ENABLED: "true", DISCORD_BOT_TOKEN: "synthetic-bot-secret", DISCORD_APPLICATION_ID: botId, DISCORD_TASKS_FORUM_CHANNEL_ID: forumId, ...envOverride, discord_api: envOverride.discord_api ?? baseDiscordApi({}, entity) } as any);
+		return processOneDiscordEvent(db, { ...runtimeEnv, DISCORD_EVENT_DELIVERY_ENABLED: "true", DISCORD_BOT_TOKEN: "synthetic-bot-secret", DISCORD_APPLICATION_ID: botId, DISCORD_TASKS_FORUM_CHANNEL_ID: forumId, ...envOverride, discord_api: envOverride.discord_api ?? baseDiscordApi({forumId:entity?.entityType==="decision"?String(envOverride.DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID??forumId):forumId}, entity) } as any);
 	}
 
 	it("atomically enqueues only committed task-created events and stays disabled by default", async () => {
@@ -4549,6 +4592,64 @@ describe("Discord transactional task outbox", () => {
 		expect((await buildPrivacyTreatmentPlan(db, owner)).protectedCategories).toContain("discord-publications");
 		await run({ discord_api: { async fetch() { throw new Error("published event must not call Discord again"); } } }, created.body.id);
 		expect(creates).toBe(1);
+	});
+
+	it("publishes only public decision fields to the explicit discussions forum", async () => {
+		const member=await credential("Decision Discord author","collaborator");orgMemberships.set("decision-discord-author","member");organizationTeams.set("decision-discord-author",new Set(["Developers"]));
+		const session=await createWebSession(member.collaboratorId),deliveryEnv={...runtimeEnv,DISCORD_EVENT_DELIVERY_ENABLED:"true"},privateMarker=`private-summary-${crypto.randomUUID()}`;
+		const create=async(visibility:"private"|"public")=>json<any>(await webRequest("/api/architecture/decisions","POST",session,{title:"Synthetic public architecture decision",class:"B",problem:"A bounded public problem statement",motivation:privateMarker,recommendation:privateMarker,evidence:[privateMarker],visibility,alternatives:[{title:"Bounded option",advantages:["Public advantage"],disadvantages:[privateMarker],tradeoffs:[privateMarker]}]},{...deliveryEnv}));
+		const draft=await create("private");expect(await db.prepare("SELECT id FROM discord_event_outbox WHERE entity_id=?").bind(draft.id).first<any>()).toBeNull();
+		const draftDetail=await json<any>(await webRequest(`/api/architecture/decisions/${draft.id}`,"GET",session,undefined,deliveryEnv));
+		await webRequest(`/api/architecture/decisions/${draft.id}`,"PATCH",session,{expectedRevision:draftDetail.decision.revision,title:"Still private"},deliveryEnv);
+		expect(await db.prepare("SELECT id FROM discord_event_outbox WHERE entity_id=?").bind(draft.id).first<any>()).toBeNull();
+		const created=await create("public"),forum="1578496956666666666";
+		await db.prepare("UPDATE discord_event_outbox SET status='blocked',last_error_code='upstream_uncertain' WHERE entity_type='decision' AND entity_id NOT IN (?,?) AND destination_key='discussions' AND status IN ('pending','uncertain')").bind(created.id,draft.id).run();
+		const deliver=async(id:string)=>{const event=await eventFor(id),threadId=nextId();let body:any;const api=baseDiscordApi({forumId:forum,onCreate:async(request)=>{body=await request.json<any>();return response({...forumThread(event.entityId,event.sourceActivityId,threadId,{entityType:"decision",forumId:forum,name:body.name}),message:{id:threadId,channel_id:threadId,author:{id:botId},embeds:body.message.embeds}});}},event);const result=await processOneDiscordEvent(db,{...deliveryEnv,DISCORD_BOT_TOKEN:"synthetic-bot-secret",DISCORD_APPLICATION_ID:botId,DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID:forum,discord_api:api} as any);return {result,body};};
+		const direct=await deliver(created.id);expect(direct.result).toEqual({processed:true,reason:"published"});expect(direct.body.name).toContain(`rk-decision:${created.id}`);
+		const payload=JSON.stringify(direct.body.message.embeds);expect(payload).toContain("A bounded public problem statement");expect(payload).toContain("Public advantage");expect(payload).not.toContain(privateMarker);
+		const links=await db.prepare("SELECT COUNT(*) AS count,source_history_id AS sourceHistoryId FROM discord_entity_links WHERE entity_type='decision' AND entity_id=? AND destination_key='discussions'").bind(created.id).first<any>();expect(Number(links.count)).toBe(1);
+		expect((await db.prepare("SELECT status FROM discord_event_outbox WHERE entity_id=?").bind(created.id).first<any>()).status).toBe("published");
+		const beforePublish=await json<any>(await webRequest(`/api/architecture/decisions/${draft.id}`,"GET",session,undefined,deliveryEnv));expect((await webRequest(`/api/architecture/decisions/${draft.id}`,"PATCH",session,{expectedRevision:beforePublish.decision.revision,status:"discussion"},deliveryEnv)).status).toBe(200);
+		await db.prepare("UPDATE discord_event_outbox SET status='blocked',last_error_code='upstream_uncertain' WHERE entity_type='decision' AND entity_id<>? AND destination_key='discussions' AND status IN ('pending','uncertain')").bind(draft.id).run();
+		const later=await deliver(draft.id);expect(later.result,JSON.stringify({event:await db.prepare("SELECT entity_type,entity_id,destination_key,status,source_history_id FROM discord_event_outbox WHERE entity_id=?").bind(draft.id).first<any>(),forum,deliveryEnv})).toEqual({processed:true,reason:"published"});expect(later.body.name).toContain(`rk-decision:${draft.id}`);expect(JSON.stringify(later.body.message.embeds)).not.toContain(privateMarker);
+	});
+
+	it("rechecks decision visibility before each Discord request and stops after a concurrent privacy change", async () => {
+		const member=await credential("Decision visibility race","collaborator");orgMemberships.set("decision-visibility-race","member");organizationTeams.set("decision-visibility-race",new Set(["Developers"]));
+		const session=await createWebSession(member.collaboratorId),requestEnv={...runtimeEnv,DISCORD_EVENT_DELIVERY_ENABLED:"true"},created=await json<any>(await webRequest("/api/architecture/decisions","POST",session,{title:"Visibility race fixture",problem:"Must stop before public delivery",visibility:"public",alternatives:[{title:"Safe option"}]},requestEnv));
+		const forum="1578496956666666666",event=await eventFor(created.id);let threadWrites=0,permissionRead=false;
+		await db.prepare("UPDATE discord_event_outbox SET status='blocked',last_error_code='upstream_uncertain' WHERE entity_type='decision' AND entity_id<>? AND destination_key='discussions' AND status IN ('pending','uncertain')").bind(created.id).run();
+		const api=baseDiscordApi({forumId:forum,onCall:async(request,url)=>{if(url.pathname.endsWith(`/permissions/member/${botId}`)){permissionRead=true;await db.prepare("UPDATE architecture_decisions SET visibility='private' WHERE id=?").bind(created.id).run();}if(url.pathname.endsWith("/threads")&&request.method==="POST")threadWrites++;}},event);
+		const result=await processOneDiscordEvent(db,{...requestEnv,DISCORD_BOT_TOKEN:"synthetic-bot-secret",DISCORD_APPLICATION_ID:botId,DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID:forum,discord_api:api} as any);
+		expect(permissionRead).toBe(true);expect(threadWrites).toBe(0);expect(result).toEqual({processed:true,reason:"decision_not_public"});
+		expect((await db.prepare("SELECT status,last_error_code FROM discord_event_outbox WHERE entity_id=?").bind(created.id).first<any>())).toEqual({status:"blocked",last_error_code:"destination_mismatch"});
+	});
+
+	it("processes task and decision deliveries through the same bounded scheduler", async () => {
+		const member=await credential("Mixed Discord batch author","collaborator");orgMemberships.set("mixed-discord-batch-author","member");organizationTeams.set("mixed-discord-batch-author",new Set(["Developers"]));
+		const session=await createWebSession(member.collaboratorId),decision=await json<any>(await webRequest("/api/architecture/decisions","POST",session,{title:"Mixed scheduler decision",problem:"Use the shared delivery scheduler",visibility:"public",alternatives:[{title:"Shared queue"}]},{...runtimeEnv,DISCORD_EVENT_DELIVERY_ENABLED:"true"}));
+		const task=(await createTask(true,`Mixed scheduler task ${crypto.randomUUID()}`)).body,decisionForum="1578496956666666666",createdTopics:string[]=[];
+		await db.prepare("UPDATE discord_event_outbox SET status='blocked',last_error_code='upstream_uncertain' WHERE entity_id NOT IN (?,?) AND status IN ('pending','uncertain')").bind(decision.id,task.id).run();
+		const api={async fetch(request:Request){
+			const url=new URL(request.url),path=url.pathname;
+			if(path==="/api/v10/users/@me")return response({id:botId,bot:true});
+			if(path===`/api/v10/guilds/${guildId}`)return response({id:guildId});
+			const forumMatch=path.match(/^\/api\/v10\/channels\/(\d+)$/);
+			if(forumMatch)return response({id:forumMatch[1],guild_id:guildId,type:15,flags:0,available_tags:[]});
+			if(path.endsWith(`/permissions/member/${botId}`))return response({permissions});
+			const createMatch=path.match(/^\/api\/v10\/channels\/(\d+)\/threads$/);
+			if(createMatch&&request.method==="POST"){
+				const body=await request.json<any>(),name=String(body.name),decisionId=name.match(/rk-decision:(decision-[\w-]+)/)?.[1],entityId=decisionId??name.match(/rk-task:([\w-]+)/)?.[1];
+				expect(entityId).toBeTruthy();const event=await eventFor(entityId!);
+				const id=nextId(),topic=forumThread(entityId!,event.sourceActivityId,id,{entityType:event.entityType,forumId:createMatch[1],name});createdTopics.push(event.entityType);
+				return response({...topic,message:{id,channel_id:id,author:{id:botId},embeds:body.message.embeds}});
+			}
+			return response({error:"unexpected"},500);
+		}};
+		const result=await processDiscordEventBatch(db,{...runtimeEnv,DISCORD_EVENT_DELIVERY_ENABLED:"true",DISCORD_BOT_TOKEN:"synthetic-bot-secret",DISCORD_APPLICATION_ID:botId,DISCORD_TASKS_FORUM_CHANNEL_ID:forumId,DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID:decisionForum,discord_api:api} as any,{maxEvents:2});
+		expect(result.results.map(item=>item.reason)).toEqual(["published","published"]);
+		expect(createdTopics.sort()).toEqual(["decision","task"]);
+		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM discord_entity_links WHERE entity_id IN (?,?)").bind(decision.id,task.id).first<any>()).count)).toBe(2);
 	});
 
 	it("delivers several queued events in one scheduled run and stops on a rate limit", async () => {
@@ -4650,14 +4751,14 @@ describe("Discord transactional task outbox", () => {
 			const threadId = nextId(), eventId = crypto.randomUUID();
 			const taskCreated = await eventFor(taskId);
 			const starter = starterMessage(taskId, taskCreated.sourceActivityId, threadId);
-			await db.prepare(`INSERT INTO discord_entity_links(entity_type,entity_id,destination_key,guild_id,channel_id,thread_id,starter_message_id,source_activity_id,processed_revision,created_at,updated_at)
-				SELECT 'task',entity_id,'tasks',?,?,?, ?,source_activity_id,aggregate_revision,unixepoch(),unixepoch() FROM discord_event_outbox WHERE entity_id=? ORDER BY aggregate_revision LIMIT 1`)
+			await db.prepare(`INSERT INTO discord_entity_links(entity_type,entity_id,task_id,destination_key,guild_id,channel_id,thread_id,starter_message_id,source_activity_id,processed_revision,created_at,updated_at)
+				SELECT 'task',entity_id,entity_id,'tasks',?,?,?, ?,source_activity_id,aggregate_revision,unixepoch(),unixepoch() FROM discord_event_outbox WHERE entity_id=? ORDER BY aggregate_revision LIMIT 1`)
 				.bind(guildId,forumId,threadId,threadId,taskId).run();
 			await db.prepare("UPDATE discord_event_outbox SET status='published',snapshot_completed=1 WHERE entity_id=?").bind(taskId).run();
 			await db.prepare("INSERT INTO activity(id,task_id,actor_id,action,details_json,created_at) SELECT ?,id,created_by,'task.submitted',?,unixepoch() FROM tasks WHERE id=?")
 				.bind(eventId,JSON.stringify({pullRequestUrl:"https://github.com/RustKore/RustKore/pull/123"}),taskId).run();
-			await db.prepare("INSERT INTO discord_event_outbox(id,source_activity_id,entity_type,entity_id,destination_key,aggregate_revision,notification_required,snapshot_completed,notification_completed,notification_reconcile_required,status,next_attempt_at,created_at,updated_at) SELECT ?,?, 'task',?, 'tasks',2,1,1,0,1,'pending',unixepoch(),unixepoch(),unixepoch()")
-				.bind(eventId,eventId,taskId).run();
+			await db.prepare("INSERT INTO discord_event_outbox(id,source_activity_id,entity_type,entity_id,task_id,destination_key,aggregate_revision,notification_required,snapshot_completed,notification_completed,notification_reconcile_required,status,next_attempt_at,created_at,updated_at) SELECT ?,?, 'task',?, ?, 'tasks',2,1,1,0,1,'pending',unixepoch(),unixepoch(),unixepoch()")
+				.bind(eventId,eventId,taskId,taskId).run();
 			let noticeWrites = 0;
 			const matched = { id: nextId(), channel_id: threadId, author: { id: botId }, embeds: [{ footer: { text: `rk-event:${taskId}:${eventId}` } }] };
 			const thread=forumThread(taskId,eventId,threadId);
@@ -4687,8 +4788,8 @@ describe("Discord transactional task outbox", () => {
 		const created = await createTask(false, `Pre-activation task ${crypto.randomUUID()}`), taskId=created.body.id, eventId=crypto.randomUUID();
 		await db.prepare("INSERT INTO activity(id,task_id,actor_id,action,details_json,created_at) SELECT ?,id,created_by,'task.submitted',?,unixepoch() FROM tasks WHERE id=?")
 			.bind(eventId,JSON.stringify({pullRequestUrl:"https://github.com/RustKore/RustKore/pull/124"}),taskId).run();
-		await db.prepare("INSERT INTO discord_event_outbox(id,source_activity_id,entity_type,entity_id,destination_key,aggregate_revision,notification_required,snapshot_completed,notification_completed,status,next_attempt_at,created_at,updated_at) VALUES(?,?, 'task',?, 'tasks',1,1,0,0,'pending',unixepoch(),unixepoch(),unixepoch())")
-			.bind(eventId,eventId,taskId).run();
+		await db.prepare("INSERT INTO discord_event_outbox(id,source_activity_id,entity_type,entity_id,task_id,destination_key,aggregate_revision,notification_required,snapshot_completed,notification_completed,status,next_attempt_at,created_at,updated_at) VALUES(?,?, 'task',?, ?, 'tasks',1,1,0,0,'pending',unixepoch(),unixepoch(),unixepoch())")
+			.bind(eventId,eventId,taskId,taskId).run();
 		let creates=0, notices=0, threadId="", starter:any, currentThread:any;
 		const api=baseDiscordApi({
 			onCreate:async(request,row)=>{creates++; const body=await request.json<any>(); threadId=nextId(); currentThread=forumThread(row.entityId,row.sourceActivityId,threadId,{name:body.name}); starter=starterMessage(row.entityId,row.sourceActivityId,threadId); return response({...currentThread,message:starter});},
@@ -4706,8 +4807,8 @@ describe("Discord transactional task outbox", () => {
 		let thread:any={id:threadId,guild_id:guildId,parent_id:forumId,type:11,name:`Task ${taskId.slice(0,8)} ${legacyMarker}`,owner_id:botId,thread_metadata:{archived:false,locked:false}},
 			starter:any={id:threadId,channel_id:threadId,author:{id:botId},content:`A new RustKore task is available to discuss: https://rustkore.dev/#task/${encodeURIComponent(taskId)}\n${legacyMarker}`},creates=0;
 		await db.prepare("UPDATE discord_event_outbox SET status='published',snapshot_completed=1,notification_completed=1 WHERE entity_id=?").bind(taskId).run();
-		await db.prepare(`INSERT INTO discord_entity_links(entity_type,entity_id,destination_key,guild_id,channel_id,thread_id,starter_message_id,source_activity_id,processed_revision,created_at,updated_at)
-			SELECT 'task',entity_id,'tasks',?,?,?, ?,source_activity_id,aggregate_revision,unixepoch(),unixepoch() FROM discord_event_outbox WHERE entity_id=? AND source_activity_id=?`)
+		await db.prepare(`INSERT INTO discord_entity_links(entity_type,entity_id,task_id,destination_key,guild_id,channel_id,thread_id,starter_message_id,source_activity_id,processed_revision,created_at,updated_at)
+			SELECT 'task',entity_id,entity_id,'tasks',?,?,?, ?,source_activity_id,aggregate_revision,unixepoch(),unixepoch() FROM discord_event_outbox WHERE entity_id=? AND source_activity_id=?`)
 			.bind(guildId,forumId,threadId,threadId,taskId,initial.sourceActivityId).run();
 		const updateActivity=await insertActivity((await db.prepare("SELECT created_by AS id FROM tasks WHERE id=?").bind(taskId).first<any>()).id,"task.updated",{},taskId);
 		await taskEventOutboxStatement(db,taskId,updateActivity).run();
@@ -4970,12 +5071,12 @@ describe("Discord transactional task outbox", () => {
 	it("preserves an earlier uncertain notification intent when reconciliation itself receives HTTP 429", async () => {
 		const created=await createTask(true,`Notification reconciliation rate limit ${crypto.randomUUID()}`),taskId=created.body.id,threadId=nextId(),eventId=crypto.randomUUID();
 		const topicEvent=await eventFor(taskId),starter=starterMessage(taskId,topicEvent.sourceActivityId,threadId);
-		await db.prepare(`INSERT INTO discord_entity_links(entity_type,entity_id,destination_key,guild_id,channel_id,thread_id,starter_message_id,source_activity_id,processed_revision,created_at,updated_at)
-			SELECT 'task',entity_id,'tasks',?,?,?, ?,source_activity_id,aggregate_revision,unixepoch(),unixepoch() FROM discord_event_outbox WHERE entity_id=? ORDER BY aggregate_revision LIMIT 1`)
+		await db.prepare(`INSERT INTO discord_entity_links(entity_type,entity_id,task_id,destination_key,guild_id,channel_id,thread_id,starter_message_id,source_activity_id,processed_revision,created_at,updated_at)
+			SELECT 'task',entity_id,entity_id,'tasks',?,?,?, ?,source_activity_id,aggregate_revision,unixepoch(),unixepoch() FROM discord_event_outbox WHERE entity_id=? ORDER BY aggregate_revision LIMIT 1`)
 			.bind(guildId,forumId,threadId,threadId,taskId).run();
 		await db.prepare("UPDATE discord_event_outbox SET status='published',snapshot_completed=1 WHERE entity_id=?").bind(taskId).run();
 		await db.prepare("INSERT INTO activity(id,task_id,actor_id,action,details_json,created_at) SELECT ?,id,created_by,'task.submitted','{}',unixepoch() FROM tasks WHERE id=?").bind(eventId,taskId).run();
-		await db.prepare("INSERT INTO discord_event_outbox(id,source_activity_id,entity_type,entity_id,destination_key,aggregate_revision,notification_required,snapshot_completed,notification_completed,notification_reconcile_required,status,next_attempt_at,created_at,updated_at) VALUES(?,?, 'task',?, 'tasks',2,1,1,0,1,'pending',unixepoch(),unixepoch(),unixepoch())").bind(eventId,eventId,taskId).run();
+		await db.prepare("INSERT INTO discord_event_outbox(id,source_activity_id,entity_type,entity_id,task_id,destination_key,aggregate_revision,notification_required,snapshot_completed,notification_completed,notification_reconcile_required,status,next_attempt_at,created_at,updated_at) VALUES(?,?, 'task',?, ?, 'tasks',2,1,1,0,1,'pending',unixepoch(),unixepoch(),unixepoch())").bind(eventId,eventId,taskId,taskId).run();
 		let postCalls=0,readCalls=0;
 		const api=baseDiscordApi({extra:async(request,url)=>{
 			if(url.pathname===`/api/v10/channels/${threadId}`)return response(forumThread(taskId,eventId,threadId));
@@ -4994,8 +5095,8 @@ describe("Discord transactional task outbox", () => {
 		for(const locked of [false,true]){
 			const created=await createTask(true,`Archived topic ${locked} ${crypto.randomUUID()}`),taskId=created.body.id,initial=await eventFor(created.body.id),threadId=nextId();
 			const starter=starterMessage(taskId,initial.sourceActivityId,threadId);
-			await db.prepare(`INSERT INTO discord_entity_links(entity_type,entity_id,destination_key,guild_id,channel_id,thread_id,starter_message_id,source_activity_id,processed_revision,created_at,updated_at)
-				SELECT 'task',entity_id,'tasks',?,?,?, ?,source_activity_id,aggregate_revision,unixepoch(),unixepoch() FROM discord_event_outbox WHERE entity_id=? LIMIT 1`).bind(guildId,forumId,threadId,threadId,taskId).run();
+			await db.prepare(`INSERT INTO discord_entity_links(entity_type,entity_id,task_id,destination_key,guild_id,channel_id,thread_id,starter_message_id,source_activity_id,processed_revision,created_at,updated_at)
+				SELECT 'task',entity_id,entity_id,'tasks',?,?,?, ?,source_activity_id,aggregate_revision,unixepoch(),unixepoch() FROM discord_event_outbox WHERE entity_id=? LIMIT 1`).bind(guildId,forumId,threadId,threadId,taskId).run();
 			await db.prepare("UPDATE discord_event_outbox SET status='published',snapshot_completed=1 WHERE entity_id=?").bind(taskId).run();
 			const edit=await worker.fetch(new Request(`https://rustkore.test/admin/tasks/${taskId}`,{method:"PATCH",headers:{authorization:`Bearer ${created.token}`,"content-type":"application/json"},body:JSON.stringify({title:`Updated ${locked}`})}),{...runtimeEnv,DISCORD_EVENT_DELIVERY_ENABLED:"true"} as any);expect(edit.status).toBe(200);
 			const event=await db.prepare("SELECT id,aggregate_revision AS revision FROM discord_event_outbox WHERE entity_id=? AND status='pending' ORDER BY aggregate_revision DESC LIMIT 1").bind(taskId).first<any>();
