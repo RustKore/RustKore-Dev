@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 
 const wranglerConfig = readFileSync(new URL("../wrangler.jsonc", import.meta.url), "utf8");
+const discordChannels = JSON.parse(readFileSync(new URL("../integrations/discord/channels.json", import.meta.url), "utf8"));
 
 test("Discord OAuth public settings are versioned in Wrangler and the secret is not", () => {
 	assert.match(wranglerConfig, /"DISCORD_OAUTH_CLIENT_ID"\s*:\s*"1578814293993066649"/);
@@ -10,4 +11,13 @@ test("Discord OAuth public settings are versioned in Wrangler and the secret is 
 	assert.doesNotMatch(wranglerConfig, /"DISCORD_OAUTH_CLIENT_SECRET"\s*:/);
 	assert.doesNotMatch(wranglerConfig, /"keep_vars"\s*:\s*true/);
 	assert.doesNotMatch(wranglerConfig, /replace-before-deploy|replace-with-discord-oauth-client-id/i);
+});
+
+test("Discord task event delivery is disabled by default and bot credentials are not in Wrangler", () => {
+	assert.match(wranglerConfig, /"DISCORD_EVENT_DELIVERY_ENABLED"\s*:\s*"false"/);
+	assert.doesNotMatch(wranglerConfig, /"DISCORD_EVENT_DELIVERY_ENABLED"\s*:\s*"true"/);
+	assert.doesNotMatch(wranglerConfig, /"DISCORD_BOT_TOKEN"\s*:/);
+	assert.doesNotMatch(wranglerConfig, /"DISCORD_TASKS_FORUM_CHANNEL_ID"\s*:/);
+	assert.equal(discordChannels.channels.tasks, undefined);
+	assert.equal(discordChannels.channels.general.type, 0); // M1 retains its existing text destination.
 });
