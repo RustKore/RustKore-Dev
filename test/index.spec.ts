@@ -461,9 +461,9 @@ describe("M3.4 GitHub event schema and discovery", () => {
 				return apiResponse(values);
 			}
 			if (url.pathname.endsWith("/releases")) return apiResponse([
-				{ id: 77, name: "Old release", tag_name: "v0.1", body: releaseMode === "updated" ? "edited notes" : "notes", html_url: "https://github.com/RustKore/RustKore/releases/tag/v0.1", draft: false, prerelease: false, created_at: old, updated_at: releaseMode === "updated" ? current : old, published_at: old, assets: [] },
-				{ id: 78, name: "Draft release", tag_name: "v0.2", body: "draft", html_url: "https://github.com/RustKore/RustKore/releases/tag/v0.2", draft: true, prerelease: false, created_at: old, updated_at: old, published_at: null, assets: [] },
-				{ id: 79, name: "Slash-tag release", tag_name: "releases/v1.0", body: "notes", html_url: "https://github.com/RustKore/RustKore/releases/tag/releases/v1.0", draft: false, prerelease: true, created_at: old, updated_at: old, published_at: old, assets: [] },
+				{ id: 77, name: "Old release", tag_name: "v0.1", body: releaseMode === "updated" ? "edited notes" : "notes", html_url: "https://github.com/RustKore/RustKore/releases/tag/v0.1", draft: false, prerelease: false, created_at: old, published_at: old, assets: [] },
+				{ id: 78, name: "Draft release", tag_name: "v0.2", body: "draft", html_url: "https://github.com/RustKore/RustKore/releases/tag/v0.2", draft: true, prerelease: false, created_at: old, published_at: null, assets: [] },
+				{ id: 79, name: "Slash-tag release", tag_name: "releases/v1.0", body: "notes", html_url: "https://github.com/RustKore/RustKore/releases/tag/releases/v1.0", draft: false, prerelease: true, created_at: old, published_at: old, assets: [] },
 			]);
 			return apiResponse({}, 404);
 		} };
@@ -509,6 +509,8 @@ describe("M3.4 GitHub event schema and discovery", () => {
 		const rows = await db.prepare("SELECT e.entity_type AS type,o.destination_key AS destination,e.notification_required AS notify,e.operation FROM discord_event_outbox o JOIN discord_github_events e ON e.id=o.source_github_event_id ORDER BY e.entity_type,e.aggregate_revision").all<any>();
 		expect(rows.results.map((row) => [row.type,row.destination,row.notify,row.operation])).toEqual([["issue","issues",1,"closed"],["issue","issues",1,"reopened"],["release","releases",0,"edited"]]);
 		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM discord_github_entities WHERE entity_type='release'").first<any>()).count)).toBe(2);
+		const publishedRelease = JSON.parse((await db.prepare("SELECT public_json FROM discord_github_entities WHERE entity_type='release' AND remote_id='77'").first<any>()).public_json);
+		expect(publishedRelease.updatedAt).toBe(publishedRelease.publishedAt);
 		expect((await db.prepare("SELECT public_json FROM discord_github_entities WHERE entity_type='release' AND remote_id='79'").first<any>()).public_json).toContain("releases%2Fv1.0");
 		await db.batch([db.prepare("DELETE FROM discord_event_outbox WHERE entity_type IN ('issue','release')"), db.prepare("DELETE FROM discord_github_events"), db.prepare("DELETE FROM discord_github_entities"), db.prepare("DELETE FROM discord_github_poll_sources")]);
 	});

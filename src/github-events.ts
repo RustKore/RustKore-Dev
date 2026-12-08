@@ -25,7 +25,7 @@ type PublicIssue = {
 };
 type PublicRelease = {
 	id: number; name: string | null; tag_name: string; body: string | null; html_url: string; draft: boolean; prerelease: boolean;
-	created_at: string; updated_at: string; published_at: string | null;
+	created_at: string; updated_at?: string; published_at: string | null;
 	assets: Array<{ name?: unknown; browser_download_url?: unknown }>;
 };
 type Snapshot = {
@@ -71,7 +71,8 @@ function safeRelease(release: PublicRelease, repository: Repository): Snapshot |
 		|| !releaseUrl || releaseUrl.protocol !== "https:" || releaseUrl.hostname !== "github.com" || releaseUrl.username || releaseUrl.password
 		|| releaseUrl.search || releaseUrl.hash || decodedReleasePath !== `/${repository.name}/releases/tag/${release.tag_name}`
 		|| !release.published_at) return null;
-	const createdAt = parseEpoch(release.created_at), updatedAt = parseEpoch(release.updated_at), publishedAt = parseEpoch(release.published_at);
+	const createdAt = parseEpoch(release.created_at), publishedAt = parseEpoch(release.published_at);
+	const updatedAt = parseEpoch(release.updated_at) ?? publishedAt;
 	if (createdAt === null || updatedAt === null || publishedAt === null) return null;
 	const downloads = Array.isArray(release.assets) ? release.assets.slice(0, 8).flatMap((asset) => {
 		if (typeof asset?.name !== "string" || typeof asset.browser_download_url !== "string") return [];
