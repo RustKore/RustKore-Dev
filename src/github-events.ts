@@ -95,15 +95,16 @@ function retrySeconds(response: Response) {
 	if (Number.isFinite(reset) && reset > Date.now() / 1000) return Math.min(86_400, Math.ceil(reset - Date.now() / 1000));
 	return RETRY_SECONDS;
 }
-function nextPageFromLink(response: Response, repository: Repository, entityType: PollSource["entity_type"], scanSince: string | null, currentPage: number) {
+export function nextPageFromLink(response: Response, repository: Repository, entityType: PollSource["entity_type"], scanSince: string | null, currentPage: number) {
 	const match = (response.headers.get("link") ?? "").match(/<([^>]+)>\s*;\s*rel="next"/i);
 	if (!match) return null;
-	const next = new URL(match[1]), expectedPath = `/repos/${repository.name}/${entityType === "issue" ? "issues" : "releases"}`;
+	const next = new URL(match[1]), collection = entityType === "issue" ? "issues" : "releases";
+	const expectedPaths = new Set([`/repos/${repository.name}/${collection}`, `/repositories/${repository.id}/${collection}`]);
 	const page = Number(next.searchParams.get("page"));
 	const issueSinceMismatch = entityType === "issue" && (next.searchParams.get("state") !== "all"
 		|| next.searchParams.get("sort") !== (scanSince === null ? "created" : "updated") || next.searchParams.get("direction") !== "asc"
 		|| (scanSince === null ? next.searchParams.has("since") : next.searchParams.get("since") !== scanSince));
-	if (next.origin !== API || next.pathname !== expectedPath || !Number.isSafeInteger(page) || page !== currentPage + 1
+	if (next.origin !== API || !expectedPaths.has(next.pathname) || !Number.isSafeInteger(page) || page !== currentPage + 1
 		|| next.searchParams.get("per_page") !== String(PER_PAGE) || issueSinceMismatch) throw new Error("invalid_response");
 	return page;
 }
