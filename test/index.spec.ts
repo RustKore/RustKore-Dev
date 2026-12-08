@@ -4547,6 +4547,66 @@ describe("Discord transactional task outbox", () => {
 		expect((await db.prepare("SELECT status,notification_completed AS completed FROM discord_event_outbox WHERE source_activity_id=?").bind(eventId).first<any>())).toMatchObject({status:"published",completed:1});
 	});
 
+	it("upgrades a stored M3.1 topic and plain-text starter in place", async () => {
+		const created=await createTask(true,`Legacy linked topic ${crypto.randomUUID()}`),taskId=created.body.id,initial=await eventFor(taskId),threadId=nextId();
+		const legacyMarker=`rk:t:${taskId}:${initial.sourceActivityId}`;
+		let thread:any={id:threadId,guild_id:guildId,parent_id:forumId,type:11,name:`Task ${taskId.slice(0,8)} ${legacyMarker}`,owner_id:botId,thread_metadata:{archived:false,locked:false}},
+			starter:any={id:threadId,channel_id:threadId,author:{id:botId},content:`A new RustKore task is available to discuss: https://rustkore.dev/#task/${encodeURIComponent(taskId)}\n${legacyMarker}`},creates=0;
+		await db.prepare("UPDATE discord_event_outbox SET status='published',snapshot_completed=1,notification_completed=1 WHERE entity_id=?").bind(taskId).run();
+		await db.prepare(`INSERT INTO discord_entity_links(entity_type,entity_id,destination_key,guild_id,channel_id,thread_id,starter_message_id,source_activity_id,processed_revision,created_at,updated_at)
+			SELECT 'task',entity_id,'tasks',?,?,?, ?,source_activity_id,aggregate_revision,unixepoch(),unixepoch() FROM discord_event_outbox WHERE entity_id=? AND source_activity_id=?`)
+			.bind(guildId,forumId,threadId,threadId,taskId,initial.sourceActivityId).run();
+		const updateActivity=await insertActivity((await db.prepare("SELECT created_by AS id FROM tasks WHERE id=?").bind(taskId).first<any>()).id,"task.updated",{},taskId);
+		await taskEventOutboxStatement(db,taskId,updateActivity).run();
+		const api=baseDiscordApi({
+			onCreate:async()=>{creates++;return response({});},
+			extra:async(request,url)=>{
+				if(url.pathname===`/api/v10/channels/${threadId}`&&request.method==="GET")return response(thread);
+				if(url.pathname===`/api/v10/channels/${threadId}`&&request.method==="PATCH"){thread={...thread,...await request.json<any>()};return response(thread);}
+				if(url.pathname===`/api/v10/channels/${threadId}/messages/${threadId}`&&request.method==="GET")return response(starter);
+				if(url.pathname===`/api/v10/channels/${threadId}/messages/${threadId}`&&request.method==="PATCH"){starter={...starter,...await request.json<any>()};return response(starter);}
+				return null;
+			},onMessageRead:async()=>response(starter),
+		},await eventFor(taskId));
+		expect((await run({discord_api:api},taskId)).reason).toBe("published");
+		expect(creates).toBe(0);
+		expect(thread.name).toContain(`rk-task:${taskId}`);expect(thread.name).not.toContain(legacyMarker);
+		expect(starter.content).toBe("");expect(starter.embeds[0].footer.text).toContain(`rk-snapshot:${taskId}:2`);
+		expect((await db.prepare("SELECT status FROM discord_event_outbox WHERE source_activity_id=?").bind(updateActivity).first<any>()).status).toBe("published");
+	});
+
+	it("recovers an uncertain M3.1 topic by its legacy marker and upgrades it without creating a duplicate", async () => {
+		const created=await createTask(true,`Legacy uncertain topic ${crypto.randomUUID()}`),taskId=created.body.id,event=await eventFor(taskId),threadId=nextId();
+		const legacyMarker=`rk:t:${taskId}:${event.sourceActivityId}`;
+		let thread:any={id:threadId,guild_id:guildId,parent_id:forumId,type:11,name:`Task ${taskId.slice(0,8)} ${legacyMarker}`,owner_id:botId,thread_metadata:{archived:false,locked:false}},
+			starter:any={id:threadId,channel_id:threadId,author:{id:botId},content:`A new RustKore task is available to discuss: https://rustkore.dev/#task/${encodeURIComponent(taskId)}\n${legacyMarker}`},creates=0;
+		await db.prepare("UPDATE discord_event_outbox SET status='uncertain',reconcile_required=1,attempts=1 WHERE id=?").bind(event.id).run();
+		const api=baseDiscordApi({
+			activeThreads:[thread],
+			onCreate:async()=>{creates++;return response({});},
+			extra:async(request,url)=>{
+				if(url.pathname===`/api/v10/channels/${threadId}`&&request.method==="PATCH"){thread={...thread,...await request.json<any>()};return response(thread);}
+				if(url.pathname===`/api/v10/channels/${threadId}/messages/${threadId}`&&request.method==="PATCH"){starter={...starter,...await request.json<any>()};return response(starter);}
+				return null;
+			},onMessageRead:async()=>response(starter),
+		},event);
+		expect((await run({discord_api:api},taskId)).reason).toBe("published");
+		expect(creates).toBe(0);expect(thread.name).toContain(`rk-task:${taskId}`);expect(starter.content).toBe("");
+		expect((await db.prepare("SELECT thread_id AS threadId,source_activity_id AS sourceActivityId FROM discord_entity_links WHERE entity_id=?").bind(taskId).first<any>())).toEqual({threadId,sourceActivityId:event.sourceActivityId});
+	});
+
+	it("does not recover an uncertain legacy topic whose starter was not authored by the configured bot", async () => {
+		const created=await createTask(true,`Foreign legacy starter ${crypto.randomUUID()}`),taskId=created.body.id,event=await eventFor(taskId),threadId=nextId();
+		const legacyMarker=`rk:t:${taskId}:${event.sourceActivityId}`,thread={id:threadId,guild_id:guildId,parent_id:forumId,type:11,name:`Task ${taskId.slice(0,8)} ${legacyMarker}`,owner_id:botId,thread_metadata:{archived:false,locked:false}};
+		const starter={id:threadId,channel_id:threadId,author:{id:"1599999999999999999"},content:`A new RustKore task is available to discuss: https://rustkore.dev/#task/${encodeURIComponent(taskId)}\n${legacyMarker}`};
+		await db.prepare("UPDATE discord_event_outbox SET status='uncertain',reconcile_required=1,attempts=1 WHERE id=?").bind(event.id).run();
+		let creates=0;
+		const api=baseDiscordApi({activeThreads:[thread],onCreate:async()=>{creates++;return response({});},onMessageRead:async()=>response(starter)},event);
+		expect((await run({discord_api:api},taskId)).reason).toBe("forum_reconciliation_inconclusive");
+		expect(creates).toBe(0);
+		expect(await db.prepare("SELECT 1 FROM discord_entity_links WHERE entity_id=?").bind(taskId).first()).toBeNull();
+	});
+
 	it("returns an existing MCP reservation with the same response when Discord delivery is on or off", async () => {
 		for (const enabled of [false,true]) {
 			const task=await createTask(enabled,`Existing reservation claim ${enabled} ${crypto.randomUUID()}`), agent=await credential(`Existing reservation ${enabled}`,"collaborator",`existing-reservation-${enabled}`);
