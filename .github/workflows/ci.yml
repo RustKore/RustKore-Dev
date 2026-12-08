@@ -39,9 +39,8 @@ jobs:
           cp /var/cache/apt/archives/*.deb ~/.cache/playwright-apt/ 2>/dev/null || echo "No apt packages to cache"
       - if: steps.playwright-cache.outputs.cache-hit == 'true'
         run: |
-          if compgen -G ~/.cache/playwright-apt/'*.deb' > /dev/null; then
-            sudo dpkg -i ~/.cache/playwright-apt/*.deb
-          else
+          if ! compgen -G ~/.cache/playwright-apt/'*.deb' > /dev/null ||
+            ! sudo apt-get install -y --no-download --no-install-recommends ~/.cache/playwright-apt/*.deb; then
             npx playwright install-deps chromium
           fi
           npx playwright install chromium
