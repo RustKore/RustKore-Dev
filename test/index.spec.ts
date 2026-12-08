@@ -1,579 +1,805 @@
-YªçŠx-®éÜj×¢ëiºÚ+Š§j[h‘éÜ¢éí×­ûÛDèµ©hºÚn¶X§zÍZ[\ÜÈ\QSZYÜ˜][ÛœË[ˆHœ›ÛH˜ÛİY›\™N\İÂš[\ÜÈ™Y›Ü™P[\ØÜšX™K^Xİ]šHHœ›ÛHš]\İÂš[\ÜÛÜšÙ\ˆœ›ÛH‹‹‹ÜÜ˜ËÚ[™^Âš[\ÜÈ[œ]Y]YQ^\™Y\ÚÑ]™[Ë›ØÙ\ÜÓÛ™Q\ØÛÜ™]™[\ÚÑ]™[İ]›Şİ][Y[\ÚÑ]™[Ñ›Ü”™[X\ÙYX\ÙTİ][Y[Hœ›ÛH‹‹‹ÜÜ˜ËÙ\ØÛÜ™Y]™[ÈÂš[\ÜÈZ[š]˜XŞR[™[ÜK[œÜXİš]˜XŞT]Y\T[œË˜[Y]Tš]˜XŞPÛİ™\˜YÙHHœ›ÛH‹‹‹ÜÜ˜ËÜš]˜XŞHÂš[\ÜÈ\Tš]˜XŞU™X]Y[Z[š]˜XŞU™X]Y[[‹˜[Y]Tš]˜XŞU™X]Y[Ûİ™\˜YÙK™\šYTš]˜XŞU™X]Y[Hœ›ÛH‹‹‹ÜÜ˜ËÜš]˜XŞK]™X]Y[Âš[\Ü[š]X[ZYÜ˜][Ûˆœ›ÛH‹‹‹ÛZYÜ˜][ÛœËÌWÚ[š]X[œÜ[Ü˜]ÈÂš[\ÜİX›Z\ÜÚ[Û’[YÜš]SZYÜ˜][Ûˆœ›ÛH‹‹‹ÛZYÜ˜][ÛœËÌ—ÜİX›Z\ÜÚ[Û—Ú[YÜš]KœÜ[Ü˜]ÈÂš[\ÜÚ]X‘\Ú›Ø\™ZYÜ˜][Ûˆœ›ÛH‹‹‹ÛZYÜ˜][ÛœËÌ×ÙÚ]X—Ù\Ú›Ø\™œÜ[Ü˜]ÈÂš[\Ü›Ü›X[^™Y[š\]Y[™\ÜÓZYÜ˜][Ûˆœ›ÛH‹‹‹ÛZYÜ˜][ÛœËÌÛ›Ü›X[^™YØÛÛšX][Û—İ[š\]Y[™\ÜËœÜ[Ü˜]ÈÂš[\ÜXİ]™UÚÙ[“[Z]ZYÜ˜][Ûˆœ›ÛH‹‹‹ÛZYÜ˜][ÛœËÌWØXİ]™WİÚÙ[—Û[Z]œÜ[Ü˜]ÈÂš[\ÜÚ]X’Y[]PÜ™Y[X[ZYÜ˜][Ûˆœ›ÛH‹‹‹ÛZYÜ˜][ÛœËÌ—ÙÚ]X—ÚY[]WØÜ™Y[X[ËœÜ[Ü˜]ÈÂš[\Ü\Ú›Ø\™[š[˜Ù[Y[ÓZYÜ˜][Ûˆœ›ÛH‹‹‹ÛZYÜ˜][ÛœËÌ×İ\Ú×ØÛÛ\^]WÜ™XÛÙÛš][Û‹œÜ[Ü˜]ÈÂš[\ÜX›XÒ\İÜR[™^\ÓZYÜ˜][Ûˆœ›ÛH‹‹‹ÛZYÜ˜][ÛœËÌÜX›X×Ú\İÜWÚ[™^\ËœÜ[Ü˜]ÈÂš[\ÜXİ]š]U[Y[[™R[™^\ÓZYÜ˜][Ûˆœ›ÛH‹‹‹ÛZYÜ˜][ÛœËÌWØXİ]š]Wİ[Y[[™WÚ[™^\ËœÜ[Ü˜]ÈÂš[\ÜÛÛX›Ü˜]Ü”X›XÓÙÚ[’[™^ZYÜ˜][Ûˆœ›ÛH‹‹‹ÛZYÜ˜][ÛœËÌLØÛÛX›Ü˜]Ü—ÜX›X×ÛÙÚ[—Ú[™^œÜ[Ü˜]ÈÂš[\Ü™X]\™T›ØYX\ZYÜ˜][Ûˆœ›ÛH‹‹‹ÛZYÜ˜][ÛœËÌLWÙ™X]\™WÜ›ØYX\œÜ[Ü˜]ÈÂš[\Ü™Yš[™Y›ØYX\ZYÜ˜][Ûˆœ›ÛH‹‹‹ÛZYÜ˜][ÛœËÌL—Ù™X]\™WÜ›ØYX\Ü™Yš[™YØØ][ÙËœÜ[Ü˜]ÈÂš[\Ü™[X\ÙPXØÙ\[˜ÙSZYÜ˜][Ûˆœ›ÛH‹‹‹ÛZYÜ˜][ÛœËÌL×Ü™[X\ÙWØXØÙ\[˜ÙWÜİ]\ËœÜ[Ü˜]ÈÂš[\ÜÜ™Ø[š^˜][Û]]Üš^˜][Û“ZYÜ˜][Ûˆœ›ÛH‹‹‹ÛZYÜ˜][ÛœËÌMÙÚ]X—ÛÜ™Ø[š^˜][Û—Ø]]Üš^˜][Û‹œÜ[Ü˜]ÈÂš[\Ü™\Ù\˜][ÛÛÛšX][Û’[YÜš]SZYÜ˜][Ûˆœ›ÛH‹‹‹ÛZYÜ˜][ÛœËÌMWÜ™\Ù\˜][Û—ØÛÛšX][Û—Ú[YÜš]KœÜ[Ü˜]ÈÂš[\ÜÜ™Y[X[X\ÙTÙXİ\š]SZYÜ˜][Ûˆœ›ÛH‹‹‹ÛZYÜ˜][ÛœËÌM—ØÜ™Y[X[ÛX\ÙWÜÙXİ\š]KœÜ[Ü˜]ÈÂš[\Ü\˜Ú]Xİ\™UÛÜšÜÜXÙSZYÜ˜][Ûˆœ›ÛH‹‹‹ÛZYÜ˜][ÛœËÌM×Ø\˜Ú]Xİ\™WİÛÜšÜÜXÙKœÜ[Ü˜]ÈÂš[\Ü\˜Ú]Xİ\™Q\Ü^SÜ™\“ZYÜ˜][Ûˆœ›ÛH‹‹‹ÛZYÜ˜][ÛœËÌNØ\˜Ú]Xİ\™WÙ\Ü^WÛÜ™\‹œÜ[Ü˜]ÈÂš[\Ü\˜Ú]Xİ\™T›İØÛÛÛÛ[ZYÜ˜][Ûˆœ›ÛH‹‹‹ÛZYÜ˜][ÛœËÌNWØ\˜Ú]Xİ\™WÜ›İØÛÛØÛÛ[œÜ[Ü˜]ÈÂš[\Ü\˜Ú]Xİ\™PÛÛ[Y[š\ÚXš[]SZYÜ˜][Ûˆœ›ÛH‹‹‹ÛZYÜ˜][ÛœËÌŒØ\˜Ú]Xİ\™WØÛÛ[Y[İš\ÚXš[]KœÜ[Ü˜]ÈÂš[\Ü\˜Ú]Xİ\™PÛÛ^İÛ™\œÚ\ZYÜ˜][Ûˆœ›ÛH‹‹‹ÛZYÜ˜][ÛœËÌŒWØ\˜Ú]Xİ\™WØÛÛ^Ø[™ÛİÛ™\œÚ\œÜ[Ü˜]ÈÂš[\Ü\˜Ú]Xİ\™R\İÜUš\ÚXš[]SZYÜ˜][Ûˆœ›ÛH‹‹‹ÛZYÜ˜][ÛœËÌŒ—Ø\˜Ú]Xİ\™WÚ\İÜWİš\ÚXš[]KœÜ[Ü˜]ÈÂš[\Ü\ØÛÜ™Y[]S[šÚ[™ÓZYÜ˜][Ûˆœ›ÛH‹‹‹ÛZYÜ˜][ÛœËÌŒ×Ù\ØÛÜ™ÚY[]WÛ[šÚ[™ËœÜ[Ü˜]ÈÂš[\Ü\ØÛÜ™›İÓY™XŞXÛSZYÜ˜][Ûˆœ›ÛH‹‹‹ÛZYÜ˜][ÛœËÌÙ\ØÛÜ™Ù›İ×ÛY™XŞXÛKœÜ[Ü˜]ÈÂš[\ÜXØÛİ[Ü\˜][Û˜[ÛÜİ\™SZYÜ˜][Ûˆœ›ÛH‹‹‹ÛZYÜ˜][ÛœËÌWØXØÛİ[ÛÜ\˜][Û˜[ØÛÜİ\™KœÜ[Ü˜]ÈÂš[\Üš]˜XŞU™X]Y[İXš™Xİ[™^\ÓZYÜ˜][Ûˆœ›ÛH‹‹‹ÛZYÜ˜][ÛœËÌ—Üš]˜XŞWİ™X]Y[ÜİXš™XİÚ[™^\ËœÜ[Ü˜]ÈÂš[\Ü\ØÛÜ™]™[İ]›ŞZYÜ˜][Ûˆœ›ÛH‹‹‹ÛZYÜ˜][ÛœËÌ×Ù\ØÛÜ™Ù]™[Ûİ]›ŞœÜ[Ü˜]ÈÂš[\ÜÈ\ÔX›XÕ˜[œÛ][Û‹˜[œÛ]TX›XĞÛÛ[Hœ›ÛH‹‹‹ÜX›XËØÛÛ[ZLN‹šœÈÂš[\Ü›ØYX\Ø][ÙÑš^\™Hœ›ÛH‹‹Ùš^\™\ËÙ™X]\™K\›ØYX\Z[\ÜšœÛÛˆÂš[\Ü›ØYX\ZYÜ˜][Û”™Y™\™[˜ÙHœ›ÛH‹‹Ùš^\™\ËÙ™X]\™K\›ØYX\[ZYÜ˜][Û‹\™Y™\™[˜ÙKšœÛÛˆÂš[\ÜÈÜ™X]QÚ]X\Qš^\™HHœ›ÛH‹‹Ùš^\™\ËÙÚ]X‹X\HÂ‚˜ÛÛœİˆH
-[ˆ\È[JKœ\İÛÜ™WÙˆ\ÈQ]X˜\ÙNÂ›]Ú]X’XYÚNˆİš[™È[H[Â›]™^Ú]X’YHLÂ˜ÛÛœİÛÛ[Z]İÛ™\œÈH™]ÈX\İš[™Ë[X™\Š
-NÂ˜ÛÛœİ[XYÈH™]ÈX\[X™\‹İš[™ÏŠ
-NÂ˜ÛÛœİ[]]ÜœÈH™]ÈX\[X™\‹[X™\Š
-NÂ‚™[˜İ[Ûˆ^XİÛİ\˜ÙSX]ÚYX›XÕ˜[œÛ][ÛŠÚ[™ˆİš[™ËYˆİš[™ËšY[ˆİš[™ËÛİ\˜ÙNˆ[šÛ›İÛŠHÂ‚ZYˆ
-\œ˜^Kš\Ğ\œ˜^JÛİ\˜ÙJJHÂ‚BZYˆ
-\Ûİ\˜ÙK™]™\J˜[YHOˆ\[Ùˆ˜[YHOOHœİš[™ÈŠJH™]\›Â‚BXÛÛœİ˜[œÛ]YH˜[œÛ]TX›XĞÛÛ[
-Ú[™YšY[Ûİ\˜ÙKœP”ˆŠH\Èİš[™Ö×NÂ‚BY^Xİ
-˜[œÛ]Y
-KÒ]™S[™İ
-Ûİ\˜ÙK›[™İ
-NÂ‚B\Ûİ\˜ÙK™›Ü‘XXÚ
+Warning: truncated output (original token count: 122790)
+Total output lines: 4910
 
-˜[YK[™^
-HOˆ^Xİ
-\ÔX›XÕ˜[œÛ][ÛŠÚ[™YšY[˜[YK˜[œÛ]YÚ[™^JK	ÚÚ[™K‰ÚYK‰ÙšY[VÉÚ[™^WX
-KĞ™JYJJNÂ‚_H[ÙHYˆ
-\[ÙˆÛİ\˜ÙHOOHœİš[™Èˆ	‰ˆÛİ\˜ÙKš[J
-JHÂ‚BXÛÛœİ˜[œÛ]YH˜[œÛ]TX›XĞÛÛ[
-Ú[™YšY[Ûİ\˜ÙKœP”ˆŠH\Èİš[™ÎÂ‚BY^Xİ
-\ÔX›XÕ˜[œÛ][ÛŠÚ[™YšY[Ûİ\˜ÙK˜[œÛ]Y
-K	ÚÚ[™K‰ÚYK‰ÙšY[X
-KĞ™JYJNÂ‚_BŸB›]Ú]X”[İ™\œšY\Îˆ™XÛÜ™İš[™Ë[šÛ›İÛˆHßNÂ›]Ú]X•˜[Y][Û“İ™\œšYNˆÈİ]\Îˆ[X™\È›ÙNˆİš[™ÎÈXY\œÏÎˆ™XÛÜ™İš[™Ëİš[™ÏˆH[H[Â˜ÛÛœİÜ™ÓY[X™\œÚ\ÈH™]ÈX\İš[™Ë›Y[X™\ˆˆ˜YZ[ˆŠ
-NÂ˜ÛÛœİÜ™Ø[š^˜][Û•X[\ÈH™]ÈX\İš[™ËÙ]İš[™ÏŠ
-NÂ˜ÛÛœİ[š\š]YÜ™Ø[š^˜][Û•X[\ÈH™]ÈX\İš[™ËÙ]İš[™ÏŠ
-NÂ˜ÛÛœİ[™[™ÕX[\ÈH™]ÈX\İš[™ËÙ]İš[™ÏŠ
-NÂ˜ÛÛœİÛZ][š\š]YY[X™\œÚ\Y]Y]HH™]ÈÙ]İš[™ÏŠ
-NÂ˜ÛÛœİX[SY[X™\œÚ\İ]\Óİ™\œšY\ÈH™]ÈX\İš[™Ë[X™\Š
-NÂ›]Ü™Ø[š^˜][Û•X[\Ôİ]\ÈHŒÂ›]X[RYİ™\œšY\Îˆ™XÛÜ™İš[™Ë[X™\ˆHßNÂ›]X[Tš]˜XŞSİ™\œšY\Îˆ™XÛÜ™İš[™Ëİš[™ÏˆHßNÂ›]X[T\™[İ™\œšY\Îˆ™XÛÜ™İš[™Ë[šÛ›İÛˆHßNÂ˜ÛÛœİÛZ]YX[SY]Y]HH™]ÈÙ]İš[™ÏŠ
-NÂ˜ÛÛœİ\Ù\’YĞSÙÚ[ˆH™]ÈX\İš[™Ë[X™\ŠÖÈ\İXYZ[ˆ‹NNNNWKÈ™^\›˜[XÛÛX›Ü˜]Üˆ‹ÍLWJNÂ›]Ü™Ø[š^˜][Û”™\]Y\İÛİ[HÂ˜ÛÛœİ[[YQ[ˆHÈ‹‹Š[ˆ\È[JKTWÔUWÓSRUTˆ[™Yš[™YÒUP—Ô‘TÔÒUÔ–Nˆ”\İÛÜ™KÔ\İÛÜ™H‹ÒUP—Ô‘TÔÒUÔ–WÒQˆŒMÌMMÍH‹ÒUP—ĞTWÕÒÑSˆœ™XY[Û›K]\İ]ÚÙ[ˆ‹Ú]X—Ø\NˆÈ\Ş[˜È™]Ú
-™\]Y\İˆ™\]Y\İ
-HÂˆÛÛœİ\›H™]ÈT“
-™\]Y\İ\›
-K\ÈH\›œ]˜[YKœÜ]
-‹ÈŠK˜[YHH\Ë˜]
-LJHNÂˆYˆ
-Ú]X•˜[Y][Û“İ™\œšYH	‰ˆ\›œ]˜[YKœİ\ÕÚ]
-‹Ü™\ÜËÈŠJH™]\›ˆ™]È™\ÜÛœÙJÚ]X•˜[Y][Û“İ™\œšYK˜›ÙKÈİ]\ÎˆÚ]X•˜[Y][Û“İ™\œšYKœİ]\ËXY\œÎˆÚ]X•˜[Y][Û“İ™\œšYKšXY\œÈJNÂˆYˆ
-\›œ]˜[YKœİ\ÕÚ]
-‹ÛÜ™ÜËÔ\İÛÜ™HŠJHÜ™Ø[š^˜][Û”™\]Y\İÛİ[
-ÊÎÂˆYˆ
-\›šÜİ˜[YHOOH™Ú]X‹˜ÛÛHŠH™]\›ˆ™]È™\ÜÛœÙJ”ÓÓ‹œİš[™ÚYJÈXØÙ\Ü×İÚÙ[ˆ™\ØØ\™Y[Ø]]XXØÙ\ÜË]ÚÙ[ˆˆJKÈİ]\ÎˆŒJNÂˆYˆ
-\›œ]˜[YHOOH‹İ\Ù\ˆŠH™]\›ˆ™]È™\ÜÛœÙJ”ÓÓ‹œİš[™ÚYJÈYˆÍLÙÚ[ˆ™^\›˜[XÛÛX›Ü˜]Üˆ‹˜[YNˆ‘^\›˜[ÛÛX›Ü˜]Üˆ‹]˜]\—İ\›ˆšÎ‹ËØ]˜]\œË™Ú]X\Ù\˜ÛÛ[˜ÛÛKİKÍÍLˆJKÈİ]\ÎˆŒJNÂˆYˆ
-\›œ]˜[YHOOH‹ÛÜ™ÜËÔ\İÛÜ™HŠH™]\›ˆ™]È™\ÜÛœÙJ”ÓÓ‹œİš[™ÚYJÈYˆÍŒNMÌMKÙÚ[ˆ”\İÛÜ™HˆJKÈİ]\ÎˆŒJNÂˆYˆ
-\›œ]˜[YHOOH‹ÛÜ™ÜËÔ\İÛÜ™KİX[\ÈŠH™]\›ˆ™]È™\ÜÛœÙJ”ÓÓ‹œİš[™ÚYJÂˆÈYˆX[RYİ™\œšY\Ë“XZ[Z[™\œÈÏÈŒLK˜[YNˆ“XZ[Z[™\œÈ‹ÛYÎˆ›XZ[Z[™\œÈ‹‹‹Š[ÛZ]YX[SY]Y]Kš\Ê“XZ[Z[™\œÎœš]˜XŞHŠHÈÈš]˜XŞNˆX[Tš]˜XŞSİ™\œšY\Ë“XZ[Z[™\œÈÏÈ˜ÛÜÙYˆHˆßJK‹‹Š[ÛZ]YX[SY]Y]Kš\Ê“XZ[Z[™\œÎœ\™[ŠHÈÈ\™[ˆX[T\™[İ™\œšY\Ë“XZ[Z[™\œÈÏÈ[HˆßJHKˆÈYˆ‹˜[YNˆ‘]™[Ü\œÈ‹ÛYÎˆ™]™[Ü\œÈ‹š]˜XŞNˆ˜ÛÜÙY‹\™[ˆ[KˆÈYˆX[RYİ™\œšY\ÖÈ”™[X\ÙHX[˜YÙ\œÈ—HÏÈŒL‹˜[YNˆ”™[X\ÙHX[˜YÙ\œÈ‹ÛYÎˆœ™[X\ÙK[X[˜YÙ\œÈ‹‹‹Š[ÛZ]YX[SY]Y]Kš\Ê”™[X\ÙHX[˜YÙ\œÎœš]˜XŞHŠHÈÈš]˜XŞNˆX[Tš]˜XŞSİ™\œšY\ÖÈ”™[X\ÙHX[˜YÙ\œÈ—HÏÈ˜ÛÜÙYˆHˆßJK‹‹Š[ÛZ]YX[SY]Y]Kš\Ê”™[X\ÙHX[˜YÙ\œÎœ\™[ŠHÈÈ\™[ˆX[T\™[İ™\œšY\ÖÈ”™[X\ÙHX[˜YÙ\œÈ—HÏÈ[HˆßJHKˆÈYˆNÍM˜[YNˆ•[œ™[]YX[H‹ÛYÎˆ[œ™[]Y]X[H‹š]˜XŞNˆœÙXÜ™]‹\™[ˆÈYˆNÍLÈHKˆJKÈİ]\ÎˆÜ™Ø[š^˜][Û•X[\Ôİ]\ÈJNÂˆYˆ
-\ÖÌWHOOH›Ü™ÜÈˆ	‰ˆ\ÖÌ—HOOH”\İÛÜ™Hˆ	‰ˆ\ÖÌ×HOOH›Y[X™\œÚ\ÈŠHÂˆÛÛœİÙÚ[ˆHXÛÙUT’PÛÛ\Û™[
-\Ë˜]
-LJHH
-K›ÛHHÜ™ÓY[X™\œÚ\Ë™Ù]
-ÙÚ[ŠNÂˆYˆ
-\›ÛJH™]\›ˆ™]È™\ÜÛœÙJßH‹Èİ]\ÎˆJNÂˆ™]\›ˆ™]È™\ÜÛœÙJ”ÓÓ‹œİš[™ÚYJÈİ]Nˆ˜Xİ]™H‹›ÛK\Ù\ˆÈYˆ\Ù\’YĞSÙÚ[‹™Ù]
-ÙÚ[ŠHÏÈÙÚ[ˆHJKÈİ]\ÎˆŒJNÂˆBˆYˆ
-\ÖÌWHOOH›Ü™Ø[š^˜][ÛœÈˆ	‰ˆ\ÖÌ—HOOHŒÍŒNMÌMHˆ	‰ˆ\ÖÌ×HOOHX[HŠHÂˆÛÛœİX[RYH[X™\Š\ÖÍJKÙÚ[ˆHXÛÙUT’PÛÛ\Û™[
-\Ë˜]
-LJHH
-KX[HH
-ÂˆÈYˆX[RYİ™\œšY\Ë“XZ[Z[™\œÈÏÈŒLK˜[YNˆ“XZ[Z[™\œÈˆKˆÈYˆ‹˜[YNˆ‘]™[Ü\œÈˆKˆÈYˆX[RYİ™\œšY\ÖÈ”™[X\ÙHX[˜YÙ\œÈ—HÏÈŒL‹˜[YNˆ”™[X\ÙHX[˜YÙ\œÈˆKˆH\È[V×JK™š[™
-][HOˆ][KšYOOHX[RY
-NÂˆYˆ
-\ÖÍWHOOH›Y[X™\œÈŠHÂˆYˆ
-]X[JH™]\›ˆ™]È™\ÜÛœÙJßH‹Èİ]\ÎˆJNÂˆYˆ
-X[SY[X™\œÚ\İ]\Óİ™\œšY\Ëš\ÊX[K›˜[YJJH™]\›ˆ™]È™\ÜÛœÙJßH‹Èİ]\ÎˆX[SY[X™\œÚ\İ]\Óİ™\œšY\Ë™Ù]
-X[K›˜[YJHJNÂˆÛÛœİY[X™\œÈHË‹‹›™]ÈÙ]
-Ë‹‹›Ü™Ø[š^˜][Û•X[\ËšÙ^\Ê
-K‹‹š[š\š]YÜ™Ø[š^˜][Û•X[\ËšÙ^\Ê
-WJWK™›]X\
-Y[X™\“ÙÚ[ˆOˆÂˆÛÛœİ\™XİHÜ™Ø[š^˜][Û•X[\Ë™Ù]
-Y[X™\“ÙÚ[ŠOËš\ÊX[K›˜[YJHÏÈ˜[ÙK[š\š]YH[š\š]YÜ™Ø[š^˜][Û•X[\Ë™Ù]
-Y[X™\“ÙÚ[ŠOËš\ÊX[K›˜[YJHÏÈ˜[ÙNÂˆYˆ
-Y\™Xİ	‰ˆZ[š\š]Y
-H™]\›ˆ×NÂˆ™]\›ˆŞÈYˆ\Ù\’YĞSÙÚ[‹™Ù]
-Y[X™\“ÙÚ[ŠHÏÈÙÚ[ˆY[X™\“ÙÚ[‹›ÛNˆ›Y[X™\ˆ‹‹‹ŠÛZ][š\š]YY[X™\œÚ\Y]Y]Kš\Ê	ÛY[X™\“ÙÚ[ŸN‰İX[K›˜[Y_X
-HÈßHˆÈ[š\š]YˆY\™Xİ	‰ˆ[š\š]YJHWNÂˆJNÂˆÛÛœİYÙHH[X™\Š\›œÙX\˜Ú\˜[\Ë™Ù]
-œYÙHŠHÏÈJKİ\H
-YÙHHJH
-ˆLÂˆ™]\›ˆ™]È™\ÜÛœÙJ”ÓÓ‹œİš[™ÚYJY[X™\œËœÛXÙJİ\İ\
-ÈL
-JKÈİ]\ÎˆŒJNÂˆBˆYˆ
-X[H	‰ˆX[SY[X™\œÚ\İ]\Óİ™\œšY\Ëš\ÊX[K›˜[YJJH™]\›ˆ™]È™\ÜÛœÙJßH‹Èİ]\ÎˆX[SY[X™\œÚ\İ]\Óİ™\œšY\Ë™Ù]
-X[K›˜[YJHJNÂˆYˆ
-]X[H
-[Ü™Ø[š^˜][Û•X[\Ë™Ù]
-ÙÚ[ŠOËš\ÊX[K›˜[YJH	‰ˆZ[š\š]YÜ™Ø[š^˜][Û•X[\Ë™Ù]
-ÙÚ[ŠOËš\ÊX[K›˜[YJH	‰ˆ\[™[™ÕX[\Ë™Ù]
-ÙÚ[ŠOËš\ÊX[K›˜[YJJJH™]\›ˆ™]È™\ÜÛœÙJßH‹Èİ]\ÎˆJNÂˆ™]\›ˆ™]È™\ÜÛœÙJ”ÓÓ‹œİš[™ÚYJÈ\›ˆÎ‹ËØ\K™Ú]X‹˜ÛÛKİX[\ËÉİX[RYKÛY[X™\œÚ\ËÉÛÙÚ[ŸX›ÛNˆ›Y[X™\ˆ‹İ]Nˆ[™[™ÕX[\Ë™Ù]
-ÙÚ[ŠOËš\ÊX[K›˜[YJHÈœ[™[™Èˆˆ˜Xİ]™HˆJKÈİ]\ÎˆŒJNÂˆBˆYˆ
-\›œ]˜[YKš[˜ÛY\Ê‹Ü[ËÈŠJH™]\›ˆ™]È™\ÜÛœÙJ”ÓÓ‹œİš[™ÚYJÈ\Ù\ˆÈYˆ[]]ÜœË™Ù]
-[X™\Š˜[YJJHÏÈ[X™\Š˜[YJHK˜\ÙNˆÈ™Yˆ›XZ[ˆ‹™\ÎˆÈYˆMÌMMÍK[Û˜[YNˆ”\İÛÜ™KÔ\İÛÜ™HˆHKXYˆÈÚNˆÚ]X’XYÚHÏÈ[XYË™Ù]
-[X™\Š˜[YJJHÏÈˆˆKY\™ÙYˆYKY\™ÙWØÛÛ[Z]ÜÚNˆ™ˆ‹œ™\X]
-
-K‹‹™Ú]X”[İ™\œšY\ÈJKÈİ]\ÎˆŒJNÂˆ™]\›ˆ™]È™\ÜÛœÙJ”ÓÓ‹œİš[™ÚYJÈÚNˆ˜[YK]]ÜˆÈYˆÛÛ[Z]İÛ™\œË™Ù]
-˜[YKÓİÙ\Ø\ÙJ
-JHÏÈHHJKÈİ]\ÎˆŒJNÂŸHHNÂ›Ü™ÓY[X™\œÚ\ËœÙ]
-\İXYZ[ˆ‹˜YZ[ˆŠNÂ\Ù\’YĞSÙÚ[‹œÙ]
-\İXYZ[ˆ‹NNNNJNÂ›Ü™ÓY[X™\œÚ\ËœÙ]
-™^\›˜[XÛÛX›Ü˜]Üˆ‹˜YZ[ˆŠNÂ\Ù\’YĞSÙÚ[‹œÙ]
-™^\›˜[XÛÛX›Ü˜]Üˆ‹ÍL
-NÂ›]YZ[•ÚÙ[ˆHˆÂ‚˜\Ş[˜È[˜İ[Ûˆ™\]Y\İ
-]ˆİš[™ËY]Ùˆİš[™ËÚÙ[Îˆİš[™Ë›ÙOÎˆ[šÛ›İÛŠHÂ‚XÛÛœİ]]][™ÈHÈ”ÔÕ‹”U‹”UÒ‹‘SUH—Kš[˜ÛY\ÊY]ÙÕ\\Ø\ÙJ
-JNÂ‚\™]\›ˆÛÜšÙ\‹™™]Ú
-™]È™\]Y\İ
-Î‹ËÜ\İÛÜ™K\İ	Ü]XÂ‚B[Y]Ù‚BZXY\œÎˆÈ‹‹ŠÚÙ[ˆÈÈ]]Üš^˜][Ûˆ™X\™\ˆ	İÚÙ[ŸXHˆßJK‹‹Š›ÙHOOH[™Yš[™Y]]][™ÈÈÈ˜ÛÛ[]\Hˆ˜\XØ][Û‹ÚœÛÛˆˆHˆßJHK‚BK‹‹Š›ÙHÈÈ›ÙNˆ”ÓÓ‹œİš[™ÚYJ›ÙJHHˆßJK‚_JK[[YQ[ˆ\È[JNÂŸB˜\Ş[˜È[˜İ[ÛˆœÛÛH[OŠ™\ÜÛœÙNˆ™\ÜÛœÙJNˆ›ÛZ\ÙOˆÈ™]\›ˆ™\ÜÛœÙKšœÛÛŠ
-H\È›ÛZ\ÙOÈB˜\Ş[˜È[˜İ[ÛˆœÊÚÙ[ˆİš[™ËY]Ùˆİš[™Ë\˜[\Îˆ[HHßK™\]Y\İYHK™\]Y\İ[ˆ[HH[[YQ[‹™\]Y\İ\HŒNNŒNŒŒHŠHÂ‚XÛÛœİ™\ÜÛœÙHH]ØZ]ÛÜšÙ\‹™™]Ú
-™]È™\]Y\İ
-šÎ‹ËÜ\İÛÜ™K\İÛXÜ‹Â‚B[Y]Ùˆ”ÔÕ‹XY\œÎˆÈ]]Üš^˜][Ûˆ™X\™\ˆ	İÚÙ[ŸXXØÙ\ˆ˜\XØ][Û‹ÚœÛÛ‹^Ù]™[\İ™X[H‹˜ÛÛ[]\Hˆ˜\XØ][Û‹ÚœÛÛˆ‹›XÜ\›İØÛÛ]™\œÚ[ÛˆˆŒŒKLLKLH‹˜Ù‹XÛÛ›™Xİ[™ËZ\ˆ™\]Y\İ\K‚BX›ÙNˆ”ÓÓ‹œİš[™ÚYJÈœÛÛœœÎˆŒ‹Œ‹Yˆ™\]Y\İYY]Ù\˜[\ÈJK‚_JK™\]Y\İ[ŠNÂ‚XÛÛœİ›ÙHH]ØZ]œÛÛ[OŠ™\ÜÛœÙJNÂ‚\™]\›ˆÈ™\ÜÛœÙK›ÙKİ]]ˆ›ÙKœ™\İ[ËœİXİ\™YÛÛ[ÏÈ›ÙKœ™\İ[Ë˜ÛÛ[Ë–ÌOË^NÂŸB˜\Ş[˜È[˜İ[ÛˆÛÛ
-ÚÙ[ˆİš[™Ë˜[YNˆİš[™Ë\™ÜÎˆ[HHßK™\]Y\İYHK™\]Y\İ[ˆ[HH[[YQ[‹™\]Y\İ\Îˆİš[™ÊHÈ™]\›ˆœÊÚÙ[‹ÛÛËØØ[‹È˜[YK\™İ[Y[Îˆ\™ÜÈK™\]Y\İY™\]Y\İ[‹™\]Y\İ\
-NÈB˜\Ş[˜È[˜İ[ÛˆÜ™Y[X[
-˜[YNˆİš[™Ë›ÛNˆ˜ÛÛX›Ü˜]Üˆˆœ™]šY]Ù\ˆ‹YÙ[˜[YOÎˆİš[™ÊHÂ‚XÛÛœİÚ]X•\Ù\’YH™^Ú]X’Y
-ÊËÛÛX›Ü˜]Ü’YHÜ\Ëœ˜[™ÛUURQ
+import { applyD1Migrations, env } from "cloudflare:test";
+import { beforeAll, describe, expect, it, vi } from "vitest";
+import worker from "../src/index";
+import { enqueueExpiredTaskEvents, processOneDiscordEvent, taskEventOutboxStatement, taskEventsForReleasedLeaseStatement } from "../src/discord-events";
+import { buildPrivacyInventory, inspectPrivacyQueryPlans, validatePrivacyCoverage } from "../src/privacy";
+import { applyPrivacyTreatment, buildPrivacyTreatmentPlan, validatePrivacyTreatmentCoverage, verifyPrivacyTreatment } from "../src/privacy-treatment";
+import initialMigration from "../migrations/0001_initial.sql?raw";
+import submissionIntegrityMigration from "../migrations/0002_submission_integrity.sql?raw";
+import githubDashboardMigration from "../migrations/0003_github_dashboard.sql?raw";
+import normalizedUniquenessMigration from "../migrations/0004_normalized_contribution_uniqueness.sql?raw";
+import activeTokenLimitMigration from "../migrations/0005_active_token_limit.sql?raw";
+import githubIdentityCredentialMigration from "../migrations/0006_github_identity_credentials.sql?raw";
+import dashboardEnhancementsMigration from "../migrations/0007_task_complexity_recognition.sql?raw";
+import publicHistoryIndexesMigration from "../migrations/0008_public_history_indexes.sql?raw";
+import activityTimelineIndexesMigration from "../migrations/0009_activity_timeline_indexes.sql?raw";
+import collaboratorPublicLoginIndexMigration from "../migrations/0010_collaborator_public_login_index.sql?raw";
+import featureRoadmapMigration from "../migrations/0011_feature_roadmap.sql?raw";
+import refinedRoadmapMigration from "../migrations/0012_feature_roadmap_refined_catalog.sql?raw";
+import releaseAcceptanceMigration from "../migrations/0013_release_acceptance_status.sql?raw";
+import organizationAuthorizationMigration from "../migrations/0014_github_organization_authorization.sql?raw";
+import reservationContributionIntegrityMigration from "../migrations/0015_reservation_contribution_integrity.sql?raw";
+import credentialLeaseSecurityMigration from "../migrations/0016_credential_lease_security.sql?raw";
+import architectureWorkspaceMigration from "../migrations/0017_architecture_workspace.sql?raw";
+import architectureDisplayOrderMigration from "../migrations/0018_architecture_display_order.sql?raw";
+import architectureProtocolContentMigration from "../migrations/0019_architecture_protocol_content.sql?raw";
+import architectureCommentVisibilityMigration from "../migrations/0020_architecture_comment_visibility.sql?raw";
+import architectureContextOwnershipMigration from "../migrations/0021_architecture_context_and_ownership.sql?raw";
+import architectureHistoryVisibilityMigration from "../migrations/0022_architecture_history_visibility.sql?raw";
+import discordIdentityLinkingMigration from "../migrations/0023_discord_identity_linking.sql?raw";
+import discordFlowLifecycleMigration from "../migrations/0024_discord_flow_lifecycle.sql?raw";
+import accountOperationalClosureMigration from "../migrations/0025_account_operational_closure.sql?raw";
+import privacyTreatmentSubjectIndexesMigration from "../migrations/0026_privacy_treatment_subject_indexes.sql?raw";
+import discordEventOutboxMigration from "../migrations/0027_discord_event_outbox.sql?raw";
+import { hasPublicTranslation, translatePublicContent } from "../public/content-i18n.js";
+import roadmapCatalogFixture from "./fixtures/feature-roadmap-import.json";
+import roadmapMigrationReference from "./fixtures/feature-roadmap-migration-reference.json";
+import { createGitHubApiFixture } from "./fixtures/github-api";
 
-KYÙ[YH›ÛHOOH˜ÛÛX›Ü˜]ÜˆˆÈÜ\Ëœ˜[™ÛUURQ
+const db = (env as any).rustkore_db as D1Database;
+let githubHeadSha: string | null = null;
+let nextGithubId = 1000;
+const commitOwners = new Map<string, number>();
+const pullHeads = new Map<number, string>();
+const pullAuthors = new Map<number, number>();
 
-Hˆ[Â‚XÛÛœİÚÙ[’YHÜ\Ëœ˜[™ÛUURQ
+function expectSourceMatchedPublicTranslation(kind: string, id: string, field: string, source: unknown) {
+	if (Array.isArray(source)) {
+		if (!source.every(value => typeof value === "string")) return;
+		const translated = translatePublicContent(kind, id, field, source, "pt-BR") as string[];
+		expect(translated).toHaveLength(source.length);
+		source.forEach((value, index) => expect(hasPublicTranslation(kind, id, field, value, translated[index]), `${kind}.${id}.${field}[${index}]`).toBe(true));
+	} else if (typeof source === "string" && source.trim()) {
+		const translated = translatePublicContent(kind, id, field, source, "pt-BR") as string;
+		expect(hasPublicTranslation(kind, id, field, source, translated), `${kind}.${id}.${field}`).toBe(true);
+	}
+}
+let githubPullOverrides: Record<string, unknown> = {};
+let githubValidationOverride: { status: number; body: string; headers?: Record<string, string> } | null = null;
+const orgMemberships = new Map<string, "member" | "admin">();
+const organizationTeams = new Map<string, Set<string>>();
+const inheritedOrganizationTeams = new Map<string, Set<string>>();
+const pendingTeams = new Map<string, Set<string>>();
+const omitInheritedMembershipMetadata = new Set<string>();
+const teamMembershipStatusOverrides = new Map<string, number>();
+let organizationTeamsStatus = 200;
+let teamIdOverrides: Record<string, number> = {};
+let teamPrivacyOverrides: Record<string, string> = {};
+let teamParentOverrides: Record<string, unknown> = {};
+const omittedTeamMetadata = new Set<string>();
+const userIdsByLogin = new Map<string, number>([["test-admin", 99999], ["external-collaborator", 75000]]);
+let organizationRequestCount = 0;
+const runtimeEnv = { ...(env as any), API_RATE_LIMITER: undefined, GITHUB_REPOSITORY: "RustKore/RustKore", GITHUB_REPOSITORY_ID: "1472554035", GITHUB_API_TOKEN: "read-only-test-token", github_api: { async fetch(request: Request) {
+ const url = new URL(request.url), parts = url.pathname.split("/"), value = parts.at(-1)!;
+ if (githubValidationOverride && url.pathname.startsWith("/repos/")) return new Response(githubValidationOverride.body, { status: githubValidationOverride.status, headers: githubValidationOverride.headers });
+ if (url.pathname.startsWith("/orgs/RustKore")) organizationRequestCount++;
+ if (url.hostname === "github.com") return new Response(JSON.stringify({ access_token: "discarded-oauth-access-token" }), { status: 200 });
+ if (url.pathname === "/user") return new Response(JSON.stringify({ id: 75000, login: "external-collaborator", name: "External Collaborator", avatar_url: "https://avatars.githubusercontent.com/u/75000" }), { status: 200 });
+ if (url.pathname === "/orgs/RustKore") return new Response(JSON.stringify({ id: 361817169, login: "RustKore" }), { status: 200 });
+ if (url.pathname === "/orgs/RustKore/teams") return new Response(JSON.stringify([
+  { id: teamIdOverrides.Maintainers ?? 20908865, name: "Maintainers", slug: "maintainers", ...(!omittedTeamMetadata.has("Maintainers:privacy") ? { privacy: teamPrivacyOverrides.Maintainers ?? "closed" } : {}), ...(!omittedTeamMetadata.has("Maintainers:parent") ? { parent: teamParentOverrides.Maintainers ?? null } : {}) },
+  { id: 8002, name: "Developers", slug: "developers", privacy: "closed", parent: null },
+  { id: teamIdOverrides["Release Managers"] ?? 20908882, name: "Release Managers", slug: "release-managers", ...(!omittedTeamMetadata.has("Release Managers:privacy") ? { privacy: teamPrivacyOverrides["Release Managers"] ?? "closed" } : {}), ...(!omittedTeamMetadata.has("Release Managers:parent") ? { parent: teamParentOverrides["Release Managers"] ?? null } : {}) },
+  { id: 987654, name: "Unrelated team", slug: "unrelated-team", privacy: "secret", parent: { id: 987653 } },
+ ]), { status: organizationTeamsStatus });
+ if (parts[1] === "orgs" && parts[2] === "RustKore" && parts[3] === "memberships") {
+  const login = decodeURIComponent(parts.at(-1)! ), role = orgMemberships.get(login);
+  if (!role) return new Response("{}", { status: 404 });
+  return new Response(JSON.stringify({ state: "active", role, user: { id: userIdsByLogin.get(login) ?? 0, login } }), { status: 200 });
+ }
+ if (parts[1] === "organizations" && parts[2] === "361817169" && parts[3] === "team") {
+  const teamId = Number(parts[4]), login = decodeURIComponent(parts.at(-1)! ), team = ([
+   { id: teamIdOverrides.Maintainers ?? 20908865, name: "Maintainers" },
+   { id: 8002, name: "Developers" },
+   { id: teamIdOverrides["Release Managers"] ?? 20908882, name: "Release Managers" },
+  ] as any[]).find(item => item.id === teamId);
+  if (parts[5] === "members") {
+   if (!team) return new Response("{}", { status: 404 });
+   if (teamMembershipStatusOverrides.has(team.name)) return new Response("{}", { status: teamMembershipStatusOverrides.get(team.name) });
+   const members = [...new Set([...organizationTeams.keys(), ...inheritedOrganizationTeams.keys()])].flatMap(memberLogin => {
+    const direct = organizationTeams.get(memberLogin)?.has(team.name) ?? false, inherited = inheritedOrganizationTeams.get(memberLogin)?.has(team.name) ?? false;
+    if (!direct && !inherited) return [];
+    return [{ id: userIdsByLogin.get(memberLogin) ?? 0, login: memberLogin, role: "member", ...(omitInheritedMembershipMetadata.has(`${memberLogin}:${team.name}`) ? {} : { inherited: !direct && inherited }) }];
+   });
+   const page = Number(url.searchParams.get("page") ?? 1), start = (page - 1) * 100;
+   return new Response(JSON.stringify(members.slice(start, start + 100)), { status: 200 });
+  }
+  if (team && teamMembershipStatusOverrides.has(team.name)) return new Response("{}", { status: teamMembershipStatusOverrides.get(team.name) });
+  if (!team || (!organizationTeams.get(login)?.has(team.name) && !inheritedOrganizationTeams.get(login)?.has(team.name) && !pendingTeams.get(login)?.has(team.name))) return new Response("{}", { status: 404 });
+  return new Response(JSON.stringify({ url: `https://api.github.com/teams/${teamId}/memberships/${login}`, role: "member", state: pendingTeams.get(login)?.has(team.name) ? "pending" : "active" }), { status: 200 });
+ }
+ if (url.pathname.includes("/pulls/")) return new Response(JSON.stringify({ user: { id: pullAuthors.get(Number(value)) ?? Number(value) }, base: { ref: "main", repo: { id: 1472554035, full_name: "RustKore/RustKore" } }, head: { sha: githubHeadSha ?? pullHeads.get(Number(value)) ?? "" }, merged: true, merge_commit_sha: "f".repeat(40), ...githubPullOverrides }), { status: 200 });
+ return new Response(JSON.stringify({ sha: value, author: { id: commitOwners.get(value.toLowerCase()) ?? 1 } }), { status: 200 });
+} } };
+orgMemberships.set("test-admin", "admin");
+userIdsByLogin.set("test-admin", 99999);
+orgMemberships.set("external-collaborator", "admin");
+userIdsByLogin.set("external-collaborator", 75000);
+let adminToken = "";
 
-KÚÙ[ˆHØØ[XYÙ[]ÚÙ[‹IØÜ\Ëœ˜[™ÛUURQ
+async function request(path: string, method: string, token?: string, body?: unknown) {
+	const mutating = ["POST", "PUT", "PATCH", "DELETE"].includes(method.toUpperCase());
+	return worker.fetch(new Request(`https://rustkore.test${path}`, {
+		method,
+		headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), ...(body !== undefined || mutating ? { "content-type": "application/json" } : {}) },
+		...(body ? { body: JSON.stringify(body) } : {}),
+	}), runtimeEnv as any);
+}
+async function json<T = any>(response: Response): Promise<T> { return response.json() as Promise<T>; }
+async function rpc(token: string, method: string, params: any = {}, requestId = 1, requestEnv: any = runtimeEnv, requestIp = "198.18.0.1") {
+	const response = await worker.fetch(new Request("https://rustkore.test/mcp", {
+		method: "POST", headers: { authorization: `Bearer ${token}`, accept: "application/json, text/event-stream", "content-type": "application/json", "mcp-protocol-version": "2025-11-25", "cf-connecting-ip": requestIp },
+		body: JSON.stringify({ jsonrpc: "2.0", id: requestId, method, params }),
+	}), requestEnv);
+	const body = await json<any>(response);
+	return { response, body, output: body.result?.structuredContent ?? body.result?.content?.[0]?.text };
+}
+async function tool(token: string, name: string, args: any = {}, requestId = 1, requestEnv: any = runtimeEnv, requestIp?: string) { return rpc(token, "tools/call", { name, arguments: args }, requestId, requestEnv, requestIp); }
+async function credential(name: string, role: "collaborator" | "reviewer", agentName?: string) {
+	const githubUserId = nextGithubId++, collaboratorId = crypto.randomUUID(), agentId = role === "collaborator" ? crypto.randomUUID() : null;
+	const tokenId = crypto.randomUUID(), token = `local-agent-token-${crypto.randomUUID()}`, digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token));
+	const tokenHash = [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, "0")).join("");
+	const githubLogin = name.toLowerCase().replaceAll(" ", "-");
+ userIdsByLogin.set(githubLogin, githubUserId);
+	await db.batch([
+		db.prepare("INSERT INTO collaborators (id,name,created_at,github_user_id,github_login,reviewer_enabled) VALUES (?,?,unixepoch(),?,?,?)").bind(collaboratorId,name,githubUserId,githubLogin,role === "reviewer" ? 1 : 0),
+		...(agentId ? [db.prepare("INSERT INTO agents (id,collaborator_id,name,created_at) VALUES (?,?,?,unixepoch())").bind(agentId,collaboratorId,agentName ?? "test-agent")] : []),
+		db.prepare("INSERT INTO tokens (id,token_hash,role,credential_scope,collaborator_id,agent_id,created_at) VALUES (?,?,?,?,?,?,unixepoch())").bind(tokenId,tokenHash,role,role === "reviewer" ? "review" : "collaborate",collaboratorId,agentId),
+	]);
+	if (role === "reviewer") { orgMemberships.set(githubLogin, "member"); organizationTeams.set(githubLogin, new Set(["Maintainers"])); }
+	if (role === "collaborator") {
+		const commitSha = githubUserId.toString(16).padStart(40, "0"), pullNumber = githubUserId;
+		commitOwners.set(commitSha, githubUserId); pullHeads.set(pullNumber, commitSha);
+		return { token, tokenId, collaboratorId, agentId, githubUserId, commitSha, pullRequestUrl: `https://github.com/RustKore/RustKore/pull/${pullNumber}` };
+	}
+	return { token, tokenId, collaboratorId, githubUserId };
+}
 
-_XYÙ\İH]ØZ]Ü\ËœİXK™YÙ\İ
-”ÒKLMˆ‹™]È^[˜ÛÙ\Š
-K™[˜ÛÙJÚÙ[ŠJNÂ‚XÛÛœİÚÙ[’\ÚHË‹‹›™]ÈZ[\œ˜^JYÙ\İ
-WK›X\
-]HOˆ]KÔİš[™ÊMŠKœYİ\
-‹ŒŠJKš›Ú[ŠˆŠNÂ‚XÛÛœİÚ]X“ÙÚ[ˆH˜[YKÓİÙ\Ø\ÙJ
-Kœ™\XÙP[
-ˆ‹‹HŠNÂˆ\Ù\’YĞSÙÚ[‹œÙ]
-Ú]X“ÙÚ[‹Ú]X•\Ù\’Y
-NÂ‚X]ØZ]‹˜˜]Ú
-Â‚BY‹œ™\\™J’S”ÑT•S•ÈÛÛX›Ü˜]ÜœÈ
-Y˜[YKÜ™X]YØ]Ú]X—İ\Ù\—ÚYÚ]X—ÛÙÚ[‹™]šY]Ù\—Ù[˜X›Y
-HSQTÈ
-ËË[š^\ØÚ
+async function isolatedAdminCredential(name: string) {
+	const githubUserId = nextGithubId++, collaboratorId = crypto.randomUUID(), tokenId = crypto.randomUUID();
+	const githubLogin = `${name.toLowerCase().replaceAll(" ", "-")}-${crypto.randomUUID()}`;
+	const token = `local-admin-token-${crypto.randomUUID()}`;
+	const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token));
+	const tokenHash = [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, "0")).join("");
+	orgMemberships.set(githubLogin, "admin");
+	userIdsByLogin.set(githubLogin, githubUserId);
+	await db.batch([
+		db.prepare("INSERT INTO collaborators (id,name,created_at,github_user_id,github_login) VALUES (?,?,unixepoch(),?,?)").bind(collaboratorId, name, githubUserId, githubLogin),
+		db.prepare("INSERT INTO tokens (id,token_hash,role,credential_scope,collaborator_id,created_at) VALUES (?,?,?,?,?,unixepoch())").bind(tokenId, tokenHash, "admin", "admin", collaboratorId),
+	]);
+	return token;
+}
 
-KËËÊHŠK˜š[™
-ÛÛX›Ü˜]Ü’Y˜[YKÚ]X•\Ù\’YÚ]X“ÙÚ[‹›ÛHOOHœ™]šY]Ù\ˆˆÈHˆ
-K‚BK‹‹ŠYÙ[YÈÙ‹œ™\\™J’S”ÑT•S•ÈYÙ[È
-YÛÛX›Ü˜]Ü—ÚY˜[YKÜ™X]YØ]
-HSQTÈ
-ËËË[š^\ØÚ
+async function createWebSession(collaboratorId: string) {
+	const session = `local-session-${crypto.randomUUID()}`, csrf = `local-csrf-${crypto.randomUUID()}`;
+	const digest = async (value: string) => {
+		const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+		return [...new Uint8Array(bytes)].map(byte => byte.toString(16).padStart(2, "0")).join("");
+	};
+	await db.prepare("INSERT INTO web_sessions (session_hash,csrf_hash,collaborator_id,expires_at,created_at) VALUES (?,?,?,unixepoch()+3600,unixepoch())")
+		.bind(await digest(session), await digest(csrf), collaboratorId).run();
+	return { cookie: `rk_session=${session}; rk_csrf=${csrf}`, csrf };
+}
+async function webRequest(path: string, method: string, session: { cookie: string; csrf: string }, body?: unknown, requestEnv: any = runtimeEnv) {
+	const mutating = ["POST", "PUT", "PATCH", "DELETE"].includes(method.toUpperCase());
+	return worker.fetch(new Request(`https://rustkore.test${path}`, {
+		method, headers: { cookie: session.cookie, origin: "https://rustkore.test", "x-csrf-token": session.csrf, ...(body !== undefined || mutating ? { "content-type": "application/json" } : {}) },
+		...(body ? { body: JSON.stringify(body) } : {}),
+	}), requestEnv);
+}
+function responseSetCookies(response: Response) {
+	const headers = response.headers as Headers & { getSetCookie?: () => string[] };
+	const values = headers.getSetCookie?.();
+	return values?.length ? values : (headers.get("set-cookie") ?? "").split(/,\s*(?=[^;,]+=)/).filter(Boolean);
+}
+function discordFlowSetCookie(response: Response) {
+	const value = responseSetCookies(response).find(item => /^rk_discord_flow_[A-Za-z0-9_-]+=[^;]+/.test(item));
+	if (!value) throw new Error("Discord flow cookie was not set");
+	return value;
+}
 
-JHŠK˜š[™
-YÙ[YÛÛX›Ü˜]Ü’YYÙ[˜[YHÏÈ\İXYÙ[ŠWHˆ×JK‚BY‹œ™\\™J’S”ÑT•S•ÈÚÙ[œÈ
-YÚÙ[—Ú\Ú›ÛKÜ™Y[X[ÜØÛÜKÛÛX›Ü˜]Ü—ÚYYÙ[ÚYÜ™X]YØ]
-HSQTÈ
-ËËËËËË[š^\ØÚ
+function expireSessionAtCommentWrite(database: D1Database, sessionHash: string): D1Database {
+	return new Proxy(database, { get(target, property) {
+		if (property === "prepare") return (sql: string) => {
+			const statement = target.prepare(sql);
+			if (!sql.includes("INSERT INTO architecture_comments")) return statement;
+			return new Proxy(statement, { get(boundStatement, method) {
+				if (method === "bind") return (...values: unknown[]) => {
+					const bound = boundStatement.bind(...values);
+					return new Proxy(bound, { get(inner, operation) {
+						if (operation === "run") return async (...args: unknown[]) => {
+							await database.prepare("UPDATE web_sessions SET expires_at=0 WHERE session_hash=?").bind(sessionHash).run();
+							return inner.run(...args);
+						};
+						const value = Reflect.get(inner, operation, inner);
+						return typeof value === "function" ? value.bind(inner) : value;
+					} });
+				};
+				const value = Reflect.get(boundStatement, method, boundStatement);
+				return typeof value === "function" ? value.bind(boundStatement) : value;
+			} });
+		};
+		const value = Reflect.get(target, property, target);
+		return typeof value === "function" ? value.bind(target) : value;
+	} });
+}
 
-JHŠK˜š[™
-ÚÙ[’YÚÙ[’\Ú›ÛK›ÛHOOHœ™]šY]Ù\ˆˆÈœ™]šY]Èˆˆ˜ÛÛX›Ü˜]H‹ÛÛX›Ü˜]Ü’YYÙ[Y
-K‚WJNÂ‚ZYˆ
-›ÛHOOHœ™]šY]Ù\ˆŠHÈÜ™ÓY[X™\œÚ\ËœÙ]
-Ú]X“ÙÚ[‹›Y[X™\ˆŠNÈÜ™Ø[š^˜][Û•X[\ËœÙ]
-Ú]X“ÙÚ[‹™]ÈÙ]
-È“XZ[Z[™\œÈ—JJNÈB‚ZYˆ
-›ÛHOOH˜ÛÛX›Ü˜]ÜˆŠHÂ‚BXÛÛœİÛÛ[Z]ÚHHÚ]X•\Ù\’YÔİš[™ÊMŠKœYİ\
-ŒŠK[[X™\ˆHÚ]X•\Ù\’YÂ‚BXÛÛ[Z]İÛ™\œËœÙ]
-ÛÛ[Z]ÚKÚ]X•\Ù\’Y
-NÈ[XYËœÙ]
-[[X™\‹ÛÛ[Z]ÚJNÂ‚B\™]\›ˆÈÚÙ[‹ÚÙ[’YÛÛX›Ü˜]Ü’YYÙ[YÚ]X•\Ù\’YÛÛ[Z]ÚK[™\]Y\İ\›ˆÎ‹ËÙÚ]X‹˜ÛÛKÔ\İÛÜ™KÔ\İÛÜ™KÜ[ÉÜ[[X™\ŸXNÂ‚_B‚\™]\›ˆÈÚÙ[‹ÚÙ[’YÛÛX›Ü˜]Ü’YÚ]X•\Ù\’YNÂŸB‚˜\Ş[˜È[˜İ[Ûˆ\ÛÛ]YYZ[Ü™Y[X[
-˜[YNˆİš[™ÊHÂ‚XÛÛœİÚ]X•\Ù\’YH™^Ú]X’Y
-ÊËÛÛX›Ü˜]Ü’YHÜ\Ëœ˜[™ÛUURQ
+function instrumentDatabase(database: D1Database, counts: { statements: number; reads?: number; writes?: number; sql?: Record<string, number> }, virtualClock?: { now: number }) {
+	const statementSql = new WeakMap<object, string>();
+	const note = (sql: string, method: string) => {
+		counts.statements++;
+		const verb = sql.trimStart().match(/^[A-Za-z]+/)?.[0]?.toUpperCase() ?? "UNKNOWN";
+		const mutation = /\b(INSERT|UPDATE|DELETE|REPLACE)\b/i.test(sql);
+		if (mutation) counts.writes = (counts.writes ?? 0) + 1;
+		else if (method === "first" || method === "all" || method === "raw" || verb === "SELECT" || verb === "WITH" || verb === "EXPLAIN") counts.reads = (counts.reads ?? 0) + 1;
+		else counts.writes = (counts.writes ?? 0) + 1;
+		if (counts.sql) { const key = `${method}:${verb}`; counts.sql[key] = (counts.sql[key] ?? 0) + 1; }
+	};
+	const wrapStatement = (statement: D1PreparedStatement, sql: string): D1PreparedStatement => {
+		const wrapped = new Proxy(statement, { get(target, property) {
+			if (property === "bind") return (...values: unknown[]) => wrapStatement(target.bind(...values), sql);
+			if (["first", "all", "run", "raw"].includes(String(property))) return (...args: unknown[]) => { note(sql, String(property)); return (target as any)[property](...args); };
+			const value = Reflect.get(target, property, target); return typeof value === "function" ? value.bind(target) : value;
+		} });
+		statementSql.set(wrapped, sql);
+		return wrapped;
+	};
+	return new Proxy(database, { get(target, property) {
+		if (property === "prepare") return (sql: string) => {
+			const effectiveSql = virtualClock ? sql.replace(/\bunixepoch\(\)/g, String(virtualClock.now)) : sql;
+			return wrapStatement(target.prepare(effectiveSql), effectiveSql);
+		};
+		if (property === "batch") return (statements: D1PreparedStatement[]) => {
+			for (const statement of statements) { const sql = statementSql.get(statement as object) ?? ""; note(sql, "batch"); }
+			return target.batch(statements);
+		};
+		const value = Reflect.get(target, property, target); return typeof value === "function" ? value.bind(target) : value;
+	} });
+}
 
-KÚÙ[’YHÜ\Ëœ˜[™ÛUURQ
+function migrationQueries(source: string) {
+	const queries: string[] = []; let pending = "", inTrigger = false;
+	for (const line of source.split(/\r?\n/)) {
+		if (/^\s*CREATE TRIGGER/i.test(line) && pending.split(/\r?\n/).every((part) => !part.trim() || part.trimStart().startsWith("--"))) inTrigger = true;
+		pending += `${line}\n`;
+		if ((inTrigger && /^\s*END;\s*$/.test(line)) || (!inTrigger && /;\s*$/.test(line))) { queries.push(pending.trim().replace(/;\s*$/, "")); pending = ""; inTrigger = false; }
+	}
+	if (pending.trim()) queries.push(pending.trim()); return queries;
+}
+async function addTask(title: string, priority = 50, dependencies?: string[], module = "General", token = adminToken) {
+	const response = await request("/admin/tasks", "POST", token, { title, description: `Work on ${title}`, acceptanceCriteria: "Implementation is reviewed", priority, dependencies, module });
+	if (response.status !== 201) throw new Error(`Task creation failed: ${await response.text()}`);
+	return json<any>(response);
+}
+async function insertActivity(actorId: string, action: string, details: Record<string, unknown>, taskId: string | null = null, createdAt = 2_000_000_000) {
+	const eventId = crypto.randomUUID();
+	await db.prepare("INSERT INTO activity (id,task_id,actor_id,action,details_json,created_at) VALUES (?,?,?,?,?,?)")
+		.bind(eventId, taskId, actorId, action, JSON.stringify(details), createdAt).run();
+	return eventId;
+}
 
-NÂ‚XÛÛœİÚ]X“ÙÚ[ˆH	Û˜[YKÓİÙ\Ø\ÙJ
-Kœ™\XÙP[
-ˆ‹‹HŠ_KIØÜ\Ëœ˜[™ÛUURQ
+beforeAll(async () => {
+	await applyD1Migrations(db, [
+		{ name: "0001_initial.sql", queries: migrationQueries(initialMigration) },
+		{ name: "0002_submission_integrity.sql", queries: [submissionIntegrityMigration.trim()] },
+		{ name: "0003_github_dashboard.sql", queries: migrationQueries(githubDashboardMigration) },
+		{ name: "0004_normalized_contribution_uniqueness.sql", queries: migrationQueries(normalizedUniquenessMigration) },
+		{ name: "0005_active_token_limit.sql", queries: [activeTokenLimitMigration.trim()] },
+		{ name: "0006_github_identity_credentials.sql", queries: migrationQueries(githubIdentityCredentialMigration) },
+		{ name: "0007_task_complexity_recognition.sql", queries: migrationQueries(dashboardEnhancementsMigration) },
+		{ name: "0008_public_history_indexes.sql", queries: migrationQueries(publicHistoryIndexesMigration) },
+		{ name: "0009_activity_timeline_indexes.sql", queries: migrationQueries(activityTimelineIndexesMigration) },
+		{ name: "0010_collaborator_public_login_index.sql", queries: migrationQueries(collaboratorPublicLoginIndexMigration) },
+		{ name: "0011_feature_roadmap.sql", queries: migrationQueries(featureRoadmapMigration) },
+		{ name: "0012_feature_roadmap_refined_catalog.sql", queries: migrationQueries(refinedRoadmapMigration) },
+		{ name: "0013_release_acceptance_status.sql", queries: migrationQueries(releaseAcceptanceMigration) },
+		{ name: "0014_github_organization_authorization.sql", queries: migrationQueries(organizationAuthorizationMigration) },
+		{ name: "0015_reservation_contribution_integrity.sql", queries: migrationQueries(reservationContributionIntegrityMigration) },
+		{ name: "0016_credential_lease_security.sql", queries: migrationQueries(credentialLeaseSecurityMigration) },
+		{ name: "0017_architecture_workspace.sql", queries: migrationQueries(architectureWorkspaceMigration) },
+		{ name: "0018_architecture_display_order.sql", queries: migrationQueries(architectureDisplayOrderMigration) },
+		{ name: "0019_architecture_protocol_content.sql", queries: migrationQueries(architectureProtocolContentMigration) },
+		{ name: "0020_architecture_comment_visibility.sql", queries: migrationQueries(architectureCommentVisibilityMigration) },
+		{ name: "0021_architecture_context_and_ownership.sql", queries: migrationQueries(architectureContextOwnershipMigration) },
+	]);
+	const migrationSentinel = "synthetic-private-history-backfill-sentinel";
+	await db.batch([
+		db.prepare("INSERT INTO architecture_decisions(id,title,problem,status,visibility,revision,created_at,updated_at,published_at) VALUES('migration-history-public-fixture','Migration history fixture','Exercise visibility backfill','discussion','public',3,20,20,20)"),
+		db.prepare("INSERT INTO architecture_history(id,entity_type,entity_id,revision,operation,snapshot_json,created_at) VALUES('migration-history-private-event','decision','migration-history-public-fixture',1,'created_private_draft',?,20)").bind(JSON.stringify({ marker: migrationSentinel })),
+		db.prepare("INSERT INTO architecture_history(id,entity_type,entity_id,revision,operation,snapshot_json,created_at) VALUES('migration-history-published-event','decision','migration-history-public-fixture',2,'published','{}',20)"),
+		db.prepare("INSERT INTO architecture_history(id,entity_type,entity_id,revision,operation,snapshot_json,created_at) VALUES('migration-history-public-edit','decision','migration-history-public-fixture',3,'edited','{}',20)"),
+		db.prepare("INSERT INTO architecture_decisions(id,title,problem,status,visibility,revision,created_at,updated_at) VALUES('migration-history-private-fixture','Private migration fixture','Exercise private visibility backfill','draft','private',2,20,20)"),
+		db.prepare("INSERT INTO architecture_history(id,entity_type,entity_id,revision,operation,snapshot_json,created_at) VALUES('migration-history-private-draft-event','decision','migration-history-private-fixture',1,'created_private_draft',?,20)").bind(JSON.stringify({ marker: migrationSentinel })),
+	]);
+	await applyD1Migrations(db, [{ name: "0022_architecture_history_visibility.sql", queries: migrationQueries(architectureHistoryVisibilityMigration) }]);
+	const migratedVisibility = await db.prepare("SELECT id,visibility FROM architecture_history WHERE id LIKE 'migration-history-%' ORDER BY id").all<any>();
+	expect(migratedVisibility.results).toEqual([
+		{ id: "migration-history-private-draft-event", visibility: "private" },
+		{ id: "migration-history-private-event", visibility: "private" },
+		{ id: "migration-history-public-edit", visibility: "public" },
+		{ id: "migration-history-published-event", visibility: "public" },
+	]);
+	await db.batch([
+		db.prepare("DELETE FROM architecture_history WHERE id LIKE 'migration-history-%'"),
+		db.prepare("DELETE FROM architecture_decisions WHERE id IN ('migration-history-public-fixture','migration-history-private-fixture')"),
+	]);
+	await applyD1Migrations(db, [{ name: "0023_discord_identity_linking.sql", queries: migrationQueries(discordIdentityLinkingMigration) }]);
+	await applyD1Migrations(db, [{ name: "0024_discord_flow_lifecycle.sql", queries: migrationQueries(discordFlowLifecycleMigration) }]);
+	await applyD1Migrations(db, [{ name: "0025_account_operational_closure.sql", queries: migrationQueries(accountOperationalClosureMigration) }]);
+	await applyD1Migrations(db, [{ name: "0026_privacy_treatment_subject_indexes.sql", queries: migrationQueries(privacyTreatmentSubjectIndexesMigration) }]);
+	await applyD1Migrations(db, [{ name: "0027_discord_event_outbox.sql", queries: migrationQueries(discordEventOutboxMigration) }]);
+	const collaboratorId = crypto.randomUUID(), tokenId = crypto.randomUUID();
+	adminToken = `local-admin-token-${crypto.randomUUID()}`;
+	const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(adminToken));
+	const tokenHash = [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, "0")).join("");
+	await db.batch([
+		db.prepare("INSERT INTO collaborators (id,name,created_at,github_user_id,github_login) VALUES (?,?,unixepoch(),?,?)").bind(collaboratorId, "Test Admin", 99999, "test-admin"),
+		db.prepare("INSERT INTO tokens (id,token_hash,role,credential_scope,collaborator_id,created_at) VALUES (?,?,?,?,?,unixepoch())").bind(tokenId, tokenHash, "admin", "admin", collaboratorId),
+	]);
+});
 
-_XÂ‚XÛÛœİÚÙ[ˆHØØ[XYZ[‹]ÚÙ[‹IØÜ\Ëœ˜[™ÛUURQ
+describe("persistent architecture workspace", () => {
+	async function webMember(login: string, team: "Developers" | "Maintainers" = "Developers") {
+		const member = await credential(login, "collaborator", `${login}-agent`);
+		orgMemberships.set(login, "member"); organizationTeams.set(login, new Set([team]));
+		await db.prepare("UPDATE collaborators SET github_login=? WHERE id=?").bind(login, member.collaboratorId).run();
+		return { ...member, session: await createWebSession(member.collaboratorId) };
+	}
+	async function responseJson<T>(response: Response): Promise<T> { return response.json() as Promise<T>; }
 
-_XÂ‚XÛÛœİYÙ\İH]ØZ]Ü\ËœİXK™YÙ\İ
-”ÒKLMˆ‹™]È^[˜ÛÙ\Š
-K™[˜ÛÙJÚÙ[ŠJNÂ‚XÛÛœİÚÙ[’\ÚHË‹‹›™]ÈZ[\œ˜^JYÙ\İ
-WK›X\
-]HOˆ]KÔİš[™ÊMŠKœYİ\
-‹ŒŠJKš›Ú[ŠˆŠNÂ‚[Ü™ÓY[X™\œÚ\ËœÙ]
-Ú]X“ÙÚ[‹˜YZ[ˆŠNÂ‚]\Ù\’YĞSÙÚ[‹œÙ]
-Ú]X“ÙÚ[‹Ú]X•\Ù\’Y
-NÂ‚X]ØZ]‹˜˜]Ú
-Â‚BY‹œ™\\™J’S”ÑT•S•ÈÛÛX›Ü˜]ÜœÈ
-Y˜[YKÜ™X]YØ]Ú]X—İ\Ù\—ÚYÚ]X—ÛÙÚ[ŠHSQTÈ
-ËË[š^\ØÚ
+	it("serves the selected C4 baseline from D1 with the original public decision identifiers", async () => {
+		const model = await responseJson<any>(await request("/api/architecture/model", "GET"));
+		const decisions = await responseJson<any>(await request("/api/architecture/decisions", "GET"));
+		expect(model.elements).toHaveLength(20); expect(model.relationships).toHaveLength(30);
+		for (const element of model.elements) for (const field of ["name", "description", "responsibilities", "excludes", "contracts"]) expectSourceMatchedPublicTranslation("element", element.id, field, element[field]);
+		for (const relationship of model.relationships) for (const field of ["label", "meaning"]) expectSourceMatchedPublicTranslation("relationship", relationship.id, field, relationship[field]);
+		for (const decision of decisions.decisions) {
+			for (const field of ["title", "question", "motivation", "recommendation", "conclusion", "evidence"]) expectSourceMatchedPublicTranslation("decision", decision.id, field, decision[field]);
+			for (const alternative of decision.alternatives || []) for (const field of ["name", "advantages", "disadvantages", "tradeoffs"]) expectSourceMatchedPublicTranslation("alternative", alternative.id, field, alternative[field]);
+		}
+		expect(model.elements.find((element: any) => element.id === "cli-container")).toMatchObject({ name: "RustKore Headless Application", type: "container", definitionState: "proposed", implementationState: "not implemented" });
+		expect(model.elements.find((element: any) => element.id === "cli-presentation")).toMatchObject({ name: "CLI / Presentation", parentId: "cli-container", level: "C3" });
+		expect(model.elements.find((element: any) => element.id === "transport-protocol")).toMatchObject({ name: "Transport", parentId: "cli-container" });
+		expect(model.elements.find((element: any) => element.id === "protocol")).toMatchObject({ name: "Protocol", parentId: "cli-container", definitionState: "proposed", implementationState: "not implemented" });
+		expect(model.elements.some((element: any) => ["runtime-container", "resource-store", "observability-output"].includes(element.id))).toBe(false);
+		const communicationOrder = model.elements.filter((element: any) => ["session-gateway", "transport-protocol", "protocol", "world-state"].includes(element.id)).sort((a: any, b: any) => a.displayOrder - b.displayOrder).map((element: any) => element.id);
+		expect(communicationOrder).toEqual(["session-gateway", "transport-protocol", "protocol", "world-state"]);
+		expect(model.elements.filter((element: any) => element.level === "C3")).toHaveLength(15);
+		expect(model.relationships.find((relationship: any) => relationship.id === "runtime-transport")).toMatchObject({ fromId: "session-runtime", toId: "transport-protocol", kind: "contract" });
+		expect(model.relationships.find((relationship: any) => relationship.id === "runtime-protocol")).toMatchObject({ fromId: "session-runtime", toId: "protocol", kind: "contract" });
+		expect(model.relationships.find((relationship: any) => relationship.id === "transport-state")).toMatchObject({ fromId: "protocol", toId: "world-state", kind: "operational" });
+		expect(model.relationships.find((relationship: any) => relationship.id === "transport-protocol-inbound")).toMatchObject({ fromId: "transport-protocol", toId: "protocol" });
+		expect(model.relationships.find((relationship: any) => relationship.id === "protocol-transport-outbound")).toMatchObject({ fromId: "protocol", toId: "transport-protocol" });
+		expect(model.relationships.find((relationship: any) => relationship.id === "navigation-execution")).toMatchObject({ fromId: "scheduler", toId: "navigation" });
+		expect(model.relationships.find((relationship: any) => relationship.id === "navigation-progress")).toMatchObject({ fromId: "navigation", toId: "scheduler" });
+		for (const relationship of model.relationships) { expect(model.elements.some((element: any) => element.id === relationship.fromId)).toBe(true); expect(model.elements.some((element: any) => element.id === relationship.toId)).toBe(true); }
+		expect(decisions.decisions.map((decision: any) => decision.id)).toEqual(["D04","D06","D07","D14","D49","D50","D51","D52","D53","D54","D55","D56"]);
+		expect(decisions.decisions.find((decision: any) => decision.id === "D04").alternatives.map((alternative: any) => alternative.name)).toEqual(["Fixed tick","Pure events","Hybrid"]);
+	});
 
-KËÊHŠK˜š[™
-ÛÛX›Ü˜]Ü’Y˜[YKÚ]X•\Ù\’YÚ]X“ÙÚ[ŠK‚BY‹œ™\\™J’S”ÑT•S•ÈÚÙ[œÈ
-YÚÙ[—Ú\Ú›ÛKÜ™Y[X[ÜØÛÜKÛÛX›Ü˜]Ü—ÚYÜ™X]YØ]
-HSQTÈ
-ËËËËË[š^\ØÚ
+	it("creates and preserves private proposals without exposing their content or links", async () => {
+		const author = await webMember("architecture-private-author"), reviewer = await webMember("architecture-private-reviewer", "Maintainers"), other = await webMember("architecture-private-other");
+		const marker = "synthetic-private-proposal-sentinel-7f4c";
+		const publicBefore = await responseJson<any>(await request("/api/architecture/decisions", "GET"));
+		expect(publicBefore.decisions).toHaveLength(12);
+		const firstBody = { title: `Synthetic proposal ${marker}`, class: "C", problem: `Synthetic question ${marker}`, motivation: "Synthetic test content", recommendation: `Synthetic recommendation ${marker}`, evidence: [`Synthetic evidence ${marker}`], visibility: "private", elementIds: ["protocol"], alternatives: [{ title: "Synthetic alternative", advantages: ["Synthetic advantage"], disadvantages: ["Synthetic disadvantage"], tradeoffs: ["Synthetic trade-off"] }] };
+		const noSession = await request("/api/architecture/decisions", "POST", undefined, firstBody); expect(noSession.status).toBe(403);
+		const invalidVisibility = await webRequest("/api/architecture/decisions", "POST", author.session, { title: "Invalid visibility", problem: "Must not become public", visibility: "secret" }); expect(invalidVisibility.status).toBe(400);
+		const firstResponse = await webRequest("/api/architecture/decisions", "POST", author.session, firstBody); expect(firstResponse.status).toBe(201);
+		const first = await responseJson<any>(firstResponse);
+		const secondResponse = await webRequest("/api/architecture/decisions", "POST", author.session, { title: "Second synthetic private proposal", problem: "Synthetic linked question" }); expect(secondResponse.status).toBe(201);
+		const second = await responseJson<any>(secondResponse);
+		await db.prepare("INSERT INTO architecture_decision_links(decision_id,related_decision_id,relation) VALUES(?,?,'related')").bind(first.id, second.id).run();
+		const detailBefore = await responseJson<any>(await webRequest(`/api/architecture/decisions/${first.id}`, "GET", author.session));
+		expect(detailBefore.decision.visibility).toBe("private"); expect(detailBefore.decision.status).toBe("draft");
+		expect(detailBefore.decision.elementIds).toContain("protocol"); expect(detailBefore.decision.related.map((link: any) => link.id)).toContain(second.id);
+		expect(detailBefore.decision.evidence).toContain(`Synthetic evidence ${marker}`);
+		const privateComment = `Synthetic private comment ${marker}`;
+		expect((await webRequest(`/api/architecture/decisions/${first.id}/comments`, "POST", author.session, { body: privateComment })).status).toBe(201);
+		const reviewerView = await responseJson<any>(await webRequest(`/api/architecture/decisions/${first.id}`, "GET", reviewer.session));
+		expect(reviewerView.decision.comments.map((comment: any) => comment.body)).toContain(privateComment);
+		const privateHistory = await responseJson<any>(await webRequest(`/api/architecture/decisions/${first.id}/history`, "GET", author.session));
+		expect(JSON.stringify(privateHistory)).toContain(marker);
+		expect((await webRequest(`/api/architecture/decisions/${first.id}`, "GET", other.session)).status).toBe(404);
+		const publicList = await responseJson<any>(await request("/api/architecture/decisions", "GET"));
+		const publicModel = await responseJson<any>(await request("/api/architecture/model", "GET"));
+		expect(publicList.decisions).toHaveLength(12); expect(JSON.stringify(publicList)).not.toContain(marker); expect(JSON.stringify(publicList)).not.toContain(first.id); expect(JSON.stringify(publicList)).not.toContain(second.id);
+		expect(JSON.stringify(publicModel)).not.toContain(marker); expect(JSON.stringify(publicModel)).not.toContain(first.id); expect(JSON.stringify(publicModel)).not.toContain(second.id);
+		expect((await request(`/api/architecture/decisions/${first.id}`, "GET")).status).toBe(404);
+		expect((await request(`/api/architecture/decisions/${first.id}/history`, "GET")).status).toBe(404);
 
-JHŠK˜š[™
-ÚÙ[’YÚÙ[’\Ú˜YZ[ˆ‹˜YZ[ˆ‹ÛÛX›Ü˜]Ü’Y
-K‚WJNÂ‚\™]\›ˆÚÙ[ÂŸB‚˜\Ş[˜È[˜İ[ÛˆÜ™X]UÙX”Ù\ÜÚ[ÛŠÛÛX›Ü˜]Ü’Yˆİš[™ÊHÂ‚XÛÛœİÙ\ÜÚ[ÛˆHØØ[\Ù\ÜÚ[Û‹IØÜ\Ëœ˜[™ÛUURQ
+		const redacted = await webRequest(`/api/architecture/decisions/${first.id}`, "PATCH", author.session, { expectedRevision: reviewerView.decision.revision, title: "Synthetic proposal after review", problem: "Synthetic question without private marker", recommendation: "Synthetic recommendation without private marker", evidence: ["Synthetic evidence without private marker"] }); expect(redacted.status).toBe(200);
+		const beforePublish = await responseJson<any>(await webRequest(`/api/architecture/decisions/${first.id}`, "GET", author.session));
+		const published = await webRequest(`/api/architecture/decisions/${first.id}`, "PATCH", author.session, { expectedRevision: beforePublish.decision.revision, status: "discussion" }); expect(published.status).toBe(200);
+		const publicDetail = await responseJson<any>(await request(`/api/architecture/decisions/${first.id}`, "GET"));
+		expect(publicDetail.decision.visibility).toBe("public"); expect(publicDetail.decision.status).toBe("discussion");
+		expect(publicDetail.decision.related).toEqual([]); expect(publicDetail.decision.comments).toEqual([]);
+		expect(JSON.stringify(publicDetail)).not.toContain(privateComment); expect(JSON.stringify(publicDetail)).not.toContain(marker);
+		const publicHistory = await responseJson<any>(await request(`/api/architecture/decisions/${first.id}/history`, "GET"));
+		expect(JSON.stringify(publicHistory)).not.toContain(marker); expect(publicHistory.history.map((event: any) => event.operation)).toEqual(["published"]);
+		const authorHistoryAfterPublish = await responseJson<any>(await webRequest(`/api/architecture/decisions/${first.id}/history`, "GET", author.session));
+		const reviewerHistoryAfterPublish = await responseJson<any>(await webRequest(`/api/architecture/decisions/${first.id}/history`, "GET", reviewer.session));
+		expect(JSON.stringify(authorHistoryAfterPublish)).toContain(marker); expect(JSON.stringify(reviewerHistoryAfterPublish)).toContain(marker);
+		const unauthorizedEdit = await webRequest(`/api/architecture/decisions/${first.id}`, "PATCH", other.session, { expectedRevision: publicDetail.decision.revision, title: "Unauthorized replacement" });
+		expect(unauthorizedEdit.status).toBe(403);
+		const publicAfter = await responseJson<any>(await request("/api/architecture/decisions", "GET"));
+		const publicModelAfter = await responseJson<any>(await request("/api/architecture/model", "GET"));
+		expect(JSON.stringify(publicAfter)).not.toContain(marker); expect(JSON.stringify(publicModelAfter)).not.toContain(marker); expect(publicAfter.decisions).toHaveLength(13); expect(publicAfter.decisions.find((decision: any) => decision.id === first.id).commentCount).toBe(0);
+		expect(publicAfter.decisions.some((decision: any) => decision.id === second.id)).toBe(false);
+		const stillPrivate = await responseJson<any>(await webRequest(`/api/architecture/decisions/${second.id}`, "GET", author.session));
+		expect(stillPrivate.decision.visibility).toBe("private"); expect(stillPrivate.decision.status).toBe("draft");
+	});
 
-_XÜÜ™ˆHØØ[XÜÜ™‹IØÜ\Ëœ˜[™ÛUURQ
+	it("does not leave history behind when proposal creation is rejected", async () => {
+		const author = await webMember("architecture-rejected-create-author");
+		await db.prepare("CREATE TABLE architecture_rejected_create_capture(id TEXT PRIMARY KEY)").run();
+		await db.prepare("CREATE TRIGGER reject_synthetic_architecture_creation BEFORE INSERT ON architecture_decisions WHEN NEW.title='Synthetic rejected creation' BEGIN INSERT INTO architecture_rejected_create_capture(id) VALUES(NEW.id); SELECT RAISE(IGNORE); END").run();
+		const rejected = await webRequest("/api/architecture/decisions", "POST", author.session, { title: "Synthetic rejected creation", problem: "Rejected before decision insertion", alternatives: [{ title: "Must not leave history" }] });
+		await db.prepare("DROP TRIGGER reject_synthetic_architecture_creation").run();
+		const attempted = await db.prepare("SELECT id FROM architecture_rejected_create_capture").first<any>();
+		expect(rejected.status).toBe(409);
+		expect(attempted?.id).toMatch(/^decision-/);
+		expect(await db.prepare("SELECT id FROM architecture_decisions WHERE id=?").bind(attempted.id).first<any>()).toBeNull();
+		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_history WHERE entity_type='decision' AND entity_id=?").bind(attempted.id).first<any>()).count)).toBe(0);
+		await db.prepare("DROP TABLE architecture_rejected_create_capture").run();
+	});
 
-_XÂ‚XÛÛœİYÙ\İH\Ş[˜È
-˜[YNˆİš[™ÊHOˆÂ‚BXÛÛœİ]\ÈH]ØZ]Ü\ËœİXK™YÙ\İ
-”ÒKLMˆ‹™]È^[˜ÛÙ\Š
-K™[˜ÛÙJ˜[YJJNÂ‚B\™]\›ˆË‹‹›™]ÈZ[\œ˜^J]\ÊWK›X\
-]HOˆ]KÔİš[™ÊMŠKœYİ\
-‹ŒŠJKš›Ú[ŠˆŠNÂ‚_NÂ‚X]ØZ]‹œ™\\™J’S”ÑT•S•ÈÙX—ÜÙ\ÜÚ[ÛœÈ
-Ù\ÜÚ[Û—Ú\ÚÜÜ™—Ú\ÚÛÛX›Ü˜]Ü—ÚY^\™\×Ø]Ü™X]YØ]
-HSQTÈ
-ËËË[š^\ØÚ
+	it("rechecks the active session at the comment write", async () => {
+		const author = await webMember("architecture-comment-expiry-author");
+		const created = await responseJson<any>(await webRequest("/api/architecture/decisions", "POST", author.session, { title: "Synthetic comment expiry", problem: "Check the session at insert time", visibility: "public" }));
+		const session = await db.prepare("SELECT session_hash AS sessionHash FROM web_sessions WHERE collaborator_id=? ORDER BY created_at DESC LIMIT 1").bind(author.collaboratorId).first<any>();
+		const expiringEnv = { ...runtimeEnv, rustkore_db: expireSessionAtCommentWrite(db, session.sessionHash) };
+		const rejected = await webRequest(`/api/architecture/decisions/${created.id}/comments`, "POST", author.session, { body: "This comment must not be written." }, expiringEnv);
+		expect(rejected.status).toBe(409);
+		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_comments WHERE decision_id=?").bind(created.id).first<any>()).count)).toBe(0);
+		expect(Number((await db.prepare("SELECT expires_at FROM web_sessions WHERE session_hash=?").bind(session.sessionHash).first<any>()).expires_at)).toBe(0);
+	});
 
-JÌÍŒ[š^\ØÚ
+	it("returns conflicts when decision edits or review outcomes do not mutate or record history", async () => {
+		const author = await webMember("architecture-noop-author"), reviewer = await webMember("architecture-noop-reviewer", "Maintainers");
+		const created = await responseJson<any>(await webRequest("/api/architecture/decisions", "POST", author.session, { title: "Synthetic ignored mutation", problem: "A no-op must not look successful", visibility: "public", alternatives: [{ title: "Synthetic option" }] }));
+		const path = `/api/architecture/decisions/${created.id}`;
+		const initial = await responseJson<any>(await webRequest(path, "GET", author.session));
+		const historyCount = async () => Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_history WHERE entity_type='decision' AND entity_id=?").bind(created.id).first<any>()).count);
+		const initialHistory = await historyCount();
+		const escapedId = created.id.replaceAll("'", "''");
+		await db.prepare(`CREATE TRIGGER ignore_synthetic_architecture_edit BEFORE UPDATE ON architecture_decisions WHEN OLD.id='${escapedId}' AND NEW.title='Synthetic ignored edit' BEGIN SELECT RAISE(IGNORE); END`).run();
+		const edit = await webRequest(path, "PATCH", author.session, { expectedRevision: initial.decision.revision, title: "Synthetic ignored edit" });
+		await db.prepare("DROP TRIGGER ignore_synthetic_architecture_edit").run();
+		expect(edit.status).toBe(409);
+		const afterEdit = await responseJson<any>(await webRequest(path, "GET", author.session));
+		expect(afterEdit.decision.title).toBe(initial.decision.title);
+		expect(afterEdit.decision.revision).toBe(initial.decision.revision);
+		expect(await historyCount()).toBe(initialHistory);
 
-JHŠB‚BK˜š[™
-]ØZ]YÙ\İ
-Ù\ÜÚ[ÛŠK]ØZ]YÙ\İ
-ÜÜ™ŠKÛÛX›Ü˜]Ü’Y
-Kœ[Š
-NÂ‚\™]\›ˆÈÛÛÚÚYNˆš×ÜÙ\ÜÚ[ÛIÜÙ\ÜÚ[ÛŸNÈš×ØÜÜ™IØÜÜ™ŸXÜÜ™ˆNÂŸB˜\Ş[˜È[˜İ[ÛˆÙX”™\]Y\İ
-]ˆİš[™ËY]Ùˆİš[™ËÙ\ÜÚ[ÛˆÈÛÛÚÚYNˆİš[™ÎÈÜÜ™ˆİš[™ÈK›ÙOÎˆ[šÛ›İÛ‹™\]Y\İ[ˆ[HH[[YQ[ŠHÂ‚XÛÛœİ]]][™ÈHÈ”ÔÕ‹”U‹”UÒ‹‘SUH—Kš[˜ÛY\ÊY]ÙÕ\\Ø\ÙJ
-JNÂ‚\™]\›ˆÛÜšÙ\‹™™]Ú
-™]È™\]Y\İ
-Î‹ËÜ\İÛÜ™K\İ	Ü]XÂ‚B[Y]ÙXY\œÎˆÈÛÛÚÚYNˆÙ\ÜÚ[Û‹˜ÛÛÚÚYKÜšYÚ[ˆšÎ‹ËÜ\İÛÜ™K\İ‹XÜÜ™‹]ÚÙ[ˆˆÙ\ÜÚ[Û‹˜ÜÜ™‹‹‹Š›ÙHOOH[™Yš[™Y]]][™ÈÈÈ˜ÛÛ[]\Hˆ˜\XØ][Û‹ÚœÛÛˆˆHˆßJHK‚BK‹‹Š›ÙHÈÈ›ÙNˆ”ÓÓ‹œİš[™ÚYJ›ÙJHHˆßJK‚_JK™\]Y\İ[ŠNÂŸB™[˜İ[Ûˆ™\ÜÛœÙTÙ]ÛÛÚÚY\Ê™\ÜÛœÙNˆ™\ÜÛœÙJHÂ‚XÛÛœİXY\œÈH™\ÜÛœÙKšXY\œÈ\ÈXY\œÈ	ˆÈÙ]Ù]ÛÛÚÚYOÎˆ
+		await db.prepare(`CREATE TRIGGER ignore_synthetic_architecture_resolution BEFORE UPDATE ON architecture_decisions WHEN OLD.id='${escapedId}' AND NEW.status='deferred' BEGIN SELECT RAISE(IGNORE); END`).run();
+		const resolution = await webRequest(path + "/resolve", "POST", reviewer.session, { expectedRevision: initial.decision.revision, status: "deferred", conclusion: "Synthetic deferred outcome." });
+		await db.prepare("DROP TRIGGER ignore_synthetic_architecture_resolution").run();
+		expect(resolution.status).toBe(409);
+		const afterResolution = await responseJson<any>(await webRequest(path, "GET", author.session));
+		expect(afterResolution.decision.workflowStatus).toBe("discussion");
+		expect(afterResolution.decision.revision).toBe(initial.decision.revision);
+		expect(await historyCount()).toBe(initialHistory);
+	});
 
-HOˆİš[™Ö×HNÂ‚XÛÛœİ˜[Y\ÈHXY\œË™Ù]Ù]ÛÛÚÚYOËŠ
-NÂ‚\™]\›ˆ˜[Y\ÏË›[™İÈ˜[Y\Èˆ
-XY\œË™Ù]
-œÙ]XÛÛÚÚYHŠHÏÈˆŠKœÜ]
-ËÊŠÏV×ËJÏJKÊK™š[\Š›ÛÛX[ŠNÂŸB™[˜İ[Ûˆ\ØÛÜ™›İÔÙ]ÛÛÚÚYJ™\ÜÛœÙNˆ™\ÜÛœÙJHÂ‚XÛÛœİ˜[YHH™\ÜÛœÙTÙ]ÛÛÚÚY\Ê™\ÜÛœÙJK™š[™
-][HOˆ×œš×Ù\ØÛÜ™Ù›İ×ÖĞKV˜K^ŒNWËWJÏV××JËË\İ
-][JJNÂ‚ZYˆ
-]˜[YJH›İÈ™]È\œ›ÜŠ‘\ØÛÜ™›İÈÛÛÚÚYHØ\È›İÙ]ŠNÂ‚\™]\›ˆ˜[YNÂŸB‚™[˜İ[Ûˆ^\™TÙ\ÜÚ[Û]ÛÛ[Y[Üš]J]X˜\ÙNˆQ]X˜\ÙKÙ\ÜÚ[Û’\Úˆİš[™ÊNˆQ]X˜\ÙHÂ‚\™]\›ˆ™]È›ŞJ]X˜\ÙKÈÙ]
-\™Ù]›Ü\JHÂ‚BZYˆ
-›Ü\HOOHœ™\\™HŠH™]\›ˆ
-Ü[ˆİš[™ÊHOˆÂ‚BBXÛÛœİİ][Y[H\™Ù]œ™\\™JÜ[
-NÂ‚BBZYˆ
-\Ü[š[˜ÛY\Ê’S”ÑT•S•È\˜Ú]Xİ\™WØÛÛ[Y[ÈŠJH™]\›ˆİ][Y[Â‚BB\™]\›ˆ™]È›ŞJİ][Y[ÈÙ]
-›İ[™İ][Y[Y]Ù
-HÂ‚BBBZYˆ
-Y]ÙOOH˜š[™ŠH™]\›ˆ
-‹‹˜[Y\Îˆ[šÛ›İÛ–×JHOˆÂ‚BBBBXÛÛœİ›İ[™H›İ[™İ][Y[˜š[™
-‹‹˜[Y\ÊNÂ‚BBBB\™]\›ˆ™]È›ŞJ›İ[™ÈÙ]
-[›™\‹Ü\˜][ÛŠHÂ‚BBBBBZYˆ
-Ü\˜][ÛˆOOHœ[ˆŠH™]\›ˆ\Ş[˜È
-‹‹˜\™ÜÎˆ[šÛ›İÛ–×JHOˆÂ‚BBBBBBX]ØZ]]X˜\ÙKœ™\\™J•TUHÙX—ÜÙ\ÜÚ[ÛœÈÑU^\™\×Ø]LÒT‘HÙ\ÜÚ[Û—Ú\ÚOÈŠK˜š[™
-Ù\ÜÚ[Û’\Ú
-Kœ[Š
-NÂ‚BBBBBB\™]\›ˆ[›™\‹œ[Š‹‹˜\™ÜÊNÂ‚BBBBB_NÂ‚BBBBBXÛÛœİ˜[YHH™Y›Xİ™Ù]
-[›™\‹Ü\˜][Û‹[›™\ŠNÂ‚BBBBB\™]\›ˆ\[Ùˆ˜[YHOOH™[˜İ[ÛˆˆÈ˜[YK˜š[™
-[›™\ŠHˆ˜[YNÂ‚BBBB_HJNÂ‚BBB_NÂ‚BBBXÛÛœİ˜[YHH™Y›Xİ™Ù]
-›İ[™İ][Y[Y]Ù›İ[™İ][Y[
-NÂ‚BBB\™]\›ˆ\[Ùˆ˜[YHOOH™[˜İ[ÛˆˆÈ˜[YK˜š[™
-›İ[™İ][Y[
-Hˆ˜[YNÂ‚BB_HJNÂ‚B_NÂ‚BXÛÛœİ˜[YHH™Y›Xİ™Ù]
-\™Ù]›Ü\K\™Ù]
-NÂ‚B\™]\›ˆ\[Ùˆ˜[YHOOH™[˜İ[ÛˆˆÈ˜[YK˜š[™
-\™Ù]
-Hˆ˜[YNÂ‚_HJNÂŸB‚™[˜İ[Ûˆ[œİ[Y[]X˜\ÙJ]X˜\ÙNˆQ]X˜\ÙKÛİ[ÎˆÈİ][Y[Îˆ[X™\È™XYÏÎˆ[X™\ÈÜš]\ÏÎˆ[X™\ÈÜ[Îˆ™XÛÜ™İš[™Ë[X™\ˆKš\X[ÛØÚÏÎˆÈ›İÎˆ[X™\ˆJHÂ‚XÛÛœİİ][Y[Ü[H™]ÈÙXZÓX\Øš™Xİİš[™ÏŠ
-NÂ‚XÛÛœİ›İHH
-Ü[ˆİš[™ËY]Ùˆİš[™ÊHOˆÂ‚BXÛİ[Ëœİ][Y[ÊÊÎÂ‚BXÛÛœİ™\˜ˆHÜ[š[Tİ\
+	it("rolls back an alternative and its revision when authorization expires inside the atomic write", async () => {
+		const author = await webMember("architecture-alternative-expiry");
+		const created = await responseJson<any>(await webRequest("/api/architecture/decisions", "POST", author.session, { title: "Synthetic expiring proposal", problem: "Keep alternative writes atomic", visibility: "public", alternatives: [{ title: "Existing option" }] }));
+		const path = "/api/architecture/decisions/" + created.id;
+		const decision = await responseJson<any>(await webRequest(path, "GET", author.session));
+		const session = await db.prepare("SELECT session_hash AS sessionHash FROM web_sessions WHERE collaborator_id=? ORDER BY created_at DESC LIMIT 1").bind(author.collaboratorId).first<any>();
+		const countBefore = Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_alternatives WHERE decision_id=?").bind(created.id).first<any>()).count);
+		const historyBefore = Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_history WHERE entity_type='decision' AND entity_id=?").bind(created.id).first<any>()).count);
+		const triggerSql = "CREATE TRIGGER expire_architecture_alternative_session AFTER UPDATE OF revision ON architecture_decisions WHEN OLD.id='" + created.id + "' BEGIN UPDATE web_sessions SET expires_at=0 WHERE session_hash='" + session.sessionHash + "'; END";
+		await db.prepare(triggerSql).run();
+		const failed = await webRequest(path + "/alternatives", "POST", author.session, { expectedRevision: decision.decision.revision, title: "Must roll back" });
+		await db.prepare("DROP TRIGGER expire_architecture_alternative_session").run();
+		expect(failed.status).toBe(409);
+		const after = await responseJson<any>(await webRequest(path, "GET", author.session));
+		expect(after.decision.revision).toBe(decision.decision.revision);
+		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_alternatives WHERE decision_id=?").bind(created.id).first<any>()).count)).toBe(countBefore);
+		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_history WHERE entity_type='decision' AND entity_id=?").bind(created.id).first<any>()).count)).toBe(historyBefore);
+	});
 
-K›X]Ú
-×–ĞKV˜K^—JËÊOË–ÌOËÕ\\Ø\ÙJ
-HÏÈ•S’Ó“ÕÓˆÂ‚BXÛÛœİ]]][ÛˆH×ŠS”ÑT•TU_SU_‘TPÑJW‹ÚK\İ
-Ü[
-NÂ‚BZYˆ
-]]][ÛŠHÛİ[ËÜš]\ÈH
-Ûİ[ËÜš]\ÈÏÈ
-H
-ÈNÂ‚BY[ÙHYˆ
-Y]ÙOOH™š\œİˆY]ÙOOH˜[ˆY]ÙOOHœ˜]Èˆ™\˜ˆOOH”ÑSPÕˆ™\˜ˆOOH•ÒUˆ™\˜ˆOOH‘VRSˆŠHÛİ[Ëœ™XYÈH
-Ûİ[Ëœ™XYÈÏÈ
-H
-ÈNÂ‚BY[ÙHÛİ[ËÜš]\ÈH
-Ûİ[ËÜš]\ÈÏÈ
-H
-ÈNÂ‚BZYˆ
-Ûİ[ËœÜ[
-HÈÛÛœİÙ^HH	ÛY]ÙN‰İ™\˜ŸXÈÛİ[ËœÜ[ÚÙ^WHH
-Ûİ[ËœÜ[ÚÙ^WHÏÈ
-H
-ÈNÈB‚_NÂ‚XÛÛœİÜ˜\İ][Y[H
-İ][Y[ˆT™\\™Yİ][Y[Ü[ˆİš[™ÊNˆT™\\™Yİ][Y[OˆÂ‚BXÛÛœİÜ˜\YH™]È›ŞJİ][Y[ÈÙ]
-\™Ù]›Ü\JHÂ‚BBZYˆ
-›Ü\HOOH˜š[™ŠH™]\›ˆ
-‹‹˜[Y\Îˆ[šÛ›İÛ–×JHOˆÜ˜\İ][Y[
-\™Ù]˜š[™
-‹‹˜[Y\ÊKÜ[
-NÂ‚BBZYˆ
-È™š\œİ‹˜[‹œ[ˆ‹œ˜]È—Kš[˜ÛY\Êİš[™Ê›Ü\JJJH™]\›ˆ
-‹‹˜\™ÜÎˆ[šÛ›İÛ–×JHOˆÈ›İJÜ[İš[™Ê›Ü\JJNÈ™]\›ˆ
-\™Ù]\È[JVÜ›Ü\WJ‹‹˜\™ÜÊNÈNÂ‚BBXÛÛœİ˜[YHH™Y›Xİ™Ù]
-\™Ù]›Ü\K\™Ù]
-NÈ™]\›ˆ\[Ùˆ˜[YHOOH™[˜İ[ÛˆˆÈ˜[YK˜š[™
-\™Ù]
-Hˆ˜[YNÂ‚B_HJNÂ‚B\İ][Y[Ü[œÙ]
-Ü˜\YÜ[
-NÂ‚B\™]\›ˆÜ˜\YÂ‚_NÂ‚\™]\›ˆ™]È›ŞJ]X˜\ÙKÈÙ]
-\™Ù]›Ü\JHÂ‚BZYˆ
-›Ü\HOOHœ™\\™HŠH™]\›ˆ
-Ü[ˆİš[™ÊHOˆÂ‚BBXÛÛœİY™™Xİ]™TÜ[Hš\X[ÛØÚÈÈÜ[œ™\XÙJ×[š^\ØÚ
-
-KÙËİš[™Êš\X[ÛØÚË››İÊJHˆÜ[Â‚BB\™]\›ˆÜ˜\İ][Y[
-\™Ù]œ™\\™JY™™Xİ]™TÜ[
-KY™™Xİ]™TÜ[
-NÂ‚B_NÂ‚BZYˆ
-›Ü\HOOH˜˜]ÚŠH™]\›ˆ
-İ][Y[ÎˆT™\\™Yİ][Y[×JHOˆÂ‚BBY›Üˆ
-ÛÛœİİ][Y[Ùˆİ][Y[ÊHÈÛÛœİÜ[Hİ][Y[Ü[™Ù]
-İ][Y[\ÈØš™Xİ
-HÏÈˆÈ›İJÜ[˜˜]ÚŠNÈB‚BB\™]\›ˆ\™Ù]˜˜]Ú
-İ][Y[ÊNÂ‚B_NÂ‚BXÛÛœİ˜[YHH™Y›Xİ™Ù]
-\™Ù]›Ü\K\™Ù]
-NÈ™]\›ˆ\[Ùˆ˜[YHOOH™[˜İ[ÛˆˆÈ˜[YK˜š[™
-\™Ù]
-Hˆ˜[YNÂ‚_HJNÂŸB‚™[˜İ[ÛˆZYÜ˜][Û”]Y\šY\ÊÛİ\˜ÙNˆİš[™ÊHÂ‚XÛÛœİ]Y\šY\Îˆİš[™Ö×HH×NÈ][™[™ÈHˆ‹[•šYÙÙ\ˆH˜[ÙNÂ‚Y›Üˆ
-ÛÛœİ[™HÙˆÛİ\˜ÙKœÜ]
-××‹ÊJHÂ‚BZYˆ
-×—ÊÔ‘PUH’QÑÑT‹ÚK\İ
-[™JH	‰ˆ[™[™ËœÜ]
-××‹ÊK™]™\J
-\
-HOˆ\\š[J
-H\š[Tİ\
+	it("discusses, approves a frozen change, applies it once, and creates an existing-catalog task atomically", async () => {
+		const contributor=await webMember("architecture-proposer"),discussant=await webMember("architecture-discussant"),maintainer=await webMember("architecture-reviewer","Maintainers");
+		const created=await responseJson<any>(await webRequest("/api/architecture/decisions","POST",contributor.session,{title:"Scheduler evaluation fixture",problem:"Choose an evaluation model",motivation:"Synthetic local validation",alternatives:[{title:"Hybrid",advantages:["Bounded work"],disadvantages:["More policy"],tradeoffs:["Timers plus events"]}],elementIds:["scheduler"]}));
+		const detailBefore=await responseJson<any>(await webRequest(`/api/architecture/decisions/${created.id}`,"GET",contributor.session));
+		await webRequest(`/api/architecture/decisions/${created.id}/comments`,"POST",contributor.session,{body:"We need burst and idle measurements."});
+		const publication=await webRequest(`/api/architecture/decisions/${created.id}`,"PATCH",contributor.session,{expectedRevision:detailBefore.decision.revision,status:"discussion"});expect(publication.status).toBe(200);
+		const beforeAlternative=await responseJson<any>(await webRequest(`/api/architecture/decisions/${created.id}`,"GET",contributor.session));
+		const historyBeforeAlternative=await db.prepare("SELECT COUNT(*) AS count FROM architecture_history WHERE entity_type='decision' AND entity_id=?").bind(created.id).first<any>();
+		const addAlternative=await webRequest(`/api/architecture/decisions/${created.id}/alternatives`,"POST",discussant.session,{expectedRevision:beforeAlternative.decision.revision,title:"Fixed tick",advantages:["Predictable cadence"]});
+		expect(addAlternative.status).toBe(201);
+		const addedAlternative=await responseJson<any>(addAlternative);
+		expect(addedAlternative.revision).toBe(beforeAlternative.decision.revision+1);
+		const afterAlternative=await responseJson<any>(await webRequest(`/api/architecture/decisions/${created.id}`,"GET",contributor.session));
+		expect(afterAlternative.decision.revision).toBe(addedAlternative.revision);
+		expect(afterAlternative.decision.alternatives.some((entry:any)=>entry.id===addedAlternative.id&&entry.name==="Fixed tick")).toBe(true);
+		const historyAfterAlternative=await db.prepare("SELECT COUNT(*) AS count,MAX(actor_id) AS actorId FROM architecture_history WHERE entity_type='decision' AND entity_id=? AND operation='alternative_added'").bind(created.id).first<any>();
+		expect(Number(historyAfterAlternative.count)).toBe(1);expect(historyAfterAlternative.actorId).toBe(discussant.collaboratorId);
+		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_history WHERE entity_type='decision' AND entity_id=?").bind(created.id).first<any>()).count)).toBe(Number(historyBeforeAlternative.count)+1);
+		const detail=await responseJson<any>(await webRequest(`/api/architecture/decisions/${created.id}`,"GET",maintainer.session));
+		const alternative=detail.decision.alternatives.find((entry:any)=>entry.name==="Hybrid");
+		const denied=await webRequest(`/api/architecture/decisions/${created.id}/approve`,"POST",contributor.session,{expectedRevision:detail.decision.revision,alternativeId:alternative.id,conclusion:"Not authorized",changes:{elements:[],relationships:[]}});expect(denied.status).toBe(403);
+		const approval=await webRequest(`/api/architecture/decisions/${created.id}/approve`,"POST",maintainer.session,{expectedRevision:detail.decision.revision,alternativeId:alternative.id,conclusion:"Select the hybrid approach for this synthetic test.",changes:{elements:[{op:"add",element:{id:"architecture-test-component",name:"Architecture test component",type:"component",parentId:"cli-container",description:"Synthetic local test component",responsibilities:["Exercise the architecture change flow."],boundaries:["Not production architecture."]}}],relationships:[{op:"add",relationship:{id:"architecture-test-relation",sourceId:"scheduler",targetId:"architecture-test-component",kind:"structural",purpose:"Coordinates test behavior",meaning:"The scheduler delegates bounded work."}}]}});expect(approval.status, await approval.clone().text()).toBe(200);
+		const approved=await responseJson<any>(await webRequest(`/api/architecture/decisions/${created.id}`,"GET",maintainer.session));expect(approved.decision.workflowStatus).toBe("approved");expect(approved.decision.frozen_snapshot_json).toContain("Select the hybrid approach");
+		const applied=await webRequest(`/api/architecture/decisions/${created.id}/apply`,"POST",maintainer.session,{expectedModelRevision:approved.decision.expectedModelRevision});expect(applied.status).toBe(200);
+		expect((await webRequest(`/api/architecture/decisions/${created.id}/apply`,"POST",maintainer.session,{expectedModelRevision:approved.decision.expectedModelRevision})).status).toBe(409);
+		const model=await responseJson<any>(await request("/api/architecture/model","GET"));expect(model.elements.some((entry:any)=>entry.id==="architecture-test-component")).toBe(true);expect(model.relationships.some((entry:any)=>entry.id==="architecture-test-relation")).toBe(true);
+		const task=await webRequest(`/api/architecture/decisions/${created.id}/task`,"POST",maintainer.session,{title:"Implement the tested scheduler choice",description:"Synthetic local task",acceptanceCriteria:"Reviewed evidence is linked"});expect(task.status).toBe(201);
+		expect((await webRequest(`/api/architecture/decisions/${created.id}/task`,"POST",maintainer.session,{title:"Duplicate",description:"Should not create",acceptanceCriteria:"No duplicate"})).status).toBe(409);
+		const history=await responseJson<any>(await webRequest(`/api/architecture/decisions/${created.id}/history`,"GET",maintainer.session));expect(history.history.some((event:any)=>event.operation==="approved")).toBe(true);
+	});
 
-Kœİ\ÕÚ]
-‹KHŠJJH[•šYÙÙ\ˆHYNÂ‚B\[™[™È
-ÏH	Û[™_W˜Â‚BZYˆ
+	it("validates approved change sets and rolls back when an operation affects zero rows", async () => {
+		const contributor = await webMember("architecture-change-set-author"), maintainer = await webMember("architecture-change-set-reviewer", "Maintainers");
+		const approveChanges = async (title: string, changes: any, expectedStatus = 200) => {
+			const created = await responseJson<any>(await webRequest("/api/architecture/decisions", "POST", contributor.session, { title, problem: "Validate a synthetic approved change set", visibility: "public", alternatives: [{ title: "Validated option" }] }));
+			const path = "/api/architecture/decisions/" + created.id, detail = await responseJson<any>(await webRequest(path, "GET", contributor.session));
+			const approval = await webRequest(path + "/approve", "POST", maintainer.session, { expectedRevision: detail.decision.revision, alternativeId: detail.decision.alternatives[0].id, conclusion: "Approved for local validation only.", changes });
+			expect(approval.status).toBe(expectedStatus);
+			return { path, detail: await responseJson<any>(await webRequest(path, "GET", maintainer.session)) };
+		};
+		const scheduler = await db.prepare("SELECT revision FROM architecture_elements WHERE id='scheduler'").first<any>();
+		const navigation = await db.prepare("SELECT revision FROM architecture_elements WHERE id='navigation'").first<any>();
+		const navigationRelations = await db.prepare("SELECT id,revision FROM architecture_relationships WHERE archived_at IS NULL AND (source_id='navigation' OR target_id='navigation')").all<any>();
+		const invalidSets = [
+			{ name: "missing parent", changes: { elements: [{ op: "add", element: { id: "architecture-missing-parent", name: "Missing parent", type: "component" } }], relationships: [] } },
+			{ name: "wrong hierarchy", changes: { elements: [{ op: "add", element: { id: "architecture-wrong-parent", name: "Wrong parent", type: "container", parentId: "scheduler" } }], relationships: [] } },
+			{ name: "ignored field", changes: { elements: [{ op: "update", id: "scheduler", revision: scheduler.revision, patch: { parentId: "cli-container" } }], relationships: [] } },
+			{ name: "repeated entity operation", changes: { elements: [{ op: "update", id: "scheduler", revision: scheduler.revision, patch: { name: "First change" } }, { op: "update", id: "scheduler", revision: scheduler.revision, patch: { description: "Second change" } }], relationships: [] } },
+			{ name: "relationship to archived endpoint", changes: { elements: [{ op: "archive", id: "navigation", revision: navigation.revision }], relationships: [...navigationRelations.results.map((entry: any) => ({ op: "archive", id: entry.id, revision: entry.revision })), { op: "add", relationship: { id: "architecture-to-archived-endpoint", sourceId: "scheduler", targetId: "navigation", kind: "dependency", purpose: "Invalid resulting-model endpoint" } }] } },
+		];
+		for (const entry of invalidSets) {
+			const rejected = await approveChanges("Synthetic validation: " + entry.name, entry.changes, 400);
+			expect(rejected.detail.decision.workflowStatus).toBe("discussion");
+			expect(await db.prepare("SELECT decision_id FROM architecture_changes WHERE decision_id=?").bind(rejected.detail.decision.id).first<any>()).toBeNull();
+		}
+		const corrupted = await approveChanges("Synthetic validation: corrupted persisted set", { elements: [], relationships: [] });
+		await db.prepare("UPDATE architecture_changes SET changes_json=? WHERE decision_id=?").bind(JSON.stringify({ elements: [{ op: "add", element: { id: "architecture-corrupted-parent", name: "Corrupted parent", type: "component" } }], relationships: [] }), corrupted.detail.decision.id).run();
+		const corruptedApply = await webRequest(corrupted.path + "/apply", "POST", maintainer.session, { expectedModelRevision: corrupted.detail.decision.expectedModelRevision });
+		expect(corruptedApply.status).toBe(409);
+		expect((await db.prepare("SELECT applied_at FROM architecture_changes WHERE decision_id=?").bind(corrupted.detail.decision.id).first<any>()).applied_at).toBeNull();
 
-[•šYÙÙ\ˆ	‰ˆ×—Ê‘S‘×Ê‰Ë\İ
-[™JJH
-Z[•šYÙÙ\ˆ	‰ˆÎ×Ê‰Ë\İ
-[™JJJHÈ]Y\šY\Ëœ\Ú
-[™[™Ëš[J
-Kœ™\XÙJÎ×Ê‰ËˆŠJNÈ[™[™ÈHˆÈ[•šYÙÙ\ˆH˜[ÙNÈB‚_B‚ZYˆ
-[™[™Ëš[J
-JH]Y\šY\Ëœ\Ú
-[™[™Ëš[J
-JNÈ™]\›ˆ]Y\šY\ÎÂŸB˜\Ş[˜È[˜İ[ÛˆY\ÚÊ]Nˆİš[™Ëš[Üš]HHL\[™[˜ÚY\ÏÎˆİš[™Ö×K[Ù[HH‘Ù[™\˜[‹ÚÙ[ˆHYZ[•ÚÙ[ŠHÂ‚XÛÛœİ™\ÜÛœÙHH]ØZ]™\]Y\İ
-‹ØYZ[‹İ\ÚÜÈ‹”ÔÕ‹ÚÙ[‹È]K\ØÜš\[ÛˆÛÜšÈÛˆ	İ]_XXØÙ\[˜ÙPÜš]\šXNˆ’[\[Y[][Ûˆ\È™]šY]ÙY‹š[Üš]K\[™[˜ÚY\Ë[Ù[HJNÂ‚ZYˆ
-™\ÜÛœÙKœİ]\ÈOOHŒJH›İÈ™]È\œ›ÜŠ\ÚÈÜ™X][Ûˆ˜Z[Yˆ	Ø]ØZ]™\ÜÛœÙK^
+		const approved = await approveChanges("Synthetic validation: zero-row operation", { elements: [{ op: "update", id: "scheduler", revision: scheduler.revision, patch: { name: "Trigger ignored update" } }], relationships: [] });
+		const schedulerBefore = await db.prepare("SELECT name,revision FROM architecture_elements WHERE id='scheduler'").first<any>();
+		const historyBefore = Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_history WHERE entity_type='element' AND entity_id='scheduler'").first<any>()).count);
+		const modelRevisionBefore = Number((await db.prepare("SELECT next_value FROM architecture_sequences WHERE name='model_revision'").first<any>()).next_value) - 1;
+		await db.prepare("CREATE TRIGGER ignore_zero_row_architecture_update BEFORE UPDATE ON architecture_elements WHEN OLD.id='scheduler' AND NEW.name='Trigger ignored update' BEGIN SELECT RAISE(IGNORE); END").run();
+		const result = await webRequest(approved.path + "/apply", "POST", maintainer.session, { expectedModelRevision: approved.detail.decision.expectedModelRevision });
+		await db.prepare("DROP TRIGGER ignore_zero_row_architecture_update").run();
+		expect(result.status).toBe(409);
+		expect(await db.prepare("SELECT name,revision FROM architecture_elements WHERE id='scheduler'").first<any>()).toEqual(schedulerBefore);
+		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_history WHERE entity_type='element' AND entity_id='scheduler'").first<any>()).count)).toBe(historyBefore);
+		expect(Number((await db.prepare("SELECT next_value FROM architecture_sequences WHERE name='model_revision'").first<any>()).next_value) - 1).toBe(modelRevisionBefore);
+		expect((await db.prepare("SELECT applied_at FROM architecture_changes WHERE decision_id=?").bind(approved.detail.decision.id).first<any>()).applied_at).toBeNull();
+		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_apply_assertions WHERE decision_id=?").bind(approved.detail.decision.id).first<any>())?.count ?? 0)).toBe(0);
+	});
 
-_X
-NÂ‚\™]\›ˆœÛÛ[OŠ™\ÜÛœÙJNÂŸB˜\Ş[˜È[˜İ[Ûˆ[œÙ\Xİ]š]JXİÜ’Yˆİš[™ËXİ[Ûˆİš[™Ë]Z[Îˆ™XÛÜ™İš[™Ë[šÛ›İÛ‹\ÚÒYˆİš[™È[H[Ü™X]Y]H—ÌÌÌ
-HÂ‚XÛÛœİ]™[YHÜ\Ëœ˜[™ÛUURQ
+	it("rejects stale proposal revisions and prevents Release Managers from architectural review", async () => {
+		const contributor=await webMember("architecture-concurrency-author"),release=await webMember("architecture-release-only","Developers");organizationTeams.set("architecture-release-only",new Set(["Release Managers"]));
+		const created=await responseJson<any>(await webRequest("/api/architecture/decisions","POST",contributor.session,{title:"Concurrent proposal",problem:"Avoid silent edits",alternatives:[{title:"Option"}]}));
+		const detail=await â€¦92790 tokens truncatedâ€¦ `/api/v10/guilds/${guildId}/threads/active`) return response({ threads: options.activeThreads ?? [] });
+			if (path === `/api/v10/channels/${forumId}`) return response({ id: forumId, guild_id: guildId, type: 15, flags: 0, available_tags: [], ...options.channel });
+			if (path === `/api/v10/channels/${forumId}/permissions/member/${botId}`) return response({ permissions: options.permissionBits ?? permissions });
+			if (path === `/api/v10/channels/${forumId}/threads/archived/public`) return response(options.archivedPages?.[archivedPage++] ?? { threads: [], has_more: false });
+			const threadMatch = path.match(new RegExp(`^/api/v10/channels/(\\d+)$`));
+			if (threadMatch && threadMatch[1] !== forumId) return response({ id: threadMatch[1], guild_id: guildId, parent_id: forumId, type: 11, thread_metadata: { archived: false, locked: false } });
+			const starterMatch = path.match(new RegExp(`^/api/v10/channels/(\\d+)/messages/\\1$`));
+			if (starterMatch && request.method === "GET" && entity && options.onMessageRead) return options.onMessageRead(request, starterMatch[1], entity);
+			if (path === `/api/v10/channels/${forumId}/threads` && request.method === "POST" && entity && options.onCreate) return options.onCreate(request, entity);
+			if (path === `/api/v10/channels/${forumId}/threads` && request.method === "POST" && entity) {
+				const body = await request.json<any>();
+				return response({ ...forumThread(entity.entityId, entity.sourceActivityId, createdThreadId, { name: body.name }), message: { id: createdThreadId, channel_id: createdThreadId, author: { id: botId }, embeds: body.message.embeds } });
+			}
+			return response({ error: "unexpected" }, 500);
+		} };
+	}
+	async function run(envOverride: Record<string, unknown> = {}, entityId?: string) {
+		if (entityId) await db.prepare("UPDATE discord_event_outbox SET status='blocked',last_error_code='upstream_uncertain' WHERE entity_id<>? AND status IN ('pending','uncertain')").bind(entityId).run();
+		const entity = entityId ? await eventFor(entityId) : undefined;
+		return processOneDiscordEvent(db, { ...runtimeEnv, DISCORD_EVENT_DELIVERY_ENABLED: "true", DISCORD_BOT_TOKEN: "synthetic-bot-secret", DISCORD_APPLICATION_ID: botId, DISCORD_TASKS_FORUM_CHANNEL_ID: forumId, ...envOverride, discord_api: envOverride.discord_api ?? baseDiscordApi({}, entity) } as any);
+	}
 
-NÂ‚X]ØZ]‹œ™\\™J’S”ÑT•S•ÈXİ]š]H
-Y\Ú×ÚYXİÜ—ÚYXİ[Û‹]Z[×ÚœÛÛ‹Ü™X]YØ]
-HSQTÈ
-ËËËËËÊHŠB‚BK˜š[™
-]™[Y\ÚÒYXİÜ’YXİ[Û‹”ÓÓ‹œİš[™ÚYJ]Z[ÊKÜ™X]Y]
-Kœ[Š
-NÂ‚\™]\›ˆ]™[YÂŸB‚˜™Y›Ü™P[
-\Ş[˜È
+	it("atomically enqueues only committed task-created events and stays disabled by default", async () => {
+		const disabled = await createTask(false, `Outbox disabled ${crypto.randomUUID()}`);
+		expect(disabled.response.status).toBe(201);
+		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM discord_event_outbox WHERE entity_id=?").bind(disabled.body.id).first<any>()).count)).toBe(0);
+		let disabledApiCalls = 0;
+		await (worker as any).scheduled({ cron: "*/5 * * * *", scheduledTime: Date.now() }, { ...runtimeEnv, DISCORD_EVENT_DELIVERY_ENABLED: "false", discord_api: { async fetch() { disabledApiCalls++; return response({}); } } });
+		expect(disabledApiCalls).toBe(0);
 
-HOˆÂ‚X]ØZ]\QSZYÜ˜][ÛœÊ‹Â‚B^È˜[YNˆŒWÚ[š]X[œÜ[‹]Y\šY\ÎˆZYÜ˜][Û”]Y\šY\Ê[š]X[ZYÜ˜][ÛŠHK‚B^È˜[YNˆŒ—ÜİX›Z\ÜÚ[Û—Ú[YÜš]KœÜ[‹]Y\šY\ÎˆÜİX›Z\ÜÚ[Û’[YÜš]SZYÜ˜][Û‹š[J
-WHK‚B^È˜[YNˆŒ×ÙÚ]X—Ù\Ú›Ø\™œÜ[‹]Y\šY\ÎˆZYÜ˜][Û”]Y\šY\ÊÚ]X‘\Ú›Ø\™ZYÜ˜][ÛŠHK‚B^È˜[YNˆŒÛ›Ü›X[^™YØÛÛšX][Û—İ[š\]Y[™\ÜËœÜ[‹]Y\šY\ÎˆZYÜ˜][Û”]Y\šY\Ê›Ü›X[^™Y[š\]Y[™\ÜÓZYÜ˜][ÛŠHK‚B^È˜[YNˆŒWØXİ]™WİÚÙ[—Û[Z]œÜ[‹]Y\šY\ÎˆØXİ]™UÚÙ[“[Z]ZYÜ˜][Û‹š[J
-WHK‚B^È˜[YNˆŒ—ÙÚ]X—ÚY[]WØÜ™Y[X[ËœÜ[‹]Y\šY\ÎˆZYÜ˜][Û”]Y\šY\ÊÚ]X’Y[]PÜ™Y[X[ZYÜ˜][ÛŠHK‚B^È˜[YNˆŒ×İ\Ú×ØÛÛ\^]WÜ™XÛÙÛš][Û‹œÜ[‹]Y\šY\ÎˆZYÜ˜][Û”]Y\šY\Ê\Ú›Ø\™[š[˜Ù[Y[ÓZYÜ˜][ÛŠHK‚B^È˜[YNˆŒÜX›X×Ú\İÜWÚ[™^\ËœÜ[‹]Y\šY\ÎˆZYÜ˜][Û”]Y\šY\ÊX›XÒ\İÜR[™^\ÓZYÜ˜][ÛŠHK‚B^È˜[YNˆŒWØXİ]š]Wİ[Y[[™WÚ[™^\ËœÜ[‹]Y\šY\ÎˆZYÜ˜][Û”]Y\šY\ÊXİ]š]U[Y[[™R[™^\ÓZYÜ˜][ÛŠHK‚B^È˜[YNˆŒLØÛÛX›Ü˜]Ü—ÜX›X×ÛÙÚ[—Ú[™^œÜ[‹]Y\šY\ÎˆZYÜ˜][Û”]Y\šY\ÊÛÛX›Ü˜]Ü”X›XÓÙÚ[’[™^ZYÜ˜][ÛŠHK‚B^È˜[YNˆŒLWÙ™X]\™WÜ›ØYX\œÜ[‹]Y\šY\ÎˆZYÜ˜][Û”]Y\šY\Ê™X]\™T›ØYX\ZYÜ˜][ÛŠHK‚B^È˜[YNˆŒL—Ù™X]\™WÜ›ØYX\Ü™Yš[™YØØ][ÙËœÜ[‹]Y\šY\ÎˆZYÜ˜][Û”]Y\šY\Ê™Yš[™Y›ØYX\ZYÜ˜][ÛŠHK‚B^È˜[YNˆŒL×Ü™[X\ÙWØXØÙ\[˜ÙWÜİ]\ËœÜ[‹]Y\šY\ÎˆZYÜ˜][Û”]Y\šY\Ê™[X\ÙPXØÙ\[˜ÙSZYÜ˜][ÛŠHK‚B^È˜[YNˆŒMÙÚ]X—ÛÜ™Ø[š^˜][Û—Ø]]Üš^˜][Û‹œÜ[‹]Y\šY\ÎˆZYÜ˜][Û”]Y\šY\ÊÜ™Ø[š^˜][Û]]Üš^˜][Û“ZYÜ˜][ÛŠHK‚B^È˜[YNˆŒMWÜ™\Ù\˜][Û—ØÛÛšX][Û—Ú[YÜš]KœÜ[‹]Y\šY\ÎˆZYÜ˜][Û”]Y\šY\Ê™\Ù\˜][ÛÛÛšX][Û’[YÜš]SZYÜ˜][ÛŠHK‚B^È˜[YNˆŒM—ØÜ™Y[X[ÛX\ÙWÜÙXİ\š]KœÜ[‹]Y\šY\ÎˆZYÜ˜][Û”]Y\šY\ÊÜ™Y[X[X\ÙTÙXİ\š]SZYÜ˜][ÛŠHK‚B^È˜[YNˆŒM×Ø\˜Ú]Xİ\™WİÛÜšÜÜXÙKœÜ[‹]Y\šY\ÎˆZYÜ˜][Û”]Y\šY\Ê\˜Ú]Xİ\™UÛÜšÜÜXÙSZYÜ˜][ÛŠHK‚B^È˜[YNˆŒNØ\˜Ú]Xİ\™WÙ\Ü^WÛÜ™\‹œÜ[‹]Y\šY\ÎˆZYÜ˜][Û”]Y\šY\Ê\˜Ú]Xİ\™Q\Ü^SÜ™\“ZYÜ˜][ÛŠHK‚B^È˜[YNˆŒNWØ\˜Ú]Xİ\™WÜ›İØÛÛØÛÛ[œÜ[‹]Y\šY\ÎˆZYÜ˜][Û”]Y\šY\Ê\˜Ú]Xİ\™T›İØÛÛÛÛ[ZYÜ˜][ÛŠHK‚B^È˜[YNˆŒŒØ\˜Ú]Xİ\™WØÛÛ[Y[İš\ÚXš[]KœÜ[‹]Y\šY\ÎˆZYÜ˜][Û”]Y\šY\Ê\˜Ú]Xİ\™PÛÛ[Y[š\ÚXš[]SZYÜ˜][ÛŠHK‚B^È˜[YNˆŒŒWØ\˜Ú]Xİ\™WØÛÛ^Ø[™ÛİÛ™\œÚ\œÜ[‹]Y\šY\ÎˆZYÜ˜][Û”]Y\šY\Ê\˜Ú]Xİ\™PÛÛ^İÛ™\œÚ\ZYÜ˜][ÛŠHK‚WJNÂ‚XÛÛœİZYÜ˜][Û”Ù[[™[HœŞ[]XË\š]˜]KZ\İÜKX˜XÚÙš[\Ù[[™[Â‚X]ØZ]‹˜˜]Ú
-Â‚BY‹œ™\\™J’S”ÑT•S•È\˜Ú]Xİ\™WÙXÚ\Ú[ÛœÊY]K›Ø›[Kİ]\Ëš\ÚXš[]K™]š\Ú[Û‹Ü™X]YØ]\]YØ]X›\ÚYØ]
-HSQTÊ	ÛZYÜ˜][Û‹Z\İÜK\X›XËYš^\™IË	ÓZYÜ˜][Ûˆ\İÜHš^\™IË	Ñ^\˜Ú\ÙHš\ÚXš[]H˜XÚÙš[	Ë	Ù\Øİ\ÜÚ[Û‰Ë	ÜX›XÉËËŒŒŒ
-HŠK‚BY‹œ™\\™J’S”ÑT•S•È\˜Ú]Xİ\™WÚ\İÜJY[]Wİ\K[]WÚY™]š\Ú[Û‹Ü\˜][Û‹Û˜\ÚİÚœÛÛ‹Ü™X]YØ]
-HSQTÊ	ÛZYÜ˜][Û‹Z\İÜK\š]˜]KY]™[	Ë	ÙXÚ\Ú[Û‰Ë	ÛZYÜ˜][Û‹Z\İÜK\X›XËYš^\™IËK	ØÜ™X]YÜš]˜]WÙ˜Y	ËËŒ
-HŠK˜š[™
-”ÓÓ‹œİš[™ÚYJÈX\šÙ\ˆZYÜ˜][Û”Ù[[™[JJK‚BY‹œ™\\™J’S”ÑT•S•È\˜Ú]Xİ\™WÚ\İÜJY[]Wİ\K[]WÚY™]š\Ú[Û‹Ü\˜][Û‹Û˜\ÚİÚœÛÛ‹Ü™X]YØ]
-HSQTÊ	ÛZYÜ˜][Û‹Z\İÜK\X›\ÚYY]™[	Ë	ÙXÚ\Ú[Û‰Ë	ÛZYÜ˜][Û‹Z\İÜK\X›XËYš^\™IË‹	ÜX›\ÚY	Ë	ŞßIËŒ
-HŠK‚BY‹œ™\\™J’S”ÑT•S•È\˜Ú]Xİ\™WÚ\İÜJY[]Wİ\K[]WÚY™]š\Ú[Û‹Ü\˜][Û‹Û˜\ÚİÚœÛÛ‹Ü™X]YØ]
-HSQTÊ	ÛZYÜ˜][Û‹Z\İÜK\X›XËYY]	Ë	ÙXÚ\Ú[Û‰Ë	ÛZYÜ˜][Û‹Z\İÜK\X›XËYš^\™IËË	ÙY]Y	Ë	ŞßIËŒ
-HŠK‚BY‹œ™\\™J’S”ÑT•S•È\˜Ú]Xİ\™WÙXÚ\Ú[ÛœÊY]K›Ø›[Kİ]\Ëš\ÚXš[]K™]š\Ú[Û‹Ü™X]YØ]\]YØ]
-HSQTÊ	ÛZYÜ˜][Û‹Z\İÜK\š]˜]KYš^\™IË	Ôš]˜]HZYÜ˜][Ûˆš^\™IË	Ñ^\˜Ú\ÙHš]˜]Hš\ÚXš[]H˜XÚÙš[	Ë	Ù˜Y	Ë	Üš]˜]IË‹ŒŒ
-HŠK‚BY‹œ™\\™J’S”ÑT•S•È\˜Ú]Xİ\™WÚ\İÜJY[]Wİ\K[]WÚY™]š\Ú[Û‹Ü\˜][Û‹Û˜\ÚİÚœÛÛ‹Ü™X]YØ]
-HSQTÊ	ÛZYÜ˜][Û‹Z\İÜK\š]˜]KY˜YY]™[	Ë	ÙXÚ\Ú[Û‰Ë	ÛZYÜ˜][Û‹Z\İÜK\š]˜]KYš^\™IËK	ØÜ™X]YÜš]˜]WÙ˜Y	ËËŒ
-HŠK˜š[™
-”ÓÓ‹œİš[™ÚYJÈX\šÙ\ˆZYÜ˜][Û”Ù[[™[JJK‚WJNÂ‚X]ØZ]\QSZYÜ˜][ÛœÊ‹ŞÈ˜[YNˆŒŒ—Ø\˜Ú]Xİ\™WÚ\İÜWİš\ÚXš[]KœÜ[‹]Y\šY\ÎˆZYÜ˜][Û”]Y\šY\Ê\˜Ú]Xİ\™R\İÜUš\ÚXš[]SZYÜ˜][ÛŠHWJNÂ‚XÛÛœİZYÜ˜]Yš\ÚXš[]HH]ØZ]‹œ™\\™J”ÑSPÕYš\ÚXš[]H”“ÓH\˜Ú]Xİ\™WÚ\İÜHÒT‘HYRÑH	ÛZYÜ˜][Û‹Z\İÜKIIÈÔ‘Tˆ–HYŠK˜[[OŠ
-NÂ‚Y^Xİ
-ZYÜ˜]Yš\ÚXš[]Kœ™\İ[ÊKÑ\]X[
-Â‚B^ÈYˆ›ZYÜ˜][Û‹Z\İÜK\š]˜]KY˜YY]™[‹š\ÚXš[]Nˆœš]˜]HˆK‚B^ÈYˆ›ZYÜ˜][Û‹Z\İÜK\š]˜]KY]™[‹š\ÚXš[]Nˆœš]˜]HˆK‚B^ÈYˆ›ZYÜ˜][Û‹Z\İÜK\X›XËYY]‹š\ÚXš[]NˆœX›XÈˆK‚B^ÈYˆ›ZYÜ˜][Û‹Z\İÜK\X›\ÚYY]™[‹š\ÚXš[]NˆœX›XÈˆK‚WJNÂ‚X]ØZ]‹˜˜]Ú
-Â‚BY‹œ™\\™J‘SUH”“ÓH\˜Ú]Xİ\™WÚ\İÜHÒT‘HYRÑH	ÛZYÜ˜][Û‹Z\İÜKIIÈŠK‚BY‹œ™\\™J‘SUH”“ÓH\˜Ú]Xİ\™WÙXÚ\Ú[ÛœÈÒT‘HYSˆ
-	ÛZYÜ˜][Û‹Z\İÜK\X›XËYš^\™IË	ÛZYÜ˜][Û‹Z\İÜK\š]˜]KYš^\™IÊHŠK‚WJNÂ‚X]ØZ]\QSZYÜ˜][ÛœÊ‹ŞÈ˜[YNˆŒŒ×Ù\ØÛÜ™ÚY[]WÛ[šÚ[™ËœÜ[‹]Y\šY\ÎˆZYÜ˜][Û”]Y\šY\Ê\ØÛÜ™Y[]S[šÚ[™ÓZYÜ˜][ÛŠHWJNÂ‚X]ØZ]\QSZYÜ˜][ÛœÊ‹ŞÈ˜[YNˆŒÙ\ØÛÜ™Ù›İ×ÛY™XŞXÛKœÜ[‹]Y\šY\ÎˆZYÜ˜][Û”]Y\šY\Ê\ØÛÜ™›İÓY™XŞXÛSZYÜ˜][ÛŠHWJNÂ‚X]ØZ]\QSZYÜ˜][ÛœÊ‹ŞÈ˜[YNˆŒWØXØÛİ[ÛÜ\˜][Û˜[ØÛÜİ\™KœÜ[‹]Y\šY\ÎˆZYÜ˜][Û”]Y\šY\ÊXØÛİ[Ü\˜][Û˜[ÛÜİ\™SZYÜ˜][ÛŠHWJNÂ‚X]ØZ]\QSZYÜ˜][ÛœÊ‹ŞÈ˜[YNˆŒ—Üš]˜XŞWİ™X]Y[ÜİXš™XİÚ[™^\ËœÜ[‹]Y\šY\ÎˆZYÜ˜][Û”]Y\šY\Êš]˜XŞU™X]Y[İXš™Xİ[™^\ÓZYÜ˜][ÛŠHWJNÂ‚X]ØZ]\QSZYÜ˜][ÛœÊ‹ŞÈ˜[YNˆŒ×Ù\ØÛÜ™Ù]™[Ûİ]›ŞœÜ[‹]Y\šY\ÎˆZYÜ˜][Û”]Y\šY\Ê\ØÛÜ™]™[İ]›ŞZYÜ˜][ÛŠHWJNÂ‚XÛÛœİÛÛX›Ü˜]Ü’YHÜ\Ëœ˜[™ÛUURQ
+		const enabled = await createTask(true, `Outbox enabled ${crypto.randomUUID()}`);
+		expect(enabled.response.status).toBe(201);
+		const event = await db.prepare(`SELECT o.id,o.source_activity_id AS sourceActivityId,o.destination_key AS destinationKey,o.status,a.action,a.task_id AS taskId
+			FROM discord_event_outbox o JOIN activity a ON a.id=o.source_activity_id WHERE o.entity_id=?`).bind(enabled.body.id).first<any>();
+		expect(event).toMatchObject({ id: event.sourceActivityId, destinationKey: "tasks", status: "pending", action: "task.created", taskId: enabled.body.id });
 
-KÚÙ[’YHÜ\Ëœ˜[™ÛUURQ
+		await db.prepare("CREATE TRIGGER fail_outbox_insert BEFORE INSERT ON discord_event_outbox BEGIN SELECT RAISE(ABORT,'synthetic outbox rejection'); END").run();
+		const rollbackTitle = `Outbox rollback ${crypto.randomUUID()}`;
+		try { await createTask(true, rollbackTitle); } finally { await db.prepare("DROP TRIGGER fail_outbox_insert").run(); }
+		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM tasks WHERE title=?").bind(rollbackTitle).first<any>()).count)).toBe(0);
+	});
 
-NÂ‚XYZ[•ÚÙ[ˆHØØ[XYZ[‹]ÚÙ[‹IØÜ\Ëœ˜[™ÛUURQ
+	it("creates one useful forum topic and its initial task summary in one request, stores the link, and is idempotent", async () => {
+		const title = `Private marker must not leave platform ${crypto.randomUUID()}`, created = await createTask(true, title);
+		const event = await eventFor(created.body.id), threadId = nextId();
+		let creates = 0, threadPosts = 0, publishedBody: any;
+		const api = baseDiscordApi({ onCreate: async (request, row) => {
+			creates++;
+			const url = new URL(request.url); expect(url.pathname).toBe(`/api/v10/channels/${forumId}/threads`);
+			publishedBody = await request.json<any>();
+			expect(publishedBody.applied_tags).toBeUndefined();
+			return response({ ...forumThread(row.entityId, row.sourceActivityId, threadId), message: { ...starterMessage(row.entityId, row.sourceActivityId, threadId), content: publishedBody.message.content } });
+		} }, event);
+		const outcome = await run({ discord_api: api }, created.body.id);
+		expect(outcome).toMatchObject({ reason: "published" });
+		expect(creates).toBe(1); expect(threadPosts).toBe(0);
+		expect(publishedBody.message.allowed_mentions).toEqual({ parse: [] });
+		expect(publishedBody.name).toContain(marker(created.body.id));
+		expect(publishedBody.message.embeds[0].footer.text).toContain(marker(created.body.id));
+		expect(publishedBody.message.embeds[0].description).toContain(`https://rustkore.dev/#task/${created.body.id}`);
+		expect(publishedBody.message.embeds[0].title.replaceAll("\\", "")).toContain(title);
+		expect(JSON.stringify(publishedBody)).not.toContain("Synthetic criteria");
+		expect(publishedBody.nonce).toBeUndefined();
+		expect((await db.prepare("SELECT status FROM discord_event_outbox WHERE entity_id=?").bind(created.body.id).first<any>()).status).toBe("published");
+		const link = await db.prepare("SELECT entity_type AS entityType,entity_id AS entityId,destination_key AS destinationKey,guild_id AS guildId,channel_id AS channelId,thread_id AS threadId,starter_message_id AS starterMessageId FROM discord_entity_links WHERE entity_id=?").bind(created.body.id).first<any>();
+		expect(link).toEqual({ entityType: "task", entityId: created.body.id, destinationKey: "tasks", guildId, channelId: forumId, threadId, starterMessageId: threadId });
+		const owner = (await db.prepare("SELECT created_by AS collaboratorId FROM tasks WHERE id=?").bind(created.body.id).first<any>()).collaboratorId;
+		const inventory = await buildPrivacyInventory(db, owner, { mode: "inventory", category: "discord-publications" });
+		expect(inventory.categories[0].records.some((item: any) => item.recordType === "delivery" && item.entityId === created.body.id)).toBe(true);
+		expect(inventory.categories[0].records.some((item: any) => item.recordType === "entity-link" && item.entityId === created.body.id && item.discordThreadId === threadId)).toBe(true);
+		expect(validatePrivacyCoverage().valid).toBe(true);
+		expect((await buildPrivacyTreatmentPlan(db, owner)).protectedCategories).toContain("discord-publications");
+		await run({ discord_api: { async fetch() { throw new Error("published event must not call Discord again"); } } }, created.body.id);
+		expect(creates).toBe(1);
+	});
 
-_XÂ‚XÛÛœİYÙ\İH]ØZ]Ü\ËœİXK™YÙ\İ
-”ÒKLMˆ‹™]È^[˜ÛÙ\Š
-K™[˜ÛÙJYZ[•ÚÙ[ŠJNÂ‚XÛÛœİÚÙ[’\ÚHË‹‹›™]ÈZ[\œ˜^JYÙ\İ
-WK›X\
-]HOˆ]KÔİš[™ÊMŠKœYİ\
-‹ŒŠJKš›Ú[ŠˆŠNÂ‚X]ØZ]‹˜˜]Ú
-Â‚BY‹œ™\\™J’S”ÑT•S•ÈÛÛX›Ü˜]ÜœÈ
-Y˜[YKÜ™X]YØ]Ú]X—İ\Ù\—ÚYÚ]X—ÛÙÚ[ŠHSQTÈ
-ËË[š^\ØÚ
+	it("queues task edits, reservation transitions, submission, and review from their real application flows while excluding heartbeats", async () => {
+		githubPullOverrides = {}; githubHeadSha = null;
+		const created = await createTask(true, `Lifecycle event flow ${crypto.randomUUID()}`), taskId = created.body.id;
+		await db.prepare("UPDATE tasks SET status='accepted' WHERE id<>? AND status IN ('open','claimed','submitted')").bind(taskId).run();
+		const update = await worker.fetch(new Request(`https://rustkore.test/admin/tasks/${taskId}`, { method: "PATCH", headers: { authorization: `Bearer ${created.token}`, "content-type": "application/json" }, body: JSON.stringify({ title: "Edited lifecycle task" }) }), { ...runtimeEnv, DISCORD_EVENT_DELIVERY_ENABLED: "true" } as any);
+		expect(update.status).toBe(200);
+		const agent = await credential("Discord lifecycle submitter", "collaborator", "lifecycle-agent"), mcpEnv = { ...runtimeEnv, API_RATE_LIMITER: undefined, DISCORD_EVENT_DELIVERY_ENABLED: "true" };
+		const claim = await tool(agent.token, "claim_task", {}, 1, mcpEnv);
+		expect(claim.output.task.id).toBe(taskId);
+		const afterClaim = Number((await db.prepare("SELECT COUNT(*) AS count FROM discord_event_outbox WHERE entity_id=?").bind(taskId).first<any>()).count);
+		const heartbeat = await tool(agent.token, "heartbeat", { taskId, leaseId: claim.output.task.leaseId }, 2, mcpEnv);
+		expect(heartbeat.body.result?.isError).not.toBe(true);
+		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM discord_event_outbox WHERE entity_id=?").bind(taskId).first<any>()).count)).toBe(afterClaim);
+		const released = await tool(agent.token, "release_task", { taskId, leaseId: claim.output.task.leaseId }, 3, mcpEnv);
+		expect(released.output.released).toBe(true);
+		const secondClaim = await tool(agent.token, "claim_task", {}, 4, mcpEnv);
+		expect(secondClaim.output.task.id).toBe(taskId);
+		const submitted = await tool(agent.token, "submit_task", { taskId, leaseId: secondClaim.output.task.leaseId, commitSha: agent.commitSha, pullRequestUrl: agent.pullRequestUrl, summary: "Synthetic submission summary" }, 5, mcpEnv);
+		expect(submitted.output.status).toBe("pending");
+		const reviewer = await credential("Discord lifecycle reviewer", "reviewer");
+		const reviewed = await tool(reviewer.token, "review_task", { submissionId: submitted.output.submissionId, decision: "accepted", comment: "Synthetic private review comment" }, 6, mcpEnv);
+		expect(reviewed.output.decision).toBe("accepted");
+		const queued = await db.prepare(`SELECT a.action,o.notification_required AS notificationRequired FROM discord_event_outbox o JOIN activity a ON a.id=o.source_activity_id WHERE o.entity_id=? ORDER BY o.aggregate_revision`).bind(taskId).all<any>();
+		expect(queued.results.map((event: any) => event.action)).toEqual(["task.created", "task.updated", "task.claimed", "task.released", "task.claimed", "task.submitted", "submission.accepted"]);
+		expect(queued.results.map((event: any) => event.notificationRequired)).toEqual([0, 0, 0, 0, 0, 1, 1]);
+	});
 
-KËÊHŠK˜š[™
-ÛÛX›Ü˜]Ü’Y•\İYZ[ˆ‹NNNNK\İXYZ[ˆŠK‚BY‹œ™\\™J’S”ÑT•S•ÈÚÙ[œÈ
-YÚÙ[—Ú\Ú›ÛKÜ™Y[X[ÜØÛÜKÛÛX›Ü˜]Ü—ÚYÜ™X]YØ]
-HSQTÈ
-ËËËËË[š^\ØÚ
+	it("queues reservation release after credential revocation and records expired leases once", async () => {
+		const revokedTask = await createTask(true, `Credential release outbox ${crypto.randomUUID()}`);
+		await db.prepare("UPDATE tasks SET status='accepted' WHERE id<>?").bind(revokedTask.body.id).run();
+		const agent = await credential("Discord revoke reservation", "collaborator", "revoke-outbox-agent"), mcpEnv = { ...runtimeEnv, API_RATE_LIMITER: undefined, DISCORD_EVENT_DELIVERY_ENABLED: "true" };
+		const claim = await tool(agent.token, "claim_task", {}, 1, mcpEnv); expect(claim.output.task.id).toBe(revokedTask.body.id);
+		const session = await createWebSession(agent.collaboratorId);
+		const revoke = await webRequest(`/api/tokens/${agent.tokenId}`, "DELETE", session, {}, { ...runtimeEnv, DISCORD_EVENT_DELIVERY_ENABLED: "true" });
+		expect(revoke.status).toBe(200);
+		expect(await db.prepare(`SELECT a.action FROM discord_event_outbox o JOIN activity a ON a.id=o.source_activity_id WHERE o.entity_id=? AND a.action='reservation.released'`).bind(revokedTask.body.id).first()).toBeTruthy();
 
-JHŠK˜š[™
-ÚÙ[’YÚÙ[’\Ú˜YZ[ˆ‹˜YZ[ˆ‹ÛÛX›Ü˜]Ü’Y
-K‚WJNÂŸJNÂ‚™\ØÜšX™Jœ\œÚ\İ[\˜Ú]Xİ\™HÛÜšÜÜXÙH‹
+		const expiredTask = await createTask(false, `Expired reservation event ${crypto.randomUUID()}`), expiredAgent = await credential("Discord expired reservation", "collaborator", "expired-outbox-agent");
+		const leaseId = `synthetic-expired-${crypto.randomUUID()}`;
+		await db.prepare(`UPDATE tasks SET status='claimed',assignee_agent_id=?,lease_id=?,lease_started_at=unixepoch()-60,lease_max_until=unixepoch()+3600,lease_until=unixepoch()-1 WHERE id=?`).bind(expiredAgent.agentId, leaseId, expiredTask.body.id).run();
+		const scheduleEnv = { ...runtimeEnv, DISCORD_EVENT_DELIVERY_ENABLED: "true" };
+		await (worker as any).scheduled({ cron: "*/5 * * * *", scheduledTime: Date.now() }, scheduleEnv);
+		const expiredEvents = await db.prepare(`SELECT a.action,o.notification_required AS notificationRequired,o.status FROM discord_event_outbox o JOIN activity a ON a.id=o.source_activity_id WHERE o.entity_id=?`).bind(expiredTask.body.id).all<any>();
+		expect(expiredEvents.results).toHaveLength(1);
+		expect(expiredEvents.results[0]).toMatchObject({ action: "reservation.expired", notificationRequired: 0 });
+		await (worker as any).scheduled({ cron: "*/5 * * * *", scheduledTime: Date.now() }, scheduleEnv);
+		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM activity WHERE id=?").bind(`lease-expired:${leaseId}`).first<any>()).count)).toBe(1);
+	});
 
-HOˆÂ‚X\Ş[˜È[˜İ[ÛˆÙX“Y[X™\ŠÙÚ[ˆİš[™ËX[Nˆ‘]™[Ü\œÈˆ“XZ[Z[™\œÈˆH‘]™[Ü\œÈŠHÂ‚BXÛÛœİY[X™\ˆH]ØZ]Ü™Y[X[
-ÙÚ[‹˜ÛÛX›Ü˜]Üˆ‹	ÛÙÚ[ŸKXYÙ[
-NÂ‚B[Ü™ÓY[X™\œÚ\ËœÙ]
-ÙÚ[‹›Y[X™\ˆŠNÈÜ™Ø[š^˜][Û•X[\ËœÙ]
-ÙÚ[‹™]ÈÙ]
-İX[WJJNÂ‚BX]ØZ]‹œ™\\™J•TUHÛÛX›Ü˜]ÜœÈÑUÚ]X—ÛÙÚ[OÈÒT‘HYOÈŠK˜š[™
-ÙÚ[‹Y[X™\‹˜ÛÛX›Ü˜]Ü’Y
-Kœ[Š
-NÂ‚B\™]\›ˆÈ‹‹›Y[X™\‹Ù\ÜÚ[Ûˆ]ØZ]Ü™X]UÙX”Ù\ÜÚ[ÛŠY[X™\‹˜ÛÛX›Ü˜]Ü’Y
-HNÂ‚_B‚X\Ş[˜È[˜İ[Ûˆ™\ÜÛœÙRœÛÛŠ™\ÜÛœÙNˆ™\ÜÛœÙJNˆ›ÛZ\ÙOˆÈ™]\›ˆ™\ÜÛœÙKšœÛÛŠ
-H\È›ÛZ\ÙOÈB‚‚Z]
-œÙ\™\ÈHÙ[XİYÍ˜\Ù[[™Hœ›ÛHHÚ]HÜšYÚ[˜[X›XÈXÚ\Ú[ÛˆY[YšY\œÈ‹\Ş[˜È
+	it("keeps an uncertain notification blocked after absent, blocked, ambiguous, or lost-lease reconciliation", async () => {
+		for (const mode of ["absent", "wrong-author", "multiple", "full-page", "lease-lost"] as const) {
+			const created = await createTask(true, `Notification reconciliation ${mode} ${crypto.randomUUID()}`), taskId = created.body.id;
+			const threadId = nextId(), eventId = crypto.randomUUID();
+			const taskCreated = await eventFor(taskId);
+			const starter = starterMessage(taskId, taskCreated.sourceActivityId, threadId);
+			await db.prepare(`INSERT INTO discord_entity_links(entity_type,entity_id,destination_key,guild_id,channel_id,thread_id,starter_message_id,source_activity_id,processed_revision,created_at,updated_at)
+				SELECT 'task',entity_id,'tasks',?,?,?, ?,source_activity_id,aggregate_revision,unixepoch(),unixepoch() FROM discord_event_outbox WHERE entity_id=? ORDER BY aggregate_revision LIMIT 1`)
+				.bind(guildId,forumId,threadId,threadId,taskId).run();
+			await db.prepare("UPDATE discord_event_outbox SET status='published',snapshot_completed=1 WHERE entity_id=?").bind(taskId).run();
+			await db.prepare("INSERT INTO activity(id,task_id,actor_id,action,details_json,created_at) SELECT ?,id,created_by,'task.submitted',?,unixepoch() FROM tasks WHERE id=?")
+				.bind(eventId,JSON.stringify({pullRequestUrl:"https://github.com/RustKore/RustKore/pull/123"}),taskId).run();
+			await db.prepare("INSERT INTO discord_event_outbox(id,source_activity_id,entity_type,entity_id,destination_key,aggregate_revision,notification_required,snapshot_completed,notification_completed,notification_reconcile_required,status,next_attempt_at,created_at,updated_at) SELECT ?,?, 'task',?, 'tasks',2,1,1,0,1,'pending',unixepoch(),unixepoch(),unixepoch()")
+				.bind(eventId,eventId,taskId).run();
+			let noticeWrites = 0;
+			const matched = { id: nextId(), channel_id: threadId, author: { id: botId }, embeds: [{ footer: { text: `rk-event:${taskId}:${eventId}` } }] };
+			const thread=forumThread(taskId,eventId,threadId);
+			const api = baseDiscordApi({
+				extra: async (request,url) => {
+					if(url.pathname===`/api/v10/channels/${threadId}`) return response(thread);
+					if (url.pathname === `/api/v10/channels/${threadId}/messages` && request.method === "GET") {
+						if (mode === "lease-lost") await db.prepare("UPDATE discord_event_outbox SET lease_token='stolen-token' WHERE entity_id=? AND source_activity_id=?").bind(taskId,eventId).run();
+						if (mode === "wrong-author") return response([{...matched,author:{id:"1599999999999999999"}}]);
+						if (mode === "multiple") return response([matched,{...matched,id:nextId()}]);
+						if (mode === "full-page") return response(Array.from({length:100},(_,index)=>({...matched,id:String(BigInt(matched.id)+BigInt(index)+100n),embeds:[]})));
+						return response([]);
+					}
+					if (url.pathname === `/api/v10/channels/${threadId}/messages` && request.method === "POST") { noticeWrites++; return response(matched); }
+					return null;
+				}, onMessageRead: async () => response(starter),
+			}, {entityId:taskId,sourceActivityId:eventId});
+			const result = await run({discord_api:api},taskId);
+			expect(result.reason).toBe("notification_reconciliation_inconclusive");
+			expect(noticeWrites).toBe(0);
+			const state = await db.prepare("SELECT status,notification_reconcile_required AS reconcile FROM discord_event_outbox WHERE source_activity_id=?").bind(eventId).first<any>();
+			expect(state).toMatchObject({status:mode==="lease-lost"?"processing":"blocked",reconcile:1});
+		}
+	});
 
-HOˆÂ‚BXÛÛœİ[Ù[H]ØZ]™\ÜÛœÙRœÛÛ[OŠ]ØZ]™\]Y\İ
-‹Ø\KØ\˜Ú]Xİ\™KÛ[Ù[‹‘ÑUŠJNÂ‚BXÛÛœİXÚ\Ú[ÛœÈH]ØZ]™\ÜÛœÙRœÛÛ[OŠ]ØZ]™\]Y\İ
-‹Ø\KØ\˜Ú]Xİ\™KÙXÚ\Ú[ÛœÈ‹‘ÑUŠJNÂ‚BY^Xİ
-[Ù[™[[Y[ÊKÒ]™S[™İ
-Œ
-NÈ^Xİ
-[Ù[œ™[][ÛœÚ\ÊKÒ]™S[™İ
-Ì
-NÂ‚BY›Üˆ
-ÛÛœİ[[Y[Ùˆ[Ù[™[[Y[ÊH›Üˆ
-ÛÛœİšY[ÙˆÈ›˜[YH‹™\ØÜš\[Ûˆ‹œ™\ÜÛœÚXš[]Y\È‹™^ÛY\È‹˜ÛÛ˜XİÈ—JH^XİÛİ\˜ÙSX]ÚYX›XÕ˜[œÛ][ÛŠ™[[Y[‹[[Y[šYšY[[[Y[ÙšY[JNÂ‚BY›Üˆ
-ÛÛœİ™[][ÛœÚ\Ùˆ[Ù[œ™[][ÛœÚ\ÊH›Üˆ
-ÛÛœİšY[ÙˆÈ›X™[‹›YX[š[™È—JH^XİÛİ\˜ÙSX]ÚYX›XÕ˜[œÛ][ÛŠœ™[][ÛœÚ\‹™[][ÛœÚ\šYšY[™[][ÛœÚ\ÙšY[JNÂ‚BY›Üˆ
-ÛÛœİXÚ\Ú[ÛˆÙˆXÚ\Ú[ÛœË™XÚ\Ú[ÛœÊHÂ‚BBY›Üˆ
-ÛÛœİšY[ÙˆÈ]H‹œ]Y\İ[Ûˆ‹›[İ]˜][Ûˆ‹œ™XÛÛ[Y[™][Ûˆ‹˜ÛÛ˜Û\Ú[Ûˆ‹™]šY[˜ÙH—JH^XİÛİ\˜ÙSX]ÚYX›XÕ˜[œÛ][ÛŠ™XÚ\Ú[Ûˆ‹XÚ\Ú[Û‹šYšY[XÚ\Ú[Û–ÙšY[JNÂ‚BBY›Üˆ
-ÛÛœİ[\›˜]]™HÙˆXÚ\Ú[Û‹˜[\›˜]]™\È×JH›Üˆ
-ÛÛœİšY[ÙˆÈ›˜[YH‹˜Y˜[YÙ\È‹™\ØY˜[YÙ\È‹˜Y[Ù™œÈ—JH^XİÛİ\˜ÙSX]ÚYX›XÕ˜[œÛ][ÛŠ˜[\›˜]]™H‹[\›˜]]™KšYšY[[\›˜]]™VÙšY[JNÂ‚B_B‚BY^Xİ
-[Ù[™[[Y[Ë™š[™
+	it("creates a topic on demand for the first post-activation event and still publishes its notification", async () => {
+		const created = await createTask(false, `Pre-activation task ${crypto.randomUUID()}`), taskId=created.body.id, eventId=crypto.randomUUID();
+		await db.prepare("INSERT INTO activity(id,task_id,actor_id,action,details_json,created_at) SELECT ?,id,created_by,'task.submitted',?,unixepoch() FROM tasks WHERE id=?")
+			.bind(eventId,JSON.stringify({pullRequestUrl:"https://github.com/RustKore/RustKore/pull/124"}),taskId).run();
+		await db.prepare("INSERT INTO discord_event_outbox(id,source_activity_id,entity_type,entity_id,destination_key,aggregate_revision,notification_required,snapshot_completed,notification_completed,status,next_attempt_at,created_at,updated_at) VALUES(?,?, 'task',?, 'tasks',1,1,0,0,'pending',unixepoch(),unixepoch(),unixepoch())")
+			.bind(eventId,eventId,taskId).run();
+		let creates=0, notices=0, threadId="", starter:any, currentThread:any;
+		const api=baseDiscordApi({
+			onCreate:async(request,row)=>{creates++; const body=await request.json<any>(); threadId=nextId(); currentThread=forumThread(row.entityId,row.sourceActivityId,threadId,{name:body.name}); starter=starterMessage(row.entityId,row.sourceActivityId,threadId); return response({...currentThread,message:starter});},
+			extra:async(request,url)=>{if(url.pathname===`/api/v10/channels/${threadId}`)return response(currentThread);if(url.pathname.endsWith("/messages")&&request.method==="POST"&&url.pathname!==`/api/v10/channels/${forumId}/threads`){notices++;return response({id:nextId(),channel_id:threadId,author:{id:botId},embeds:(await request.json<any>()).embeds});}return null;},
+			onMessageRead:async()=>response(starter),
+		}, {entityId:taskId,sourceActivityId:eventId});
+		expect(await run({discord_api:api},taskId)).toMatchObject({reason:"published"});
+		expect(creates).toBe(1);expect(notices).toBe(1);
+		expect((await db.prepare("SELECT status,notification_completed AS completed FROM discord_event_outbox WHERE source_activity_id=?").bind(eventId).first<any>())).toMatchObject({status:"published",completed:1});
+	});
 
-[[Y[ˆ[JHOˆ[[Y[šYOOH˜ÛKXÛÛZ[™\ˆŠJKÓX]ÚØš™Xİ
-È˜[YNˆ”\İÛÜ™HXY\ÜÈ\XØ][Ûˆ‹\Nˆ˜ÛÛZ[™\ˆ‹Yš[š][Û”İ]Nˆœ›ÜÜÙY‹[\[Y[][Û”İ]Nˆ››İ[\[Y[YˆJNÂ‚BY^Xİ
-[Ù[™[[Y[Ë™š[™
+	it("returns an existing MCP reservation with the same response when Discord delivery is on or off", async () => {
+		for (const enabled of [false,true]) {
+			const task=await createTask(enabled,`Existing reservation claim ${enabled} ${crypto.randomUUID()}`), agent=await credential(`Existing reservation ${enabled}`,"collaborator",`existing-reservation-${enabled}`);
+			await db.prepare("UPDATE tasks SET status='accepted' WHERE id<>? AND status IN ('open','claimed','submitted')").bind(task.body.id).run();
+			const requestEnv={...runtimeEnv,API_RATE_LIMITER:undefined,DISCORD_EVENT_DELIVERY_ENABLED:enabled?"true":"false"};
+			const first=await tool(agent.token,"claim_task",{},1,requestEnv); expect(first.output.task).toBeTruthy();
+			const repeated=await tool(agent.token,"claim_task",{},2,requestEnv);
+			expect(repeated.output.alreadyReserved).toBe(true);
+			expect(repeated.output.task.id).toBe(first.output.task.id);
+			expect(repeated.output.task.leaseId).toBe(first.output.task.leaseId);
+			expect(Object.keys(repeated.output).sort()).toEqual(["alreadyReserved","task"]);
+		}
+	});
 
-[[Y[ˆ[JHOˆ[[Y[šYOOH˜ÛK\™\Ù[][ÛˆŠJKÓX]ÚØš™Xİ
-È˜[YNˆÓHÈ™\Ù[][Ûˆ‹\™[Yˆ˜ÛKXÛÛZ[™\ˆ‹]™[ˆÌÈˆJNÂ‚BY^Xİ
-[Ù[™[[Y[Ë™š[™
+	it("correlates release and expired-lease events by deterministic operation IDs, never historical time windows", async () => {
+		const released = await createTask(false, `Release correlation ${crypto.randomUUID()}`), owner=await db.prepare("SELECT created_by AS id FROM tasks WHERE id=?").bind(released.body.id).first<any>(), marker=`released:${crypto.randomUUID()}`;
+		await db.prepare("UPDATE tasks SET status='open',lease_id=? WHERE id=?").bind(marker,released.body.id).run();
+		await db.prepare("INSERT INTO activity(id,task_id,actor_id,action,details_json,created_at) VALUES(?,?,?,'reservation.released','{}',unixepoch()-100)").bind(`reservation-release:old:${released.body.id}`,released.body.id,owner.id).run();
+		await db.prepare("INSERT INTO activity(id,task_id,actor_id,action,details_json,created_at) VALUES(?,?,?,'reservation.released',?,unixepoch())").bind(`reservation-release:${marker}:${released.body.id}`,released.body.id,owner.id,JSON.stringify({releaseMarker:marker})).run();
+		await taskEventsForReleasedLeaseStatement(db,marker).run();
+		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM discord_event_outbox WHERE entity_id=?").bind(released.body.id).first<any>()).count)).toBe(1);
+		expect(await db.prepare("SELECT 1 FROM discord_event_outbox WHERE source_activity_id=?").bind(`reservation-release:old:${released.body.id}`).first()).toBeNull();
 
-[[Y[ˆ[JHOˆ[[Y[šYOOH˜[œÜÜ\›İØÛÛŠJKÓX]ÚØš™Xİ
-È˜[YNˆ•˜[œÜÜ‹\™[Yˆ˜ÛKXÛÛZ[™\ˆˆJNÂ‚BY^Xİ
-[Ù[™[[Y[Ë™š[™
+		const expired=await createTask(false,`Old expired activity ${crypto.randomUUID()}`), agent=await credential("Expired correlation","collaborator","expired-correlation-agent"), leaseId=`synthetic-expired-${crypto.randomUUID()}`, expiredOwner=await db.prepare("SELECT created_by AS id FROM tasks WHERE id=?").bind(expired.body.id).first<any>();
+		await db.prepare("UPDATE tasks SET status='claimed',assignee_agent_id=?,lease_id=?,lease_started_at=unixepoch()-90,lease_max_until=unixepoch()+3600,lease_until=unixepoch()-10 WHERE id=?").bind(agent.agentId,leaseId,expired.body.id).run();
+		await db.prepare("INSERT INTO activity(id,task_id,actor_id,action,details_json,created_at) VALUES(?,?,?,'reservation.expired',?,unixepoch()-20)").bind(`lease-expired:${leaseId}`,expired.body.id,expiredOwner.id,JSON.stringify({leaseId})).run();
+		await enqueueExpiredTaskEvents(db,true);
+		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM discord_event_outbox WHERE entity_id=?").bind(expired.body.id).first<any>()).count)).toBe(1);
+	});
 
-[[Y[ˆ[JHOˆ[[Y[šYOOHœ›İØÛÛŠJKÓX]ÚØš™Xİ
-È˜[YNˆ”›İØÛÛ‹\™[Yˆ˜ÛKXÛÛZ[™\ˆ‹Yš[š][Û”İ]Nˆœ›ÜÜÙY‹[\[Y[][Û”İ]Nˆ››İ[\[Y[YˆJNÂ‚BY^Xİ
-[Ù[™[[Y[ËœÛÛYJ
-[[Y[ˆ[JHOˆÈœ[[YKXÛÛZ[™\ˆ‹œ™\Ûİ\˜ÙK\İÜ™H‹›ØœÙ\˜Xš[]K[İ]]—Kš[˜ÛY\Ê[[Y[šY
-JJKĞ™J˜[ÙJNÂ‚BXÛÛœİÛÛ[][šXØ][Û“Ü™\ˆH[Ù[™[[Y[Ë™š[\Š
-[[Y[ˆ[JHOˆÈœÙ\ÜÚ[Û‹YØ]]Ø^H‹˜[œÜÜ\›İØÛÛ‹œ›İØÛÛ‹ÛÜ›\İ]H—Kš[˜ÛY\Ê[[Y[šY
-JKœÛÜ
-
-Nˆ[Kˆ[JHOˆK™\Ü^SÜ™\ˆH‹™\Ü^SÜ™\ŠK›X\
-
-[[Y[ˆ[JHOˆ[[Y[šY
-NÂ‚BY^Xİ
-ÛÛ[][šXØ][Û“Ü™\ŠKÑ\]X[
-ÈœÙ\ÜÚ[Û‹YØ]]Ø^H‹˜[œÜÜ\›İØÛÛ‹œ›İØÛÛ‹ÛÜ›\İ]H—JNÂ‚BY^Xİ
-[Ù[™[[Y[Ë™š[\Š
-[[Y[ˆ[JHOˆ[[Y[›]™[OOHÌÈŠJKÒ]™S[™İ
-MJNÂ‚BY^Xİ
-[Ù[œ™[][ÛœÚ\Ë™š[™
-
-™[][ÛœÚ\ˆ[JHOˆ™[][ÛœÚ\šYOOHœ[[YK]˜[œÜÜŠJKÓX]ÚØš™Xİ
-Èœ›ÛRYˆœÙ\ÜÚ[Û‹\[[YH‹ÒYˆ˜[œÜÜ\›İØÛÛ‹Ú[™ˆ˜ÛÛ˜XİˆJNÂ‚BY^Xİ
-[Ù[œ™[][ÛœÚ\Ë™š[™
-
-™[][ÛœÚ\ˆ[JHOˆ™[][ÛœÚ\šYOOHœ[[YK\›İØÛÛŠJKÓX]ÚØš™Xİ
-Èœ›ÛRYˆœÙ\ÜÚ[Û‹\[[YH‹ÒYˆœ›İØÛÛ‹Ú[™ˆ˜ÛÛ˜XİˆJNÂ‚BY^Xİ
-[Ù[œ™[][ÛœÚ\Ë™š[™
-
-™[][ÛœÚ\ˆ[JHOˆ™[][ÛœÚ\šYOOH˜[œÜÜ\İ]HŠJKÓX]ÚØš™Xİ
-Èœ›ÛRYˆœ›İØÛÛ‹ÒYˆÛÜ›\İ]H‹Ú[™ˆ›Ü\˜][Û˜[ˆJNÂ‚BY^Xİ
-[Ù[œ™[][ÛœÚ\Ë™š[™
-
-™[][ÛœÚ\ˆ[JHOˆ™[][ÛœÚ\šYOOH˜[œÜÜ\›İØÛÛZ[˜›İ[™ŠJKÓX]ÚØš™Xİ
-Èœ›ÛRYˆ˜[œÜÜ\›İØÛÛ‹ÒYˆœ›İØÛÛˆJNÂ‚BY^Xİ
-[Ù[œ™[][ÛœÚ\Ë™š[™
-
-™[][ÛœÚ\ˆ[JHOˆ™[][ÛœÚ\šYOOHœ›İØÛÛ]˜[œÜÜ[İ]›İ[™ŠJKÓX]ÚØš™Xİ
-Èœ›ÛRYˆœ›İØÛÛ‹ÒYˆ˜[œÜÜ\›İØÛÛˆJNÂ‚BY^Xİ
-[Ù[œ™[][ÛœÚ\Ë™š[™
-
-™[][ÛœÚ\ˆ[JHOˆ™[][ÛœÚ\šYOOH›˜]šYØ][Û‹Y^Xİ][ÛˆŠJKÓX]ÚØš™Xİ
-Èœ›ÛRYˆœØÚY[\ˆ‹ÒYˆ›˜]šYØ][ÛˆˆJNÂ‚BY^Xİ
-[Ù[œ™[][ÛœÚ\Ë™š[™
-
-™[][ÛœÚ\ˆ[JHOˆ™[][ÛœÚ\šYOOH›˜]šYØ][Û‹\›ÙÜ™\ÜÈŠJKÓX]ÚØš™Xİ
-Èœ›ÛRYˆ›˜]šYØ][Ûˆ‹ÒYˆœØÚY[\ˆˆJNÂ‚BY›Üˆ
-ÛÛœİ™[][ÛœÚ\Ùˆ[Ù[œ™[][ÛœÚ\ÊHÈ^Xİ
-[Ù[™[[Y[ËœÛÛYJ
-[[Y[ˆ[JHOˆ[[Y[šYOOH™[][ÛœÚ\™œ›ÛRY
-JKĞ™JYJNÈ^Xİ
-[Ù[™[[Y[ËœÛÛYJ
-[[Y[ˆ[JHOˆ[[Y[šYOOH™[][ÛœÚ\ÒY
-JKĞ™JYJNÈB‚BY^Xİ
-XÚ\Ú[ÛœË™XÚ\Ú[ÛœË›X\
-
-XÚ\Ú[Ûˆ[JHOˆXÚ\Ú[Û‹šY
-JKÑ\]X[
-È‘‹‘ˆ‹‘È‹‘M‹‘H‹‘L‹‘LH‹‘Lˆ‹‘LÈ‹‘M‹‘MH‹‘Mˆ—JNÂ‚BY^Xİ
-XÚ\Ú[ÛœË™XÚ\Ú[ÛœË™š[™
-
-XÚ\Ú[Ûˆ[JHOˆXÚ\Ú[Û‹šYOOH‘ŠK˜[\›˜]]™\Ë›X\
-
-[\›˜]]™Nˆ[JHOˆ[\›˜]]™K›˜[YJJKÑ\]X[
-È‘š^YXÚÈ‹”\™H]™[È‹’XœšY—JNÂ‚_JNÂ‚‚Z]
-˜Ü™X]\È[™™\Ù\™\Èš]˜]H›ÜÜØ[ÈÚ]İ]^ÜÚ[™ÈZ\ˆÛÛ[Üˆ[šÜÈ‹\Ş[˜È
-
-HOˆÂ‚BXÛÛœİ]]ÜˆH]ØZ]ÙX“Y[X™\Š˜\˜Ú]Xİ\™K\š]˜]KX]]ÜˆŠK™]šY]Ù\ˆH]ØZ]ÙX“Y[X™\Š˜\˜Ú]Xİ\™K\š]˜]K\™]šY]Ù\ˆ‹“XZ[Z[™\œÈŠKİ\ˆH]ØZ]ÙX“Y[X™\Š˜\˜Ú]Xİ\™K\š]˜]K[İ\ˆŠNÂ‚BXÛÛœİX\šÙ\ˆHœŞ[]XË\š]˜]K\›ÜÜØ[\Ù[[™[MÙÈÂ‚BXÛÛœİX›XĞ™Y›Ü™HH]ØZ]™\ÜÛœÙRœÛÛ[OŠ]ØZ]™\]Y\İ
-‹Ø\KØ\˜Ú]Xİ\™KÙXÚ\Ú[ÛœÈ‹‘ÑUŠJNÂ‚BY^Xİ
-X›XĞ™Y›Ü™K™XÚ\Ú[ÛœÊKÒ]™S[™İ
-LŠNÂ‚BXÛÛœİš\œİ›ÙHHÈ]NˆŞ[]XÈ›ÜÜØ[	ÛX\šÙ\ŸXÛ\ÜÎˆÈ‹›Ø›[NˆŞ[]XÈ]Y\İ[Ûˆ	ÛX\šÙ\ŸX[İ]˜][Ûˆ”Ş[]XÈ\İÛÛ[‹™XÛÛ[Y[™][ÛˆŞ[]XÈ™XÛÛ[Y[™][Ûˆ	ÛX\šÙ\ŸX]šY[˜ÙNˆØŞ[]XÈ]šY[˜ÙH	ÛX\šÙ\ŸXKš\ÚXš[]Nˆœš]˜]H‹[[Y[YÎˆÈœ›İØÛÛ—K[\›˜]]™\ÎˆŞÈ]Nˆ”Ş[]XÈ[\›˜]]™H‹Y˜[YÙ\ÎˆÈ”Ş[]XÈY˜[YÙH—K\ØY˜[YÙ\ÎˆÈ”Ş[]XÈ\ØY˜[YÙH—K˜Y[Ù™œÎˆÈ”Ş[]XÈ˜YK[Ù™ˆ—HWHNÂ‚BXÛÛœİ›ÔÙ\ÜÚ[ÛˆH]ØZ]™\]Y\İ
-‹Ø\KØ\˜Ú]Xİ\™KÙXÚ\Ú[ÛœÈ‹”ÔÕ‹[™Yš[™Yš\œİ›ÙJNÈ^Xİ
-›ÔÙ\ÜÚ[Û‹œİ]\ÊKĞ™JÊNÂ‚BXÛÛœİ[˜[Yš\ÚXš[]HH]ØZ]ÙX”™\]Y\İ
-‹Ø\KØ\˜Ú]Xİ\™KÙXÚ\Ú[ÛœÈ‹”ÔÕ‹]]Ü‹œÙ\ÜÚ[Û‹È]Nˆ’[˜[Yš\ÚXš[]H‹›Ø›[Nˆ“]\İ›İ™XÛÛYHX›XÈ‹š\ÚXš[]NˆœÙXÜ™]ˆJNÈ^Xİ
-[˜[Yš\ÚXš[]Kœİ]\ÊKĞ™J
-NÂ‚BXÛÛœİš\œİ™\ÜÛœÙHH]ØZ]ÙX”™\]Y\İ
-‹Ø\KØ\˜Ú]Xİ\™KÙXÚ\Ú[ÛœÈ‹”ÔÕ‹]]Ü‹œÙ\ÜÚ[Û‹š\œİ›ÙJNÈ^Xİ
-š\œİ™\ÜÛœÙKœİ]\ÊKĞ™JŒJNÂ‚BXÛÛœİš\œİH]ØZ]™\ÜÛœÙRœÛÛ[OŠš\œİ™\ÜÛœÙJNÂ‚BXÛÛœİÙXÛÛ™™\ÜÛœÙHH]ØZ]ÙX”™\]Y\İ
-‹Ø\KØ\˜Ú]Xİ\™KÙXÚ\Ú[ÛœÈ‹”ÔÕ‹]]Ü‹œÙ\ÜÚ[Û‹È]Nˆ”ÙXÛÛ™Ş[]XÈš]˜]H›ÜÜØ[‹›Ø›[Nˆ”Ş[]XÈ[šÙY]Y\İ[ÛˆˆJNÈ^Xİ
-ÙXÛÛ™™\ÜÛœÙKœİ]\ÊKĞ™JŒJNÂ‚BXÛÛœİÙXÛÛ™H]ØZ]™\ÜÛœÙRœÛÛ[OŠÙXÛÛ™™\ÜÛœÙJNÂ‚BX]ØZ]‹œ™\\™J’S”ÑT•S•È\˜Ú]Xİ\™WÙXÚ\Ú[Û—Û[šÜÊXÚ\Ú[Û—ÚY™[]YÙXÚ\Ú[Û—ÚY™[][ÛŠHSQTÊËË	Ü™[]Y	ÊHŠK˜š[™
-š\œİšYÙXÛÛ™šY
-Kœ[Š
-NÂ‚BXÛÛœİ]Z[™Y›Ü™HH]ØZ]™\ÜÛœÙRœÛÛ[OŠ]ØZ]ÙX”™\]Y\İ
-Ø\KØ\˜Ú]Xİ\™KÙXÚ\Ú[ÛœËÉÙš\œİšYX‘ÑU‹]]Ü‹œÙ\ÜÚ[ÛŠJNÂ‚BY^Xİ
-]Z[™Y›Ü™K™XÚ\Ú[Û‹š\ÚXš[]JKĞ™Jœš]˜]HŠNÈ^Xİ
-]Z[™Y›Ü™K™XÚ\Ú[Û‹œİ]\ÊKĞ™J™˜YŠNÂ‚BY^Xİ
-]Z[™Y›Ü™K™XÚ\Ú[Û‹™[[Y[YÊKĞÛÛZ[Šœ›İØÛÛŠNÈ^Xİ
-]Z[™Y›Ü™K™XÚ\Ú[Û‹œ™[]Y›X\
-
-[šÎˆ[JHOˆ[šËšY
-JKĞÛÛZ[ŠÙXÛÛ™šY
-NÂ‚BY^Xİ
-]Z[™Y›Ü™K™XÚ\Ú[Û‹™]šY[˜ÙJKĞÛÛZ[ŠŞ[]XÈ]šY[˜ÙH	ÛX\šÙ\ŸX
-NÂ‚BXÛÛœİš]˜]PÛÛ[Y[HŞ[]XÈš]˜]HÛÛ[Y[	ÛX\šÙ\ŸXÂ‚BY^Xİ
-
-]ØZ]ÙX”™\]Y\İ
-Ø\KØ\˜Ú]Xİ\™KÙXÚ\Ú[ÛœËÉÙš\œİšYKØÛÛ[Y[Ø”ÔÕ‹]]Ü‹œÙ\ÜÚ[Û‹È›ÙNˆš]˜]PÛÛ[Y[JJKœİ]\ÊKĞ™JŒJNÂ‚BXÛÛœİ™]šY]Ù\•šY]ÈH]ØZ]™\ÜÛœÙRœÛÛ[OŠ]ØZ]ÙX”™\]Y\İ
-Ø\KØ\˜Ú]Xİ\™KÙXÚ\Ú[ÛœËÉÙš\œİšYX‘ÑU‹™]šY]Ù\‹œÙ\ÜÚ[ÛŠJNÂ‚BY^Xİ
-™]šY]Ù\•šY]Ë™XÚ\Ú[Û‹˜ÛÛ[Y[Ë›X\
-
-ÛÛ[Y[ˆ[JHOˆÛÛ[Y[˜›ÙJJKĞÛÛZ[Šš]˜]PÛÛ[Y[
-NÂ‚BXÛÛœİš]˜]R\İÜHH]ØZ]™\ÜÛœÙRœÛÛ[OŠ]ØZ]ÙX”™\]Y\İ
-Ø\KØ\˜Ú]Xİ\™KÙXÚ\Ú[ÛœËÉÙš\œİšYKÚ\İÜX‘ÑU‹]]Ü‹œÙ\ÜÚ[ÛŠJNÂ‚BY^Xİ
-”ÓÓ‹œİš[™ÚYJš]˜]R\İÜJJKĞÛÛZ[ŠX\šÙ\ŠNÂ‚BY^Xİ
-
-]ØZ]ÙX”™\]Y\İ
-Ø\KØ\˜Ú]Xİ\™KÙXÚ\Ú[ÛœËÉÙš\œİšYX‘ÑU‹İ\‹œÙ\ÜÚ[ÛŠJKœİ]\ÊKĞ™J
-NÂ‚BXÛÛœİX›XÓ\İH]ØZ]™\ÜÛœÙRœÛÛ[OŠ]ØZ]™\]Y\İ
-‹Ø\KØ\˜Ú]Xİ\™KÙXÚ\Ú[ÛœÈ‹‘ÑUŠJNÂ‚BXÛÛœİX›XÓ[Ù[H]ØZ]™\ÜÛœÙRœÛÛ[OŠ]ØZ]™\]Y\İ
-‹Ø\KØ\˜Ú]Xİ\™KÛ[Ù[‹‘ÑUŠJNÂ‚BY^Xİ
-X›XÓ\İ™XÚ\Ú[ÛœÊKÒ]™S[™İ
-LŠNÈ^Xİ
-”ÓÓ‹œİš[™ÚYJX›XÓ\İ
-JK››İĞÛÛZ[ŠX\šÙ\ŠNÈ^Xİ
-”ÓÓ‹œİš[™ÚYJX›XÓ\İ
-JK››İĞÛÛZ[Šš\œİšY
-NÈ^Xİ
-”ÓÓ‹œİš[™ÚYJX›XÓ\İ
-JK››İĞÛÛZ[ŠÙXÛÛ™šY
-NÂ‚BY^Xİ
-”ÓÓ‹œİš[™ÚYJX›XÓ[Ù[
-JK››İĞÛÛZ[ŠX\šÙ\ŠNÈ^Xİ
-”ÓÓ‹œİš[™ÚYJX›XÓ[Ù[
-JK››İĞÛÛZ[Šš\œİšY
-NÈ^Xİ
-”ÓÓ‹œİš[™ÚYJX›XÓ[Ù[
-JK››İĞÛÛZ[ŠÙXÛÛ™šY
-NÂ‚BY^Xİ
-
-]ØZ]™\]Y\İ
-Ø\KØ\˜Ú]Xİ\™KÙXÚ\Ú[ÛœËÉÙš\œİšYX‘ÑUŠJKœİ]\ÊKĞ™J
-NÂ‚BY^Xİ
-
-]ØZ]™\]Y\İ
-Ø\KØ\˜Ú]Xİ\™KÙXÚ\Ú[ÛœËÉÙš\œİšYKÚ\İÜX‘ÑUŠJKœİ]\ÊKĞ™J
-NÂ‚‚BXÛÛœİ™YXİYH]ØZ]ÙX”™\]Y\İ
-Ø\KØ\˜Ú]Xİ\™KÙXÚ\Ú[ÛœËÉÙš\œİšYX”UÒ‹]]Ü‹œÙ\ÜÚ[Û‹È^XİY™]š\Ú[Ûˆ™]šY]Ù\•šY]Ë™XÚ\Ú[Û‹œ™]š\Ú[Û‹]Nˆ”Ş[]XÈ›ÜÜØ[Y\ˆ™]šY]È‹›Ø›[Nˆ”Ş[]XÈ]Y\İ[ÛˆÚ]İ]š]˜]HX\šÙ\ˆ‹™XÛÛ[Y[™][Ûˆ”Ş[]XÈ™XÛÛ[Y[™][ÛˆÚ]İ]š]˜]HX\šÙ\ˆ‹]šY[˜ÙNˆÈ”Ş[]XÈ]šY[˜ÙHÚ]İ]š]˜]HX\šÙ\ˆ—HJNÈ^Xİ
-™YXİYœİ]\ÊKĞ™JŒ
-NÂ‚BXÛÛœİ™Y›Ü™TX›\ÚH]ØZ]™\ÜÛœÙRœÛÛ[OŠ]ØZ]ÙX”™\]Y\İ
-Ø\KØ\˜Ú]Xİ\™KÙXÚ\Ú[ÛœËÉÙš\µßÎöÒÚ$z{-®éÜj×/${guildId}`)return response({id:guildId});
+	it("coalesces consecutive silent edits into the next notification snapshot without dropping the notice", async () => {
+		const created=await createTask(true,`Silent coalescing ${crypto.randomUUID()}`),taskId=created.body.id;
+		let threadId="",thread:any,starter:any,notices:any[]=[];
+		const api={async fetch(request:Request){const url=new URL(request.url),path=url.pathname;
+			if(path==="/api/v10/users/@me")return response({id:botId,bot:true});
+			if(path===`/api/v10/guilds/${guildId}`)return response({id:guildId});
 			if(path===`/api/v10/channels/${forumId}`)return response({id:forumId,guild_id:guildId,type:15,flags:0,available_tags:[]});
 			if(path===`/api/v10/channels/${forumId}/permissions/member/${botId}`)return response({permissions});
 			if(path===`/api/v10/guilds/${guildId}/threads/active`)return response({threads:[]});
