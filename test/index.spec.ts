@@ -1004,6 +1004,7 @@ describe("RustKore coordinator and stateless MCP", () => {
 
 	it("operationally closes a synthetic account atomically while preserving linked identity and technical history", async () => {
 		const target = await credential("Operational closure target", "collaborator", "closure-agent"), targetSession = await createWebSession(target.collaboratorId), secondSession = await createWebSession(target.collaboratorId);
+		await db.prepare("UPDATE collaborators SET created_at=unixepoch()-864000 WHERE id=?").bind(target.collaboratorId).run();
 		const ownerId = (await db.prepare("SELECT id FROM collaborators WHERE github_user_id=99999").first<any>()).id, ownerSession = await createWebSession(ownerId);
 		const secondAgentId = crypto.randomUUID(), secondTokenId = crypto.randomUUID(), secondToken = `local-agent-token-${crypto.randomUUID()}`;
 		const secondTokenHash = [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(secondToken)))].map(byte => byte.toString(16).padStart(2, "0")).join("");
@@ -1106,6 +1107,8 @@ describe("RustKore coordinator and stateless MCP", () => {
 	it("enforces collaborator reservation limits across multiple agents and bounds heartbeat lifetime", async () => {
 		await db.prepare("UPDATE tasks SET status='open',assignee_agent_id=NULL,lease_id=NULL,lease_until=NULL,lease_started_at=NULL,lease_max_until=NULL WHERE status='claimed'").run();
 		const first = await credential("Shared reservation owner", "collaborator", "shared-agent-1"), clients = [first];
+		// Accounts younger than the new-account window are capped at one reservation; this test covers the established-account limit.
+		await db.prepare("UPDATE collaborators SET created_at=unixepoch()-864000 WHERE id=?").bind(first.collaboratorId).run();
 		for (let i = 2; i <= 4; i++) {
 			const agentId = crypto.randomUUID(), tokenId = crypto.randomUUID(), raw = `local-agent-token-${crypto.randomUUID()}`, hashBytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(raw)), tokenHash = [...new Uint8Array(hashBytes)].map(byte => byte.toString(16).padStart(2, "0")).join("");
 			await db.batch([
@@ -1125,6 +1128,38 @@ describe("RustKore coordinator and stateless MCP", () => {
 		await db.prepare("UPDATE tasks SET lease_until=unixepoch()+1,lease_max_until=unixepoch()+2 WHERE id=?").bind(task.id).run();
 		const heartbeat = await tool(clients[0].token, "heartbeat", { taskId: task.id, leaseId: task.leaseId });
 		expect(Number(heartbeat.output.leaseUntil)).toBeLessThanOrEqual(Number(heartbeat.output.leaseMaxUntil));
+	});
+
+	it("caps a freshly created collaborator account at one reservation until the account ages", async () => {
+		await db.prepare("UPDATE tasks SET status='open',assignee_agent_id=NULL,lease_id=NULL,lease_until=NULL,lease_started_at=NULL,lease_max_until=NULL WHERE status='claimed'").run();
+		const fresh = await credential("Fresh account owner", "collaborator", "fresh-agent-1");
+		const secondAgentId = crypto.randomUUID(), secondTokenId = crypto.randomUUID(), secondRaw = `local-agent-token-${crypto.randomUUID()}`;
+		const secondHash = [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(secondRaw)))].map(byte => byte.toString(16).padStart(2, "0")).join("");
+		await db.batch([
+			db.prepare("INSERT INTO agents (id,collaborator_id,name,created_at) VALUES (?,?,?,unixepoch())").bind(secondAgentId, fresh.collaboratorId, "fresh-agent-2"),
+			db.prepare("INSERT INTO tokens (id,token_hash,role,credential_scope,collaborator_id,agent_id,created_at) VALUES (?,?, 'collaborator','collaborate',?,?,unixepoch())").bind(secondTokenId, secondHash, fresh.collaboratorId, secondAgentId),
+		]);
+		for (let i = 0; i < 2; i++) await db.prepare("INSERT INTO tasks(id,title,description,acceptance_criteria,priority,created_by,created_at,updated_at) VALUES(?,?,'Synthetic fresh-account test','Synthetic acceptance',100,?,unixepoch(),unixepoch())").bind(crypto.randomUUID(), `Fresh account reservation ${i}`, fresh.collaboratorId).run();
+		const first = await tool(fresh.token, "claim_task");
+		expect(first.output.task).toBeTruthy();
+		const second = await tool(secondRaw, "claim_task");
+		expect(second.output.task).toBeNull();
+		expect(second.output.reason).toBe("collaborator_reservation_limit");
+		expect(second.output.reservationLimit).toBe(1);
+	});
+
+	it("records expired reservations in the platform history even when Discord delivery is disabled", async () => {
+		await db.prepare("UPDATE tasks SET status='open',assignee_agent_id=NULL,lease_id=NULL,lease_until=NULL,lease_started_at=NULL,lease_max_until=NULL WHERE status='claimed'").run();
+		const holder = await credential("Expiry history owner", "collaborator", "expiry-agent-1");
+		await db.prepare("INSERT INTO tasks(id,title,description,acceptance_criteria,priority,created_by,created_at,updated_at) VALUES(?,'Expiry history reservation','Synthetic expiry test','Synthetic acceptance',100,?,unixepoch(),unixepoch())").bind(crypto.randomUUID(), holder.collaboratorId).run();
+		const claimed = await tool(holder.token, "claim_task");
+		const leaseId = claimed.output.task.leaseId;
+		await db.prepare("UPDATE tasks SET lease_until=unixepoch()-1,lease_max_until=unixepoch()+60 WHERE lease_id=?").bind(leaseId).run();
+		await enqueueExpiredTaskEvents(db, false);
+		const activity = await db.prepare("SELECT COUNT(*) AS count FROM activity WHERE id=? AND action='reservation.expired'").bind(`lease-expired:${leaseId}`).first<any>();
+		expect(Number(activity.count)).toBe(1);
+		const outbox = await db.prepare("SELECT COUNT(*) AS count FROM discord_event_outbox WHERE source_activity_id=?").bind(`lease-expired:${leaseId}`).first<any>();
+		expect(Number(outbox.count)).toBe(0);
 	});
 
 	it("lets Maintainers manage leases, prevents Release Manager access, and invalidates a forced release", async () => {

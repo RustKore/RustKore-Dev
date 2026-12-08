@@ -13,6 +13,10 @@ import { patchAdminTask, updateAdminContext } from "./admin-mutations.js";
 import { taskClaimEligibleSql, taskDashboardStateSql } from "./task-state.js";
 
 const DEFAULT_HEARTBEAT_SECONDS = 120;
+// Collaborator accounts younger than this many seconds may hold only NEW_ACCOUNT_RESERVATION_LIMIT
+// reservations at a time, so a batch of freshly created accounts cannot drain the queue.
+const NEW_ACCOUNT_WINDOW_SECONDS = 7 * 24 * 60 * 60;
+const NEW_ACCOUNT_RESERVATION_LIMIT = 1;
 const DEFAULT_LEASE_SECONDS = 600;
 const PUBLIC_TASK_ACTIVITY_ACTIONS = [
 	"task.created", "task.claimed", "task.released", "task.submitted",
@@ -407,7 +411,7 @@ async function completeGitHubLogin(request: Request, env: Env) {
 		env.rustkore_db.prepare(`INSERT INTO collaborators (id,name,created_at,github_user_id,github_login,avatar_url)
 			SELECT ?,?,?,?, ?,? WHERE changes()=1
 			ON CONFLICT(github_user_id) WHERE github_user_id IS NOT NULL DO UPDATE SET name=excluded.name,github_login=excluded.github_login,avatar_url=excluded.avatar_url WHERE collaborators.suspended_at IS NULL AND collaborators.operationally_closed_at IS NULL`)
-			.bind(collaboratorId, githubDisplayName(user.name, text(user.login, "GitHub login", 80)), now(), user.id, text(user.login, "GitHub login", 80), optText(user.avatar_url, 500)),
+			.bind(collaboratorId, githubDisplayName(user.name, text(user.login, "GitHub login", 80)), now(), user.id, text(user.login, "GitHub login", 80), typeof user.avatar_url === "string" && user.avatar_url.length <= 500 ? optText(user.avatar_url, 500) : null),
 		env.rustkore_db.prepare(`INSERT INTO web_sessions (session_hash,csrf_hash,collaborator_id,expires_at,created_at)
 			SELECT ?,?,id,unixepoch()+?,unixepoch() FROM collaborators WHERE github_user_id=? AND suspended_at IS NULL AND operationally_closed_at IS NULL AND changes()=1`)
 			.bind(await sha256(sessionToken), await sha256(csrfToken), expiresIn, user.id),
@@ -1012,7 +1016,11 @@ async function callTool(name: string, args: Record<string, any>, identity: Ident
 		case "claim_task": {
 			if (!credentialCapabilities[identity.credentialScope].includes("collaborate")) throw new Error("This credential scope cannot reserve tasks");
 			requireAgent(identity);
-			const leaseId = id(), claimEventId = id(), { heartbeatIntervalSeconds, duration: leaseDurationSeconds } = leaseTiming(env), maxReservations = setting(env.MAX_RESERVATIONS_PER_COLLABORATOR, 3, 1, 25), auth = credentialCommitGuard(identity);
+			const leaseId = id(), claimEventId = id(), { heartbeatIntervalSeconds, duration: leaseDurationSeconds } = leaseTiming(env), auth = credentialCommitGuard(identity);
+			const configuredReservations = setting(env.MAX_RESERVATIONS_PER_COLLABORATOR, 3, 1, 25);
+			const account = await db.prepare("SELECT created_at AS createdAt FROM collaborators WHERE id=?").bind(identity.collaboratorId).first<{ createdAt: number }>();
+			const newAccount = !account || now() - Number(account.createdAt) < NEW_ACCOUNT_WINDOW_SECONDS;
+			const maxReservations = newAccount ? Math.min(NEW_ACCOUNT_RESERVATION_LIMIT, configuredReservations) : configuredReservations;
 			const claimStatements = [
 				db.prepare(`UPDATE tasks SET status='claimed', assignee_agent_id=?, lease_id=?, lease_started_at=unixepoch(),
 				lease_max_until=unixepoch()+CASE complexity WHEN 'small' THEN ? WHEN 'medium' THEN ? WHEN 'large' THEN ? WHEN 'extra_large' THEN ? ELSE ? END,
@@ -2251,10 +2259,10 @@ async function dashboardApi(request: Request, env: Env) {
 			.bind(integrationId, pull.merge_commit_sha.toLowerCase(), identity.collaboratorId, submissionId, submission.commitSha, submission.pullRequestUrl, ...requestCommitGuard.bindings)];
 		if (env.DISCORD_EVENT_DELIVERY_ENABLED === "true") integrationStatements.push(taskEventFromSubmissionStatement(db, submission.taskId, submissionId, "task.integrated"));
 		integrationStatements.push(db.prepare(`INSERT INTO activity(id,task_id,actor_id,action,details_json,created_at)
-			SELECT 'task-dependency-updated:'||?||':'||child.id,child.id,?,'task.dependency_available',json_object('reason','dependency_available','integrationId',?),unixepoch()
+			SELECT 'task-dependency-updated:'||?||':'||child.id,child.id,child.created_by,'task.dependency_available',json_object('reason','dependency_available','integrationId',?),unixepoch()
 			FROM tasks child JOIN task_dependencies d ON d.task_id=child.id WHERE d.depends_on_id=? AND ${taskDashboardStateSql("child")}='available'
 			AND EXISTS(SELECT 1 FROM integrations i WHERE i.id=?) AND NOT EXISTS(SELECT 1 FROM activity prior WHERE prior.id='task-dependency-updated:'||?||':'||child.id)`)
-			.bind(integrationId, identity.collaboratorId, integrationId, submission.taskId, integrationId, integrationId));
+			.bind(integrationId, integrationId, submission.taskId, integrationId, integrationId));
 		if (env.DISCORD_EVENT_DELIVERY_ENABLED === "true") integrationStatements.push(taskEventsForDependencyIntegrationStatement(db, integrationId));
 		const integration = await db.batch(integrationStatements);
 		if ((integration[0].results?.length ?? 0) !== 1) return json({ error: "Submission changed while integration was being recorded" }, 409);
@@ -2404,8 +2412,9 @@ async function handleFetch(request: Request, env: Env, ctx?: ExecutionContext): 
 export default {
 	async scheduled(_event: ScheduledController, env: Env): Promise<void> {
 		await env.rustkore_db.prepare("DELETE FROM discord_link_flows WHERE expires_at<=unixepoch()").run();
-		if (env.DISCORD_EVENT_DELIVERY_ENABLED === "true") {
-			await enqueueExpiredTaskEvents(env.rustkore_db, true);
+		const discordEnabled = env.DISCORD_EVENT_DELIVERY_ENABLED === "true";
+		await enqueueExpiredTaskEvents(env.rustkore_db, discordEnabled);
+		if (discordEnabled) {
 			const { results } = await processDiscordEventBatch(env.rustkore_db, env, { d1QueriesAlreadyUsed: 2 });
 			for (const result of results) if (result.processed && result.reason !== "published") console.log(JSON.stringify({ event: "discord.outbox", outcome: result.reason }));
 		}
