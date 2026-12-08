@@ -62,9 +62,14 @@ function safeIssue(issue: PublicIssue, repository: Repository): Snapshot | null 
 	};
 }
 function safeRelease(release: PublicRelease, repository: Repository): Snapshot | null {
+	let releaseUrl: URL | null = null;
+	try { releaseUrl = new URL(release.html_url); } catch { /* A malformed upstream URL is not publishable. */ }
+	let decodedReleasePath = "";
+	try { decodedReleasePath = releaseUrl ? decodeURIComponent(releaseUrl.pathname) : ""; } catch { /* Reject malformed path escapes. */ }
 	if (release.draft === true || release.draft !== false || release.prerelease !== true && release.prerelease !== false
 		|| !Number.isSafeInteger(release.id) || release.id <= 0 || typeof release.tag_name !== "string" || !release.tag_name.trim()
-		|| typeof release.html_url !== "string" || !new RegExp(`^https://github\\.com/${repository.name}/releases/tag/[^/]+/?$`, "i").test(release.html_url)
+		|| !releaseUrl || releaseUrl.protocol !== "https:" || releaseUrl.hostname !== "github.com" || releaseUrl.username || releaseUrl.password
+		|| releaseUrl.search || releaseUrl.hash || decodedReleasePath !== `/${repository.name}/releases/tag/${release.tag_name}`
 		|| !release.published_at) return null;
 	const createdAt = parseEpoch(release.created_at), updatedAt = parseEpoch(release.updated_at), publishedAt = parseEpoch(release.published_at);
 	if (createdAt === null || updatedAt === null || publishedAt === null) return null;
@@ -153,13 +158,13 @@ async function snapshotStatements(db: Database, source: PollSource, snapshot: Sn
 	];
 }
 
-function cursorStatement(db: Database, source: PollSource, nextPage: number | null, scanSince: string) {
+function cursorStatement(db: Database, source: PollSource, nextPage: number | null, scanSince: string, scanStartedAt: string) {
 	if (nextPage === null) return db.prepare(`UPDATE discord_github_poll_sources SET watermark=?,scan_since=NULL,page=1,initialized=1,next_attempt_at=0,last_error_code=NULL,updated_at=unixepoch()
 		WHERE source_key=? AND page=? AND ((scan_since IS NULL AND ? IS NULL) OR scan_since=?)`)
-		.bind(iso(Math.floor(Date.now() / 1000)-300), source.source_key, source.page, source.scan_since, source.scan_since);
-	return db.prepare(`UPDATE discord_github_poll_sources SET scan_since=?,page=?,initialized=1,next_attempt_at=0,last_error_code=NULL,updated_at=unixepoch()
+		.bind(scanStartedAt, source.source_key, source.page, source.scan_since, source.scan_since);
+	return db.prepare(`UPDATE discord_github_poll_sources SET watermark=?,scan_since=?,page=?,initialized=1,next_attempt_at=0,last_error_code=NULL,updated_at=unixepoch()
 		WHERE source_key=? AND page=? AND ((scan_since IS NULL AND ? IS NULL) OR scan_since=?)`)
-	.bind(scanSince,nextPage, source.source_key, source.page, source.scan_since, source.scan_since);
+	.bind(scanStartedAt, scanSince, nextPage, source.source_key, source.page, source.scan_since, source.scan_since);
 }
 
 async function validateRepositories(env: GitHubEventEnv, usage: Usage, budget: number) {
@@ -189,7 +194,9 @@ export async function validatePublicGitHubEntity(env: GitHubEventEnv, entityType
 }
 
 async function readPage(db: Database, source: PollSource, env: GitHubEventEnv, usage: Usage, budget: number) {
-	const scanSince = source.scan_since ?? source.watermark ?? iso(source.activated_at);
+	const scanStartedAt = source.scan_since === null ? iso(Math.floor(Date.now() / 1000)) : source.watermark ?? iso(Math.floor(Date.now() / 1000));
+	const priorWatermark = parseEpoch(source.watermark) ?? source.activated_at;
+	const scanSince = source.scan_since ?? iso(Math.max(source.activated_at, priorWatermark - 300));
 	const repo = GITHUB_PUBLIC_REPOSITORIES.find((item) => item.id === source.repository_id);
 	if (!repo || repo.name !== source.repository_name) throw new Error("identity_mismatch");
 	let snapshots: Snapshot[], nextPage: number | null;
@@ -207,7 +214,7 @@ async function readPage(db: Database, source: PollSource, env: GitHubEventEnv, u
 		snapshots = value.flatMap((release) => { const safe = safeRelease(release, repo); return safe ? [safe] : []; });
 	}
 	const eventStatements = (await Promise.all(snapshots.map((snapshot) => snapshotStatements(db, source, snapshot, source.activated_at, crypto.randomUUID())))).flat();
-	await db.batch([...eventStatements, cursorStatement(db, source, nextPage, scanSince)]);
+	await db.batch([...eventStatements, cursorStatement(db, source, nextPage, scanSince, scanStartedAt)]);
 	return { fetched: snapshots.length, complete: nextPage === null };
 }
 

@@ -460,6 +460,7 @@ describe("M3.4 GitHub event schema and discovery", () => {
 			if (url.pathname.endsWith("/releases")) return apiResponse([
 				{ id: 77, name: "Old release", tag_name: "v0.1", body: releaseMode === "updated" ? "edited notes" : "notes", html_url: "https://github.com/RustKore/RustKore/releases/tag/v0.1", draft: false, prerelease: false, created_at: old, updated_at: releaseMode === "updated" ? current : old, published_at: old, assets: [] },
 				{ id: 78, name: "Draft release", tag_name: "v0.2", body: "draft", html_url: "https://github.com/RustKore/RustKore/releases/tag/v0.2", draft: true, prerelease: false, created_at: old, updated_at: old, published_at: null, assets: [] },
+				{ id: 79, name: "Slash-tag release", tag_name: "releases/v1.0", body: "notes", html_url: "https://github.com/RustKore/RustKore/releases/tag/releases/v1.0", draft: false, prerelease: true, created_at: old, updated_at: old, published_at: old, assets: [] },
 			]);
 			return apiResponse({}, 404);
 		} };
@@ -502,8 +503,61 @@ describe("M3.4 GitHub event schema and discovery", () => {
 		expect(reopen.reason).toBe("polled");
 		const rows = await db.prepare("SELECT e.entity_type AS type,o.destination_key AS destination,e.notification_required AS notify,e.operation FROM discord_event_outbox o JOIN discord_github_events e ON e.id=o.source_github_event_id ORDER BY e.entity_type,e.aggregate_revision").all<any>();
 		expect(rows.results.map((row) => [row.type,row.destination,row.notify,row.operation])).toEqual([["issue","issues",1,"closed"],["issue","issues",1,"reopened"],["release","releases",0,"edited"]]);
-		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM discord_github_entities WHERE entity_type='release'").first<any>()).count)).toBe(1);
+		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM discord_github_entities WHERE entity_type='release'").first<any>()).count)).toBe(2);
+		expect((await db.prepare("SELECT public_json FROM discord_github_entities WHERE entity_type='release' AND remote_id='79'").first<any>()).public_json).toContain("releases%2Fv1.0");
 		await db.batch([db.prepare("DELETE FROM discord_event_outbox WHERE entity_type IN ('issue','release')"), db.prepare("DELETE FROM discord_github_events"), db.prepare("DELETE FROM discord_github_entities"), db.prepare("DELETE FROM discord_github_poll_sources")]);
+	});
+
+	it("keeps the scan-start watermark across mutable offset pagination and re-reads displaced issues", async () => {
+		await db.batch([
+			db.prepare("DELETE FROM discord_event_outbox WHERE entity_type IN ('issue','release')"),
+			db.prepare("DELETE FROM discord_github_events"),
+			db.prepare("DELETE FROM discord_github_entities"),
+			db.prepare("DELETE FROM discord_github_poll_sources"),
+		]);
+		const scanStart = Math.floor(Date.now() / 1000), oldUpdatedAt = new Date((scanStart - 240) * 1000).toISOString();
+		await db.prepare("INSERT INTO discord_github_poll_sources(source_key,repository_id,repository_name,entity_type,activated_at,watermark,scan_since,page,initialized,next_attempt_at,updated_at) VALUES('1472554035:issue','1472554035','RustKore/RustKore','issue',?,?,NULL,1,1,0,?)")
+			.bind(scanStart - 1000, oldUpdatedAt, scanStart).run();
+		const issues = Array.from({ length: 41 }, (_, index) => ({
+			id: 900_000 + index + 1, number: index + 1, title: `Issue ${index + 1}`, body: "public body", state: "open",
+			html_url: `https://github.com/RustKore/RustKore/issues/${index + 1}`, repository_url: "https://api.github.com/repos/RustKore/RustKore",
+			created_at: oldUpdatedAt, updated_at: oldUpdatedAt, labels: [],
+		}));
+		let shiftedIssue = false, clockAdvanced = false;
+		const api = { async fetch(request: Request) {
+			const url = new URL(request.url);
+			if (url.pathname === "/repos/RustKore/RustKore") return new Response(JSON.stringify({ id: 1472554035, full_name: "RustKore/RustKore", private: false }));
+			if (url.pathname === "/repos/RustKore/RustKore-Dev") return new Response(JSON.stringify({ id: 1472413946, full_name: "RustKore/RustKore-Dev", private: false }));
+			if (url.pathname === "/repos/RustKore/RustKore/issues") {
+				const since = Date.parse(url.searchParams.get("since") ?? "");
+				const matching = issues.filter((issue) => Date.parse(issue.updated_at) >= since)
+					.sort((a, b) => Date.parse(a.updated_at) - Date.parse(b.updated_at) || a.number - b.number);
+				const page = Number(url.searchParams.get("page")), values = matching.slice((page - 1) * 20, page * 20);
+				if (page === 1 && !shiftedIssue) {
+					shiftedIssue = true;
+					issues[0].updated_at = new Date((scanStart + 360) * 1000).toISOString();
+				}
+				const headers: HeadersInit = page * 20 < matching.length ? { link: `<${new URL(`?per_page=20&page=${page + 1}&sort=updated&direction=asc&state=all&since=${encodeURIComponent(url.searchParams.get("since")!)}`, url).toString()}>; rel="next"` } : {};
+				return new Response(JSON.stringify(values), { headers });
+			}
+			if (url.pathname.endsWith("/issues") || url.pathname.endsWith("/releases")) return new Response("[]");
+			return new Response("{}", { status: 404 });
+		} };
+		const poll = () => discoverPublicGitHubEvents(db, { GITHUB_API_TOKEN: "fixture-token", github_api: api }, { restCalls: 0, d1Queries: 0 }, { restCallBudget: 48, d1QueryBudget: 50, wallDeadline: performance.now() + 10_000 });
+		try {
+			for (let page = 0; page < 3; page++) {
+				const result = await poll();
+				expect(result.results?.some((row) => row.source === "1472554035:issue" && row.complete === (page === 2))).toBe(true);
+				if (page === 0) { vi.setSystemTime(new Date((scanStart + 360) * 1000)); clockAdvanced = true; }
+			}
+			const completed = await db.prepare("SELECT watermark,scan_since,page FROM discord_github_poll_sources WHERE source_key='1472554035:issue'").first<any>();
+			expect(completed).toMatchObject({ watermark: new Date(scanStart * 1000).toISOString(), scan_since: null, page: 1 });
+			await poll();
+			expect(await db.prepare("SELECT 1 FROM discord_github_entities WHERE entity_type='issue' AND entity_id='1472554035:21'").first()).toBeTruthy();
+		} finally {
+			if (clockAdvanced) vi.useRealTimers();
+			await db.batch([db.prepare("DELETE FROM discord_event_outbox WHERE entity_type IN ('issue','release')"), db.prepare("DELETE FROM discord_github_events"), db.prepare("DELETE FROM discord_github_entities"), db.prepare("DELETE FROM discord_github_poll_sources")]);
+		}
 	});
 });
 
