@@ -142,22 +142,24 @@ export function taskCreatedOutboxStatement(db: Database, taskId: string) {
 		ORDER BY a.created_at DESC,a.id DESC LIMIT 1 ON CONFLICT(source_activity_id) DO NOTHING`).bind(taskId);
 }
 
-export async function enqueueExpiredTaskEvents(db: Database, enabled: boolean) {
-	if (!enabled) return 0;
-	const result = await db.batch([
-		db.prepare(`INSERT OR IGNORE INTO activity(id,task_id,actor_id,action,details_json,created_at)
+// Expired reservations are recorded in the platform history on every run, whether or not Discord
+// delivery is enabled; only the Discord outbox rows are gated on the delivery flag.
+const EXPIRED_RESERVATIONS_PER_RUN = 100;
+
+export async function enqueueExpiredTaskEvents(db: Database, discordEnabled: boolean) {
+	const recordActivity = db.prepare(`INSERT OR IGNORE INTO activity(id,task_id,actor_id,action,details_json,created_at)
 			SELECT 'lease-expired:'||t.lease_id,t.id,c.id,'reservation.expired',json_object('leaseId',t.lease_id),unixepoch()
 			FROM tasks t JOIN agents a ON a.id=t.assignee_agent_id JOIN collaborators c ON c.id=a.collaborator_id
 			WHERE t.status='claimed' AND t.lease_until<=unixepoch()
 			AND NOT EXISTS(SELECT 1 FROM activity x WHERE x.id='lease-expired:'||t.lease_id)
-			ORDER BY t.lease_until,t.id LIMIT 10`),
-		db.prepare(`INSERT INTO discord_event_outbox(id,source_activity_id,entity_type,entity_id,destination_key,aggregate_revision,notification_required,snapshot_completed,notification_completed,status,next_attempt_at,created_at,updated_at)
+			ORDER BY t.lease_until,t.id LIMIT ${EXPIRED_RESERVATIONS_PER_RUN}`);
+	const queueDelivery = db.prepare(`INSERT INTO discord_event_outbox(id,source_activity_id,entity_type,entity_id,destination_key,aggregate_revision,notification_required,snapshot_completed,notification_completed,status,next_attempt_at,created_at,updated_at)
 			SELECT a.id,a.id,'task',a.task_id,'tasks',COALESCE((SELECT MAX(q.aggregate_revision)+1 FROM discord_event_outbox q WHERE q.entity_type='task' AND q.entity_id=a.task_id AND q.destination_key='tasks'),1),0,0,1,'pending',unixepoch(),unixepoch(),unixepoch()
 			FROM activity a JOIN tasks t ON t.id=a.task_id AND t.status='claimed' AND t.lease_until<=unixepoch() AND a.id='lease-expired:'||t.lease_id
 			WHERE a.action='reservation.expired'
 			AND NOT EXISTS(SELECT 1 FROM discord_event_outbox q WHERE q.source_activity_id=a.id)
-			ON CONFLICT(source_activity_id) DO NOTHING`),
-	]);
+			ON CONFLICT(source_activity_id) DO NOTHING`);
+	const result = await db.batch(discordEnabled ? [recordActivity, queueDelivery] : [recordActivity]);
 	return result[0]?.meta.changes ?? 0;
 }
 
