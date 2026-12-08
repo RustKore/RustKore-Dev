@@ -27,6 +27,20 @@ This local command publishes the six versioned institutional messages in `conten
 
 Do not put the token in command arguments, shell history, source files, logs or a committed `.dev.vars` file. The publisher never prints request headers or API response bodies.
 
+## Task event delivery foundation (M3.1)
+
+The Worker has a separate, persistent task-event publisher. The `DISCORD_EVENT_DELIVERY_ENABLED` variable is `false` in the checked-in Wrangler configuration, and the Worker also fails closed when the variable is missing. While disabled, new task creations do not enqueue Discord deliveries and the scheduled handler does not call the Discord REST API. This feature does not change the M1 institutional publisher or M2 Discord OAuth linking.
+
+When enabled in a controlled environment, each successfully committed `task.created` event is inserted into `discord_event_outbox` in the same D1 batch as the task and its activity row. Only this event type and the existing allowlisted `general` text channel are supported. The message contains a generic notice, a public RustKore task link, and a stable reconciliation marker; it does not copy the task title, description, acceptance criteria, author, or other free text. Mentions are disabled. A successful delivery creates one public thread from the starter message and records its guild/channel/thread/message snowflakes as strings in `discord_entity_links`.
+
+The existing five-minute Cron processes at most one queue item per invocation, with a short per-request REST timeout and bounded attempts. The Worker validates bot identity, configured guild, channel ID/type and effective permissions before writing. Missing or mismatched values block delivery. HTTP 429 responses store `Retry-After` as the next-attempt time; the Worker does not sleep for rate limits. A timeout or uncertain write is reconciled against a stable marker or the thread derived from its starter message. If a unique result cannot be proven, the item is blocked for operator review; the Worker does not blindly create a second publication. Logs contain only a sanitized outcome code.
+
+An authenticated administrator can inspect bounded status metadata and a read-only dry-run candidate list at `GET /api/admin/discord/outbox`. The endpoint performs no Discord requests and does not mutate queue state. It omits content, bot tokens, and Discord response bodies. It is diagnostic only, not a production approval or activation workflow.
+
+To activate a future controlled environment, first verify effective Discord permissions in that environment, set `DISCORD_APPLICATION_ID` to the existing bot ID, configure `DISCORD_BOT_TOKEN` as a Worker secret (never a Wrangler variable), then explicitly set `DISCORD_EVENT_DELIVERY_ENABLED=true`. No channel IDs, scopes, OAuth settings, or Discord permissions are changed by this implementation. To deactivate, set the flag back to `false`; new task events will not be queued and scheduled deliveries stop. An HTTP request already in progress may finish. After reactivation, inspect pending, uncertain, and blocked rows before relying on scheduled delivery. For an uncertain item, verify the marker and linked thread in the configured channel; do not manually reset it to pending unless absence of the publication is established.
+
+No historical `activity` rows are backfilled. Task-to-publication associations, Discord snowflakes, and delivery state are part of the restricted subject inventory and remain subject to the existing manual privacy review. The D1 rows do not contain a copy of Discord messages; Discord controls its own message retention.
+
 ## Exact commands
 
 Run from the RustKore-DEV repository root:

@@ -11,10 +11,12 @@ export type DiscordClientOptions = {
 export class DiscordApiError extends Error {
 	public readonly status: number;
 	public readonly route: string;
-	constructor(status: number, route: string, message = `Discord API returned HTTP ${status}`) {
+	public readonly retryAfterMs?: number;
+	constructor(status: number, route: string, message = `Discord API returned HTTP ${status}`, retryAfterMs?: number) {
 		super(message);
 		this.status = status;
 		this.route = route;
+		this.retryAfterMs = retryAfterMs;
 		this.name = "DiscordApiError";
 	}
 }
@@ -45,7 +47,7 @@ async function rateLimitWaitMs(response: Response): Promise<number | undefined> 
 	}
 	if (seconds === undefined) return undefined;
 	const waitMs = seconds * 1000;
-	return Number.isFinite(waitMs) && waitMs <= 120_000 ? waitMs : undefined;
+	return Number.isFinite(waitMs) && Number.isSafeInteger(Math.ceil(waitMs / 1000)) ? waitMs : undefined;
 }
 
 export class DiscordClient {
@@ -73,7 +75,7 @@ export class DiscordClient {
 			try {
 				response = await this.fetcher(`${DISCORD_API_BASE}${route}`, {
 					method,
-					redirect: "error",
+					redirect: "manual",
 					signal: AbortSignal.timeout(this.timeoutMs),
 					headers: {
 						Authorization: `Bot ${this.options.token}`,
@@ -91,9 +93,9 @@ export class DiscordClient {
 			}
 
 			if (response.status === 429) {
-				if (attempt >= this.maxRetries) throw new DiscordApiError(429, safeRoute);
 				const retryMs = await rateLimitWaitMs(response);
-				if (retryMs === undefined) throw new DiscordApiError(429, safeRoute, "Discord rate limit has no valid Retry-After value within the 120-second automatic wait bound");
+				if (attempt >= this.maxRetries) throw new DiscordApiError(429, safeRoute, undefined, retryMs);
+				if (retryMs === undefined || retryMs > 120_000) throw new DiscordApiError(429, safeRoute, "Discord rate limit has no valid Retry-After value within the 120-second automatic wait bound", retryMs);
 				await this.sleep(retryMs);
 				attempt++;
 				continue;

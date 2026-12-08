@@ -1,4293 +1,6160 @@
-import { applyD1Migrations, env } from "cloudflare:test";
-import { beforeAll, describe, expect, it, vi } from "vitest";
-import worker from "../src/index";
-import { buildPrivacyInventory, inspectPrivacyQueryPlans, validatePrivacyCoverage } from "../src/privacy";
-import { applyPrivacyTreatment, buildPrivacyTreatmentPlan, validatePrivacyTreatmentCoverage, verifyPrivacyTreatment } from "../src/privacy-treatment";
-import initialMigration from "../migrations/0001_initial.sql?raw";
-import submissionIntegrityMigration from "../migrations/0002_submission_integrity.sql?raw";
-import githubDashboardMigration from "../migrations/0003_github_dashboard.sql?raw";
-import normalizedUniquenessMigration from "../migrations/0004_normalized_contribution_uniqueness.sql?raw";
-import activeTokenLimitMigration from "../migrations/0005_active_token_limit.sql?raw";
-import githubIdentityCredentialMigration from "../migrations/0006_github_identity_credentials.sql?raw";
-import dashboardEnhancementsMigration from "../migrations/0007_task_complexity_recognition.sql?raw";
-import publicHistoryIndexesMigration from "../migrations/0008_public_history_indexes.sql?raw";
-import activityTimelineIndexesMigration from "../migrations/0009_activity_timeline_indexes.sql?raw";
-import collaboratorPublicLoginIndexMigration from "../migrations/0010_collaborator_public_login_index.sql?raw";
-import featureRoadmapMigration from "../migrations/0011_feature_roadmap.sql?raw";
-import refinedRoadmapMigration from "../migrations/0012_feature_roadmap_refined_catalog.sql?raw";
-import releaseAcceptanceMigration from "../migrations/0013_release_acceptance_status.sql?raw";
-import organizationAuthorizationMigration from "../migrations/0014_github_organization_authorization.sql?raw";
-import reservationContributionIntegrityMigration from "../migrations/0015_reservation_contribution_integrity.sql?raw";
-import credentialLeaseSecurityMigration from "../migrations/0016_credential_lease_security.sql?raw";
-import architectureWorkspaceMigration from "../migrations/0017_architecture_workspace.sql?raw";
-import architectureDisplayOrderMigration from "../migrations/0018_architecture_display_order.sql?raw";
-import architectureProtocolContentMigration from "../migrations/0019_architecture_protocol_content.sql?raw";
-import architectureCommentVisibilityMigration from "../migrations/0020_architecture_comment_visibility.sql?raw";
-import architectureContextOwnershipMigration from "../migrations/0021_architecture_context_and_ownership.sql?raw";
-import architectureHistoryVisibilityMigration from "../migrations/0022_architecture_history_visibility.sql?raw";
-import discordIdentityLinkingMigration from "../migrations/0023_discord_identity_linking.sql?raw";
-import discordFlowLifecycleMigration from "../migrations/0024_discord_flow_lifecycle.sql?raw";
-import accountOperationalClosureMigration from "../migrations/0025_account_operational_closure.sql?raw";
-import privacyTreatmentSubjectIndexesMigration from "../migrations/0026_privacy_treatment_subject_indexes.sql?raw";
-import { hasPublicTranslation, translatePublicContent } from "../public/content-i18n.js";
-import roadmapCatalogFixture from "./fixtures/feature-roadmap-import.json";
-import roadmapMigrationReference from "./fixtures/feature-roadmap-migration-reference.json";
-import { createGitHubApiFixture } from "./fixtures/github-api";
-
-const db = (env as any).rustkore_db as D1Database;
-let githubHeadSha: string | null = null;
-let nextGithubId = 1000;
-const commitOwners = new Map<string, number>();
-const pullHeads = new Map<number, string>();
-const pullAuthors = new Map<number, number>();
-
-function expectSourceMatchedPublicTranslation(kind: string, id: string, field: string, source: unknown) {
-	if (Array.isArray(source)) {
-		if (!source.every(value => typeof value === "string")) return;
-		const translated = translatePublicContent(kind, id, field, source, "pt-BR") as string[];
-		expect(translated).toHaveLength(source.length);
-		source.forEach((value, index) => expect(hasPublicTranslation(kind, id, field, value, translated[index]), `${kind}.${id}.${field}[${index}]`).toBe(true));
-	} else if (typeof source === "string" && source.trim()) {
-		const translated = translatePublicContent(kind, id, field, source, "pt-BR") as string;
-		expect(hasPublicTranslation(kind, id, field, source, translated), `${kind}.${id}.${field}`).toBe(true);
-	}
-}
-let githubPullOverrides: Record<string, unknown> = {};
-let githubValidationOverride: { status: number; body: string; headers?: Record<string, string> } | null = null;
-const orgMemberships = new Map<string, "member" | "admin">();
-const organizationTeams = new Map<string, Set<string>>();
-const inheritedOrganizationTeams = new Map<string, Set<string>>();
-const pendingTeams = new Map<string, Set<string>>();
-const omitInheritedMembershipMetadata = new Set<string>();
-const teamMembershipStatusOverrides = new Map<string, number>();
-let organizationTeamsStatus = 200;
-let teamIdOverrides: Record<string, number> = {};
-let teamPrivacyOverrides: Record<string, string> = {};
-let teamParentOverrides: Record<string, unknown> = {};
-const omittedTeamMetadata = new Set<string>();
-const userIdsByLogin = new Map<string, number>([["test-admin", 99999], ["external-collaborator", 75000]]);
-let organizationRequestCount = 0;
-const runtimeEnv = { ...(env as any), API_RATE_LIMITER: undefined, GITHUB_REPOSITORY: "RustKore/RustKore", GITHUB_REPOSITORY_ID: "1472554035", GITHUB_API_TOKEN: "read-only-test-token", github_api: { async fetch(request: Request) {
- const url = new URL(request.url), parts = url.pathname.split("/"), value = parts.at(-1)!;
- if (githubValidationOverride && url.pathname.startsWith("/repos/")) return new Response(githubValidationOverride.body, { status: githubValidationOverride.status, headers: githubValidationOverride.headers });
- if (url.pathname.startsWith("/orgs/RustKore")) organizationRequestCount++;
- if (url.hostname === "github.com") return new Response(JSON.stringify({ access_token: "discarded-oauth-access-token" }), { status: 200 });
- if (url.pathname === "/user") return new Response(JSON.stringify({ id: 75000, login: "external-collaborator", name: "External Collaborator", avatar_url: "https://avatars.githubusercontent.com/u/75000" }), { status: 200 });
- if (url.pathname === "/orgs/RustKore") return new Response(JSON.stringify({ id: 361817169, login: "RustKore" }), { status: 200 });
- if (url.pathname === "/orgs/RustKore/teams") return new Response(JSON.stringify([
-  { id: teamIdOverrides.Maintainers ?? 20908865, name: "Maintainers", slug: "maintainers", ...(!omittedTeamMetadata.has("Maintainers:privacy") ? { privacy: teamPrivacyOverrides.Maintainers ?? "closed" } : {}), ...(!omittedTeamMetadata.has("Maintainers:parent") ? { parent: teamParentOverrides.Maintainers ?? null } : {}) },
-  { id: 8002, name: "Developers", slug: "developers", privacy: "closed", parent: null },
-  { id: teamIdOverrides["Release Managers"] ?? 20908882, name: "Release Managers", slug: "release-managers", ...(!omittedTeamMetadata.has("Release Managers:privacy") ? { privacy: teamPrivacyOverrides["Release Managers"] ?? "closed" } : {}), ...(!omittedTeamMetadata.has("Release Managers:parent") ? { parent: teamParentOverrides["Release Managers"] ?? null } : {}) },
-  { id: 987654, name: "Unrelated team", slug: "unrelated-team", privacy: "secret", parent: { id: 987653 } },
- ]), { status: organizationTeamsStatus });
- if (parts[1] === "orgs" && parts[2] === "RustKore" && parts[3] === "memberships") {
-  const login = decodeURIComponent(parts.at(-1)! ), role = orgMemberships.get(login);
-  if (!role) return new Response("{}", { status: 404 });
-  return new Response(JSON.stringify({ state: "active", role, user: { id: userIdsByLogin.get(login) ?? 0, login } }), { status: 200 });
- }
- if (parts[1] === "organizations" && parts[2] === "361817169" && parts[3] === "team") {
-  const teamId = Number(parts[4]), login = decodeURIComponent(parts.at(-1)! ), team = ([
-   { id: teamIdOverrides.Maintainers ?? 20908865, name: "Maintainers" },
-   { id: 8002, name: "Developers" },
-   { id: teamIdOverrides["Release Managers"] ?? 20908882, name: "Release Managers" },
-  ] as any[]).find(item => item.id === teamId);
-  if (parts[5] === "members") {
-   if (!team) return new Response("{}", { status: 404 });
-   if (teamMembershipStatusOverrides.has(team.name)) return new Response("{}", { status: teamMembershipStatusOverrides.get(team.name) });
-   const members = [...new Set([...organizationTeams.keys(), ...inheritedOrganizationTeams.keys()])].flatMap(memberLogin => {
-    const direct = organizationTeams.get(memberLogin)?.has(team.name) ?? false, inherited = inheritedOrganizationTeams.get(memberLogin)?.has(team.name) ?? false;
-    if (!direct && !inherited) return [];
-    return [{ id: userIdsByLogin.get(memberLogin) ?? 0, login: memberLogin, role: "member", ...(omitInheritedMembershipMetadata.has(`${memberLogin}:${team.name}`) ? {} : { inherited: !direct && inherited }) }];
-   });
-   const page = Number(url.searchParams.get("page") ?? 1), start = (page - 1) * 100;
-   return new Response(JSON.stringify(members.slice(start, start + 100)), { status: 200 });
-  }
-  if (team && teamMembershipStatusOverrides.has(team.name)) return new Response("{}", { status: teamMembershipStatusOverrides.get(team.name) });
-  if (!team || (!organizationTeams.get(login)?.has(team.name) && !inheritedOrganizationTeams.get(login)?.has(team.name) && !pendingTeams.get(login)?.has(team.name))) return new Response("{}", { status: 404 });
-  return new Response(JSON.stringify({ url: `https://api.github.com/teams/${teamId}/memberships/${login}`, role: "member", state: pendingTeams.get(login)?.has(team.name) ? "pending" : "active" }), { status: 200 });
- }
- if (url.pathname.includes("/pulls/")) return new Response(JSON.stringify({ user: { id: pullAuthors.get(Number(value)) ?? Number(value) }, base: { ref: "main", repo: { id: 1472554035, full_name: "RustKore/RustKore" } }, head: { sha: githubHeadSha ?? pullHeads.get(Number(value)) ?? "" }, merged: true, merge_commit_sha: "f".repeat(40), ...githubPullOverrides }), { status: 200 });
- return new Response(JSON.stringify({ sha: value, author: { id: commitOwners.get(value.toLowerCase()) ?? 1 } }), { status: 200 });
-} } };
-orgMemberships.set("test-admin", "admin");
-userIdsByLogin.set("test-admin", 99999);
-orgMemberships.set("external-collaborator", "admin");
-userIdsByLogin.set("external-collaborator", 75000);
-let adminToken = "";
-
-async function request(path: string, method: string, token?: string, body?: unknown) {
-	const mutating = ["POST", "PUT", "PATCH", "DELETE"].includes(method.toUpperCase());
-	return worker.fetch(new Request(`https://rustkore.test${path}`, {
-		method,
-		headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), ...(body !== undefined || mutating ? { "content-type": "application/json" } : {}) },
-		...(body ? { body: JSON.stringify(body) } : {}),
-	}), runtimeEnv as any);
-}
-async function json<T = any>(response: Response): Promise<T> { return response.json() as Promise<T>; }
-async function rpc(token: string, method: string, params: any = {}, requestId = 1, requestEnv: any = runtimeEnv, requestIp = "198.18.0.1") {
-	const response = await worker.fetch(new Request("https://rustkore.test/mcp", {
-		method: "POST", headers: { authorization: `Bearer ${token}`, accept: "application/json, text/event-stream", "content-type": "application/json", "mcp-protocol-version": "2025-11-25", "cf-connecting-ip": requestIp },
-		body: JSON.stringify({ jsonrpc: "2.0", id: requestId, method, params }),
-	}), requestEnv);
-	const body = await json<any>(response);
-	return { response, body, output: body.result?.structuredContent ?? body.result?.content?.[0]?.text };
-}
-async function tool(token: string, name: string, args: any = {}, requestId = 1, requestEnv: any = runtimeEnv, requestIp?: string) { return rpc(token, "tools/call", { name, arguments: args }, requestId, requestEnv, requestIp); }
-async function credential(name: string, role: "collaborator" | "reviewer", agentName?: string) {
-	const githubUserId = nextGithubId++, collaboratorId = crypto.randomUUID(), agentId = role === "collaborator" ? crypto.randomUUID() : null;
-	const tokenId = crypto.randomUUID(), token = `local-agent-token-${crypto.randomUUID()}`, digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token));
-	const tokenHash = [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, "0")).join("");
-	const githubLogin = name.toLowerCase().replaceAll(" ", "-");
- userIdsByLogin.set(githubLogin, githubUserId);
-	await db.batch([
-		db.prepare("INSERT INTO collaborators (id,name,created_at,github_user_id,github_login,reviewer_enabled) VALUES (?,?,unixepoch(),?,?,?)").bind(collaboratorId,name,githubUserId,githubLogin,role === "reviewer" ? 1 : 0),
-		...(agentId ? [db.prepare("INSERT INTO agents (id,collaborator_id,name,created_at) VALUES (?,?,?,unixepoch())").bind(agentId,collaboratorId,agentName ?? "test-agent")] : []),
-		db.prepare("INSERT INTO tokens (id,token_hash,role,credential_scope,collaborator_id,agent_id,created_at) VALUES (?,?,?,?,?,?,unixepoch())").bind(tokenId,tokenHash,role,role === "reviewer" ? "review" : "collaborate",collaboratorId,agentId),
-	]);
-	if (role === "reviewer") { orgMemberships.set(githubLogin, "member"); organizationTeams.set(githubLogin, new Set(["Maintainers"])); }
-	if (role === "collaborator") {
-		const commitSha = githubUserId.toString(16).padStart(40, "0"), pullNumber = githubUserId;
-		commitOwners.set(commitSha, githubUserId); pullHeads.set(pullNumber, commitSha);
-		return { token, tokenId, collaboratorId, agentId, githubUserId, commitSha, pullRequestUrl: `https://github.com/RustKore/RustKore/pull/${pullNumber}` };
-	}
-	return { token, tokenId, collaboratorId, githubUserId };
-}
-
-async function isolatedAdminCredential(name: string) {
-	const githubUserId = nextGithubId++, collaboratorId = crypto.randomUUID(), tokenId = crypto.randomUUID();
-	const githubLogin = `${name.toLowerCase().replaceAll(" ", "-")}-${crypto.randomUUID()}`;
-	const token = `local-admin-token-${crypto.randomUUID()}`;
-	const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token));
-	const tokenHash = [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, "0")).join("");
-	orgMemberships.set(githubLogin, "admin");
-	userIdsByLogin.set(githubLogin, githubUserId);
-	await db.batch([
-		db.prepare("INSERT INTO collaborators (id,name,created_at,github_user_id,github_login) VALUES (?,?,unixepoch(),?,?)").bind(collaboratorId, name, githubUserId, githubLogin),
-		db.prepare("INSERT INTO tokens (id,token_hash,role,credential_scope,collaborator_id,created_at) VALUES (?,?,?,?,?,unixepoch())").bind(tokenId, tokenHash, "admin", "admin", collaboratorId),
-	]);
-	return token;
-}
-
-async function createWebSession(collaboratorId: string) {
-	const session = `local-session-${crypto.randomUUID()}`, csrf = `local-csrf-${crypto.randomUUID()}`;
-	const digest = async (value: string) => {
-		const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
-		return [...new Uint8Array(bytes)].map(byte => byte.toString(16).padStart(2, "0")).join("");
-	};
-	await db.prepare("INSERT INTO web_sessions (session_hash,csrf_hash,collaborator_id,expires_at,created_at) VALUES (?,?,?,unixepoch()+3600,unixepoch())")
-		.bind(await digest(session), await digest(csrf), collaboratorId).run();
-	return { cookie: `rk_session=${session}; rk_csrf=${csrf}`, csrf };
-}
-async function webRequest(path: string, method: string, session: { cookie: string; csrf: string }, body?: unknown, requestEnv: any = runtimeEnv) {
-	const mutating = ["POST", "PUT", "PATCH", "DELETE"].includes(method.toUpperCase());
-	return worker.fetch(new Request(`https://rustkore.test${path}`, {
-		method, headers: { cookie: session.cookie, origin: "https://rustkore.test", "x-csrf-token": session.csrf, ...(body !== undefined || mutating ? { "content-type": "application/json" } : {}) },
-		...(body ? { body: JSON.stringify(body) } : {}),
-	}), requestEnv);
-}
-function responseSetCookies(response: Response) {
-	const headers = response.headers as Headers & { getSetCookie?: () => string[] };
-	const values = headers.getSetCookie?.();
-	return values?.length ? values : (headers.get("set-cookie") ?? "").split(/,\s*(?=[^;,]+=)/).filter(Boolean);
-}
-function discordFlowSetCookie(response: Response) {
-	const value = responseSetCookies(response).find(item => /^rk_discord_flow_[A-Za-z0-9_-]+=[^;]+/.test(item));
-	if (!value) throw new Error("Discord flow cookie was not set");
-	return value;
-}
-
-function expireSessionAtCommentWrite(database: D1Database, sessionHash: string): D1Database {
-	return new Proxy(database, { get(target, property) {
-		if (property === "prepare") return (sql: string) => {
-			const statement = target.prepare(sql);
-			if (!sql.includes("INSERT INTO architecture_comments")) return statement;
-			return new Proxy(statement, { get(boundStatement, method) {
-				if (method === "bind") return (...values: unknown[]) => {
-					const bound = boundStatement.bind(...values);
-					return new Proxy(bound, { get(inner, operation) {
-						if (operation === "run") return async (...args: unknown[]) => {
-							await database.prepare("UPDATE web_sessions SET expires_at=0 WHERE session_hash=?").bind(sessionHash).run();
-							return inner.run(...args);
-						};
-						const value = Reflect.get(inner, operation, inner);
-						return typeof value === "function" ? value.bind(inner) : value;
-					} });
-				};
-				const value = Reflect.get(boundStatement, method, boundStatement);
-				return typeof value === "function" ? value.bind(boundStatement) : value;
-			} });
-		};
-		const value = Reflect.get(target, property, target);
-		return typeof value === "function" ? value.bind(target) : value;
-	} });
-}
-
-function instrumentDatabase(database: D1Database, counts: { statements: number; reads?: number; writes?: number; sql?: Record<string, number> }, virtualClock?: { now: number }) {
-	const statementSql = new WeakMap<object, string>();
-	const note = (sql: string, method: string) => {
-		counts.statements++;
-		const verb = sql.trimStart().match(/^[A-Za-z]+/)?.[0]?.toUpperCase() ?? "UNKNOWN";
-		const mutation = /\b(INSERT|UPDATE|DELETE|REPLACE)\b/i.test(sql);
-		if (mutation) counts.writes = (counts.writes ?? 0) + 1;
-		else if (method === "first" || method === "all" || method === "raw" || verb === "SELECT" || verb === "WITH" || verb === "EXPLAIN") counts.reads = (counts.reads ?? 0) + 1;
-		else counts.writes = (counts.writes ?? 0) + 1;
-		if (counts.sql) { const key = `${method}:${verb}`; counts.sql[key] = (counts.sql[key] ?? 0) + 1; }
-	};
-	const wrapStatement = (statement: D1PreparedStatement, sql: string): D1PreparedStatement => {
-		const wrapped = new Proxy(statement, { get(target, property) {
-			if (property === "bind") return (...values: unknown[]) => wrapStatement(target.bind(...values), sql);
-			if (["first", "all", "run", "raw"].includes(String(property))) return (...args: unknown[]) => { note(sql, String(property)); return (target as any)[property](...args); };
-			const value = Reflect.get(target, property, target); return typeof value === "function" ? value.bind(target) : value;
-		} });
-		statementSql.set(wrapped, sql);
-		return wrapped;
-	};
-	return new Proxy(database, { get(target, property) {
-		if (property === "prepare") return (sql: string) => {
-			const effectiveSql = virtualClock ? sql.replace(/\bunixepoch\(\)/g, String(virtualClock.now)) : sql;
-			return wrapStatement(target.prepare(effectiveSql), effectiveSql);
-		};
-		if (property === "batch") return (statements: D1PreparedStatement[]) => {
-			for (const statement of statements) { const sql = statementSql.get(statement as object) ?? ""; note(sql, "batch"); }
-			return target.batch(statements);
-		};
-		const value = Reflect.get(target, property, target); return typeof value === "function" ? value.bind(target) : value;
-	} });
-}
-
-function migrationQueries(source: string) {
-	const queries: string[] = []; let pending = "", inTrigger = false;
-	for (const line of source.split(/\r?\n/)) {
-		if (/^\s*CREATE TRIGGER/i.test(line) && pending.split(/\r?\n/).every((part) => !part.trim() || part.trimStart().startsWith("--"))) inTrigger = true;
-		pending += `${line}\n`;
-		if ((inTrigger && /^\s*END;\s*$/.test(line)) || (!inTrigger && /;\s*$/.test(line))) { queries.push(pending.trim().replace(/;\s*$/, "")); pending = ""; inTrigger = false; }
-	}
-	if (pending.trim()) queries.push(pending.trim()); return queries;
-}
-async function addTask(title: string, priority = 50, dependencies?: string[], module = "General", token = adminToken) {
-	const response = await request("/admin/tasks", "POST", token, { title, description: `Work on ${title}`, acceptanceCriteria: "Implementation is reviewed", priority, dependencies, module });
-	if (response.status !== 201) throw new Error(`Task creation failed: ${await response.text()}`);
-	return json<any>(response);
-}
-async function insertActivity(actorId: string, action: string, details: Record<string, unknown>, taskId: string | null = null, createdAt = 2_000_000_000) {
-	const eventId = crypto.randomUUID();
-	await db.prepare("INSERT INTO activity (id,task_id,actor_id,action,details_json,created_at) VALUES (?,?,?,?,?,?)")
-		.bind(eventId, taskId, actorId, action, JSON.stringify(details), createdAt).run();
-	return eventId;
-}
-
-beforeAll(async () => {
-	await applyD1Migrations(db, [
-		{ name: "0001_initial.sql", queries: migrationQueries(initialMigration) },
-		{ name: "0002_submission_integrity.sql", queries: [submissionIntegrityMigration.trim()] },
-		{ name: "0003_github_dashboard.sql", queries: migrationQueries(githubDashboardMigration) },
-		{ name: "0004_normalized_contribution_uniqueness.sql", queries: migrationQueries(normalizedUniquenessMigration) },
-		{ name: "0005_active_token_limit.sql", queries: [activeTokenLimitMigration.trim()] },
-		{ name: "0006_github_identity_credentials.sql", queries: migrationQueries(githubIdentityCredentialMigration) },
-		{ name: "0007_task_complexity_recognition.sql", queries: migrationQueries(dashboardEnhancementsMigration) },
-		{ name: "0008_public_history_indexes.sql", queries: migrationQueries(publicHistoryIndexesMigration) },
-		{ name: "0009_activity_timeline_indexes.sql", queries: migrationQueries(activityTimelineIndexesMigration) },
-		{ name: "0010_collaborator_public_login_index.sql", queries: migrationQueries(collaboratorPublicLoginIndexMigration) },
-		{ name: "0011_feature_roadmap.sql", queries: migrationQueries(featureRoadmapMigration) },
-		{ name: "0012_feature_roadmap_refined_catalog.sql", queries: migrationQueries(refinedRoadmapMigration) },
-		{ name: "0013_release_acceptance_status.sql", queries: migrationQueries(releaseAcceptanceMigration) },
-		{ name: "0014_github_organization_authorization.sql", queries: migrationQueries(organizationAuthorizationMigration) },
-		{ name: "0015_reservation_contribution_integrity.sql", queries: migrationQueries(reservationContributionIntegrityMigration) },
-		{ name: "0016_credential_lease_security.sql", queries: migrationQueries(credentialLeaseSecurityMigration) },
-		{ name: "0017_architecture_workspace.sql", queries: migrationQueries(architectureWorkspaceMigration) },
-		{ name: "0018_architecture_display_order.sql", queries: migrationQueries(architectureDisplayOrderMigration) },
-		{ name: "0019_architecture_protocol_content.sql", queries: migrationQueries(architectureProtocolContentMigration) },
-		{ name: "0020_architecture_comment_visibility.sql", queries: migrationQueries(architectureCommentVisibilityMigration) },
-		{ name: "0021_architecture_context_and_ownership.sql", queries: migrationQueries(architectureContextOwnershipMigration) },
-	]);
-	const migrationSentinel = "synthetic-private-history-backfill-sentinel";
-	await db.batch([
-		db.prepare("INSERT INTO architecture_decisions(id,title,problem,status,visibility,revision,created_at,updated_at,published_at) VALUES('migration-history-public-fixture','Migration history fixture','Exercise visibility backfill','discussion','public',3,20,20,20)"),
-		db.prepare("INSERT INTO architecture_history(id,entity_type,entity_id,revision,operation,snapshot_json,created_at) VALUES('migration-history-private-event','decision','migration-history-public-fixture',1,'created_private_draft',?,20)").bind(JSON.stringify({ marker: migrationSentinel })),
-		db.prepare("INSERT INTO architecture_history(id,entity_type,entity_id,revision,operation,snapshot_json,created_at) VALUES('migration-history-published-event','decision','migration-history-public-fixture',2,'published','{}',20)"),
-		db.prepare("INSERT INTO architecture_history(id,entity_type,entity_id,revision,operation,snapshot_json,created_at) VALUES('migration-history-public-edit','decision','migration-history-public-fixture',3,'edited','{}',20)"),
-		db.prepare("INSERT INTO architecture_decisions(id,title,problem,status,visibility,revision,created_at,updated_at) VALUES('migration-history-private-fixture','Private migration fixture','Exercise private visibility backfill','draft','private',2,20,20)"),
-		db.prepare("INSERT INTO architecture_history(id,entity_type,entity_id,revision,operation,snapshot_json,created_at) VALUES('migration-history-private-draft-event','decision','migration-history-private-fixture',1,'created_private_draft',?,20)").bind(JSON.stringify({ marker: migrationSentinel })),
-	]);
-	await applyD1Migrations(db, [{ name: "0022_architecture_history_visibility.sql", queries: migrationQueries(architectureHistoryVisibilityMigration) }]);
-	const migratedVisibility = await db.prepare("SELECT id,visibility FROM architecture_history WHERE id LIKE 'migration-history-%' ORDER BY id").all<any>();
-	expect(migratedVisibility.results).toEqual([
-		{ id: "migration-history-private-draft-event", visibility: "private" },
-		{ id: "migration-history-private-event", visibility: "private" },
-		{ id: "migration-history-public-edit", visibility: "public" },
-		{ id: "migration-history-published-event", visibility: "public" },
-	]);
-	await db.batch([
-		db.prepare("DELETE FROM architecture_history WHERE id LIKE 'migration-history-%'"),
-		db.prepare("DELETE FROM architecture_decisions WHERE id IN ('migration-history-public-fixture','migration-history-private-fixture')"),
-	]);
-	await applyD1Migrations(db, [{ name: "0023_discord_identity_linking.sql", queries: migrationQueries(discordIdentityLinkingMigration) }]);
-	await applyD1Migrations(db, [{ name: "0024_discord_flow_lifecycle.sql", queries: migrationQueries(discordFlowLifecycleMigration) }]);
-	await applyD1Migrations(db, [{ name: "0025_account_operational_closure.sql", queries: migrationQueries(accountOperationalClosureMigration) }]);
-	await applyD1Migrations(db, [{ name: "0026_privacy_treatment_subject_indexes.sql", queries: migrationQueries(privacyTreatmentSubjectIndexesMigration) }]);
-	const collaboratorId = crypto.randomUUID(), tokenId = crypto.randomUUID();
-	adminToken = `local-admin-token-${crypto.randomUUID()}`;
-	const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(adminToken));
-	const tokenHash = [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, "0")).join("");
-	await db.batch([
-		db.prepare("INSERT INTO collaborators (id,name,created_at,github_user_id,github_login) VALUES (?,?,unixepoch(),?,?)").bind(collaboratorId, "Test Admin", 99999, "test-admin"),
-		db.prepare("INSERT INTO tokens (id,token_hash,role,credential_scope,collaborator_id,created_at) VALUES (?,?,?,?,?,unixepoch())").bind(tokenId, tokenHash, "admin", "admin", collaboratorId),
-	]);
-});
-
-describe("persistent architecture workspace", () => {
-	async function webMember(login: string, team: "Developers" | "Maintainers" = "Developers") {
-		const member = await credential(login, "collaborator", `${login}-agent`);
-		orgMemberships.set(login, "member"); organizationTeams.set(login, new Set([team]));
-		await db.prepare("UPDATE collaborators SET github_login=? WHERE id=?").bind(login, member.collaboratorId).run();
-		return { ...member, session: await createWebSession(member.collaboratorId) };
-	}
-	async function responseJson<T>(response: Response): Promise<T> { return response.json() as Promise<T>; }
-
-	it("serves the selected C4 baseline from D1 with the original public decision identifiers", async () => {
-		const model = await responseJson<any>(await request("/api/architecture/model", "GET"));
-		const decisions = await responseJson<any>(await request("/api/architecture/decisions", "GET"));
-		expect(model.elements).toHaveLength(20); expect(model.relationships).toHaveLength(30);
-		for (const element of model.elements) for (const field of ["name", "description", "responsibilities", "excludes", "contracts"]) expectSourceMatchedPublicTranslation("element", element.id, field, element[field]);
-		for (const relationship of model.relationships) for (const field of ["label", "meaning"]) expectSourceMatchedPublicTranslation("relationship", relationship.id, field, relationship[field]);
-		for (const decision of decisions.decisions) {
-			for (const field of ["title", "question", "motivation", "recommendation", "conclusion", "evidence"]) expectSourceMatchedPublicTranslation("decision", decision.id, field, decision[field]);
-			for (const alternative of decision.alternatives || []) for (const field of ["name", "advantages", "disadvantages", "tradeoffs"]) expectSourceMatchedPublicTranslation("alternative", alternative.id, field, alternative[field]);
-		}
-		expect(model.elements.find((element: any) => element.id === "cli-container")).toMatchObject({ name: "RustKore Headless Application", type: "container", definitionState: "proposed", implementationState: "not implemented" });
-		expect(model.elements.find((element: any) => element.id === "cli-presentation")).toMatchObject({ name: "CLI / Presentation", parentId: "cli-container", level: "C3" });
-		expect(model.elements.find((element: any) => element.id === "transport-protocol")).toMatchObject({ name: "Transport", parentId: "cli-container" });
-		expect(model.elements.find((element: any) => element.id === "protocol")).toMatchObject({ name: "Protocol", parentId: "cli-container", definitionState: "proposed", implementationState: "not implemented" });
-		expect(model.elements.some((element: any) => ["runtime-container", "resource-store", "observability-output"].includes(element.id))).toBe(false);
-		const communicationOrder = model.elements.filter((element: any) => ["session-gateway", "transport-protocol", "protocol", "world-state"].includes(element.id)).sort((a: any, b: any) => a.displayOrder - b.displayOrder).map((element: any) => element.id);
-		expect(communicationOrder).toEqual(["session-gateway", "transport-protocol", "protocol", "world-state"]);
-		expect(model.elements.filter((element: any) => element.level === "C3")).toHaveLength(15);
-		expect(model.relationships.find((relationship: any) => relationship.id === "runtime-transport")).toMatchObject({ fromId: "session-runtime", toId: "transport-protocol", kind: "contract" });
-		expect(model.relationships.find((relationship: any) => relationship.id === "runtime-protocol")).toMatchObject({ fromId: "session-runtime", toId: "protocol", kind: "contract" });
-		expect(model.relationships.find((relationship: any) => relationship.id === "transport-state")).toMatchObject({ fromId: "protocol", toId: "world-state", kind: "operational" });
-		expect(model.relationships.find((relationship: any) => relationship.id === "transport-protocol-inbound")).toMatchObject({ fromId: "transport-protocol", toId: "protocol" });
-		expect(model.relationships.find((relationship: any) => relationship.id === "protocol-transport-outbound")).toMatchObject({ fromId: "protocol", toId: "transport-protocol" });
-		expect(model.relationships.find((relationship: any) => relationship.id === "navigation-execution")).toMatchObject({ fromId: "scheduler", toId: "navigation" });
-		expect(model.relationships.find((relationship: any) => relationship.id === "navigation-progress")).toMatchObject({ fromId: "navigation", toId: "scheduler" });
-		for (const relationship of model.relationships) { expect(model.elements.some((element: any) => element.id === relationship.fromId)).toBe(true); expect(model.elements.some((element: any) => element.id === relationship.toId)).toBe(true); }
-		expect(decisions.decisions.map((decision: any) => decision.id)).toEqual(["D04","D06","D07","D14","D49","D50","D51","D52","D53","D54","D55","D56"]);
-		expect(decisions.decisions.find((decision: any) => decision.id === "D04").alternatives.map((alternative: any) => alternative.name)).toEqual(["Fixed tick","Pure events","Hybrid"]);
-	});
-
-	it("creates and preserves private proposals without exposing their content or links", async () => {
-		const author = await webMember("architecture-private-author"), reviewer = await webMember("architecture-private-reviewer", "Maintainers"), other = await webMember("architecture-private-other");
-		const marker = "synthetic-private-proposal-sentinel-7f4c";
-		const publicBefore = await responseJson<any>(await request("/api/architecture/decisions", "GET"));
-		expect(publicBefore.decisions).toHaveLength(12);
-		const firstBody = { title: `Synthetic proposal ${marker}`, class: "C", problem: `Synthetic question ${marker}`, motivation: "Synthetic test content", recommendation: `Synthetic recommendation ${marker}`, evidence: [`Synthetic evidence ${marker}`], visibility: "private", elementIds: ["protocol"], alternatives: [{ title: "Synthetic alternative", advantages: ["Synthetic advantage"], disadvantages: ["Synthetic disadvantage"], tradeoffs: ["Synthetic trade-off"] }] };
-		const noSession = await request("/api/architecture/decisions", "POST", undefined, firstBody); expect(noSession.status).toBe(403);
-		const invalidVisibility = await webRequest("/api/architecture/decisions", "POST", author.session, { title: "Invalid visibility", problem: "Must not become public", visibility: "secret" }); expect(invalidVisibility.status).toBe(400);
-		const firstResponse = await webRequest("/api/architecture/decisions", "POST", author.session, firstBody); expect(firstResponse.status).toBe(201);
-		const first = await responseJson<any>(firstResponse);
-		const secondResponse = await webRequest("/api/architecture/decisions", "POST", author.session, { title: "Second synthetic private proposal", problem: "Synthetic linked question" }); expect(secondResponse.status).toBe(201);
-		const second = await responseJson<any>(secondResponse);
-		await db.prepare("INSERT INTO architecture_decision_links(decision_id,related_decision_id,relation) VALUES(?,?,'related')").bind(first.id, second.id).run();
-		const detailBefore = await responseJson<any>(await webRequest(`/api/architecture/decisions/${first.id}`, "GET", author.session));
-		expect(detailBefore.decision.visibility).toBe("private"); expect(detailBefore.decision.status).toBe("draft");
-		expect(detailBefore.decision.elementIds).toContain("protocol"); expect(detailBefore.decision.related.map((link: any) => link.id)).toContain(second.id);
-		expect(detailBefore.decision.evidence).toContain(`Synthetic evidence ${marker}`);
-		const privateComment = `Synthetic private comment ${marker}`;
-		expect((await webRequest(`/api/architecture/decisions/${first.id}/comments`, "POST", author.session, { body: privateComment })).status).toBe(201);
-		const reviewerView = await responseJson<any>(await webRequest(`/api/architecture/decisions/${first.id}`, "GET", reviewer.session));
-		expect(reviewerView.decision.comments.map((comment: any) => comment.body)).toContain(privateComment);
-		const privateHistory = await responseJson<any>(await webRequest(`/api/architecture/decisions/${first.id}/history`, "GET", author.session));
-		expect(JSON.stringify(privateHistory)).toContain(marker);
-		expect((await webRequest(`/api/architecture/decisions/${first.id}`, "GET", other.session)).status).toBe(404);
-		const publicList = await responseJson<any>(await request("/api/architecture/decisions", "GET"));
-		const publicModel = await responseJson<any>(await request("/api/architecture/model", "GET"));
-		expect(publicList.decisions).toHaveLength(12); expect(JSON.stringify(publicList)).not.toContain(marker); expect(JSON.stringify(publicList)).not.toContain(first.id); expect(JSON.stringify(publicList)).not.toContain(second.id);
-		expect(JSON.stringify(publicModel)).not.toContain(marker); expect(JSON.stringify(publicModel)).not.toContain(first.id); expect(JSON.stringify(publicModel)).not.toContain(second.id);
-		expect((await request(`/api/architecture/decisions/${first.id}`, "GET")).status).toBe(404);
-		expect((await request(`/api/architecture/decisions/${first.id}/history`, "GET")).status).toBe(404);
-
-		const redacted = await webRequest(`/api/architecture/decisions/${first.id}`, "PATCH", author.session, { expectedRevision: reviewerView.decision.revision, title: "Synthetic proposal after review", problem: "Synthetic question without private marker", recommendation: "Synthetic recommendation without private marker", evidence: ["Synthetic evidence without private marker"] }); expect(redacted.status).toBe(200);
-		const beforePublish = await responseJson<any>(await webRequest(`/api/architecture/decisions/${first.id}`, "GET", author.session));
-		const published = await webRequest(`/api/architecture/decisions/${first.id}`, "PATCH", author.session, { expectedRevision: beforePublish.decision.revision, status: "discussion" }); expect(published.status).toBe(200);
-		const publicDetail = await responseJson<any>(await request(`/api/architecture/decisions/${first.id}`, "GET"));
-		expect(publicDetail.decision.visibility).toBe("public"); expect(publicDetail.decision.status).toBe("discussion");
-		expect(publicDetail.decision.related).toEqual([]); expect(publicDetail.decision.comments).toEqual([]);
-		expect(JSON.stringify(publicDetail)).not.toContain(privateComment); expect(JSON.stringify(publicDetail)).not.toContain(marker);
-		const publicHistory = await responseJson<any>(await request(`/api/architecture/decisions/${first.id}/history`, "GET"));
-		expect(JSON.stringify(publicHistory)).not.toContain(marker); expect(publicHistory.history.map((event: any) => event.operation)).toEqual(["published"]);
-		const authorHistoryAfterPublish = await responseJson<any>(await webRequest(`/api/architecture/decisions/${first.id}/history`, "GET", author.session));
-		const reviewerHistoryAfterPublish = await responseJson<any>(await webRequest(`/api/architecture/decisions/${first.id}/history`, "GET", reviewer.session));
-		expect(JSON.stringify(authorHistoryAfterPublish)).toContain(marker); expect(JSON.stringify(reviewerHistoryAfterPublish)).toContain(marker);
-		const unauthorizedEdit = await webRequest(`/api/architecture/decisions/${first.id}`, "PATCH", other.session, { expectedRevision: publicDetail.decision.revision, title: "Unauthorized replacement" });
-		expect(unauthorizedEdit.status).toBe(403);
-		const publicAfter = await responseJson<any>(await request("/api/architecture/decisions", "GET"));
-		const publicModelAfter = await responseJson<any>(await request("/api/architecture/model", "GET"));
-		expect(JSON.stringify(publicAfter)).not.toContain(marker); expect(JSON.stringify(publicModelAfter)).not.toContain(marker); expect(publicAfter.decisions).toHaveLength(13); expect(publicAfter.decisions.find((decision: any) => decision.id === first.id).commentCount).toBe(0);
-		expect(publicAfter.decisions.some((decision: any) => decision.id === second.id)).toBe(false);
-		const stillPrivate = await responseJson<any>(await webRequest(`/api/architecture/decisions/${second.id}`, "GET", author.session));
-		expect(stillPrivate.decision.visibility).toBe("private"); expect(stillPrivate.decision.status).toBe("draft");
-	});
-
-	it("does not leave history behind when proposal creation is rejected", async () => {
-		const author = await webMember("architecture-rejected-create-author");
-		await db.prepare("CREATE TABLE architecture_rejected_create_capture(id TEXT PRIMARY KEY)").run();
-		await db.prepare("CREATE TRIGGER reject_synthetic_architecture_creation BEFORE INSERT ON architecture_decisions WHEN NEW.title='Synthetic rejected creation' BEGIN INSERT INTO architecture_rejected_create_capture(id) VALUES(NEW.id); SELECT RAISE(IGNORE); END").run();
-		const rejected = await webRequest("/api/architecture/decisions", "POST", author.session, { title: "Synthetic rejected creation", problem: "Rejected before decision insertion", alternatives: [{ title: "Must not leave history" }] });
-		await db.prepare("DROP TRIGGER reject_synthetic_architecture_creation").run();
-		const attempted = await db.prepare("SELECT id FROM architecture_rejected_create_capture").first<any>();
-		expect(rejected.status).toBe(409);
-		expect(attempted?.id).toMatch(/^decision-/);
-		expect(await db.prepare("SELECT id FROM architecture_decisions WHERE id=?").bind(attempted.id).first<any>()).toBeNull();
-		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_history WHERE entity_type='decision' AND entity_id=?").bind(attempted.id).first<any>()).count)).toBe(0);
-		await db.prepare("DROP TABLE architecture_rejected_create_capture").run();
-	});
-
-	it("rechecks the active session at the comment write", async () => {
-		const author = await webMember("architecture-comment-expiry-author");
-		const created = await responseJson<any>(await webRequest("/api/architecture/decisions", "POST", author.session, { title: "Synthetic comment expiry", problem: "Check the session at insert time", visibility: "public" }));
-		const session = await db.prepare("SELECT session_hash AS sessionHash FROM web_sessions WHERE collaborator_id=? ORDER BY created_at DESC LIMIT 1").bind(author.collaboratorId).first<any>();
-		const expiringEnv = { ...runtimeEnv, rustkore_db: expireSessionAtCommentWrite(db, session.sessionHash) };
-		const rejected = await webRequest(`/api/architecture/decisions/${created.id}/comments`, "POST", author.session, { body: "This comment must not be written." }, expiringEnv);
-		expect(rejected.status).toBe(409);
-		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_comments WHERE decision_id=?").bind(created.id).first<any>()).count)).toBe(0);
-		expect(Number((await db.prepare("SELECT expires_at FROM web_sessions WHERE session_hash=?").bind(session.sessionHash).first<any>()).expires_at)).toBe(0);
-	});
-
-	it("returns conflicts when decision edits or review outcomes do not mutate or record history", async () => {
-		const author = await webMember("architecture-noop-author"), reviewer = await webMember("architecture-noop-reviewer", "Maintainers");
-		const created = await responseJson<any>(await webRequest("/api/architecture/decisions", "POST", author.session, { title: "Synthetic ignored mutation", problem: "A no-op must not look successful", visibility: "public", alternatives: [{ title: "Synthetic option" }] }));
-		const path = `/api/architecture/decisions/${created.id}`;
-		const initial = await responseJson<any>(await webRequest(path, "GET", author.session));
-		const historyCount = async () => Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_history WHERE entity_type='decision' AND entity_id=?").bind(created.id).first<any>()).count);
-		const initialHistory = await historyCount();
-		const escapedId = created.id.replaceAll("'", "''");
-		await db.prepare(`CREATE TRIGGER ignore_synthetic_architecture_edit BEFORE UPDATE ON architecture_decisions WHEN OLD.id='${escapedId}' AND NEW.title='Synthetic ignored edit' BEGIN SELECT RAISE(IGNORE); END`).run();
-		const edit = await webRequest(path, "PATCH", author.session, { expectedRevision: initial.decision.revision, title: "Synthetic ignored edit" });
-		await db.prepare("DROP TRIGGER ignore_synthetic_architecture_edit").run();
-		expect(edit.status).toBe(409);
-		const afterEdit = await responseJson<any>(await webRequest(path, "GET", author.session));
-		expect(afterEdit.decision.title).toBe(initial.decision.title);
-		expect(afterEdit.decision.revision).toBe(initial.decision.revision);
-		expect(await historyCount()).toBe(initialHistory);
-
-		await db.prepare(`CREATE TRIGGER ignore_synthetic_architecture_resolution BEFORE UPDATE ON architecture_decisions WHEN OLD.id='${escapedId}' AND NEW.status='deferred' BEGIN SELECT RAISE(IGNORE); END`).run();
-		const resolution = await webRequest(path + "/resolve", "POST", reviewer.session, { expectedRevision: initial.decision.revision, status: "deferred", conclusion: "Synthetic deferred outcome." });
-		await db.prepare("DROP TRIGGER ignore_synthetic_architecture_resolution").run();
-		expect(resolution.status).toBe(409);
-		const afterResolution = await responseJson<any>(await webRequest(path, "GET", author.session));
-		expect(afterResolution.decision.workflowStatus).toBe("discussion");
-		expect(afterResolution.decision.revision).toBe(initial.decision.revision);
-		expect(await historyCount()).toBe(initialHistory);
-	});
-
-	it("rolls back an alternative and its revision when authorization expires inside the atomic write", async () => {
-		const author = await webMember("architecture-alternative-expiry");
-		const created = await responseJson<any>(await webRequest("/api/architecture/decisions", "POST", author.session, { title: "Synthetic expiring proposal", problem: "Keep alternative writes atomic", visibility: "public", alternatives: [{ title: "Existing option" }] }));
-		const path = "/api/architecture/decisions/" + created.id;
-		const decision = await responseJson<any>(await webRequest(path, "GET", author.session));
-		const session = await db.prepare("SELECT session_hash AS sessionHash FROM web_sessions WHERE collaborator_id=? ORDER BY created_at DESC LIMIT 1").bind(author.collaboratorId).first<any>();
-		const countBefore = Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_alternatives WHERE decision_id=?").bind(created.id).first<any>()).count);
-		const historyBefore = Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_history WHERE entity_type='decision' AND entity_id=?").bind(created.id).first<any>()).count);
-		const triggerSql = "CREATE TRIGGER expire_architecture_alternative_session AFTER UPDATE OF revision ON architecture_decisions WHEN OLD.id='" + created.id + "' BEGIN UPDATE web_sessions SET expires_at=0 WHERE session_hash='" + session.sessionHash + "'; END";
-		await db.prepare(triggerSql).run();
-		const failed = await webRequest(path + "/alternatives", "POST", author.session, { expectedRevision: decision.decision.revision, title: "Must roll back" });
-		await db.prepare("DROP TRIGGER expire_architecture_alternative_session").run();
-		expect(failed.status).toBe(409);
-		const after = await responseJson<any>(await webRequest(path, "GET", author.session));
-		expect(after.decision.revision).toBe(decision.decision.revision);
-		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_alternatives WHERE decision_id=?").bind(created.id).first<any>()).count)).toBe(countBefore);
-		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_history WHERE entity_type='decision' AND entity_id=?").bind(created.id).first<any>()).count)).toBe(historyBefore);
-	});
-
-	it("discusses, approves a frozen change, applies it once, and creates an existing-catalog task atomically", async () => {
-		const contributor=await webMember("architecture-proposer"),discussant=await webMember("architecture-discussant"),maintainer=await webMember("architecture-reviewer","Maintainers");
-		const created=await responseJson<any>(await webRequest("/api/architecture/decisions","POST",contributor.session,{title:"Scheduler evaluation fixture",problem:"Choose an evaluation model",motivation:"Synthetic local validation",alternatives:[{title:"Hybrid",advantages:["Bounded work"],disadvantages:["More policy"],tradeoffs:["Timers plus events"]}],elementIds:["scheduler"]}));
-		const detailBefore=await responseJson<any>(await webRequest(`/api/architecture/decisions/${created.id}`,"GET",contributor.session));
-		await webRequest(`/api/architecture/decisions/${created.id}/comments`,"POST",contributor.session,{body:"We need burst and idle measurements."});
-		const publication=await webRequest(`/api/architecture/decisions/${created.id}`,"PATCH",contributor.session,{expectedRevision:detailBefore.decision.revision,status:"discussion"});expect(publication.status).toBe(200);
-		const beforeAlternative=await responseJson<any>(await webRequest(`/api/architecture/decisions/${created.id}`,"GET",contributor.session));
-		const historyBeforeAlternative=await db.prepare("SELECT COUNT(*) AS count FROM architecture_history WHERE entity_type='decision' AND entity_id=?").bind(created.id).first<any>();
-		const addAlternative=await webRequest(`/api/architecture/decisions/${created.id}/alternatives`,"POST",discussant.session,{expectedRevision:beforeAlternative.decision.revision,title:"Fixed tick",advantages:["Predictable cadence"]});
-		expect(addAlternative.status).toBe(201);
-		const addedAlternative=await responseJson<any>(addAlternative);
-		expect(addedAlternative.revision).toBe(beforeAlternative.decision.revision+1);
-		const afterAlternative=await responseJson<any>(await webRequest(`/api/architecture/decisions/${created.id}`,"GET",contributor.session));
-		expect(afterAlternative.decision.revision).toBe(addedAlternative.revision);
-		expect(afterAlternative.decision.alternatives.some((entry:any)=>entry.id===addedAlternative.id&&entry.name==="Fixed tick")).toBe(true);
-		const historyAfterAlternative=await db.prepare("SELECT COUNT(*) AS count,MAX(actor_id) AS actorId FROM architecture_history WHERE entity_type='decision' AND entity_id=? AND operation='alternative_added'").bind(created.id).first<any>();
-		expect(Number(historyAfterAlternative.count)).toBe(1);expect(historyAfterAlternative.actorId).toBe(discussant.collaboratorId);
-		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_history WHERE entity_type='decision' AND entity_id=?").bind(created.id).first<any>()).count)).toBe(Number(historyBeforeAlternative.count)+1);
-		const detail=await responseJson<any>(await webRequest(`/api/architecture/decisions/${created.id}`,"GET",maintainer.session));
-		const alternative=detail.decision.alternatives.find((entry:any)=>entry.name==="Hybrid");
-		const denied=await webRequest(`/api/architecture/decisions/${created.id}/approve`,"POST",contributor.session,{expectedRevision:detail.decision.revision,alternativeId:alternative.id,conclusion:"Not authorized",changes:{elements:[],relationships:[]}});expect(denied.status).toBe(403);
-		const approval=await webRequest(`/api/architecture/decisions/${created.id}/approve`,"POST",maintainer.session,{expectedRevision:detail.decision.revision,alternativeId:alternative.id,conclusion:"Select the hybrid approach for this synthetic test.",changes:{elements:[{op:"add",element:{id:"architecture-test-component",name:"Architecture test component",type:"component",parentId:"cli-container",description:"Synthetic local test component",responsibilities:["Exercise the architecture change flow."],boundaries:["Not production architecture."]}}],relationships:[{op:"add",relationship:{id:"architecture-test-relation",sourceId:"scheduler",targetId:"architecture-test-component",kind:"structural",purpose:"Coordinates test behavior",meaning:"The scheduler delegates bounded work."}}]}});expect(approval.status, await approval.clone().text()).toBe(200);
-		const approved=await responseJson<any>(await webRequest(`/api/architecture/decisions/${created.id}`,"GET",maintainer.session));expect(approved.decision.workflowStatus).toBe("approved");expect(approved.decision.frozen_snapshot_json).toContain("Select the hybrid approach");
-		const applied=await webRequest(`/api/architecture/decisions/${created.id}/apply`,"POST",maintainer.session,{expectedModelRevision:approved.decision.expectedModelRevision});expect(applied.status).toBe(200);
-		expect((await webRequest(`/api/architecture/decisions/${created.id}/apply`,"POST",maintainer.session,{expectedModelRevision:approved.decision.expectedModelRevision})).status).toBe(409);
-		const model=await responseJson<any>(await request("/api/architecture/model","GET"));expect(model.elements.some((entry:any)=>entry.id==="architecture-test-component")).toBe(true);expect(model.relationships.some((entry:any)=>entry.id==="architecture-test-relation")).toBe(true);
-		const task=await webRequest(`/api/architecture/decisions/${created.id}/task`,"POST",maintainer.session,{title:"Implement the tested scheduler choice",description:"Synthetic local task",acceptanceCriteria:"Reviewed evidence is linked"});expect(task.status).toBe(201);
-		expect((await webRequest(`/api/architecture/decisions/${created.id}/task`,"POST",maintainer.session,{title:"Duplicate",description:"Should not create",acceptanceCriteria:"No duplicate"})).status).toBe(409);
-		const history=await responseJson<any>(await webRequest(`/api/architecture/decisions/${created.id}/history`,"GET",maintainer.session));expect(history.history.some((event:any)=>event.operation==="approved")).toBe(true);
-	});
-
-	it("validates approved change sets and rolls back when an operation affects zero rows", async () => {
-		const contributor = await webMember("architecture-change-set-author"), maintainer = await webMember("architecture-change-set-reviewer", "Maintainers");
-		const approveChanges = async (title: string, changes: any, expectedStatus = 200) => {
-			const created = await responseJson<any>(await webRequest("/api/architecture/decisions", "POST", contributor.session, { title, problem: "Validate a synthetic approved change set", visibility: "public", alternatives: [{ title: "Validated option" }] }));
-			const path = "/api/architecture/decisions/" + created.id, detail = await responseJson<any>(await webRequest(path, "GET", contributor.session));
-			const approval = await webRequest(path + "/approve", "POST", maintainer.session, { expectedRevision: detail.decision.revision, alternativeId: detail.decision.alternatives[0].id, conclusion: "Approved for local validation only.", changes });
-			expect(approval.status).toBe(expectedStatus);
-			return { path, detail: await responseJson<any>(await webRequest(path, "GET", maintainer.session)) };
-		};
-		const scheduler = await db.prepare("SELECT revision FROM architecture_elements WHERE id='scheduler'").first<any>();
-		const navigation = await db.prepare("SELECT revision FROM architecture_elements WHERE id='navigation'").first<any>();
-		const navigationRelations = await db.prepare("SELECT id,revision FROM architecture_relationships WHERE archived_at IS NULL AND (source_id='navigation' OR target_id='navigation')").all<any>();
-		const invalidSets = [
-			{ name: "missing parent", changes: { elements: [{ op: "add", element: { id: "architecture-missing-parent", name: "Missing parent", type: "component" } }], relationships: [] } },
-			{ name: "wrong hierarchy", changes: { elements: [{ op: "add", element: { id: "architecture-wrong-parent", name: "Wrong parent", type: "container", parentId: "scheduler" } }], relationships: [] } },
-			{ name: "ignored field", changes: { elements: [{ op: "update", id: "scheduler", revision: scheduler.revision, patch: { parentId: "cli-container" } }], relationships: [] } },
-			{ name: "repeated entity operation", changes: { elements: [{ op: "update", id: "scheduler", revision: scheduler.revision, patch: { name: "First change" } }, { op: "update", id: "scheduler", revision: scheduler.revision, patch: { description: "Second change" } }], relationships: [] } },
-			{ name: "relationship to archived endpoint", changes: { elements: [{ op: "archive", id: "navigation", revision: navigation.revision }], relationships: [...navigationRelations.results.map((entry: any) => ({ op: "archive", id: entry.id, revision: entry.revision })), { op: "add", relationship: { id: "architecture-to-archived-endpoint", sourceId: "scheduler", targetId: "navigation", kind: "dependency", purpose: "Invalid resulting-model endpoint" } }] } },
-		];
-		for (const entry of invalidSets) {
-			const rejected = await approveChanges("Synthetic validation: " + entry.name, entry.changes, 400);
-			expect(rejected.detail.decision.workflowStatus).toBe("discussion");
-			expect(await db.prepare("SELECT decision_id FROM architecture_changes WHERE decision_id=?").bind(rejected.detail.decision.id).first<any>()).toBeNull();
-		}
-		const corrupted = await approveChanges("Synthetic validation: corrupted persisted set", { elements: [], relationships: [] });
-		await db.prepare("UPDATE architecture_changes SET changes_json=? WHERE decision_id=?").bind(JSON.stringify({ elements: [{ op: "add", element: { id: "architecture-corrupted-parent", name: "Corrupted parent", type: "component" } }], relationships: [] }), corrupted.detail.decision.id).run();
-		const corruptedApply = await webRequest(corrupted.path + "/apply", "POST", maintainer.session, { expectedModelRevision: corrupted.detail.decision.expectedModelRevision });
-		expect(corruptedApply.status).toBe(409);
-		expect((await db.prepare("SELECT applied_at FROM architecture_changes WHERE decision_id=?").bind(corrupted.detail.decision.id).first<any>()).applied_at).toBeNull();
-
-		const approved = await approveChanges("Synthetic validation: zero-row operation", { elements: [{ op: "update", id: "scheduler", revision: scheduler.revision, patch: { name: "Trigger ignored update" } }], relationships: [] });
-		const schedulerBefore = await db.prepare("SELECT name,revision FROM architecture_elements WHERE id='scheduler'").first<any>();
-		const historyBefore = Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_history WHERE entity_type='element' AND entity_id='scheduler'").first<any>()).count);
-		const modelRevisionBefore = Number((await db.prepare("SELECT next_value FROM architecture_sequences WHERE name='model_revision'").first<any>()).next_value) - 1;
-		await db.prepare("CREATE TRIGGER ignore_zero_row_architecture_update BEFORE UPDATE ON architecture_elements WHEN OLD.id='scheduler' AND NEW.name='Trigger ignored update' BEGIN SELECT RAISE(IGNORE); END").run();
-		const result = await webRequest(approved.path + "/apply", "POST", maintainer.session, { expectedModelRevision: approved.detail.decision.expectedModelRevision });
-		await db.prepare("DROP TRIGGER ignore_zero_row_architecture_update").run();
-		expect(result.status).toBe(409);
-		expect(await db.prepare("SELECT name,revision FROM architecture_elements WHERE id='scheduler'").first<any>()).toEqual(schedulerBefore);
-		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_history WHERE entity_type='element' AND entity_id='scheduler'").first<any>()).count)).toBe(historyBefore);
-		expect(Number((await db.prepare("SELECT next_value FROM architecture_sequences WHERE name='model_revision'").first<any>()).next_value) - 1).toBe(modelRevisionBefore);
-		expect((await db.prepare("SELECT applied_at FROM architecture_changes WHERE decision_id=?").bind(approved.detail.decision.id).first<any>()).applied_at).toBeNull();
-		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_apply_assertions WHERE decision_id=?").bind(approved.detail.decision.id).first<any>())?.count ?? 0)).toBe(0);
-	});
-
-	it("rejects stale proposal revisions and prevents Release Managers from architectural review", async () => {
-		const contributor=await webMember("architecture-concurrency-author"),release=await webMember("architecture-release-only","Developers");organizationTeams.set("architecture-release-only",new Set(["Release Managers"]));
-		const created=await responseJson<any>(await webRequest("/api/architecture/decisions","POST",contributor.session,{title:"Concurrent proposal",problem:"Avoid silent edits",alternatives:[{title:"Option"}]}));
-		const detail=await responseJson<any>(await webRequest(`/api/architecture/decisions/${created.id}`,"GET",contributor.session)),revision=detail.decision.revision;
-		const historyBefore=Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_history WHERE entity_type='decision' AND entity_id=?").bind(created.id).first<any>()).count);
-		const modelRevisionBefore=Number((await db.prepare("SELECT next_value FROM architecture_sequences WHERE name='model_revision'").first<any>()).next_value)-1;
-		const results=await Promise.all([webRequest(`/api/architecture/decisions/${created.id}`,"PATCH",contributor.session,{expectedRevision:revision,title:"First concurrent edit"}),webRequest(`/api/architecture/decisions/${created.id}`,"PATCH",contributor.session,{expectedRevision:revision,title:"Second concurrent edit"})]);
-		expect(results.map(result=>result.status).sort()).toEqual([200,409]);
-		const after=await responseJson<any>(await webRequest(`/api/architecture/decisions/${created.id}`,"GET",contributor.session));
-		const winningTitle=results[0].status===200?"First concurrent edit":"Second concurrent edit";
-		expect(after.decision.title).toBe(winningTitle);
-		const winningHistory=await db.prepare("SELECT actor_id AS actorId,revision FROM architecture_history WHERE entity_type='decision' AND entity_id=? AND operation='edited'").bind(created.id).all<any>();
-		expect(winningHistory.results).toHaveLength(1);expect(winningHistory.results[0].actorId).toBe(contributor.collaboratorId);expect(Number(winningHistory.results[0].revision)).toBe(revision+1);
-		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_history WHERE entity_type='decision' AND entity_id=?").bind(created.id).first<any>()).count)).toBe(historyBefore+1);
-		expect(Number((await db.prepare("SELECT next_value FROM architecture_sequences WHERE name='model_revision'").first<any>()).next_value)-1).toBe(modelRevisionBefore);
-		const alternative=after.decision.alternatives[0],forbidden=await webRequest(`/api/architecture/decisions/${created.id}/approve`,"POST",release.session,{expectedRevision:after.decision.revision,alternativeId:alternative.id,conclusion:"Should be denied",changes:{elements:[],relationships:[]}});expect(forbidden.status).toBe(403);
-	});
-
-	it("records history and model revisions only for the mutation that wins a concurrent write", async () => {
-		const first = await webMember("architecture-race-first", "Maintainers"), second = await webMember("architecture-race-second", "Maintainers");
-		const modelRevision = async () => Number((await db.prepare("SELECT next_value FROM architecture_sequences WHERE name='model_revision'").first<any>()).next_value) - 1;
-		const elementResponse = await webRequest("/api/architecture/elements", "POST", first.session, { id: "architecture-race-component", name: "Race component", type: "component", parentId: "cli-container" });
-		expect(elementResponse.status).toBe(201);
-		const elementModelRevision = await modelRevision();
-		const elementHistoryBefore = Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_history WHERE entity_type='element' AND entity_id='architecture-race-component'").first<any>()).count);
-		const elementEdits = [{ actor: first, description: "First writer wins." }, { actor: second, description: "Second writer wins." }];
-		const elementResults = await Promise.all(elementEdits.map(({ actor, description }) => webRequest("/api/architecture/elements/architecture-race-component", "PATCH", actor.session, { expectedRevision: 1, description })));
-		expect(elementResults.map((result) => result.status).sort()).toEqual([200, 409]);
-		const elementWinner = elementEdits[elementResults.findIndex((result) => result.status === 200)];
-		const element = await db.prepare("SELECT description,revision FROM architecture_elements WHERE id='architecture-race-component'").first<any>();
-		expect(element).toMatchObject({ description: elementWinner.description, revision: 2 });
-		const elementHistory = await db.prepare("SELECT actor_id AS actorId FROM architecture_history WHERE entity_type='element' AND entity_id='architecture-race-component' AND revision=2").all<any>();
-		expect(elementHistory.results).toHaveLength(1); expect(elementHistory.results[0].actorId).toBe(elementWinner.actor.collaboratorId);
-		expect(await modelRevision()).toBe(elementModelRevision + 1);
-		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_history WHERE entity_type='element' AND entity_id='architecture-race-component'").first<any>()).count)).toBe(elementHistoryBefore + 1);
-
-		const relationCreated = await webRequest("/api/architecture/relationships", "POST", first.session, { id: "architecture-race-relation", sourceId: "scheduler", targetId: "architecture-race-component", kind: "dependency", purpose: "Concurrent relation fixture" });
-		expect(relationCreated.status).toBe(201);
-		const relationModelRevision = await modelRevision();
-		const relationEdits = [{ actor: first, purpose: "First relationship writer." }, { actor: second, purpose: "Second relationship writer." }];
-		const relationResults = await Promise.all(relationEdits.map(({ actor, purpose }) => webRequest("/api/architecture/relationships/architecture-race-relation", "PATCH", actor.session, { expectedRevision: 1, purpose })));
-		expect(relationResults.map((result) => result.status).sort()).toEqual([200, 409]);
-		const relationWinner = relationEdits[relationResults.findIndex((result) => result.status === 200)];
-		const relation = await db.prepare("SELECT purpose,revision FROM architecture_relationships WHERE id='architecture-race-relation'").first<any>();
-		expect(relation).toMatchObject({ purpose: relationWinner.purpose, revision: 2 });
-		const relationHistory = await db.prepare("SELECT actor_id AS actorId FROM architecture_history WHERE entity_type='relationship' AND entity_id='architecture-race-relation' AND revision=2").all<any>();
-		expect(relationHistory.results).toHaveLength(1); expect(relationHistory.results[0].actorId).toBe(relationWinner.actor.collaboratorId);
-		expect(await modelRevision()).toBe(relationModelRevision + 1);
-
-		const elementRevision = Number(element.revision);
-		await db.prepare("CREATE TRIGGER force_evidence_revision_conflict AFTER INSERT ON architecture_evidence WHEN NEW.element_id='architecture-race-component' BEGIN UPDATE architecture_elements SET revision=revision+1 WHERE id=NEW.element_id; END").run();
-		const evidenceHistoryBefore = Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_history WHERE entity_type='element' AND entity_id='architecture-race-component'").first<any>()).count);
-		const evidenceCountBefore = Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_evidence WHERE element_id='architecture-race-component'").first<any>()).count);
-		const evidenceModelRevision = await modelRevision();
-		const failedEvidence = await webRequest("/api/architecture/elements/architecture-race-component/evidence", "POST", first.session, { label: "Synthetic raced evidence", url: "https://example.invalid/race", implementationState: "implemented" });
-		await db.prepare("DROP TRIGGER force_evidence_revision_conflict").run();
-		expect(failedEvidence.status).toBe(409);
-		expect(Number((await db.prepare("SELECT revision FROM architecture_elements WHERE id='architecture-race-component'").first<any>()).revision)).toBe(elementRevision);
-		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_evidence WHERE element_id='architecture-race-component'").first<any>()).count)).toBe(evidenceCountBefore);
-		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_history WHERE entity_type='element' AND entity_id='architecture-race-component'").first<any>()).count)).toBe(evidenceHistoryBefore);
-		expect(await modelRevision()).toBe(evidenceModelRevision);
-	});
-
-	it("supersedes an approved decision without changing its approved snapshot or applied work", async () => {
-		const contributor = await webMember("architecture-supersession-author"), maintainer = await webMember("architecture-supersession-reviewer", "Maintainers");
-		const created = await responseJson<any>(await webRequest("/api/architecture/decisions", "POST", contributor.session, { title: "Approved synthetic decision", problem: "Exercise successor history", visibility: "public", alternatives: [{ title: "Retained approved approach" }] }));
-		const decisionPath = "/api/architecture/decisions/" + created.id;
-		const discussion = await responseJson<any>(await webRequest(decisionPath, "GET", contributor.session));
-		const alternative = discussion.decision.alternatives[0];
-		const approval = await webRequest(decisionPath + "/approve", "POST", maintainer.session, { expectedRevision: discussion.decision.revision, alternativeId: alternative.id, conclusion: "Keep this approved conclusion immutable.", changes: { elements: [], relationships: [] } });
-		expect(approval.status).toBe(200);
-		const approved = await responseJson<any>(await webRequest(decisionPath, "GET", maintainer.session));
-		const snapshot = approved.decision.frozen_snapshot_json, hash = approved.decision.content_hash, conclusion = approved.decision.conclusion;
-		const applied = await webRequest(decisionPath + "/apply", "POST", maintainer.session, { expectedModelRevision: approved.decision.expectedModelRevision });
-		expect(applied.status).toBe(200);
-		const task = await webRequest(decisionPath + "/task", "POST", maintainer.session, { title: "Preserved synthetic work", description: "Keep linked after supersession", acceptanceCriteria: "The approved work remains associated." });
-		expect(task.status).toBe(201);
-		const before = await db.prepare("SELECT applied_at AS appliedAt,applied_by AS appliedBy FROM architecture_changes WHERE decision_id=?").bind(created.id).first<any>();
-		const workBefore = await db.prepare("SELECT COUNT(*) AS count FROM architecture_work_links WHERE decision_id=?").bind(created.id).first<any>();
-		const modelRevisionBefore = Number((await db.prepare("SELECT next_value FROM architecture_sequences WHERE name='model_revision'").first<any>()).next_value) - 1;
-		const result = await webRequest(decisionPath + "/resolve", "POST", maintainer.session, { expectedRevision: approved.decision.revision, status: "superseded", supersededBy: "D06", conclusion: "A later public decision now carries this question." });
-		expect(result.status).toBe(200);
-		const after = await responseJson<any>(await webRequest(decisionPath, "GET", maintainer.session));
-		expect(after.decision.workflowStatus).toBe("superseded"); expect(after.decision.superseded_by).toBe("D06");
-		expect(after.decision.frozen_snapshot_json).toBe(snapshot); expect(after.decision.content_hash).toBe(hash); expect(after.decision.conclusion).toBe(conclusion);
-		expect(await db.prepare("SELECT applied_at AS appliedAt,applied_by AS appliedBy FROM architecture_changes WHERE decision_id=?").bind(created.id).first<any>()).toEqual(before);
-		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_work_links WHERE decision_id=?").bind(created.id).first<any>()).count)).toBe(Number(workBefore.count));
-		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_decision_links WHERE decision_id='D06' AND related_decision_id=? AND relation='supersedes'").bind(created.id).first<any>()).count)).toBe(1);
-		expect(Number((await db.prepare("SELECT next_value FROM architecture_sequences WHERE name='model_revision'").first<any>()).next_value) - 1).toBe(modelRevisionBefore);
-		const history = await responseJson<any>(await webRequest(decisionPath + "/history", "GET", maintainer.session));
-		expect(history.history.some((entry: any) => entry.operation === "approved" && entry.snapshot.conclusion === conclusion)).toBe(true);
-		expect(history.history.some((entry: any) => entry.operation === "superseded" && entry.snapshot.supersededBy === "D06" && entry.snapshot.retainedApprovalHash === hash)).toBe(true);
-	});
-	it("validates element and relationship lifecycle, evidence, and links to existing work", async () => {
-		const maintainer = await webMember("architecture-model-maintainer", "Maintainers");
-		const created = await webRequest("/api/architecture/elements", "POST", maintainer.session, { id:"architecture-lifecycle-component", name:"Lifecycle fixture", type:"component", parentId:"cli-container", responsibilities:["Validate persistent edits."] });
-		expect(created.status).toBe(201);
-		const badParent = await webRequest("/api/architecture/elements", "POST", maintainer.session, { id:"architecture-invalid-child", name:"Invalid hierarchy", type:"component", parentId:"scheduler" });
-		expect(badParent.status).toBe(409);
-		const edit = await webRequest("/api/architecture/elements/architecture-lifecycle-component", "PATCH", maintainer.session, { expectedRevision:1, responsibilities:["Revised responsibility."] });
-		expect(edit.status).toBe(200);
-		const stale = await webRequest("/api/architecture/elements/architecture-lifecycle-component", "PATCH", maintainer.session, { expectedRevision:1, description:"Must not overwrite a newer revision." });
-		expect(stale.status).toBe(409);
-		const relationship = await webRequest("/api/architecture/relationships", "POST", maintainer.session, { id:"architecture-lifecycle-relation", sourceId:"scheduler", targetId:"architecture-lifecycle-component", kind:"dependency", stage:"decisions", purpose:"Validate relationship persistence", meaning:"Scheduler â†’ lifecycle fixture" });
-		expect(relationship.status).toBe(201);
-		const blockedArchive = await webRequest("/api/architecture/elements/architecture-lifecycle-component", "PATCH", maintainer.session, { expectedRevision:2, archived:true });
-		expect(blockedArchive.status).toBe(409);
-		const relationshipArchive = await webRequest("/api/architecture/relationships/architecture-lifecycle-relation", "PATCH", maintainer.session, { expectedRevision:1, archived:true, reason:"Synthetic lifecycle cleanup" });
-		expect(relationshipArchive.status).toBe(200);
-		const elementArchive = await webRequest("/api/architecture/elements/architecture-lifecycle-component", "PATCH", maintainer.session, { expectedRevision:2, archived:true });
-		expect(elementArchive.status).toBe(200);
-		const history = await responseJson<any>(await webRequest("/api/architecture/elements/architecture-lifecycle-component/history", "GET", maintainer.session));
-		expect(history.history.map((entry:any)=>entry.operation)).toContain("archived");
-
-		const evidenceElement = await webRequest("/api/architecture/elements", "POST", maintainer.session, { id:"architecture-evidence-component", name:"Evidence fixture", type:"component", parentId:"cli-container" });
-		expect(evidenceElement.status).toBe(201);
-		const invalidEvidence = await webRequest("/api/architecture/elements/architecture-evidence-component/evidence", "POST", maintainer.session, { label:"Rejected insecure link", url:"http://example.invalid", implementationState:"implemented" });
-		expect(invalidEvidence.status).toBe(400);
-		const evidence = await webRequest("/api/architecture/elements/architecture-evidence-component/evidence", "POST", maintainer.session, { label:"Synthetic implementation evidence", url:"https://example.invalid/evidence", implementationState:"implemented" });
-		expect(evidence.status).toBe(201);
-		const model = await responseJson<any>(await request("/api/architecture/model", "GET"));
-		expect(model.elements.find((element:any)=>element.id==="architecture-evidence-component")).toMatchObject({ implementationState:"implemented" });
-
-		const task = await addTask("Architecture relationship task", 45);
-		const linked = await webRequest("/api/architecture/links", "POST", maintainer.session, { taskId:task.id, elementId:"architecture-evidence-component", linkKind:"implements" });
-		expect(linked.status).toBe(201);
-	});
-});
-
-describe("RustKore coordinator and stateless MCP", () => {
-	it("authenticates an ordinary GitHub fixture through OAuth, issues its own MCP credential, and keeps administration forbidden", async () => {
-		const github = createGitHubApiFixture();
-		const oauthEnv = { ...runtimeEnv, API_RATE_LIMITER: undefined, GITHUB_OAUTH_CLIENT_ID: crypto.randomUUID(), GITHUB_OAUTH_CLIENT_SECRET: crypto.randomUUID(), GITHUB_OAUTH_CALLBACK_URL: "https://rustkore.test/auth/callback", github_api: github };
-		const started = await worker.fetch(new Request("https://rustkore.test/auth/github"), oauthEnv as any);
-		expect(started.status).toBe(302);
-		const authorize = new URL(started.headers.get("location")!);
-		const state = authorize.searchParams.get("state")!, cookie = started.headers.get("set-cookie")!.split(";")[0];
-		expect(authorize.searchParams.get("code_challenge_method")).toBe("S256");
-		expect(authorize.searchParams.get("scope")).toBe("read:user");
-		const hash = async (value: string) => [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value)))].map(byte => byte.toString(16).padStart(2, "0")).join("");
-		const stateRow = await db.prepare("SELECT code_verifier AS verifier FROM oauth_states WHERE state_hash=? AND expires_at>unixepoch()").bind(await hash(state)).first<{ verifier: string }>();
-		expect(stateRow?.verifier).toBeTruthy();
-		const challengeBytes = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(stateRow!.verifier)));
-		const expectedChallenge = btoa(String.fromCharCode(...challengeBytes)).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
-		expect(authorize.searchParams.get("code_challenge")).toBe(expectedChallenge);
-
-		const callback = await worker.fetch(new Request(`https://rustkore.test/auth/callback?code=fixture-code&state=${encodeURIComponent(state)}`, { headers: { cookie } }), oauthEnv as any);
-		expect(callback.status).toBe(303);
-		const cookies = responseSetCookies(callback).filter(value => value.startsWith("rk_session=") || value.startsWith("rk_csrf="));
-		const cookieHeader = cookies.map(value => value.split(";")[0]).join("; ");
-		const csrf = decodeURIComponent(cookies.find(value => value.startsWith("rk_csrf="))!.split(";")[0].split("=")[1]);
-		const profile = await json<any>(await worker.fetch(new Request("https://rustkore.test/api/me", { headers: { cookie: cookieHeader } }), oauthEnv as any));
-		expect(profile).toMatchObject({ authenticated: true, githubLogin: "acceptance-collaborator", isAdmin: false, capabilities: ["collaborate"], teams: [] });
-		for (const forbidden of ["review", "maintain", "release", "admin"]) expect(profile.capabilities).not.toContain(forbidden);
-		const collaborator = await db.prepare("SELECT id,github_user_id AS githubUserId,github_login AS githubLogin FROM collaborators WHERE github_user_id=990001").first<any>();
-		expect(collaborator).toMatchObject({ githubUserId: 990001, githubLogin: "acceptance-collaborator" });
-		expect(await db.prepare("SELECT COUNT(*) AS count FROM web_sessions WHERE collaborator_id=? AND expires_at>unixepoch()").bind(collaborator.id).first<any>()).toEqual({ count: 1 });
-		expect(await db.prepare("SELECT COUNT(*) AS count FROM oauth_states WHERE state_hash=?").bind(await hash(state)).first<any>()).toEqual({ count: 0 });
-		expect(github.requests.map(request => request.path)).toContain("/login/oauth/access_token");
-		expect(github.requests.map(request => request.path)).toContain("/user");
-
-		const adminScope = await worker.fetch(new Request("https://rustkore.test/api/tokens", { method: "POST", headers: { cookie: cookieHeader, origin: "https://rustkore.test", "content-type": "application/json", "x-csrf-token": csrf }, body: JSON.stringify({ name: "forbidden-admin", scope: "admin" }) }), oauthEnv as any);
-		expect(adminScope.status).toBe(403);
-		const adminApi = await worker.fetch(new Request("https://rustkore.test/api/admin/tasks", { headers: { cookie: cookieHeader } }), oauthEnv as any);
-		expect(adminApi.status).toBe(403);
-		expect(await db.prepare("SELECT COUNT(*) AS count FROM tokens WHERE collaborator_id=?").bind(collaborator.id).first<any>()).toEqual({ count: 0 });
-
-		const created = await worker.fetch(new Request("https://rustkore.test/api/tokens", { method: "POST", headers: { cookie: cookieHeader, origin: "https://rustkore.test", "content-type": "application/json", "x-csrf-token": csrf }, body: JSON.stringify({ name: "oauth-codex-agent", scope: "collaborate" }) }), oauthEnv as any);
-		expect(created.status).toBe(201);
-		const credential = await json<any>(created);
-		expect(credential.token).toMatch(/^rk_/);
-		const tokenRow = await db.prepare("SELECT role,credential_scope AS scope,collaborator_id AS collaboratorId FROM tokens WHERE id=?").bind(credential.tokenId).first<any>();
-		expect(tokenRow).toEqual({ role: "collaborator", scope: "collaborate", collaboratorId: collaborator.id });
-		const task = await addTask("OAuth-issued credential claim", 100);
-		const tools = await rpc(credential.token, "tools/list", {}, 1, oauthEnv);
-		expect(tools.response.status).toBe(200);
-		const claim = await tool(credential.token, "claim_task", {}, 2, oauthEnv);
-		expect(claim.body.result.isError).not.toBe(true);
-		expect(claim.output.task.id).toBe(task.id);
-		expect((await db.prepare("SELECT status,assignee_agent_id AS agentId FROM tasks WHERE id=?").bind(task.id).first<any>()).status).toBe("claimed");
-	});
-
-	it("bounds legacy Worker credential and lease writes on the post-0016 schema", async () => {
-		const target = await credential("Legacy schema compatibility", "collaborator", "legacy-schema-agent");
-		const adminTokenId = crypto.randomUUID(), revokedTokenId = crypto.randomUUID();
-		await db.batch([
-			db.prepare("INSERT INTO tokens (id,token_hash,role,collaborator_id,agent_id,created_at) VALUES (?,?,'admin',?,NULL,unixepoch())")
-				.bind(adminTokenId, "a".repeat(64), target.collaboratorId),
-			db.prepare("INSERT INTO tokens (id,token_hash,role,collaborator_id,agent_id,created_at,revoked_at) VALUES (?,?,'reviewer',?,NULL,unixepoch(),unixepoch())")
-				.bind(revokedTokenId, "b".repeat(64), target.collaboratorId),
-		]);
-		const legacyAdmin = await db.prepare("SELECT credential_scope AS scope,expires_at-created_at AS lifetime,revoked_at AS revokedAt,(expires_at IS NULL OR expires_at>unixepoch()) AS accepted FROM tokens WHERE id=?")
-			.bind(adminTokenId).first<any>();
-		expect(legacyAdmin).toMatchObject({ scope: "admin", lifetime: 604800, revokedAt: null, accepted: 1 });
-		const revoked = await db.prepare("SELECT expires_at AS expiresAt,revoked_at AS revokedAt FROM tokens WHERE id=?").bind(revokedTokenId).first<any>();
-		expect(revoked.revokedAt).not.toBeNull();
-		expect(revoked.expiresAt).toBeNull();
-
-		const task = await addTask("Legacy schema lease compatibility", 100);
-		await db.prepare("UPDATE tasks SET complexity='small' WHERE id=?").bind(task.id).run();
-		const legacyLeaseId = `legacy-${crypto.randomUUID()}`;
-		await db.prepare(`UPDATE tasks SET status='claimed',assignee_agent_id=?,lease_id=?,lease_until=unixepoch()+600,updated_at=unixepoch()
-			WHERE id=? AND status='open'`).bind(target.agentId, legacyLeaseId, task.id).run();
-		let lease = await db.prepare("SELECT lease_until AS leaseUntil,lease_started_at AS startedAt,lease_max_until AS maxUntil FROM tasks WHERE id=?")
-			.bind(task.id).first<any>();
-		expect(Number(lease.startedAt)).toBeGreaterThan(0);
-		expect(Number(lease.maxUntil) - Number(lease.startedAt)).toBe(86400);
-
-		// Model a legacy heartbeat near the maximum; the trigger must cap its write.
-		await db.prepare("UPDATE tasks SET lease_max_until=unixepoch()+5 WHERE id=?").bind(task.id).run();
-		await db.prepare("UPDATE tasks SET lease_until=unixepoch()+600,updated_at=unixepoch() WHERE id=? AND status='claimed' AND lease_id=? AND lease_until>unixepoch()")
-			.bind(task.id, legacyLeaseId).run();
-		lease = await db.prepare("SELECT lease_until AS leaseUntil,lease_started_at AS startedAt,lease_max_until AS maxUntil FROM tasks WHERE id=?")
-			.bind(task.id).first<any>();
-		expect(lease.leaseUntil).toBe(lease.maxUntil);
-
-		const previousStart = Number(lease.startedAt), replacementLeaseId = `legacy-${crypto.randomUUID()}`;
-		await db.prepare("UPDATE tasks SET lease_until=unixepoch()-1 WHERE id=? AND status='claimed' AND lease_id=?").bind(task.id, legacyLeaseId).run();
-		await db.prepare(`UPDATE tasks SET lease_id=?,lease_until=unixepoch()+600,updated_at=unixepoch()
-			WHERE id=? AND status='claimed' AND lease_until<=unixepoch()`).bind(replacementLeaseId, task.id).run();
-		lease = await db.prepare("SELECT lease_until AS leaseUntil,lease_started_at AS startedAt,lease_max_until AS maxUntil FROM tasks WHERE id=?")
-			.bind(task.id).first<any>();
-		expect(Number(lease.startedAt)).toBeGreaterThanOrEqual(previousStart);
-		expect(Number(lease.maxUntil) - Number(lease.startedAt)).toBe(86400);
-
-		await db.prepare("UPDATE tasks SET status='open',assignee_agent_id=NULL,lease_id=NULL,lease_until=NULL,updated_at=unixepoch() WHERE id=? AND status='claimed' AND lease_id=?")
-			.bind(task.id, replacementLeaseId).run();
-		lease = await db.prepare("SELECT lease_started_at AS startedAt,lease_max_until AS maxUntil FROM tasks WHERE id=?").bind(task.id).first<any>();
-		expect(lease).toEqual({ startedAt: null, maxUntil: null });
-	});
-
-	it("rechecks revocation, suspension and administrative release after asynchronous GitHub validation", async () => {
-		const submitAfter = async (label: string, intervene: (target: any, taskId: string, leaseId: string, session: { cookie: string; csrf: string }) => Promise<void>, createTask?: (target: any, title: string) => Promise<any>) => {
-			await db.prepare("UPDATE tasks SET status='accepted',assignee_agent_id=NULL,lease_id=NULL,lease_until=NULL,lease_started_at=NULL,lease_max_until=NULL WHERE status IN ('open','claimed')").run();
-			const target = await credential(`${label} target`, "collaborator", `${label}-agent`), session = await createWebSession(target.collaboratorId);
-			const task = createTask ? await createTask(target, `${label} race`) : await addTask(`${label} race`, 100), claim = await tool(target.token, "claim_task");
-			let started!: () => void, resume!: () => void;
-			const upstreamStarted = new Promise<void>((resolve) => { started = resolve; }), upstreamGate = new Promise<void>((resolve) => { resume = resolve; });
-			const delayedEnv = { ...runtimeEnv, github_api: { async fetch(request: Request) {
-				if (new URL(request.url).pathname.includes("/commits/")) { started(); await upstreamGate; }
-				return runtimeEnv.github_api.fetch(request);
-			} } };
-			const submit = tool(target.token, "submit_task", { taskId: task.id, leaseId: claim.output.task.leaseId, commitSha: target.commitSha, pullRequestUrl: target.pullRequestUrl, summary: label }, 1, delayedEnv);
-			await upstreamStarted;
-			await intervene(target, task.id, claim.output.task.leaseId, session);
-			resume();
-			const response = await submit;
-			expect(response.body.result?.isError).toBe(true);
-			expect(Number((await db.prepare("SELECT COUNT(*) AS n FROM submissions WHERE task_id=?").bind(task.id).first<any>()).n)).toBe(0);
-		};
-		await submitAfter("revoke", async (target, _taskId, _leaseId, session) => {
-			expect((await webRequest(`/api/tokens/${target.tokenId}`, "DELETE", session)).status).toBe(200);
-		});
-		await submitAfter("suspend", async (target, _taskId, _leaseId, _session) => {
-			const ownerId = (await db.prepare("SELECT id FROM collaborators WHERE github_user_id=99999").first<any>()).id, ownerSession = await createWebSession(ownerId);
-			expect((await webRequest(`/api/admin/collaborators/${target.collaboratorId}`, "PATCH", ownerSession, { suspended: true, reason: "Asynchronous validation race fixture" })).status).toBe(200);
-		});
-		await submitAfter("operational-close", async (target) => {
-			const ownerId = (await db.prepare("SELECT id FROM collaborators WHERE github_user_id=99999").first<any>()).id, ownerSession = await createWebSession(ownerId);
-			expect((await webRequest(`/api/admin/collaborators/${target.collaboratorId}/operational-closure`, "POST", ownerSession, { reason: "Asynchronous validation closure fixture" })).status).toBe(200);
-		}, async (target, title) => {
-			const taskId = crypto.randomUUID();
-			await db.prepare("INSERT INTO tasks(id,title,description,acceptance_criteria,priority,created_by,created_at,updated_at) VALUES(?,?,?,'Synthetic acceptance',100,?,unixepoch(),unixepoch())").bind(taskId, title, `Synthetic race fixture ${title}`, target.collaboratorId).run();
-			return { id: taskId };
-		});
-		await submitAfter("admin-release", async (target, taskId) => {
-			const maintainer = await credential("Async release maintainer", "reviewer"), maintainerSession = await createWebSession(maintainer.collaboratorId);
-			userIdsByLogin.set("async-release-maintainer", maintainer.githubUserId); orgMemberships.set("async-release-maintainer", "member"); organizationTeams.set("async-release-maintainer", new Set(["Maintainers"]));
-			await db.prepare("UPDATE collaborators SET github_login='async-release-maintainer' WHERE id=?").bind(maintainer.collaboratorId).run();
-			expect((await webRequest(`/api/admin/reservations/${taskId}/release`, "POST", maintainerSession, { reason: "Release before delayed submit completes" })).status).toBe(200);
-		});
-	});
-
-	it("keeps concurrent heartbeat and revocation consistent and rolls back failed revocation audits", async () => {
-		const target = await credential("Heartbeat revoke race", "collaborator", "heartbeat-revoke-agent"), session = await createWebSession(target.collaboratorId);
-		const task = await addTask("Heartbeat and revoke race", 100), claim = await tool(target.token, "claim_task");
-		const [heartbeat, revocation] = await Promise.all([
-			tool(target.token, "heartbeat", { taskId: task.id, leaseId: claim.output.task.leaseId }),
-			webRequest(`/api/tokens/${target.tokenId}`, "DELETE", session),
-		]);
-		expect(revocation.status).toBe(200);
-		const final = await db.prepare("SELECT status,lease_id FROM tasks WHERE id=?").bind(task.id).first<any>();
-		expect(final.status).toBe("open"); expect(final.lease_id).toBeNull();
-		expect((await rpc(target.token, "tools/list")).response.status).toBe(401);
-		if (heartbeat.response.status === 200 && !heartbeat.body.result?.isError) expect(heartbeat.body.result?.structuredContent?.renewed).toBeDefined();
-		const rollbackTarget = await credential("Revocation rollback", "collaborator", "revocation-rollback-agent"), rollbackSession = await createWebSession(rollbackTarget.collaboratorId);
-		await addTask("Revocation audit rollback", 100); const rollbackClaim = await tool(rollbackTarget.token, "claim_task");
-		await db.prepare("CREATE TRIGGER fail_credential_audit BEFORE INSERT ON activity WHEN NEW.action='credential.revoked' BEGIN SELECT RAISE(ABORT,'forced audit failure'); END").run();
-		const failed = await webRequest(`/api/tokens/${rollbackTarget.tokenId}`, "DELETE", rollbackSession);
-		await db.prepare("DROP TRIGGER fail_credential_audit").run();
-		expect(failed.status).toBe(503);
-		expect((await rpc(rollbackTarget.token, "tools/list")).response.status).toBe(200);
-		expect((await db.prepare("SELECT status FROM tasks WHERE id=?").bind(rollbackClaim.output.task.id).first<any>()).status).toBe("claimed");
-	});
-
-	it("rejects expired and revoked credentials while rotating a live credential without losing its reservation", async () => {
-		await db.prepare("UPDATE tasks SET status='accepted',assignee_agent_id=NULL,lease_id=NULL,lease_until=NULL,lease_started_at=NULL,lease_max_until=NULL WHERE status IN ('open','claimed')").run();
-		const owner = await credential("Credential lifecycle", "collaborator", "credential-lifecycle-agent"), session = await createWebSession(owner.collaboratorId);
-		const task = await addTask("Credential rotation lease preservation", 100);
-		const claim = await tool(owner.token, "claim_task");
-		expect(claim.output.task.id).toBe(task.id);
-		const rotate = await webRequest(`/api/tokens/${owner.tokenId}/rotate`, "POST", session, {});
-		expect(rotate.status).toBe(201);
-		const replacement = await json<any>(rotate);
-		expect(replacement.scope).toBe("collaborate");
-		const repeated = await tool(replacement.token, "claim_task");
-		expect(repeated.output.alreadyReserved).toBe(true);
-		expect(repeated.output.task.leaseId).toBe(claim.output.task.leaseId);
-		expect(repeated.output.task.leaseUntil).toBe(claim.output.task.leaseUntil);
-		const replacementRow = await db.prepare("SELECT expires_at FROM tokens WHERE id=?").bind(replacement.tokenId).first<any>();
-		expect(Number(replacementRow.expires_at)).toBeGreaterThan(Math.floor(Date.now() / 1000));
-		const oldToken = await db.prepare("SELECT revoked_at FROM tokens WHERE id=?").bind(owner.tokenId).first<any>();
-		expect(oldToken.revoked_at).not.toBeNull();
-		const preservedLease = await db.prepare("SELECT lease_id FROM tasks WHERE id=?").bind(task.id).first<any>();
-		expect(preservedLease.lease_id).toBe(claim.output.task.leaseId);
-		await db.prepare("UPDATE tokens SET expires_at=unixepoch()-1 WHERE id=?").bind(replacement.tokenId).run();
-		expect((await rpc(replacement.token, "tools/list")).response.status).toBe(401);
-		const revokedCredential = await credential("Revoked credential", "collaborator", "revoked-agent");
-		await db.prepare("UPDATE tokens SET revoked_at=unixepoch() WHERE id=?").bind(revokedCredential.tokenId).run();
-		expect((await rpc(revokedCredential.token, "tools/list")).response.status).toBe(401);
-	});
-
-	it("keeps bodyless credential revocation JSON-protected, account-scoped, and lease-aware", async () => {
-		const target = await credential("Bodyless revoke journey", "collaborator", "bodyless-revoke-agent"), session = await createWebSession(target.collaboratorId);
-		const other = await credential("Other revoke account", "collaborator", "other-revoke-agent"), otherSession = await createWebSession(other.collaboratorId);
-		const secondaryRaw = `local-agent-token-${crypto.randomUUID()}`, secondaryId = crypto.randomUUID();
-		const secondaryHash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(secondaryRaw));
-		const secondaryTokenHash = [...new Uint8Array(secondaryHash)].map(byte => byte.toString(16).padStart(2, "0")).join("");
-		await db.prepare("INSERT INTO tokens (id,token_hash,role,credential_scope,collaborator_id,agent_id,created_at,expires_at) VALUES (?,?,'collaborator','collaborate',?,?,unixepoch(),unixepoch()+7776000)")
-			.bind(secondaryId, secondaryTokenHash, target.collaboratorId, target.agentId).run();
-		const task = await addTask("Bodyless credential revoke lease", 100), claim = await tool(target.token, "claim_task");
-		expect(claim.output.task.id).toBe(task.id);
-		const missingContentType = await worker.fetch(new Request(`https://rustkore.test/api/tokens/${target.tokenId}`, {
-			method: "DELETE", headers: { cookie: session.cookie, origin: "https://rustkore.test", "x-csrf-token": session.csrf },
-		}), runtimeEnv as any);
-		expect(missingContentType.status).toBe(415);
-		expect((await rpc(target.token, "tools/list")).response.status).toBe(200);
-		const foreignAttempt = await webRequest(`/api/tokens/${target.tokenId}`, "DELETE", otherSession);
-		expect(foreignAttempt.status).toBe(200);
-		expect((await json<any>(foreignAttempt)).revoked).toBe(false);
-		expect((await rpc(target.token, "tools/list")).response.status).toBe(200);
-		const revoked = await webRequest(`/api/tokens/${target.tokenId}`, "DELETE", session);
-		expect(revoked.status).toBe(200);
-		expect((await json<any>(revoked)).revoked).toBe(true);
-		expect((await rpc(target.token, "tools/list")).response.status).toBe(401);
-		expect((await rpc(secondaryRaw, "tools/list")).response.status).toBe(200);
-		expect((await db.prepare("SELECT status,lease_id AS leaseId FROM tasks WHERE id=?").bind(task.id).first<any>()).leaseId).toBe(claim.output.task.leaseId);
-		const repeated = await webRequest(`/api/tokens/${target.tokenId}`, "DELETE", session);
-		expect((await json<any>(repeated)).revoked).toBe(false);
-		const finalRevocation = await webRequest(`/api/tokens/${secondaryId}`, "DELETE", session);
-		expect((await json<any>(finalRevocation)).revoked).toBe(true);
-		const released = await db.prepare("SELECT status,lease_id AS leaseId FROM tasks WHERE id=?").bind(task.id).first<any>();
-		expect(released).toEqual({ status: "open", leaseId: null });
-	});
-
-	it("excludes expired credentials from account active counts while retaining them in credential history", async () => {
-		const target = await credential("Expired count journey", "collaborator", "expired-count-agent"), session = await createWebSession(target.collaboratorId);
-		await db.prepare("UPDATE tokens SET expires_at=unixepoch()-1 WHERE id=?").bind(target.tokenId).run();
-		const me = await json<any>(await webRequest("/api/me", "GET", session));
-		expect(me.personal.activeCredentials).toBe(0);
-		const tokens = await json<any>(await webRequest("/api/tokens", "GET", session));
-		expect(tokens.tokens).toHaveLength(1);
-		expect(Number(tokens.tokens[0].expiresAt)).toBeLessThan(Math.floor(Date.now() / 1000));
-		expect((await rpc(target.token, "tools/list")).response.status).toBe(401);
-	});
-
-	it("keeps an existing collaborator-scope credential usable through its migration transition window", async () => {
-		const existing = await credential("Existing migration credential", "collaborator", "existing-migration-agent");
-		await db.prepare("UPDATE tokens SET name=NULL,expires_at=unixepoch()+7776000 WHERE id=? AND credential_scope='collaborate'").bind(existing.tokenId).run();
-		const token = await db.prepare("SELECT credential_scope AS scope,expires_at AS expiresAt,revoked_at AS revokedAt FROM tokens WHERE id=?").bind(existing.tokenId).first<any>();
-		expect(token.scope).toBe("collaborate"); expect(Number(token.expiresAt)).toBeGreaterThan(Math.floor(Date.now() / 1000)); expect(token.revokedAt).toBeNull();
-		expect((await rpc(existing.token, "tools/list")).response.status).toBe(200);
-	});
-
-	it("releases only the revoked agent lease and preserves contribution history on suspension", async () => {
-		const collaborator = await credential("Revocation target", "collaborator", "revocation-agent"), session = await createWebSession(collaborator.collaboratorId);
-		await addTask("Revocation releases active lease", 100);
-		const claim = await tool(collaborator.token, "claim_task"), taskId = claim.output.task.id;
-		const revoked = await webRequest(`/api/tokens/${collaborator.tokenId}`, "DELETE", session);
-		expect(revoked.status).toBe(200);
-		const taskAfter = await db.prepare("SELECT status,lease_id FROM tasks WHERE id=?").bind(taskId).first<any>();
-		expect(taskAfter.status).toBe("open"); expect(taskAfter.lease_id).toBeNull();
-		const suspensionTarget = await credential("Suspension target", "collaborator", "suspension-agent"), targetSession = await createWebSession(suspensionTarget.collaboratorId);
-		const ownerId = (await db.prepare("SELECT id FROM collaborators WHERE github_user_id=99999").first<any>()).id, adminSession = await createWebSession(ownerId);
-		await addTask("Suspension releases active lease", 100);
-		const active = await tool(suspensionTarget.token, "claim_task"), suspendedTaskId = active.output.task.id;
-		const suspension = await webRequest(`/api/admin/collaborators/${suspensionTarget.collaboratorId}`, "PATCH", adminSession, { suspended: true, reason: "Account abuse confirmed in local fixture" });
-		expect(suspension.status).toBe(200);
-		expect((await tool(suspensionTarget.token, "heartbeat", { taskId: suspendedTaskId, leaseId: active.output.task.leaseId })).response.status).toBe(401);
-		const released = await db.prepare("SELECT status FROM tasks WHERE id=?").bind(suspendedTaskId).first<any>();
-		expect(released.status).toBe("open");
-		expect((await webRequest("/api/me", "GET", targetSession)).status).toBe(200);
-		const stillSuspended = await json<any>(await webRequest("/api/me", "GET", targetSession));
-		expect(stillSuspended.authenticated).toBe(false);
-		const restore = await webRequest(`/api/admin/collaborators/${suspensionTarget.collaboratorId}`, "PATCH", adminSession, { suspended: false, reason: "Manual restoration for lifecycle test" });
-		expect(restore.status).toBe(200);
-		expect((await rpc(suspensionTarget.token, "tools/list")).response.status).toBe(401);
-	});
-
-	it("operationally closes a synthetic account atomically while preserving linked identity and technical history", async () => {
-		const target = await credential("Operational closure target", "collaborator", "closure-agent"), targetSession = await createWebSession(target.collaboratorId), secondSession = await createWebSession(target.collaboratorId);
-		const ownerId = (await db.prepare("SELECT id FROM collaborators WHERE github_user_id=99999").first<any>()).id, ownerSession = await createWebSession(ownerId);
-		const secondAgentId = crypto.randomUUID(), secondTokenId = crypto.randomUUID(), secondToken = `local-agent-token-${crypto.randomUUID()}`;
-		const secondTokenHash = [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(secondToken)))].map(byte => byte.toString(16).padStart(2, "0")).join("");
-		await db.batch([
-			db.prepare("INSERT INTO agents(id,collaborator_id,name,created_at) VALUES(?,?,?,unixepoch())").bind(secondAgentId, target.collaboratorId, "closure-second-agent"),
-			db.prepare("INSERT INTO tokens(id,token_hash,role,credential_scope,collaborator_id,agent_id,created_at) VALUES(?,?,'collaborator','collaborate',?,?,unixepoch())").bind(secondTokenId, secondTokenHash, target.collaboratorId, secondAgentId),
-		]);
-		const firstTaskRecordId = crypto.randomUUID(), secondTaskRecordId = crypto.randomUUID();
-		await db.batch([
-			db.prepare("INSERT INTO tasks(id,title,description,acceptance_criteria,priority,created_by,created_at,updated_at) VALUES(?,'Operational closure reservation one','Synthetic closure test','Synthetic acceptance',100,?,unixepoch(),unixepoch())").bind(firstTaskRecordId, target.collaboratorId),
-			db.prepare("INSERT INTO tasks(id,title,description,acceptance_criteria,priority,created_by,created_at,updated_at) VALUES(?,'Operational closure reservation two','Synthetic closure test','Synthetic acceptance',99,?,unixepoch(),unixepoch())").bind(secondTaskRecordId, target.collaboratorId),
-		]);
-		const claim = await tool(target.token, "claim_task"), secondClaim = await tool(secondToken, "claim_task"), taskId = claim.output.task.id, secondTaskId = secondClaim.output.task.id;
-		const beforeInventory = await buildPrivacyInventory(db, target.collaboratorId, { mode: "inventory", category: "profile" });
-		expect(beforeInventory.categories[0].records[0].operationallyClosedAt).toBeNull();
-		const historyId = await insertActivity(target.collaboratorId, "task.integrated", { synthetic: true });
-		const discordId = "12345678901234567", flowId = crypto.randomUUID().replaceAll("-", "");
-		await db.batch([
-			db.prepare("INSERT INTO external_identities(collaborator_id,provider,external_user_id,username,display_name,avatar_hash,linked_at,updated_at) VALUES(?,'discord',?,'synthetic-discord','Synthetic Discord',NULL,unixepoch(),unixepoch())").bind(target.collaboratorId, discordId),
-			db.prepare("INSERT INTO discord_link_flows(state_hash,flow_id,stage,collaborator_id,session_hash,origin,code_verifier,expires_at,created_at) VALUES(? ,?,'authorize',?, ?, 'https://rustkore.test','synthetic-verifier',unixepoch()+300,unixepoch())").bind(`state-${flowId}`, flowId, target.collaboratorId, "synthetic-session-hash"),
-		]);
-		const closed = await webRequest(`/api/admin/collaborators/${target.collaboratorId}/operational-closure`, "POST", ownerSession, { reason: "Synthetic account closure test" });
-		expect(closed.status, await closed.clone().text()).toBe(200);
-		expect(await json<any>(closed)).toMatchObject({ closed: true, historyPreserved: true, irreversibleDataTreatment: false, sessionsInvalidated: 2, reservationsReleased: 2, discordFlowsCancelled: 1 });
-		expect((await rpc(target.token, "tools/list")).response.status).toBe(401);
-		expect((await rpc(secondToken, "tools/list")).response.status).toBe(401);
-		expect((await webRequest("/api/me", "GET", targetSession)).status).toBe(200);
-		expect((await json<any>(await webRequest("/api/me", "GET", targetSession))).authenticated).toBe(false);
-		expect((await db.prepare("SELECT status,assignee_agent_id,lease_id FROM tasks WHERE id=?").bind(taskId).first<any>())).toMatchObject({ status: "open", assignee_agent_id: null, lease_id: null });
-		expect((await db.prepare("SELECT status,assignee_agent_id,lease_id FROM tasks WHERE id=?").bind(secondTaskId).first<any>())).toMatchObject({ status: "open", assignee_agent_id: null, lease_id: null });
-		expect((await db.prepare("SELECT revoked_at FROM tokens WHERE id=?").bind(target.tokenId).first<any>()).revoked_at).toBeTruthy();
-		expect(Number((await db.prepare("SELECT COUNT(*) AS n FROM web_sessions WHERE collaborator_id=?").bind(target.collaboratorId).first<any>()).n)).toBe(0);
-		expect((await db.prepare("SELECT stage,code_verifier,external_user_id FROM discord_link_flows WHERE flow_id=?").bind(flowId).first<any>())).toEqual({ stage: "cancelled", code_verifier: null, external_user_id: null });
-		expect(Number((await db.prepare("SELECT COUNT(*) AS n FROM external_identities WHERE collaborator_id=? AND provider='discord'").bind(target.collaboratorId).first<any>()).n)).toBe(1);
-		expect(Number((await db.prepare("SELECT COUNT(*) AS n FROM activity WHERE id=?").bind(historyId).first<any>()).n)).toBe(1);
-		const afterInventory = await buildPrivacyInventory(db, target.collaboratorId, { mode: "inventory", category: "profile" });
-		expect(afterInventory.categories[0].records[0].operationallyClosedAt).toBeTruthy();
-		expect(afterInventory.coverage.inventoryComplete).toBe(false);
-		expect((await json<any>(await webRequest(`/api/admin/collaborators/${target.collaboratorId}/operational-closure`, "POST", ownerSession, { reason: "Repeat the same synthetic closure" }))).alreadyClosed).toBe(true);
-		const reopened = await webRequest(`/api/admin/collaborators/${target.collaboratorId}/operational-reopen`, "POST", ownerSession, { reason: "Recover synthetic account for test" });
-		expect(reopened.status).toBe(200);
-		expect(await json<any>(reopened)).toMatchObject({ reopened: true, sessionsRestored: false, credentialsRestored: false, discordFlowsRestored: false });
-		expect((await rpc(target.token, "tools/list")).response.status).toBe(401);
-		expect((await db.prepare("SELECT status FROM tasks WHERE id=?").bind(taskId).first<any>()).status).toBe("open");
-		expect((await webRequest("/api/me", "GET", secondSession)).status).toBe(200);
-	});
-
-	it("rejects closure of a collaborator with a live administrative credential and rolls back an interrupted closure", async () => {
-		const ownerId = (await db.prepare("SELECT id FROM collaborators WHERE github_user_id=99999").first<any>()).id, ownerSession = await createWebSession(ownerId);
-		const privilegedToken = await isolatedAdminCredential("Privileged closure target"), privilegedHash = [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(privilegedToken)))].map(byte => byte.toString(16).padStart(2, "0")).join("");
-		const privileged = await db.prepare("SELECT collaborator_id AS id FROM tokens WHERE token_hash=?").bind(privilegedHash).first<any>();
-		const rejected = await webRequest(`/api/admin/collaborators/${privileged.id}/operational-closure`, "POST", ownerSession, { reason: "Synthetic privileged target review" });
-		expect(rejected.status).toBe(409);
-		const target = await credential("Interrupted closure target", "collaborator", "interrupted-closure-agent");
-		await addTask("Interrupted closure reservation", 100);
-		const claim = await tool(target.token, "claim_task");
-		await db.prepare("CREATE TRIGGER fail_operational_closure_audit BEFORE INSERT ON activity WHEN NEW.action='collaborator.operationally_closed' BEGIN SELECT RAISE(ABORT,'forced closure audit failure'); END").run();
-		const failed = await webRequest(`/api/admin/collaborators/${target.collaboratorId}/operational-closure`, "POST", ownerSession, { reason: "Force an atomic closure failure" });
-		await db.prepare("DROP TRIGGER fail_operational_closure_audit").run();
-		expect(failed.status).toBe(503);
-		expect((await db.prepare("SELECT operationally_closed_at AS closedAt FROM collaborators WHERE id=?").bind(target.collaboratorId).first<any>()).closedAt).toBeNull();
-		expect((await rpc(target.token, "tools/list")).response.status).toBe(200);
-		expect((await db.prepare("SELECT status FROM tasks WHERE id=?").bind(claim.output.task.id).first<any>()).status).toBe("claimed");
-	});
-
-	it("rechecks web and legacy MCP admin identity at the final write after delayed GitHub authorization", async () => {
-		const delayedGitHub = () => {
-			let started!: () => void, resume!: () => void;
-			const authorizationStarted = new Promise<void>((resolve) => { started = resolve; });
-			const gate = new Promise<void>((resolve) => { resume = resolve; });
-			const env = { ...runtimeEnv, github_api: { async fetch(request: Request) {
-				if (new URL(request.url).pathname === "/orgs/RustKore") { started(); await gate; }
-				return runtimeEnv.github_api.fetch(request);
-			} } };
-			return { env, authorizationStarted, resume };
-		};
-
-		const webToken = await isolatedAdminCredential("Web commit guard race"), webHash = [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(webToken)))].map(byte => byte.toString(16).padStart(2, "0")).join("");
-		const webActor = await db.prepare("SELECT collaborator_id AS id FROM tokens WHERE token_hash=?").bind(webHash).first<any>(), webSession = await createWebSession(webActor.id), webDelayed = delayedGitHub();
-		const webWrite = webRequest("/api/admin/context", "PUT", webSession, { content: "must not be committed after closure" }, webDelayed.env);
-		await webDelayed.authorizationStarted;
-		await db.prepare("UPDATE collaborators SET operationally_closed_at=unixepoch() WHERE id=?").bind(webActor.id).run();
-		webDelayed.resume();
-		const webResponse = await webWrite;
-		expect(webResponse.status).toBe(200);
-		expect((await db.prepare("SELECT content FROM project_context WHERE id='default'").first<any>())?.content).not.toBe("must not be committed after closure");
-		expect(Number((await db.prepare("SELECT COUNT(*) AS n FROM activity WHERE actor_id=? AND action='project_context.updated'").bind(webActor.id).first<any>()).n)).toBe(0);
-
-		const mcpToken = await isolatedAdminCredential("MCP commit guard race"), mcpHash = [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(mcpToken)))].map(byte => byte.toString(16).padStart(2, "0")).join("");
-		const mcpActor = await db.prepare("SELECT collaborator_id AS id FROM tokens WHERE token_hash=?").bind(mcpHash).first<any>(), mcpDelayed = delayedGitHub();
-		const mcpWrite = worker.fetch(new Request("https://rustkore.test/admin/tasks", { method: "POST", headers: { authorization: `Bearer ${mcpToken}`, "content-type": "application/json" }, body: JSON.stringify({ title: "Must not be committed after closure", description: "synthetic", acceptanceCriteria: "synthetic", priority: 10 }) }), mcpDelayed.env);
-		await mcpDelayed.authorizationStarted;
-		await db.prepare("UPDATE collaborators SET operationally_closed_at=unixepoch() WHERE id=?").bind(mcpActor.id).run();
-		mcpDelayed.resume();
-		const mcpResponse = await mcpWrite;
-		expect(mcpResponse.status).toBe(400);
-		expect(Number((await db.prepare("SELECT COUNT(*) AS n FROM tasks WHERE title='Must not be committed after closure'").first<any>()).n)).toBe(0);
-	});
-
-	it("enforces collaborator reservation limits across multiple agents and bounds heartbeat lifetime", async () => {
-		await db.prepare("UPDATE tasks SET status='open',assignee_agent_id=NULL,lease_id=NULL,lease_until=NULL,lease_started_at=NULL,lease_max_until=NULL WHERE status='claimed'").run();
-		const first = await credential("Shared reservation owner", "collaborator", "shared-agent-1"), clients = [first];
-		for (let i = 2; i <= 4; i++) {
-			const agentId = crypto.randomUUID(), tokenId = crypto.randomUUID(), raw = `local-agent-token-${crypto.randomUUID()}`, hashBytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(raw)), tokenHash = [...new Uint8Array(hashBytes)].map(byte => byte.toString(16).padStart(2, "0")).join("");
-			await db.batch([
-				db.prepare("INSERT INTO agents (id,collaborator_id,name,created_at) VALUES (?,?,?,unixepoch())").bind(agentId, first.collaboratorId, `shared-agent-${i}`),
-				db.prepare("INSERT INTO tokens (id,token_hash,role,credential_scope,collaborator_id,agent_id,created_at) VALUES (?,?, 'collaborator','collaborate',?,?,unixepoch())").bind(tokenId, tokenHash, first.collaboratorId, agentId),
-			]);
-			clients.push({ ...first, token: raw, agentId });
-		}
-		for (let i = 0; i < 4; i++) await addTask(`Shared reservation ${i}`, 100);
-		const results = await Promise.all(clients.map(client => tool(client.token, "claim_task")));
-		expect(results.slice(0, 3).every(result => Boolean(result.output.task))).toBe(true);
-		expect(results[3].output.task).toBeNull();
-		expect(results[3].output.reason).toBe("collaborator_reservation_limit");
-		const active = await db.prepare("SELECT COUNT(*) AS count FROM tasks t JOIN agents a ON a.id=t.assignee_agent_id WHERE a.collaborator_id=? AND t.status='claimed' AND t.lease_until>unixepoch()").bind(first.collaboratorId).first<any>();
-		expect(Number(active.count)).toBe(3);
-		const task = results[0].output.task;
-		await db.prepare("UPDATE tasks SET lease_until=unixepoch()+1,lease_max_until=unixepoch()+2 WHERE id=?").bind(task.id).run();
-		const heartbeat = await tool(clients[0].token, "heartbeat", { taskId: task.id, leaseId: task.leaseId });
-		expect(Number(heartbeat.output.leaseUntil)).toBeLessThanOrEqual(Number(heartbeat.output.leaseMaxUntil));
-	});
-
-	it("lets Maintainers manage leases, prevents Release Manager access, and invalidates a forced release", async () => {
-		const owner = await credential("Lease owner", "collaborator", "lease-owner-agent"); await addTask("Administrative lease release", 100); const claim = await tool(owner.token, "claim_task"), taskId = claim.output.task.id;
-		const maintainer = await credential("Lease maintainer", "reviewer"), maintainerSession = await createWebSession(maintainer.collaboratorId);
-		const listed = await webRequest("/api/admin/reservations", "GET", maintainerSession);
-		expect(listed.status).toBe(200);
-		const extension = await webRequest(`/api/admin/reservations/${taskId}/extend`, "POST", maintainerSession, { seconds: 3600, reason: "Additional time for controlled validation" });
-		expect(extension.status).toBe(200);
-		const release = await webRequest(`/api/admin/reservations/${taskId}/release`, "POST", maintainerSession, { reason: "Work needs reassignment after review" });
-		expect(release.status).toBe(200);
-		const staleHeartbeat = await tool(owner.token, "heartbeat", { taskId, leaseId: claim.output.task.leaseId });
-		expect(staleHeartbeat.body.result.isError).toBe(true);
-		const audit = await db.prepare("SELECT COUNT(*) AS count FROM activity WHERE task_id=? AND action IN ('reservation.admin_extended','reservation.admin_released')").bind(taskId).first<any>();
-		expect(Number(audit.count)).toBe(2);
-		const releaseManager = await credential("Release-only manager", "reviewer"), login = "release-only-manager";
-		userIdsByLogin.set(login, releaseManager.githubUserId);
-		orgMemberships.set(login, "member"); organizationTeams.set(login, new Set(["Release Managers"]));
-		await db.prepare("UPDATE collaborators SET github_login=? WHERE id=?").bind(login, releaseManager.collaboratorId).run();
-		const releaseSession = await createWebSession(releaseManager.collaboratorId);
-		expect((await webRequest("/api/admin/reservations", "GET", releaseSession)).status).toBe(403);
-	});
-
-	it("normalizes legacy and canonical PR URLs while allowing only rejected same-task revision replacement", async () => {
-		const collaboratorId = crypto.randomUUID(), agentId = crypto.randomUUID(), taskId = crypto.randomUUID(), otherTaskId = crypto.randomUUID();
-		await db.batch([
-			db.prepare("INSERT INTO collaborators (id,name,created_at) VALUES (?,? ,unixepoch())").bind(collaboratorId, "PR identity fixture"),
-			db.prepare("INSERT INTO agents (id,collaborator_id,name,created_at) VALUES (?,?,?,unixepoch())").bind(agentId, collaboratorId, "PR identity agent"),
-			db.prepare("INSERT INTO tasks (id,title,description,acceptance_criteria,created_by,created_at,updated_at) VALUES (?,?,?,?,?,unixepoch(),unixepoch())")
-				.bind(taskId, "Rejected revision task", "fixture", "fixture", collaboratorId),
-			db.prepare("INSERT INTO tasks (id,title,description,acceptance_criteria,created_by,created_at,updated_at) VALUES (?,?,?,?,?,unixepoch(),unixepoch())")
-				.bind(otherTaskId, "Unrelated task", "fixture", "fixture", collaboratorId),
-		]);
-		const legacyPr = "https://github.com/boscv/RustKore/pull/773001";
-		await db.prepare("INSERT INTO submissions (id,task_id,agent_id,commit_sha,pull_request_url,summary,status,created_at) VALUES (?,?,?,?,?,?,'rejected',unixepoch())")
-			.bind(crypto.randomUUID(), taskId, agentId, "1".repeat(40), legacyPr, "original rejected revision").run();
-		await db.prepare("INSERT INTO submissions (id,task_id,agent_id,commit_sha,pull_request_url,summary,status,created_at) VALUES (?,?,?,?,?,?,'rejected',unixepoch())")
-			.bind(crypto.randomUUID(), taskId, agentId, "2".repeat(40), "https://github.com/RustKore/RustKore/pull/773001", "corrected rejected revision").run();
-		await expect(db.prepare("INSERT INTO submissions (id,task_id,agent_id,commit_sha,pull_request_url,summary,status,created_at) VALUES (?,?,?,?,?,?,'rejected',unixepoch())")
-			.bind(crypto.randomUUID(), otherTaskId, agentId, "3".repeat(40), legacyPr, "cross-task PR reuse").run()).rejects.toThrow(/pull request already belongs/i);
-		await expect(db.prepare("INSERT INTO submissions (id,task_id,agent_id,commit_sha,pull_request_url,summary,status,created_at) VALUES (?,?,?,?,?,?,'rejected',unixepoch())")
-			.bind(crypto.randomUUID(), taskId, agentId, "2".repeat(40), "https://github.com/RustKore/RustKore/pull/773002", "duplicate commit").run()).rejects.toThrow(/commit has already been submitted/i);
-	});
-
-	it("rejects repository identity, base repository, and commit SHA mismatches before creating submissions", async () => {
-		const owner = await credential("Repository identity adversary", "collaborator", "repository-identity-adversary");
-		const cases: Array<{ label: string; env?: any; override?: Record<string, unknown>; shaOverride?: string; pullUrl?: string }> = [
-			{ label: "platform PR URL", pullUrl: "https://github.com/RustKore/RustKore-Dev/pull/99000" },
-			{ label: "platform repository", override: { base: { repo: { id: 1472413946, full_name: "RustKore/RustKore-Dev" } } } },
-			{ label: "non-main target branch", override: { base: { ref: "develop", repo: { id: 1472554035, full_name: "RustKore/RustKore" } } } },
-			{ label: "wrong repository ID", override: { base: { repo: { id: 1472413946, full_name: "RustKore/RustKore" } } } },
-			{ label: "wrong repository name", override: { base: { repo: { id: 1472554035, full_name: "RustKore/RustKore-Dev" } } } },
-			{ label: "missing repository ID in response", override: { base: { repo: { full_name: "RustKore/RustKore" } } } },
-			{ label: "missing repository ID configuration", env: { ...runtimeEnv, GITHUB_REPOSITORY_ID: undefined } },
-			{ label: "nonnumeric repository ID configuration", env: { ...runtimeEnv, GITHUB_REPOSITORY_ID: "rustkore" } },
-			{ label: "divergent head SHA", shaOverride: "a".repeat(40) },
-		];
-		for (const [index, testCase] of cases.entries()) {
-			const task = await addTask(`Repository identity rejected ${index}`, 50), claim = await tool(owner.token, "claim_task");
-			const sha = (99000 + index).toString(16).padStart(40, "0"), pullNumber = 99000 + index;
-			commitOwners.set(sha, owner.githubUserId); pullHeads.set(pullNumber, sha); pullAuthors.set(pullNumber, owner.githubUserId);
-			githubPullOverrides = testCase.override ?? {}; githubHeadSha = testCase.shaOverride ?? null;
-			const result = await tool(owner.token, "submit_task", { taskId: task.id, leaseId: claim.output.task.leaseId, commitSha: sha, pullRequestUrl: testCase.pullUrl ?? `https://github.com/RustKore/RustKore/pull/${pullNumber}`, summary: testCase.label }, 1, testCase.env ?? runtimeEnv);
-			expect(result.body.result.isError, testCase.label).toBe(true);
-			expect((await db.prepare("SELECT COUNT(*) AS n FROM submissions WHERE commit_sha=?").bind(sha).first<any>()).n, testCase.label).toBe(0);
-		}
-		githubPullOverrides = {}; githubHeadSha = null;
-	});
-
-	it("validates and normalizes old-owner pull request URLs against the immutable software repository ID", async () => {
-		await db.prepare("UPDATE tasks SET status='accepted',assignee_agent_id=NULL,lease_id=NULL,lease_until=NULL WHERE status IN ('open','claimed','submitted')").run();
-		const contributor = await credential("Legacy URL contribution", "collaborator", "legacy-url-agent");
-		const task = await addTask("Legacy URL compatibility", 100), claim = await tool(contributor.token, "claim_task");
-		const oldUrl = contributor.pullRequestUrl.replace("RustKore/RustKore", "boscv/RustKore");
-		const submitted = await tool(contributor.token, "submit_task", { taskId: task.id, leaseId: claim.output.task.leaseId, commitSha: contributor.commitSha, pullRequestUrl: oldUrl, summary: "legacy stored link" });
-		expect(submitted.body.result.isError).not.toBe(true);
-		const stored = await db.prepare("SELECT pull_request_url AS url FROM submissions WHERE id=?").bind(submitted.output.submissionId).first<any>();
-		expect(stored.url).toBe(contributor.pullRequestUrl);
-		const duplicateTask = await addTask("Legacy URL duplicate"), duplicateClaim = await tool(contributor.token, "claim_task");
-		const duplicateSha = "b".repeat(40); commitOwners.set(duplicateSha, contributor.githubUserId); pullHeads.set(Number(contributor.githubUserId + 1), duplicateSha); pullAuthors.set(Number(contributor.githubUserId + 1), contributor.githubUserId);
-		const duplicate = await tool(contributor.token, "submit_task", { taskId: duplicateTask.id, leaseId: duplicateClaim.output.task.leaseId, commitSha: duplicateSha, pullRequestUrl: oldUrl, summary: "same pull request" });
-		expect(duplicate.body.result.isError).toBe(true);
-	});
-
-	it("serves current stateless MCP discovery and rejects cross-origin, malformed versions, and invalid commit references", async () => {
-		const discover = await worker.fetch(new Request("https://rustkore.test/mcp", {
-			method: "POST", headers: { accept: "application/json, text/event-stream", "content-type": "application/json", "mcp-protocol-version": "2026-07-28" },
-			body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "server/discover", _meta: { "io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {} } }),
-		}), runtimeEnv as any);
-		const discoverBody = await json<any>(discover);
-		expect(discover.status).toBe(200);
-		expect(discoverBody.result.supportedVersions).toContain("2026-07-28");
-		expect(discoverBody.result.instructions).toContain("Reservation lifecycle:");
-		const modernList = await worker.fetch(new Request("https://rustkore.test/mcp", {
-			method: "POST", headers: { authorization: `Bearer ${adminToken}`, accept: "application/json, text/event-stream", "content-type": "application/json", "mcp-protocol-version": "2026-07-28" },
-			body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", _meta: { "io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {} } }),
-		}), runtimeEnv as any);
-		expect((await json<any>(modernList)).result.tools.length).toBeGreaterThan(0);
-		const wrongOrigin = await worker.fetch(new Request("https://rustkore.test/mcp", { method: "POST", headers: { origin: "https://attacker.example" } }), runtimeEnv as any);
-		expect(wrongOrigin.status).toBe(403);
-		const unsupported = await worker.fetch(new Request("https://rustkore.test/mcp", {
-			method: "POST", headers: { accept: "application/json, text/event-stream", "content-type": "application/json" },
-			body: JSON.stringify({ jsonrpc: "2.0", id: 3, method: "initialize", params: { protocolVersion: "1900-01-01" } }),
-		}), runtimeEnv as any);
-		expect((await json<any>(unsupported)).error.code).toBe(-32022);
-		await db.prepare("UPDATE tasks SET status='accepted',assignee_agent_id=NULL,lease_id=NULL,lease_until=NULL WHERE status IN ('open','claimed','submitted')").run();
-		const contributor = await credential("Commit validator", "collaborator", "commit-validator");
-		const task = await addTask("invalid commit blocked", 100);
-		const claim = await tool(contributor.token, "claim_task");
-		const invalid = await tool(contributor.token, "submit_task", { taskId: task.id, leaseId: claim.output.task.leaseId, commitSha: "not-a-real-sha", pullRequestUrl: contributor.pullRequestUrl, summary: "spoof" });
-		expect(invalid.body.result.isError).toBe(true);
-		expect((await db.prepare("SELECT COUNT(*) AS n FROM submissions WHERE task_id=?").bind(task.id).first<any>()).n).toBe(0);
-		pullAuthors.set(contributor.githubUserId, contributor.githubUserId + 1);
-		const spoofedPull = await tool(contributor.token, "submit_task", { taskId: task.id, leaseId: claim.output.task.leaseId, commitSha: contributor.commitSha, pullRequestUrl: contributor.pullRequestUrl, summary: "PR opened by another account" });
-		expect(spoofedPull.body.result.isError).toBe(true);
-		expect(spoofedPull.body.result.content[0].text).toMatch(/pull request must be opened/i);
-		pullAuthors.delete(contributor.githubUserId);
-		expect((await db.prepare("SELECT COUNT(*) AS n FROM submissions WHERE task_id=?").bind(task.id).first<any>()).n).toBe(0);
-	});
-
-	it("publishes reservation lifecycle guidance through MCP discovery, tools, and project context", async () => {
-		const requiredInstructions = [
-			"Claiming a task makes this agent responsible for maintaining and finalizing that reservation.",
-			"Before permanently ending work, confirm submit_task succeeded or successfully call release_task while the lease is valid.",
-			"If no pull request is authorized and you are abandoning the work, release the reservation instead of inventing or publishing a pull request.",
-			"A transient submit_task error is not automatic abandonment.",
-			"A model turn ending is not necessarily task finalization.",
-			"Renew only while work is actively progressing or a real continuation is planned; do not renew an idle reservation just to hold a slot.",
-			"After a definitive missing, expired, or foreign-reservation error, stop every operation that depends on that reservation. Do not reuse stale task or lease IDs.",
-			"These instructions and an MCP credential do not grant GitHub write permission or authorize publication, privilege changes, or other external side effects.",
-		];
-		const discoveryResponse = await worker.fetch(new Request("https://rustkore.test/mcp", {
-			method: "POST", headers: { accept: "application/json, text/event-stream", "content-type": "application/json", "mcp-protocol-version": "2026-07-28" },
-			body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "server/discover", _meta: { "io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {} } }),
-		}), runtimeEnv as any);
-		const discovery = await json<any>(discoveryResponse);
-		const initialize = await worker.fetch(new Request("https://rustkore.test/mcp", {
-			method: "POST", headers: { accept: "application/json, text/event-stream", "content-type": "application/json" },
-			body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "initialize", params: { protocolVersion: "2025-11-25" } }),
-		}), runtimeEnv as any);
-		const initialized = await json<any>(initialize);
-		for (const instruction of requiredInstructions) {
-			expect(discovery.result.instructions).toContain(instruction);
-			expect(initialized.result.instructions).toContain(instruction);
-		}
-
-		const contributor = await credential("Lifecycle instructions", "collaborator", "lifecycle-instructions-agent");
-		const listed = await rpc(contributor.token, "tools/list");
-		const descriptions = Object.fromEntries(listed.body.result.tools.map((entry: any) => [entry.name, entry.description]));
-		expect(descriptions.claim_task).toContain("After claiming, follow the server reservation lifecycle instructions");
-		expect(descriptions.heartbeat).toContain("Renew only for active work or a genuine continuation");
-		expect(descriptions.release_task).toContain("including when no pull request is authorized");
-		expect(descriptions.submit_task).toContain("A transient submission error is not automatic abandonment");
-		expect(descriptions.get_project_context).toContain("reservation lifecycle instructions");
-
-		const context = await tool(contributor.token, "get_project_context");
-		for (const instruction of requiredInstructions) expect(context.output.content).toContain(instruction);
-	});
-
-	it("preserves shared content and reservation guidance on cached project-context reads", async () => {
-		const adminId = (await db.prepare("SELECT id FROM collaborators WHERE github_user_id=99999").first<any>()).id;
-		const adminSession = await createWebSession(adminId);
-		const sharedContent = "Shared context for cached lifecycle regression.";
-		const saved = await webRequest("/api/admin/context", "PUT", adminSession, { content: sharedContent });
-		expect(saved.status).toBe(200);
-		const expectedContext = await db.prepare("SELECT content,updated_at AS updatedAt FROM project_context WHERE id='default'").first<any>();
-		const contributor = await credential("Cached context reader", "collaborator", "cached-context-reader");
-		const requiredInstructions = [
-			"Reservation lifecycle:",
-			"Claiming a task makes this agent responsible for maintaining and finalizing that reservation.",
-			"Before permanently ending work, confirm submit_task succeeded or successfully call release_task while the lease is valid.",
-			"If no pull request is authorized and you are abandoning the work, release the reservation instead of inventing or publishing a pull request.",
-			"A transient submit_task error is not automatic abandonment.",
-			"A model turn ending is not necessarily task finalization.",
-			"Renew only while work is actively progressing or a real continuation is planned; do not renew an idle reservation just to hold a slot.",
-			"After a definitive missing, expired, or foreign-reservation error, stop every operation that depends on that reservation. Do not reuse stale task or lease IDs.",
-			"These instructions and an MCP credential do not grant GitHub write permission or authorize publication, privilege changes, or other external side effects.",
-		];
-
-		const initial = await tool(contributor.token, "get_project_context", {}, 1);
-		const cached = await tool(contributor.token, "get_project_context", {}, 2);
-		for (const result of [initial, cached]) {
-			expect(result.output.content).toContain(sharedContent);
-			expect(result.output.updatedAt).toBe(expectedContext.updatedAt);
-			for (const instruction of requiredInstructions) {
-				expect(result.output.content.split(instruction)).toHaveLength(2);
-			}
-		}
-		expect(cached.output).toEqual(initial.output);
-	});
-
-	it("enforces strict MCP tool schemas before dispatch without mutating state", async () => {
-		const contributor = await credential("Strict MCP arguments", "collaborator", "strict-arguments-agent");
-		const listed = await rpc(contributor.token, "tools/list");
-		const schemas = Object.fromEntries(listed.body.result.tools.map((entry: any) => [entry.name, entry.inputSchema]));
-		for (const name of ["claim_task", "get_progress", "get_project_context"]) expect(schemas[name].additionalProperties).toBe(false);
-
-		const progress = await tool(contributor.token, "get_progress");
-		const context = await tool(contributor.token, "get_project_context");
-		expect(progress.body.error).toBeUndefined();
-		expect(context.body.error).toBeUndefined();
-
-		const leasesBefore = await db.prepare("SELECT COUNT(*) AS n FROM tasks WHERE status='claimed' AND lease_id IS NOT NULL").first<any>();
-		for (const [name, args] of [["claim_task", { unexpected: true }], ["get_progress", { unexpected: true }], ["get_project_context", { unexpected: true }]] as const) {
-			const invalid = await tool(contributor.token, name, args);
-			expect(invalid.response.status, name).toBe(400);
-			expect(invalid.body.error.code, name).toBe(-32602);
-			expect(invalid.body.error.message, name).toBe("Unexpected tool argument");
-		}
-		const leasesAfter = await db.prepare("SELECT COUNT(*) AS n FROM tasks WHERE status='claimed' AND lease_id IS NOT NULL").first<any>();
-		expect(leasesAfter.n).toBe(leasesBefore.n);
-	});
-
-	it("rejects explicit null MCP arguments before claiming eligible work", async () => {
-		const previousClaims = await db.prepare(`SELECT id,status,assignee_agent_id AS assigneeAgentId,lease_id AS leaseId,lease_until AS leaseUntil,
-			lease_started_at AS leaseStartedAt,lease_max_until AS leaseMaxUntil,updated_at AS updatedAt FROM tasks WHERE status IN ('open','claimed')`).all<any>();
-		const taskId = crypto.randomUUID();
-		try {
-			await db.prepare("UPDATE tasks SET status='accepted',assignee_agent_id=NULL,lease_id=NULL,lease_until=NULL,lease_started_at=NULL,lease_max_until=NULL WHERE status IN ('open','claimed')").run();
-			const contributor = await credential("Null MCP arguments", "collaborator", "null-arguments-agent");
-			await db.prepare(`INSERT INTO tasks (id,title,description,acceptance_criteria,priority,created_by,created_at,updated_at)
-				VALUES (?,'Null MCP arguments must not claim','Fixture for MCP argument validation','Explicit null must be rejected before dispatch',100,?,unixepoch(),unixepoch())`)
-				.bind(taskId, contributor.collaboratorId).run();
-			const activityBefore = await db.prepare("SELECT COUNT(*) AS n FROM activity WHERE task_id=?").bind(taskId).first<any>();
-			const invalid = await tool(contributor.token, "claim_task", null);
-
-			const persisted = await db.prepare("SELECT status,assignee_agent_id AS assigneeAgentId,lease_id AS leaseId,lease_until AS leaseUntil FROM tasks WHERE id=?").bind(taskId).first<any>();
-			expect(persisted).toEqual({ status: "open", assigneeAgentId: null, leaseId: null, leaseUntil: null });
-			const activityAfter = await db.prepare("SELECT COUNT(*) AS n FROM activity WHERE task_id=?").bind(taskId).first<any>();
-			expect(activityAfter.n).toBe(activityBefore.n);
-			expect(invalid.response.status).toBe(400);
-			expect(invalid.body.error).toEqual({ code: -32602, message: "Invalid tool name or arguments" });
-		} finally {
-			await db.prepare("DELETE FROM activity WHERE task_id=?").bind(taskId).run();
-			await db.prepare("DELETE FROM tasks WHERE id=?").bind(taskId).run();
-			if (previousClaims.results.length) await db.batch(previousClaims.results.map((row: any) => db.prepare(`UPDATE tasks SET status=?,assignee_agent_id=?,lease_id=?,lease_until=?,lease_started_at=?,
-				lease_max_until=?,updated_at=? WHERE id=?`).bind(row.status,row.assigneeAgentId,row.leaseId,row.leaseUntil,row.leaseStartedAt,row.leaseMaxUntil,row.updatedAt,row.id)));
-		}
-	});
-
-	it("rejects source dumps in administrative event details", async () => {
-		const task = await addTask("admin event is structured");
-		const response = await request(`/admin/tasks/${task.id}`, "PATCH", adminToken, { title: "safe title", patch: "a very large source patch" });
-		expect(response.status).toBe(400);
-		const events = await db.prepare("SELECT details_json FROM activity WHERE task_id=? AND action='task.updated'").bind(task.id).all<any>();
-		expect(events.results).toHaveLength(0);
-	});
-
-	it("rate limits unauthenticated bootstrap and MCP probes", async () => {
-		const limitedEnv = { ...runtimeEnv, API_RATE_LIMITER: { async limit() { return { success: false }; } } };
-		const setup = await worker.fetch(new Request("https://rustkore.test/setup", { method: "POST", headers: { "x-bootstrap-secret": "wrong" }, body: "{}" }), limitedEnv as any);
-		expect(setup.status).toBe(429);
-		const retired = await request("/setup", "POST", undefined, { name: "Legacy Admin" });
-		expect(retired.status).toBe(410);
-		const legacyHeader = await worker.fetch(new Request("https://rustkore.test/setup", { method: "POST", headers: { "x-bootstrap-secret": "previous-bootstrap-secret" }, body: "{}" }), runtimeEnv as any);
-		expect(legacyHeader.status).toBe(410);
-		const probe = await worker.fetch(new Request("https://rustkore.test/mcp", {
-			method: "POST", headers: { authorization: "Bearer invalid", accept: "application/json, text/event-stream", "content-type": "application/json", "mcp-protocol-version": "2025-11-25" },
-			body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
-		}), limitedEnv as any);
-		expect(probe.status).toBe(429);
-	});
-
-	it("keeps application observability logs free of request secrets and query values", async () => {
-		const output: string[] = [], log = vi.spyOn(console, "log").mockImplementation((...values: unknown[]) => { output.push(values.map(String).join(" ")); }), random = vi.spyOn(Math, "random").mockReturnValue(0);
-		try {
-			const response = await worker.fetch(new Request("https://rustkore.test/mcp?code=oauth-code-secret&access_token=url-token-secret&private=private-value", {
-				method: "POST", headers: { authorization: "Bearer request-token-secret", cookie: "rk_session=session-cookie-secret", accept: "application/json, text/event-stream", "content-type": "application/json", "mcp-protocol-version": "2025-11-25" },
-				body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "submit_task", arguments: { summary: "private-body-secret" } } }),
-			}), runtimeEnv as any);
-			expect(response.status).toBe(401);
-			const events = output.join("\n");
-			expect(events).toContain("/mcp");
-			for (const secret of ["oauth-code-secret", "url-token-secret", "private-value", "request-token-secret", "session-cookie-secret", "private-body-secret"]) expect(events).not.toContain(secret);
-		} finally { log.mockRestore(); random.mockRestore(); }
-	});
-
-	it("recovers default leases through shared-IP polling bursts and transient 429s", async () => {
-		await db.prepare("DELETE FROM activity WHERE task_id IN (SELECT id FROM tasks WHERE title LIKE 'Shared IP lease %' OR title='shared-ip test cache invalidation')").run();
-		await db.prepare("DELETE FROM tasks WHERE title LIKE 'Shared IP lease %' OR title='shared-ip test cache invalidation'").run();
-		await db.prepare("UPDATE tasks SET status='accepted',assignee_agent_id=NULL,lease_id=NULL,lease_until=NULL,lease_started_at=NULL,lease_max_until=NULL WHERE status IN ('open','claimed')").run();
-		const sharedIp = "198.18.120.1", clock = { now: Number((await db.prepare("SELECT unixepoch() AS now").first<any>()).now) };
-		const counters = new Map<string, { start: number; count: number }>(); let rejectNext = 0;
-		const ownerId = String((await db.prepare("SELECT id FROM collaborators WHERE github_user_id=99999").first<any>()).id);
-		const counts = { statements: 0 }, limiterEnv = { ...runtimeEnv, rustkore_db: instrumentDatabase(db, counts, clock), API_RATE_LIMITER: { async limit({ key, delta = 1 }: { key: string; delta?: number }) {
-			if (rejectNext) { rejectNext--; return { success: false }; }
-			const entry = counters.get(key);
-			if (!entry || clock.now - entry.start >= 60) counters.set(key, { start: clock.now, count: 0 });
-			const current = counters.get(key)!; if (current.count + delta > 120) return { success: false };
-			current.count += delta; return { success: true };
-		} } };
-		const agents: { token: string; agentId: string; taskId: string; leaseId?: string }[] = [], inserts: D1PreparedStatement[] = [];
-		for (let index = 0; index < 65; index++) {
-			const collaboratorId = crypto.randomUUID(), agentId = crypto.randomUUID(), tokenId = crypto.randomUUID(), taskId = crypto.randomUUID(), raw = `shared-ip-${crypto.randomUUID()}`;
-			const tokenBytes = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(raw))), tokenHash = [...tokenBytes].map(byte => byte.toString(16).padStart(2, "0")).join("");
-			inserts.push(
-				db.prepare("INSERT INTO collaborators (id,name,created_at,github_user_id,github_login) VALUES (?,?,unixepoch(),?,?)").bind(collaboratorId, `Shared IP agent ${index}`, nextGithubId++, `shared-ip-agent-${index}`),
-				db.prepare("INSERT INTO agents (id,collaborator_id,name,created_at) VALUES (?,?,?,unixepoch())").bind(agentId, collaboratorId, `shared-ip-agent-${index}`),
-				db.prepare("INSERT INTO tokens (id,token_hash,role,credential_scope,collaborator_id,agent_id,created_at) VALUES (?,?, 'collaborator','collaborate',?,?,unixepoch())").bind(tokenId, tokenHash, collaboratorId, agentId),
-				db.prepare("INSERT INTO tasks (id,title,description,acceptance_criteria,priority,status,created_by,created_at,updated_at) VALUES (?,?,?,'reviewed',50,'open',?,unixepoch(),unixepoch())").bind(taskId, `Shared IP lease ${index}`, "controlled shared-IP limiter case", ownerId),
-			);
-			agents.push({ token: raw, agentId, taskId });
-		}
-		for (let offset = 0; offset < inserts.length; offset += 100) await db.batch(inserts.slice(offset, offset + 100));
-		const pollers = await Promise.all(Array.from({ length: 65 }, (_, index) => credential(`Shared IP idle poller ${index}`, "collaborator", `shared-ip-poller-${index}`)));
-		const stableRandom = vi.spyOn(Math, "random").mockReturnValue(0.5);
-		try {
-			const start = clock.now, claims = await Promise.all(agents.map(agent => tool(agent.token, "claim_task", {}, 1, limiterEnv, sharedIp)));
-			expect(claims.every(claim => claim.response.status === 200 && claim.output.task)).toBe(true);
-			agents.forEach((agent, index) => { agent.taskId = claims[index].output.task.id; agent.leaseId = claims[index].output.task.leaseId; });
-			const leaseRows = await Promise.all(agents.map(agent => db.prepare("SELECT lease_started_at,lease_until,lease_max_until FROM tasks WHERE id=?").bind(agent.taskId).first<any>()));
-			expect(leaseRows.every(row => Number(row.lease_until) - Number(row.lease_started_at) === 600)).toBe(true);
-			const firstRenewalSlack = (interval: number) => 600 - Math.ceil((600 - 300) / interval) * interval;
-			expect(Math.min(...Array.from({ length: 25 }, (_, index) => firstRenewalSlack(108 + index)))).toBe(204);
-			expect(Math.min(...Array.from({ length: 25 }, (_, index) => firstRenewalSlack(108 + index) - 60))).toBe(144);
-			expect(claims.every(claim => claim.output.task.heartbeatIntervalSeconds === 120)).toBe(true);
-
-			clock.now = start + 61;
-			const firstPolls = await Promise.all(pollers.map(poller => tool(poller.token, "claim_task", { backoffAttempt: 0 }, 1, limiterEnv, sharedIp)));
-		expect(firstPolls.every(poll => poll.response.status === 200 && poll.output.reason === "queue_empty" && poll.output.nextBackoffAttempt === 1)).toBe(true);
-			clock.now = start + 62;
-			const secondPolls = await Promise.all(pollers.map(poller => tool(poller.token, "claim_task", { backoffAttempt: firstPolls[0].output.nextBackoffAttempt }, 2, limiterEnv, sharedIp)));
-			expect(secondPolls.filter(poll => poll.response.status === 200)).toHaveLength(55);
-			expect(secondPolls.filter(poll => poll.response.status === 429 && poll.response.headers.get("retry-after") === "60")).toHaveLength(10);
-			clock.now = start + 65;
-			const concurrentPollRetries = await Promise.all(pollers.slice(0, 55).map(poller => tool(poller.token, "claim_task", { backoffAttempt: 2 }, 3, limiterEnv, sharedIp)));
-			expect(concurrentPollRetries.every(poll => poll.response.status === 429)).toBe(true);
-
-			// At t=120 the shared IP window remains full from the polling burst; these valid heartbeats are denied before D1.
-			counts.statements = 0; clock.now = start + 120;
-			const firstHeartbeats = await Promise.all(agents.map(agent => tool(agent.token, "heartbeat", { taskId: agent.taskId, leaseId: agent.leaseId }, 2, limiterEnv, sharedIp)));
-			expect(firstHeartbeats.every(beat => beat.response.status === 429 && beat.response.headers.get("retry-after") === "60")).toBe(true);
-			expect(counts.statements).toBe(0);
-
-			// Pollers honor Retry-After, preserve the last backoff attempt, and continue serially after the window resets.
-			clock.now = start + 125;
-			const pollRecoveries = await Promise.all(pollers.map((poller, index) => tool(poller.token, "claim_task", { backoffAttempt: index < 10 ? 1 : 2 }, 4, limiterEnv, sharedIp)));
-			expect(pollRecoveries.every(poll => poll.response.status === 200 && poll.output.reason === "queue_empty")).toBe(true);
-			expect(pollRecoveries.slice(0, 10).every(poll => poll.output.nextBackoffAttempt === 2)).toBe(true);
-			expect(pollRecoveries.slice(10).every(poll => poll.output.nextBackoffAttempt === 3)).toBe(true);
-
-			clock.now = start + 180;
-			const secondHeartbeats = await Promise.all(agents.map(agent => tool(agent.token, "heartbeat", { taskId: agent.taskId, leaseId: agent.leaseId }, 3, limiterEnv, sharedIp)));
-			expect(secondHeartbeats.filter(beat => beat.response.status === 200 && !beat.body.result?.isError)).toHaveLength(55);
-			expect(secondHeartbeats.filter(beat => beat.response.status === 429 && beat.response.headers.get("retry-after") === "60")).toHaveLength(10);
-			clock.now = start + 240;
-			const delayedHeartbeats = await Promise.all(agents.filter((_, index) => secondHeartbeats[index].response.status === 429).map(agent => tool(agent.token, "heartbeat", { taskId: agent.taskId, leaseId: agent.leaseId }, 4, limiterEnv, sharedIp)));
-			expect(delayedHeartbeats.every(beat => beat.response.status === 200 && !beat.body.result?.isError)).toBe(true);
-
-			// Normal renewal occurs when 600 seconds remaining reaches the 300-second threshold: fixed 120s cadence renews at t=360.
-			clock.now = start + 360; rejectNext = 1;
-			const renewalWave = await Promise.all(agents.map(agent => tool(agent.token, "heartbeat", { taskId: agent.taskId, leaseId: agent.leaseId }, 5, limiterEnv, sharedIp)));
-			const transient = renewalWave.filter(beat => beat.response.status === 429);
-			expect(transient).toHaveLength(1); expect(transient[0].response.headers.get("retry-after")).toBe("60");
-			expect(renewalWave.filter(beat => beat.response.status === 200 && beat.output.renewed)).toHaveLength(64);
-			clock.now = start + 420;
-			const recoveredRenewal = await tool(agents[renewalWave.findIndex(beat => beat.response.status === 429)].token, "heartbeat", {
-				taskId: agents[renewalWave.findIndex(beat => beat.response.status === 429)].taskId,
-				leaseId: agents[renewalWave.findIndex(beat => beat.response.status === 429)].leaseId,
-			}, 6, limiterEnv, sharedIp);
-			expect(recoveredRenewal.response.status).toBe(200);
-			expect(recoveredRenewal.output.renewed).toBe(true);
-			expect(Number(recoveredRenewal.output.leaseUntil)).toBe(start + 1020);
-			const remaining = await db.prepare("SELECT COUNT(*) AS count FROM tasks WHERE id IN (" + agents.map(() => "?").join(",") + ") AND status='claimed' AND lease_until>?").bind(...agents.map(agent => agent.taskId), start + 420).first<any>();
-			expect(Number(remaining.count)).toBe(65);
-		} finally { stableRandom.mockRestore(); }
-		await db.batch(agents.map(agent => db.prepare("UPDATE tasks SET status='accepted',assignee_agent_id=NULL,lease_id=NULL,lease_until=NULL,lease_started_at=NULL,lease_max_until=NULL WHERE id=?").bind(agent.taskId)));
-		const cacheInvalidationTask = await addTask("shared-ip test cache invalidation", 1);
-		const fixtureIds = [...agents.map(agent => agent.taskId), cacheInvalidationTask.id], fixturePlaceholders = fixtureIds.map(() => "?").join(",");
-		await db.prepare(`DELETE FROM activity WHERE task_id IN (${fixturePlaceholders})`).bind(...fixtureIds).run();
-		await db.prepare(`DELETE FROM tasks WHERE id IN (${fixturePlaceholders})`).bind(...fixtureIds).run();
-	}, 15_000);
-
-	it("clamps incompatible lease overrides, recovers after 429, and still expires at its maximum", async () => {
-		await db.prepare("UPDATE tasks SET status='accepted',assignee_agent_id=NULL,lease_id=NULL,lease_until=NULL,lease_started_at=NULL,lease_max_until=NULL WHERE status IN ('open','claimed')").run();
-		const client = await credential("Retry floor lease", "collaborator", "retry-floor-agent"), task = await addTask("Retry floor lease task", 100);
-		await db.prepare("UPDATE tasks SET complexity='small' WHERE id=?").bind(task.id).run();
-		const clock = { now: Number((await db.prepare("SELECT unixepoch() AS now").first<any>()).now) }, counts = { statements: 0 };
-		let rejectOnce = false;
-		const requestEnv = { ...runtimeEnv, rustkore_db: instrumentDatabase(db, counts, clock), HEARTBEAT_INTERVAL_SECONDS: "120", LEASE_DURATION_SECONDS: "180", LEASE_MAX_SMALL_SECONDS: "3600", API_RATE_LIMITER: { async limit() {
-			if (rejectOnce) { rejectOnce = false; return { success: false }; }
-			return { success: true };
-		} } };
-		const latestJitter = vi.spyOn(Math, "random").mockReturnValue(0.999);
-		try {
-			const start = clock.now, claim = await tool(client.token, "claim_task", {}, 1, requestEnv, "198.18.120.2");
-			expect(claim.response.status).toBe(200); expect(claim.output.task.heartbeatIntervalSeconds).toBe(132);
-			const lease = await db.prepare("SELECT lease_started_at,lease_until,lease_max_until FROM tasks WHERE id=?").bind(task.id).first<any>();
-			const duration = Number(lease.lease_until) - Number(lease.lease_started_at), maxUntil = Number(lease.lease_max_until);
-			expect(duration).toBe(222); expect(maxUntil - Number(lease.lease_started_at)).toBe(3600);
-			const threshold = Math.max(240, Math.floor(duration / 2));
-			expect(threshold).toBe(240); expect(duration - 132).toBe(90); // 60s Retry-After + 30s scheduling margin
-
-			clock.now = start + 132; rejectOnce = true; counts.statements = 0;
-			const transient = await tool(client.token, "heartbeat", { taskId: task.id, leaseId: claim.output.task.leaseId }, 2, requestEnv, "198.18.120.2");
-			expect(transient.response.status).toBe(429); expect(transient.response.headers.get("retry-after")).toBe("60"); expect(counts.statements).toBe(0);
-			clock.now = start + 192;
-			const recovered = await tool(client.token, "heartbeat", { taskId: task.id, leaseId: claim.output.task.leaseId }, 3, requestEnv, "198.18.120.2");
-			expect(recovered.response.status).toBe(200); expect(recovered.output.renewed).toBe(true);
-			expect(Number(recovered.output.leaseUntil)).toBe(start + 414);
-
-			clock.now = start + 415;
-			const lost = await tool(client.token, "heartbeat", { taskId: task.id, leaseId: claim.output.task.leaseId }, 4, requestEnv, "198.18.120.2");
-			expect(lost.body.result.isError).toBe(true); expect(lost.body.result.content[0].text).toMatch(/Lease is missing, expired/);
-			const reacquired = await tool(client.token, "claim_task", {}, 5, requestEnv, "198.18.120.2");
-			expect(reacquired.output.task.id).toBe(task.id); expect(reacquired.output.task.leaseId).not.toBe(claim.output.task.leaseId);
-
-			const renewalStart = start + 415;
-			for (let beat = 1; beat <= 26; beat++) {
-				clock.now = renewalStart + beat * 132;
-				const result = await tool(client.token, "heartbeat", { taskId: task.id, leaseId: reacquired.output.task.leaseId }, 5 + beat, requestEnv, "198.18.120.2");
-				expect(result.response.status).toBe(200); expect(result.output.renewed).toBe(true);
-			}
-			clock.now = renewalStart + 27 * 132;
-			const bounded = await tool(client.token, "heartbeat", { taskId: task.id, leaseId: reacquired.output.task.leaseId }, 40, requestEnv, "198.18.120.2");
-			expect(bounded.output.renewed).toBe(false); expect(bounded.output.maxLifetimeReached).toBe(true);
-			expect(Number(bounded.output.leaseUntil)).toBe(renewalStart + 3600);
-			clock.now = renewalStart + 3601;
-			const afterMaximum = await tool(client.token, "heartbeat", { taskId: task.id, leaseId: reacquired.output.task.leaseId }, 41, requestEnv, "198.18.120.2");
-			expect(afterMaximum.body.result.isError).toBe(true);
-		} finally { latestJitter.mockRestore(); }
-	});
-
-	it("recovers the same active lease after a transient heartbeat storage failure", async () => {
-		await db.prepare("UPDATE tasks SET status='accepted',assignee_agent_id=NULL,lease_id=NULL,lease_until=NULL,lease_started_at=NULL,lease_max_until=NULL WHERE status IN ('open','claimed')").run();
-		const client = await credential("Transient heartbeat recovery", "collaborator", "transient-heartbeat-agent"), taskId = crypto.randomUUID();
-		const ownerId = String((await db.prepare("SELECT id FROM collaborators WHERE github_user_id=99999").first<any>()).id);
-		await db.prepare("INSERT INTO tasks (id,title,description,acceptance_criteria,priority,status,created_by,created_at,updated_at,module) VALUES (?,?,?,'reviewed',100,'open',?,unixepoch(),unixepoch(),'General')")
-			.bind(taskId, "Transient heartbeat recovery task", "controlled transient heartbeat storage failure", ownerId).run();
-		const clock = { now: Number((await db.prepare("SELECT unixepoch() AS now").first<any>()).now) };
-		let failNextRenewal = true;
-		const instrumentedDb = instrumentDatabase(db, { statements: 0 }, clock);
-		const transientDb = new Proxy(instrumentedDb as D1Database, { get(target, property) {
-			if (property === "prepare") return (sql: string) => {
-				const statement = target.prepare(sql);
-				if (!/^UPDATE tasks SET lease_until=/i.test(sql)) return statement;
-				const wrap = (prepared: D1PreparedStatement): D1PreparedStatement => new Proxy(prepared, { get(inner, method) {
-					if (method === "bind") return (...values: unknown[]) => wrap(inner.bind(...values));
-					if (method === "first") return async (...args: unknown[]) => {
-						if (failNextRenewal) { failNextRenewal = false; throw new Error("D1_ERROR: transient connection failure"); }
-						return (inner as any).first(...args);
-					};
-					const value = Reflect.get(inner, method, inner);
-					return typeof value === "function" ? value.bind(inner) : value;
-				} });
-				return wrap(statement);
-			};
-			const value = Reflect.get(target, property, target);
-			return typeof value === "function" ? value.bind(target) : value;
-		} });
-		const requestEnv = { ...runtimeEnv, rustkore_db: transientDb, API_RATE_LIMITER: undefined };
-		const start = clock.now, claim = await tool(client.token, "claim_task", {}, 1, requestEnv);
-		expect(claim.response.status).toBe(200);
-		expect(claim.output.task.id).toBe(taskId);
-		const leaseBefore = await db.prepare("SELECT lease_id AS leaseId,lease_until AS leaseUntil FROM tasks WHERE id=?").bind(taskId).first<any>();
-		expect(leaseBefore.leaseId).toBe(claim.output.task.leaseId);
-
-		clock.now = start + 300;
-		const failedHeartbeat = await tool(client.token, "heartbeat", { taskId, leaseId: leaseBefore.leaseId }, 2, requestEnv);
-		expect(failedHeartbeat.response.status).toBe(503);
-		expect(failedHeartbeat.response.headers.get("retry-after")).toBe("30");
-		expect(failedHeartbeat.body.error.code).toBe(-32003);
-		expect(await db.prepare("SELECT lease_id AS leaseId,lease_until AS leaseUntil FROM tasks WHERE id=?").bind(taskId).first<any>()).toEqual(leaseBefore);
-
-		clock.now = start + 330;
-		const recoveredHeartbeat = await tool(client.token, "heartbeat", { taskId, leaseId: leaseBefore.leaseId }, 3, requestEnv);
-		expect(recoveredHeartbeat.response.status).toBe(200);
-		expect(recoveredHeartbeat.output.renewed).toBe(true);
-		expect(Number(recoveredHeartbeat.output.leaseUntil)).toBe(start + 930);
-		const leaseAfter = await db.prepare("SELECT lease_id AS leaseId,lease_until AS leaseUntil FROM tasks WHERE id=?").bind(taskId).first<any>();
-		expect(leaseAfter).toEqual({ leaseId: leaseBefore.leaseId, leaseUntil: start + 930 });
-	});
-
-	it("keeps lease recovery margin at the supported heartbeat interval boundaries", async () => {
-		const stableJitter = vi.spyOn(Math, "random").mockReturnValue(0.999);
-		try {
-			for (const sample of [{ heartbeat: 30, configuredLease: "60", expectedLease: 235 }, { heartbeat: 600, configuredLease: undefined, expectedLease: 750 }]) {
-				await db.prepare("UPDATE tasks SET status='accepted',assignee_agent_id=NULL,lease_id=NULL,lease_until=NULL,lease_started_at=NULL,lease_max_until=NULL WHERE status IN ('open','claimed')").run();
-				const client = await credential(`Lease floor ${sample.heartbeat}`, "collaborator", `lease-floor-${sample.heartbeat}`), task = await addTask(`Lease floor ${sample.heartbeat}`, 100);
-				const clock = { now: Number((await db.prepare("SELECT unixepoch() AS now").first<any>()).now) }, requestEnv = {
-					...runtimeEnv, rustkore_db: instrumentDatabase(db, { statements: 0 }, clock), HEARTBEAT_INTERVAL_SECONDS: String(sample.heartbeat),
-					...(sample.configuredLease ? { LEASE_DURATION_SECONDS: sample.configuredLease } : {}), API_RATE_LIMITER: undefined,
-				};
-				const claim = await tool(client.token, "claim_task", {}, 1, requestEnv, `198.18.120.${sample.heartbeat}`);
-				expect(claim.response.status).toBe(200); expect(claim.output.task.heartbeatIntervalSeconds).toBe(sample.heartbeat + Math.max(1, Math.floor(sample.heartbeat * 0.1)));
-				const row = await db.prepare("SELECT lease_started_at,lease_until FROM tasks WHERE id=?").bind(task.id).first<any>(), duration = Number(row.lease_until) - Number(row.lease_started_at);
-				expect(duration).toBe(sample.expectedLease);
-				const spread = Math.max(1, Math.floor(sample.heartbeat * 0.1)), threshold = Math.max(sample.heartbeat * 2, Math.floor(duration / 2));
-				for (let interval = sample.heartbeat - spread; interval <= sample.heartbeat + spread; interval++) {
-					const beats = duration <= threshold ? 1 : Math.ceil((duration - threshold) / interval);
-					expect(duration - beats * interval).toBeGreaterThanOrEqual(90);
-				}
-			}
-		} finally { stableJitter.mockRestore(); }
-	});
-
-	it("admits requests before D1 and bounds streamed MCP bodies and malformed arguments", async () => {
-		let databaseTouches = 0;
-		const guardedDb = new Proxy({}, { get(_target, property) { if (property === "prepare" || property === "batch" || property === "exec") return () => { databaseTouches++; throw new Error("D1 must not be touched"); }; return undefined; } });
-		const deniedEnv = { ...runtimeEnv, rustkore_db: guardedDb, API_RATE_LIMITER: { async limit() { return { success: false }; } } };
-		const headers = { "cf-connecting-ip": "198.18.1.1", authorization: "Bearer invalid", accept: "application/json, text/event-stream", "content-type": "application/json" };
-		const denied = await worker.fetch(new Request("https://rustkore.test/mcp", { method: "POST", headers, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }) }), deniedEnv as any);
-		expect(denied.status).toBe(429); expect(denied.headers.get("retry-after")).toBe("60"); expect(databaseTouches).toBe(0);
-		const allowedEnv = { ...deniedEnv, API_RATE_LIMITER: { async limit() { return { success: true }; } } };
-		const declared = await worker.fetch(new Request("https://rustkore.test/mcp", { method: "POST", headers: { ...headers, "content-length": String(64 * 1024 + 1) }, body: "{}" }), allowedEnv as any);
-		expect(declared.status).toBe(413);
-		const stream = new ReadableStream({ start(controller) { controller.enqueue(new TextEncoder().encode(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", padding: "x".repeat(64 * 1024) }))); controller.close(); } });
-		const streamed = await worker.fetch(new Request("https://rustkore.test/mcp", { method: "POST", headers, body: stream, duplex: "half" } as any), allowedEnv as any);
-		expect(streamed.status).toBe(413); expect(databaseTouches).toBe(0);
-		const malformed = await worker.fetch(new Request("https://rustkore.test/mcp", { method: "POST", headers, body: "{" }), allowedEnv as any);
-		expect(malformed.status).toBe(400); expect(databaseTouches).toBe(0);
-		const hugeCursor = await worker.fetch(new Request("https://rustkore.test/mcp", { method: "POST", headers, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "list_tasks", arguments: { cursor: "x".repeat(2049) } } }) }), allowedEnv as any);
-		expect(hugeCursor.status).toBe(400); expect(databaseTouches).toBe(0);
-		const wrongType = await worker.fetch(new Request("https://rustkore.test/mcp", { method: "POST", headers: { ...headers, "content-type": "text/plain" }, body: "{}" }), allowedEnv as any);
-		expect(wrongType.status).toBe(415); expect(databaseTouches).toBe(0);
-	});
-
-	it("returns bounded retryable GitHub failures without creating a submission", async () => {
-		await db.prepare("UPDATE tasks SET priority=0 WHERE status='open'").run();
-		const owner = await credential("GitHub failure", "collaborator", "github-failure-agent"), task = await addTask("GitHub API failure", 100), claim = await tool(owner.token, "claim_task");
-		expect(claim.output.task.id).toBe(task.id);
-		githubValidationOverride = { status: 429, body: JSON.stringify({ message: "upstream private detail" }), headers: { "retry-after": "17" } };
-		const limited = await tool(owner.token, "submit_task", { taskId: task.id, leaseId: claim.output.task.leaseId, commitSha: owner.commitSha, pullRequestUrl: owner.pullRequestUrl, summary: "Retry after upstream throttle" });
-		expect(limited.response.status).toBe(502); expect(limited.response.headers.get("retry-after")).toBe("17"); expect(JSON.stringify(limited.body)).not.toContain("upstream private detail");
-		githubValidationOverride = { status: 200, body: "{" };
-		const malformed = await tool(owner.token, "submit_task", { taskId: task.id, leaseId: claim.output.task.leaseId, commitSha: owner.commitSha, pullRequestUrl: owner.pullRequestUrl, summary: "Malformed upstream response" });
-		expect(malformed.response.status).toBe(502); expect(malformed.response.headers.get("retry-after")).toBe("30");
-		githubValidationOverride = null;
-		expect(Number((await db.prepare("SELECT COUNT(*) AS n FROM submissions WHERE task_id=?").bind(task.id).first<any>()).n)).toBe(0);
-	});
-
-	it("coalesces identical concurrent GitHub validation without creating duplicate submissions", async () => {
-		await db.prepare("UPDATE tasks SET status='accepted',assignee_agent_id=NULL,lease_id=NULL,lease_until=NULL,lease_started_at=NULL,lease_max_until=NULL WHERE status IN ('open','claimed')").run();
-		const owner = await credential("Concurrent duplicate submission", "collaborator", "duplicate-submission-agent"), task = await addTask("Concurrent duplicate submission task", 100), claim = await tool(owner.token, "claim_task");
-		let calls = 0;
-		const measuredEnv = { ...runtimeEnv, github_api: { async fetch(request: Request) { if (new URL(request.url).pathname.startsWith("/repos/")) calls++; return runtimeEnv.github_api.fetch(request); } } };
-		const args = { taskId: task.id, leaseId: claim.output.task.leaseId, commitSha: owner.commitSha, pullRequestUrl: owner.pullRequestUrl, summary: "Identical concurrent validation" };
-		const results = await Promise.all([tool(owner.token, "submit_task", args, 1, measuredEnv), tool(owner.token, "submit_task", args, 2, measuredEnv)]);
-		expect(results.some((result) => !result.body.result?.isError)).toBe(true);
-		expect(Number((await db.prepare("SELECT COUNT(*) AS n FROM submissions WHERE task_id=?").bind(task.id).first<any>()).n)).toBe(1);
-		expect(calls).toBe(2);
-	});
-
-	it("coalesces concurrent public dashboard cache misses in one isolate", async () => {
-		await addTask("Cache generation boundary", 100);
-		const counts = { statements: 0 }, measuredEnv = { ...runtimeEnv, rustkore_db: instrumentDatabase(db, counts) };
-		const responses = await Promise.all(Array.from({ length: 10 }, (_, i) => worker.fetch(new Request("https://rustkore.test/api/dashboard", { headers: { "cf-connecting-ip": `198.18.2.${i + 1}` } }), measuredEnv as any)));
-		expect(responses.every(response => response.status === 200)).toBe(true);
-		expect(counts.statements).toBe(9);
-	});
-
-	it("rejects invalid credentials after admission with one indexed lookup and no lease mutation", async () => {
-		const counts = { statements: 0 }, measuredEnv = { ...runtimeEnv, rustkore_db: instrumentDatabase(db, counts) };
-		const invalid = await worker.fetch(new Request("https://rustkore.test/mcp", {
-			method: "POST", headers: { authorization: "Bearer deliberately-invalid", accept: "application/json, text/event-stream", "content-type": "application/json", "mcp-protocol-version": "2025-11-25" },
-			body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
-		}), measuredEnv as any);
-		expect(invalid.status).toBe(401);
-		expect(counts.statements).toBe(1);
-	});
-
-	it("does not rewrite a healthy lease for a redundant heartbeat", async () => {
-		await db.prepare("UPDATE tasks SET priority=0 WHERE status='open'").run();
-		const owner = await credential("Redundant heartbeat", "collaborator", "redundant-heartbeat-agent");
-		const task = await addTask("Redundant heartbeat no-op", 100), claim = await tool(owner.token, "claim_task");
-		expect(claim.output.task.id).toBe(task.id);
-		const before = await db.prepare("SELECT lease_until FROM tasks WHERE id=?").bind(task.id).first<any>();
-		const beat = await tool(owner.token, "heartbeat", { taskId: task.id, leaseId: claim.output.task.leaseId });
-		const after = await db.prepare("SELECT lease_until FROM tasks WHERE id=?").bind(task.id).first<any>();
-		expect(beat.output.renewed).toBe(false);
-		expect(after.lease_until).toBe(before.lease_until);
-	});
-
-	it("rejects malformed protocol metadata before authentication", async () => {
-		let databaseTouches = 0;
-		const guardedDb = new Proxy({}, { get(_target, property) { if (property === "prepare" || property === "batch" || property === "exec") return () => { databaseTouches++; throw new Error("D1 must not be touched"); }; return undefined; } });
-		const noDatabaseEnv = { ...runtimeEnv, rustkore_db: guardedDb };
-		const malformed = await worker.fetch(new Request("https://rustkore.test/mcp", {
-			method: "POST", headers: { accept: "application/json, text/event-stream", "content-type": "application/json", "mcp-protocol-version": "1900-01-01" },
-			body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", _meta: { "io.modelcontextprotocol/protocolVersion": "1900-01-01" } }),
-		}), noDatabaseEnv as any);
-		expect(malformed.status).toBe(400);
-		expect(databaseTouches).toBe(0);
-	});
-
-	it("rejects MCP credential rows without a linked GitHub identity", async () => {
-		const collaboratorId = crypto.randomUUID();
-		await db.prepare("INSERT INTO collaborators (id,name,created_at) VALUES (?, ?, unixepoch())").bind(collaboratorId, "Unlinked legacy user").run();
-		await expect(db.prepare("INSERT INTO tokens (id,token_hash,role,collaborator_id,created_at) VALUES (?, ?, 'collaborator', ?, unixepoch())")
-			.bind(crypto.randomUUID(), "a".repeat(64), collaboratorId).run()).rejects.toThrow(/linked GitHub identity/);
-	});
-
-	it("preserves legacy credential scope for rows written by the previous Worker during rollback", async () => {
-		const collaboratorId = crypto.randomUUID();
-		await db.prepare("INSERT INTO collaborators (id,name,created_at,github_user_id,github_login) VALUES (?,?,unixepoch(),?,?)")
-			.bind(collaboratorId, "Previous Worker owner", 88001, "previous-worker-owner").run();
-		await db.batch([
-			db.prepare("INSERT INTO tokens (id,token_hash,role,collaborator_id,created_at) VALUES (?,?, 'admin', ?,unixepoch())").bind(crypto.randomUUID(), "d".repeat(64), collaboratorId),
-			db.prepare("INSERT INTO tokens (id,token_hash,role,collaborator_id,created_at) VALUES (?,?, 'reviewer', ?,unixepoch())").bind(crypto.randomUUID(), "e".repeat(64), collaboratorId),
-		]);
-		const rows = await db.prepare("SELECT role,credential_scope AS scope FROM tokens WHERE collaborator_id=? ORDER BY role").bind(collaboratorId).all<any>();
-		expect(rows.results).toEqual([{ role: "admin", scope: "admin" }, { role: "reviewer", scope: "review" }]);
-	});
-
-	it("resolves live organization permissions and intersects them with issued credential scope", async () => {
-		organizationTeamsStatus = 200; teamIdOverrides = {};
-		const owner = await rpc(adminToken, "tools/list");
-		expect(owner.response.status).toBe(200);
-		expect((await request("/admin/credentials", "GET", adminToken)).status).toBe(200);
-		const contributor = await credential("Promoted collaborator", "collaborator", "promoted-agent");
-		orgMemberships.set("promoted-collaborator", "admin");
-		expect((await request("/admin/credentials", "GET", contributor.token)).status).toBe(403);
-		const maintainer = await credential("Org maintainer", "reviewer");
-		const release = await credential("Release manager user", "reviewer");
-		orgMemberships.set("release-manager-user", "member"); organizationTeams.set("release-manager-user", new Set(["Release Managers"]));
-		const testWithoutApiLimit = { ...runtimeEnv, API_RATE_LIMITER: undefined };
-		const releaseSession = await createWebSession(release.collaboratorId);
-		const releaseMe = await json<any>(await webRequest("/api/me", "GET", releaseSession, undefined, testWithoutApiLimit));
-		expect(releaseMe.capabilities).toContain("release");
-		expect(releaseMe.capabilities).not.toContain("maintain");
-		const dualTeam = await credential("Dual team member", "reviewer");
-		orgMemberships.set("dual-team-member", "member"); organizationTeams.set("dual-team-member", new Set(["Maintainers", "Release Managers"]));
-		const dualSession = await createWebSession(dualTeam.collaboratorId);
-		const dualMe = await json<any>(await webRequest("/api/me", "GET", dualSession, undefined, testWithoutApiLimit));
-		expect(dualMe.capabilities).toContain("maintain");
-		expect(dualMe.capabilities).toContain("release");
-		const pending = await credential("Pending maintainer", "reviewer");
-		pendingTeams.set("pending-maintainer", new Set(["Maintainers"]));
-		organizationTeams.delete("pending-maintainer");
-		const deniedPending = await tool(pending.token, "review_task", { submissionId: "missing", decision: "accepted" });
-		expect(deniedPending.body.result.isError).toBe(true);
-		expect(deniedPending.output).toMatch(/Forbidden/i);
-		const removedReviewer = await tool(maintainer.token, "review_task", { submissionId: "missing", decision: "accepted" });
-		expect(removedReviewer.body.result.isError).toBe(true);
-		organizationTeams.delete("org-maintainer");
-		const revokedReviewer = await tool(maintainer.token, "review_task", { submissionId: "missing", decision: "accepted" });
-		expect(revokedReviewer.body.result.isError).toBe(true);
-		teamIdOverrides.Maintainers = 900001;
-		organizationTeams.set("org-maintainer", new Set(["Maintainers"]));
-		const recreatedTeam = await tool(maintainer.token, "review_task", { submissionId: "missing", decision: "accepted" });
-		expect(recreatedTeam.body.result.isError).toBe(true);
-		expect(recreatedTeam.output).toMatch(/Forbidden/i);
-		const unrelatedMaintainer = await credential("Unrelated release recreation", "reviewer"), maintainerSession = await createWebSession(unrelatedMaintainer.collaboratorId);
-		delete teamIdOverrides.Maintainers;
-		teamIdOverrides["Release Managers"] = 900002;
-		const maintainerWithoutUnrelatedTeam = await json<any>(await webRequest("/api/me", "GET", maintainerSession, undefined, testWithoutApiLimit));
-		expect(maintainerWithoutUnrelatedTeam.capabilities).toContain("maintain");
-		expect(maintainerWithoutUnrelatedTeam.capabilities).not.toContain("release");
-		delete teamIdOverrides["Release Managers"];
-		const unrelatedRelease = await credential("Unrelated maintainer recreation", "reviewer");
-		organizationTeams.set("unrelated-maintainer-recreation", new Set(["Release Managers"]));
-		const unrelatedReleaseSession = await createWebSession(unrelatedRelease.collaboratorId);
-		teamIdOverrides.Maintainers = 900001;
-		const releaseWithUnrelatedRecreation = await json<any>(await webRequest("/api/me", "GET", unrelatedReleaseSession, undefined, testWithoutApiLimit));
-		expect(releaseWithUnrelatedRecreation.capabilities).toContain("release");
-		expect(releaseWithUnrelatedRecreation.capabilities).not.toContain("maintain");
-		delete teamIdOverrides.Maintainers;
-		organizationTeams.delete("org-maintainer");
-		orgMemberships.set("test-admin", "member");
-		expect((await request("/admin/context", "PUT", adminToken, { content: "must be denied after owner removal" })).status).toBe(403);
-		orgMemberships.set("test-admin", "admin");
-	});
-
-	it("keeps Owner administration available when the team directory is unavailable", async () => {
-		const owner = await db.prepare("SELECT id FROM collaborators WHERE github_login='test-admin'").first<any>();
-		const session = await createWebSession(owner.id);
-		organizationTeamsStatus = 503;
-		const response = await webRequest("/api/admin/context", "PUT", session, { content: "Owner access without team directory" }, { ...runtimeEnv, API_RATE_LIMITER: undefined });
-		expect(response.status).toBe(200);
-		organizationTeamsStatus = 200;
-	});
-
-	it("denies team-derived capabilities when a privileged team is hidden or nested", async () => {
-		organizationTeamsStatus = 200; teamIdOverrides = {}; teamPrivacyOverrides = {}; teamParentOverrides = {};
-		const hidden = await credential("Hidden Maintainers", "reviewer");
-		orgMemberships.set("hidden-maintainers", "member");
-		organizationTeams.set("hidden-maintainers", new Set(["Maintainers", "Release Managers"]));
-		teamPrivacyOverrides.Maintainers = "secret";
-		const hiddenSession = await createWebSession(hidden.collaboratorId);
-		const hiddenMe = await json<any>(await webRequest("/api/me", "GET", hiddenSession, undefined, { ...runtimeEnv, API_RATE_LIMITER: undefined }));
-		expect(hiddenMe.capabilities).not.toContain("maintain");
-		expect(hiddenMe.capabilities).toContain("release");
-
-		teamPrivacyOverrides = {};
-		const nested = await credential("Nested Maintainers", "reviewer");
-		orgMemberships.set("nested-maintainers", "member");
-		organizationTeams.set("nested-maintainers", new Set(["Maintainers", "Release Managers"]));
-		teamParentOverrides.Maintainers = { id: 12345 };
-		const nestedSession = await createWebSession(nested.collaboratorId);
-		const nestedMe = await json<any>(await webRequest("/api/me", "GET", nestedSession, undefined, { ...runtimeEnv, API_RATE_LIMITER: undefined }));
-		expect(nestedMe.capabilities).not.toContain("maintain");
-		expect(nestedMe.capabilities).toContain("release");
-		teamPrivacyOverrides = {}; teamParentOverrides = {};
-	});
-
-	it("denies a team capability when required team metadata is missing", async () => {
-		organizationTeamsStatus = 200; teamIdOverrides = {}; teamPrivacyOverrides = {}; teamParentOverrides = {};
-		const member = await credential("Missing privileged team metadata", "reviewer");
-		orgMemberships.set("missing-privileged-team-metadata", "member");
-		organizationTeams.set("missing-privileged-team-metadata", new Set(["Maintainers", "Release Managers"]));
-		omittedTeamMetadata.add("Maintainers:privacy");
-		omittedTeamMetadata.add("Maintainers:parent");
-		const session = await createWebSession(member.collaboratorId);
-		const me = await json<any>(await webRequest("/api/me", "GET", session, undefined, { ...runtimeEnv, API_RATE_LIMITER: undefined }));
-		expect(me.capabilities).not.toContain("maintain");
-		expect(me.capabilities).toContain("release");
-		omittedTeamMetadata.delete("Maintainers:privacy");
-		omittedTeamMetadata.delete("Maintainers:parent");
-		organizationTeams.delete("missing-privileged-team-metadata");
-	});
-
-	it("does not inherit privileged capabilities from child-team membership", async () => {
-		organizationTeamsStatus = 200; teamIdOverrides = {}; teamPrivacyOverrides = {}; teamParentOverrides = {};
-		const inheritedMaintainer = await credential("Inherited Maintainers child", "reviewer");
-		orgMemberships.set("inherited-maintainers-child", "member");
-		inheritedOrganizationTeams.set("inherited-maintainers-child", new Set(["Maintainers"]));
-		organizationTeams.set("inherited-maintainers-child", new Set(["Release Managers"]));
-		const session = await createWebSession(inheritedMaintainer.collaboratorId);
-		const me = await json<any>(await webRequest("/api/me", "GET", session, undefined, { ...runtimeEnv, API_RATE_LIMITER: undefined }));
-		expect(me.capabilities).not.toContain("maintain");
-		expect(me.capabilities).toContain("collaborate");
-		expect(me.capabilities).toContain("release");
-		inheritedOrganizationTeams.delete("inherited-maintainers-child");
-		organizationTeams.delete("inherited-maintainers-child");
-	});
-
-	it("fails closed per privileged team when membership metadata or one lookup is incomplete", async () => {
-		organizationTeamsStatus = 200; teamIdOverrides = {}; teamPrivacyOverrides = {}; teamParentOverrides = {};
-		const member = await credential("Partial team verification", "reviewer");
-		orgMemberships.set("partial-team-verification", "member");
-		organizationTeams.set("partial-team-verification", new Set(["Maintainers", "Release Managers"]));
-		omitInheritedMembershipMetadata.add("partial-team-verification:Maintainers");
-		const session = await createWebSession(member.collaboratorId);
-		const partial = await json<any>(await webRequest("/api/me", "GET", session, undefined, { ...runtimeEnv, API_RATE_LIMITER: undefined }));
-		expect(partial.capabilities).not.toContain("maintain");
-		expect(partial.capabilities).toContain("release");
-		omitInheritedMembershipMetadata.delete("partial-team-verification:Maintainers");
-		teamMembershipStatusOverrides.set("Maintainers", 503);
-		const unavailable = await json<any>(await webRequest("/api/me", "GET", session, undefined, { ...runtimeEnv, API_RATE_LIMITER: undefined }));
-		expect(unavailable.capabilities).not.toContain("maintain");
-		expect(unavailable.capabilities).toContain("release");
-		teamMembershipStatusOverrides.delete("Maintainers");
-		organizationTeams.delete("partial-team-verification");
-	});
-
-	it("keeps common MCP work available through GitHub outages and makes no organization calls on heartbeats", async () => {
-		organizationTeamsStatus = 200; teamIdOverrides = {};
-		const contributor = await credential("Local heartbeat", "collaborator", "local-heartbeat");
-		const task = await addTask("No GitHub heartbeat");
-		const claim = await tool(contributor.token, "claim_task");
-		const before = organizationRequestCount;
-		const heartbeat = await tool(contributor.token, "heartbeat", { taskId: claim.output.task.id, leaseId: claim.output.task.leaseId });
-		expect(heartbeat.body.result.isError).not.toBe(true);
-		expect(organizationRequestCount).toBe(before);
-		const maintainer = await credential("Temporary API failure", "reviewer");
-		const failingEnv = { ...runtimeEnv, github_api: { async fetch() { return new Response("{}", { status: 401 }); } } };
-		const unavailable = await tool(maintainer.token, "review_task", { submissionId: "missing", decision: "accepted" }, 1, failingEnv);
-		expect(unavailable.response.status).toBe(503);
-		expect(unavailable.body.error.message).toMatch(/expired or invalid/i);
-		const rateLimitedEnv = { ...runtimeEnv, github_api: { async fetch() { return new Response("{}", { status: 403, headers: { "x-ratelimit-remaining": "0" } }); } } };
-		const limited = await tool(maintainer.token, "review_task", { submissionId: "missing", decision: "accepted" }, 1, rateLimitedEnv);
-		expect(limited.response.status).toBe(503);
-		expect(limited.body.error.message).toMatch(/rate limit/i);
-		const noTokenEnv = { ...runtimeEnv, GITHUB_API_TOKEN: undefined };
-		const unconfigured = await tool(maintainer.token, "review_task", { submissionId: "missing", decision: "accepted" }, 1, noTokenEnv);
-		expect(unconfigured.response.status).toBe(503);
-		expect(unconfigured.body.error.message).toMatch(/GITHUB_API_TOKEN is not configured/i);
-		const common = await tool(contributor.token, "get_progress", {}, 1, failingEnv);
-		expect(common.body.result.isError).not.toBe(true);
-	});
-
-	it("keeps suspension authoritative over active GitHub membership", async () => {
-		const owner = await db.prepare("SELECT id FROM collaborators WHERE github_login='test-admin'").first<any>();
-		const ownerSession = await createWebSession(owner.id);
-		const contributor = await credential("Suspended active member", "collaborator", "suspended-agent");
-		orgMemberships.set("suspended-active-member", "member");
-		const suspended = await webRequest(`/api/admin/collaborators/${encodeURIComponent(contributor.collaboratorId)}`, "PATCH", ownerSession, { suspended: true }, { ...runtimeEnv, API_RATE_LIMITER: undefined });
-		expect(suspended.status).toBe(200);
-		const rejected = await tool(contributor.token, "get_progress");
-		expect(rejected.response.status).toBe(401);
-	});
-
-	it("links OAuth sessions and revocable MCP credentials to GitHub identity", async () => {
-		organizationTeamsStatus = 200; teamIdOverrides = {};
-		const oauthEnv = { ...runtimeEnv, GITHUB_OAUTH_CLIENT_ID: "local-client-id", GITHUB_OAUTH_CLIENT_SECRET: "local-client-secret",
-			GITHUB_OAUTH_CALLBACK_URL: "https://rustkore.test/auth/callback",  };
-		const started = await worker.fetch(new Request("https://rustkore.test/auth/github"), oauthEnv as any);
-		expect(started.status).toBe(302);
-		const authorize = new URL(started.headers.get("location")!);
-		expect(authorize.hostname).toBe("github.com");
-		expect(authorize.searchParams.get("code_challenge_method")).toBe("S256");
-		const state = authorize.searchParams.get("state")!;
-		const stateCookie = started.headers.get("set-cookie")!.split(";")[0];
-		const callbackRequest = () => new Request(`https://rustkore.test/auth/callback?code=local-code&state=${encodeURIComponent(state)}`, { headers: { cookie: stateCookie } });
-		const callback = await worker.fetch(callbackRequest(), oauthEnv as any);
-		expect(callback.status).toBe(303);
-		const cookies = (callback.headers as any).getSetCookie?.() ?? callback.headers.get("set-cookie")!.split(/, (?=rk_)/g);
-		expect(cookies.filter((value: string) => value.startsWith("rk_session=") || value.startsWith("rk_csrf=")).every((value: string) => value.includes("HttpOnly"))).toBe(true);
-		const webCookies = cookies.map((value: string) => value.split(";")[0]).filter((value: string) => value.startsWith("rk_session=") || value.startsWith("rk_csrf="));
-		const cookieHeader = webCookies.join("; "), csrf = decodeURIComponent(webCookies.find((value: string) => value.startsWith("rk_csrf="))!.split("=")[1]);
-		const me = await worker.fetch(new Request("https://rustkore.test/api/me", { headers: { cookie: cookieHeader } }), oauthEnv as any);
-		const profile = await json<any>(me);
-		expect(profile.authenticated).toBe(true);
-		expect(profile.githubLogin).toBe("external-collaborator");
-		expect(profile.isAdmin).toBe(true);
-		expect(profile.capabilities).toContain("admin");
-		const forbidden = await worker.fetch(new Request("https://rustkore.test/api/tokens", { method: "POST", headers: { cookie: cookieHeader, origin: "https://attacker.test", "content-type": "application/json", "x-csrf-token": csrf }, body: JSON.stringify({ name: "bad-origin" }) }), oauthEnv as any);
-		expect(forbidden.status).toBe(403);
-		const created = await worker.fetch(new Request("https://rustkore.test/api/tokens", { method: "POST", headers: { cookie: cookieHeader, origin: "https://rustkore.test", "content-type": "application/json", "x-csrf-token": csrf }, body: JSON.stringify({ name: "external-agent" }) }), oauthEnv as any);
-		expect(created.status).toBe(201);
-		const issued = await json<any>(created);
-		const tokenIdentity = await db.prepare("SELECT c.github_user_id AS githubUserId,c.github_login AS githubLogin FROM tokens t JOIN collaborators c ON c.id=t.collaborator_id WHERE t.id=?").bind(issued.tokenId).first<any>();
-		expect(tokenIdentity).toEqual({ githubUserId: 75000, githubLogin: "external-collaborator" });
-		expect((await rpc(issued.token, "tools/list")).response.status).toBe(200);
-		const integrationSha = (75000).toString(16).padStart(40, "0"), pullNumber = 75000, pullUrl = `https://github.com/RustKore/RustKore/pull/${pullNumber}`;
-		commitOwners.set(integrationSha, 75000); pullHeads.set(pullNumber, integrationSha);
-		const integrationTask = await addTask("OAuth verified integration", 100), claim = await tool(issued.token, "claim_task");
-		const submitted = await tool(issued.token, "submit_task", { taskId: integrationTask.id, leaseId: claim.output.task.leaseId, commitSha: integrationSha, pullRequestUrl: pullUrl, summary: "Verified implementation" });
-		expect(submitted.body.result.isError).toBeFalsy();
-		const independentReviewer = await credential("OAuth flow reviewer", "reviewer");
-		const reviewed = await tool(independentReviewer.token, "review_task", { submissionId: submitted.output.submissionId, decision: "accepted" });
-		expect(reviewed.output?.decision, JSON.stringify({ status: reviewed.response.status, body: reviewed.body })).toBe("accepted");
-		const integrated = await worker.fetch(new Request(`https://rustkore.test/api/admin/submissions/${submitted.output.submissionId}/integrate`, { method: "POST", headers: { cookie: cookieHeader, origin: "https://rustkore.test", "content-type": "application/json", "x-csrf-token": csrf } }), oauthEnv as any);
-		expect(integrated.status).toBe(200);
-		const unmergedSha = (75001).toString(16).padStart(40, "0"), unmergedTask = await addTask("Reject an unmerged pull request", 100), unmergedClaim = await tool(issued.token, "claim_task");
-		commitOwners.set(unmergedSha, 75000); pullHeads.set(75001, unmergedSha); pullAuthors.set(75001, 75000);
-		const unmergedSubmission = await tool(issued.token, "submit_task", { taskId: unmergedTask.id, leaseId: unmergedClaim.output.task.leaseId, commitSha: unmergedSha, pullRequestUrl: "https://github.com/RustKore/RustKore/pull/75001", summary: "Awaiting a merge" });
-		const unmergedReview = await tool(independentReviewer.token, "review_task", { submissionId: unmergedSubmission.output.submissionId, decision: "accepted" });
-		expect(unmergedReview.output.decision).toBe("accepted");
-		pullHeads.set(75001, "e".repeat(40));
-		const mismatchedIntegration = await worker.fetch(new Request(`https://rustkore.test/api/admin/submissions/${unmergedSubmission.output.submissionId}/integrate`, { method: "POST", headers: { cookie: cookieHeader, origin: "https://rustkore.test", "content-type": "application/json", "x-csrf-token": csrf } }), oauthEnv as any);
-		expect(mismatchedIntegration.status).toBe(409);
-		expect((await json<any>(mismatchedIntegration)).code).toBe("github_validation_failed");
-		expect(await db.prepare("SELECT 1 FROM integrations WHERE submission_id=?").bind(unmergedSubmission.output.submissionId).first()).toBeNull();
-		pullHeads.set(75001, unmergedSha); githubPullOverrides = { merged: false };
-		const unmergedIntegration = await worker.fetch(new Request(`https://rustkore.test/api/admin/submissions/${unmergedSubmission.output.submissionId}/integrate`, { method: "POST", headers: { cookie: cookieHeader, origin: "https://rustkore.test", "content-type": "application/json", "x-csrf-token": csrf } }), oauthEnv as any);
-		expect(unmergedIntegration.status).toBe(409);
-		expect((await json<any>(unmergedIntegration)).code).toBe("github_validation_failed");
-		expect(await db.prepare("SELECT 1 FROM integrations WHERE submission_id=?").bind(unmergedSubmission.output.submissionId).first()).toBeNull();
-		githubPullOverrides = {};
-		const publicProgress = await json<any>(await worker.fetch(new Request("https://rustkore.test/api/dashboard"), oauthEnv as any));
-		expect(Number(publicProgress.summary.integrated)).toBeGreaterThan(0);
-		expect(publicProgress.recentIntegrations.some((item: any) => item.taskId === integrationTask.id)).toBe(true);
-		const secondAgent = await worker.fetch(new Request("https://rustkore.test/api/tokens", { method: "POST", headers: { cookie: cookieHeader, origin: "https://rustkore.test", "content-type": "application/json", "x-csrf-token": csrf }, body: JSON.stringify({ name: "second-external-agent" }) }), oauthEnv as any);
-		const secondToken = await json<any>(secondAgent), secondTask = await addTask("Reject reused GitHub contribution", 100), secondClaim = await tool(secondToken.token, "claim_task");
-		const reused = await tool(secondToken.token, "submit_task", { taskId: secondTask.id, leaseId: secondClaim.output.task.leaseId, commitSha: integrationSha.toUpperCase(), pullRequestUrl: pullUrl.replace("/pull/", "/PULL/") + "/", summary: "Fraudulent reuse" });
-		expect(reused.body.result.isError).toBe(true);
-		expect((await db.prepare("SELECT COUNT(*) AS n FROM submissions WHERE commit_sha=?").bind(integrationSha).first<any>()).n).toBe(1);
-		const tokenBurst = await Promise.all(Array.from({ length: 20 }, (_, index) => worker.fetch(new Request("https://rustkore.test/api/tokens", {
-			method: "POST", headers: { cookie: cookieHeader, origin: "https://rustkore.test", "content-type": "application/json", "x-csrf-token": csrf },
-			body: JSON.stringify({ name: `burst-agent-${index}` }),
-		}), oauthEnv as any)));
-		expect(tokenBurst.filter(response => response.status === 201)).toHaveLength(18);
-		expect(tokenBurst.filter(response => response.status === 409)).toHaveLength(2);
-		const replay = await worker.fetch(callbackRequest(), oauthEnv as any);
-		expect(replay.status).toBe(400);
-		const revoked = await worker.fetch(new Request(`https://rustkore.test/api/tokens/${issued.tokenId}`, { method: "DELETE", headers: { cookie: cookieHeader, origin: "https://rustkore.test", "content-type": "application/json", "x-csrf-token": csrf } }), oauthEnv as any);
-		expect((await json<any>(revoked)).revoked).toBe(true);
-		expect((await rpc(issued.token, "tools/list")).response.status).toBe(401);
-	});
-
-	it("keeps OAuth and host-only sessions working on the canonical and legacy domains", async () => {
-		const redirectUris: string[] = [];
-		const oauthEnv = { ...runtimeEnv, GITHUB_OAUTH_CLIENT_ID: "local-client-id", GITHUB_OAUTH_CLIENT_SECRET: "local-client-secret",
-			GITHUB_OAUTH_CALLBACK_URL: "https://rustkore.dev/auth/callback", API_RATE_LIMITER: undefined, github_api: { async fetch(request: Request) {
-				if (new URL(request.url).hostname === "github.com") redirectUris.push(new URLSearchParams(new TextDecoder().decode(await request.clone().arrayBuffer())).get("redirect_uri") ?? "");
-				return runtimeEnv.github_api.fetch(request);
-			} } };
-		const origins = ["https://rustkore.dev", "https://rustkore.boscv.workers.dev"];
-		let collaboratorId: string | null = null;
-		for (const origin of origins) {
-			const started = await worker.fetch(new Request(`${origin}/auth/github`), oauthEnv as any);
-			expect(started.status).toBe(302);
-			const authorize = new URL(started.headers.get("location")!);
-			expect(authorize.searchParams.get("redirect_uri")).toBe(`${origin}/auth/callback`);
-			const state = authorize.searchParams.get("state")!, stateCookie = started.headers.get("set-cookie")!.split(";")[0];
-			const callback = await worker.fetch(new Request(`${origin}/auth/callback?code=local-code&state=${encodeURIComponent(state)}`, { headers: { cookie: stateCookie } }), oauthEnv as any);
-			expect(callback.status).toBe(303);
-			const cookies = (callback.headers as any).getSetCookie?.() ?? callback.headers.get("set-cookie")!.split(/, (?=rk_)/g);
-			const sessionCookies = cookies.filter((value: string) => value.startsWith("rk_session=") || value.startsWith("rk_csrf="));
-			expect(sessionCookies.every((value: string) => value.includes("Secure") && !value.includes("Domain="))).toBe(true);
-			const cookieHeader = sessionCookies.map((value: string) => value.split(";")[0]).join("; ");
-			const csrf = decodeURIComponent(sessionCookies.find((value: string) => value.startsWith("rk_csrf="))!.split(";")[0].split("=")[1]);
-			const me = await worker.fetch(new Request(`${origin}/api/me`, { headers: { cookie: cookieHeader } }), oauthEnv as any);
-			const profile = await json<any>(me);
-			expect(profile.githubLogin).toBe("external-collaborator");
-			expect(csrf).toBe(profile.csrfToken);
-			const row = await db.prepare("SELECT id FROM collaborators WHERE github_user_id=75000").first<{ id: string }>();
-			if (collaboratorId) expect(row?.id).toBe(collaboratorId);
-			collaboratorId = row?.id ?? null;
-			const loggedOut = await worker.fetch(new Request(`${origin}/api/logout`, { method: "POST", headers: { cookie: cookieHeader, origin, "content-type": "application/json", "x-csrf-token": csrf } }), oauthEnv as any);
-			expect(loggedOut.status).toBe(200);
-			expect((await json<any>(await worker.fetch(new Request(`${origin}/api/me`, { headers: { cookie: cookieHeader } }), oauthEnv as any))).authenticated).toBe(false);
-		}
-		expect(redirectUris).toEqual(origins.map(origin => `${origin}/auth/callback`));
-		expect((await db.prepare("SELECT COUNT(*) AS count FROM collaborators WHERE github_user_id=75000").first<any>()).count).toBe(1);
-		const agent = await credential("Domain MCP", "collaborator", "domain-mcp-agent");
-		for (const origin of origins) {
-			const response = await worker.fetch(new Request(`${origin}/mcp`, { method: "POST", headers: {
-				authorization: `Bearer ${agent.token}`, origin, accept: "application/json, text/event-stream", "content-type": "application/json", "mcp-protocol-version": "2025-11-25",
-			}, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }) }), { ...oauthEnv, API_RATE_LIMITER: undefined } as any);
-			expect(response.status).toBe(200);
-		}
-		const crossOriginMcp = await worker.fetch(new Request("https://rustkore.dev/mcp", { method: "POST", headers: {
-			authorization: `Bearer ${agent.token}`, origin: "https://attacker.example", accept: "application/json, text/event-stream", "content-type": "application/json",
-		}, body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }) }), { ...oauthEnv, API_RATE_LIMITER: undefined } as any);
-		expect(crossOriginMcp.status).toBe(403);
-		const previewLogin = await worker.fetch(new Request("https://preview-rustkore.rustkore.workers.dev/auth/github"), oauthEnv as any);
-		expect(previewLogin.status).toBe(421);
-	});
-
-	it("rejects pull requests whose head commit differs from the submitted commit", async () => {
-		const contributor = await credential("PR integrity", "collaborator", "pr-integrity-agent");
-		const task = await addTask("PR commit integrity");
-		const claim = await tool(contributor.token, "claim_task");
-		githubHeadSha = "b".repeat(40);
-		const result = await tool(contributor.token, "submit_task", { taskId: task.id, leaseId: claim.output.task.leaseId, commitSha: contributor.commitSha, pullRequestUrl: contributor.pullRequestUrl, summary: "mismatched" });
-		githubHeadSha = null;
-		expect(result.body.result.isError).toBe(true);
-		expect((await db.prepare("SELECT COUNT(*) AS n FROM submissions WHERE task_id=?").bind(task.id).first<any>()).n).toBe(0);
-	});
-
-	it("rolls back claims, submissions, and reviews when their activity write fails", async () => {
-		await db.prepare("UPDATE tasks SET status='accepted',assignee_agent_id=NULL,lease_id=NULL,lease_until=NULL WHERE status!='accepted'").run();
-		const contributor = await credential("Atomic contributor", "collaborator", "atomic-agent");
-		const reviewer = await credential("Atomic reviewer", "reviewer");
-		const task = await addTask("atomic failures", 100);
-		await db.prepare("CREATE TRIGGER fail_claim_activity BEFORE INSERT ON activity WHEN NEW.action='task.claimed' BEGIN SELECT RAISE(ABORT,'forced write failure'); END").run();
-		const failedClaim = await tool(contributor.token, "claim_task");
-		await db.prepare("DROP TRIGGER fail_claim_activity").run();
-		expect(failedClaim.response.status).toBe(503);
-		expect((await db.prepare("SELECT status FROM tasks WHERE id=?").bind(task.id).first<any>()).status).toBe("open");
-		const claim = await tool(contributor.token, "claim_task");
-		await db.prepare("CREATE TRIGGER fail_submission_activity BEFORE INSERT ON activity WHEN NEW.action='task.submitted' BEGIN SELECT RAISE(ABORT,'forced write failure'); END").run();
-		const failedSubmission = await tool(contributor.token, "submit_task", { taskId: task.id, leaseId: claim.output.task.leaseId, commitSha: contributor.commitSha, pullRequestUrl: contributor.pullRequestUrl, summary: "atomic" });
-		await db.prepare("DROP TRIGGER fail_submission_activity").run();
-		expect(failedSubmission.response.status).toBe(503);
-		expect((await db.prepare("SELECT status FROM tasks WHERE id=?").bind(task.id).first<any>()).status).toBe("claimed");
-		expect((await db.prepare("SELECT COUNT(*) AS n FROM submissions WHERE task_id=?").bind(task.id).first<any>()).n).toBe(0);
-		const submission = await tool(contributor.token, "submit_task", { taskId: task.id, leaseId: claim.output.task.leaseId, commitSha: contributor.commitSha, pullRequestUrl: contributor.pullRequestUrl, summary: "atomic" });
-		await db.prepare("CREATE TRIGGER fail_review_activity BEFORE INSERT ON activity WHEN NEW.action='submission.accepted' BEGIN SELECT RAISE(ABORT,'forced write failure'); END").run();
-		const failedReview = await tool(reviewer.token, "review_task", { submissionId: submission.output.submissionId, decision: "accepted" });
-		await db.prepare("DROP TRIGGER fail_review_activity").run();
-		expect(failedReview.response.status).toBe(503);
-		expect((await db.prepare("SELECT status FROM submissions WHERE id=?").bind(submission.output.submissionId).first<any>()).status).toBe("pending");
-		expect((await db.prepare("SELECT status FROM tasks WHERE id=?").bind(task.id).first<any>()).status).toBe("submitted");
-	});
-
-	it("requires authorization and rejects unauthorized administration", async () => {
-		organizationTeamsStatus = 200; teamIdOverrides = {};
-		const denied = await rpc("invalid-token", "tools/list");
-		expect(denied.response.status).toBe(401);
-		const noAdmin = await request("/admin/credentials", "POST", undefined, { name: "intruder", role: "reviewer" });
-		expect(noAdmin.status).toBe(401);
-		const deniedRole = await credential("Reader", "reviewer");
-		const forbidden = await request("/admin/tasks", "POST", deniedRole.token, { title: "no", description: "no", acceptanceCriteria: "no" });
-		expect(forbidden.status).toBe(403);
-		const revoked = await request(`/admin/tokens/${deniedRole.tokenId}`, "DELETE", adminToken);
-		expect((await json<any>(revoked)).revoked).toBe(true);
-		expect((await rpc(deniedRole.token, "tools/list")).response.status).toBe(401);
-	});
-
-	it("supports two independent clients, safe simultaneous claims, submit, and independent review", async () => {
-		const first = await credential("Contributor One", "collaborator", "agent-one");
-		const second = await credential("Contributor Two", "collaborator", "agent-two");
-		const reviewer = await credential("Reviewer", "reviewer");
-		await db.prepare("UPDATE tasks SET priority=0 WHERE status='open'").run();
-		const taskA = await addTask("parallel-a", 90), taskB = await addTask("parallel-b", 80);
-		const claims = await Promise.all([tool(first.token, "claim_task"), tool(second.token, "claim_task")]);
-		const claimed = claims.map((r) => r.output).filter((r) => r?.task);
-		expect(claimed).toHaveLength(2);
-		expect(new Set(claimed.map((r) => r.task.id)).size).toBe(2);
-		expect(claimed.map((r) => r.task.id).sort()).toEqual([taskA.id, taskB.id].sort());
-		expect(claimed.every((r) => r.task.heartbeatIntervalSeconds >= 108 && r.task.heartbeatIntervalSeconds <= 132)).toBe(true);
-
-		const owner = claimed[0];
-		const ownerToken = owner === claims[0].output ? first.token : second.token;
-		const ownerCollaborator = ownerToken === first.token ? first : second;
-		const duplicateRace = await Promise.all([1, 2].map(() => tool(ownerToken, "submit_task", { taskId: owner.task.id, leaseId: owner.task.leaseId, commitSha: ownerCollaborator.commitSha, pullRequestUrl: ownerCollaborator.pullRequestUrl, summary: "Completed implementation" })));
-		expect(duplicateRace.filter((item) => !item.body.result.isError)).toHaveLength(1);
-		const submission = duplicateRace.find((item) => !item.body.result.isError)!;
-		const forbiddenReview = await tool(owner === claims[0].output ? first.token : second.token, "review_task", { submissionId: submission.output.submissionId, decision: "accepted" });
-		expect(forbiddenReview.body.result.isError).toBe(true);
-		const reviewerTwo = await credential("Independent reviewer two", "reviewer");
-		const reviewRace = await Promise.all([
-			tool(reviewer.token, "review_task", { submissionId: submission.output.submissionId, decision: "accepted", comment: "Acceptance criteria met" }),
-			tool(reviewerTwo.token, "review_task", { submissionId: submission.output.submissionId, decision: "rejected", comment: "Concurrent opposing review" }),
-		]);
-		expect(reviewRace.filter((item) => !item.body.result.isError)).toHaveLength(1);
-		const other = claimed[1], otherToken = owner === claims[0].output ? second.token : first.token;
-		const shortenedLease = Math.floor(Date.now() / 1000) + 30;
-		await db.prepare("UPDATE tasks SET lease_until=? WHERE id=?").bind(shortenedLease, other.task.id).run();
-		const beat = await tool(otherToken, "heartbeat", { taskId: other.task.id, leaseId: other.task.leaseId });
-		expect(beat.output.leaseUntil).toBeGreaterThan(shortenedLease);
-		const otherCollaborator = otherToken === first.token ? first : second;
-		const secondSubmission = await tool(otherToken, "submit_task", { taskId: other.task.id, leaseId: other.task.leaseId, commitSha: otherCollaborator.commitSha, pullRequestUrl: otherCollaborator.pullRequestUrl, summary: "Second client's implementation" });
-		expect(secondSubmission.body.result.isError).toBeFalsy();
-		const secondReview = await tool(reviewer.token, "review_task", { submissionId: secondSubmission.output.submissionId, decision: "accepted", comment: "Second result reviewed" });
-		expect(secondReview.output.decision).toBe("accepted");
-		const duplicate = await tool(ownerToken, "submit_task", { taskId: owner.task.id, leaseId: owner.task.leaseId, commitSha: ownerCollaborator.commitSha, pullRequestUrl: ownerCollaborator.pullRequestUrl, summary: "duplicate" });
-		expect(duplicate.body.result.isError).toBe(true);
-		const progress = await tool(reviewer.token, "get_progress");
-		expect(progress.body.result.isError).toBeFalsy();
-		const task = await tool(reviewer.token, "get_task", { taskId: owner.task.id });
-		expect(task.output.status).toBe("accepted");
-		const secondTask = await tool(reviewer.token, "get_task", { taskId: other.task.id });
-		expect(secondTask.output.status).toBe("accepted");
-	});
-
-	it("makes concurrent repeated claims by one agent idempotent without renewing or taking a second task", async () => {
-		const client = await credential("Idempotent claim client", "collaborator", "idempotent-agent");
-		const firstTask = await addTask("Idempotent claim first", 100), secondTask = await addTask("Idempotent claim second", 90);
-		const claims = await Promise.all([tool(client.token, "claim_task"), tool(client.token, "claim_task")]);
-		expect(claims.every((result) => result.body.result.isError !== true)).toBe(true);
-		expect(claims[0].output.task.id).toBe(firstTask.id);
-		expect(claims[1].output.task.id).toBe(firstTask.id);
-		expect(claims[0].output.task.leaseId).toBe(claims[1].output.task.leaseId);
-		expect(claims.filter((result) => result.output.alreadyReserved)).toHaveLength(1);
-		const leaseUntil = Number((await db.prepare("SELECT lease_until FROM tasks WHERE id=?").bind(firstTask.id).first<any>()).lease_until);
-		const repeat = await tool(client.token, "claim_task");
-		expect(repeat.output.task.id).toBe(firstTask.id);
-		expect(repeat.output.task.leaseId).toBe(claims[0].output.task.leaseId);
-		expect(Number((await db.prepare("SELECT lease_until FROM tasks WHERE id=?").bind(firstTask.id).first<any>()).lease_until)).toBe(leaseUntil);
-		expect((await db.prepare("SELECT status FROM tasks WHERE id=?").bind(secondTask.id).first<any>()).status).toBe("open");
-		expect((await db.prepare("SELECT COUNT(*) AS n FROM tasks WHERE assignee_agent_id=? AND status='claimed' AND lease_until>unixepoch()").bind(client.agentId).first<any>()).n).toBe(1);
-	});
-
-	it("recovers an abandoned lease and rejects expired or foreign leases", async () => {
-		const first = await credential("Abandoner", "collaborator", "abandoned-agent");
-		const second = await credential("Recovery worker", "collaborator", "recovery-agent");
-		await db.prepare("UPDATE tasks SET priority=0 WHERE status='open'").run();
-		const task = await addTask("abandoned-task", 100);
-		const claim = await tool(first.token, "claim_task");
-		await db.prepare("UPDATE tasks SET lease_until=? WHERE id=?").bind(Math.floor(Date.now() / 1000) - 1, task.id).run();
-		const expiredSubmit = await tool(first.token, "submit_task", { taskId: task.id, leaseId: claim.output.task.leaseId, commitSha: first.commitSha, pullRequestUrl: first.pullRequestUrl, summary: "expired lease must fail" });
-		expect(expiredSubmit.body.result.isError).toBe(true);
-		const oldHeartbeat = await tool(first.token, "heartbeat", { taskId: task.id, leaseId: claim.output.task.leaseId });
-		expect(oldHeartbeat.body.result.isError).toBe(true);
-		const recovered = await tool(second.token, "claim_task");
-		expect(recovered.output.task.id).toBe(task.id);
-		expect(recovered.output.task.leaseId).not.toBe(claim.output.task.leaseId);
-		const staleSubmit = await tool(first.token, "submit_task", { taskId: task.id, leaseId: claim.output.task.leaseId, commitSha: first.commitSha, pullRequestUrl: first.pullRequestUrl, summary: "should fail" });
-		expect(staleSubmit.body.result.isError).toBe(true);
-		const foreignRelease = await tool(first.token, "release_task", { taskId: task.id, leaseId: recovered.output.task.leaseId });
-		expect(foreignRelease.body.result.isError).toBe(true);
-	});
-
-	it("enforces dependencies, rejects cycles, and paginates task listing", async () => {
-		await db.prepare("UPDATE tasks SET status='accepted',assignee_agent_id=NULL,lease_id=NULL,lease_until=NULL WHERE status!='accepted'").run();
-		const client = await credential("Dependency client", "collaborator", "dependency-agent");
-		const parent = await addTask("dependency-parent", 100), child = await addTask("dependency-child", 99, [parent.id]);
-		const list = await tool(client.token, "list_tasks", { status: "open", limit: 1 });
-		expect(list.output.tasks).toHaveLength(1);
-		expect(typeof list.output.nextCursor).toBe("string");
-		const next = await tool(client.token, "list_tasks", { status: "open", limit: 1, cursor: list.output.nextCursor });
-		expect(next.output.tasks.some((item: any) => item.id === child.id)).toBe(true);
-		const claim = await tool(client.token, "claim_task");
-		expect(claim.output.task.id).toBe(parent.id);
-		await tool(client.token, "release_task", { taskId: parent.id, leaseId: claim.output.task.leaseId });
-		await db.prepare("UPDATE tasks SET status='accepted' WHERE id=?").bind(parent.id).run();
-		const blocked = await tool(client.token, "claim_task", { backoffAttempt: 1 });
-		expect(blocked.output.task).toBeNull();
-		expect(blocked.output.retryAfterSeconds).toBeGreaterThanOrEqual(2);
-		expect(blocked.output.retryAfterSeconds).toBeLessThanOrEqual(3);
-		expect(blocked.output.nextBackoffAttempt).toBe(2);
-		const parentSubmissionId = crypto.randomUUID(), mergeSha = "d".repeat(40);
-		await db.prepare("INSERT INTO submissions (id,task_id,agent_id,commit_sha,pull_request_url,summary,status,created_at) VALUES (?,?,?,?,?,?,'accepted',unixepoch())")
-			.bind(parentSubmissionId, parent.id, client.agentId, "c".repeat(40), "https://github.com/RustKore/RustKore/pull/773100", "verified dependency fixture").run();
-		const ownerId = (await db.prepare("SELECT id FROM collaborators WHERE github_login='test-admin'").first<any>()).id;
-		await db.prepare("INSERT INTO integrations (id,task_id,submission_id,submitted_commit_sha,merge_commit_sha,integrated_by,integrated_at) VALUES (?,?,?,?,?,?,unixepoch())")
-			.bind(crypto.randomUUID(), parent.id, parentSubmissionId, "c".repeat(40), mergeSha, ownerId).run();
-		const childClaim = await tool(client.token, "claim_task");
-		expect(childClaim.output.task.id).toBe(child.id);
-		const cycle = await request(`/admin/tasks/${parent.id}`, "PATCH", adminToken, { dependencies: [child.id] });
-		expect(cycle.status).toBe(409);
-		const activity = await tool(client.token, "get_activity", { taskId: parent.id });
-		expect(activity.output.activities.some((item: any) => item.action === "task.created")).toBe(true);
-	});
-
-	it("keeps the synthetic baseline activity exploit private while preserving allowlisted task history", async () => {
-		const client = await credential("M6.2 activity visibility", "collaborator", "activity-visibility-agent");
-		const task = await addTask("M6.2 activity visibility task");
-		const marker = "synthetic-private-admin-reason";
-		const adminEvents = [
-			["collaborator.suspended", null, { collaboratorId: "synthetic-target", reason: marker }],
-			["collaborator.restored", null, { collaboratorId: "synthetic-target", reason: marker }],
-			["credential.revoked", null, { tokenId: "synthetic-token-id", reason: marker }],
-			["credential.rotated", null, { previousTokenId: "synthetic-old-token", tokenId: "synthetic-new-token" }],
-			["reservation.released", task.id, { credentialId: "synthetic-credential-id", reason: marker }],
-			["reservation.admin_released", task.id, { reason: marker }],
-			["reservation.admin_extended", task.id, { reason: marker, seconds: 300 }],
-		] as const;
-		const adminIds = new Set<string>();
-		for (const [index, [action, taskId, details]] of adminEvents.entries()) adminIds.add(await insertActivity(client.collaboratorId, action, details, taskId, 2_000_000_100 + index));
-		const unknownId = await insertActivity(client.collaboratorId, "future.admin.event", { secret: marker, tokenId: "synthetic-future-token" }, task.id, 2_000_000_120);
-		const operational = [
-			["task.created", { title: "Visible task title", priority: 42, dependencies: ["synthetic-parent"], tokenId: "synthetic-should-not-leak" }],
-			["task.claimed", { agentId: "synthetic-agent-id", tokenId: "synthetic-should-not-leak" }],
-			["task.released", { credentialId: "synthetic-should-not-leak", reason: marker }],
-			["task.submitted", { submissionId: "synthetic-submission", commitSha: "a".repeat(40), pullRequestUrl: "https://github.com/RustKore/RustKore/pull/123", tokenId: "synthetic-should-not-leak" }],
-			["submission.rejected", { submissionId: "synthetic-submission", comment: "Please address the test failure.", tokenId: "synthetic-should-not-leak" }],
-			["task.integrated", { submissionId: "synthetic-submission", commitSha: "b".repeat(40), mergeCommitSha: "c".repeat(40), tokenId: "synthetic-should-not-leak" }],
-			["task.updated", { fields: ["title", "priority", "unknown-private-field"], reason: marker }],
-		] as const;
-		const operationalIds = new Set<string>();
-		for (const [index, [action, details]] of operational.entries()) operationalIds.add(await insertActivity(client.collaboratorId, action, details, task.id, 2_000_000_130 + index));
-
-		const allEvents = await tool(client.token, "get_activity", { limit: 100 });
-		const taskEvents = await tool(client.token, "get_activity", { taskId: task.id, limit: 100 });
-		for (const result of [allEvents, taskEvents]) {
-			const returned = result.output.activities;
-			for (const id of adminIds) expect(returned.some((event: any) => event.id === id)).toBe(false);
-			expect(returned.some((event: any) => event.id === unknownId)).toBe(false);
-			for (const event of returned) {
-				expect(JSON.stringify(event)).not.toContain(marker);
-				expect(JSON.stringify(event)).not.toContain("synthetic-token");
-				expect(event).not.toHaveProperty("details.tokenId");
-				expect(event).not.toHaveProperty("details.credentialId");
-				expect(event).not.toHaveProperty("details.collaboratorId");
-			}
-		}
-		const visible = taskEvents.output.activities.filter((event: any) => operationalIds.has(event.id));
-		expect(new Set(visible.map((event: any) => event.action))).toEqual(new Set(operational.map(([action]) => action)));
-		expect(visible.find((event: any) => event.action === "task.created").details).toEqual({ title: "Visible task title", priority: 42, dependencies: ["synthetic-parent"] });
-		expect(visible.find((event: any) => event.action === "task.submitted").details).toEqual({ submissionId: "synthetic-submission", commitSha: "a".repeat(40), pullRequestUrl: "https://github.com/RustKore/RustKore/pull/123" });
-		expect(visible.find((event: any) => event.action === "submission.rejected").details.comment).toBe("Please address the test failure.");
-		expect(visible.find((event: any) => event.action === "task.updated").details).toEqual({ fields: ["title", "priority"] });
-		const preserved = await db.prepare("SELECT action,details_json AS details FROM activity WHERE id=?").bind([...adminIds][0]).first<any>();
-		expect(preserved.action).toBe("collaborator.suspended");
-		expect(JSON.parse(preserved.details).reason).toBe(marker);
-	});
-
-	it("filters interleaved administrative events before applying activity pagination", async () => {
-		const client = await credential("M6.2 activity pagination", "collaborator", "activity-pagination-agent");
-		const task = await addTask("M6.2 activity pagination task");
-		const originalCreatedId = (await db.prepare("SELECT id FROM activity WHERE task_id=? AND action='task.created'").bind(task.id).first<any>()).id;
-		const allowedIds: string[] = [];
-		for (let index = 0; index < 5; index++) {
-			allowedIds.push(await insertActivity(client.collaboratorId, "task.released", {}, task.id, 2_000_000_200 + index * 2));
-			await insertActivity(client.collaboratorId, "reservation.admin_released", { reason: "synthetic pagination marker" }, task.id, 2_000_000_201 + index * 2);
-		}
-		const first = await tool(client.token, "get_activity", { taskId: task.id, limit: 2 });
-		expect(first.output.activities.map((event: any) => event.id)).toEqual(allowedIds.slice().reverse().slice(0, 2));
-		expect(first.output.nextCursor).toBeTruthy();
-		const second = await tool(client.token, "get_activity", { taskId: task.id, limit: 2, cursor: first.output.nextCursor });
-		expect(second.output.activities.map((event: any) => event.id)).toEqual(allowedIds.slice().reverse().slice(2, 4));
-		expect(second.output.nextCursor).toBeTruthy();
-		const third = await tool(client.token, "get_activity", { taskId: task.id, limit: 2, cursor: second.output.nextCursor });
-		expect(third.output.activities.map((event: any) => event.id)).toEqual([allowedIds[0], originalCreatedId]);
-		expect(third.output.nextCursor).toBeNull();
-	});
-
-	it("filters administrative events before the get_progress recent-500 window", async () => {
-		const client = await credential("M6.2 progress visibility", "collaborator", "progress-visibility-agent");
-		await insertActivity(client.collaboratorId, "task.claimed", { agentId: "synthetic-agent" }, null, 1_000);
-		await insertActivity(client.collaboratorId, "future.progress.event", { internal: "synthetic-future-field" }, null, 2_000_000_900);
-		for (let offset = 0; offset < 501; offset += 100) {
-			const statements = Array.from({ length: Math.min(100, 501 - offset) }, (_, index) => db.prepare(
-				"INSERT INTO activity (id,task_id,actor_id,action,details_json,created_at) VALUES (?,NULL,?,'collaborator.suspended',?,?)"
-			).bind(crypto.randomUUID(), client.collaboratorId, JSON.stringify({ collaboratorId: "synthetic-target", reason: "synthetic-progress-secret" }), 2_000_001_000 + offset + index));
-			await db.batch(statements);
-		}
-		const progress = await tool(client.token, "get_progress");
-		const summary = progress.output.recentActivitySummary;
-		expect(summary.some((event: any) => event.action === "task.claimed")).toBe(true);
-		expect(summary.some((event: any) => event.action === "collaborator.suspended")).toBe(false);
-		expect(summary.some((event: any) => event.action === "credential.revoked")).toBe(false);
-	});
-
-	it("shows claim eligibility and progress states consistently on the public dashboard", async () => {
-		await db.prepare("UPDATE tasks SET status='accepted',assignee_agent_id=NULL,lease_id=NULL,lease_until=NULL WHERE status IN ('open','claimed','submitted')").run();
-		const baselineTask = await addTask("dashboard eligibility baseline", 40);
-		const before = await json<any>(await request("/api/dashboard", "GET"));
-		const parent = await addTask("dashboard dependency parent", 90), blocked = await addTask("dashboard dependency blocked", 100, [parent.id]);
-		const available = await addTask("dashboard independently available", 80), inReview = await addTask("dashboard in review", 70), approved = await addTask("dashboard approved", 60);
-		await db.prepare("UPDATE tasks SET status='submitted' WHERE id=?").bind(inReview.id).run();
-		await db.prepare("UPDATE tasks SET status='accepted' WHERE id=?").bind(approved.id).run();
-
-		const worker = await credential("Dashboard eligibility worker", "collaborator", "dashboard-worker");
-		const claim = await tool(worker.token, "claim_task");
-		expect(claim.output.task.id).toBe(parent.id);
-		const dashboard = await json<any>(await request("/api/dashboard", "GET"));
-		const taskById = new Map(dashboard.tasks.map((task: any) => [task.id, task]));
-		expect((taskById.get(parent.id) as any).state).toBe("reserved");
-		expect((taskById.get(blocked.id) as any).state).toBe("blocked");
-		expect((taskById.get(available.id) as any).state).toBe("available");
-		expect((taskById.get(inReview.id) as any).state).toBe("in_review");
-		expect((taskById.get(approved.id) as any).state).toBe("approved");
-		expect(dashboard.tasks.some((task: any) => task.state === "integrated")).toBe(true);
-		expect(dashboard.summary.available).toBe(Number(before.summary.available) + 1);
-		expect(dashboard.summary.blocked).toBe(Number(before.summary.blocked) + 1);
-		expect(dashboard.summary.reserved).toBe(Number(before.summary.reserved) + 1);
-		expect(dashboard.summary.inReview).toBe(Number(before.summary.inReview) + 1);
-		expect(dashboard.summary.approved).toBe(Number(before.summary.approved) + 1);
-		expect(dashboard.summary.total).toBe(Number(before.summary.total) + 5);
-		expect(Number(dashboard.summary.integrated)).toBe(Number(before.summary.integrated));
-		expect((taskById.get(baselineTask.id) as any).state).toBe("available");
-
-		const otherWorker = await credential("Dashboard blocked-task guard", "collaborator", "dashboard-guard");
-		const nextClaim = await tool(otherWorker.token, "claim_task");
-		expect(nextClaim.output.task.id).toBe(available.id);
-		const finalDashboard = await json<any>(await request("/api/dashboard", "GET"));
-		const list = await tool(worker.token, "list_tasks", { status: "open", limit: 100 });
-		expect(list.output.tasks.find((task: any) => task.id === blocked.id).state).toBe("blocked");
-		const progress = await tool(adminToken, "get_progress");
-		expect(progress.output.tasks.find((row: any) => row.state === "blocked").count).toBe(finalDashboard.summary.blocked);
-		expect(progress.output.tasks.find((row: any) => row.state === "available").count).toBe(finalDashboard.summary.available);
-		expect(progress.output.tasks.find((row: any) => row.state === "reserved").count).toBe(finalDashboard.summary.reserved);
-		expect(progress.output.tasks.find((row: any) => row.state === "in_review").count).toBe(finalDashboard.summary.inReview);
-		expect(progress.output.tasks.find((row: any) => row.state === "approved").count).toBe(finalDashboard.summary.approved);
-		expect(progress.output.tasks.find((row: any) => row.state === "integrated").count).toBe(finalDashboard.summary.integrated);
-	});
-
-	it("aggregates only registered cross-module task dependencies for the project map", async () => {
-		const foundation = await addTask("map module foundation", 35, undefined, "Map Core");
-		const runtime = await addTask("map module runtime", 35, [foundation.id], "Map Runtime");
-		await addTask("independent map tooling", 35, undefined, "Map Tooling");
-		await addTask("same-module dependency", 35, [foundation.id], "Map Core");
-		const cycleA = await addTask("map cycle A root", 35, undefined, "Map Cycle A");
-		const cycleB = await addTask("map cycle B root", 35, undefined, "Map Cycle B");
-		await addTask("map cycle A consumer", 35, [cycleB.id], "Map Cycle A");
-		await addTask("map cycle B consumer", 35, [cycleA.id], "Map Cycle B");
-		const dashboard = await json<any>(await request("/api/dashboard", "GET"));
-		expect(dashboard.moduleDependencies).toContainEqual({ module: "Map Runtime", dependsOnModule: "Map Core", taskDependencies: 1 });
-		expect(dashboard.moduleDependencies).not.toContainEqual(expect.objectContaining({ module: "Map Tooling" }));
-		expect(dashboard.moduleDependencies).not.toContainEqual(expect.objectContaining({ module: "Map Core" }));
-		expect(dashboard.moduleDependencies).toContainEqual({ module: "Map Cycle A", dependsOnModule: "Map Cycle B", taskDependencies: 1 });
-		expect(dashboard.moduleDependencies).toContainEqual({ module: "Map Cycle B", dependsOnModule: "Map Cycle A", taskDependencies: 1 });
-		expect(dashboard.modules.some((module: any) => module.module === "Map Runtime")).toBe(true);
-		expect(dashboard.modules.some((module: any) => module.module === "Map Core")).toBe(true);
-	});
-
-	it("serves paginated task filters, public dependency details, profiles, and real integration history", async () => {
-		const criteriaMarker = "needle-acceptance-only-7f3c";
-		const parent = await request("/admin/tasks", "POST", adminToken, { title: "Catalog root one", module: "Catalog", priority: 50, complexity: "small", description: "A filtered catalog task", acceptanceCriteria: criteriaMarker });
-		const parentTask = await json<any>(parent);
-		const second = await request("/admin/tasks", "POST", adminToken, { title: "Catalog root two", module: "Catalog", priority: 40, complexity: "small", description: "A second filtered task", acceptanceCriteria: criteriaMarker });
-		const secondTask = await json<any>(second);
-		const childResponse = await request("/admin/tasks", "POST", adminToken, { title: "Catalog blocked child", module: "Catalog", priority: 60, complexity: "medium", description: "Waits on a parent", acceptanceCriteria: "Shows its prerequisite", dependencies: [parentTask.id] });
-		const child = await json<any>(childResponse);
-
-		const pageOne = await json<any>(await request("/api/tasks?module=Catalog&complexity=small&limit=1", "GET"));
-		const pageTwo = await json<any>(await request(`/api/tasks?module=Catalog&complexity=small&limit=1&cursor=${encodeURIComponent(pageOne.nextCursor)}`, "GET"));
-		expect(pageOne.tasks).toHaveLength(1);
-		expect(pageOne.nextCursor).toBeTruthy();
-		expect(pageTwo.tasks).toHaveLength(1);
-		expect(pageOne.tasks[0].id).not.toBe(pageTwo.tasks[0].id);
-		const blocked = await json<any>(await request("/api/tasks?state=blocked&q=Catalog%20blocked%20child", "GET"));
-		expect(blocked.tasks.map((task: any) => task.id)).toContain(child.id);
-		const descriptionSearch = await json<any>(await request("/api/tasks?q=filtered%20catalog%20task", "GET"));
-		expect(descriptionSearch.tasks.map((task: any) => task.id)).toContain(parentTask.id);
-		const criteriaPageOne = await json<any>(await request(`/api/tasks?q=${criteriaMarker}&limit=1`, "GET"));
-		expect(criteriaPageOne.tasks).toHaveLength(1);
-		expect(criteriaPageOne.tasks[0].acceptanceCriteria).toContain(criteriaMarker);
-		expect(criteriaPageOne.nextCursor).toBeTruthy();
-		const criteriaPageTwo = await json<any>(await request(`/api/tasks?q=${criteriaMarker}&limit=1&cursor=${encodeURIComponent(criteriaPageOne.nextCursor)}`, "GET"));
-		expect(criteriaPageTwo.tasks).toHaveLength(1);
-		expect([parentTask.id, secondTask.id]).toContain(criteriaPageTwo.tasks[0].id);
-		expect(criteriaPageTwo.tasks[0].acceptanceCriteria).toContain(criteriaMarker);
-		const detail = await json<any>(await request(`/api/tasks/${child.id}`, "GET"));
-		expect(detail.state).toBe("blocked");
-		expect(detail.complexity).toBe("medium");
-		expect(detail.dependencies).toEqual([expect.objectContaining({ id: parentTask.id, state: "available" })]);
-		const parentDetail = await json<any>(await request(`/api/tasks/${parentTask.id}`, "GET"));
-		expect(parentDetail.dependents).toEqual([expect.objectContaining({ id: child.id, state: "blocked" })]);
-
-		const dashboard = await json<any>(await request("/api/dashboard", "GET"));
-		const stateTotal = [dashboard.summary.available, dashboard.summary.blocked, dashboard.summary.reserved, dashboard.summary.inReview, dashboard.summary.approved, dashboard.summary.integrated].reduce((sum: number, value: number) => sum + Number(value), 0);
-		expect(stateTotal).toBe(Number(dashboard.summary.total));
-		expect(dashboard.integrationHistory.daily).toBeInstanceOf(Array);
-		expect(dashboard.integrationHistory.monthly).toBeInstanceOf(Array);
-		expect(dashboard.recentActivity).toBeInstanceOf(Array);
-		expect(dashboard.summary.contributors).toBeGreaterThan(0);
-		const contributor = await json<any>(await request("/api/contributors/external-collaborator", "GET"));
-		expect(contributor.integratedCount).toBe(1);
-		expect(contributor.contributions[0].pullRequestUrl).toContain("github.com/");
-	});
-
-	it("rejects unknown task prerequisites without leaking D1 errors or partial writes", async () => {
-		const adminId = (await db.prepare("SELECT id FROM collaborators WHERE github_user_id=99999").first<any>()).id;
-		const session = await createWebSession(adminId), suffix = crypto.randomUUID();
-		const prerequisite = await webRequest("/api/admin/tasks", "POST", session, {
-			title: `Dependency validation prerequisite ${suffix}`, module: "Acceptance", priority: 10,
-			description: "Disposable prerequisite.", acceptanceCriteria: "Exists before the child is created.",
-		});
-		expect(prerequisite.status).toBe(201);
-		const prerequisiteTask = await json<any>(prerequisite);
-		const rejected = await webRequest("/api/admin/tasks", "POST", session, {
-			title: `Dependency validation rejected ${suffix}`, module: "Acceptance", priority: 10,
-			description: "Must not persist with an unknown prerequisite.", acceptanceCriteria: "No task, dependency or activity row is created.",
-			dependencies: [prerequisiteTask.id, `missing-${suffix}`],
-		});
-		expect(rejected.status).toBe(400);
-		const rejectedBody = await json<any>(rejected);
-		expect(rejectedBody.error).toMatch(/prerequisite tasks could not be found/i);
-		expect(rejectedBody.error).not.toMatch(/D1_ERROR|SQLITE|FOREIGN KEY/i);
-		expect(await db.prepare("SELECT COUNT(*) AS count FROM tasks WHERE title=?").bind(`Dependency validation rejected ${suffix}`).first<any>()).toMatchObject({ count: 0 });
-		expect(await db.prepare("SELECT COUNT(*) AS count FROM activity a JOIN tasks t ON t.id=a.task_id WHERE a.action='task.created' AND t.title=?").bind(`Dependency validation rejected ${suffix}`).first<any>()).toMatchObject({ count: 0 });
-		expect(await db.prepare("SELECT COUNT(*) AS count FROM task_dependencies WHERE depends_on_id=?").bind(prerequisiteTask.id).first<any>()).toMatchObject({ count: 0 });
-
-		const duplicate = await webRequest("/api/admin/tasks", "POST", session, {
-			title: `Dependency validation duplicate ${suffix}`, module: "Acceptance", priority: 10,
-			description: "Repeated prerequisite IDs are normalized.", acceptanceCriteria: "Exactly one relation is stored.",
-			dependencies: [prerequisiteTask.id, prerequisiteTask.id],
-		});
-		expect(duplicate.status).toBe(201);
-		const duplicateTask = await json<any>(duplicate);
-		expect(duplicateTask.dependencies).toEqual([prerequisiteTask.id]);
-		expect(await db.prepare("SELECT COUNT(*) AS count FROM task_dependencies WHERE task_id=?").bind(duplicateTask.id).first<any>()).toMatchObject({ count: 1 });
-	});
-
-	it("protects task registry, context, and permanent recognition management", async () => {
-		const adminId = (await db.prepare("SELECT id FROM collaborators WHERE github_user_id=99999").first<any>()).id;
-		const adminSession = await createWebSession(adminId), contributor = await credential("Recognition recipient", "collaborator", "recognition-agent"), contributorSession = await createWebSession(contributor.collaboratorId);
-		const denied = await webRequest("/api/admin/context", "GET", contributorSession);
-		expect(denied.status).toBe(403);
-		const catalogMeta = await webRequest("/api/admin/roadmap/catalog", "GET", adminSession);
-		expect(await json<any>(catalogMeta)).toMatchObject({ catalogVersion: "1.0.1", sourceRevision: expect.any(String), totalRequirements: 278 });
-		const savedContext = await webRequest("/api/admin/context", "PUT", adminSession, { content: "Local test context for dashboard." });
-		expect(savedContext.status).toBe(200);
-		expect(await json<any>(savedContext)).toMatchObject({ updated: true, auditRecorded: true });
-		const contextAudit = await db.prepare("SELECT action,actor_id AS actor,details_json AS details FROM activity WHERE action='project_context.updated' ORDER BY created_at DESC,id DESC LIMIT 1").first<any>();
-		expect(contextAudit.actor).toBe(adminId);
-		expect(contextAudit.action).toBe("project_context.updated");
-		expect(JSON.parse(contextAudit.details)).toEqual({ language: "en" });
-		const unchangedContext = await webRequest("/api/admin/context", "PUT", adminSession, { content: "Local test context for dashboard." });
-		expect(await json<any>(unchangedContext)).toMatchObject({ updated: false, auditRecorded: false });
-		const contextToken = await credential("Context verification", "collaborator", "context-reader");
-		expect((await tool(contextToken.token, "get_project_context")).output.content).toContain("Local test context");
-
-		const parent = await request("/admin/tasks", "POST", adminToken, { title: "Admin graph parent", module: "Admin", priority: 20, complexity: "large", description: "Parent", acceptanceCriteria: "Graph stays valid" });
-		const parentTask = await json<any>(parent);
-		const child = await request("/admin/tasks", "POST", adminToken, { title: "Admin graph child", module: "Admin", priority: 10, description: "Child", acceptanceCriteria: "Graph stays valid" });
-		const childTask = await json<any>(child);
-		const updated = await webRequest(`/api/admin/tasks/${childTask.id}`, "PATCH", adminSession, { complexity: "small", dependencies: [parentTask.id] });
-		expect(updated.status).toBe(200);
-		const childDetail = await json<any>(await request(`/api/tasks/${childTask.id}`, "GET"));
-		expect(childDetail.complexity).toBe("small");
-		expect(childDetail.dependencies[0].id).toBe(parentTask.id);
-		const cycle = await webRequest(`/api/admin/tasks/${parentTask.id}`, "PATCH", adminSession, { dependencies: [childTask.id] });
-		expect(cycle.status).toBe(400);
-		expect((await json<any>(await request(`/api/tasks/${parentTask.id}`, "GET"))).dependencies).toEqual([]);
-
-		const award = await webRequest(`/api/admin/collaborators/${contributor.collaboratorId}/recognitions`, "POST", adminSession, { code: "builder", rationale: "Recognized for a verified local test contribution." });
-		expect(award.status).toBe(201);
-		const duplicate = await webRequest(`/api/admin/collaborators/${contributor.collaboratorId}/recognitions`, "POST", adminSession, { code: "builder", rationale: "Duplicate award should be rejected." });
-		expect(duplicate.status).toBe(409);
-		const profile = await json<any>(await request("/api/contributors/recognition-recipient", "GET"));
-		expect(profile.recognitions).toEqual([expect.objectContaining({ code: "builder", rationale: "Recognized for a verified local test contribution." })]);
-	});
-
-	it.each([1, 10, 50, 100, 500])( "profiles active, redundant, idle-polling and repeated-claim workloads for %i agents", async (count) => {
-		const startedAt = performance.now(), counts = { statements: 0 }, measuredEnv = { ...runtimeEnv, rustkore_db: instrumentDatabase(db, counts) };
-		await db.prepare("UPDATE tasks SET status='accepted',assignee_agent_id=NULL,lease_id=NULL,lease_until=NULL,lease_started_at=NULL,lease_max_until=NULL WHERE status IN ('open','claimed')").run();
-		const agents: any[] = [];
-		for (let index = 0; index < count; index++) {
-			const collaboratorId = crypto.randomUUID(), agentId = crypto.randomUUID(), tokenId = crypto.randomUUID(), raw = `profile_${count}_${index}_${crypto.randomUUID()}`, githubUserId = nextGithubId++;
-			const bytes = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(raw)));
-			const tokenHash = [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
-			agents.push({ collaboratorId, agentId, tokenId, raw, tokenHash, githubUserId, taskId: crypto.randomUUID() });
-		}
-		for (let offset = 0; offset < count; offset += 100) {
-			const rows = agents.slice(offset, offset + 100), ts = Math.floor(Date.now() / 1000), inserts: D1PreparedStatement[] = [];
-			for (const row of rows) {
-				inserts.push(db.prepare("INSERT INTO collaborators (id,name,created_at,github_user_id,github_login) VALUES (?,?,?, ?,?)").bind(row.collaboratorId, `profile-${count}`, ts, row.githubUserId, `profile-${row.githubUserId}`));
-				inserts.push(db.prepare("INSERT INTO agents (id,collaborator_id,name,created_at) VALUES (?,?,?,?)").bind(row.agentId, row.collaboratorId, `agent-${row.agentId}`, ts));
-				inserts.push(db.prepare("INSERT INTO tokens (id,token_hash,role,collaborator_id,agent_id,created_at) VALUES (?,?, 'collaborator',?,?,?)").bind(row.tokenId, row.tokenHash, row.collaboratorId, row.agentId, ts));
-				inserts.push(db.prepare("INSERT INTO tasks (id,title,description,acceptance_criteria,priority,status,created_by,created_at,updated_at) VALUES (?,?,?,'complete',50,'open',?,?,?)").bind(row.taskId, `profile-${count}`, "local workload", row.collaboratorId, ts, ts));
-			}
-			await db.batch(inserts);
-		}
-		const registeredTaskIds = new Set(agents.map((agent) => agent.taskId));
-		const latencies: Record<string, number[]> = { claim: [], repeatedClaim: [], heartbeat: [], idlePoll: [] };
-		const run = async (kind: keyof typeof latencies, action: (agent: any) => Promise<void>) => {
-			for (let offset = 0; offset < count; offset += 25) await Promise.all(agents.slice(offset, offset + 25).map(async (agent) => {
-				const start = performance.now(); await action(agent); latencies[kind].push(performance.now() - start);
-			}));
-		};
-		await run("claim", async (agent) => {
-			const claim = await tool(agent.raw, "claim_task", {}, 1, measuredEnv);
-			expect(claim.body.result?.structuredContent?.task?.id).toBeTruthy();
-			agent.lease = claim.body.result.structuredContent.task;
-			agent.taskId = agent.lease.id;
-		});
-		expect(new Set(agents.map((agent) => agent.taskId)).size).toBe(count);
-		expect(agents.every((agent) => registeredTaskIds.has(agent.taskId))).toBe(true);
-		await run("repeatedClaim", async (agent) => {
-			const result = await tool(agent.raw, "claim_task", {}, 2, measuredEnv);
-			expect(result.body.result?.structuredContent?.task?.leaseId).toBe(agent.lease.leaseId);
-		});
-		await run("heartbeat", async (agent) => {
-			const result = await tool(agent.raw, "heartbeat", { taskId: agent.taskId, leaseId: agent.lease.leaseId }, 3, measuredEnv);
-			expect(result.body.result?.structuredContent?.leaseUntil).toBeTruthy();
-		});
-		await db.batch(agents.map((agent) => db.prepare("UPDATE tasks SET status='accepted',assignee_agent_id=NULL,lease_id=NULL,lease_until=NULL,lease_started_at=NULL,lease_max_until=NULL WHERE id=?").bind(agent.taskId)));
-		await run("idlePoll", async (agent) => {
-			const result = await tool(agent.raw, "claim_task", {}, 4, measuredEnv);
-			expect(result.body.result?.structuredContent?.reason).toBe("queue_empty");
-		});
-		const percentile = (values: number[], fraction: number) => Number(values.toSorted((a, b) => a - b)[Math.min(values.length - 1, Math.ceil(values.length * fraction) - 1)].toFixed(2));
-		console.log("m3-consolidated-local-profile", JSON.stringify({ agents: count, requests: count * 4, d1Statements: counts.statements, d1RowsReadWritten: "unavailable from workerd binding", totalMs: Number((performance.now() - startedAt).toFixed(2)), latencyMs: Object.fromEntries(Object.entries(latencies).map(([kind, values]) => [kind, { p50: percentile(values, 0.5), p95: percentile(values, 0.95) }])) }));
-	}, 30_000);
-
-	it.each([1, 10, 50, 100, 500])( "measures sustained mixed traffic and failure isolation for %i agents", async (count) => {
-		const startedAt = performance.now(), nowMs = () => Date.now(), limitWindows = new Map<string, { start: number; count: number }>(), githubCalls: Record<string, number> = {};
-		const limiter = { async limit({ key, delta = 1 }: { key: string; delta?: number }) {
-			const ts = nowMs(), entry = limitWindows.get(key);
-			if (!entry || ts - entry.start >= 60_000) limitWindows.set(key, { start: ts, count: 0 });
-			const current = limitWindows.get(key)!; current.count += delta; return { success: current.count <= 120 };
-		} };
-		const measure = async (operation: string, action: (requestEnv: any, ip: string) => Promise<{ status: number; retryable?: boolean; rejected?: boolean; detail?: string }>, ip = "198.18.254.1") => {
-			const statements = { statements: 0, reads: 0, writes: 0 }, requestEnv = { ...runtimeEnv, API_RATE_LIMITER: limiter,
-				rustkore_db: instrumentDatabase(db, statements), github_api: { async fetch(request: Request) {
-					const path = new URL(request.url).pathname;
-					const category = path.includes("/orgs/RustKore/teams/") ? "team_membership" : path.endsWith("/teams") ? "team_directory" : path.includes("/orgs/RustKore/memberships/") ? "organization_membership" : path.includes("/commits/") ? "repository_commit" : path.includes("/pulls/") ? "repository_pull" : "other";
-					githubCalls[category] = (githubCalls[category] ?? 0) + 1; return runtimeEnv.github_api.fetch(request);
-				} } };
-			const before = performance.now(), result = await action(requestEnv, ip), durationMs = performance.now() - before;
-			const samples = measurements[operation] ??= []; samples.push({ durationMs, status: result.status, statements: statements.statements, reads: statements.reads ?? 0, writes: statements.writes ?? 0, retryable: Boolean(result.retryable), rejected: Boolean(result.rejected), detail: result.detail });
-		};
-		const measurements: Record<string, { durationMs: number; status: number; statements: number; reads: number; writes: number; retryable: boolean; rejected: boolean; detail?: string }[]> = {};
-		const measuredTool = async (agent: any, name: string, args: any, op: string, sequence: number) => measure(op, async (requestEnv, ip) => {
-			const result = await tool(agent.raw, name, args, sequence, requestEnv, ip), retryable = result.response.status === 429 || result.response.status >= 500;
-			return { status: result.response.status, retryable, rejected: Boolean(result.body.result?.isError) || result.response.status === 429, detail: result.body.result?.content?.[0]?.text ?? result.body.error?.message };
-		}, agent.ip);
-		await db.prepare("UPDATE tasks SET status='accepted',assignee_agent_id=NULL,lease_id=NULL,lease_until=NULL,lease_started_at=NULL,lease_max_until=NULL WHERE status IN ('open','claimed')").run();
-		organizationTeamsStatus = 200; teamIdOverrides = {}; githubPullOverrides = {}; githubValidationOverride = null;
-		const ownerId = String((await db.prepare("SELECT id FROM collaborators WHERE github_user_id=99999").first<any>()).id), createdAt = Math.floor(Date.now() / 1000), agents: any[] = [], collaboratorIds = Array.from({ length: Math.ceil(count / 2) }, () => crypto.randomUUID()), collaboratorGithubIds = Array.from({ length: Math.ceil(count / 2) }, () => nextGithubId++);
-		for (let index = 0; index < count; index++) {
-			const collaboratorIndex = Math.floor(index / 2), collaboratorId = collaboratorIds[collaboratorIndex];
-			const agentId = crypto.randomUUID(), tokenId = crypto.randomUUID(), taskId = crypto.randomUUID(), githubUserId = collaboratorGithubIds[collaboratorIndex], pullNumber = nextGithubId++, raw = `mixed_${count}_${index}_${crypto.randomUUID()}`;
-			const bytes = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(raw))), tokenHash = [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
-			agents.push({ collaboratorIndex, collaboratorId, agentId, tokenId, taskId, raw, tokenHash, githubUserId, ip: `198.18.${Math.floor(index / 250)}.${(index % 250) + 1}`, lease: null, commitSha: (githubUserId * 1000 + index).toString(16).padStart(40, "0"), pullNumber });
-		}
-		const collaborators = new Map<number, { id: string; session?: { cookie: string; csrf: string } }>();
-		for (const agent of agents) {
-			let collaborator = collaborators.get(agent.collaboratorIndex);
-			if (!collaborator) { collaborator = { id: agent.collaboratorId }; collaborators.set(agent.collaboratorIndex, collaborator); }
-		}
-		const inserts: D1PreparedStatement[] = [];
-		for (const [index, collaborator] of collaborators) {
-			const firstAgent = agents[index * 2] ?? agents[index * 2 - 1];
-			inserts.push(db.prepare("INSERT INTO collaborators (id,name,created_at,github_user_id,github_login) VALUES (?,?,?, ?,?)").bind(collaborator.id, `Mixed workload ${count}-${index}`, createdAt, firstAgent.githubUserId, `mixed-${count}-${index}`));
-		}
-		for (const agent of agents) {
-			inserts.push(db.prepare("INSERT INTO agents (id,collaborator_id,name,created_at) VALUES (?,?,?,?)").bind(agent.agentId, agent.collaboratorId, `mixed-agent-${agent.agentId}`, createdAt));
-			inserts.push(db.prepare("INSERT INTO tokens (id,token_hash,role,credential_scope,collaborator_id,agent_id,expires_at,created_at) VALUES (?,?, 'collaborator','collaborate',?,?,?,?)").bind(agent.tokenId, agent.tokenHash, agent.collaboratorId, agent.agentId, createdAt + 7776000, createdAt));
-			inserts.push(db.prepare("INSERT INTO tasks (id,title,description,acceptance_criteria,priority,status,created_by,created_at,updated_at) VALUES (?,?,?,'reviewed',50,'open',?,?,?)").bind(agent.taskId, `mixed-${count}-${agent.agentId}`, "sustained mixed local workload", ownerId, createdAt, createdAt));
-			const commit = agent.commitSha; commitOwners.set(commit, agent.githubUserId); pullHeads.set(agent.pullNumber, commit); pullAuthors.set(agent.pullNumber, agent.githubUserId); userIdsByLogin.set(`mixed-${count}-${agent.collaboratorIndex}`, agent.githubUserId);
-		}
-		for (let offset = 0; offset < inserts.length; offset += 100) await db.batch(inserts.slice(offset, offset + 100));
-		for (const [index, collaborator] of collaborators) {
-			const session = `mixed-session-${count}-${index}-${crypto.randomUUID()}`, csrf = `mixed-csrf-${count}-${index}-${crypto.randomUUID()}`;
-			const digest = async (value: string) => [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value)))].map((byte) => byte.toString(16).padStart(2, "0")).join("");
-			await db.prepare("INSERT INTO web_sessions (session_hash,csrf_hash,collaborator_id,expires_at,created_at) VALUES (?,?,?,unixepoch()+3600,unixepoch())").bind(await digest(session), await digest(csrf), collaborator.id).run();
-			collaborator.session = { cookie: `rk_session=${session}; rk_csrf=${csrf}`, csrf };
-		}
-		const initial = agents.filter((agent, index) => index % 4 !== 3), startMeasured = performance.now();
-		await Promise.all(initial.map((agent) => measuredTool(agent, "claim_task", {}, "initial_claim", 10)));
-		expect(measurements.initial_claim?.length).toBe(initial.length);
-		expect(measurements.initial_claim?.every((item) => item.status === 200 && !item.rejected)).toBe(true);
-		for (const agent of initial) {
-			const row = await db.prepare("SELECT id,lease_id AS leaseId FROM tasks WHERE assignee_agent_id=? AND status='claimed' AND lease_until>unixepoch()").bind(agent.agentId).first<any>();
-			if (row) agent.lease = { id: row.id, leaseId: row.leaseId };
-		}
-		const reviewer = await credential(`Mixed workload reviewer ${count}`, "reviewer");
-		const reviewerIp = "198.18.255.1";
-		for (let cycle = 0; cycle < 3; cycle++) {
-			for (let offset = 0; offset < agents.length; offset += 25) {
-				const jobs: Promise<void>[] = [];
-				for (const [relativeIndex, agent] of agents.slice(offset, offset + 25).entries()) {
-				const index = offset + relativeIndex;
-				const operation = index % 8 === 0 ? "lease_churn" : index % 4 === 3 && !agent.lease ? "idle_poll" : cycle === 1 && index % 8 === 1 ? "repeated_claim" : agent.lease ? "heartbeat" : "idle_poll";
-				jobs.push((async () => {
-					if (operation === "lease_churn" && agent.lease) {
-						await measuredTool(agent, "release_task", { taskId: agent.lease.id, leaseId: agent.lease.leaseId }, "release", 20 + cycle);
-						agent.lease = null;
-						await measuredTool(agent, "claim_task", {}, "reacquire", 30 + cycle);
-					} else if (operation === "heartbeat" && agent.lease) await measuredTool(agent, "heartbeat", { taskId: agent.lease.id, leaseId: agent.lease.leaseId }, "heartbeat", 40 + cycle);
-					else if (operation === "repeated_claim" && agent.lease) await measuredTool(agent, "claim_task", {}, "repeated_claim", 50 + cycle);
-					else await measuredTool(agent, "claim_task", { backoffAttempt: cycle }, "idle_poll", 60 + cycle);
-					if (!agent.lease) {
-						const row = await db.prepare("SELECT id,lease_id AS leaseId FROM tasks WHERE assignee_agent_id=? AND status='claimed' AND lease_until>unixepoch()").bind(agent.agentId).first<any>();
-						if (row) agent.lease = { id: row.id, leaseId: row.leaseId };
-					}
-				})());
-				if (index % 2 === 0) {
-					const collaborator = collaborators.get(agent.collaboratorIndex)!;
-					jobs.push(measure("public_dashboard", async (requestEnv) => {
-						const response = await worker.fetch(new Request("https://rustkore.test/api/dashboard", { headers: { "cf-connecting-ip": agent.ip } }), requestEnv);
-						return { status: response.status, retryable: response.status === 429 || response.status >= 500, rejected: response.status >= 400 };
-					}, agent.ip));
-					jobs.push(measure("public_roadmap", async (requestEnv) => {
-						const response = await worker.fetch(new Request("https://rustkore.test/api/roadmap", { headers: { "cf-connecting-ip": agent.ip } }), requestEnv);
-						return { status: response.status, retryable: response.status === 429 || response.status >= 500, rejected: response.status >= 400 };
-					}, agent.ip));
-					if (index % 20 === 0) jobs.push(measure("authenticated_account", async (requestEnv) => {
-						const response = await worker.fetch(new Request("https://rustkore.test/api/me", { headers: { cookie: collaborator.session!.cookie, "cf-connecting-ip": agent.ip } }), requestEnv);
-						return { status: response.status, retryable: response.status === 429 || response.status >= 500, rejected: response.status >= 400 };
-					}, agent.ip));
-				}
-				}
-				await Promise.all(jobs);
-			}
-			// Shortening expiry is a deterministic simulated elapsed interval. Request latency remains wall-clock measured.
-			await db.prepare("UPDATE tasks SET lease_until=unixepoch()+10 WHERE status='claimed' AND lease_until>unixepoch()+10").run();
-		}
-		const activeAgents = agents.filter((agent) => agent.lease);
-		const abuseGroup = Array.from(collaborators.keys()).map((group) => agents.filter((agent) => agent.collaboratorIndex === group && agent.lease)).find((group) => group.length === 2);
-		const abuser = abuseGroup?.[1], sibling = abuseGroup?.[0], abuseCollaboratorId = abuseGroup?.[0].collaboratorId;
-		const eligibleSubmissions = activeAgents.filter((agent) => agent.collaboratorId !== abuseCollaboratorId);
-		const targetAgents = eligibleSubmissions.filter((_, index) => index % Math.max(1, Math.floor(eligibleSubmissions.length / 5)) === 0).slice(0, 5);
-		for (const agent of targetAgents) {
-			githubValidationOverride = { status: 429, body: JSON.stringify({ message: "secondary rate limit" }), headers: { "retry-after": "2" } };
-			await measure("submission_upstream_failure", async (requestEnv, ip) => {
-				const result = await tool(agent.raw, "submit_task", { taskId: agent.lease.id, leaseId: agent.lease.leaseId, commitSha: agent.commitSha, pullRequestUrl: `https://github.com/RustKore/RustKore/pull/${agent.pullNumber}`, summary: "Controlled mixed workload submission" }, 70, requestEnv, ip);
-				return { status: result.response.status, retryable: result.response.status === 429 || result.response.status >= 500, rejected: Boolean(result.body.result?.isError), detail: result.body.result?.content?.[0]?.text };
-			}, agent.ip);
-			githubValidationOverride = null;
-			await measure("submission_recovery", async (requestEnv, ip) => {
-				const result = await tool(agent.raw, "submit_task", { taskId: agent.lease.id, leaseId: agent.lease.leaseId, commitSha: agent.commitSha, pullRequestUrl: `https://github.com/RustKore/RustKore/pull/${agent.pullNumber}`, summary: "Controlled mixed workload submission" }, 71, requestEnv, ip);
-				return { status: result.response.status, retryable: result.response.status === 429 || result.response.status >= 500, rejected: Boolean(result.body.result?.isError), detail: result.body.result?.content?.[0]?.text };
-			}, agent.ip);
-			const submission = await db.prepare("SELECT id FROM submissions WHERE task_id=? ORDER BY created_at DESC LIMIT 1").bind(agent.lease.id).first<any>();
-			if (submission) await measure("review", async (requestEnv, ip) => {
-				const result = await tool(reviewer.token, "review_task", { submissionId: submission.id, decision: "accepted", rationale: "Controlled mixed workload review." }, 72, requestEnv, ip);
-				return { status: result.response.status, retryable: result.response.status === 429 || result.response.status >= 500, rejected: Boolean(result.body.result?.isError), detail: result.body.result?.content?.[0]?.text };
-			}, reviewerIp);
-		}
-		if (abuser && sibling?.lease) {
-			const failuresBefore = measurements.abusive_poll?.length ?? 0;
-			await Promise.all(Array.from({ length: 20 }, (_, index) => measuredTool(abuser, "get_progress", {}, "abusive_poll", 100 + index)));
-			await measuredTool(sibling, "heartbeat", { taskId: sibling.lease.id, leaseId: sibling.lease.leaseId }, "heartbeat_during_abuse", 121);
-			expect((measurements.abusive_poll?.slice(failuresBefore) ?? []).filter((item) => item.status === 429)).toHaveLength(5);
-			expect(measurements.heartbeat_during_abuse?.at(-1)).toMatchObject({ status: 200, rejected: false, retryable: false });
-		}
-		const durationMs = performance.now() - startedAt, mixedDurationMs = performance.now() - startMeasured;
-		const percentile = (values: number[], fraction: number) => values.length ? Number(values.toSorted((a, b) => a - b)[Math.min(values.length - 1, Math.ceil(values.length * fraction) - 1)].toFixed(2)) : null;
-		const summary = Object.fromEntries(Object.entries(measurements).map(([operation, items]) => [operation, {
-			requests: items.length, successful: items.filter((item) => item.status < 400 && !item.rejected).length,
-			rejected: items.filter((item) => item.rejected || item.status === 429 || (item.status >= 400 && item.status < 500)).length,
-			retryable: items.filter((item) => item.retryable).length,
-			d1Statements: items.reduce((sum, item) => sum + item.statements, 0), d1Reads: items.reduce((sum, item) => sum + item.reads, 0), d1Writes: items.reduce((sum, item) => sum + item.writes, 0), failures: items.filter((item) => item.rejected || item.retryable).map((item) => item.detail).filter(Boolean),
-			latencyMs: { p50: percentile(items.map((item) => item.durationMs), 0.5), p95: percentile(items.map((item) => item.durationMs), 0.95), p99: percentile(items.map((item) => item.durationMs), 0.99), max: Number(Math.max(...items.map((item) => item.durationMs)).toFixed(2)) },
-		}]));
-		const requestTotal = Object.values(measurements).reduce((sum, items) => sum + items.length, 0);
-		const requestLatencies = Object.values(measurements).flatMap((items) => items.map((item) => item.durationMs));
-		const d1 = Object.values(summary).reduce((totals: any, item: any) => ({ statements: totals.statements + item.d1Statements, reads: totals.reads + item.d1Reads, writes: totals.writes + item.d1Writes }), { statements: 0, reads: 0, writes: 0 });
-		const requestOutcomes = Object.values(summary).reduce((totals: any, item: any) => ({ successful: totals.successful + item.successful, rejected: totals.rejected + item.rejected, retryable: totals.retryable + item.retryable }), { successful: 0, rejected: 0, retryable: 0 });
-		console.log("m36-consolidated-mixed-workload", JSON.stringify({ agents: count, collaborators: collaborators.size, cycles: 3, requests: requestTotal, requestOutcomes, d1, throughputPerSecond: Number((requestTotal / (mixedDurationMs / 1000)).toFixed(2)), mixedDurationMs: Number(mixedDurationMs.toFixed(2)), fullDurationMs: Number(durationMs.toFixed(2)), overallLatencyMs: { p50: percentile(requestLatencies, 0.5), p95: percentile(requestLatencies, 0.95), p99: percentile(requestLatencies, 0.99), max: Number(Math.max(...requestLatencies).toFixed(2)) }, githubCalls, d1RowsReadWritten: "unavailable from workerd binding", cpuMemory: "unavailable in local Worker harness", operations: summary }));
-		expect(requestTotal).toBeGreaterThan(count * 3);
-		for (const operation of ["heartbeat", "idle_poll", "release", "reacquire", "repeated_claim"]) expect((measurements[operation] ?? []).every((item) => item.status === 200 && !item.rejected)).toBe(true);
-		expect(measurements.public_dashboard?.every((item) => item.status === 200)).toBe(true);
-		expect(measurements.public_roadmap?.every((item) => item.status === 200)).toBe(true);
-		expect(measurements.authenticated_account?.every((item) => item.status === 200)).toBe(true);
-		expect(measurements.submission_upstream_failure?.every((item) => item.status === 502 && item.retryable)).toBe(true);
-		expect(measurements.submission_recovery?.every((item) => item.status === 200 && !item.rejected)).toBe(true);
-		expect(measurements.review?.every((item) => item.status === 200 && !item.rejected)).toBe(true);
-	}, 15_000);
-
-	it.each([10, 50, 100, 500])("handles a burst of %i independent agents without double claims", async (count) => {
-		await db.prepare("UPDATE tasks SET status='accepted',assignee_agent_id=NULL,lease_id=NULL,lease_until=NULL WHERE status IN ('open','claimed')").run();
-		const collaborators: any[] = [];
-		for (let i = 0; i < count; i++) {
-			const collaboratorId = crypto.randomUUID(), agentId = crypto.randomUUID(), raw = `load_${count}_${i}_${crypto.randomUUID()}`, githubUserId = nextGithubId++;
-			const hashBytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(raw));
-			const tokenHash = [...new Uint8Array(hashBytes)].map((b) => b.toString(16).padStart(2, "0")).join("");
-			collaborators.push({ collaboratorId, agentId, raw, tokenHash, githubUserId, taskId: crypto.randomUUID(), tokenId: crypto.randomUUID() });
-		}
-		for (let offset = 0; offset < count; offset += 100) {
-			const group = collaborators.slice(offset, offset + 100), createdAt = Math.floor(Date.now() / 1000);
-			const statements: D1PreparedStatement[] = [];
-			for (const row of group) {
-				statements.push(db.prepare("INSERT INTO collaborators (id,name,created_at,github_user_id,github_login) VALUES (?,?,?, ?,?)").bind(row.collaboratorId, `load-${count}`, createdAt, row.githubUserId, `load-${row.githubUserId}`));
-				statements.push(db.prepare("INSERT INTO agents (id,collaborator_id,name,created_at) VALUES (?,?,?,?)").bind(row.agentId, row.collaboratorId, `agent-${row.agentId}`, createdAt));
-				statements.push(db.prepare("INSERT INTO tokens (id,token_hash,role,collaborator_id,agent_id,created_at) VALUES (?,?, 'collaborator',?,?,?)").bind(row.tokenId, row.tokenHash, row.collaboratorId, row.agentId, createdAt));
-				statements.push(db.prepare("INSERT INTO tasks (id,title,description,acceptance_criteria,priority,status,created_by,created_at,updated_at) VALUES (?,?,?,'done',50,'open',?,?,?)").bind(row.taskId, `load-${count}`, "load test", row.collaboratorId, createdAt, createdAt));
-			}
-			await db.batch(statements);
-		}
-		const claims: any[] = [];
-		for (let offset = 0; offset < count; offset += 25) {
-			claims.push(...await Promise.all(collaborators.slice(offset, offset + 25).map(async (row, i) => (await tool(row.raw, "claim_task", {}, offset + i + 1)).output)));
-		}
-		const taskIds = claims.map((claim) => claim?.task?.id).filter(Boolean);
-		expect(taskIds).toHaveLength(count);
-		expect(new Set(taskIds).size).toBe(count);
-		expect([...taskIds].sort()).toEqual(collaborators.map((row) => row.taskId).sort());
-	}, 15_000);
-
-	it("paginates thousands of registered tasks without gaps or duplicates", async () => {
-		const adminId = (await db.prepare("SELECT id FROM collaborators WHERE github_user_id=99999").first<any>()).id;
-		for (let offset = 0; offset < 1500; offset += 100) {
-			const batch = Array.from({ length: Math.min(100, 1500 - offset) }, (_, index) => {
-				const number = offset + index, id = `scale-${String(number).padStart(4, "0")}`;
-				return db.prepare("INSERT INTO tasks (id,title,description,acceptance_criteria,priority,status,created_by,created_at,updated_at,module) VALUES (?,?,?,'Registered',50,'open',?,1800000000,1800000000,'Scale sample')")
-					.bind(id, `Scale task ${number}`, "Local pagination test", adminId);
-			});
-			await db.batch(batch);
-		}
-		const ids = new Set<string>(); let cursor = "", pages = 0;
-		do {
-			const suffix = cursor ? `&cursor=${encodeURIComponent(cursor)}` : "";
-			const page = await json<any>(await request(`/api/tasks?module=Scale%20sample&limit=100${suffix}`, "GET"));
-			expect(page.tasks.length).toBeLessThanOrEqual(100);
-			page.tasks.forEach((task: any) => ids.add(task.id));
-			cursor = page.nextCursor ?? ""; pages++;
-		} while (cursor);
-		expect(ids.size).toBe(1500);
-		expect(pages).toBe(15);
-	});
-
-	it("paginates public activity and contributions on the backend with combined filters", async () => {
-		const adminId = (await db.prepare("SELECT id FROM collaborators WHERE github_user_id=99999").first<any>()).id;
-		const actor = await credential("Public history actor", "collaborator", "history-agent");
-		const task = await addTask("Public history pagination task", 50, undefined, "HistoryPage");
-		await db.batch(Array.from({ length: 30 }, (_, index) => db.prepare("INSERT INTO activity (id,task_id,actor_id,action,details_json,created_at) VALUES (?,?,?,'task.claimed','{}',?)")
-			.bind(`page-event-${String(index).padStart(2,"0")}`, task.id, actor.collaboratorId, 1900000000 - index)));
-		const first = await json<any>(await request("/api/activity?limit=25&type=task.claimed&module=HistoryPage&contributor=public-history-actor&period=all", "GET"));
-		const second = await json<any>(await request(`/api/activity?limit=25&type=task.claimed&module=HistoryPage&contributor=public-history-actor&period=all&cursor=${encodeURIComponent(first.nextCursor)}`, "GET"));
-		expect(first.items).toHaveLength(25); expect(second.items).toHaveLength(5); expect(first.nextCursor).toBeTruthy();
-		expect(first.items[0].createdAt).toBeGreaterThan(first.items[24].createdAt);
-		expect([...first.items,...second.items].every((item:any)=>item.module==="HistoryPage"&&item.actor==="public-history-actor")).toBe(true);
-
-		const contributionIds:string[]=[];
-		for(let index=0;index<27;index++){
-			const taskRow=await addTask(`Contribution page ${index}`,50,undefined,"HistoryPage"), submissionId=`public-page-submission-${String(index).padStart(2,"0")}`, sha=(index+1).toString(16).padStart(40,"0"); contributionIds.push(submissionId);
-			await db.prepare("UPDATE tasks SET status='claimed',assignee_agent_id=?,lease_id=?,lease_until=unixepoch()+3600 WHERE id=?").bind(actor.agentId,`history-lease-${index}`,taskRow.id).run();
-			await db.prepare("INSERT INTO submissions (id,task_id,agent_id,commit_sha,pull_request_url,summary,status,created_at,submitted_github_user_id,submitted_github_login) VALUES (?,?,?,?,NULL,'Public page test','pending',?,?,?)")
-				.bind(submissionId,taskRow.id,actor.agentId,sha,1900000000-index,actor.githubUserId,"public-history-actor").run();
-		}
-		const contributions = await json<any>(await request("/api/contributions?limit=25&module=HistoryPage&contributor=public-history-actor&status=pending&period=all","GET"));
-		const older = await json<any>(await request(`/api/contributions?limit=25&module=HistoryPage&contributor=public-history-actor&status=pending&period=all&cursor=${encodeURIComponent(contributions.nextCursor)}`,"GET"));
-		expect(contributions.items).toHaveLength(25); expect(older.items).toHaveLength(2); expect(new Set([...contributions.items,...older.items].map((item:any)=>item.id)).size).toBe(27);
-	});
-
-	it("provides a stable ten-person ranking cursor and excludes expired reservations", async () => {
-		const adminId = (await db.prepare("SELECT id FROM collaborators WHERE github_user_id=99999").first<any>()).id;
-		for(let index=0;index<12;index++){
-			const collaboratorId=`rank-page-person-${String(index).padStart(2,"0")}`,agentId=`rank-page-agent-${String(index).padStart(2,"0")}`,taskId=`rank-page-task-${String(index).padStart(2,"0")}`,submissionId=`rank-page-submission-${String(index).padStart(2,"0")}`,sha=(index+500).toString(16).padStart(40,"0"),userId=81000+index;
-			await db.batch([
-				db.prepare("INSERT INTO collaborators (id,name,created_at,github_user_id,github_login) VALUES (?, ?,unixepoch(),?,?)").bind(collaboratorId,`Rank Person ${index}`,userId,`rank-person-${String(index).padStart(2,"0")}`),
-				db.prepare("INSERT INTO agents (id,collaborator_id,name,created_at) VALUES (?,?,?,unixepoch())").bind(agentId,collaboratorId,`Rank Agent ${index}`),
-				db.prepare("INSERT INTO tasks (id,title,description,acceptance_criteria,priority,status,created_by,assignee_agent_id,lease_id,lease_until,created_at,updated_at,module) VALUES (?,?,?,'Verified',50,'claimed',?,?,?,unixepoch()+3600,unixepoch(),unixepoch(),'Ranking')").bind(taskId,`Rank task ${index}`,"Ranking test",collaboratorId,agentId,`rank-lease-${index}`),
-				db.prepare("INSERT INTO submissions (id,task_id,agent_id,commit_sha,pull_request_url,summary,status,created_at,submitted_github_user_id,submitted_github_login) VALUES (?,?,?, ?,NULL,'Rank contribution','pending',unixepoch(),?,?)").bind(submissionId,taskId,agentId,sha,userId,`rank-person-${String(index).padStart(2,"0")}`),
-				db.prepare("UPDATE tasks SET status='accepted',lease_id=NULL,lease_until=NULL,assignee_agent_id=NULL WHERE id=?").bind(taskId),
-				db.prepare("UPDATE submissions SET status='accepted' WHERE id=?").bind(submissionId),
-				db.prepare("INSERT INTO integrations (id,task_id,submission_id,submitted_commit_sha,merge_commit_sha,integrated_by,integrated_at) VALUES (?,?,?,?,?,?,unixepoch())").bind(`rank-page-integration-${String(index).padStart(2,"0")}`,taskId,submissionId,sha,(index+900).toString(16).padStart(40,"0"),collaboratorId),
-			]);
-		}
-		const pageOne=await json<any>(await request("/api/ranking?measure=integrated&module=Ranking&period=all&limit=10","GET"));
-		const pageTwo=await json<any>(await request(`/api/ranking?measure=integrated&module=Ranking&period=all&limit=10&cursor=${encodeURIComponent(pageOne.nextCursor)}`,"GET"));
-		expect(pageOne.items).toHaveLength(10);expect(pageTwo.items).toHaveLength(2);expect(new Set([...pageOne.items,...pageTwo.items].map((person:any)=>person.login)).size).toBe(12);
-
-		await db.prepare("UPDATE tasks SET status='open',assignee_agent_id=NULL,lease_id=NULL,lease_until=NULL WHERE status='claimed'").run();
-		const reservationOwner=await credential("Reservation page owner","collaborator","lease-demo-agent"), activeTasks=[];
-		for(let index=0;index<11;index++)activeTasks.push(await addTask(`Currently reserved task ${index}`,50,undefined,"LeasePage"));
-		const expiredTask=await addTask("Expired reservation task",50,undefined,"LeasePage");
-		await db.batch([
-			...activeTasks.map((task:any,index:number)=>db.prepare("UPDATE tasks SET status='claimed',assignee_agent_id=?,lease_id=?,lease_until=unixepoch()+?,updated_at=unixepoch()-120 WHERE id=?").bind(reservationOwner.agentId,`test-active-lease-${index}`,3600+index,task.id)),
-			db.prepare("UPDATE tasks SET status='claimed',assignee_agent_id=?,lease_id='test-expired-lease',lease_until=unixepoch()-10,updated_at=unixepoch()-3600 WHERE id=?").bind(reservationOwner.agentId,expiredTask.id),
-		]);
-		const reservations=await json<any>(await request("/api/reservations?limit=10","GET"));
-		const nextReservations=await json<any>(await request(`/api/reservations?limit=10&cursor=${encodeURIComponent(reservations.nextCursor)}`,"GET"));
-		expect(reservations.items).toHaveLength(10);expect(nextReservations.items).toHaveLength(1);expect(reservations.nextCursor).toBeTruthy();
-		expect(new Set([...reservations.items,...nextReservations.items].map((item:any)=>item.taskId)).size).toBe(11);
-		expect([...reservations.items,...nextReservations.items].some((item:any)=>item.taskId===expiredTask.id)).toBe(false);
-	});
-
-	it("seeds the functional roadmap as planned and computes coverage separately from task progress", async () => {
-		const response = await worker.fetch(new Request("https://rustkore.test/api/roadmap"), runtimeEnv as any);
-		expect(response.status).toBe(200);
-		const data = await json<any>(response);
-		expect(data.milestones.map((item: any) => item.id)).toEqual(["foundation","prototype","alpha","beta","rc","stable"]);
-		expect(data.categories).toHaveLength(18);
-		expect(data.summary.total).toBe(278);
-		expect(data.summary.verified).toBe(0);
-		expect(data.summary.nextRelease).toMatchObject({ milestoneId: "prototype", verified: 0, total: 45 });
-		const states = await db.prepare("SELECT state,COUNT(*) AS n FROM roadmap_feature_status WHERE scenario='actual' GROUP BY state").all<any>();
-		expect(states.results).toEqual([{ state: "planned", n: 278 }]);
-	});
-
-	it("migrates exactly the versioned catalog without changing IDs, scope, or unrelated records", async () => {
-		const { catalogHash: referenceHash, ...referenceCatalog } = roadmapMigrationReference;
-		const rows = await db.prepare(`SELECT f.id,f.category_id AS categoryId,f.title,f.description,f.milestone_id AS milestoneId,f.is_required AS required,
-			f.acceptance_criteria_json AS acceptanceCriteria,f.upstream_references_json AS upstreamReferences FROM roadmap_features f WHERE f.active=1 ORDER BY f.id`).all<any>();
-		const normalized = rows.results.map((row: any) => ({ ...row, required: Boolean(row.required), acceptanceCriteria: JSON.parse(row.acceptanceCriteria), upstreamReferences: JSON.parse(row.upstreamReferences) }));
-		expect(normalized).toEqual([...roadmapMigrationReference.features].sort((a: any, b: any) => a.id.localeCompare(b.id)).map((feature: any) => ({ ...feature, required: Boolean(feature.required) })));
-		const counts = await db.prepare(`SELECT (SELECT COUNT(*) FROM roadmap_features WHERE active=1) AS featureCount,
-			(SELECT COUNT(*) FROM roadmap_categories) AS categoryCount,(SELECT COUNT(*) FROM roadmap_milestones) AS milestoneCount,
-			(SELECT COUNT(*) FROM release_acceptance_criteria) AS acceptanceCount`).first<any>();
-		const acceptanceCount = Object.values(roadmapMigrationReference.releaseAcceptanceCriteria).reduce((sum: number, items: any) => sum + items.length, 0);
-		expect(counts).toEqual({ featureCount: 278, categoryCount: 18, milestoneCount: 6, acceptanceCount });
-		const imported = await db.prepare("SELECT catalog_hash AS hash,catalog_version AS version,source_revision AS revision,feature_count AS count FROM roadmap_catalog_imports WHERE catalog_version=?").bind(roadmapMigrationReference.catalogVersion).first<any>();
-		expect(imported).toEqual({ hash: referenceHash, version: roadmapMigrationReference.catalogVersion, revision: roadmapMigrationReference.source.reviewedMasterRevision, count: 278 });
-		const history = await db.prepare("SELECT json_extract(details_json,'$.catalogHash') AS hash FROM roadmap_change_history WHERE action='catalog.migration_applied' AND json_extract(details_json,'$.catalogVersion')=?").bind(roadmapMigrationReference.catalogVersion).first<any>();
-		expect(history?.hash).toBe(imported.hash);
-		const legacyImport = await db.prepare("SELECT catalog_hash AS hash FROM roadmap_catalog_imports WHERE catalog_version='1.0.0'").first<any>();
-		const legacyHistory = await db.prepare("SELECT json_extract(details_json,'$.catalogHash') AS hash FROM roadmap_change_history WHERE id='roadmap-initial-catalog'").first<any>();
-		const reconciliation = await db.prepare("SELECT json_extract(details_json,'$.recordedHash') AS recordedHash,json_extract(details_json,'$.registeredHash') AS registeredHash FROM roadmap_change_history WHERE id='roadmap-v1.0.0-hash-reconciliation'").first<any>();
-		expect(legacyHistory.hash).toBe(legacyImport.hash);
-		expect(reconciliation).toEqual({ recordedHash: "6a3d09c23f0e0766df7ab03c3ce54f1e5c429acf1636d06debaa7ce3f715b2ef", registeredHash: legacyImport.hash });
-		const admin = await createWebSession((await db.prepare("SELECT id FROM collaborators WHERE github_user_id=99999").first<any>()).id);
-		const reimport = await webRequest("/api/admin/roadmap/import", "POST", admin, referenceCatalog);
-		expect(await json<any>(reimport)).toMatchObject({ imported: false, unchanged: true, catalogHash: referenceHash });
-	});
-
-	it("authorizes, audits, invalidates, and counts persisted release acceptance criteria independently", async () => {
-		const criterion = await db.prepare("SELECT id,state FROM release_acceptance_criteria WHERE milestone_id='prototype' ORDER BY id LIMIT 1").first<any>();
-		const before = await json<any>(await worker.fetch(new Request("https://rustkore.test/api/roadmap"), runtimeEnv as any));
-		expect(before.milestones[1].acceptanceReadiness).toMatchObject({ verified: 0, total: 6 });
-		expect(before.milestones[1].complete).toBe(false);
-		const contributor = await credential("Acceptance denied", "collaborator", "acceptance-denied"), denied = await createWebSession(contributor.collaboratorId);
-		expect((await webRequest(`/api/admin/roadmap/acceptance/${criterion.id}`, "PATCH", denied, { state: "verified", evidenceUrl: "https://example.org/proof", reason: "Unauthorized attempt" })).status).toBe(403);
-		const adminId = (await db.prepare("SELECT id FROM collaborators WHERE github_user_id=99999").first<any>()).id, admin = await createWebSession(adminId);
-		expect((await webRequest(`/api/admin/roadmap/acceptance/${criterion.id}`, "PATCH", admin, { state: "verified", reason: "Evidence must be required" })).status).toBe(409);
-		const testing = await webRequest(`/api/admin/roadmap/acceptance/${criterion.id}`, "PATCH", admin, { state: "testing", reason: "Integration fixture is ready" });
-		expect(testing.status).toBe(200);
-		const verified = await webRequest(`/api/admin/roadmap/acceptance/${criterion.id}`, "PATCH", admin, { state: "verified", evidenceUrl: "https://example.org/prototype-check", reason: "Authorized fixture confirms the milestone criterion" });
-		expect(verified.status).toBe(200);
-		const after = await json<any>(await worker.fetch(new Request("https://rustkore.test/api/roadmap"), runtimeEnv as any));
-		expect(after.milestones[1].acceptanceReadiness).toMatchObject({ verified: 1, total: 6 });
-		expect(after.milestones[1].complete).toBe(false);
-		expect(after.summary.nextRelease).toEqual(before.summary.nextRelease);
-		const invalidated = await webRequest(`/api/admin/roadmap/acceptance/${criterion.id}`, "PATCH", admin, { state: "testing", reason: "Public evidence was withdrawn" });
-		expect(invalidated.status).toBe(200);
-		const row = await db.prepare("SELECT state,evidence_url AS evidenceUrl,verified_by AS verifiedBy,verified_at AS verifiedAt FROM release_acceptance_criteria WHERE id=?").bind(criterion.id).first<any>();
-		expect(row).toMatchObject({ state: "testing", verifiedBy: null, verifiedAt: null });
-		const history = await db.prepare("SELECT action,actor_id AS actorId,reason FROM release_acceptance_history WHERE criterion_id=? ORDER BY created_at,id").bind(criterion.id).all<any>();
-		expect(history.results).toHaveLength(3);
-		expect(history.results.map((item: any) => item.action)).toEqual(expect.arrayContaining(["acceptance.updated", "acceptance.verified", "acceptance.invalidated"]));
-		expect(history.results.every((item: any) => item.actorId === adminId && item.reason.length >= 8)).toBe(true);
-	});
-
-	it("keeps optional requirements out of release readiness and restricts roadmap changes to maintainers", async () => {
-		const adminId = (await db.prepare("SELECT id FROM collaborators WHERE github_user_id=99999").first<any>()).id;
-		const adminSession = await createWebSession(adminId), contributor = await credential("Roadmap denied contributor", "collaborator", "roadmap-denied");
-		const contributorSession = await createWebSession(contributor.collaboratorId);
-		const featurePath = "/api/admin/roadmap/features/networking.authentication";
-		const browserHeaderRequest = await worker.fetch(new Request(`https://rustkore.test${featurePath}`, {
-			method: "PATCH", headers: { cookie: adminSession.cookie, origin: "https://rustkore.test", "content-type": "application/json", "x-rustkore-csrf": adminSession.csrf },
-			body: JSON.stringify({ state: "developing", reason: "Browser shaped Roadmap state change" }),
-		}), runtimeEnv as any);
-		expect(browserHeaderRequest.status).toBe(403);
-		expect(await db.prepare("SELECT state FROM roadmap_feature_status WHERE feature_id='networking.authentication' AND scenario='actual'").first<any>()).toEqual({ state: "planned" });
-		const correctedBrowserRequest = await webRequest(featurePath, "PATCH", adminSession, { state: "developing", reason: "Browser shaped Roadmap state change" });
-		expect(correctedBrowserRequest.status).toBe(200);
-		expect(await db.prepare("SELECT state,updated_by FROM roadmap_feature_status WHERE feature_id='networking.authentication' AND scenario='actual'").first<any>()).toEqual({ state: "developing", updated_by: adminId });
-		const deniedOperations = await Promise.all([
-			webRequest("/api/admin/roadmap/features/commerce.barter", "PATCH", contributorSession, { state: "verified", reason: "Attempt unauthorized verification" }),
-			webRequest("/api/admin/roadmap/features/commerce.barter/evidence", "POST", contributorSession, { url: "https://example.org/unauthorized-proof", label: "Unauthorized evidence", description: "Must not be accepted from a contributor." }),
-			webRequest("/api/admin/roadmap/features/commerce.barter/tasks", "POST", contributorSession, { taskId: "no-such-task" }),
-			webRequest("/api/admin/roadmap/import", "POST", contributorSession, roadmapCatalogFixture),
-			webRequest("/api/admin/roadmap/evidence/no-such-evidence", "PATCH", contributorSession, { valid: false, reason: "Attempt unauthorized invalidation" }),
-		]);
-		expect(deniedOperations.map((response) => response.status)).toEqual([403, 403, 403, 403, 403]);
-		const evidence = await webRequest("/api/admin/roadmap/features/commerce.barter/evidence", "POST", adminSession, { url: "https://example.org/optional-validation", label: "Optional test evidence", description: "Validated in an isolated automated test." });
-		expect(evidence.status).toBe(201);
-		const verified = await webRequest("/api/admin/roadmap/features/commerce.barter", "PATCH", adminSession, { state: "verified", reason: "Optional requirement verified using test evidence." });
-		expect(verified.status).toBe(200);
-		const roadmapResponse = await worker.fetch(new Request("https://rustkore.test/api/roadmap"), runtimeEnv as any), roadmap = await json<any>(roadmapResponse);
-		expect(roadmap.summary.verified).toBe(1);
-		expect(roadmap.summary.nextRelease).toMatchObject({ milestoneId: "prototype", verified: 0, total: 45 });
-	});
-
-	it("invalidates a verified feature when its last public evidence is invalidated and records history", async () => {
-		const adminId = (await db.prepare("SELECT id FROM collaborators WHERE github_user_id=99999").first<any>()).id, session = await createWebSession(adminId);
-		const proof = await webRequest("/api/admin/roadmap/features/networking.authentication/evidence", "POST", session, { url: "https://example.org/networking-proof", label: "Protocol test", description: "Local deterministic integration validation." });
-		const proofBody = await json<any>(proof);
-		const setTesting = await webRequest("/api/admin/roadmap/features/networking.authentication", "PATCH", session, { state: "testing", reason: "Automated proof is ready for maintainer verification." });
-		expect(setTesting.status).toBe(200);
-		const verify = await webRequest("/api/admin/roadmap/features/networking.authentication", "PATCH", session, { state: "verified", reason: "Protocol test confirms the acceptance criteria." });
-		expect(verify.status).toBe(200);
-		const afterVerify = await json<any>(await worker.fetch(new Request("https://rustkore.test/api/roadmap"), runtimeEnv as any));
-		expect(afterVerify.summary.verified).toBe(2);
-		expect(afterVerify.summary.nextRelease).toMatchObject({ milestoneId: "prototype", verified: 1, total: 45 });
-		const invalidated = await webRequest(`/api/admin/roadmap/evidence/${proofBody.evidenceId}`, "PATCH", session, { valid: false, reason: "Evidence was found to be incomplete." });
-		expect(invalidated.status).toBe(200);
-		const feature = await db.prepare("SELECT state,verified_by,verified_at FROM roadmap_feature_status WHERE feature_id='networking.authentication' AND scenario='actual'").first<any>();
-		expect(feature).toMatchObject({ state: "testing", verified_by: null, verified_at: null });
-		const afterInvalidation = await json<any>(await worker.fetch(new Request("https://rustkore.test/api/roadmap"), runtimeEnv as any));
-		expect(afterInvalidation.summary.verified).toBe(1);
-		expect(afterInvalidation.summary.nextRelease).toMatchObject({ milestoneId: "prototype", verified: 0, total: 45 });
-		const evidenceRow = await db.prepare("SELECT created_by,is_valid FROM roadmap_feature_evidence WHERE id=?").bind(proofBody.evidenceId).first<any>();
-		expect(evidenceRow).toMatchObject({ created_by: adminId, is_valid: 0 });
-		const history = await webRequest("/api/admin/roadmap/history?limit=25", "GET", session), body = await json<any>(history);
-		expect(body.items.some((item: any) => item.action === "feature.invalidated" && item.actor === "test-admin")).toBe(true);
-		expect(body.items.some((item: any) => item.action === "feature.evidence_added" && item.actor === "test-admin")).toBe(true);
-	});
-
-	it("keeps demonstration roadmap state isolated and rejects demo mode on public hosts", async () => {
-		const local = await worker.fetch(new Request("http://localhost/api/roadmap?scenario=demo"), runtimeEnv as any);
-		expect(local.status).toBe(200); expect((await json<any>(local)).scenario).toBe("demo");
-		const publicAttempt = await worker.fetch(new Request("https://rustkore.test/api/roadmap?scenario=demo"), runtimeEnv as any);
-		expect(publicAttempt.status).toBe(403);
-		const actual = await worker.fetch(new Request("https://rustkore.test/api/roadmap"), runtimeEnv as any);
-		expect((await json<any>(actual)).summary.verified).toBe(1);
-	});
-
-	it("filters functional requirements and paginates only the selected catalog slice", async () => {
-		const firstResponse = await worker.fetch(new Request("https://rustkore.test/api/roadmap/features?category=networking&milestone=prototype&state=planned&limit=2"), runtimeEnv as any);
-		expect(firstResponse.status).toBe(200);
-		const first = await json<any>(firstResponse);
-		expect(first.features).toHaveLength(2);
-		expect(first.features.every((feature: any) => feature.categoryId === "networking" && feature.milestoneId === "prototype" && feature.state === "planned")).toBe(true);
-		expect(first.nextCursor).toBeTruthy();
-		const secondResponse = await worker.fetch(new Request(`https://rustkore.test/api/roadmap/features?category=networking&milestone=prototype&state=planned&limit=2&cursor=${encodeURIComponent(first.nextCursor)}`), runtimeEnv as any);
-		const second = await json<any>(secondResponse);
-		expect(second.features.every((feature: any) => feature.categoryId === "networking" && feature.milestoneId === "prototype" && feature.state === "planned")).toBe(true);
-		expect(second.features.some((feature: any) => first.features.some((prior: any) => prior.id === feature.id))).toBe(false);
-		const invalidState = await worker.fetch(new Request("https://rustkore.test/api/roadmap/features?state=unknown"), runtimeEnv as any);
-		expect(invalidState.status).toBe(400);
-		const byId = await worker.fetch(new Request("https://rustkore.test/api/roadmap/features?q=networking.authentication"), runtimeEnv as any);
-		expect(byId.status).toBe(200);
-		expect((await json<any>(byId)).features.map((feature: any) => feature.id)).toContain("networking.authentication");
-		const byAcceptanceEvidence = await worker.fetch(new Request("https://rustkore.test/api/roadmap/features?q=sanitized%20packet%2Fstate%20trace"), runtimeEnv as any);
-		expect(byAcceptanceEvidence.status).toBe(200);
-		expect((await json<any>(byAcceptanceEvidence)).features.map((feature: any) => feature.id)).toContain("networking.authentication");
-		const searchPageOneResponse = await worker.fetch(new Request("https://rustkore.test/api/roadmap/features?q=server&limit=2"), runtimeEnv as any);
-		const searchPageOne = await json<any>(searchPageOneResponse);
-		expect(searchPageOneResponse.status).toBe(200);
-		expect(searchPageOne.features).toHaveLength(2);
-		expect(searchPageOne.nextCursor).toBeTruthy();
-		const searchPageTwoResponse = await worker.fetch(new Request(`https://rustkore.test/api/roadmap/features?q=server&limit=2&cursor=${encodeURIComponent(searchPageOne.nextCursor)}`), runtimeEnv as any);
-		const searchPageTwo = await json<any>(searchPageTwoResponse);
-		expect(searchPageTwoResponse.status).toBe(200);
-		expect(searchPageTwo.features.length).toBeGreaterThan(0);
-		expect(searchPageTwo.features.some((feature: any) => searchPageOne.features.some((prior: any) => prior.id === feature.id))).toBe(false);
-	});
-
-	it("imports roadmap catalog idempotently while preserving status and task associations", async () => {
-		const adminId = (await db.prepare("SELECT id FROM collaborators WHERE github_user_id=99999").first<any>()).id, session = await createWebSession(adminId);
-		const catalog = structuredClone(roadmapCatalogFixture);
-		const first = await webRequest("/api/admin/roadmap/import", "POST", session, catalog);
-		expect(first.status, await first.clone().text()).toBe(200); expect((await json<any>(first)).imported).toBe(true);
-		const second = await webRequest("/api/admin/roadmap/import", "POST", session, catalog);
-		expect((await json<any>(second)).unchanged).toBe(true);
-		await db.prepare("UPDATE roadmap_feature_status SET state='developing',change_reason='Preserve across catalog refresh' WHERE feature_id='testing.roadmap-import' AND scenario='actual'").run();
-		const task = await addTask("Roadmap import association fixture");
-		const linked = await webRequest("/api/admin/roadmap/features/testing.roadmap-import/tasks", "POST", session, { taskId: task.id });
-		expect(linked.status).toBe(201);
-		const unlinked = await webRequest(`/api/admin/roadmap/features/testing.roadmap-import/tasks/${encodeURIComponent(task.id)}`, "DELETE", session);
-		expect((await json<any>(unlinked)).linked).toBe(false);
-		const relinked = await webRequest("/api/admin/roadmap/features/testing.roadmap-import/tasks", "POST", session, { taskId: task.id });
-		expect(relinked.status).toBe(201);
-		catalog.catalogVersion = "1.0.1"; catalog.features[0].description = "Updated catalog description while preserving implementation tracking.";
-		const updated = await webRequest("/api/admin/roadmap/import", "POST", session, catalog);
-		expect(updated.status).toBe(200);
-		const proof = await webRequest("/api/admin/roadmap/features/testing.roadmap-import/evidence", "POST", session, { url: "https://example.org/import-preserved-proof", label: "Import preservation", description: "Evidence remains after a metadata-only catalog refresh." });
-		const proofBody = await json<any>(proof);
-		const verified = await webRequest("/api/admin/roadmap/features/testing.roadmap-import", "PATCH", session, { state: "testing", reason: "Prepare import fixture state for verification." });
-		expect(verified.status).toBe(200);
-		const verification = await webRequest("/api/admin/roadmap/features/testing.roadmap-import", "PATCH", session, { state: "verified", reason: "Local fixture evidence confirms the import preservation behavior." });
-		expect(verification.status).toBe(200);
-		catalog.catalogVersion = "1.0.2";
-		catalog.features[0].upstreamReferences = ["https://github.com/OpenKore/openkore/blob/396c4c64f39a9dbc0b3f522754e4da5dfc3e1096/src/Network/Receive.pm"];
-		const refreshed = await webRequest("/api/admin/roadmap/import", "POST", session, catalog);
-		expect(refreshed.status).toBe(200);
-		const feature = await db.prepare(`SELECT f.description,s.state,s.verified_by,
-			(SELECT COUNT(*) FROM roadmap_feature_tasks ft WHERE ft.feature_id=f.id AND ft.active=1 AND ft.scenario='actual') AS links,
-			(SELECT COUNT(*) FROM roadmap_feature_evidence e WHERE e.feature_id=f.id AND e.is_valid=1 AND e.scenario='actual') AS evidence
-			FROM roadmap_features f JOIN roadmap_feature_status s ON s.feature_id=f.id AND s.scenario='actual' WHERE f.id='testing.roadmap-import'`).first<any>();
-		expect(feature).toMatchObject({ description: catalog.features[0].description, state: "verified", verified_by: adminId, links: 1, evidence: 1 });
-		const link = await db.prepare("SELECT linked_by FROM roadmap_feature_tasks WHERE feature_id='testing.roadmap-import' AND active=1 AND scenario='actual'").first<any>();
-		expect(link.linked_by).toBe(adminId);
-		const evidenceRow = await db.prepare("SELECT created_by,is_valid FROM roadmap_feature_evidence WHERE id=?").bind(proofBody.evidenceId).first<any>();
-		expect(evidenceRow).toMatchObject({ created_by: adminId, is_valid: 1 });
-		const history = await webRequest("/api/admin/roadmap/history?limit=25", "GET", session), historyBody = await json<any>(history);
-		expect(historyBody.items.some((item: any) => item.featureId === "testing.roadmap-import" && item.action === "feature.task_linked" && item.actor === "test-admin")).toBe(true);
-		expect(historyBody.items.some((item: any) => item.featureId === "testing.roadmap-import" && item.action === "feature.verified" && item.actor === "test-admin")).toBe(true);
-		expect(proofBody.evidenceId).toBeTruthy();
-	});
-
-	it("marks a milestone complete only after cumulative mandatory features and integrated acceptance are verified", async () => {
-		const adminId = (await db.prepare("SELECT id FROM collaborators WHERE github_user_id=99999").first<any>()).id, session = await createWebSession(adminId), noRateLimitEnv = { ...runtimeEnv, API_RATE_LIMITER: { async limit() { return { success: true }; } } };
-		const features = await db.prepare("SELECT id FROM roadmap_features WHERE active=1 AND is_required=1 AND milestone_id IN ('foundation','prototype')").all<any>();
-		const statements: D1PreparedStatement[] = [];
-		for (const [index, feature] of features.results.entries()) {
-			const proofId = `gate-fixture-proof-${index}`, changeId = `gate-fixture-status-${index}`;
-			statements.push(db.prepare(`INSERT INTO roadmap_feature_evidence (id,feature_id,scenario,url,label,description,is_valid,created_by,created_at,last_change_id)
-				VALUES (?,?,'actual','https://example.org/deterministic-fixture','Gate fixture','Synthetic local test evidence only',1,?,unixepoch(),?)`).bind(proofId, feature.id, adminId, proofId));
-			statements.push(db.prepare(`UPDATE roadmap_feature_status SET state='verified',updated_by=?,updated_at=unixepoch(),verified_by=?,verified_at=unixepoch(),last_change_id=?,change_reason='Local release gate test fixture' WHERE feature_id=? AND scenario='actual'`).bind(adminId, adminId, changeId, feature.id));
-		}
-		await db.batch(statements);
-		const resetCache = await webRequest(`/api/admin/roadmap/features/${features.results[0].id}`, "PATCH", session, { state: "testing", reason: "Refresh the local release gate cache." }, noRateLimitEnv);
-		expect(resetCache.status).toBe(200);
-		await db.prepare("UPDATE roadmap_feature_status SET state='verified',verified_by=?,verified_at=unixepoch() WHERE feature_id=? AND scenario='actual'").bind(adminId, features.results[0].id).run();
-		const beforeCriteria = await json<any>(await worker.fetch(new Request("https://rustkore.test/api/roadmap"), noRateLimitEnv as any));
-		expect(beforeCriteria.milestones[1].readiness.verified).toBe(beforeCriteria.milestones[1].readiness.total);
-		expect(beforeCriteria.milestones[1].complete).toBe(false);
-		const criteria = (await db.prepare("SELECT id FROM release_acceptance_criteria WHERE milestone_id IN ('foundation','prototype') ORDER BY milestone_id,id").all<any>()).results;
-		await db.batch(criteria.map((criterion: any, index: number) => db.prepare(`UPDATE release_acceptance_criteria SET state='verified',evidence_url='https://example.org/prototype-integrated-fixture',verified_by=?,verified_at=unixepoch(),updated_by=?,updated_at=unixepoch(),change_reason='Local integrated scenario has been checked.',last_change_id=? WHERE id=?`).bind(adminId, adminId, `gate-fixture-criterion-${index}`, criterion.id)));
-		const refreshAcceptance = await webRequest(`/api/admin/roadmap/acceptance/${criteria[0].id}`, "PATCH", session, { state: "testing", reason: "Refresh the local acceptance gate cache." }, noRateLimitEnv);
-		expect(refreshAcceptance.status).toBe(200);
-		await db.prepare("UPDATE release_acceptance_criteria SET state='verified',evidence_url='https://example.org/prototype-integrated-fixture',verified_by=?,verified_at=unixepoch() WHERE id=?").bind(adminId, criteria[0].id).run();
-		const complete = await json<any>(await worker.fetch(new Request("https://rustkore.test/api/roadmap"), noRateLimitEnv as any));
-		expect(complete.milestones[1].acceptanceReadiness.verified).toBe(complete.milestones[1].acceptanceReadiness.total);
-		expect(complete.milestones[1].complete).toBe(true);
-		const blockedCriterion = criteria.at(-1)!;
-		const invalidateAcceptance = await webRequest(`/api/admin/roadmap/acceptance/${blockedCriterion.id}`, "PATCH", session, { state: "testing", reason: "Integration evidence has been withdrawn." }, noRateLimitEnv);
-		expect(invalidateAcceptance.status).toBe(200);
-		const noLongerComplete = await json<any>(await worker.fetch(new Request("https://rustkore.test/api/roadmap"), noRateLimitEnv as any));
-		expect(noLongerComplete.milestones[1].complete).toBe(false);
-	});
-
-	it("invalidates only previously verified requirements whose catalog criteria changed during migration", async () => {
-		const adminId = (await db.prepare("SELECT id FROM collaborators WHERE github_user_id=99999").first<any>()).id;
-		const changedId = "networking.authentication", unchangedId = "networking.server-selection", taskId = "migration-preserved-task";
-		await db.batch([
-			db.prepare("INSERT INTO tasks (id,title,description,acceptance_criteria,priority,status,created_by,created_at,updated_at,module) VALUES (?,?,'Migration preservation fixture','Task stays linked through catalog refresh',50,'open',?,unixepoch(),unixepoch(),'Networking')").bind(taskId,"Migration preservation task",adminId),
-			db.prepare("INSERT INTO roadmap_feature_tasks (id,feature_id,task_id,scenario,linked_by,linked_at,active) VALUES ('migration-preserved-link',?,?,'actual',?,unixepoch(),1)").bind(changedId,taskId,adminId),
-			db.prepare("UPDATE roadmap_features SET acceptance_criteria_json='[\"Superseded acceptance condition\"]' WHERE id=?").bind(changedId),
-			db.prepare("UPDATE roadmap_feature_status SET state='verified',verified_by=?,verified_at=unixepoch(),updated_by=?,change_reason='Existing verified state for migration fixture' WHERE feature_id IN (?,?) AND scenario='actual'").bind(adminId,adminId,changedId,unchangedId),
-			db.prepare("DELETE FROM roadmap_catalog_imports WHERE catalog_version=?").bind(roadmapMigrationReference.catalogVersion),
-			db.prepare("DELETE FROM roadmap_change_history WHERE id=?").bind("roadmap-catalog-1-0-1"),
-		]);
-		await db.batch(migrationQueries(refinedRoadmapMigration).map((sql) => db.prepare(sql)));
-		const states = await db.prepare("SELECT feature_id AS id,state,verified_by AS verifiedBy FROM roadmap_feature_status WHERE feature_id IN (?,?) AND scenario='actual' ORDER BY feature_id").bind(changedId,unchangedId).all<any>();
-		expect(states.results.find((item: any) => item.id === changedId)).toMatchObject({ state: "testing", verifiedBy: null });
-		expect(states.results.find((item: any) => item.id === unchangedId)).toMatchObject({ state: "verified", verifiedBy: adminId });
-		expect(await db.prepare("SELECT 1 FROM roadmap_feature_tasks WHERE id='migration-preserved-link' AND active=1").first()).toBeTruthy();
-		expect(await db.prepare("SELECT 1 FROM roadmap_change_history WHERE feature_id=? AND action='feature.invalidated'").bind(changedId).first()).toBeTruthy();
-		const imported = await db.prepare("SELECT catalog_hash AS hash FROM roadmap_catalog_imports WHERE catalog_version=?").bind(roadmapMigrationReference.catalogVersion).first<any>();
-		const recorded = await db.prepare("SELECT json_extract(details_json,'$.catalogHash') AS hash FROM roadmap_change_history WHERE id='roadmap-catalog-1-0-1'").first<any>();
-		expect(recorded.hash).toBe(imported.hash);
-	});
-
-	it("validates canonical-host MCP lease, heartbeat, release, and submission against isolated D1", async () => {
-		const agent = await credential("Canonical MCP cycle", "collaborator", "canonical-mcp-cycle-agent");
-		githubPullOverrides = {}; githubHeadSha = null;
-		const taskAdmin = await isolatedAdminCredential("Canonical MCP task admin");
-		const abandonedTask = await addTask("Canonical MCP release fixture", 100, undefined, "General", taskAdmin), submittedTask = await addTask("Canonical MCP submission fixture", 99, undefined, "General", taskAdmin);
-		await db.prepare("UPDATE tasks SET created_at=1 WHERE id=?").bind(abandonedTask.id).run();
-		await db.prepare("UPDATE tasks SET status='accepted' WHERE id NOT IN (?,?)").bind(abandonedTask.id, submittedTask.id).run();
-		const mcpEnv = { ...runtimeEnv, API_RATE_LIMITER: undefined };
-		const call = async (name: string, args: Record<string, unknown>, requestId: number) => {
-			const response = await worker.fetch(new Request("https://rustkore.dev/mcp", { method: "POST", headers: {
-				authorization: `Bearer ${agent.token}`, accept: "application/json, text/event-stream", "content-type": "application/json", "mcp-protocol-version": "2025-11-25",
-			}, body: JSON.stringify({ jsonrpc: "2.0", id: requestId, method: "tools/call", params: { name, arguments: args } }) }), mcpEnv as any);
-			expect(response.status).toBe(200);
-			const body = await json<any>(response);
-			expect(body.result?.isError).not.toBe(true);
-			const content = body.result?.structuredContent ?? body.result?.content?.[0]?.text;
-			return typeof content === "string" ? JSON.parse(content) : content;
-		};
-		const releaseClaim = await call("claim_task", {}, 1);
-		expect(releaseClaim.task.id).toBe(abandonedTask.id);
-		const releasedHeartbeat = await call("heartbeat", { taskId: abandonedTask.id, leaseId: releaseClaim.task.leaseId }, 2);
-		expect(releasedHeartbeat.id).toBe(abandonedTask.id);
-		expect((await call("release_task", { taskId: abandonedTask.id, leaseId: releaseClaim.task.leaseId }, 3)).released).toBe(true);
-		await db.prepare("UPDATE tasks SET status='accepted' WHERE id=?").bind(abandonedTask.id).run();
-		const submissionClaim = await call("claim_task", {}, 4);
-		expect(submissionClaim.task.id).toBe(submittedTask.id);
-		const submittedHeartbeat = await call("heartbeat", { taskId: submittedTask.id, leaseId: submissionClaim.task.leaseId }, 5);
-		expect(submittedHeartbeat.id).toBe(submittedTask.id);
-		const submission = await call("submit_task", { taskId: submittedTask.id, leaseId: submissionClaim.task.leaseId, commitSha: agent.commitSha,
-			pullRequestUrl: agent.pullRequestUrl, summary: "Isolated D1 MCP migration validation" }, 6);
-		expect(submission.status).toBe("pending");
-		expect(await db.prepare("SELECT 1 FROM submissions WHERE id=? AND task_id=? AND status='pending'").bind(submission.submissionId, submittedTask.id).first()).toBeTruthy();
-	});
-
-	it("automatically links Discord after one authorization and revokes the temporary OAuth grant", async () => {
-		const member = await credential("Discord identity member", "collaborator", "discord-identity-agent");
-		const session = await createWebSession(member.collaboratorId), discordRequests: Array<{ url: string; method: string; body: string; authorization: string | null }> = [];
-		const externalId = "12345678901234567890";
-		const discordEnv = { ...runtimeEnv, DISCORD_OAUTH_CLIENT_ID: "local-discord-client", DISCORD_OAUTH_CLIENT_SECRET: "local-discord-secret",
-			DISCORD_OAUTH_CALLBACK_URL: "https://rustkore.test/auth/discord/callback", discord_api: { async fetch(request: Request) {
-				const body = await request.clone().text(); discordRequests.push({ url: request.url, method: request.method, body, authorization: request.headers.get("authorization") });
-				if (request.url.endsWith("/oauth2/token")) return Response.json({ access_token: "temporary-discord-token", token_type: "Bearer", scope: "identify" });
-				if (request.url.endsWith("/users/@me")) return Response.json({ id: externalId, username: "discord-member", global_name: "Discord Member", avatar: null });
-				if (request.url.endsWith("/token/revoke")) return new Response(null, { status: 204 });
-				return new Response("unexpected Discord endpoint", { status: 404 });
-			} } };
-		const concurrentStarts = await Promise.all([
-			webRequest("/api/me/discord/link", "POST", session, {}, discordEnv),
-			webRequest("/api/me/discord/link", "POST", session, {}, discordEnv),
-		]);
-		expect(concurrentStarts.map(response => response.status).sort()).toEqual([200, 409]);
-		const startedResponse = concurrentStarts.find(response => response.status === 200)!;
-		const started = await json<any>(startedResponse), authorize = new URL(started.authorizationUrl), state = authorize.searchParams.get("state")!;
-		expect(await json<any>(concurrentStarts.find(response => response.status === 409)!)).toMatchObject({ code: "discord_flow_in_progress" });
-		expect(authorize.searchParams.get("scope")).toBe("identify");
-		expect(authorize.searchParams.get("code_challenge_method")).toBe("S256");
-		const flowCookie = startedResponse.headers.get("set-cookie")!.split(";")[0], flowId = flowCookie.match(/^rk_discord_flow_([^=]+)=/)![1];
-		const callback = await worker.fetch(new Request(`https://rustkore.test/auth/discord/callback?code=local-code&state=${encodeURIComponent(state)}&iss=https%3A%2F%2Fdiscord.com`, { headers: { cookie: `${session.cookie}; ${flowCookie}` } }), discordEnv as any);
-		expect(callback.status).toBe(303);
-		expect(callback.headers.get("location")).toContain("discord-link=linked");
-		expect(callback.headers.get("location")).not.toContain(`discord-flow=${flowId}`);
-		expect(callback.headers.get("set-cookie")).toContain(`${flowCookie.split("=")[0]}=; Path=/; Max-Age=0`);
-		expect(discordRequests.map(value => new URL(value.url).pathname)).toEqual(["/api/v10/oauth2/token", "/api/v10/users/@me", "/api/v10/oauth2/token/revoke"]);
-		expect(discordRequests[0].body).toContain("code_verifier=");
-		expect(discordRequests[1].authorization).toBe("Bearer temporary-discord-token");
-		expect(discordRequests[2].body).toContain("token=temporary-discord-token");
-		expect(await db.prepare("SELECT COUNT(*) AS count FROM discord_link_flows WHERE flow_id=?").bind(flowId).first<any>()).toEqual({ count: 0 });
-		expect(await db.prepare("SELECT external_user_id AS id,username FROM external_identities WHERE collaborator_id=? AND provider='discord'").bind(member.collaboratorId).first<any>()).toEqual({ id: externalId, username: "discord-member" });
-		expect(await db.prepare("SELECT action FROM account_identity_audit WHERE collaborator_id=? AND provider='discord'").bind(member.collaboratorId).first<any>()).toEqual({ action: "linked" });
-		const privateMe = await json<any>(await webRequest("/api/me", "GET", session, undefined, discordEnv));
-		expect(privateMe.discordAccount).toEqual({ username: "discord-member", displayName: "Discord Member", avatarHash: null, linkedAt: expect.any(Number) });
-		expect(privateMe.discordLinkProcessing).toBeNull();
-		expect(JSON.stringify(privateMe)).not.toContain(externalId);
-		expect(JSON.stringify(privateMe)).not.toContain("temporary-discord-token");
-		const duplicateWithoutFlowCookie = await worker.fetch(new Request(`https://rustkore.test/auth/discord/callback?code=local-code&state=${encodeURIComponent(state)}&iss=https%3A%2F%2Fdiscord.com`, { headers: { cookie: session.cookie } }), discordEnv as any);
-		expect(duplicateWithoutFlowCookie.headers.get("location")).toContain("discord-link=failed");
-		const duplicateCallback = await worker.fetch(new Request(`https://rustkore.test/auth/discord/callback?code=local-code&state=${encodeURIComponent(state)}&iss=https%3A%2F%2Fdiscord.com`, { headers: { cookie: `${session.cookie}; ${flowCookie}` } }), discordEnv as any);
-		expect(duplicateCallback.headers.get("location")).toContain("discord-link=linked");
-		expect(await db.prepare("SELECT COUNT(*) AS count FROM account_identity_audit WHERE collaborator_id=? AND provider='discord' AND action='linked'").bind(member.collaboratorId).first<any>()).toEqual({ count: 1 });
-		const alreadyLinked = await webRequest("/api/me/discord/link", "POST", session, {}, discordEnv);
-		expect(alreadyLinked.status).toBe(409);
-		expect(await json<any>(alreadyLinked)).toMatchObject({ code: "discord_already_linked" });
-		const disconnect = await webRequest("/api/me/discord/unlink", "POST", session, { confirm: true }, discordEnv);
-		expect(disconnect.status).toBe(200);
-		expect(await db.prepare("SELECT 1 FROM external_identities WHERE collaborator_id=?").bind(member.collaboratorId).first()).toBeNull();
-		expect((await db.prepare("SELECT action FROM account_identity_audit WHERE collaborator_id=?").bind(member.collaboratorId).all<any>()).results.map((row: any) => row.action).sort()).toEqual(["linked", "unlinked"]);
-		expect((await worker.fetch(new Request(`https://rustkore.test/auth/discord/callback?code=local-code&state=${encodeURIComponent(state)}&iss=https%3A%2F%2Fdiscord.com`, { headers: { cookie: `${session.cookie}; ${flowCookie}` } }), discordEnv as any)).headers.get("location")).toContain("discord-link=failed");
-	});
-
-	it.each([
-		{ label: "lowercase bearer", tokenType: "bearer", scope: "identify" },
-		{ label: "uppercase bearer", tokenType: "BEARER", scope: "identify" },
-		{ label: "RFC omitted scope", tokenType: "Bearer", scope: undefined },
-	])("accepts $label token responses with only the requested Discord scope", async ({ tokenType, scope }) => {
-		const member = await credential(`Discord OAuth response ${tokenType}-${scope ?? "omitted"}`, "collaborator", `discord-oauth-response-${tokenType}-${scope ?? "omitted"}`), session = await createWebSession(member.collaboratorId);
-		const externalId = tokenType === "bearer" ? "111111111111111111" : tokenType === "BEARER" ? "112111111111111111" : "113111111111111111";
-		const discordEnv = { ...runtimeEnv, DISCORD_OAUTH_CLIENT_ID: "client", DISCORD_OAUTH_CLIENT_SECRET: "secret", DISCORD_OAUTH_CALLBACK_URL: "https://rustkore.test/auth/discord/callback",
-			discord_api: { async fetch(request: Request) {
-				if (request.url.endsWith("/oauth2/token")) return Response.json({ access_token: "temporary-token", token_type: tokenType, ...(scope ? { scope } : {}) });
-				if (request.url.endsWith("/users/@me")) return Response.json({ id: externalId, username: "response-user", global_name: null, avatar: null });
-				if (request.url.endsWith("/token/revoke")) return new Response(null, { status: 204 });
-				return new Response("unexpected", { status: 404 });
-			} } };
-		const started = await webRequest("/api/me/discord/link", "POST", session, {}, discordEnv), authorization = new URL((await json<any>(started)).authorizationUrl), flowCookie = started.headers.get("set-cookie")!.split(";")[0];
-		const callback = await worker.fetch(new Request(`https://rustkore.test/auth/discord/callback?code=code&state=${encodeURIComponent(authorization.searchParams.get("state")!)}&iss=https%3A%2F%2Fdiscord.com`, { headers: { cookie: `${session.cookie}; ${flowCookie}` } }), discordEnv as any);
-		expect(callback.headers.get("location")).toContain("discord-link=linked");
-		expect(await db.prepare("SELECT external_user_id FROM external_identities WHERE collaborator_id=? AND provider='discord'").bind(member.collaboratorId).first<any>()).toEqual({ external_user_id: externalId });
-	});
-
-	it.each([
-		{ label: "additional scope", tokenType: "Bearer", scope: "identify email", expires_in: undefined, expectedReason: "token_scope_invalid" },
-		{ label: "empty scope", tokenType: "Bearer", scope: "", expires_in: undefined, expectedReason: "token_scope_invalid" },
-		{ label: "non-string scope", tokenType: "Bearer", scope: 42, expires_in: undefined, expectedReason: "token_scope_invalid" },
-		{ label: "incompatible token type", tokenType: "MAC", scope: "identify", expires_in: undefined, expectedReason: "token_scope_invalid" },
-		{ label: "malformed expiration", tokenType: "Bearer", scope: "identify", expires_in: "soon", expectedReason: "token_response_invalid" },
-	])("rejects Discord token response with $label", async ({ tokenType, scope, expires_in, expectedReason }) => {
-		const member = await credential(`Discord malformed token response ${tokenType}-${String(scope)}`, "collaborator", `discord-malformed-token-${tokenType}-${String(scope)}`), session = await createWebSession(member.collaboratorId);
-		let identityCalls = 0, revokeCalls = 0;
-		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-		const discordEnv = { ...runtimeEnv, DISCORD_OAUTH_CLIENT_ID: "client", DISCORD_OAUTH_CLIENT_SECRET: "secret", DISCORD_OAUTH_CALLBACK_URL: "https://rustkore.test/auth/discord/callback",
-			discord_api: { async fetch(request: Request) {
-				if (request.url.endsWith("/oauth2/token")) return Response.json({ access_token: "temporary-token", token_type: tokenType, scope, ...(expires_in === undefined ? {} : { expires_in }) });
-				if (request.url.endsWith("/users/@me")) { identityCalls++; return Response.json({ id: "333333333333333333", username: "must-not-link", global_name: null, avatar: null }); }
-				if (request.url.endsWith("/token/revoke")) { revokeCalls++; return new Response(null, { status: 204 }); }
-				return new Response("unexpected", { status: 404 });
-			} } };
-		try {
-			const started = await webRequest("/api/me/discord/link", "POST", session, {}, discordEnv), authorization = new URL((await json<any>(started)).authorizationUrl), flowCookie = started.headers.get("set-cookie")!.split(";")[0];
-			const callback = await worker.fetch(new Request(`https://rustkore.test/auth/discord/callback?code=code&state=${encodeURIComponent(authorization.searchParams.get("state")!)}&iss=https%3A%2F%2Fdiscord.com`, { headers: { cookie: `${session.cookie}; ${flowCookie}` } }), discordEnv as any);
-			expect(callback.headers.get("location")).toContain("discord-link=failed");
-			expect(identityCalls).toBe(0);
-			expect(revokeCalls).toBe(1);
-			expect(await db.prepare("SELECT 1 FROM external_identities WHERE collaborator_id=? AND provider='discord'").bind(member.collaboratorId).first()).toBeNull();
-			expect(warn).toHaveBeenCalledWith("Discord OAuth link stopped", { reason: expectedReason });
-		} finally { warn.mockRestore(); }
-	});
-
-	it("does not retry an uncertain Discord authorization-code exchange", async () => {
-		const member = await credential("Discord OAuth uncertain code exchange", "collaborator", "discord-oauth-uncertain-code"), session = await createWebSession(member.collaboratorId);
-		let exchangeCalls = 0;
-		const discordEnv = { ...runtimeEnv, DISCORD_OAUTH_CLIENT_ID: "client", DISCORD_OAUTH_CLIENT_SECRET: "secret", DISCORD_OAUTH_CALLBACK_URL: "https://rustkore.test/auth/discord/callback",
-			discord_api: { async fetch(request: Request) { if (request.url.endsWith("/oauth2/token")) { exchangeCalls++; throw new Error("synthetic connection loss after request dispatch"); } return new Response("unexpected", { status: 500 }); } } };
-		const started = await webRequest("/api/me/discord/link", "POST", session, {}, discordEnv), authorization = new URL((await json<any>(started)).authorizationUrl), flowCookie = started.headers.get("set-cookie")!.split(";")[0];
-		const callback = await worker.fetch(new Request(`https://rustkore.test/auth/discord/callback?code=uncertain&state=${encodeURIComponent(authorization.searchParams.get("state")!)}&iss=https%3A%2F%2Fdiscord.com`, { headers: { cookie: `${session.cookie}; ${flowCookie}` } }), discordEnv as any);
-		expect(callback.headers.get("location")).toContain("discord-link=failed");
-		expect(exchangeCalls).toBe(1);
-	});
-
-	it("reserves callback time for token revocation when identity lookup exhausts its budget", async () => {
-		const member = await credential("Discord OAuth revocation reserve", "collaborator", "discord-oauth-revocation-reserve"), session = await createWebSession(member.collaboratorId);
-		let exchangeCalls = 0, identityCalls = 0, revokeCalls = 0, clock = 0;
-		const discordEnv = { ...runtimeEnv, DISCORD_OAUTH_CLIENT_ID: "client", DISCORD_OAUTH_CLIENT_SECRET: "secret", DISCORD_OAUTH_CALLBACK_URL: "https://rustkore.test/auth/discord/callback",
-			discord_api: { async fetch(request: Request) {
-				if (request.url.endsWith("/oauth2/token")) { exchangeCalls++; clock += 5_000; return Response.json({ access_token: "temporary-token", token_type: "Bearer", scope: "identify" }); }
-				if (request.url.endsWith("/users/@me")) { identityCalls++; clock += 5_000; return new Response("temporarily unavailable", { status: 503 }); }
-				if (request.url.endsWith("/token/revoke")) { revokeCalls++; return new Response(null, { status: 204 }); }
-				return new Response("unexpected", { status: 404 });
-			} } };
-		const started = await webRequest("/api/me/discord/link", "POST", session, {}, discordEnv), authorization = new URL((await json<any>(started)).authorizationUrl), flowCookie = started.headers.get("set-cookie")!.split(";")[0];
-		clock = Date.now();
-		const dateNow = vi.spyOn(Date, "now").mockImplementation(() => clock);
-		try {
-			const callback = await worker.fetch(new Request(`https://rustkore.test/auth/discord/callback?code=code&state=${encodeURIComponent(authorization.searchParams.get("state")!)}&iss=https%3A%2F%2Fdiscord.com`, { headers: { cookie: `${session.cookie}; ${flowCookie}` } }), discordEnv as any);
-			expect(callback.headers.get("location")).toContain("discord-link=failed");
-			expect(exchangeCalls).toBe(1);
-			expect(identityCalls).toBe(2);
-			expect(revokeCalls).toBe(1);
-			expect(await db.prepare("SELECT 1 FROM external_identities WHERE collaborator_id=? AND provider='discord'").bind(member.collaboratorId).first()).toBeNull();
-		} finally { dateNow.mockRestore(); }
-	});
-
-	it("retries transient Discord identity and revocation failures while keeping the flow reserved", async () => {
-		const member = await credential("Discord OAuth safe retries", "collaborator", "discord-oauth-safe-retries"), session = await createWebSession(member.collaboratorId);
-		let identityCalls = 0, identityRetryAfterStartedAt = 0, revokeCalls = 0, releaseRevocation!: () => void;
-		const revokeGate = new Promise<void>(resolve => { releaseRevocation = resolve; });
-		const discordEnv = { ...runtimeEnv, DISCORD_OAUTH_CLIENT_ID: "client", DISCORD_OAUTH_CLIENT_SECRET: "secret", DISCORD_OAUTH_CALLBACK_URL: "https://rustkore.test/auth/discord/callback",
-			discord_api: { async fetch(request: Request) {
-				if (request.url.endsWith("/oauth2/token")) return Response.json({ access_token: "temporary-token", token_type: "Bearer", scope: "identify" });
-				if (request.url.endsWith("/users/@me")) { identityCalls++; if (identityCalls === 1) { identityRetryAfterStartedAt = Date.now(); return new Response("transient", { status: 429, headers: { "retry-after": "1" } }); } return Response.json({ id: "222222222222222222", username: "retry-user", global_name: null, avatar: null }); }
-				if (request.url.endsWith("/token/revoke")) { revokeCalls++; if (revokeCalls === 1) return new Response("transient", { status: 503, headers: { "retry-after": "0" } }); await revokeGate; return new Response(null, { status: 204 }); }
-				return new Response("unexpected", { status: 404 });
-			} } };
-		const started = await webRequest("/api/me/discord/link", "POST", session, {}, discordEnv), authorization = new URL((await json<any>(started)).authorizationUrl), flowCookie = started.headers.get("set-cookie")!.split(";")[0], flowId = flowCookie.match(/^rk_discord_flow_([^=]+)=/)![1];
-		const callbackPromise = worker.fetch(new Request(`https://rustkore.test/auth/discord/callback?code=code&state=${encodeURIComponent(authorization.searchParams.get("state")!)}&iss=https%3A%2F%2Fdiscord.com`, { headers: { cookie: `${session.cookie}; ${flowCookie}` } }), discordEnv as any);
-		await vi.waitFor(async () => expect(revokeCalls).toBe(2), { timeout: 3000 });
-		expect(await db.prepare("SELECT stage FROM discord_link_flows WHERE flow_id=?").bind(flowId).first<any>()).toEqual({ stage: "exchanging" });
-		const concurrentStart = await webRequest("/api/me/discord/link", "POST", session, {}, discordEnv);
-		expect(concurrentStart.status).toBe(409);
-		releaseRevocation();
-		expect((await callbackPromise).headers.get("location")).toContain("discord-link=linked");
-		expect(identityCalls).toBe(2);
-		expect(Date.now() - identityRetryAfterStartedAt).toBeGreaterThanOrEqual(900);
-		expect(revokeCalls).toBe(2);
-	});
-
-	it("keeps a failed identity exchange reserved until its token revocation finishes", async () => {
-		const member = await credential("Discord revocation ordering", "collaborator", "discord-revocation-ordering"), session = await createWebSession(member.collaboratorId);
-		let enteredRevocation!: () => void, finishRevocation!: () => void, revokeCalls = 0;
-		const revocationStarted = new Promise<void>(resolve => { enteredRevocation = resolve; }), revocationResult = new Promise<void>(resolve => { finishRevocation = resolve; });
-		const discordEnv = { ...runtimeEnv, DISCORD_OAUTH_CLIENT_ID: "client", DISCORD_OAUTH_CLIENT_SECRET: "secret", DISCORD_OAUTH_CALLBACK_URL: "https://rustkore.test/auth/discord/callback",
-			discord_api: { async fetch(request: Request) {
-				if (request.url.endsWith("/oauth2/token")) return Response.json({ access_token: "temporary-token", token_type: "Bearer", scope: "identify" });
-				if (request.url.endsWith("/users/@me")) return new Response("definitive denial", { status: 403 });
-				if (request.url.endsWith("/token/revoke")) { if (++revokeCalls === 1) return new Response("temporary revoke error", { status: 503, headers: { "retry-after": "0" } }); enteredRevocation(); await revocationResult; return new Response(null, { status: 204 }); }
-				return new Response("unexpected", { status: 404 });
-			} } };
-		const started = await webRequest("/api/me/discord/link", "POST", session, {}, discordEnv), authorization = new URL((await json<any>(started)).authorizationUrl), flowCookie = started.headers.get("set-cookie")!.split(";")[0], flowId = flowCookie.match(/^rk_discord_flow_([^=]+)=/)![1];
-		const callbackPromise = worker.fetch(new Request(`https://rustkore.test/auth/discord/callback?code=code&state=${encodeURIComponent(authorization.searchParams.get("state")!)}&iss=https%3A%2F%2Fdiscord.com`, { headers: { cookie: `${session.cookie}; ${flowCookie}` } }), discordEnv as any);
-		await revocationStarted;
-		expect(await db.prepare("SELECT stage FROM discord_link_flows WHERE flow_id=?").bind(flowId).first<any>()).toEqual({ stage: "exchanging" });
-		expect((await webRequest("/api/me/discord/link", "POST", session, {}, discordEnv)).status).toBe(409);
-		finishRevocation();
-		expect((await callbackPromise).headers.get("location")).toContain("discord-link=failed");
-		expect(revokeCalls).toBe(2);
-		expect(await db.prepare("SELECT stage FROM discord_link_flows WHERE flow_id=?").bind(flowId).first<any>()).toEqual({ stage: "cancelled" });
-		expect(await db.prepare("SELECT 1 FROM external_identities WHERE collaborator_id=? AND provider='discord'").bind(member.collaboratorId).first()).toBeNull();
-	});
-
-	it("retries transport failures only for identity lookup and token revocation", async () => {
-		const member = await credential("Discord retry transport", "collaborator", "discord-retry-transport"), session = await createWebSession(member.collaboratorId);
-		let identityCalls = 0, revokeCalls = 0, exchangeCalls = 0;
-		const discordEnv = { ...runtimeEnv, DISCORD_OAUTH_CLIENT_ID: "client", DISCORD_OAUTH_CLIENT_SECRET: "secret", DISCORD_OAUTH_CALLBACK_URL: "https://rustkore.test/auth/discord/callback",
-			discord_api: { async fetch(request: Request) {
-				if (request.url.endsWith("/oauth2/token")) { exchangeCalls++; return Response.json({ access_token: "temporary-token", token_type: "Bearer", scope: "identify" }); }
-				if (request.url.endsWith("/users/@me")) { if (++identityCalls === 1) throw new Error("synthetic transport failure"); return Response.json({ id: "558558558558558558", username: "transport-retry-user", global_name: null, avatar: null }); }
-				if (request.url.endsWith("/token/revoke")) { if (++revokeCalls === 1) throw new Error("synthetic transport failure"); return new Response(null, { status: 204 }); }
-				return new Response("unexpected", { status: 404 });
-			} } };
-		const started = await webRequest("/api/me/discord/link", "POST", session, {}, discordEnv), authorization = new URL((await json<any>(started)).authorizationUrl), flowCookie = started.headers.get("set-cookie")!.split(";")[0];
-		const callback = await worker.fetch(new Request(`https://rustkore.test/auth/discord/callback?code=code&state=${encodeURIComponent(authorization.searchParams.get("state")!)}&iss=https%3A%2F%2Fdiscord.com`, { headers: { cookie: `${session.cookie}; ${flowCookie}` } }), discordEnv as any);
-		expect(callback.headers.get("location")).toContain("discord-link=linked");
-		expect(exchangeCalls).toBe(1);
-		expect(identityCalls).toBe(2);
-		expect(revokeCalls).toBe(2);
-	});
-
-	it("keeps a single Discord callback alive through waitUntil after client disconnect", async () => {
-		const member = await credential("Discord callback waitUntil", "collaborator", "discord-callback-wait-until"), session = await createWebSession(member.collaboratorId);
-		let enteredExchange!: () => void, finishExchange!: (response: Response) => void, background: Promise<void> | null = null, exchangeCalls = 0;
-		const exchangeStarted = new Promise<void>(resolve => { enteredExchange = resolve; }), exchangeResult = new Promise<Response>(resolve => { finishExchange = resolve; });
-		const discordEnv = { ...runtimeEnv, DISCORD_OAUTH_CLIENT_ID: "client", DISCORD_OAUTH_CLIENT_SECRET: "secret", DISCORD_OAUTH_CALLBACK_URL: "https://rustkore.test/auth/discord/callback",
-			discord_api: { async fetch(request: Request) {
-				if (request.url.endsWith("/oauth2/token")) { exchangeCalls++; enteredExchange(); return exchangeResult; }
-				if (request.url.endsWith("/users/@me")) return Response.json({ id: "446444444444444444", username: "continued-user", global_name: null, avatar: null });
-				if (request.url.endsWith("/token/revoke")) return new Response(null, { status: 204 });
-				return new Response("unexpected", { status: 404 });
-			} } };
-		const started = await webRequest("/api/me/discord/link", "POST", session, {}, discordEnv), authorization = new URL((await json<any>(started)).authorizationUrl), flowCookie = started.headers.get("set-cookie")!.split(";")[0];
-		const controller = new AbortController(), request = new Request(`https://rustkore.test/auth/discord/callback?code=code&state=${encodeURIComponent(authorization.searchParams.get("state")!)}&iss=https%3A%2F%2Fdiscord.com`, { headers: { cookie: `${session.cookie}; ${flowCookie}` }, signal: controller.signal });
-		const context = { waitUntil(promise: Promise<unknown>) { expect(background).toBeNull(); background = promise.then(() => undefined); } };
-		const responsePromise = worker.fetch(request, discordEnv as any, context as any);
-		await exchangeStarted;
-		expect(background).toBeTruthy();
-		controller.abort();
-		finishExchange(Response.json({ access_token: "temporary-token", token_type: "Bearer", scope: "identify" }));
-		await background;
-		expect((await responsePromise).headers.get("location")).toContain("discord-link=linked");
-		expect(exchangeCalls).toBe(1);
-		expect(await db.prepare("SELECT 1 FROM external_identities WHERE collaborator_id=? AND provider='discord'").bind(member.collaboratorId).first()).toBeTruthy();
-	});
-
-	it("keeps automatic Discord identity and audit writes atomic when the audit insert fails", async () => {
-		const member = await credential("Discord audit atomicity", "collaborator", "discord-audit-atomicity"), session = await createWebSession(member.collaboratorId);
-		const discordEnv = { ...runtimeEnv, DISCORD_OAUTH_CLIENT_ID: "client", DISCORD_OAUTH_CLIENT_SECRET: "secret", DISCORD_OAUTH_CALLBACK_URL: "https://rustkore.test/auth/discord/callback",
-			discord_api: { async fetch(request: Request) {
-				if (request.url.endsWith("/oauth2/token")) return Response.json({ access_token: "short-lived", token_type: "Bearer", scope: "identify" });
-				if (request.url.endsWith("/users/@me")) return Response.json({ id: "777777777777777777", username: "atomic-user", global_name: "Atomic User", avatar: null });
-				if (request.url.endsWith("/token/revoke")) return new Response(null, { status: 204 });
-				return new Response("unexpected", { status: 404 });
-			} } };
-		const started = await webRequest("/api/me/discord/link", "POST", session, {}, discordEnv), auth = new URL((await json<any>(started)).authorizationUrl), flowCookie = started.headers.get("set-cookie")!.split(";")[0], flowId = flowCookie.match(/^rk_discord_flow_([^=]+)=/)![1];
-		await db.prepare("CREATE TRIGGER fail_discord_link_audit BEFORE INSERT ON account_identity_audit WHEN NEW.action='linked' BEGIN SELECT RAISE(ABORT,'test audit failure'); END").run();
-		const callback = await worker.fetch(new Request("https://rustkore.test/auth/discord/callback?code=audit-failure&state=" + encodeURIComponent(auth.searchParams.get("state")!) + "&iss=https%3A%2F%2Fdiscord.com", { headers: { cookie: session.cookie + "; " + flowCookie } }), discordEnv as any);
-		expect(callback.headers.get("location")).toContain("discord-link=failed");
-		expect(await db.prepare("SELECT 1 FROM external_identities WHERE collaborator_id=? AND provider='discord'").bind(member.collaboratorId).first()).toBeNull();
-		expect(await db.prepare("SELECT COUNT(*) AS count FROM account_identity_audit WHERE collaborator_id=? AND provider='discord' AND action='linked'").bind(member.collaboratorId).first<any>()).toEqual({ count: 0 });
-		expect(await db.prepare("SELECT stage,external_user_id FROM discord_link_flows WHERE flow_id=?").bind(flowId).first<any>()).toEqual({ stage: "cancelled", external_user_id: null });
-		await db.prepare("DROP TRIGGER fail_discord_link_audit").run();
-	});
-
-	it("does not link when Discord token revocation fails", async () => {
-		const member = await credential("Discord revoke failure", "collaborator", "discord-revoke-failure"), session = await createWebSession(member.collaboratorId);
-		const discordEnv = { ...runtimeEnv, DISCORD_OAUTH_CLIENT_ID: "client", DISCORD_OAUTH_CLIENT_SECRET: "secret", DISCORD_OAUTH_CALLBACK_URL: "https://rustkore.test/auth/discord/callback",
-			discord_api: { async fetch(request: Request) {
-				if (request.url.endsWith("/oauth2/token")) return Response.json({ access_token: "short-lived", token_type: "Bearer", scope: "identify" });
-				if (request.url.endsWith("/users/@me")) return Response.json({ id: "777777777777777778", username: "revoke-failure", global_name: null, avatar: null });
-				if (request.url.endsWith("/token/revoke")) return new Response("rejected", { status: 500 });
-				return new Response("unexpected", { status: 404 });
-			} } };
-		const started = await webRequest("/api/me/discord/link", "POST", session, {}, discordEnv), auth = new URL((await json<any>(started)).authorizationUrl), flowCookie = started.headers.get("set-cookie")!.split(";")[0], flowId = flowCookie.match(/^rk_discord_flow_([^=]+)=/)![1];
-		const callback = await worker.fetch(new Request(`https://rustkore.test/auth/discord/callback?code=revoke-failure&state=${encodeURIComponent(auth.searchParams.get("state")!)}&iss=https%3A%2F%2Fdiscord.com`, { headers: { cookie: `${session.cookie}; ${flowCookie}` } }), discordEnv as any);
-		expect(callback.headers.get("location")).toContain("discord-link=failed");
-		expect(await db.prepare("SELECT 1 FROM external_identities WHERE collaborator_id=? AND provider='discord'").bind(member.collaboratorId).first()).toBeNull();
-		expect(await db.prepare("SELECT stage FROM discord_link_flows WHERE flow_id=?").bind(flowId).first<any>()).toEqual({ stage: "cancelled" });
-	});
-
-	it("keeps legacy confirmations read-only and allows their safe restart", async () => {
-		const member = await credential("Discord legacy flow", "collaborator", "discord-legacy-flow"), session = await createWebSession(member.collaboratorId);
-		const flowId = crypto.randomUUID().replaceAll("-", ""), state = crypto.randomUUID().replaceAll("-", "") + crypto.randomUUID().replaceAll("-", ""), digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(state))), stateHash = [...digest].map(value => value.toString(16).padStart(2, "0")).join(""), sessionValue = session.cookie.match(/rk_session=([^;]+)/)![1], sessionDigest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(sessionValue))), sessionHash = [...sessionDigest].map(value => value.toString(16).padStart(2, "0")).join("");
-		await db.prepare("INSERT INTO discord_link_flows(state_hash,flow_id,stage,collaborator_id,session_hash,origin,code_verifier,external_user_id,username,display_name,avatar_hash,expires_at,created_at) VALUES (?,?,'confirm',?,?,?,NULL,?,'legacy-user','Legacy User',NULL,unixepoch()+600,unixepoch())")
-			.bind(stateHash, flowId, member.collaboratorId, sessionHash, "https://rustkore.test", "777777777777777779").run();
-		const ownerSession = { ...session, cookie: `${session.cookie}; rk_discord_flow_${flowId}=${state}` };
-		const before = await db.prepare("SELECT stage,external_user_id,username FROM discord_link_flows WHERE flow_id=?").bind(flowId).first<any>();
-		const legacyRead = await json<any>(await webRequest("/api/me", "GET", ownerSession, undefined, runtimeEnv));
-		expect(legacyRead.discordAccount).toBeNull();
-		expect(legacyRead).toMatchObject({ discordLinkBusy: true, discordLinkRecoveryRequired: true, discordLinkProcessing: null });
-		expect(legacyRead).not.toHaveProperty("discordLinkPending");
-		expect(await db.prepare("SELECT stage,external_user_id,username FROM discord_link_flows WHERE flow_id=?").bind(flowId).first<any>()).toEqual(before);
-		expect(await db.prepare("SELECT COUNT(*) AS count FROM account_identity_audit WHERE collaborator_id=? AND provider='discord'").bind(member.collaboratorId).first<any>()).toEqual({ count: 0 });
-		const configured = { ...runtimeEnv, DISCORD_OAUTH_CLIENT_ID: "client", DISCORD_OAUTH_CLIENT_SECRET: "secret", DISCORD_OAUTH_CALLBACK_URL: "https://rustkore.test/auth/discord/callback" };
-		const restarted = await webRequest("/api/me/discord/link", "POST", ownerSession, { restart: true }, configured);
-		expect(restarted.status).toBe(200);
-		const restartedFlowId = [...restarted.headers.get("set-cookie")!.matchAll(/rk_discord_flow_([^=]+)=/g)].at(-1)![1];
-		expect(restartedFlowId).not.toBe(flowId);
-		expect(await db.prepare("SELECT stage,external_user_id,username FROM discord_link_flows WHERE flow_id=?").bind(flowId).first<any>()).toEqual({ stage: "cancelled", external_user_id: null, username: null });
-		expect(await db.prepare("SELECT stage,external_user_id,username,display_name FROM discord_link_flows WHERE flow_id=?").bind(restartedFlowId).first<any>()).toMatchObject({ stage: "authorize", external_user_id: null, username: null, display_name: null });
-		expect(await db.prepare("SELECT COUNT(*) AS count FROM account_identity_audit WHERE collaborator_id=? AND provider='discord'").bind(member.collaboratorId).first<any>()).toEqual({ count: 0 });
-	});
-
-	it("rejects Discord linking without a valid web session, same-origin CSRF, or complete OAuth configuration", async () => {
-		const member = await credential("Discord link protections", "collaborator", "discord-link-protections");
-		const session = await createWebSession(member.collaboratorId), configured = { ...runtimeEnv, DISCORD_OAUTH_CLIENT_ID: "client", DISCORD_OAUTH_CLIENT_SECRET: "secret", DISCORD_OAUTH_CALLBACK_URL: "https://rustkore.test/auth/discord/callback" };
-		const anonymous = await worker.fetch(new Request("https://rustkore.test/api/me/discord/link", { method: "POST", headers: { origin: "https://rustkore.test", "content-type": "application/json" }, body: "{}" }), configured as any);
-		expect(anonymous.status).toBe(401);
-		const badCsrf = await worker.fetch(new Request("https://rustkore.test/api/me/discord/link", { method: "POST", headers: { cookie: session.cookie, origin: "https://rustkore.test", "content-type": "application/json", "x-csrf-token": "wrong" }, body: "{}" }), configured as any);
-		expect(badCsrf.status).toBe(403);
-		const badOrigin = await worker.fetch(new Request("https://rustkore.test/api/me/discord/link", { method: "POST", headers: { cookie: session.cookie, origin: "https://attacker.test", "content-type": "application/json", "x-csrf-token": session.csrf }, body: "{}" }), configured as any);
-		expect(badOrigin.status).toBe(403);
-		const unconfigured = await webRequest("/api/me/discord/link", "POST", session, {}, { ...runtimeEnv, DISCORD_OAUTH_CLIENT_ID: "client" });
-		expect(unconfigured.status).toBe(503);
-		expect((await json<any>(await webRequest("/api/me", "GET", session, undefined, runtimeEnv))).discordLinkAvailable).toBe(false);
-		expect(await db.prepare("SELECT 1 FROM discord_link_flows WHERE collaborator_id=?").bind(member.collaboratorId).first()).toBeNull();
-	});
-
-	it("preserves the valid flow cookie when an OAuth callback is repeated during exchange or confirmation", async () => {
-		const member = await credential("Discord repeated callback", "collaborator", "discord-repeated-callback"), session = await createWebSession(member.collaboratorId);
-		let enterLookup!: () => void, finishLookup!: (response: Response) => void, exchangeCalls = 0;
-		const lookupStarted = new Promise<void>(resolve => { enterLookup = resolve; }), lookup = new Promise<Response>(resolve => { finishLookup = resolve; });
-		const discordEnv = { ...runtimeEnv, DISCORD_OAUTH_CLIENT_ID: "client", DISCORD_OAUTH_CLIENT_SECRET: "secret", DISCORD_OAUTH_CALLBACK_URL: "https://rustkore.test/auth/discord/callback",
-			discord_api: { async fetch(request: Request) {
-				if (request.url.endsWith("/oauth2/token")) { exchangeCalls++; return Response.json({ access_token: "short-lived", token_type: "Bearer", scope: "identify" }); }
-				if (request.url.endsWith("/users/@me")) { enterLookup(); return lookup; }
-				if (request.url.endsWith("/token/revoke")) return new Response(null, { status: 204 });
-				return new Response("unexpected", { status: 404 });
-			} } };
-		const started = await webRequest("/api/me/discord/link", "POST", session, {}, discordEnv), authorize = new URL((await json<any>(started)).authorizationUrl);
-		const state = authorize.searchParams.get("state")!, flowCookie = discordFlowSetCookie(started), flowId = flowCookie.match(/^rk_discord_flow_([^=]+)=/)![1];
-		const callbackRequest = () => new Request(`https://rustkore.test/auth/discord/callback?code=same-code&state=${encodeURIComponent(state)}&iss=https%3A%2F%2Fdiscord.com`, { headers: { cookie: `${session.cookie}; ${flowCookie}` } });
-		const firstCallback = worker.fetch(callbackRequest(), discordEnv as any);
-		await lookupStarted;
-		expect(await db.prepare("SELECT stage FROM discord_link_flows WHERE flow_id=?").bind(flowId).first<any>()).toEqual({ stage: "exchanging" });
-		const duplicateWhileExchanging = await worker.fetch(callbackRequest(), discordEnv as any);
-		expect(duplicateWhileExchanging.status).toBe(303);
-		expect(duplicateWhileExchanging.headers.get("location")).toContain(`discord-link=processing`);
-		expect(duplicateWhileExchanging.headers.get("location")).toContain(`discord-flow=${flowId}`);
-		expect(duplicateWhileExchanging.headers.get("set-cookie")).toBeNull();
-		expect(exchangeCalls).toBe(1);
-		const exchangingSession = { ...session, cookie: `${session.cookie}; ${flowCookie}` };
-		const inProgress = await json<any>(await webRequest(`/api/me?discordFlow=${flowId}`, "GET", exchangingSession, undefined, discordEnv));
-		expect(inProgress).not.toHaveProperty("discordLinkPending");
-		expect(inProgress.discordLinkProcessing).toEqual({ flowId, stage: "exchanging" });
-		finishLookup(Response.json({ id: "424242424242424242", username: "confirmed-user", global_name: "Confirmed User", avatar: null }));
-		const completed = await firstCallback;
-		expect(completed.headers.get("location")).toContain("discord-link=linked");
-		expect(await db.prepare("SELECT stage FROM discord_link_flows WHERE flow_id=?").bind(flowId).first<any>()).toBeNull();
-		const recoveredAfterCompletion = await json<any>(await webRequest("/api/me", "GET", exchangingSession, undefined, discordEnv));
-		expect(recoveredAfterCompletion.discordAccount).toMatchObject({ username: "confirmed-user", displayName: "Confirmed User" });
-		expect(recoveredAfterCompletion.discordLinkProcessing).toBeNull();
-		const duplicateAfterCompletion = await worker.fetch(callbackRequest(), discordEnv as any);
-		expect(duplicateAfterCompletion.status).toBe(303);
-		expect(duplicateAfterCompletion.headers.get("location")).toContain("discord-link=linked");
-		expect(exchangeCalls).toBe(1);
-		expect(await db.prepare("SELECT external_user_id AS id FROM external_identities WHERE collaborator_id=? AND provider='discord'").bind(member.collaboratorId).first<any>()).toEqual({ id: "424242424242424242" });
-	});
-
-	it("reports linked to a callback that loses the claim race after the winning callback consumes its flow", async () => {
-		const member = await credential("Discord callback claim race", "collaborator", "discord-callback-claim-race"), session = await createWebSession(member.collaboratorId);
-		const externalId = "535353535353535353"; let exchangeCalls = 0, candidateReads = 0, releaseBothReads!: () => void, releaseSecondCallback!: () => void;
-		const bothCandidateReads = new Promise<void>(resolve => { releaseBothReads = resolve; }), secondCallbackGate = new Promise<void>(resolve => { releaseSecondCallback = resolve; });
-		const discordEnv = { ...runtimeEnv, DISCORD_OAUTH_CLIENT_ID: "client", DISCORD_OAUTH_CLIENT_SECRET: "secret", DISCORD_OAUTH_CALLBACK_URL: "https://rustkore.test/auth/discord/callback",
-			discord_api: { async fetch(request: Request) {
-				if (request.url.endsWith("/oauth2/token")) { exchangeCalls++; return Response.json({ access_token: "short-lived", token_type: "Bearer", scope: "identify" }); }
-				if (request.url.endsWith("/users/@me")) return Response.json({ id: externalId, username: "race-user", global_name: "Race User", avatar: null });
-				if (request.url.endsWith("/token/revoke")) return new Response(null, { status: 204 });
-				return new Response("unexpected", { status: 404 });
-			} } };
-		const started = await webRequest("/api/me/discord/link", "POST", session, {}, discordEnv), authorization = new URL((await json<any>(started)).authorizationUrl);
-		const state = authorization.searchParams.get("state")!, flowCookie = discordFlowSetCookie(started), flowId = flowCookie.match(/^rk_discord_flow_([^=]+)=/)![1];
-		const barrierDb = new Proxy(db, { get(targetDb, property) {
-			if (property === "prepare") return (sql: string) => {
-				const statement = targetDb.prepare(sql);
-				if (!sql.includes("SELECT flow_id AS flowId,stage,expires_at AS expiresAt FROM discord_link_flows")) return statement;
-				return new Proxy(statement, { get(target, method) {
-					if (method === "bind") return (...values: unknown[]) => new Proxy(target.bind(...values), { get(bound, operation) {
-						if (operation === "first") return async (...args: unknown[]) => {
-							const result = await bound.first(...args);
-							candidateReads++;
-							if (candidateReads === 1) await bothCandidateReads;
-							else if (candidateReads === 2) { releaseBothReads(); await secondCallbackGate; }
-							return result;
-						};
-						const value = Reflect.get(bound, operation, bound); return typeof value === "function" ? value.bind(bound) : value;
-					} });
-					const value = Reflect.get(target, method, target); return typeof value === "function" ? value.bind(target) : value;
-				} });
-			};
-			const value = Reflect.get(targetDb, property, targetDb); return typeof value === "function" ? value.bind(targetDb) : value;
-		} }) as D1Database;
-		const callback = (code: string) => worker.fetch(new Request(`https://rustkore.test/auth/discord/callback?code=${code}&state=${encodeURIComponent(state)}&iss=https%3A%2F%2Fdiscord.com`, { headers: { cookie: `${session.cookie}; ${flowCookie}` } }), { ...discordEnv, rustkore_db: barrierDb } as any);
-		const winningCallback = callback("winner-code");
-		const losingCallback = callback("duplicate-code");
-		const winner = await winningCallback;
-		releaseSecondCallback();
-		const loser = await losingCallback;
-		expect(candidateReads).toBe(2);
-		expect(winner.headers.get("location")).toContain("discord-link=linked");
-		expect(loser.headers.get("location")).toContain("discord-link=linked");
-		expect(exchangeCalls).toBe(1);
-		expect(await db.prepare("SELECT COUNT(*) AS count FROM external_identities WHERE collaborator_id=? AND provider='discord'").bind(member.collaboratorId).first<any>()).toEqual({ count: 1 });
-		expect(await db.prepare("SELECT COUNT(*) AS count FROM account_identity_audit WHERE collaborator_id=? AND provider='discord' AND action='linked'").bind(member.collaboratorId).first<any>()).toEqual({ count: 1 });
-		expect(await db.prepare("SELECT 1 FROM discord_link_flows WHERE flow_id=?").bind(flowId).first()).toBeNull();
-	});
-
-	it("does not treat an unrelated active Discord identity as proof that an old flow linked it", async () => {
-		const member = await credential("Discord unrelated identity callback", "collaborator", "discord-unrelated-identity-callback"), session = await createWebSession(member.collaboratorId);
-		const discordEnv = { ...runtimeEnv, DISCORD_OAUTH_CLIENT_ID: "client", DISCORD_OAUTH_CLIENT_SECRET: "secret", DISCORD_OAUTH_CALLBACK_URL: "https://rustkore.test/auth/discord/callback", discord_api: { async fetch() { throw new Error("an unclaimed callback must not exchange a code"); } } };
-		const started = await webRequest("/api/me/discord/link", "POST", session, {}, discordEnv), authorization = new URL((await json<any>(started)).authorizationUrl);
-		const state = authorization.searchParams.get("state")!, flowCookie = discordFlowSetCookie(started), flowId = flowCookie.match(/^rk_discord_flow_([^=]+)=/)![1], linkedAt = Math.floor(Date.now() / 1000);
-		await db.prepare("DELETE FROM discord_link_flows WHERE flow_id=?").bind(flowId).run();
-		await db.batch([
-			db.prepare("INSERT INTO external_identities(collaborator_id,provider,external_user_id,username,display_name,avatar_hash,linked_at,updated_at) VALUES(?,'discord','646464646464646464','different-user','Different User',NULL,?,?)").bind(member.collaboratorId, linkedAt, linkedAt),
-			db.prepare("INSERT INTO account_identity_audit(id,collaborator_id,provider,action,created_at) VALUES(? ,?,'discord','linked',?)").bind(crypto.randomUUID(), member.collaboratorId, linkedAt),
-		]);
-		const callback = await worker.fetch(new Request(`https://rustkore.test/auth/discord/callback?code=old-code&state=${encodeURIComponent(state)}&iss=https%3A%2F%2Fdiscord.com`, { headers: { cookie: `${session.cookie}; ${flowCookie}` } }), discordEnv as any);
-		expect(callback.headers.get("location")).toContain("discord-link=failed");
-		const callbackWithoutCookie = await worker.fetch(new Request(`https://rustkore.test/auth/discord/callback?code=old-code&state=${encodeURIComponent(state)}&iss=https%3A%2F%2Fdiscord.com`, { headers: { cookie: session.cookie } }), discordEnv as any);
-		expect(callbackWithoutCookie.headers.get("location")).toContain("discord-link=failed");
-		expect(await db.prepare("SELECT external_user_id FROM external_identities WHERE collaborator_id=? AND provider='discord'").bind(member.collaboratorId).first<any>()).toEqual({ external_user_id: "646464646464646464" });
-	});
-
-	it("rejects incorrect, cross-session, expired, cancelled and logged-out Discord OAuth callbacks", async () => {
-		const member = await credential("Discord callback boundaries", "collaborator", "discord-callback-boundaries");
-		const session = await createWebSession(member.collaboratorId), discordCalls: string[] = [];
-		const discordEnv = { ...runtimeEnv, DISCORD_OAUTH_CLIENT_ID: "client", DISCORD_OAUTH_CLIENT_SECRET: "secret", DISCORD_OAUTH_CALLBACK_URL: "https://rustkore.test/auth/discord/callback",
-			discord_api: { async fetch(request: Request) { discordCalls.push(request.url); return new Response("{}", { status: 500 }); } } };
-		const start = async (activeSession = session) => {
-			const response = await webRequest("/api/me/discord/link", "POST", activeSession, {}, discordEnv), result = await json<any>(response);
-			const flowCookie = response.headers.get("set-cookie")!.split(";")[0];
-			return { state: new URL(result.authorizationUrl).searchParams.get("state")!, flowId: flowCookie.match(/^rk_discord_flow_([^=]+)=/)![1], flowCookie };
-		};
-		const callback = (flow: { state: string; flowCookie: string }, query = "", activeSession = session) => worker.fetch(new Request(`https://rustkore.test/auth/discord/callback?state=${encodeURIComponent(flow.state)}${query}`, { headers: { cookie: `${activeSession.cookie}; ${flow.flowCookie}` } }), discordEnv as any);
-		const first = await start();
-		expect((await callback(first, "&iss=https%3A%2F%2Fevil.example")).status).toBe(303);
-		expect((await callback({ ...first, state: "wrong-state" }, "&iss=https%3A%2F%2Fdiscord.com")).status).toBe(303);
-		const otherSession = await createWebSession(member.collaboratorId);
-		expect((await callback(first, "&iss=https%3A%2F%2Fdiscord.com", otherSession)).headers.get("location")).toContain("discord-link=failed");
-		expect(discordCalls).toEqual([]);
-		const flowHash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(first.state));
-		const flowKey = [...new Uint8Array(flowHash)].map(byte => byte.toString(16).padStart(2, "0")).join("");
-		await db.prepare("UPDATE discord_link_flows SET expires_at=0 WHERE state_hash=?").bind(flowKey).run();
-		expect((await callback(first, "&iss=https%3A%2F%2Fdiscord.com")).headers.get("location")).toContain("discord-link=failed");
-		await (worker as any).scheduled({ cron: "*/5 * * * *", scheduledTime: Date.now() }, discordEnv as any);
-		expect(await db.prepare("SELECT 1 FROM discord_link_flows WHERE state_hash=?").bind(flowKey).first()).toBeNull();
-		const cancelled = await start();
-		const cancelResponse = await callback(cancelled, "&error=access_denied&iss=https%3A%2F%2Fdiscord.com");
-		expect(cancelResponse.headers.get("location")).toContain("discord-link=cancelled");
-		const cancelledHash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(cancelled.state));
-		const cancelledKey = [...new Uint8Array(cancelledHash)].map(byte => byte.toString(16).padStart(2, "0")).join("");
-		expect(await db.prepare("SELECT stage FROM discord_link_flows WHERE state_hash=?").bind(cancelledKey).first()).toEqual({ stage: "cancelled" });
-		const loggedOutFlow = await start();
-		const logout = await webRequest("/api/logout", "POST", session, {}, discordEnv);
-		expect(logout.status).toBe(200);
-		expect(logout.headers.get("set-cookie")).toContain(`${loggedOutFlow.flowCookie.split("=")[0]}=; Path=/; Max-Age=0`);
-		const loggedOutCallback = await callback(loggedOutFlow, "&iss=https%3A%2F%2Fdiscord.com");
-		expect(loggedOutCallback.headers.get("location")).toContain("discord-link=failed");
-		expect(await db.prepare("SELECT 1 FROM discord_link_flows WHERE collaborator_id=? AND stage IN ('authorize','exchanging','confirm')").bind(member.collaboratorId).first()).toBeNull();
-	});
-
-	it("rechecks suspension after OAuth starts and revokes malformed Discord grants without linking", async () => {
-		const member = await credential("Discord callback suspension", "collaborator", "discord-callback-suspension");
-		const session = await createWebSession(member.collaboratorId), discordRequests: string[] = [];
-		const discordEnv = { ...runtimeEnv, DISCORD_OAUTH_CLIENT_ID: "client", DISCORD_OAUTH_CLIENT_SECRET: "secret", DISCORD_OAUTH_CALLBACK_URL: "https://rustkore.test/auth/discord/callback",
-			discord_api: { async fetch(request: Request) {
-				discordRequests.push(request.url);
-				if (request.url.endsWith("/oauth2/token")) return new Response(JSON.stringify({ access_token: "discard-this-token", token_type: "Bearer", scope: "identify email" }), { status: 200 });
-				if (request.url.endsWith("/token/revoke")) return new Response(null, { status: 204 });
-				return new Response("unexpected", { status: 500 });
-			} } };
-		const startResponse = await webRequest("/api/me/discord/link", "POST", session, {}, discordEnv), authorize = new URL((await json<any>(startResponse)).authorizationUrl), state = authorize.searchParams.get("state")!, flowCookie = startResponse.headers.get("set-cookie")!.split(";")[0];
-		const callbackUrl = `https://rustkore.test/auth/discord/callback?state=${encodeURIComponent(state)}&code=local-code&iss=https%3A%2F%2Fdiscord.com`;
-		const profile = await worker.fetch(new Request("https://rustkore.test/api/me", { headers: { cookie: session.cookie } }), discordEnv as any);
-		expect((await json<any>(profile)).capabilities).not.toContain("admin");
-		const invalidGrant = await worker.fetch(new Request(callbackUrl, { headers: { cookie: `${session.cookie}; ${flowCookie}` } }), discordEnv as any);
-		expect(invalidGrant.headers.get("location")).toContain("discord-link=failed");
-		expect(discordRequests.map(url => new URL(url).pathname)).toEqual(["/api/v10/oauth2/token", "/api/v10/oauth2/token/revoke"]);
-		expect(JSON.stringify(await db.prepare("SELECT * FROM external_identities WHERE collaborator_id=?").bind(member.collaboratorId).all())).not.toContain("discard-this-token");
-		const suspendedSession = await createWebSession(member.collaboratorId), suspendedStart = await webRequest("/api/me/discord/link", "POST", suspendedSession, {}, discordEnv), suspendedState = new URL((await json<any>(suspendedStart)).authorizationUrl).searchParams.get("state")!, suspendedCookie = suspendedStart.headers.get("set-cookie")!.split(";")[0];
-		await db.prepare("UPDATE collaborators SET suspended_at=unixepoch() WHERE id=?").bind(member.collaboratorId).run();
-		const suspendedCallback = await worker.fetch(new Request(`https://rustkore.test/auth/discord/callback?state=${encodeURIComponent(suspendedState)}&code=code&iss=https%3A%2F%2Fdiscord.com`, { headers: { cookie: `${suspendedSession.cookie}; ${suspendedCookie}` } }), discordEnv as any);
-		expect(suspendedCallback.headers.get("location")).toContain("discord-link=failed");
-		expect(discordRequests).toHaveLength(2);
-		await db.prepare("UPDATE collaborators SET suspended_at=NULL WHERE id=?").bind(member.collaboratorId).run();
-	});
-
-	it("prevents one Discord identity from being linked to multiple collaborators", async () => {
-		const discordId = "98765432109876543210";
-		const connect = async (label: string) => {
-			const member = await credential(label, "collaborator", `agent-${label}`), session = await createWebSession(member.collaboratorId);
-			const discordEnv = { ...runtimeEnv, DISCORD_OAUTH_CLIENT_ID: "client", DISCORD_OAUTH_CLIENT_SECRET: "secret", DISCORD_OAUTH_CALLBACK_URL: "https://rustkore.test/auth/discord/callback",
-				discord_api: { async fetch(request: Request) {
-					if (request.url.endsWith("/oauth2/token")) return new Response(JSON.stringify({ access_token: "short-lived", token_type: "Bearer", scope: "identify" }), { status: 200 });
-					if (request.url.endsWith("/users/@me")) return new Response(JSON.stringify({ id: discordId, username: "shared-discord-user", global_name: null, avatar: null }), { status: 200 });
-					if (request.url.endsWith("/token/revoke")) return new Response(null, { status: 204 });
-					return new Response("unexpected", { status: 404 });
-				} } };
-			const started = await webRequest("/api/me/discord/link", "POST", session, {}, discordEnv), state = new URL((await json<any>(started)).authorizationUrl).searchParams.get("state")!, flowCookie = started.headers.get("set-cookie")!.split(";")[0], flowId = flowCookie.match(/^rk_discord_flow_([^=]+)=/)![1];
-			const callback = await worker.fetch(new Request(`https://rustkore.test/auth/discord/callback?state=${encodeURIComponent(state)}&code=code&iss=https%3A%2F%2Fdiscord.com`, { headers: { cookie: `${session.cookie}; ${flowCookie}` } }), discordEnv as any);
-			return { member, location: callback.headers.get("location") || "" };
-		};
-		const first = await connect("Discord identity owner one"), second = await connect("Discord identity owner two");
-		expect(first.location).toContain("discord-link=linked");
-		expect(second.location).toContain("discord-link=conflict");
-		expect(await db.prepare("SELECT collaborator_id AS owner FROM external_identities WHERE provider='discord' AND external_user_id=?").bind(discordId).first<any>()).toEqual({ owner: first.member.collaboratorId });
-		expect(await db.prepare("SELECT COUNT(*) AS count FROM account_identity_audit WHERE collaborator_id=? AND provider='discord'").bind(second.member.collaboratorId).first<any>()).toEqual({ count: 0 });
-	});
-
-	it("does not replace a successfully linked Discord identity with a newer flow", async () => {
-		const member = await credential("Discord stale tab", "collaborator", "discord-stale-tab"), session = await createWebSession(member.collaboratorId);
-		const discordEnv = { ...runtimeEnv, DISCORD_OAUTH_CLIENT_ID: "client", DISCORD_OAUTH_CLIENT_SECRET: "secret", DISCORD_OAUTH_CALLBACK_URL: "https://rustkore.test/auth/discord/callback",
-			discord_api: { async fetch(request: Request) {
-				if (request.url.endsWith("/oauth2/token")) return Response.json({ access_token: "temporary", token_type: "Bearer", scope: "identify" });
-				if (request.url.endsWith("/users/@me")) return Response.json({ id: "10000000000000000001", username: "identity-a", global_name: "Identity A", avatar: null });
-				if (request.url.endsWith("/token/revoke")) return new Response(null, { status: 204 });
-				return new Response("unexpected", { status: 404 });
-			} } };
-		const started = await webRequest("/api/me/discord/link", "POST", session, {}, discordEnv), auth = new URL((await json<any>(started)).authorizationUrl), flowCookie = discordFlowSetCookie(started);
-		const callback = await worker.fetch(new Request(`https://rustkore.test/auth/discord/callback?code=first&state=${encodeURIComponent(auth.searchParams.get("state")!)}&iss=https%3A%2F%2Fdiscord.com`, { headers: { cookie: `${session.cookie}; ${flowCookie}` } }), discordEnv as any);
-		expect(callback.headers.get("location")).toContain("discord-link=linked");
-		const replacement = await webRequest("/api/me/discord/link", "POST", session, {}, discordEnv);
-		expect(replacement.status).toBe(409);
-		expect(await json<any>(replacement)).toMatchObject({ code: "discord_already_linked" });
-		expect(await db.prepare("SELECT external_user_id AS id FROM external_identities WHERE collaborator_id=?").bind(member.collaboratorId).first<any>()).toEqual({ id: "10000000000000000001" });
-	});
-
-	it("does not restore an exchange cancelled while Discord identity lookup is in flight", async () => {
-		const member = await credential("Discord cancel in flight", "collaborator", "discord-cancel-in-flight"), session = await createWebSession(member.collaboratorId);
-		let enteredLookup!: () => void, finishLookup!: (response: Response) => void;
-		const lookupStarted = new Promise<void>(resolve => { enteredLookup = resolve; });
-		const lookupResult = new Promise<Response>(resolve => { finishLookup = resolve; });
-		const discordEnv = { ...runtimeEnv, DISCORD_OAUTH_CLIENT_ID: "client", DISCORD_OAUTH_CLIENT_SECRET: "secret", DISCORD_OAUTH_CALLBACK_URL: "https://rustkore.test/auth/discord/callback",
-			discord_api: { async fetch(request: Request) {
-				if (request.url.endsWith("/oauth2/token")) return Response.json({ access_token: "short-lived", token_type: "Bearer", scope: "identify" });
-				if (request.url.endsWith("/users/@me")) { enteredLookup(); return lookupResult; }
-				if (request.url.endsWith("/token/revoke")) return new Response(null, { status: 204 });
-				return new Response("unexpected", { status: 404 });
-			} } };
-		const started = await webRequest("/api/me/discord/link", "POST", session, {}, discordEnv), auth = new URL((await json<any>(started)).authorizationUrl), cookie = started.headers.get("set-cookie")!.split(";")[0], flowId = cookie.match(/^rk_discord_flow_([^=]+)=/)![1];
-		const callbackPromise = worker.fetch(new Request(`https://rustkore.test/auth/discord/callback?code=cancel-race&state=${encodeURIComponent(auth.searchParams.get("state")!)}&iss=https%3A%2F%2Fdiscord.com`, { headers: { cookie: `${session.cookie}; ${cookie}` } }), discordEnv as any);
-		await lookupStarted;
-		const cancelled = await webRequest("/api/me/discord/cancel", "POST", { ...session, cookie: `${session.cookie}; ${cookie}` }, { flowId }, discordEnv);
-		expect(cancelled.status).toBe(200);
-		finishLookup(Response.json({ id: "333333333333333333", username: "cancelled-user", global_name: "Cancelled User", avatar: null }));
-		const callback = await callbackPromise;
-		expect(callback.headers.get("location")).toContain("discord-link=failed");
-		expect(await db.prepare("SELECT stage FROM discord_link_flows WHERE flow_id=?").bind(flowId).first<any>()).toEqual({ stage: "cancelled" });
-		expect(await db.prepare("SELECT 1 FROM external_identities WHERE collaborator_id=?").bind(member.collaboratorId).first()).toBeNull();
-	});
-
-	it("recovers a same-session orphan only through an explicit restart and reports current flow ownership", async () => {
-		const member = await credential("Discord orphan recovery", "collaborator", "discord-orphan-recovery"), sessionA = await createWebSession(member.collaboratorId), sessionB = await createWebSession(member.collaboratorId);
-		const discordEnv = { ...runtimeEnv, DISCORD_OAUTH_CLIENT_ID: "client", DISCORD_OAUTH_CLIENT_SECRET: "secret", DISCORD_OAUTH_CALLBACK_URL: "https://rustkore.test/auth/discord/callback" };
-		const first = await webRequest("/api/me/discord/link", "POST", sessionA, {}, discordEnv), firstCookie = discordFlowSetCookie(first), firstFlowId = firstCookie.match(/^rk_discord_flow_([^=]+)=/)![1];
-		const ownerWithoutFlowCookie = await json<any>(await webRequest("/api/me", "GET", sessionA, undefined, discordEnv));
-		expect(ownerWithoutFlowCookie).toMatchObject({ discordLinkBusy: true, discordLinkRecoveryRequired: true, discordLinkOtherSessionBusy: false, discordLinkProcessing: null });
-		expect(ownerWithoutFlowCookie.discordLinkAuthorizationUrl).toBeNull();
-		const otherSession = await json<any>(await webRequest("/api/me", "GET", sessionB, undefined, discordEnv));
-		expect(otherSession).toMatchObject({ discordLinkBusy: true, discordLinkRecoveryRequired: false, discordLinkOtherSessionBusy: true, discordLinkProcessing: null });
-		const removedConfirmationRoute = await webRequest("/api/me/discord/confirm", "POST", sessionA, { flowId: firstFlowId }, discordEnv);
-		expect(removedConfirmationRoute.status).toBe(404);
-		const validCookieRestart = await webRequest("/api/me/discord/link", "POST", { ...sessionA, cookie: `${sessionA.cookie}; ${firstCookie}` }, { restart: true }, discordEnv);
-		expect(validCookieRestart.status).toBe(409);
-		expect(await db.prepare("SELECT stage FROM discord_link_flows WHERE flow_id=?").bind(firstFlowId).first<any>()).toEqual({ stage: "authorize" });
-		const foreignRestart = await webRequest("/api/me/discord/link", "POST", sessionB, { restart: true }, discordEnv);
-		expect(foreignRestart.status).toBe(409);
-		expect(await db.prepare("SELECT stage FROM discord_link_flows WHERE flow_id=?").bind(firstFlowId).first<any>()).toEqual({ stage: "authorize" });
-
-		let orphanReads = 0, releaseOrphanReads!: () => void;
-		const bothOrphanReads = new Promise<void>(resolve => { releaseOrphanReads = resolve; });
-		const concurrentDb = new Proxy(db, { get(targetDb, property) {
-			if (property === "prepare") return (sql: string) => {
-				const statement = targetDb.prepare(sql);
-				if (!sql.includes("SELECT flow_id AS flowId,state_hash AS stateHash,stage FROM discord_link_flows")) return statement;
-				const wrap = (prepared: D1PreparedStatement): D1PreparedStatement => new Proxy(prepared, { get(target, method) {
-					if (method === "bind") return (...values: unknown[]) => wrap(target.bind(...values));
-					if (method === "all") return async (...args: unknown[]) => {
-						const result = await target.all(...args);
-						orphanReads++;
-						if (orphanReads === 2) releaseOrphanReads();
-						await bothOrphanReads;
-						return result;
-					};
-					const value = Reflect.get(target, method, target);
-					return typeof value === "function" ? value.bind(target) : value;
-				} });
-				return wrap(statement);
-			};
-			const value = Reflect.get(targetDb, property, targetDb);
-			return typeof value === "function" ? value.bind(targetDb) : value;
-		} }) as D1Database;
-		const concurrentEnv = { ...discordEnv, rustkore_db: concurrentDb };
-		const restarts = await Promise.all([
-			webRequest("/api/me/discord/link", "POST", sessionA, { restart: true }, concurrentEnv),
-			webRequest("/api/me/discord/link", "POST", sessionA, { restart: true }, concurrentEnv),
-		]);
-		expect(orphanReads).toBe(2);
-		expect(restarts.map(response => response.status).sort()).toEqual([200, 409]);
-		const restarted = restarts.find(response => response.status === 200)!;
-		const conflict = restarts.find(response => response.status === 409)!;
-		expect(await json<any>(conflict)).toMatchObject({ code: "discord_flow_in_progress" });
-		const restartedCookie = discordFlowSetCookie(restarted), restartedFlowId = restartedCookie.match(/^rk_discord_flow_([^=]+)=/)![1];
-		expect(restartedFlowId).not.toBe(firstFlowId);
-		expect(await db.prepare("SELECT stage,code_verifier,external_user_id FROM discord_link_flows WHERE flow_id=?").bind(firstFlowId).first<any>()).toEqual({ stage: "cancelled", code_verifier: null, external_user_id: null });
-		expect(await db.prepare("SELECT flow_id AS flowId,stage,code_verifier,expires_at>unixepoch() AS valid FROM discord_link_flows WHERE collaborator_id=? AND stage IN ('authorize','exchanging','confirm','consuming') AND expires_at>unixepoch()").bind(member.collaboratorId).all<any>()).toMatchObject({ results: [{ flowId: restartedFlowId, stage: "authorize", valid: 1 }] });
-
-		await db.prepare("UPDATE discord_link_flows SET expires_at=unixepoch()-1 WHERE flow_id=?").bind(restartedFlowId).run();
-		const expired = await json<any>(await webRequest("/api/me", "GET", sessionA, undefined, discordEnv));
-		expect(expired).toMatchObject({ discordLinkAvailable: true, discordLinkBusy: false, discordLinkRecoveryRequired: false, discordLinkOtherSessionBusy: false });
-		const afterExpiry = await webRequest("/api/me/discord/link", "POST", sessionA, {}, discordEnv);
-		expect(afterExpiry.status).toBe(200);
-		expect(await db.prepare("SELECT COUNT(*) AS count FROM discord_link_flows WHERE collaborator_id=? AND stage IN ('authorize','exchanging','confirm','consuming') AND expires_at>unixepoch()").bind(member.collaboratorId).first<any>()).toEqual({ count: 1 });
-	});
-
-	it("does not replace an in-flight callback from another session and keeps the flow session-bound", async () => {
-		const member = await credential("Discord replacement race", "collaborator", "discord-replacement-race"), sessionA = await createWebSession(member.collaboratorId), sessionB = await createWebSession(member.collaboratorId);
-		let enteredLookup!: () => void, finishLookup!: (response: Response) => void;
-		const lookupStarted = new Promise<void>(resolve => { enteredLookup = resolve; }), lookupResult = new Promise<Response>(resolve => { finishLookup = resolve; });
-		const discordEnv = { ...runtimeEnv, DISCORD_OAUTH_CLIENT_ID: "client", DISCORD_OAUTH_CLIENT_SECRET: "secret", DISCORD_OAUTH_CALLBACK_URL: "https://rustkore.test/auth/discord/callback",
-			discord_api: { async fetch(request: Request) {
-				if (request.url.endsWith("/oauth2/token")) return Response.json({ access_token: "short-lived", token_type: "Bearer", scope: "identify" });
-				if (request.url.endsWith("/users/@me")) { enteredLookup(); return lookupResult; }
-				if (request.url.endsWith("/token/revoke")) return new Response(null, { status: 204 });
-				return new Response("unexpected", { status: 404 });
-			} } };
-		const first = await webRequest("/api/me/discord/link", "POST", sessionA, {}, discordEnv), firstAuth = new URL((await json<any>(first)).authorizationUrl), firstCookie = discordFlowSetCookie(first), firstFlow = firstCookie.match(/^rk_discord_flow_([^=]+)=/)![1];
-		const oldCallbackPromise = worker.fetch(new Request(`https://rustkore.test/auth/discord/callback?code=old&state=${encodeURIComponent(firstAuth.searchParams.get("state")!)}&iss=https%3A%2F%2Fdiscord.com`, { headers: { cookie: `${sessionA.cookie}; ${firstCookie}` } }), discordEnv as any);
-		await lookupStarted;
-		const second = await webRequest("/api/me/discord/link", "POST", sessionB, {}, discordEnv);
-		expect(second.status).toBe(409);
-		expect(await json<any>(second)).toMatchObject({ code: "discord_flow_in_progress" });
-		expect(second.headers.get("set-cookie")).toBeNull();
-		finishLookup(Response.json({ id: "444444444444444444", username: "obsolete-user", global_name: "Obsolete User", avatar: null }));
-		const oldCallback = await oldCallbackPromise;
-		expect(oldCallback.headers.get("location")).toContain("discord-link=linked");
-		expect(oldCallback.headers.get("set-cookie")).toContain("Max-Age=0");
-		expect(await db.prepare("SELECT stage FROM discord_link_flows WHERE flow_id=?").bind(firstFlow).first<any>()).toBeNull();
-		const otherSession = await json<any>(await webRequest("/api/me", "GET", { ...sessionB, cookie: `${sessionB.cookie}; ${firstCookie}` }, undefined, discordEnv));
-				expect(otherSession.discordLinkProcessing).toBeNull();
-		expect(otherSession.discordLinkBusy).toBe(false);
-		expect(otherSession.discordAccount).toMatchObject({ username: "obsolete-user" });
-		const ownerSession = { ...sessionA, cookie: `${sessionA.cookie}; ${firstCookie}` };
-		const ownerFlow = await json<any>(await webRequest("/api/me", "GET", ownerSession, undefined, discordEnv));
-		expect(ownerFlow.discordAccount).toMatchObject({ username: "obsolete-user" });
-		expect(await db.prepare("SELECT 1 FROM external_identities WHERE collaborator_id=?").bind(member.collaboratorId).first()).not.toBeNull();
-	});
-
-	it("disconnect from another session invalidates a pending callback before it can finish", async () => {
-		const member = await credential("Discord unlink race", "collaborator", "discord-unlink-race"), sessionA = await createWebSession(member.collaboratorId), sessionB = await createWebSession(member.collaboratorId);
-		let enteredLookup!: () => void, finishLookup!: (response: Response) => void;
-		const lookupStarted = new Promise<void>(resolve => { enteredLookup = resolve; }), lookupResult = new Promise<Response>(resolve => { finishLookup = resolve; });
-		const discordEnv = { ...runtimeEnv, DISCORD_OAUTH_CLIENT_ID: "client", DISCORD_OAUTH_CLIENT_SECRET: "secret", DISCORD_OAUTH_CALLBACK_URL: "https://rustkore.test/auth/discord/callback",
-			discord_api: { async fetch(request: Request) {
-				if (request.url.endsWith("/oauth2/token")) return Response.json({ access_token: "short-lived", token_type: "Bearer", scope: "identify" });
-				if (request.url.endsWith("/users/@me")) { enteredLookup(); return lookupResult; }
-				if (request.url.endsWith("/token/revoke")) return new Response(null, { status: 204 });
-				return new Response("unexpected", { status: 404 });
-			} } };
-		const started = await webRequest("/api/me/discord/link", "POST", sessionA, {}, discordEnv), auth = new URL((await json<any>(started)).authorizationUrl), flowCookie = started.headers.get("set-cookie")!.split(";")[0], flowId = flowCookie.match(/^rk_discord_flow_([^=]+)=/)![1];
-		const callbackPromise = worker.fetch(new Request(`https://rustkore.test/auth/discord/callback?code=unlink-race&state=${encodeURIComponent(auth.searchParams.get("state")!)}&iss=https%3A%2F%2Fdiscord.com`, { headers: { cookie: `${sessionA.cookie}; ${flowCookie}` } }), discordEnv as any);
-		await lookupStarted;
-		await db.prepare("INSERT INTO external_identities(collaborator_id,provider,external_user_id,username,display_name,linked_at,updated_at) VALUES (?,'discord','555555555555555555','existing-user','Existing User',unixepoch(),unixepoch())").bind(member.collaboratorId).run();
-		const disconnected = await webRequest("/api/me/discord/unlink", "POST", sessionB, { confirm: true }, discordEnv);
-		expect(disconnected.status).toBe(200);
-		finishLookup(Response.json({ id: "666666666666666666", username: "late-user", global_name: "Late User", avatar: null }));
-		expect((await callbackPromise).headers.get("location")).toContain("discord-link=failed");
-		expect(await db.prepare("SELECT stage FROM discord_link_flows WHERE flow_id=?").bind(flowId).first<any>()).toEqual({ stage: "cancelled" });
-		expect(await db.prepare("SELECT 1 FROM external_identities WHERE collaborator_id=? AND provider='discord'").bind(member.collaboratorId).first()).toBeNull();
-		expect(await db.prepare("SELECT action FROM account_identity_audit WHERE collaborator_id=? AND provider='discord' ORDER BY created_at DESC LIMIT 1").bind(member.collaboratorId).first<any>()).toEqual({ action: "unlinked" });
-	});
-
-	it("rejects in-flight Discord callbacks after logout or suspension", async () => {
-		const runInvalidation = async (label: string, invalidate: (memberId: string, session: { cookie: string; csrf: string }, env: any) => Promise<void>) => {
-			const member = await credential(label, "collaborator", label.toLowerCase().replaceAll(" ", "-")), session = await createWebSession(member.collaboratorId);
-			let enteredLookup!: () => void, finishLookup!: (response: Response) => void;
-			const lookupStarted = new Promise<void>(resolve => { enteredLookup = resolve; }), lookupResult = new Promise<Response>(resolve => { finishLookup = resolve; });
-			const discordEnv = { ...runtimeEnv, DISCORD_OAUTH_CLIENT_ID: "client", DISCORD_OAUTH_CLIENT_SECRET: "secret", DISCORD_OAUTH_CALLBACK_URL: "https://rustkore.test/auth/discord/callback",
-				discord_api: { async fetch(request: Request) {
-					if (request.url.endsWith("/oauth2/token")) return Response.json({ access_token: "short-lived", token_type: "Bearer", scope: "identify" });
-					if (request.url.endsWith("/users/@me")) { enteredLookup(); return lookupResult; }
-					if (request.url.endsWith("/token/revoke")) return new Response(null, { status: 204 });
-					return new Response("unexpected", { status: 404 });
-				} } };
-			const started = await webRequest("/api/me/discord/link", "POST", session, {}, discordEnv), auth = new URL((await json<any>(started)).authorizationUrl), flowCookie = discordFlowSetCookie(started), flowId = flowCookie.match(/^rk_discord_flow_([^=]+)=/)![1];
-			const callbackPromise = worker.fetch(new Request("https://rustkore.test/auth/discord/callback?code=interrupted&state=" + encodeURIComponent(auth.searchParams.get("state")!) + "&iss=https%3A%2F%2Fdiscord.com", { headers: { cookie: session.cookie + "; " + flowCookie } }), discordEnv as any);
-			await lookupStarted;
-			await invalidate(member.collaboratorId, session, discordEnv);
-			finishLookup(Response.json({ id: "888888888888888888", username: "late-profile", global_name: "Late Profile", avatar: null }));
-			expect((await callbackPromise).headers.get("location")).toContain("discord-link=failed");
-			expect(await db.prepare("SELECT stage FROM discord_link_flows WHERE flow_id=?").bind(flowId).first<any>()).toEqual({ stage: "cancelled" });
-			expect(await db.prepare("SELECT 1 FROM external_identities WHERE collaborator_id=? AND provider='discord'").bind(member.collaboratorId).first()).toBeNull();
-		};
-		await runInvalidation("Discord logout during exchange", async (_memberId, session, env) => {
-			const response = await webRequest("/api/logout", "POST", session, {}, env);
-			expect(response.status).toBe(200);
-		});
-		await runInvalidation("Discord suspension during exchange", async (memberId) => {
-			await db.prepare("UPDATE collaborators SET suspended_at=unixepoch() WHERE id=?").bind(memberId).run();
-		});
-		await db.prepare("UPDATE collaborators SET suspended_at=NULL WHERE github_login='discord-suspension-during-exchange'").run();
-	});
-
-	it("preserves disconnect as an explicit action after automatic Discord linking", async () => {
-		const member = await credential("Discord pending unlink", "collaborator", "discord-pending-unlink"), sessionA = await createWebSession(member.collaboratorId), sessionB = await createWebSession(member.collaboratorId);
-		await db.prepare("INSERT INTO external_identities(collaborator_id,provider,external_user_id,username,display_name,linked_at,updated_at) VALUES (?,'discord','999999999999999999','existing-user','Existing User',unixepoch(),unixepoch())").bind(member.collaboratorId).run();
-		const refused = await webRequest("/api/me/discord/link", "POST", sessionA, {}, { ...runtimeEnv, DISCORD_OAUTH_CLIENT_ID: "client", DISCORD_OAUTH_CLIENT_SECRET: "secret", DISCORD_OAUTH_CALLBACK_URL: "https://rustkore.test/auth/discord/callback" });
-		expect(refused.status).toBe(409);
-		expect(await json<any>(refused)).toMatchObject({ code: "discord_already_linked" });
-		const linked = await db.prepare("SELECT 1 FROM external_identities WHERE collaborator_id=? AND provider='discord'").bind(member.collaboratorId).first();
-		expect(linked).toBeTruthy();
-		const disconnected = await webRequest("/api/me/discord/unlink", "POST", sessionB, { confirm: true }, runtimeEnv);
-		expect(disconnected.status).toBe(200);
-		expect(await db.prepare("SELECT 1 FROM external_identities WHERE collaborator_id=? AND provider='discord'").bind(member.collaboratorId).first()).toBeNull();
-		expect((await db.prepare("SELECT action FROM account_identity_audit WHERE collaborator_id=? AND provider='discord' ORDER BY created_at").bind(member.collaboratorId).all<any>()).results.map((row: any) => row.action)).toEqual(["unlinked"]);
-	});
-
-	describe("privacy foundation", () => {
-		async function lifecycleFixture() {
-			const collaboratorId = crypto.randomUUID(), otherId = crypto.randomUUID();
-			const agentA = crypto.randomUUID(), agentB = crypto.randomUUID(), otherAgent = crypto.randomUUID();
-			const discordUserId = "1" + BigInt("0x" + crypto.randomUUID().replaceAll("-","")).toString().padStart(18,"0").slice(-18);
-			const ownCommitSha = (nextGithubId++).toString(16).padStart(40,"0"), otherCommitSha = (nextGithubId++).toString(16).padStart(40,"0"), mergeCommitSha = (nextGithubId++).toString(16).padStart(40,"0"), pullNumber = nextGithubId++;
-			const integrationTask = crypto.randomUUID(), reservationTask = crypto.randomUUID(), otherTask = crypto.randomUUID();
-			const ownSubmission = crypto.randomUUID(), otherSubmission = crypto.randomUUID();
-			const decisionId = `privacy-${crypto.randomUUID()}`, elementA = crypto.randomUUID(), elementB = crypto.randomUUID();
-			const credentialHash = "synthetic-token-hash-must-never-export-" + crypto.randomUUID(), sessionHash = "synthetic-session-hash-must-never-export-" + crypto.randomUUID(), csrfHash = "synthetic-csrf-hash-must-never-export-" + crypto.randomUUID();
-			await db.batch([
-				db.prepare("INSERT INTO collaborators(id,name,created_at,github_user_id,github_login,reviewer_enabled,suspended_at) VALUES(?,?,unixepoch(),?,?,1,unixepoch())").bind(collaboratorId,"Synthetic Privacy Maintainer",nextGithubId++,`privacy-${crypto.randomUUID()}`),
-				db.prepare("INSERT INTO collaborators(id,name,created_at,github_user_id,github_login) VALUES(?,?,unixepoch(),?,?)").bind(otherId,"Synthetic Third Person",nextGithubId++,`third-${crypto.randomUUID()}`),
-				db.prepare("INSERT INTO agents(id,collaborator_id,name,created_at) VALUES(?,?,?,unixepoch())").bind(agentA,collaboratorId,"synthetic-agent-one"),
-				db.prepare("INSERT INTO agents(id,collaborator_id,name,created_at) VALUES(?,?,?,unixepoch())").bind(agentB,collaboratorId,"synthetic-agent-two"),
-				db.prepare("INSERT INTO agents(id,collaborator_id,name,created_at) VALUES(?,?,?,unixepoch())").bind(otherAgent,otherId,"synthetic-third-agent"),
-				db.prepare("INSERT INTO tokens(id,token_hash,role,credential_scope,name,collaborator_id,agent_id,created_at) VALUES(?,?,'admin','admin','synthetic-credential',?,?,unixepoch())").bind(crypto.randomUUID(),credentialHash,collaboratorId,agentA),
-				db.prepare("INSERT INTO web_sessions(session_hash,csrf_hash,collaborator_id,expires_at,created_at) VALUES(?,?,?,unixepoch()+3600,unixepoch())").bind(sessionHash,csrfHash,collaboratorId),
-				db.prepare("INSERT INTO external_identities(collaborator_id,provider,external_user_id,username,display_name,avatar_hash,linked_at,updated_at) VALUES(?,'discord',?,'synthetic-discord','Synthetic Discord','synthetic-avatar',unixepoch(),unixepoch())").bind(collaboratorId,discordUserId),
-				db.prepare("INSERT INTO discord_link_flows(state_hash,flow_id,stage,collaborator_id,session_hash,origin,code_verifier,expires_at,created_at) VALUES(? ,?,'cancelled',?,?,? ,NULL,unixepoch()+600,unixepoch())").bind("synthetic-state-hash-" + crypto.randomUUID(),crypto.randomUUID().replaceAll("-",""),collaboratorId,sessionHash,"https://rustkore.test"),
-				db.prepare("INSERT INTO tasks(id,title,description,acceptance_criteria,priority,status,created_by,assignee_agent_id,lease_id,lease_until,lease_started_at,lease_max_until,created_at,updated_at,module) VALUES(?,'Synthetic integrated task','Task text with a synthetic contact marker','Synthetic criteria',50,'accepted',?,?,NULL,NULL,NULL,NULL,unixepoch(),unixepoch(),'Privacy fixture')").bind(integrationTask,collaboratorId,agentB),
-				db.prepare("INSERT INTO tasks(id,title,description,acceptance_criteria,priority,status,created_by,assignee_agent_id,lease_id,lease_until,lease_started_at,lease_max_until,created_at,updated_at,module) VALUES(?,'Synthetic active reservation','Synthetic task body','Synthetic criteria',50,'claimed',?,?,?,unixepoch()+3600,unixepoch(),unixepoch()+7200,unixepoch(),unixepoch(),'Privacy fixture')").bind(reservationTask,collaboratorId,agentA,"synthetic-lease"),
-				db.prepare("INSERT INTO tasks(id,title,description,acceptance_criteria,priority,status,created_by,created_at,updated_at,module) VALUES(?,'Synthetic third party task','Third party content','Criteria',50,'accepted',?,unixepoch(),unixepoch(),'Privacy fixture')").bind(otherTask,otherId),
-				db.prepare("INSERT INTO task_dependencies(task_id,depends_on_id) VALUES(?,?)").bind(integrationTask,otherTask),
-				db.prepare("INSERT INTO submissions(id,task_id,agent_id,commit_sha,pull_request_url,summary,status,created_at,submitted_github_user_id,submitted_github_login) VALUES(?,?,?,?,?,'Synthetic integrated work','accepted',unixepoch(),123456,'synthetic-login')").bind(ownSubmission,integrationTask,agentB,ownCommitSha,"https://github.com/RustKore/RustKore/pull/" + pullNumber),
-				db.prepare("INSERT INTO submissions(id,task_id,agent_id,commit_sha,pull_request_url,summary,status,created_at) VALUES(?,?,?,? ,NULL,'Synthetic third-party work','accepted',unixepoch())").bind(otherSubmission,otherTask,otherAgent,otherCommitSha),
-				db.prepare("INSERT INTO reviews(id,submission_id,reviewer_id,decision,comment,created_at) VALUES(?,?,?,'accepted','Synthetic private reviewer note',unixepoch())").bind(crypto.randomUUID(),ownSubmission,otherId),
-				db.prepare("INSERT INTO reviews(id,submission_id,reviewer_id,decision,comment,created_at) VALUES(?,?,?,'rejected','Synthetic authored review',unixepoch())").bind(crypto.randomUUID(),otherSubmission,collaboratorId),
-				db.prepare("INSERT INTO integrations(id,task_id,submission_id,submitted_commit_sha,merge_commit_sha,integrated_by,integrated_at) VALUES(?,?,?,?,?,?,unixepoch())").bind(crypto.randomUUID(),integrationTask,ownSubmission,ownCommitSha,mergeCommitSha,collaboratorId),
-				db.prepare("INSERT INTO activity(id,task_id,actor_id,action,details_json,created_at) VALUES(?,?,?,'task.updated',?,unixepoch())").bind(crypto.randomUUID(),integrationTask,otherId,JSON.stringify({reason:"Synthetic indirect activity",access_token:"synthetic-oauth-secret-marker"})),
-				db.prepare("INSERT INTO activity(id,task_id,actor_id,action,details_json,created_at) VALUES(?,NULL,?,'admin.synthetic',?,unixepoch())").bind(crypto.randomUUID(),collaboratorId,JSON.stringify({note:"Synthetic administrative status about subject",credential_hash:"synthetic-json-hash-marker"})),
-				db.prepare("INSERT INTO collaborator_recognitions(id,collaborator_id,code,rationale,awarded_by,awarded_at) VALUES(?,?,'builder','Synthetic recognition rationale',?,unixepoch())").bind(crypto.randomUUID(),collaboratorId,otherId),
-				db.prepare("INSERT INTO collaborator_recognitions(id,collaborator_id,code,rationale,awarded_by,awarded_at) VALUES(?,?,'reviewer','Synthetic third-party recognition',?,unixepoch())").bind(crypto.randomUUID(),otherId,collaboratorId),
-				db.prepare("INSERT INTO architecture_decisions(id,title,problem,status,visibility,revision,author_id,created_at,updated_at) VALUES(?,'Synthetic private decision','Synthetic architecture problem','draft','private',1,?,unixepoch(),unixepoch())").bind(decisionId,collaboratorId),
-				db.prepare("INSERT INTO architecture_comments(id,decision_id,author_id,body,created_at,visibility) VALUES(?,?,?,'Synthetic private author comment',unixepoch(),'private')").bind(crypto.randomUUID(),decisionId,collaboratorId),
-				db.prepare("INSERT INTO architecture_comments(id,decision_id,author_id,body,created_at,visibility) VALUES(?,?,?,'SYNTHETIC-THIRD-PARTY-PRIVATE-COMMENT',unixepoch(),'private')").bind(crypto.randomUUID(),decisionId,otherId),
-				db.prepare("INSERT INTO architecture_history(id,entity_type,entity_id,revision,actor_id,operation,snapshot_json,created_at,visibility) VALUES(?,'decision',?,1,?,'created',?,unixepoch(),'private')").bind(crypto.randomUUID(),decisionId,collaboratorId,JSON.stringify({author:"synthetic-login",access_token:"synthetic-snapshot-secret-marker"})),
-				db.prepare("INSERT INTO architecture_elements(id,name,kind,description,created_by,updated_by,created_at,updated_at) VALUES(?,?,'component','Synthetic element description',?,?,unixepoch(),unixepoch())").bind(elementA,"Synthetic component A",collaboratorId,collaboratorId),
-				db.prepare("INSERT INTO architecture_elements(id,name,kind,description,created_by,updated_by,created_at,updated_at) VALUES(?,?,'component','Synthetic second element',?,?,unixepoch(),unixepoch())").bind(elementB,"Synthetic component B",otherId,otherId),
-				db.prepare("INSERT INTO architecture_relationships(id,source_id,target_id,kind,purpose,meaning,created_by,created_at) VALUES(?,?,?,'dependency','Synthetic relationship purpose','Synthetic relationship meaning',?,unixepoch())").bind(crypto.randomUUID(),elementA,elementB,collaboratorId),
-				db.prepare("INSERT INTO architecture_work_links(id,element_id,task_id,link_kind,created_by,created_at) VALUES(?,?,?,'tracks',?,unixepoch())").bind(crypto.randomUUID(),elementA,integrationTask,collaboratorId),
-			]);
-			const feature = await db.prepare("SELECT id FROM roadmap_features ORDER BY id LIMIT 1").first<any>();
-			await db.batch([
-				db.prepare("INSERT INTO roadmap_feature_status(feature_id,scenario,state,updated_by,updated_at,change_reason) VALUES(?,'actual','testing',?,unixepoch(),'Synthetic roadmap change') ON CONFLICT(feature_id,scenario) DO UPDATE SET state='testing',updated_by=excluded.updated_by,updated_at=excluded.updated_at,change_reason=excluded.change_reason").bind(feature.id,collaboratorId),
-				db.prepare("INSERT INTO roadmap_feature_evidence(id,feature_id,scenario,url,label,description,created_by,created_at) VALUES(?,?,'actual','https://github.com/RustKore/RustKore/pull/987654','Synthetic evidence','Synthetic evidence description',?,unixepoch())").bind(crypto.randomUUID(),feature.id,collaboratorId),
-				db.prepare("INSERT INTO roadmap_change_history(id,feature_id,actor_id,action,details_json,created_at) VALUES(?,?,?,'synthetic.change',?,unixepoch())").bind(crypto.randomUUID(),feature.id,collaboratorId,JSON.stringify({summary:"Synthetic roadmap snapshot"})),
-				db.prepare("UPDATE release_acceptance_criteria SET updated_by=?,updated_at=unixepoch(),change_reason='Synthetic release change' WHERE id='prototype.acceptance.001'").bind(collaboratorId),
-				db.prepare("INSERT INTO release_acceptance_history(id,criterion_id,actor_id,action,previous_json,current_json,reason,created_at) VALUES(?,'prototype.acceptance.001',?,'synthetic.change','{}','{}','Synthetic release history',unixepoch())").bind(crypto.randomUUID(),collaboratorId),
-			]);
-			return { collaboratorId, otherId, integrationTask, ownSubmission, decisionId, credentialHash, sessionHash, csrfHash, discordUserId };
-		}
-
-		it("inventories direct and indirect synthetic records without mutations or secret fields", async () => {
-			const fixture = await lifecycleFixture();
-			const before = await db.prepare("SELECT (SELECT COUNT(*) FROM activity) AS activity,(SELECT COUNT(*) FROM tokens) AS tokens,(SELECT COUNT(*) FROM web_sessions) AS sessions,(SELECT COUNT(*) FROM external_identities) AS identities").first<any>();
-			const report = await buildPrivacyInventory(db, fixture.collaboratorId, { mode: "inventory" });
-			const after = await db.prepare("SELECT (SELECT COUNT(*) FROM activity) AS activity,(SELECT COUNT(*) FROM tokens) AS tokens,(SELECT COUNT(*) FROM web_sessions) AS sessions,(SELECT COUNT(*) FROM external_identities) AS identities").first<any>();
-			const category = (name: string) => report.categories.find((item: any) => item.category === name);
-			expect(validatePrivacyCoverage().valid).toBe(true);
-			expect(report.coverage.queryCount).toBe(report.coverage.requiredCategories.length);
-			expect(report.coverage.recordsReturned).toBeGreaterThan(10);
-			expect(report.coverage.inventoryComplete).toBe(true);
-			expect(report.coverage.pageComplete).toBe(true);
-			expect(report.coverage.serializedBytes).toBe(new TextEncoder().encode(JSON.stringify(report)).byteLength);
-			expect(category("agents").records).toHaveLength(2);
-			expect(category("external-identities").records[0].externalUserId).toBe(fixture.discordUserId);
-			expect(category("reservations").records.some((row: any) => row.active === 1)).toBe(true);
-			expect(category("activity-authored").records.some((row: any) => row.relationship === "indirect")).toBe(true);
-			expect(category("reviews-on-submissions").records[0].thirdPartyCommentWithheld).toBe(1);
-			expect(category("architecture-comments-authored").records.some((row: any) => row.visibility === "private" && row.body === "Synthetic private author comment")).toBe(true);
-			expect(category("profile").records[0].suspendedAt).toBeTruthy();
-			expect(JSON.stringify(report)).not.toContain("SYNTHETIC-THIRD-PARTY-PRIVATE-COMMENT");
-			expect(JSON.stringify(report)).not.toContain(fixture.credentialHash);
-			expect(JSON.stringify(report)).not.toContain(fixture.sessionHash);
-			expect(JSON.stringify(report)).not.toContain(fixture.csrfHash);
-			expect(before).toEqual(after);
-		});
-
-		it("uses complete primary-key selectors for roadmap union records", async () => {
-			const fixture = await lifecycleFixture();
-			const feature = await db.prepare("SELECT id FROM roadmap_features ORDER BY id LIMIT 1").first<any>();
-			await db.batch([
-				db.prepare("INSERT INTO roadmap_feature_status(feature_id,scenario,state,updated_by,updated_at) VALUES(?,'demo','testing',?,unixepoch())").bind(feature.id, fixture.collaboratorId),
-				db.prepare("INSERT INTO roadmap_catalog_imports(catalog_hash,catalog_version,source_revision,feature_count,imported_by,imported_at) VALUES(?, '1.0.0', 'same-source-revision', 1, ?, unixepoch())").bind("a".repeat(64), fixture.collaboratorId),
-				db.prepare("INSERT INTO roadmap_catalog_imports(catalog_hash,catalog_version,source_revision,feature_count,imported_by,imported_at) VALUES(?, '1.0.1', 'same-source-revision', 1, ?, unixepoch()+1)").bind("b".repeat(64), fixture.collaboratorId),
-			]);
-			const plan = await buildPrivacyInventory(db, fixture.collaboratorId, { mode: "plan" });
-			const statuses = plan.operations.filter((item: any) => item.category === "roadmap-authorship" && item.selector.value.startsWith("status:"));
-			const imports = plan.operations.filter((item: any) => item.category === "roadmap-linked-records" && item.selector.value.startsWith("catalog-import:"));
-			expect(statuses.map((item: any) => item.selector.value)).toContain(`status:${feature.id}:actual`);
-			expect(statuses.map((item: any) => item.selector.value)).toContain(`status:${feature.id}:demo`);
-			expect(new Set(imports.map((item: any) => item.selector.value)).size).toBe(2);
-			expect(imports.map((item: any) => item.selector.value)).toEqual(expect.arrayContaining([`catalog-import:${"a".repeat(64)}`, `catalog-import:${"b".repeat(64)}`]));
-		});
-
-		it("sanitizes the initial profile and preserves only reviewed export identity fields", async () => {
-			const fixture = await lifecycleFixture();
-			const secret = "SYNTHETIC-PROFILE-URL-SECRET-" + crypto.randomUUID();
-			await db.prepare("UPDATE collaborators SET name=?,avatar_url=? WHERE id=?")
-				.bind("ðŸš€".repeat(5000),`https://avatar.example/image.png?access_token=${secret}`,fixture.collaboratorId).run();
-			const inventory = await buildPrivacyInventory(db,fixture.collaboratorId,{mode:"inventory",category:"profile"});
-			const profile = inventory.categories[0];
-			const record = profile.records[0];
-			expect(JSON.stringify(inventory)).not.toContain(secret);
-			expect(record.name).toBe("ðŸš€".repeat(4096));
-			expect(record.truncatedFields).toContain("name");
-			expect(record.avatarUrl).toContain("[REDACTED]");
-			expect(record.sanitizedFields).toContain("avatarUrl");
-			expect(record.manualReviewRequired).toBe(true);
-			expect(profile.contentComplete).toBe(false);
-			expect(inventory.coverage.pageComplete).toBe(true);
-			expect(inventory.coverage.inventoryComplete).toBe(false);
-			const candidate = await buildPrivacyInventory(db,fixture.collaboratorId,{mode:"export",category:"profile"});
-			const exportedProfile = candidate.categories[0].records[0];
-			expect(candidate.subject.githubLogin).toBeTruthy();
-			expect(exportedProfile.fields.name).toBe("ðŸš€".repeat(4096));
-			expect(exportedProfile.fields.avatarUrl).toBeUndefined();
-			expect(exportedProfile.withheldFields).toContain("avatarUrl");
-			expect(exportedProfile.sanitizedFields).toContain("avatarUrl");
-			expect(Object.keys(exportedProfile.fields).every((key: string) => ["name","githubUserId","githubLogin","reviewerEnabled","suspendedAt","operationallyClosedAt","createdAt"].includes(key))).toBe(true);
-			expect(exportedProfile.reviewState).toBe("pending-review");
-			expect(candidate.readyForDelivery).toBe(false);
-			expect(candidate.coverage.inventoryComplete).toBe(false);
-			expect(candidate.coverage.contentComplete).toBe(false);
-			expect(candidate.categories[0].categoryComplete).toBe(true);
-		});
-
-		it("uses an independent category and table-relation coverage contract", () => {
-			const complete = validatePrivacyCoverage();
-			expect(complete.valid).toBe(true);
-			expect(complete.requiredRelations).toContain("architecture_alternativesâ†’architecture-supporting-records");
-			expect(complete.requiredRelations).toContain("architecture_changesâ†’architecture-supporting-records");
-			expect(complete.requiredRelations).toContain("architecture_evidenceâ†’architecture-elements-and-links");
-			expect(complete.requiredRelations).toContain("roadmap_feature_tasksâ†’roadmap-linked-records");
-			expect(complete.excludedSources.some((source: any) => source.table === "oauth_states" && source.reason)).toBe(true);
-			const missingCategory = validatePrivacyCoverage({ categories: complete.implementedCategories.filter((category: string) => category !== "architecture-supporting-records"), relations: complete.implementedRelations });
-			const missingRelation = validatePrivacyCoverage({ categories: complete.implementedCategories, relations: complete.implementedRelations.filter((relation: string) => relation !== "architecture_evidenceâ†’architecture-elements-and-links") });
-			expect(missingCategory.valid).toBe(false);
-			expect(missingCategory.missingCategories).toContain("architecture-supporting-records");
-			expect(missingRelation.valid).toBe(false);
-			expect(missingRelation.missingRelations).toContain("architecture_evidenceâ†’architecture-elements-and-links");
-		});
-
-		it("explains all bounded privacy queries against the migrated local D1 schema", async () => {
-			const plans = await inspectPrivacyQueryPlans(db);
-			expect(plans).toHaveLength(validatePrivacyCoverage().requiredCategories.length);
-			expect(plans.every((item: any) => item.plan.length > 0)).toBe(true);
-		});
-
-		it("exports a versioned privacy-specific JSON and scrubs secrets from JSON snapshots", async () => {
-			const fixture = await lifecycleFixture();
-			const exported = await buildPrivacyInventory(db, fixture.collaboratorId, { mode: "export" });
-			const serialized = JSON.stringify(exported);
-			expect(exported.schemaVersion).toBe("rustkore.privacy-export-candidate.v1");
-			expect(exported.subject.collaboratorId).toBe(fixture.collaboratorId);
-			expect(exported.readyForDelivery).toBe(false);
-			expect(exported.reviewStatus).toBe("pending-human-review");
-			expect(exported.coverage.serializedBytes).toBe(new TextEncoder().encode(serialized).byteLength);
-			expect(exported.humanReviewRequired).toBeUndefined();
-			expect(exported.categories.some((category: any) => category.category === "integrations" && category.records.length === 1)).toBe(true);
-			expect(serialized).not.toContain("synthetic-oauth-secret-marker");
-			expect(serialized).not.toContain("synthetic-json-hash-marker");
-			expect(serialized).not.toContain("synthetic-snapshot-secret-marker");
-			expect(serialized).not.toContain("SYNTHETIC-THIRD-PARTY-PRIVATE-COMMENT");
-			expect(serialized).not.toContain(fixture.credentialHash);
-			expect(exported.categories.find((category: any) => category.category === "architecture-comments-authored").records[0].reviewState).toBe("pending-review");
-		});
-
-		it("omits malformed synthetic JSON without leaking secrets", async () => {
-			const fixture = await lifecycleFixture();
-			const marker = "SYNTHETIC-FAIL-OPEN-SECRET-" + crypto.randomUUID();
-			await db.prepare("UPDATE activity SET details_json=? WHERE actor_id=?").bind(`{"access_token":"${marker}","nested":{"password":"${marker}`,fixture.collaboratorId).run();
-			const inventory = await buildPrivacyInventory(db, fixture.collaboratorId, { mode: "inventory" });
-			const exported = await buildPrivacyInventory(db, fixture.collaboratorId, { mode: "export" });
-			expect(JSON.stringify(inventory)).not.toContain(marker);
-			expect(JSON.stringify(exported)).not.toContain(marker);
-			expect(inventory.categories.find((item: any) => item.category === "activity-authored").records[0].omittedFields.some((field: string) => field.startsWith("detailsJson"))).toBe(true);
-		});
-
-		it("sanitizes valid, nested, serialized, invalid, truncated, deep and URL-secret JSON fail-closed", async () => {
-			const fixture = await lifecycleFixture(), secret = "SYNTHETIC-JSON-SECRET-" + crypto.randomUUID();
-			const nested = JSON.stringify({ safe: "ok", nested: { api_token: secret } });
-			const serialized = JSON.stringify(JSON.stringify({ nested: { refresh_secret: secret }, safe: "serialized" }));
-			const deep = { level: 0 } as any; let cursor=deep;
-			for(let level=1;level<16;level++){cursor.next={level};cursor=cursor.next;}
-			cursor.password=secret;
-			await db.batch([
-				db.prepare("UPDATE activity SET details_json=? WHERE actor_id=?").bind(nested,fixture.collaboratorId),
-				db.prepare("INSERT INTO activity(id,task_id,actor_id,action,details_json,created_at) VALUES(?,NULL,?,'synthetic.serialized',?,unixepoch()+1)").bind(crypto.randomUUID(),fixture.collaboratorId,serialized),
-				db.prepare("INSERT INTO activity(id,task_id,actor_id,action,details_json,created_at) VALUES(?,NULL,?,'synthetic.deep',?,unixepoch()+2)").bind(crypto.randomUUID(),fixture.collaboratorId,JSON.stringify(deep)),
-				db.prepare("INSERT INTO activity(id,task_id,actor_id,action,details_json,created_at) VALUES(?,NULL,?,'synthetic.url',?,unixepoch()+3)").bind(crypto.randomUUID(),fixture.collaboratorId,JSON.stringify({url:`https://example.test/?access_token=${secret}`})),
-				db.prepare("UPDATE tasks SET title=? WHERE id=?").bind("ðŸš€".repeat(5000),fixture.integrationTask),
-			]);
-			const inventory=await buildPrivacyInventory(db,fixture.collaboratorId,{mode:"inventory"});
-			const serializedInventory=JSON.stringify(inventory);
-			expect(serializedInventory).not.toContain(secret);
-			const activity=inventory.categories.find((item:any)=>item.category==="activity-authored");
-			expect(activity.records.some((row:any)=>row.detailsJson?.nested===undefined&&row.omittedFields?.length)).toBe(true);
-			expect(activity.records.some((row:any)=>JSON.stringify(row.detailsJson).includes("[REDACTED]"))).toBe(true);
-			const title=inventory.categories.find((item:any)=>item.category==="tasks").records.find((row:any)=>row.recordId===fixture.integrationTask).title;
-			expect(new TextEncoder().encode(title).byteLength).toBeLessThanOrEqual(16_384);
-			expect(inventory.categories.find((item:any)=>item.category==="tasks").records.find((row:any)=>row.recordId===fixture.integrationTask).truncatedFields).toContain("title");
-		});
-
-		it("builds a diagnostic-only treatment plan and signals bounded categories", async () => {
-			const fixture = await lifecycleFixture();
-			await db.batch([0,1,2].map((index) => db.prepare("INSERT INTO activity(id,task_id,actor_id,action,details_json,created_at) VALUES(?,NULL,?,'synthetic.bounded',?,unixepoch()+?)").bind(crypto.randomUUID(),fixture.collaboratorId,JSON.stringify({note:"synthetic row " + index}),index)));
-			const plan = await buildPrivacyInventory(db, fixture.collaboratorId, { mode: "plan", limitPerCategory: 1 });
-			const activity = plan.operations.filter((operation: any) => operation.category === "activity-authored");
-			const architecture = plan.operations.filter((operation: any) => operation.category === "architecture-elements-and-links");
-			const inventory = await buildPrivacyInventory(db, fixture.collaboratorId, { mode: "inventory", limitPerCategory: 1 });
-			expect(plan.diagnosticOnly).toBe(true);
-			expect(plan.applyAvailable).toBe(false);
-			expect(architecture.some((operation: any) => operation.selector.key === "recordType+recordId")).toBe(true);
-			expect(plan.coverage.serializedBytes).toBe(new TextEncoder().encode(JSON.stringify(plan)).byteLength);
-			expect(plan.operations.every((operation: any) => !("apply" in operation))).toBe(true);
-			expect(activity).toHaveLength(1);
-			expect(inventory.categories.find((item: any) => item.category === "activity-authored").hasMore).toBe(true);
-			expect(inventory.coverage.recordsReturned).toBeLessThanOrEqual(inventory.coverage.requiredCategories.length + (inventory.coverage.requiredCategories.length * 1));
-		});
-
-		it("reconciles a restored synthetic record using evidence held outside D1", async () => {
-			const fixture = await lifecycleFixture();
-			const snapshot = await db.prepare("SELECT collaborator_id AS collaboratorId,provider,external_user_id AS externalUserId,username,display_name AS displayName,avatar_hash AS avatarHash,linked_at AS linkedAt,updated_at AS updatedAt FROM external_identities WHERE collaborator_id=? AND provider='discord'").bind(fixture.collaboratorId).first<any>();
-			const externalEvidence = { caseId: "synthetic-restore-case", subjectReference: "synthetic-keyed-reference", afterSnapshot: true };
-			expect(snapshot).toBeTruthy();
-			await db.prepare("DELETE FROM external_identities WHERE collaborator_id=? AND provider='discord'").bind(fixture.collaboratorId).run();
-			await db.prepare("INSERT INTO external_identities(collaborator_id,provider,external_user_id,username,display_name,avatar_hash,linked_at,updated_at) VALUES(?,'discord',?,?,?,?,?,?)")
-				.bind(snapshot.collaboratorId,snapshot.externalUserId,snapshot.username,snapshot.displayName,snapshot.avatarHash,snapshot.linkedAt,snapshot.updatedAt).run();
-			const inventory = await buildPrivacyInventory(db, fixture.collaboratorId, { mode: "inventory" });
-			const plan = await buildPrivacyInventory(db, fixture.collaboratorId, { mode: "plan" });
-			expect(externalEvidence.afterSnapshot).toBe(true);
-			expect(inventory.categories.find((item: any) => item.category === "external-identities").records).toHaveLength(1);
-			expect(plan.operations.some((operation: any) => operation.category === "external-identities" && operation.treatment === "DELETE CANDIDATE")).toBe(true);
-		});
-
-		it("bounds large record sets and flags oversized text fields", async () => {
-			const fixture = await lifecycleFixture();
-			await db.prepare(`WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<105)
-				INSERT INTO activity(id,task_id,actor_id,action,details_json,created_at)
-				SELECT lower(hex(randomblob(16))),NULL,?,'synthetic.large-volume','{"note":"synthetic"}',unixepoch()+n FROM seq`).bind(fixture.collaboratorId).run();
-			await db.prepare("UPDATE tasks SET description=? WHERE id=?").bind("synthetic-long-text-".repeat(900),fixture.integrationTask).run();
-			const report = await buildPrivacyInventory(db, fixture.collaboratorId, { mode: "inventory", limitPerCategory: 25 });
-			const activity = report.categories.find((item: any) => item.category === "activity-authored");
-			const task = report.categories.find((item: any) => item.category === "tasks").records.find((row: any) => row.recordId === fixture.integrationTask);
-			expect(activity.records).toHaveLength(25);
-			expect(activity.hasMore).toBe(true);
-			expect(activity.nextOffset).toBe(25);
-			expect(activity.pageComplete).toBe(true);
-			expect(activity.categoryComplete).toBe(false);
-			expect(report.coverage.pageComplete).toBe(true);
-			expect(report.coverage.inventoryComplete).toBe(false);
-			expect(task.truncatedFields).toContain("description");
-			expect(task.description.length).toBeLessThanOrEqual(4096);
-			expect(new TextEncoder().encode(task.description).byteLength).toBeLessThanOrEqual(16384);
-			expect(task.manualReviewRequired).toBe(true);
-			const seen=new Set(activity.records.map((row:any)=>row.recordId)); let pageOffset=25, nextHasMore=true, finalCategory=activity;
-			while(nextHasMore&&pageOffset<200){
-				const next=await buildPrivacyInventory(db,fixture.collaboratorId,{mode:"inventory",category:"activity-authored",offsetPerCategory:pageOffset,limitPerCategory:25});
-				const nextCategory=next.categories.find((item:any)=>item.category==="activity-authored");
-				finalCategory=nextCategory;
-				for(const row of nextCategory.records)seen.add(row.recordId);
-				nextHasMore=nextCategory.hasMore; pageOffset=nextCategory.nextOffset??pageOffset+25;
-			}
-			expect(nextHasMore).toBe(false);
-			expect(seen.size).toBeGreaterThan(100);
-			expect(finalCategory.pageComplete).toBe(true);
-			expect(finalCategory.categoryComplete).toBe(false);
-		});
-	});
-
-});
-
-describe("P3.2 local privacy treatment", () => {
-	async function closedFixture(label:string) {
-		const target=await credential(label,"collaborator",`${label.toLowerCase().replaceAll(" ","-")}-agent`);
-		const closedAt=1_900_000_000;
-		await db.batch([
-			db.prepare("UPDATE collaborators SET operationally_closed_at=? WHERE id=?").bind(closedAt,target.collaboratorId),
-			db.prepare("UPDATE tokens SET revoked_at=unixepoch() WHERE collaborator_id=?").bind(target.collaboratorId),
-		]);
-		await insertActivity(target.collaboratorId,"collaborator.operationally_closed",{collaboratorId:target.collaboratorId});
-		return {...target,closedAt};
-	}
-
-	it("blocks treatment of an administratively suspended account so re-registration cannot bypass suspension", async () => {
-		const target=await credential("Synthetic suspended treatment subject","collaborator","suspended-treatment-agent");
-		await db.batch([
-			db.prepare("UPDATE collaborators SET suspended_at=unixepoch(),operationally_closed_at=unixepoch() WHERE id=?").bind(target.collaboratorId),
-			db.prepare("UPDATE tokens SET revoked_at=unixepoch() WHERE collaborator_id=?").bind(target.collaboratorId),
-		]);
-		await insertActivity(target.collaboratorId,"collaborator.operationally_closed",{collaboratorId:target.collaboratorId});
-		const plan=await buildPrivacyTreatmentPlan(db,target.collaboratorId);
-		expect(plan.readyForApproval).toBe(false);
-		expect(plan.blockedReasons).toContain("administrative-suspension-review");
-	});
-
-	it("fails closed when a privacy snapshot exceeds its byte budget", async () => {
-		const target=await closedFixture("Oversized snapshot subject");
-		const oversizedDb=new Proxy(db,{get(targetDb,property){
-			if(property==="prepare")return (sql:string)=>{
-				if(sql.includes("CASE WHEN length(CAST(snapshot AS BLOB))")&&sql.includes("FROM web_sessions WHERE collaborator_id=?"))return {bind(){return this;},first:async()=>({snapshot:null})};
-				const value=Reflect.get(targetDb,property);return value.bind(targetDb)(sql);
-			};
-			const value=Reflect.get(targetDb,property);return typeof value==="function"?value.bind(targetDb):value;
-		}}) as D1Database;
-		await expect(buildPrivacyTreatmentPlan(oversizedDb,target.collaboratorId)).rejects.toThrow(/supported snapshot limit; no treatment changes were made/);
-		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM tokens WHERE collaborator_id=?").bind(target.collaboratorId).first<any>()).count)).toBeGreaterThan(0);
-		const oversizedCategoryDb=new Proxy(db,{get(targetDb,property){if(property==="prepare")return (sql:string)=>{if(sql.includes("CASE WHEN length(CAST(snapshot AS BLOB))")&&sql.includes("FROM web_sessions WHERE collaborator_id=?"))return {bind(){return this;},first:async()=>({snapshot:JSON.stringify(Array.from({length:2001},()=>["s",null,1,1]))})};const value=Reflect.get(targetDb,property);return value.bind(targetDb)(sql);};const value=Reflect.get(targetDb,property);return typeof value==="function"?value.bind(targetDb):value;}}) as D1Database;
-		await expect(buildPrivacyTreatmentPlan(oversizedCategoryDb,target.collaboratorId)).rejects.toThrow(/supported record limit; no treatment changes were made/);
-	});
-
-	it("uses a subject-scoped activity index for the closure-cycle lookup", async () => {
-		const target=await closedFixture("Indexed closure cycle subject");
-		const queryPlan=await db.prepare(`EXPLAIN QUERY PLAN SELECT json_array(action,id) AS snapshot FROM activity
-			WHERE action IN ('collaborator.operationally_closed','collaborator.operationally_reopened')
-			AND json_extract(details_json,'$.collaboratorId')=? ORDER BY rowid DESC LIMIT 1`).bind(target.collaboratorId).all<any>();
-		const detail=queryPlan.results.map((row:any)=>String(row.detail)).join(" ");
-		expect(detail).toContain("activity_public_page");
-		expect(detail).toContain("SEARCH activity");
-		expect(detail).not.toMatch(/SCAN activity\b/i);
-	});
-
-	it("rejects an admin whose web session is revoked at the D1 write boundary", async () => {
-		const target=await closedFixture("Admin guard race subject"),sessionHash=`synthetic-session-${crypto.randomUUID()}`;
-		await db.prepare("INSERT INTO web_sessions(session_hash,csrf_hash,collaborator_id,expires_at,created_at) VALUES(?,?,?,unixepoch()+3600,unixepoch())").bind(sessionHash,`csrf-${crypto.randomUUID()}`,target.collaboratorId).run();
-		const plan=await buildPrivacyTreatmentPlan(db,target.collaboratorId);
-		const guardRaceDb=new Proxy(db,{get(targetDb,property){if(property==="batch")return async(statements:any[])=>{await targetDb.prepare("DELETE FROM web_sessions WHERE session_hash=?").bind(sessionHash).run();return targetDb.batch(statements);};const value=Reflect.get(targetDb,property);return typeof value==="function"?value.bind(targetDb):value;}}) as D1Database;
-		await expect(applyPrivacyTreatment(guardRaceDb,target.collaboratorId,{approved:true,approvedPlanFingerprint:plan.planFingerprint},{sql:"EXISTS(SELECT 1 FROM web_sessions WHERE session_hash=?)",bindings:[sessionHash]})).rejects.toThrow(/batch failed/);
-		expect((await db.prepare("SELECT name FROM collaborators WHERE id=?").bind(target.collaboratorId).first<any>()).name).not.toBe("Former contributor");
-	});
-
-	it("serves restricted synthetic inventory/export and applies only after an admin confirms the current plan", async () => {
-		const target=await credential("Synthetic admin workflow subject","collaborator","admin-workflow-agent");
-		const adminId=(await db.prepare("SELECT id FROM collaborators WHERE github_user_id=99999").first<any>()).id,adminSession=await createWebSession(adminId),base=`/api/admin/collaborators/${target.collaboratorId}/privacy`;
-		const inventory=await webRequest(`${base}/inventory`,"GET",adminSession),inventoryBody=await json<any>(inventory);
-		expect(inventory.status).toBe(200);expect(inventory.headers.get("cache-control")).toBe("no-store");
-		expect(inventoryBody.categories.some((category:any)=>category.category==="profile")).toBe(true);
-		const exportResponse=await webRequest(`${base}/export`,"GET",adminSession),exportBody=await json<any>(exportResponse);
-		expect(exportBody.readyForDelivery).toBe(false);expect(JSON.stringify(exportBody)).not.toContain(target.token);
-		const closure=await webRequest(`/api/admin/collaborators/${target.collaboratorId}/operational-closure`,"POST",adminSession,{reason:"Privacy request CASE-12345"});expect(closure.status).toBe(200);
-		const plan=await json<any>(await webRequest(`${base}/plan`,"GET",adminSession));
-		expect(plan.treatmentExecutionEnabled).toBe(false);
-		const approval={approved:true,approvedPlanFingerprint:plan.planFingerprint,caseReference:"CASE-12345"};
-		const disabled=await webRequest(`${base}/apply`,"POST",adminSession,approval);
-		expect(disabled.status).toBe(503);
-		expect(await json<any>(disabled)).toMatchObject({error:"Irreversible privacy treatment is disabled in this environment"});
-		expect((await db.prepare("SELECT name,github_user_id AS githubUserId FROM collaborators WHERE id=?").bind(target.collaboratorId).first<any>())).toMatchObject({name:"Synthetic admin workflow subject",githubUserId:target.githubUserId});
-		const enabledEnv={...runtimeEnv,PRIVACY_TREATMENT_ENABLED:"true"};
-		const enabledPlan=await json<any>(await webRequest(`${base}/plan`,"GET",adminSession,undefined,enabledEnv));
-		expect(enabledPlan.treatmentExecutionEnabled).toBe(true);
-		const applied=await webRequest(`${base}/apply`,"POST",adminSession,approval,enabledEnv);
-		expect(applied.status).toBe(200);expect(await json<any>(applied)).toMatchObject({applied:true,verified:true});
-		expect(await json<any>(await webRequest(`${base}/verify`,"GET",adminSession,undefined,enabledEnv))).toMatchObject({valid:true});
-	});
-
-	it("withholds database diagnostics from privacy endpoint errors", async () => {
-		const target=await credential("Synthetic database error subject","collaborator","database-error-agent");
-		const adminId=(await db.prepare("SELECT id FROM collaborators WHERE github_user_id=99999").first<any>()).id,adminSession=await createWebSession(adminId);
-		const marker="SQL_PARAM_SECRET_snapshot-personal-data_hash-secret";
-		const failingDb=new Proxy(db,{get(targetDb,property){if(property==="prepare")return (sql:string)=>{if(sql.includes("github_user_id AS githubUserId")&&sql.includes("FROM collaborators WHERE id=?"))throw new Error(`D1_ERROR ${marker} SQL: ${sql}`);const value=targetDb.prepare(sql);return value;};const value=Reflect.get(targetDb,property);return typeof value==="function"?value.bind(targetDb):value;}}) as D1Database;
-		const response=await webRequest(`/api/admin/collaborators/${target.collaboratorId}/privacy/plan`,"GET",adminSession,undefined,{...runtimeEnv,rustkore_db:failingDb});
-		const body=await response.text();
-		expect(response.status).toBe(500);
-		expect(body).toContain("Privacy operation could not be completed");
-		expect(body).not.toContain(marker);
-		expect(body).not.toContain("SELECT");
-	});
-
-	it("simulates isolated restore to the pre-treatment snapshot and reapplies the synthetic suppression", async () => {
-		const target=await closedFixture("Synthetic restore reconciliation subject"),discordId=`9${String(Date.now()).slice(-13)}${String(Math.floor(Math.random()*1000)).padStart(3,"0")}`;
-		await db.prepare("INSERT INTO external_identities(collaborator_id,provider,external_user_id,username,display_name,avatar_hash,linked_at,updated_at) VALUES(?,'discord',?,'synthetic-restore-user','Synthetic restore profile',NULL,unixepoch(),unixepoch())").bind(target.collaboratorId,discordId).run();
-		const before=(await db.prepare("SELECT name,github_user_id AS githubUserId,github_login AS githubLogin,avatar_url AS avatarUrl,reviewer_enabled AS reviewerEnabled,suspended_at AS suspendedAt,operationally_closed_at AS closedAt FROM collaborators WHERE id=?").bind(target.collaboratorId).first<any>());
-		const firstPlan=await buildPrivacyTreatmentPlan(db,target.collaboratorId);await applyPrivacyTreatment(db,target.collaboratorId,{approved:true,approvedPlanFingerprint:firstPlan.planFingerprint});
-		expect((await verifyPrivacyTreatment(db,target.collaboratorId)).valid).toBe(true);
-		// Restore only synthetic subject rows from the isolated pre-treatment fixture; never touch a real or shared database.
-		await db.batch([
-			db.prepare("UPDATE collaborators SET name=?,github_user_id=?,github_login=?,avatar_url=?,reviewer_enabled=?,suspended_at=?,operationally_closed_at=? WHERE id=?").bind(before.name,before.githubUserId,before.githubLogin,before.avatarUrl,before.reviewerEnabled,before.suspendedAt,before.closedAt,target.collaboratorId),
-			db.prepare("UPDATE agents SET name=? WHERE id=?").bind("synthetic-restore-reconciliation-agent",target.agentId),
-			db.prepare("INSERT INTO external_identities(collaborator_id,provider,external_user_id,username,display_name,avatar_hash,linked_at,updated_at) VALUES(?,'discord',?,'synthetic-restore-user','Synthetic restore profile',NULL,unixepoch(),unixepoch())").bind(target.collaboratorId,discordId),
-		]);
-		const restoredPlan=await buildPrivacyTreatmentPlan(db,target.collaboratorId);
-		expect(restoredPlan.readyForApproval).toBe(true);expect(restoredPlan.planFingerprint).not.toBe(firstPlan.planFingerprint);
-		await applyPrivacyTreatment(db,target.collaboratorId,{approved:true,approvedPlanFingerprint:restoredPlan.planFingerprint});
-		expect((await verifyPrivacyTreatment(db,target.collaboratorId)).valid).toBe(true);
-	});
-
-	it("reproduces approval reuse when affected rows change without changing category counts", async () => {
-		const target=await closedFixture("Equal count change subject");
-		const approved=await buildPrivacyTreatmentPlan(db,target.collaboratorId);
-		const tokenHash=(await db.prepare("SELECT token_hash AS tokenHash FROM tokens WHERE id=?").bind(target.tokenId).first<any>()).tokenHash;
-		expect(JSON.stringify(approved)).not.toContain(target.collaboratorId);
-		expect(JSON.stringify(approved)).not.toContain(target.token);
-		expect(JSON.stringify(approved)).not.toContain(tokenHash);
-		await db.prepare("UPDATE agents SET name='changed-after-plan' WHERE id=?").bind(target.agentId).run();
-		const changed=await buildPrivacyTreatmentPlan(db,target.collaboratorId);
-		expect(changed.actions.map(item=>item.records)).toEqual(approved.actions.map(item=>item.records));
-		expect(changed.planFingerprint).not.toBe(approved.planFingerprint);
-		await expect(applyPrivacyTreatment(db,target.collaboratorId,{approved:true,approvedPlanFingerprint:approved.planFingerprint})).rejects.toThrow(/does not match/);
-		expect((await db.prepare("SELECT name FROM agents WHERE id=?").bind(target.agentId).first<any>()).name).toBe("changed-after-plan");
-	});
-
-	it("reproduces replay after reopen and reclosure reuse the same second-level timestamp", async () => {
-		const target=await closedFixture("Same second closure cycle subject");
-		const approved=await buildPrivacyTreatmentPlan(db,target.collaboratorId);
-		await db.prepare("UPDATE collaborators SET operationally_closed_at=NULL WHERE id=?").bind(target.collaboratorId).run();
-		await insertActivity(target.collaboratorId,"collaborator.operationally_reopened",{collaboratorId:target.collaboratorId});
-		await db.prepare("UPDATE collaborators SET operationally_closed_at=? WHERE id=?").bind(target.closedAt,target.collaboratorId).run();
-		await insertActivity(target.collaboratorId,"collaborator.operationally_closed",{collaboratorId:target.collaboratorId});
-		await expect(applyPrivacyTreatment(db,target.collaboratorId,{approved:true,approvedPlanFingerprint:approved.planFingerprint})).rejects.toThrow(/does not match/);
-		expect((await db.prepare("SELECT github_user_id AS githubUserId FROM collaborators WHERE id=?").bind(target.collaboratorId).first<any>()).githubUserId).toBe(target.githubUserId);
-	});
-
-	it("reproduces a same-count write between approval validation and the D1 batch", async () => {
-		const target=await closedFixture("Batch boundary race subject");
-		const approved=await buildPrivacyTreatmentPlan(db,target.collaboratorId);
-		const mutateBeforeBatch=new Proxy(db,{get(targetDb,property){if(property==="batch")return async(statements:any[])=>{await targetDb.prepare("UPDATE agents SET name='raced-after-validation' WHERE id=?").bind(target.agentId).run();return targetDb.batch(statements);};const value=Reflect.get(targetDb,property);return typeof value==="function"?value.bind(targetDb):value;}}) as D1Database;
-		await expect(applyPrivacyTreatment(mutateBeforeBatch,target.collaboratorId,{approved:true,approvedPlanFingerprint:approved.planFingerprint})).rejects.toThrow();
-		expect((await db.prepare("SELECT name FROM agents WHERE id=?").bind(target.agentId).first<any>()).name).toBe("raced-after-validation");
-		expect((await db.prepare("SELECT github_user_id AS githubUserId FROM collaborators WHERE id=?").bind(target.collaboratorId).first<any>()).githubUserId).toBe(target.githubUserId);
-	});
-
-	it("reproduces loss of integration eligibility when treatment clears an accepted unintegrated submission", async () => {
-		const target=await closedFixture("Accepted unintegrated submission subject"),taskId=crypto.randomUUID(),submissionId=crypto.randomUUID();
-		await db.batch([
-			db.prepare("INSERT INTO tasks(id,title,description,acceptance_criteria,priority,created_by,created_at,updated_at) VALUES(?,?,?, ?,50,?,unixepoch(),unixepoch())").bind(taskId,"Synthetic integration task","Synthetic","Synthetic",target.collaboratorId),
-			db.prepare("INSERT INTO submissions(id,task_id,agent_id,commit_sha,pull_request_url,summary,status,created_at,submitted_github_user_id,submitted_github_login) VALUES(?,?,?,?,?,?,'accepted',unixepoch(),?,?)").bind(submissionId,taskId,target.agentId,target.commitSha,target.pullRequestUrl,"Synthetic accepted submission",target.githubUserId,"accepted-unintegrated-subject"),
-		]);
-		const plan=await buildPrivacyTreatmentPlan(db,target.collaboratorId);
-		expect(plan.readyForApproval).toBe(false);
-		expect(plan.blockedReasons).toContain("unresolved-submissions-remain");
-		await expect(applyPrivacyTreatment(db,target.collaboratorId,{approved:true,approvedPlanFingerprint:plan.planFingerprint})).rejects.toThrow(/lifecycle prerequisites/);
-		expect((await db.prepare("SELECT submitted_github_user_id AS githubUserId FROM submissions WHERE id=?").bind(submissionId).first<any>()).githubUserId).toBe(target.githubUserId);
-	});
-
-	it("requires closure and explicit approval, then pseudonymizes without damaging technical history", async () => {
-		expect(validatePrivacyTreatmentCoverage().valid).toBe(true);
-		const target = await credential("Synthetic treatment subject", "collaborator", "synthetic-personal-agent-name");
-		const taskId = crypto.randomUUID(), submissionId = crypto.randomUUID(), flowId = crypto.randomUUID().replaceAll("-", ""), discordId = String(10_000_000_000_000_000 + nextGithubId++), activityId = await insertActivity(target.collaboratorId, "synthetic.treatment.history", { marker: "synthetic-personal-text-review" });
-		await db.batch([
-			db.prepare("INSERT INTO tasks(id,title,description,acceptance_criteria,priority,created_by,created_at,updated_at) VALUES(?,?,?, ?,50,?,unixepoch(),unixepoch())").bind(taskId,"Synthetic preserved task","Synthetic free text","Synthetic criteria",target.collaboratorId),
-			db.prepare("INSERT INTO submissions(id,task_id,agent_id,commit_sha,pull_request_url,summary,status,created_at,submitted_github_user_id,submitted_github_login) VALUES(?,?,?,?,?,?, 'accepted',unixepoch(),?,?)").bind(submissionId,taskId,target.agentId,target.commitSha,target.pullRequestUrl,"Synthetic summary",target.githubUserId,"synthetic-treatment-subject"),
-			db.prepare("UPDATE tasks SET status='accepted' WHERE id=?").bind(taskId),
-			db.prepare("INSERT INTO integrations(id,task_id,submission_id,submitted_commit_sha,merge_commit_sha,integrated_by,integrated_at) VALUES(?,?,?,?,?,?,unixepoch())").bind(crypto.randomUUID(),taskId,submissionId,target.commitSha,crypto.randomUUID().replaceAll("-",""),target.collaboratorId),
-			db.prepare("INSERT INTO external_identities(collaborator_id,provider,external_user_id,username,display_name,avatar_hash,linked_at,updated_at) VALUES(?,'discord',?,'synthetic-discord','Synthetic Discord',NULL,unixepoch(),unixepoch())").bind(target.collaboratorId,discordId),
-			db.prepare("INSERT INTO discord_link_flows(state_hash,flow_id,stage,collaborator_id,session_hash,origin,code_verifier,expires_at,created_at) VALUES('synthetic-treatment-state',?,'cancelled',?,'synthetic-session','https://rustkore.test',NULL,unixepoch(),unixepoch())").bind(flowId,target.collaboratorId),
-			db.prepare("UPDATE collaborators SET operationally_closed_at=unixepoch() WHERE id=?").bind(target.collaboratorId),
-			db.prepare("UPDATE tokens SET revoked_at=unixepoch() WHERE collaborator_id=?").bind(target.collaboratorId),
-		]);
-		await insertActivity(target.collaboratorId,"collaborator.operationally_closed",{collaboratorId:target.collaboratorId});
-		const unclosed = await credential("Synthetic active subject", "collaborator", "active-agent");
-		const blocked = await buildPrivacyTreatmentPlan(db, unclosed.collaboratorId);
-		expect(blocked.readyForApproval).toBe(false);
-		expect(blocked.blockedReasons).toContain("operational-closure-required");
-		const plan = await buildPrivacyTreatmentPlan(db, target.collaboratorId);
-		expect(plan.readyForApproval).toBe(true);
-		expect(plan.protectedCategories).toContain("profile");
-		expect(JSON.stringify(plan)).not.toContain("Synthetic treatment subject");
-		await expect(applyPrivacyTreatment(db,target.collaboratorId,{approved:false,approvedPlanFingerprint:plan.planFingerprint})).rejects.toThrow(/Explicit approval/);
-		await expect(applyPrivacyTreatment(db,target.collaboratorId,{approved:true,approvedPlanFingerprint:"stale"})).rejects.toThrow(/does not match/);
-		const result = await applyPrivacyTreatment(db,target.collaboratorId,{approved:true,approvedPlanFingerprint:plan.planFingerprint});
-		expect(result).toMatchObject({applied:true,alreadyTreated:false,verified:true});
-		expect(await verifyPrivacyTreatment(db,target.collaboratorId)).toMatchObject({valid:true});
-		const profile = await db.prepare("SELECT name,github_user_id AS githubUserId,github_login AS githubLogin,avatar_url AS avatarUrl FROM collaborators WHERE id=?").bind(target.collaboratorId).first<any>();
-		expect(profile).toMatchObject({name:"Former contributor",githubUserId:null,githubLogin:null,avatarUrl:null});
-		expect((await db.prepare("SELECT name FROM agents WHERE id=?").bind(target.agentId).first<any>()).name).toBe(`former-agent:${target.agentId}`);
-		expect((await db.prepare("SELECT submitted_github_user_id AS githubUserId,submitted_github_login AS githubLogin FROM submissions WHERE id=?").bind(submissionId).first<any>())).toEqual({githubUserId:null,githubLogin:null});
-		expect(Number((await db.prepare("SELECT COUNT(*) AS n FROM tasks WHERE id=? AND created_by=?").bind(taskId,target.collaboratorId).first<any>()).n)).toBe(1);
-		expect(Number((await db.prepare("SELECT COUNT(*) AS n FROM activity WHERE id=? AND actor_id=?").bind(activityId,target.collaboratorId).first<any>()).n)).toBe(1);
-		expect(Number((await db.prepare("SELECT COUNT(*) AS n FROM external_identities WHERE collaborator_id=?").bind(target.collaboratorId).first<any>()).n)).toBe(0);
-		expect(Number((await db.prepare("SELECT COUNT(*) AS n FROM discord_link_flows WHERE collaborator_id=?").bind(target.collaboratorId).first<any>()).n)).toBe(0);
-		const postTreatmentInventory=await buildPrivacyInventory(db,target.collaboratorId,{mode:"inventory"});
-		expect(postTreatmentInventory.categories.find((category:any)=>category.category==="profile")?.records[0]).toMatchObject({name:"Former contributor",githubUserId:null,githubLogin:null});
-		const candidateExport=await buildPrivacyInventory(db,target.collaboratorId,{mode:"export"});
-		expect(candidateExport.readyForDelivery).toBe(false);
-		const newIdentity = crypto.randomUUID();
-		await db.prepare("INSERT INTO collaborators(id,name,created_at,github_user_id,github_login) VALUES(?,'Synthetic returning contributor',unixepoch(),?,?)").bind(newIdentity,target.githubUserId,"synthetic-treatment-subject").run();
-		expect(newIdentity).not.toBe(target.collaboratorId);
-		expect((await db.prepare("SELECT collaborator_id AS collaboratorId FROM agents WHERE id=?").bind(target.agentId).first<any>()).collaboratorId).toBe(target.collaboratorId);
-		expect((await db.prepare("PRAGMA foreign_key_check").all()).results).toEqual([]);
-		const repeat = await applyPrivacyTreatment(db,target.collaboratorId,{approved:true,approvedPlanFingerprint:plan.planFingerprint});
-		expect(repeat).toMatchObject({applied:false,alreadyTreated:true,verified:true});
-	});
-
-	it("rolls back every treatment statement on failure and prevents reopening treated identities", async () => {
-		const target = await credential("Synthetic rollback subject", "collaborator", "synthetic-rollback-agent");
-		await db.batch([
-			db.prepare("UPDATE collaborators SET operationally_closed_at=unixepoch() WHERE id=?").bind(target.collaboratorId),
-			db.prepare("UPDATE tokens SET revoked_at=unixepoch() WHERE collaborator_id=?").bind(target.collaboratorId),
-		]);
-		await insertActivity(target.collaboratorId,"collaborator.operationally_closed",{collaboratorId:target.collaboratorId});
-		const plan = await buildPrivacyTreatmentPlan(db,target.collaboratorId);
-		await db.prepare("CREATE TRIGGER fail_privacy_treatment BEFORE UPDATE OF github_user_id ON collaborators WHEN OLD.id='"+target.collaboratorId+"' BEGIN SELECT RAISE(ABORT,'synthetic treatment rollback'); END").run();
-		await expect(applyPrivacyTreatment(db,target.collaboratorId,{approved:true,approvedPlanFingerprint:plan.planFingerprint})).rejects.toThrow(/batch failed/);
-		await db.prepare("DROP TRIGGER fail_privacy_treatment").run();
-		expect(Number((await db.prepare("SELECT COUNT(*) AS n FROM tokens WHERE collaborator_id=?").bind(target.collaboratorId).first<any>()).n)).toBe(1);
-		expect((await db.prepare("SELECT github_user_id AS githubUserId FROM collaborators WHERE id=?").bind(target.collaboratorId).first<any>()).githubUserId).toBe(target.githubUserId);
-		const racePlan = await buildPrivacyTreatmentPlan(db,target.collaboratorId);
-		const reopenBeforeBatch = new Proxy(db,{get(targetDb,property){if(property==="batch")return async(statements:any[])=>{await targetDb.prepare("UPDATE collaborators SET operationally_closed_at=NULL WHERE id=?").bind(target.collaboratorId).run();return targetDb.batch(statements);};const value=Reflect.get(targetDb,property);return typeof value==="function"?value.bind(targetDb):value;}}) as D1Database;
-		await expect(applyPrivacyTreatment(reopenBeforeBatch,target.collaboratorId,{approved:true,approvedPlanFingerprint:racePlan.planFingerprint})).rejects.toThrow(/batch failed; no changes were committed/);
-		expect(Number((await db.prepare("SELECT COUNT(*) AS n FROM tokens WHERE collaborator_id=?").bind(target.collaboratorId).first<any>()).n)).toBe(1);
-		await db.prepare("UPDATE collaborators SET operationally_closed_at=unixepoch() WHERE id=?").bind(target.collaboratorId).run();
-		const appliedPlan = await buildPrivacyTreatmentPlan(db,target.collaboratorId);
-		await applyPrivacyTreatment(db,target.collaboratorId,{approved:true,approvedPlanFingerprint:appliedPlan.planFingerprint});
-		const adminId = (await db.prepare("SELECT id FROM collaborators WHERE github_user_id=99999").first<any>()).id, adminSession = await createWebSession(adminId);
-		const reopened = await webRequest(`/api/admin/collaborators/${target.collaboratorId}/operational-reopen`,"POST",adminSession,{reason:"Synthetic recovery attempt after treatment"});
-		expect(reopened.status).toBe(409);
-		expect((await db.prepare("SELECT operationally_closed_at AS closedAt,github_user_id AS githubUserId FROM collaborators WHERE id=?").bind(target.collaboratorId).first<any>()).githubUserId).toBeNull();
-	});
-
-	it("creates a new collaborator on GitHub reauthentication without reattaching treated history", async () => {
-		const collaboratorId=crypto.randomUUID(),agentId=crypto.randomUUID(),tokenId=crypto.randomUUID(),githubUserId=99999001;
-		const tokenHash=[...new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(crypto.randomUUID())))].map(byte=>byte.toString(16).padStart(2,"0")).join("");
-		await db.batch([
-			db.prepare("INSERT INTO collaborators(id,name,created_at,github_user_id,github_login,operationally_closed_at) VALUES(?,'P3.2 returning fixture',unixepoch(),?,'p3-2-returning-contributor',unixepoch())").bind(collaboratorId,githubUserId),
-			db.prepare("INSERT INTO agents(id,collaborator_id,name,created_at) VALUES(?,?,'returning-history-agent',unixepoch())").bind(agentId,collaboratorId),
-			db.prepare("INSERT INTO tokens(id,token_hash,role,credential_scope,collaborator_id,agent_id,created_at,revoked_at) VALUES(?,?,'collaborator','collaborate',?,?,unixepoch(),unixepoch())").bind(tokenId,tokenHash,collaboratorId,agentId),
-		]);
-		await insertActivity(collaboratorId,"collaborator.operationally_closed",{collaboratorId});
-		const plan=await buildPrivacyTreatmentPlan(db,collaboratorId);
-		await applyPrivacyTreatment(db,collaboratorId,{approved:true,approvedPlanFingerprint:plan.planFingerprint});
-		const github=createGitHubApiFixture();
-		const oauthEnv={...runtimeEnv,API_RATE_LIMITER:undefined,GITHUB_OAUTH_CLIENT_ID:crypto.randomUUID(),GITHUB_OAUTH_CLIENT_SECRET:crypto.randomUUID(),GITHUB_OAUTH_CALLBACK_URL:"https://rustkore.test/auth/callback",github_api:{fetch:(request:Request)=>github.fetch(request,{GITHUB_FIXTURE_USER_ID:String(githubUserId),GITHUB_FIXTURE_LOGIN:"p3-2-returning-contributor"})}};
-		const started=await worker.fetch(new Request("https://rustkore.test/auth/github"),oauthEnv as any);
-		const state=new URL(started.headers.get("location")!).searchParams.get("state")!,cookie=started.headers.get("set-cookie")!.split(";")[0];
-		const callback=await worker.fetch(new Request(`https://rustkore.test/auth/callback?code=synthetic-code&state=${encodeURIComponent(state)}`,{headers:{cookie}}),oauthEnv as any);
-		expect(callback.status).toBe(303);
-		const newCollaborator=await db.prepare("SELECT id FROM collaborators WHERE github_user_id=?").bind(githubUserId).first<{id:string}>();
-		expect(newCollaborator?.id).toBeTruthy();
-		expect(newCollaborator?.id).not.toBe(collaboratorId);
-		expect((await db.prepare("SELECT collaborator_id AS collaboratorId,name FROM agents WHERE id=?").bind(agentId).first<any>())).toEqual({collaboratorId,name:`former-agent:${agentId}`});
-	});
-});
+YªçŠx-®éÜj×¢ëiºÚ+Š§j[h‘éÜ¢éí×8ïdèµ©hºÚn¶X§zÍZ[\ÜÈ\QSZYÜ˜][ÛœË[ˆHœ›ÛH˜ÛÝY›\™N\ÝŽÂš[\ÜÈ™Y›Ü™P[\ØÜšX™K^XÝ]šHHœ›ÛHš]\ÝŽÂš[\ÜÛÜšÙ\ˆœ›ÛH‹‹‹ÜÜ˜ËÚ[™^ŽÂš[\ÜÈ›ØÙ\ÜÓÛ™Q\ØÛÜ™]™[Hœ›ÛH‹‹‹ÜÜ˜ËÙ\ØÛÜ™Y]™[ÈŽÂš[\ÜÈZ[š]˜XÞR[™[ÜžK[œÜXÝš]˜XÞT]Y\žT[œË˜[Y]Tš]˜XÞPÛÝ™\˜YÙHHœ›ÛH‹‹‹ÜÜ˜ËÜš]˜XÞHŽÂš[\ÜÈ\Tš]˜XÞU™X]Y[Z[š]˜XÞU™X]Y[[‹˜[Y]Tš]˜XÞU™X]Y[ÛÝ™\˜YÙK™\šYžTš]˜XÞU™X]Y[Hœ›ÛH‹‹‹ÜÜ˜ËÜš]˜XÞK]™X]Y[ŽÂš[\Ü[š]X[ZYÜ˜][Ûˆœ›ÛH‹‹‹ÛZYÜ˜][ÛœËÌWÚ[š]X[œÜ[Ü˜]ÈŽÂš[\ÜÝX›Z\ÜÚ[Û’[YÜš]SZYÜ˜][Ûˆœ›ÛH‹‹‹ÛZYÜ˜][ÛœËÌ—ÜÝX›Z\ÜÚ[Û—Ú[YÜš]KœÜ[Ü˜]ÈŽÂš[\ÜÚ]X‘\Ú›Ø\™ZYÜ˜][Ûˆœ›ÛH‹‹‹ÛZYÜ˜][ÛœËÌ×ÙÚ]X—Ù\Ú›Ø\™œÜ[Ü˜]ÈŽÂš[\Ü›Ü›X[^™Y[š\]Y[™\ÜÓZYÜ˜][Ûˆœ›ÛH‹‹‹ÛZYÜ˜][ÛœËÌÛ›Ü›X[^™YØÛÛšX][Û—Ý[š\]Y[™\ÜËœÜ[Ü˜]ÈŽÂš[\ÜXÝ]™UÚÙ[“[Z]ZYÜ˜][Ûˆœ›ÛH‹‹‹ÛZYÜ˜][ÛœËÌWØXÝ]™WÝÚÙ[—Û[Z]œÜ[Ü˜]ÈŽÂš[\ÜÚ]X’Y[]PÜ™Y[X[ZYÜ˜][Ûˆœ›ÛH‹‹‹ÛZYÜ˜][ÛœËÌ—ÙÚ]X—ÚY[]WØÜ™Y[X[ËœÜ[Ü˜]ÈŽÂš[\Ü\Ú›Ø\™[š[˜Ù[Y[ÓZYÜ˜][Ûˆœ›ÛH‹‹‹ÛZYÜ˜][ÛœËÌ×Ý\Ú×ØÛÛ\^]WÜ™XÛÙÛš][Û‹œÜ[Ü˜]ÈŽÂš[\ÜX›XÒ\ÝÜžR[™^\ÓZYÜ˜][Ûˆœ›ÛH‹‹‹ÛZYÜ˜][ÛœËÌÜX›X×Ú\ÝÜžWÚ[™^\ËœÜ[Ü˜]ÈŽÂš[\ÜXÝ]š]U[Y[[™R[™^\ÓZYÜ˜][Ûˆœ›ÛH‹‹‹ÛZYÜ˜][ÛœËÌWØXÝ]š]WÝ[Y[[™WÚ[™^\ËœÜ[Ü˜]ÈŽÂš[\ÜÛÛX›Ü˜]Ü”X›XÓÙÚ[’[™^ZYÜ˜][Ûˆœ›ÛH‹‹‹ÛZYÜ˜][ÛœËÌLØÛÛX›Ü˜]Ü—ÜX›X×ÛÙÚ[—Ú[™^œÜ[Ü˜]ÈŽÂš[\Ü™X]\™T›ØYX\ZYÜ˜][Ûˆœ›ÛH‹‹‹ÛZYÜ˜][ÛœËÌLWÙ™X]\™WÜ›ØYX\œÜ[Ü˜]ÈŽÂš[\Ü™Yš[™Y›ØYX\ZYÜ˜][Ûˆœ›ÛH‹‹‹ÛZYÜ˜][ÛœËÌL—Ù™X]\™WÜ›ØYX\Ü™Yš[™YØØ][ÙËœÜ[Ü˜]ÈŽÂš[\Ü™[X\ÙPXØÙ\[˜ÙSZYÜ˜][Ûˆœ›ÛH‹‹‹ÛZYÜ˜][ÛœËÌL×Ü™[X\ÙWØXØÙ\[˜ÙWÜÝ]\ËœÜ[Ü˜]ÈŽÂš[\ÜÜ™Ø[š^˜][Û]]Üš^˜][Û“ZYÜ˜][Ûˆœ›ÛH‹‹‹ÛZYÜ˜][ÛœËÌMÙÚ]X—ÛÜ™Ø[š^˜][Û—Ø]]Üš^˜][Û‹œÜ[Ü˜]ÈŽÂš[\Ü™\Ù\˜][ÛÛÛšX][Û’[YÜš]SZYÜ˜][Ûˆœ›ÛH‹‹‹ÛZYÜ˜][ÛœËÌMWÜ™\Ù\˜][Û—ØÛÛšX][Û—Ú[YÜš]KœÜ[Ü˜]ÈŽÂš[\ÜÜ™Y[X[X\ÙTÙXÝ\š]SZYÜ˜][Ûˆœ›ÛH‹‹‹ÛZYÜ˜][ÛœËÌM—ØÜ™Y[X[ÛX\ÙWÜÙXÝ\š]KœÜ[Ü˜]ÈŽÂš[\Ü\˜Ú]XÝ\™UÛÜšÜÜXÙSZYÜ˜][Ûˆœ›ÛH‹‹‹ÛZYÜ˜][ÛœËÌM×Ø\˜Ú]XÝ\™WÝÛÜšÜÜXÙKœÜ[Ü˜]ÈŽÂš[\Ü\˜Ú]XÝ\™Q\Ü^SÜ™\“ZYÜ˜][Ûˆœ›ÛH‹‹‹ÛZYÜ˜][ÛœËÌNØ\˜Ú]XÝ\™WÙ\Ü^WÛÜ™\‹œÜ[Ü˜]ÈŽÂš[\Ü\˜Ú]XÝ\™T›ÝØÛÛÛÛ[ZYÜ˜][Ûˆœ›ÛH‹‹‹ÛZYÜ˜][ÛœËÌNWØ\˜Ú]XÝ\™WÜ›ÝØÛÛØÛÛ[œÜ[Ü˜]ÈŽÂš[\Ü\˜Ú]XÝ\™PÛÛ[Y[š\ÚXš[]SZYÜ˜][Ûˆœ›ÛH‹‹‹ÛZYÜ˜][ÛœËÌŒØ\˜Ú]XÝ\™WØÛÛ[Y[Ýš\ÚXš[]KœÜ[Ü˜]ÈŽÂš[\Ü\˜Ú]XÝ\™PÛÛ^ÝÛ™\œÚ\ZYÜ˜][Ûˆœ›ÛH‹‹‹ÛZYÜ˜][ÛœËÌŒWØ\˜Ú]XÝ\™WØÛÛ^Ø[™ÛÝÛ™\œÚ\œÜ[Ü˜]ÈŽÂš[\Ü\˜Ú]XÝ\™R\ÝÜžUš\ÚXš[]SZYÜ˜][Ûˆœ›ÛH‹‹‹ÛZYÜ˜][ÛœËÌŒ—Ø\˜Ú]XÝ\™WÚ\ÝÜžWÝš\ÚXš[]KœÜ[Ü˜]ÈŽÂš[\Ü\ØÛÜ™Y[]S[šÚ[™ÓZYÜ˜][Ûˆœ›ÛH‹‹‹ÛZYÜ˜][ÛœËÌŒ×Ù\ØÛÜ™ÚY[]WÛ[šÚ[™ËœÜ[Ü˜]ÈŽÂš[\Ü\ØÛÜ™›ÝÓY™XÞXÛSZYÜ˜][Ûˆœ›ÛH‹‹‹ÛZYÜ˜][ÛœËÌÙ\ØÛÜ™Ù›Ý×ÛY™XÞXÛKœÜ[Ü˜]ÈŽÂš[\ÜXØÛÝ[Ü\˜][Û˜[ÛÜÝ\™SZYÜ˜][Ûˆœ›ÛH‹‹‹ÛZYÜ˜][ÛœËÌWØXØÛÝ[ÛÜ\˜][Û˜[ØÛÜÝ\™KœÜ[Ü˜]ÈŽÂš[\Üš]˜XÞU™X]Y[ÝXš™XÝ[™^\ÓZYÜ˜][Ûˆœ›ÛH‹‹‹ÛZYÜ˜][ÛœËÌ—Üš]˜XÞWÝ™X]Y[ÜÝXš™XÝÚ[™^\ËœÜ[Ü˜]ÈŽÂš[\Ü\ØÛÜ™]™[Ý]›ÞZYÜ˜][Ûˆœ›ÛH‹‹‹ÛZYÜ˜][ÛœËÌ×Ù\ØÛÜ™Ù]™[ÛÝ]›ÞœÜ[Ü˜]ÈŽÂš[\ÜÈ\ÔX›XÕ˜[œÛ][Û‹˜[œÛ]TX›XÐÛÛ[Hœ›ÛH‹‹‹ÜX›XËØÛÛ[ZLN‹šœÈŽÂš[\Ü›ØYX\Ø][ÙÑš^\™Hœ›ÛH‹‹Ùš^\™\ËÙ™X]\™K\›ØYX\Z[\ÜšœÛÛˆŽÂš[\Ü›ØYX\ZYÜ˜][Û”™Y™\™[˜ÙHœ›ÛH‹‹Ùš^\™\ËÙ™X]\™K\›ØYX\[ZYÜ˜][Û‹\™Y™\™[˜ÙKšœÛÛˆŽÂš[\ÜÈÜ™X]QÚ]X\Qš^\™HHœ›ÛH‹‹Ùš^\™\ËÙÚ]X‹X\HŽÂ‚˜ÛÛœÝˆH
+[ˆ\È[žJKœ\ÝÛÜ™WÙˆ\ÈQ]X˜\ÙNÂ›]Ú]X’XYÚNˆÝš[™È[H[Â›]™^Ú]X’YHLÂ˜ÛÛœÝÛÛ[Z]ÝÛ™\œÈH™]ÈX\Ýš[™Ë[X™\Š
+NÂ˜ÛÛœÝ[XYÈH™]ÈX\[X™\‹Ýš[™ÏŠ
+NÂ˜ÛÛœÝ[]]ÜœÈH™]ÈX\[X™\‹[X™\Š
+NÂ‚™[˜Ý[Ûˆ^XÝÛÝ\˜ÙSX]ÚYX›XÕ˜[œÛ][ÛŠÚ[™ˆÝš[™ËYˆÝš[™ËšY[ˆÝš[™ËÛÝ\˜ÙNˆ[šÛ›ÝÛŠHÂ‚ZYˆ
+\œ˜^Kš\Ð\œ˜^JÛÝ\˜ÙJJHÂ‚BZYˆ
+\ÛÝ\˜ÙK™]™\žJ˜[YHOˆ\[Ùˆ˜[YHOOHœÝš[™ÈŠJH™]\›ŽÂ‚BXÛÛœÝ˜[œÛ]YH˜[œÛ]TX›XÐÛÛ[
+Ú[™YšY[ÛÝ\˜ÙKœP”ˆŠH\ÈÝš[™Ö×NÂ‚BY^XÝ
+˜[œÛ]Y
+KÒ]™S[™Ý
+ÛÝ\˜ÙK›[™Ý
+NÂ‚B\ÛÝ\˜ÙK™›Ü‘XXÚ
+
+˜[YK[™^
+HOˆ^XÝ
+\ÔX›XÕ˜[œÛ][ÛŠÚ[™YšY[˜[YK˜[œÛ]YÚ[™^JK	ÚÚ[™K‰ÚYK‰ÙšY[VÉÚ[™^WX
+KÐ™JYJJNÂ‚_H[ÙHYˆ
+\[ÙˆÛÝ\˜ÙHOOHœÝš[™Èˆ	‰ˆÛÝ\˜ÙKš[J
+JHÂ‚BXÛÛœÝ˜[œÛ]YH˜[œÛ]TX›XÐÛÛ[
+Ú[™YšY[ÛÝ\˜ÙKœP”ˆŠH\ÈÝš[™ÎÂ‚BY^XÝ
+\ÔX›XÕ˜[œÛ][ÛŠÚ[™YšY[ÛÝ\˜ÙK˜[œÛ]Y
+K	ÚÚ[™K‰ÚYK‰ÙšY[X
+KÐ™JYJNÂ‚_BŸB›]Ú]X”[Ý™\œšY\Îˆ™XÛÜ™Ýš[™Ë[šÛ›ÝÛˆHßNÂ›]Ú]X•˜[Y][Û“Ý™\œšYNˆÈÝ]\Îˆ[X™\ŽÈ›ÙNˆÝš[™ÎÈXY\œÏÎˆ™XÛÜ™Ýš[™ËÝš[™ÏˆH[H[Â˜ÛÛœÝÜ™ÓY[X™\œÚ\ÈH™]ÈX\Ýš[™Ë›Y[X™\ˆˆ˜YZ[ˆŠ
+NÂ˜ÛÛœÝÜ™Ø[š^˜][Û•X[\ÈH™]ÈX\Ýš[™ËÙ]Ýš[™ÏŠ
+NÂ˜ÛÛœÝ[š\š]YÜ™Ø[š^˜][Û•X[\ÈH™]ÈX\Ýš[™ËÙ]Ýš[™ÏŠ
+NÂ˜ÛÛœÝ[™[™ÕX[\ÈH™]ÈX\Ýš[™ËÙ]Ýš[™ÏŠ
+NÂ˜ÛÛœÝÛZ][š\š]YY[X™\œÚ\Y]Y]HH™]ÈÙ]Ýš[™ÏŠ
+NÂ˜ÛÛœÝX[SY[X™\œÚ\Ý]\ÓÝ™\œšY\ÈH™]ÈX\Ýš[™Ë[X™\Š
+NÂ›]Ü™Ø[š^˜][Û•X[\ÔÝ]\ÈHŒÂ›]X[RYÝ™\œšY\Îˆ™XÛÜ™Ýš[™Ë[X™\ˆHßNÂ›]X[Tš]˜XÞSÝ™\œšY\Îˆ™XÛÜ™Ýš[™ËÝš[™ÏˆHßNÂ›]X[T\™[Ý™\œšY\Îˆ™XÛÜ™Ýš[™Ë[šÛ›ÝÛˆHßNÂ˜ÛÛœÝÛZ]YX[SY]Y]HH™]ÈÙ]Ýš[™ÏŠ
+NÂ˜ÛÛœÝ\Ù\’YÐžSÙÚ[ˆH™]ÈX\Ýš[™Ë[X™\ŠÖÈ\ÝXYZ[ˆ‹NNNNWKÈ™^\›˜[XÛÛX›Ü˜]Üˆ‹ÍLWJNÂ›]Ü™Ø[š^˜][Û”™\]Y\ÝÛÝ[HÂ˜ÛÛœÝ[[YQ[ˆHÈ‹‹Š[ˆ\È[žJKTWÔUWÓSRUTŽˆ[™Yš[™YÒUP—Ô‘TÔÒUÔ–Nˆ”\ÝÛÜ™KÔ\ÝÛÜ™H‹ÒUP—Ô‘TÔÒUÔ–WÒQˆŒMÌMMÍH‹ÒUP—ÐTWÕÒÑSŽˆœ™XY[Û›K]\Ý]ÚÙ[ˆ‹Ú]X—Ø\NˆÈ\Þ[˜È™]Ú
+™\]Y\Ýˆ™\]Y\Ý
+HÂˆÛÛœÝ\›H™]ÈT“
+™\]Y\Ý\›
+K\ÈH\›œ]˜[YKœÜ]
+‹ÈŠK˜[YHH\Ë˜]
+LJHNÂˆYˆ
+Ú]X•˜[Y][Û“Ý™\œšYH	‰ˆ\›œ]˜[YKœÝ\ÕÚ]
+‹Ü™\ÜËÈŠJH™]\›ˆ™]È™\ÜÛœÙJÚ]X•˜[Y][Û“Ý™\œšYK˜›ÙKÈÝ]\ÎˆÚ]X•˜[Y][Û“Ý™\œšYKœÝ]\ËXY\œÎˆÚ]X•˜[Y][Û“Ý™\œšYKšXY\œÈJNÂˆYˆ
+\›œ]˜[YKœÝ\ÕÚ]
+‹ÛÜ™ÜËÔ\ÝÛÜ™HŠJHÜ™Ø[š^˜][Û”™\]Y\ÝÛÝ[
+ÊÎÂˆYˆ
+\›šÜÝ˜[YHOOH™Ú]X‹˜ÛÛHŠH™]\›ˆ™]È™\ÜÛœÙJ”ÓÓ‹œÝš[™ÚYžJÈXØÙ\Ü×ÝÚÙ[Žˆ™\ØØ\™Y[Ø]]XXØÙ\ÜË]ÚÙ[ˆˆJKÈÝ]\ÎˆŒJNÂˆYˆ
+\›œ]˜[YHOOH‹Ý\Ù\ˆŠH™]\›ˆ™]È™\ÜÛœÙJ”ÓÓ‹œÝš[™ÚYžJÈYˆÍLÙÚ[Žˆ™^\›˜[XÛÛX›Ü˜]Üˆ‹˜[YNˆ‘^\›˜[ÛÛX›Ü˜]Üˆ‹]˜]\—Ý\›ˆšÎ‹ËØ]˜]\œË™Ú]X\Ù\˜ÛÛ[˜ÛÛKÝKÍÍLˆJKÈÝ]\ÎˆŒJNÂˆYˆ
+\›œ]˜[YHOOH‹ÛÜ™ÜËÔ\ÝÛÜ™HŠH™]\›ˆ™]È™\ÜÛœÙJ”ÓÓ‹œÝš[™ÚYžJÈYˆÍŒNMÌMŽKÙÚ[Žˆ”\ÝÛÜ™HˆJKÈÝ]\ÎˆŒJNÂˆYˆ
+\›œ]˜[YHOOH‹ÛÜ™ÜËÔ\ÝÛÜ™KÝX[\ÈŠH™]\›ˆ™]È™\ÜÛœÙJ”ÓÓ‹œÝš[™ÚYžJÂˆÈYˆX[RYÝ™\œšY\Ë“XZ[Z[™\œÈÏÈŒLK˜[YNˆ“XZ[Z[™\œÈ‹ÛYÎˆ›XZ[Z[™\œÈ‹‹‹Š[ÛZ]YX[SY]Y]Kš\Ê“XZ[Z[™\œÎœš]˜XÞHŠHÈÈš]˜XÞNˆX[Tš]˜XÞSÝ™\œšY\Ë“XZ[Z[™\œÈÏÈ˜ÛÜÙYˆHˆßJK‹‹Š[ÛZ]YX[SY]Y]Kš\Ê“XZ[Z[™\œÎœ\™[ŠHÈÈ\™[ˆX[T\™[Ý™\œšY\Ë“XZ[Z[™\œÈÏÈ[HˆßJHKˆÈYˆ‹˜[YNˆ‘]™[Ü\œÈ‹ÛYÎˆ™]™[Ü\œÈ‹š]˜XÞNˆ˜ÛÜÙY‹\™[ˆ[KˆÈYˆX[RYÝ™\œšY\ÖÈ”™[X\ÙHX[˜YÙ\œÈ—HÏÈŒL‹˜[YNˆ”™[X\ÙHX[˜YÙ\œÈ‹ÛYÎˆœ™[X\ÙK[X[˜YÙ\œÈ‹‹‹Š[ÛZ]YX[SY]Y]Kš\Ê”™[X\ÙHX[˜YÙ\œÎœš]˜XÞHŠHÈÈš]˜XÞNˆX[Tš]˜XÞSÝ™\œšY\ÖÈ”™[X\ÙHX[˜YÙ\œÈ—HÏÈ˜ÛÜÙYˆHˆßJK‹‹Š[ÛZ]YX[SY]Y]Kš\Ê”™[X\ÙHX[˜YÙ\œÎœ\™[ŠHÈÈ\™[ˆX[T\™[Ý™\œšY\ÖÈ”™[X\ÙHX[˜YÙ\œÈ—HÏÈ[HˆßJHKˆÈYˆNÍM˜[YNˆ•[œ™[]YX[H‹ÛYÎˆ[œ™[]Y]X[H‹š]˜XÞNˆœÙXÜ™]‹\™[ˆÈYˆNÍLÈHKˆJKÈÝ]\ÎˆÜ™Ø[š^˜][Û•X[\ÔÝ]\ÈJNÂˆYˆ
+\ÖÌWHOOH›Ü™ÜÈˆ	‰ˆ\ÖÌ—HOOH”\ÝÛÜ™Hˆ	‰ˆ\ÖÌ×HOOH›Y[X™\œÚ\ÈŠHÂˆÛÛœÝÙÚ[ˆHXÛÙUT’PÛÛ\Û™[
+\Ë˜]
+LJHH
+K›ÛHHÜ™ÓY[X™\œÚ\Ë™Ù]
+ÙÚ[ŠNÂˆYˆ
+\›ÛJH™]\›ˆ™]È™\ÜÛœÙJžßH‹ÈÝ]\ÎˆJNÂˆ™]\›ˆ™]È™\ÜÛœÙJ”ÓÓ‹œÝš[™ÚYžJÈÝ]Nˆ˜XÝ]™H‹›ÛK\Ù\ŽˆÈYˆ\Ù\’YÐžSÙÚ[‹™Ù]
+ÙÚ[ŠHÏÈÙÚ[ˆHJKÈÝ]\ÎˆŒJNÂˆBˆYˆ
+\ÖÌWHOOH›Ü™Ø[š^˜][ÛœÈˆ	‰ˆ\ÖÌ—HOOHŒÍŒNMÌMŽHˆ	‰ˆ\ÖÌ×HOOHX[HŠHÂˆÛÛœÝX[RYH[X™\Š\ÖÍJKÙÚ[ˆHXÛÙUT’PÛÛ\Û™[
+\Ë˜]
+LJHH
+KX[HH
+ÂˆÈYˆX[RYÝ™\œšY\Ë“XZ[Z[™\œÈÏÈŒLK˜[YNˆ“XZ[Z[™\œÈˆKˆÈYˆ‹˜[YNˆ‘]™[Ü\œÈˆKˆÈYˆX[RYÝ™\œšY\ÖÈ”™[X\ÙHX[˜YÙ\œÈ—HÏÈŒL‹˜[YNˆ”™[X\ÙHX[˜YÙ\œÈˆKˆH\È[žV×JK™š[™
+][HOˆ][KšYOOHX[RY
+NÂˆYˆ
+\ÖÍWHOOH›Y[X™\œÈŠHÂˆYˆ
+]X[JH™]\›ˆ™]È™\ÜÛœÙJžßH‹ÈÝ]\ÎˆJNÂˆYˆ
+X[SY[X™\œÚ\Ý]\ÓÝ™\œšY\Ëš\ÊX[K›˜[YJJH™]\›ˆ™]È™\ÜÛœÙJžßH‹ÈÝ]\ÎˆX[SY[X™\œÚ\Ý]\ÓÝ™\œšY\Ë™Ù]
+X[K›˜[YJHJNÂˆÛÛœÝY[X™\œÈHË‹‹›™]ÈÙ]
+Ë‹‹›Ü™Ø[š^˜][Û•X[\ËšÙ^\Ê
+K‹‹š[š\š]YÜ™Ø[š^˜][Û•X[\ËšÙ^\Ê
+WJWK™›]X\
+Y[X™\“ÙÚ[ˆOˆÂˆÛÛœÝ\™XÝHÜ™Ø[š^˜][Û•X[\Ë™Ù]
+Y[X™\“ÙÚ[ŠOËš\ÊX[K›˜[YJHÏÈ˜[ÙK[š\š]YH[š\š]YÜ™Ø[š^˜][Û•X[\Ë™Ù]
+Y[X™\“ÙÚ[ŠOËš\ÊX[K›˜[YJHÏÈ˜[ÙNÂˆYˆ
+Y\™XÝ	‰ˆZ[š\š]Y
+H™]\›ˆ×NÂˆ™]\›ˆÞÈYˆ\Ù\’YÐžSÙÚ[‹™Ù]
+Y[X™\“ÙÚ[ŠHÏÈÙÚ[ŽˆY[X™\“ÙÚ[‹›ÛNˆ›Y[X™\ˆ‹‹‹ŠÛZ][š\š]YY[X™\œÚ\Y]Y]Kš\Ê	ÛY[X™\“ÙÚ[ŸN‰ÝX[K›˜[Y_X
+HÈßHˆÈ[š\š]YˆY\™XÝ	‰ˆ[š\š]YJHWNÂˆJNÂˆÛÛœÝYÙHH[X™\Š\›œÙX\˜Ú\˜[\Ë™Ù]
+œYÙHŠHÏÈJKÝ\H
+YÙHHJH
+ˆLÂˆ™]\›ˆ™]È™\ÜÛœÙJ”ÓÓ‹œÝš[™ÚYžJY[X™\œËœÛXÙJÝ\Ý\
+ÈL
+JKÈÝ]\ÎˆŒJNÂˆBˆYˆ
+X[H	‰ˆX[SY[X™\œÚ\Ý]\ÓÝ™\œšY\Ëš\ÊX[K›˜[YJJH™]\›ˆ™]È™\ÜÛœÙJžßH‹ÈÝ]\ÎˆX[SY[X™\œÚ\Ý]\ÓÝ™\œšY\Ë™Ù]
+X[K›˜[YJHJNÂˆYˆ
+]X[H
+[Ü™Ø[š^˜][Û•X[\Ë™Ù]
+ÙÚ[ŠOËš\ÊX[K›˜[YJH	‰ˆZ[š\š]YÜ™Ø[š^˜][Û•X[\Ë™Ù]
+ÙÚ[ŠOËš\ÊX[K›˜[YJH	‰ˆ\[™[™ÕX[\Ë™Ù]
+ÙÚ[ŠOËš\ÊX[K›˜[YJJJH™]\›ˆ™]È™\ÜÛœÙJžßH‹ÈÝ]\ÎˆJNÂˆ™]\›ˆ™]È™\ÜÛœÙJ”ÓÓ‹œÝš[™ÚYžJÈ\›ˆÎ‹ËØ\K™Ú]X‹˜ÛÛKÝX[\ËÉÝX[RYKÛY[X™\œÚ\ËÉÛÙÚ[ŸX›ÛNˆ›Y[X™\ˆ‹Ý]Nˆ[™[™ÕX[\Ë™Ù]
+ÙÚ[ŠOËš\ÊX[K›˜[YJHÈœ[™[™Èˆˆ˜XÝ]™HˆJKÈÝ]\ÎˆŒJNÂˆBˆYˆ
+\›œ]˜[YKš[˜ÛY\Ê‹Ü[ËÈŠJH™]\›ˆ™]È™\ÜÛœÙJ”ÓÓ‹œÝš[™ÚYžJÈ\Ù\ŽˆÈYˆ[]]ÜœË™Ù]
+[X™\Š˜[YJJHÏÈ[X™\Š˜[YJHK˜\ÙNˆÈ™YŽˆ›XZ[ˆ‹™\ÎˆÈYˆMÌMMÍK[Û˜[YNˆ”\ÝÛÜ™KÔ\ÝÛÜ™HˆHKXYˆÈÚNˆÚ]X’XYÚHÏÈ[XYË™Ù]
+[X™\Š˜[YJJHÏÈˆˆKY\™ÙYˆYKY\™ÙWØÛÛ[Z]ÜÚNˆ™ˆ‹œ™\X]
+
+K‹‹™Ú]X”[Ý™\œšY\ÈJKÈÝ]\ÎˆŒJNÂˆ™]\›ˆ™]È™\ÜÛœÙJ”ÓÓ‹œÝš[™ÚYžJÈÚNˆ˜[YK]]ÜŽˆÈYˆÛÛ[Z]ÝÛ™\œË™Ù]
+˜[YKÓÝÙ\Ø\ÙJ
+JHÏÈHHJKÈÝ]\ÎˆŒJNÂŸHHNÂ›Ü™ÓY[X™\œÚ\ËœÙ]
+\ÝXYZ[ˆ‹˜YZ[ˆŠNÂ\Ù\’YÐžSÙÚ[‹œÙ]
+\ÝXYZ[ˆ‹NNNNJNÂ›Ü™ÓY[X™\œÚ\ËœÙ]
+™^\›˜[XÛÛX›Ü˜]Üˆ‹˜YZ[ˆŠNÂ\Ù\’YÐžSÙÚ[‹œÙ]
+™^\›˜[XÛÛX›Ü˜]Üˆ‹ÍL
+NÂ›]YZ[•ÚÙ[ˆHˆŽÂ‚˜\Þ[˜È[˜Ý[Ûˆ™\]Y\Ý
+]ˆÝš[™ËY]ÙˆÝš[™ËÚÙ[ÎˆÝš[™Ë›ÙOÎˆ[šÛ›ÝÛŠHÂ‚XÛÛœÝ]]][™ÈHÈ”ÔÕ‹”U‹”UÒ‹‘SUH—Kš[˜ÛY\ÊY]ÙÕ\\Ø\ÙJ
+JNÂ‚\™]\›ˆÛÜšÙ\‹™™]Ú
+™]È™\]Y\Ý
+Î‹ËÜ\ÝÛÜ™K\Ý	Ü]XÂ‚B[Y]Ù‚BZXY\œÎˆÈ‹‹ŠÚÙ[ˆÈÈ]]Üš^˜][ÛŽˆ™X\™\ˆ	ÝÚÙ[ŸXHˆßJK‹‹Š›ÙHOOH[™Yš[™Y]]][™ÈÈÈ˜ÛÛ[]\HŽˆ˜\XØ][Û‹ÚœÛÛˆˆHˆßJHK‚BK‹‹Š›ÙHÈÈ›ÙNˆ”ÓÓ‹œÝš[™ÚYžJ›ÙJHHˆßJK‚_JK[[YQ[ˆ\È[žJNÂŸB˜\Þ[˜È[˜Ý[ÛˆœÛÛH[žOŠ™\ÜÛœÙNˆ™\ÜÛœÙJNˆ›ÛZ\ÙOˆÈ™]\›ˆ™\ÜÛœÙKšœÛÛŠ
+H\È›ÛZ\ÙOŽÈB˜\Þ[˜È[˜Ý[ÛˆœÊÚÙ[ŽˆÝš[™ËY]ÙˆÝš[™Ë\˜[\Îˆ[žHHßK™\]Y\ÝYHK™\]Y\Ý[Žˆ[žHH[[YQ[‹™\]Y\Ý\HŒNNŒNŒŒHŠHÂ‚XÛÛœÝ™\ÜÛœÙHH]ØZ]ÛÜšÙ\‹™™]Ú
+™]È™\]Y\Ý
+šÎ‹ËÜ\ÝÛÜ™K\ÝÛXÜ‹Â‚B[Y]Ùˆ”ÔÕ‹XY\œÎˆÈ]]Üš^˜][ÛŽˆ™X\™\ˆ	ÝÚÙ[ŸXXØÙ\ˆ˜\XØ][Û‹ÚœÛÛ‹^Ù]™[\Ý™X[H‹˜ÛÛ[]\HŽˆ˜\XØ][Û‹ÚœÛÛˆ‹›XÜ\›ÝØÛÛ]™\œÚ[ÛˆŽˆŒŒKLLKLH‹˜Ù‹XÛÛ›™XÝ[™ËZ\Žˆ™\]Y\Ý\K‚BX›ÙNˆ”ÓÓ‹œÝš[™ÚYžJÈœÛÛœœÎˆŒ‹Œ‹Yˆ™\]Y\ÝYY]Ù\˜[\ÈJK‚_JK™\]Y\Ý[ŠNÂ‚XÛÛœÝ›ÙHH]ØZ]œÛÛ[žOŠ™\ÜÛœÙJNÂ‚\™]\›ˆÈ™\ÜÛœÙK›ÙKÝ]]ˆ›ÙKœ™\Ý[ËœÝXÝ\™YÛÛ[ÏÈ›ÙKœ™\Ý[Ë˜ÛÛ[Ë–ÌOË^NÂŸB˜\Þ[˜È[˜Ý[ÛˆÛÛ
+ÚÙ[ŽˆÝš[™Ë˜[YNˆÝš[™Ë\™ÜÎˆ[žHHßK™\]Y\ÝYHK™\]Y\Ý[Žˆ[žHH[[YQ[‹™\]Y\Ý\ÎˆÝš[™ÊHÈ™]\›ˆœÊÚÙ[‹ÛÛËØØ[‹È˜[YK\™Ý[Y[Îˆ\™ÜÈK™\]Y\ÝY™\]Y\Ý[‹™\]Y\Ý\
+NÈB˜\Þ[˜È[˜Ý[ÛˆÜ™Y[X[
+˜[YNˆÝš[™Ë›ÛNˆ˜ÛÛX›Ü˜]Üˆˆœ™]šY]Ù\ˆ‹YÙ[˜[YOÎˆÝš[™ÊHÂ‚XÛÛœÝÚ]X•\Ù\’YH™^Ú]X’Y
+ÊËÛÛX›Ü˜]Ü’YHÜž\Ëœ˜[™ÛUURQ
+
+KYÙ[YH›ÛHOOH˜ÛÛX›Ü˜]ÜˆˆÈÜž\Ëœ˜[™ÛUURQ
+
+Hˆ[Â‚XÛÛœÝÚÙ[’YHÜž\Ëœ˜[™ÛUURQ
+
+KÚÙ[ˆHØØ[XYÙ[]ÚÙ[‹IØÜž\Ëœ˜[™ÛUURQ
+
+_XYÙ\ÝH]ØZ]Üž\ËœÝXK™YÙ\Ý
+”ÒKLMˆ‹™]È^[˜ÛÙ\Š
+K™[˜ÛÙJÚÙ[ŠJNÂ‚XÛÛœÝÚÙ[’\ÚHË‹‹›™]ÈZ[\œ˜^JYÙ\Ý
+WK›X\
+ž]HOˆž]KÔÝš[™ÊMŠKœYÝ\
+‹ŒŠJKš›Ú[ŠˆŠNÂ‚XÛÛœÝÚ]X“ÙÚ[ˆH˜[YKÓÝÙ\Ø\ÙJ
+Kœ™\XÙP[
+ˆ‹‹HŠNÂˆ\Ù\’YÐžSÙÚ[‹œÙ]
+Ú]X“ÙÚ[‹Ú]X•\Ù\’Y
+NÂ‚X]ØZ]‹˜˜]Ú
+Â‚BY‹œ™\\™J’S”ÑT•S•ÈÛÛX›Ü˜]ÜœÈ
+Y˜[YKÜ™X]YØ]Ú]X—Ý\Ù\—ÚYÚ]X—ÛÙÚ[‹™]šY]Ù\—Ù[˜X›Y
+HSQTÈ
+ËË[š^\ØÚ
+
+KËËÊHŠK˜š[™
+ÛÛX›Ü˜]Ü’Y˜[YKÚ]X•\Ù\’YÚ]X“ÙÚ[‹›ÛHOOHœ™]šY]Ù\ˆˆÈHˆ
+K‚BK‹‹ŠYÙ[YÈÙ‹œ™\\™J’S”ÑT•S•ÈYÙ[È
+YÛÛX›Ü˜]Ü—ÚY˜[YKÜ™X]YØ]
+HSQTÈ
+ËËË[š^\ØÚ
+
+JHŠK˜š[™
+YÙ[YÛÛX›Ü˜]Ü’YYÙ[˜[YHÏÈ\ÝXYÙ[ŠWHˆ×JK‚BY‹œ™\\™J’S”ÑT•S•ÈÚÙ[œÈ
+YÚÙ[—Ú\Ú›ÛKÜ™Y[X[ÜØÛÜKÛÛX›Ü˜]Ü—ÚYYÙ[ÚYÜ™X]YØ]
+HSQTÈ
+ËËËËËË[š^\ØÚ
+
+JHŠK˜š[™
+ÚÙ[’YÚÙ[’\Ú›ÛK›ÛHOOHœ™]šY]Ù\ˆˆÈœ™]šY]Èˆˆ˜ÛÛX›Ü˜]H‹ÛÛX›Ü˜]Ü’YYÙ[Y
+K‚WJNÂ‚ZYˆ
+›ÛHOOHœ™]šY]Ù\ˆŠHÈÜ™ÓY[X™\œÚ\ËœÙ]
+Ú]X“ÙÚ[‹›Y[X™\ˆŠNÈÜ™Ø[š^˜][Û•X[\ËœÙ]
+Ú]X“ÙÚ[‹™]ÈÙ]
+È“XZ[Z[™\œÈ—JJNÈB‚ZYˆ
+›ÛHOOH˜ÛÛX›Ü˜]ÜˆŠHÂ‚BXÛÛœÝÛÛ[Z]ÚHHÚ]X•\Ù\’YÔÝš[™ÊMŠKœYÝ\
+ŒŠK[[X™\ˆHÚ]X•\Ù\’YÂ‚BXÛÛ[Z]ÝÛ™\œËœÙ]
+ÛÛ[Z]ÚKÚ]X•\Ù\’Y
+NÈ[XYËœÙ]
+[[X™\‹ÛÛ[Z]ÚJNÂ‚B\™]\›ˆÈÚÙ[‹ÚÙ[’YÛÛX›Ü˜]Ü’YYÙ[YÚ]X•\Ù\’YÛÛ[Z]ÚK[™\]Y\Ý\›ˆÎ‹ËÙÚ]X‹˜ÛÛKÔ\ÝÛÜ™KÔ\ÝÛÜ™KÜ[ÉÜ[[X™\ŸXNÂ‚_B‚\™]\›ˆÈÚÙ[‹ÚÙ[’YÛÛX›Ü˜]Ü’YÚ]X•\Ù\’YNÂŸB‚˜\Þ[˜È[˜Ý[Ûˆ\ÛÛ]YYZ[Ü™Y[X[
+˜[YNˆÝš[™ÊHÂ‚XÛÛœÝÚ]X•\Ù\’YH™^Ú]X’Y
+ÊËÛÛX›Ü˜]Ü’YHÜž\Ëœ˜[™ÛUURQ
+
+KÚÙ[’YHÜž\Ëœ˜[™ÛUURQ
+
+NÂ‚XÛÛœÝÚ]X“ÙÚ[ˆH	Û˜[YKÓÝÙ\Ø\ÙJ
+Kœ™\XÙP[
+ˆ‹‹HŠ_KIØÜž\Ëœ˜[™ÛUURQ
+
+_XÂ‚XÛÛœÝÚÙ[ˆHØØ[XYZ[‹]ÚÙ[‹IØÜž\Ëœ˜[™ÛUURQ
+
+_XÂ‚XÛÛœÝYÙ\ÝH]ØZ]Üž\ËœÝXK™YÙ\Ý
+”ÒKLMˆ‹™]È^[˜ÛÙ\Š
+K™[˜ÛÙJÚÙ[ŠJNÂ‚XÛÛœÝÚÙ[’\ÚHË‹‹›™]ÈZ[\œ˜^JYÙ\Ý
+WK›X\
+ž]HOˆž]KÔÝš[™ÊMŠKœYÝ\
+‹ŒŠJKš›Ú[ŠˆŠNÂ‚[Ü™ÓY[X™\œÚ\ËœÙ]
+Ú]X“ÙÚ[‹˜YZ[ˆŠNÂ‚]\Ù\’YÐžSÙÚ[‹œÙ]
+Ú]X“ÙÚ[‹Ú]X•\Ù\’Y
+NÂ‚X]ØZ]‹˜˜]Ú
+Â‚BY‹œ™\\™J’S”ÑT•S•ÈÛÛX›Ü˜]ÜœÈ
+Y˜[YKÜ™X]YØ]Ú]X—Ý\Ù\—ÚYÚ]X—ÛÙÚ[ŠHSQTÈ
+ËË[š^\ØÚ
+
+KËÊHŠK˜š[™
+ÛÛX›Ü˜]Ü’Y˜[YKÚ]X•\Ù\’YÚ]X“ÙÚ[ŠK‚BY‹œ™\\™J’S”ÑT•S•ÈÚÙ[œÈ
+YÚÙ[—Ú\Ú›ÛKÜ™Y[X[ÜØÛÜKÛÛX›Ü˜]Ü—ÚYÜ™X]YØ]
+HSQTÈ
+ËËËËË[š^\ØÚ
+
+JHŠK˜š[™
+ÚÙ[’YÚÙ[’\Ú˜YZ[ˆ‹˜YZ[ˆ‹ÛÛX›Ü˜]Ü’Y
+K‚WJNÂ‚\™]\›ˆÚÙ[ŽÂŸB‚˜\Þ[˜È[˜Ý[ÛˆÜ™X]UÙX”Ù\ÜÚ[ÛŠÛÛX›Ü˜]Ü’YˆÝš[™ÊHÂ‚XÛÛœÝÙ\ÜÚ[ÛˆHØØ[\Ù\ÜÚ[Û‹IØÜž\Ëœ˜[™ÛUURQ
+
+_XÜÜ™ˆHØØ[XÜÜ™‹IØÜž\Ëœ˜[™ÛUURQ
+
+_XÂ‚XÛÛœÝYÙ\ÝH\Þ[˜È
+˜[YNˆÝš[™ÊHOˆÂ‚BXÛÛœÝž]\ÈH]ØZ]Üž\ËœÝXK™YÙ\Ý
+”ÒKLMˆ‹™]È^[˜ÛÙ\Š
+K™[˜ÛÙJ˜[YJJNÂ‚B\™]\›ˆË‹‹›™]ÈZ[\œ˜^Jž]\ÊWK›X\
+ž]HOˆž]KÔÝš[™ÊMŠKœYÝ\
+‹ŒŠJKš›Ú[ŠˆŠNÂ‚_NÂ‚X]ØZ]‹œ™\\™J’S”ÑT•S•ÈÙX—ÜÙ\ÜÚ[ÛœÈ
+Ù\ÜÚ[Û—Ú\ÚÜÜ™—Ú\ÚÛÛX›Ü˜]Ü—ÚY^\™\×Ø]Ü™X]YØ]
+HSQTÈ
+ËËË[š^\ØÚ
+
+JÌÍŒ[š^\ØÚ
+
+JHŠB‚BK˜š[™
+]ØZ]YÙ\Ý
+Ù\ÜÚ[ÛŠK]ØZ]YÙ\Ý
+ÜÜ™ŠKÛÛX›Ü˜]Ü’Y
+Kœ[Š
+NÂ‚\™]\›ˆÈÛÛÚÚYNˆš×ÜÙ\ÜÚ[ÛIÜÙ\ÜÚ[ÛŸNÈš×ØÜÜ™IØÜÜ™ŸXÜÜ™ˆNÂŸB˜\Þ[˜È[˜Ý[ÛˆÙX”™\]Y\Ý
+]ˆÝš[™ËY]ÙˆÝš[™ËÙ\ÜÚ[ÛŽˆÈÛÛÚÚYNˆÝš[™ÎÈÜÜ™ŽˆÝš[™ÈK›ÙOÎˆ[šÛ›ÝÛ‹™\]Y\Ý[Žˆ[žHH[[YQ[ŠHÂ‚XÛÛœÝ]]][™ÈHÈ”ÔÕ‹”U‹”UÒ‹‘SUH—Kš[˜ÛY\ÊY]ÙÕ\\Ø\ÙJ
+JNÂ‚\™]\›ˆÛÜšÙ\‹™™]Ú
+™]È™\]Y\Ý
+Î‹ËÜ\ÝÛÜ™K\Ý	Ü]XÂ‚B[Y]ÙXY\œÎˆÈÛÛÚÚYNˆÙ\ÜÚ[Û‹˜ÛÛÚÚYKÜšYÚ[ŽˆšÎ‹ËÜ\ÝÛÜ™K\Ý‹žXÜÜ™‹]ÚÙ[ˆŽˆÙ\ÜÚ[Û‹˜ÜÜ™‹‹‹Š›ÙHOOH[™Yš[™Y]]][™ÈÈÈ˜ÛÛ[]\HŽˆ˜\XØ][Û‹ÚœÛÛˆˆHˆßJHK‚BK‹‹Š›ÙHÈÈ›ÙNˆ”ÓÓ‹œÝš[™ÚYžJ›ÙJHHˆßJK‚_JK™\]Y\Ý[ŠNÂŸB™[˜Ý[Ûˆ™\ÜÛœÙTÙ]ÛÛÚÚY\Ê™\ÜÛœÙNˆ™\ÜÛœÙJHÂ‚XÛÛœÝXY\œÈH™\ÜÛœÙKšXY\œÈ\ÈXY\œÈ	ˆÈÙ]Ù]ÛÛÚÚYOÎˆ
+
+HOˆÝš[™Ö×HNÂ‚XÛÛœÝ˜[Y\ÈHXY\œË™Ù]Ù]ÛÛÚÚYOËŠ
+NÂ‚\™]\›ˆ˜[Y\ÏË›[™ÝÈ˜[Y\Èˆ
+XY\œË™Ù]
+œÙ]XÛÛÚÚYHŠHÏÈˆŠKœÜ]
+ËÊŠÏV×ŽËJÏJKÊK™š[\Š›ÛÛX[ŠNÂŸB™[˜Ý[Ûˆ\ØÛÜ™›ÝÔÙ]ÛÛÚÚYJ™\ÜÛœÙNˆ™\ÜÛœÙJHÂ‚XÛÛœÝ˜[YHH™\ÜÛœÙTÙ]ÛÛÚÚY\Ê™\ÜÛœÙJK™š[™
+][HOˆ×œš×Ù\ØÛÜ™Ù›Ý×ÖÐKV˜K^ŒNWËWJÏV×Ž×JËË\Ý
+][JJNÂ‚ZYˆ
+]˜[YJH›ÝÈ™]È\œ›ÜŠ‘\ØÛÜ™›ÝÈÛÛÚÚYHØ\È›ÝÙ]ŠNÂ‚\™]\›ˆ˜[YNÂŸB‚™[˜Ý[Ûˆ^\™TÙ\ÜÚ[Û]ÛÛ[Y[Üš]J]X˜\ÙNˆQ]X˜\ÙKÙ\ÜÚ[Û’\ÚˆÝš[™ÊNˆQ]X˜\ÙHÂ‚\™]\›ˆ™]È›ÞJ]X˜\ÙKÈÙ]
+\™Ù]›Ü\JHÂ‚BZYˆ
+›Ü\HOOHœ™\\™HŠH™]\›ˆ
+Ü[ˆÝš[™ÊHOˆÂ‚BBXÛÛœÝÝ][Y[H\™Ù]œ™\\™JÜ[
+NÂ‚BBZYˆ
+\Ü[š[˜ÛY\Ê’S”ÑT•S•È\˜Ú]XÝ\™WØÛÛ[Y[ÈŠJH™]\›ˆÝ][Y[Â‚BB\™]\›ˆ™]È›ÞJÝ][Y[ÈÙ]
+›Ý[™Ý][Y[Y]Ù
+HÂ‚BBBZYˆ
+Y]ÙOOH˜š[™ŠH™]\›ˆ
+‹‹˜[Y\Îˆ[šÛ›ÝÛ–×JHOˆÂ‚BBBBXÛÛœÝ›Ý[™H›Ý[™Ý][Y[˜š[™
+‹‹˜[Y\ÊNÂ‚BBBB\™]\›ˆ™]È›ÞJ›Ý[™ÈÙ]
+[›™\‹Ü\˜][ÛŠHÂ‚BBBBBZYˆ
+Ü\˜][ÛˆOOHœ[ˆŠH™]\›ˆ\Þ[˜È
+‹‹˜\™ÜÎˆ[šÛ›ÝÛ–×JHOˆÂ‚BBBBBBX]ØZ]]X˜\ÙKœ™\\™J•TUHÙX—ÜÙ\ÜÚ[ÛœÈÑU^\™\×Ø]LÒT‘HÙ\ÜÚ[Û—Ú\ÚOÈŠK˜š[™
+Ù\ÜÚ[Û’\Ú
+Kœ[Š
+NÂ‚BBBBBB\™]\›ˆ[›™\‹œ[Š‹‹˜\™ÜÊNÂ‚BBBBB_NÂ‚BBBBBXÛÛœÝ˜[YHH™Y›XÝ™Ù]
+[›™\‹Ü\˜][Û‹[›™\ŠNÂ‚BBBBB\™]\›ˆ\[Ùˆ˜[YHOOH™[˜Ý[ÛˆˆÈ˜[YK˜š[™
+[›™\ŠHˆ˜[YNÂ‚BBBB_HJNÂ‚BBB_NÂ‚BBBXÛÛœÝ˜[YHH™Y›XÝ™Ù]
+›Ý[™Ý][Y[Y]Ù›Ý[™Ý][Y[
+NÂ‚BBB\™]\›ˆ\[Ùˆ˜[YHOOH™[˜Ý[ÛˆˆÈ˜[YK˜š[™
+›Ý[™Ý][Y[
+Hˆ˜[YNÂ‚BB_HJNÂ‚B_NÂ‚BXÛÛœÝ˜[YHH™Y›XÝ™Ù]
+\™Ù]›Ü\K\™Ù]
+NÂ‚B\™]\›ˆ\[Ùˆ˜[YHOOH™[˜Ý[ÛˆˆÈ˜[YK˜š[™
+\™Ù]
+Hˆ˜[YNÂ‚_HJNÂŸB‚™[˜Ý[Ûˆ[œÝ[Y[]X˜\ÙJ]X˜\ÙNˆQ]X˜\ÙKÛÝ[ÎˆÈÝ][Y[Îˆ[X™\ŽÈ™XYÏÎˆ[X™\ŽÈÜš]\ÏÎˆ[X™\ŽÈÜ[Îˆ™XÛÜ™Ýš[™Ë[X™\ˆKš\X[ÛØÚÏÎˆÈ›ÝÎˆ[X™\ˆJHÂ‚XÛÛœÝÝ][Y[Ü[H™]ÈÙXZÓX\Øš™XÝÝš[™ÏŠ
+NÂ‚XÛÛœÝ›ÝHH
+Ü[ˆÝš[™ËY]ÙˆÝš[™ÊHOˆÂ‚BXÛÝ[ËœÝ][Y[ÊÊÎÂ‚BXÛÛœÝ™\˜ˆHÜ[š[TÝ\
+
+K›X]Ú
+×–ÐKV˜K^—JËÊOË–ÌOËÕ\\Ø\ÙJ
+HÏÈ•S’Ó“ÕÓˆŽÂ‚BXÛÛœÝ]]][ÛˆH×ŠS”ÑT•TU_SU_‘TPÑJW‹ÚK\Ý
+Ü[
+NÂ‚BZYˆ
+]]][ÛŠHÛÝ[ËÜš]\ÈH
+ÛÝ[ËÜš]\ÈÏÈ
+H
+ÈNÂ‚BY[ÙHYˆ
+Y]ÙOOH™š\œÝˆY]ÙOOH˜[ˆY]ÙOOHœ˜]Èˆ™\˜ˆOOH”ÑSPÕˆ™\˜ˆOOH•ÒUˆ™\˜ˆOOH‘VRSˆŠHÛÝ[Ëœ™XYÈH
+ÛÝ[Ëœ™XYÈÏÈ
+H
+ÈNÂ‚BY[ÙHÛÝ[ËÜš]\ÈH
+ÛÝ[ËÜš]\ÈÏÈ
+H
+ÈNÂ‚BZYˆ
+ÛÝ[ËœÜ[
+HÈÛÛœÝÙ^HH	ÛY]ÙN‰Ý™\˜ŸXÈÛÝ[ËœÜ[ÚÙ^WHH
+ÛÝ[ËœÜ[ÚÙ^WHÏÈ
+H
+ÈNÈB‚_NÂ‚XÛÛœÝÜ˜\Ý][Y[H
+Ý][Y[ˆT™\\™YÝ][Y[Ü[ˆÝš[™ÊNˆT™\\™YÝ][Y[OˆÂ‚BXÛÛœÝÜ˜\YH™]È›ÞJÝ][Y[ÈÙ]
+\™Ù]›Ü\JHÂ‚BBZYˆ
+›Ü\HOOH˜š[™ŠH™]\›ˆ
+‹‹˜[Y\Îˆ[šÛ›ÝÛ–×JHOˆÜ˜\Ý][Y[
+\™Ù]˜š[™
+‹‹˜[Y\ÊKÜ[
+NÂ‚BBZYˆ
+È™š\œÝ‹˜[‹œ[ˆ‹œ˜]È—Kš[˜ÛY\ÊÝš[™Ê›Ü\JJJH™]\›ˆ
+‹‹˜\™ÜÎˆ[šÛ›ÝÛ–×JHOˆÈ›ÝJÜ[Ýš[™Ê›Ü\JJNÈ™]\›ˆ
+\™Ù]\È[žJVÜ›Ü\WJ‹‹˜\™ÜÊNÈNÂ‚BBXÛÛœÝ˜[YHH™Y›XÝ™Ù]
+\™Ù]›Ü\K\™Ù]
+NÈ™]\›ˆ\[Ùˆ˜[YHOOH™[˜Ý[ÛˆˆÈ˜[YK˜š[™
+\™Ù]
+Hˆ˜[YNÂ‚B_HJNÂ‚B\Ý][Y[Ü[œÙ]
+Ü˜\YÜ[
+NÂ‚B\™]\›ˆÜ˜\YÂ‚_NÂ‚\™]\›ˆ™]È›ÞJ]X˜\ÙKÈÙ]
+\™Ù]›Ü\JHÂ‚BZYˆ
+›Ü\HOOHœ™\\™HŠH™]\›ˆ
+Ü[ˆÝš[™ÊHOˆÂ‚BBXÛÛœÝY™™XÝ]™TÜ[Hš\X[ÛØÚÈÈÜ[œ™\XÙJ×[š^\ØÚ
+
+KÙËÝš[™Êš\X[ÛØÚË››ÝÊJHˆÜ[Â‚BB\™]\›ˆÜ˜\Ý][Y[
+\™Ù]œ™\\™JY™™XÝ]™TÜ[
+KY™™XÝ]™TÜ[
+NÂ‚B_NÂ‚BZYˆ
+›Ü\HOOH˜˜]ÚŠH™]\›ˆ
+Ý][Y[ÎˆT™\\™YÝ][Y[×JHOˆÂ‚BBY›Üˆ
+ÛÛœÝÝ][Y[ÙˆÝ][Y[ÊHÈÛÛœÝÜ[HÝ][Y[Ü[™Ù]
+Ý][Y[\ÈØš™XÝ
+HÏÈˆŽÈ›ÝJÜ[˜˜]ÚŠNÈB‚BB\™]\›ˆ\™Ù]˜˜]Ú
+Ý][Y[ÊNÂ‚B_NÂ‚BXÛÛœÝ˜[YHH™Y›XÝ™Ù]
+\™Ù]›Ü\K\™Ù]
+NÈ™]\›ˆ\[Ùˆ˜[YHOOH™[˜Ý[ÛˆˆÈ˜[YK˜š[™
+\™Ù]
+Hˆ˜[YNÂ‚_HJNÂŸB‚™[˜Ý[ÛˆZYÜ˜][Û”]Y\šY\ÊÛÝ\˜ÙNˆÝš[™ÊHÂ‚XÛÛœÝ]Y\šY\ÎˆÝš[™Ö×HH×NÈ][™[™ÈHˆ‹[•šYÙÙ\ˆH˜[ÙNÂ‚Y›Üˆ
+ÛÛœÝ[™HÙˆÛÝ\˜ÙKœÜ]
+××‹ÊJHÂ‚BZYˆ
+×—ÊÔ‘PUH’QÑÑT‹ÚK\Ý
+[™JH	‰ˆ[™[™ËœÜ]
+××‹ÊK™]™\žJ
+\
+HOˆ\\š[J
+H\š[TÝ\
+
+KœÝ\ÕÚ]
+‹KHŠJJH[•šYÙÙ\ˆHYNÂ‚B\[™[™È
+ÏH	Û[™_W˜Â‚BZYˆ
+
+[•šYÙÙ\ˆ	‰ˆ×—Ê‘S‘×Ê‰Ë\Ý
+[™JJH
+Z[•šYÙÙ\ˆ	‰ˆÎ×Ê‰Ë\Ý
+[™JJJHÈ]Y\šY\Ëœ\Ú
+[™[™Ëš[J
+Kœ™\XÙJÎ×Ê‰ËˆŠJNÈ[™[™ÈHˆŽÈ[•šYÙÙ\ˆH˜[ÙNÈB‚_B‚ZYˆ
+[™[™Ëš[J
+JH]Y\šY\Ëœ\Ú
+[™[™Ëš[J
+JNÈ™]\›ˆ]Y\šY\ÎÂŸB˜\Þ[˜È[˜Ý[ÛˆY\ÚÊ]NˆÝš[™Ëš[Üš]HHL\[™[˜ÚY\ÏÎˆÝš[™Ö×K[Ù[HH‘Ù[™\˜[‹ÚÙ[ˆHYZ[•ÚÙ[ŠHÂ‚XÛÛœÝ™\ÜÛœÙHH]ØZ]™\]Y\Ý
+‹ØYZ[‹Ý\ÚÜÈ‹”ÔÕ‹ÚÙ[‹È]K\ØÜš\[ÛŽˆÛÜšÈÛˆ	Ý]_XXØÙ\[˜ÙPÜš]\šXNˆ’[\[Y[][Ûˆ\È™]šY]ÙY‹š[Üš]K\[™[˜ÚY\Ë[Ù[HJNÂ‚ZYˆ
+™\ÜÛœÙKœÝ]\ÈOOHŒJH›ÝÈ™]È\œ›ÜŠ\ÚÈÜ™X][Ûˆ˜Z[Yˆ	Ø]ØZ]™\ÜÛœÙK^
+
+_X
+NÂ‚\™]\›ˆœÛÛ[žOŠ™\ÜÛœÙJNÂŸB˜\Þ[˜È[˜Ý[Ûˆ[œÙ\XÝ]š]JXÝÜ’YˆÝš[™ËXÝ[ÛŽˆÝš[™Ë]Z[Îˆ™XÛÜ™Ýš[™Ë[šÛ›ÝÛ‹\ÚÒYˆÝš[™È[H[Ü™X]Y]H—ÌÌÌ
+HÂ‚XÛÛœÝ]™[YHÜž\Ëœ˜[™ÛUURQ
+
+NÂ‚X]ØZ]‹œ™\\™J’S”ÑT•S•ÈXÝ]š]H
+Y\Ú×ÚYXÝÜ—ÚYXÝ[Û‹]Z[×ÚœÛÛ‹Ü™X]YØ]
+HSQTÈ
+ËËËËËÊHŠB‚BK˜š[™
+]™[Y\ÚÒYXÝÜ’YXÝ[Û‹”ÓÓ‹œÝš[™ÚYžJ]Z[ÊKÜ™X]Y]
+Kœ[Š
+NÂ‚\™]\›ˆ]™[YÂŸB‚˜™Y›Ü™P[
+\Þ[˜È
+
+HOˆÂ‚X]ØZ]\QSZYÜ˜][ÛœÊ‹Â‚B^È˜[YNˆŒWÚ[š]X[œÜ[‹]Y\šY\ÎˆZYÜ˜][Û”]Y\šY\Ê[š]X[ZYÜ˜][ÛŠHK‚B^È˜[YNˆŒ—ÜÝX›Z\ÜÚ[Û—Ú[YÜš]KœÜ[‹]Y\šY\ÎˆÜÝX›Z\ÜÚ[Û’[YÜš]SZYÜ˜][Û‹š[J
+WHK‚B^È˜[YNˆŒ×ÙÚ]X—Ù\Ú›Ø\™œÜ[‹]Y\šY\ÎˆZYÜ˜][Û”]Y\šY\ÊÚ]X‘\Ú›Ø\™ZYÜ˜][ÛŠHK‚B^È˜[YNˆŒÛ›Ü›X[^™YØÛÛšX][Û—Ý[š\]Y[™\ÜËœÜ[‹]Y\šY\ÎˆZYÜ˜][Û”]Y\šY\Ê›Ü›X[^™Y[š\]Y[™\ÜÓZYÜ˜][ÛŠHK‚B^È˜[YNˆŒWØXÝ]™WÝÚÙ[—Û[Z]œÜ[‹]Y\šY\ÎˆØXÝ]™UÚÙ[“[Z]ZYÜ˜][Û‹š[J
+WHK‚B^È˜[YNˆŒ—ÙÚ]X—ÚY[]WØÜ™Y[X[ËœÜ[‹]Y\šY\ÎˆZYÜ˜][Û”]Y\šY\ÊÚ]X’Y[]PÜ™Y[X[ZYÜ˜][ÛŠHK‚B^È˜[YNˆŒ×Ý\Ú×ØÛÛ\^]WÜ™XÛÙÛš][Û‹œÜ[‹]Y\šY\ÎˆZYÜ˜][Û”]Y\šY\Ê\Ú›Ø\™[š[˜Ù[Y[ÓZYÜ˜][ÛŠHK‚B^È˜[YNˆŒÜX›X×Ú\ÝÜžWÚ[™^\ËœÜ[‹]Y\šY\ÎˆZYÜ˜][Û”]Y\šY\ÊX›XÒ\ÝÜžR[™^\ÓZYÜ˜][ÛŠHK‚B^È˜[YNˆŒWØXÝ]š]WÝ[Y[[™WÚ[™^\ËœÜ[‹]Y\šY\ÎˆZYÜ˜][Û”]Y\šY\ÊXÝ]š]U[Y[[™R[™^\ÓZYÜ˜][ÛŠHK‚B^È˜[YNˆŒLØÛÛX›Ü˜]Ü—ÜX›X×ÛÙÚ[—Ú[™^œÜ[‹]Y\šY\ÎˆZYÜ˜][Û”]Y\šY\ÊÛÛX›Ü˜]Ü”X›XÓÙÚ[’[™^ZYÜ˜][ÛŠHK‚B^È˜[YNˆŒLWÙ™X]\™WÜ›ØYX\œÜ[‹]Y\šY\ÎˆZYÜ˜][Û”]Y\šY\Ê™X]\™T›ØYX\ZYÜ˜][ÛŠHK‚B^È˜[YNˆŒL—Ù™X]\™WÜ›ØYX\Ü™Yš[™YØØ][ÙËœÜ[‹]Y\šY\ÎˆZYÜ˜][Û”]Y\šY\Ê™Yš[™Y›ØYX\ZYÜ˜][ÛŠHK‚B^È˜[YNˆŒL×Ü™[X\ÙWØXØÙ\[˜ÙWÜÝ]\ËœÜ[‹]Y\šY\ÎˆZYÜ˜][Û”]Y\šY\Ê™[X\ÙPXØÙ\[˜ÙSZYÜ˜][ÛŠHK‚B^È˜[YNˆŒMÙÚ]X—ÛÜ™Ø[š^˜][Û—Ø]]Üš^˜][Û‹œÜ[‹]Y\šY\ÎˆZYÜ˜][Û”]Y\šY\ÊÜ™Ø[š^˜][Û]]Üš^˜][Û“ZYÜ˜][ÛŠHK‚B^È˜[YNˆŒMWÜ™\Ù\˜][Û—ØÛÛšX][Û—Ú[YÜš]KœÜ[‹]Y\šY\ÎˆZYÜ˜][Û”]Y\šY\Ê™\Ù\˜][ÛÛÛšX][Û’[YÜš]SZYÜ˜][ÛŠHK‚B^È˜[YNˆŒM—ØÜ™Y[X[ÛX\ÙWÜÙXÝ\š]KœÜ[‹]Y\šY\ÎˆZYÜ˜][Û”]Y\šY\ÊÜ™Y[X[X\ÙTÙXÝ\š]SZYÜ˜][ÛŠHK‚B^È˜[YNˆŒM×Ø\˜Ú]XÝ\™WÝÛÜšÜÜXÙKœÜ[‹]Y\šY\ÎˆZYÜ˜][Û”]Y\šY\Ê\˜Ú]XÝ\™UÛÜšÜÜXÙSZYÜ˜][ÛŠHK‚B^È˜[YNˆŒNØ\˜Ú]XÝ\™WÙ\Ü^WÛÜ™\‹œÜ[‹]Y\šY\ÎˆZYÜ˜][Û”]Y\šY\Ê\˜Ú]XÝ\™Q\Ü^SÜ™\“ZYÜ˜][ÛŠHK‚B^È˜[YNˆŒNWØ\˜Ú]XÝ\™WÜ›ÝØÛÛØÛÛ[œÜ[‹]Y\šY\ÎˆZYÜ˜][Û”]Y\šY\Ê\˜Ú]XÝ\™T›ÝØÛÛÛÛ[ZYÜ˜][ÛŠHK‚B^È˜[YNˆŒŒØ\˜Ú]XÝ\™WØÛÛ[Y[Ýš\ÚXš[]KœÜ[‹]Y\šY\ÎˆZYÜ˜][Û”]Y\šY\Ê\˜Ú]XÝ\™PÛÛ[Y[š\ÚXš[]SZYÜ˜][ÛŠHK‚B^È˜[YNˆŒŒWØ\˜Ú]XÝ\™WØÛÛ^Ø[™ÛÝÛ™\œÚ\œÜ[‹]Y\šY\ÎˆZYÜ˜][Û”]Y\šY\Ê\˜Ú]XÝ\™PÛÛ^ÝÛ™\œÚ\ZYÜ˜][ÛŠHK‚WJNÂ‚XÛÛœÝZYÜ˜][Û”Ù[[™[HœÞ[]XË\š]˜]KZ\ÝÜžKX˜XÚÙš[\Ù[[™[ŽÂ‚X]ØZ]‹˜˜]Ú
+Â‚BY‹œ™\\™J’S”ÑT•S•È\˜Ú]XÝ\™WÙXÚ\Ú[ÛœÊY]K›Ø›[KÝ]\Ëš\ÚXš[]K™]š\Ú[Û‹Ü™X]YØ]\]YØ]X›\ÚYØ]
+HSQTÊ	ÛZYÜ˜][Û‹Z\ÝÜžK\X›XËYš^\™IË	ÓZYÜ˜][Ûˆ\ÝÜžHš^\™IË	Ñ^\˜Ú\ÙHš\ÚXš[]H˜XÚÙš[	Ë	Ù\ØÝ\ÜÚ[Û‰Ë	ÜX›XÉËËŒŒŒ
+HŠK‚BY‹œ™\\™J’S”ÑT•S•È\˜Ú]XÝ\™WÚ\ÝÜžJY[]WÝ\K[]WÚY™]š\Ú[Û‹Ü\˜][Û‹Û˜\ÚÝÚœÛÛ‹Ü™X]YØ]
+HSQTÊ	ÛZYÜ˜][Û‹Z\ÝÜžK\š]˜]KY]™[	Ë	ÙXÚ\Ú[Û‰Ë	ÛZYÜ˜][Û‹Z\ÝÜžK\X›XËYš^\™IËK	ØÜ™X]YÜš]˜]WÙ˜Y	ËËŒ
+HŠK˜š[™
+”ÓÓ‹œÝš[™ÚYžJÈX\šÙ\ŽˆZYÜ˜][Û”Ù[[™[JJK‚BY‹œ™\\™J’S”ÑT•S•È\˜Ú]XÝ\™WÚ\ÝÜžJY[]WÝ\K[]WÚY™]š\Ú[Û‹Ü\˜][Û‹Û˜\ÚÝÚœÛÛ‹Ü™X]YØ]
+HSQTÊ	ÛZYÜ˜][Û‹Z\ÝÜžK\X›\ÚYY]™[	Ë	ÙXÚ\Ú[Û‰Ë	ÛZYÜ˜][Û‹Z\ÝÜžK\X›XËYš^\™IË‹	ÜX›\ÚY	Ë	ÞßIËŒ
+HŠK‚BY‹œ™\\™J’S”ÑT•S•È\˜Ú]XÝ\™WÚ\ÝÜžJY[]WÝ\K[]WÚY™]š\Ú[Û‹Ü\˜][Û‹Û˜\ÚÝÚœÛÛ‹Ü™X]YØ]
+HSQTÊ	ÛZYÜ˜][Û‹Z\ÝÜžK\X›XËYY]	Ë	ÙXÚ\Ú[Û‰Ë	ÛZYÜ˜][Û‹Z\ÝÜžK\X›XËYš^\™IËË	ÙY]Y	Ë	ÞßIËŒ
+HŠK‚BY‹œ™\\™J’S”ÑT•S•È\˜Ú]XÝ\™WÙXÚ\Ú[ÛœÊY]K›Ø›[KÝ]\Ëš\ÚXš[]K™]š\Ú[Û‹Ü™X]YØ]\]YØ]
+HSQTÊ	ÛZYÜ˜][Û‹Z\ÝÜžK\š]˜]KYš^\™IË	Ôš]˜]HZYÜ˜][Ûˆš^\™IË	Ñ^\˜Ú\ÙHš]˜]Hš\ÚXš[]H˜XÚÙš[	Ë	Ù˜Y	Ë	Üš]˜]IË‹ŒŒ
+HŠK‚BY‹œ™\\™J’S”ÑT•S•È\˜Ú]XÝ\™WÚ\ÝÜžJY[]WÝ\K[]WÚY™]š\Ú[Û‹Ü\˜][Û‹Û˜\ÚÝÚœÛÛ‹Ü™X]YØ]
+HSQTÊ	ÛZYÜ˜][Û‹Z\ÝÜžK\š]˜]KY˜YY]™[	Ë	ÙXÚ\Ú[Û‰Ë	ÛZYÜ˜][Û‹Z\ÝÜžK\š]˜]KYš^\™IËK	ØÜ™X]YÜš]˜]WÙ˜Y	ËËŒ
+HŠK˜š[™
+”ÓÓ‹œÝš[™ÚYžJÈX\šÙ\ŽˆZYÜ˜][Û”Ù[[™[JJK‚WJNÂ‚X]ØZ]\QSZYÜ˜][ÛœÊ‹ÞÈ˜[YNˆŒŒ—Ø\˜Ú]XÝ\™WÚ\ÝÜžWÝš\ÚXš[]KœÜ[‹]Y\šY\ÎˆZYÜ˜][Û”]Y\šY\Ê\˜Ú]XÝ\™R\ÝÜžUš\ÚXš[]SZYÜ˜][ÛŠHWJNÂ‚XÛÛœÝZYÜ˜]Yš\ÚXš[]HH]ØZ]‹œ™\\™J”ÑSPÕYš\ÚXš[]H”“ÓH\˜Ú]XÝ\™WÚ\ÝÜžHÒT‘HYRÑH	ÛZYÜ˜][Û‹Z\ÝÜžKIIÈÔ‘Tˆ–HYŠK˜[[žOŠ
+NÂ‚Y^XÝ
+ZYÜ˜]Yš\ÚXš[]Kœ™\Ý[ÊKÑ\]X[
+Â‚B^ÈYˆ›ZYÜ˜][Û‹Z\ÝÜžK\š]˜]KY˜YY]™[‹š\ÚXš[]Nˆœš]˜]HˆK‚B^ÈYˆ›ZYÜ˜][Û‹Z\ÝÜžK\š]˜]KY]™[‹š\ÚXš[]Nˆœš]˜]HˆK‚B^ÈYˆ›ZYÜ˜][Û‹Z\ÝÜžK\X›XËYY]‹š\ÚXš[]NˆœX›XÈˆK‚B^ÈYˆ›ZYÜ˜][Û‹Z\ÝÜžK\X›\ÚYY]™[‹š\ÚXš[]NˆœX›XÈˆK‚WJNÂ‚X]ØZ]‹˜˜]Ú
+Â‚BY‹œ™\\™J‘SUH”“ÓH\˜Ú]XÝ\™WÚ\ÝÜžHÒT‘HYRÑH	ÛZYÜ˜][Û‹Z\ÝÜžKIIÈŠK‚BY‹œ™\\™J‘SUH”“ÓH\˜Ú]XÝ\™WÙXÚ\Ú[ÛœÈÒT‘HYSˆ
+	ÛZYÜ˜][Û‹Z\ÝÜžK\X›XËYš^\™IË	ÛZYÜ˜][Û‹Z\ÝÜžK\š]˜]KYš^\™IÊHŠK‚WJNÂ‚X]ØZ]\QSZYÜ˜][ÛœÊ‹ÞÈ˜[YNˆŒŒ×Ù\ØÛÜ™ÚY[]WÛ[šÚ[™ËœÜ[‹]Y\šY\ÎˆZYÜ˜][Û”]Y\šY\Ê\ØÛÜ™Y[]S[šÚ[™ÓZYÜ˜][ÛŠHWJNÂ‚X]ØZ]\QSZYÜ˜][ÛœÊ‹ÞÈ˜[YNˆŒÙ\ØÛÜ™Ù›Ý×ÛY™XÞXÛKœÜ[‹]Y\šY\ÎˆZYÜ˜][Û”]Y\šY\Ê\ØÛÜ™›ÝÓY™XÞXÛSZYÜ˜][ÛŠHWJNÂ‚X]ØZ]\QSZYÜ˜][ÛœÊ‹ÞÈ˜[YNˆŒWØXØÛÝ[ÛÜ\˜][Û˜[ØÛÜÝ\™KœÜ[‹]Y\šY\ÎˆZYÜ˜][Û”]Y\šY\ÊXØÛÝ[Ü\˜][Û˜[ÛÜÝ\™SZYÜ˜][ÛŠHWJNÂ‚X]ØZ]\QSZYÜ˜][ÛœÊ‹ÞÈ˜[YNˆŒ—Üš]˜XÞWÝ™X]Y[ÜÝXš™XÝÚ[™^\ËœÜ[‹]Y\šY\ÎˆZYÜ˜][Û”]Y\šY\Êš]˜XÞU™X]Y[ÝXš™XÝ[™^\ÓZYÜ˜][ÛŠHWJNÂ‚X]ØZ]\QSZYÜ˜][ÛœÊ‹ÞÈ˜[YNˆŒ×Ù\ØÛÜ™Ù]™[ÛÝ]›ÞœÜ[‹]Y\šY\ÎˆZYÜ˜][Û”]Y\šY\Ê\ØÛÜ™]™[Ý]›ÞZYÜ˜][ÛŠHWJNÂ‚XÛÛœÝÛÛX›Ü˜]Ü’YHÜž\Ëœ˜[™ÛUURQ
+
+KÚÙ[’YHÜž\Ëœ˜[™ÛUURQ
+
+NÂ‚XYZ[•ÚÙ[ˆHØØ[XYZ[‹]ÚÙ[‹IØÜž\Ëœ˜[™ÛUURQ
+
+_XÂ‚XÛÛœÝYÙ\ÝH]ØZ]Üž\ËœÝXK™YÙ\Ý
+”ÒKLMˆ‹™]È^[˜ÛÙ\Š
+K™[˜ÛÙJYZ[•ÚÙ[ŠJNÂ‚XÛÛœÝÚÙ[’\ÚHË‹‹›™]ÈZ[\œ˜^JYÙ\Ý
+WK›X\
+ž]HOˆž]KÔÝš[™ÊMŠKœYÝ\
+‹ŒŠJKš›Ú[ŠˆŠNÂ‚X]ØZ]‹˜˜]Ú
+Â‚BY‹œ™\\™J’S”ÑT•S•ÈÛÛX›Ü˜]ÜœÈ
+Y˜[YKÜ™X]YØ]Ú]X—Ý\Ù\—ÚYÚ]X—ÛÙÚ[ŠHSQTÈ
+ËË[š^\ØÚ
+
+KËÊHŠK˜š[™
+ÛÛX›Ü˜]Ü’Y•\ÝYZ[ˆ‹NNNNK\ÝXYZ[ˆŠK‚BY‹œ™\\™J’S”ÑT•S•ÈÚÙ[œÈ
+YÚÙ[—Ú\Ú›ÛKÜ™Y[X[ÜØÛÜKÛÛX›Ü˜]Ü—ÚYÜ™X]YØ]
+HSQTÈ
+ËËËËË[š^\ØÚ
+
+JHŠK˜š[™
+ÚÙ[’YÚÙ[’\Ú˜YZ[ˆ‹˜YZ[ˆ‹ÛÛX›Ü˜]Ü’Y
+K‚WJNÂŸJNÂ‚™\ØÜšX™Jœ\œÚ\Ý[\˜Ú]XÝ\™HÛÜšÜÜXÙH‹
+
+HOˆÂ‚X\Þ[˜È[˜Ý[ÛˆÙX“Y[X™\ŠÙÚ[ŽˆÝš[™ËX[Nˆ‘]™[Ü\œÈˆ“XZ[Z[™\œÈˆH‘]™[Ü\œÈŠHÂ‚BXÛÛœÝY[X™\ˆH]ØZ]Ü™Y[X[
+ÙÚ[‹˜ÛÛX›Ü˜]Üˆ‹	ÛÙÚ[ŸKXYÙ[
+NÂ‚B[Ü™ÓY[X™\œÚ\ËœÙ]
+ÙÚ[‹›Y[X™\ˆŠNÈÜ™Ø[š^˜][Û•X[\ËœÙ]
+ÙÚ[‹™]ÈÙ]
+ÝX[WJJNÂ‚BX]ØZ]‹œ™\\™J•TUHÛÛX›Ü˜]ÜœÈÑUÚ]X—ÛÙÚ[OÈÒT‘HYOÈŠK˜š[™
+ÙÚ[‹Y[X™\‹˜ÛÛX›Ü˜]Ü’Y
+Kœ[Š
+NÂ‚B\™]\›ˆÈ‹‹›Y[X™\‹Ù\ÜÚ[ÛŽˆ]ØZ]Ü™X]UÙX”Ù\ÜÚ[ÛŠY[X™\‹˜ÛÛX›Ü˜]Ü’Y
+HNÂ‚_B‚X\Þ[˜È[˜Ý[Ûˆ™\ÜÛœÙRœÛÛŠ™\ÜÛœÙNˆ™\ÜÛœÙJNˆ›ÛZ\ÙOˆÈ™]\›ˆ™\ÜÛœÙKšœÛÛŠ
+H\È›ÛZ\ÙOŽÈB‚‚Z]
+œÙ\™\ÈHÙ[XÝYÍ˜\Ù[[™Hœ›ÛHHÚ]HÜšYÚ[˜[X›XÈXÚ\Ú[ÛˆY[YšY\œÈ‹\Þ[˜È
+
+HOˆÂ‚BXÛÛœÝ[Ù[H]ØZ]™\ÜÛœÙRœÛÛ[žOŠ]ØZ]™\]Y\Ý
+‹Ø\KØ\˜Ú]XÝ\™KÛ[Ù[‹‘ÑUŠJNÂ‚BXÛÛœÝXÚ\Ú[ÛœÈH]ØZ]™\ÜÛœÙRœÛÛ[žOŠ]ØZ]™\]Y\Ý
+‹Ø\KØ\˜Ú]XÝ\™KÙXÚ\Ú[ÛœÈ‹‘ÑUŠJNÂ‚BY^XÝ
+[Ù[™[[Y[ÊKÒ]™S[™Ý
+Œ
+NÈ^XÝ
+[Ù[œ™[][ÛœÚ\ÊKÒ]™S[™Ý
+Ì
+NÂ‚BY›Üˆ
+ÛÛœÝ[[Y[Ùˆ[Ù[™[[Y[ÊH›Üˆ
+ÛÛœÝšY[ÙˆÈ›˜[YH‹™\ØÜš\[Ûˆ‹œ™\ÜÛœÚXš[]Y\È‹™^ÛY\È‹˜ÛÛ˜XÝÈ—JH^XÝÛÝ\˜ÙSX]ÚYX›XÕ˜[œÛ][ÛŠ™[[Y[‹[[Y[šYšY[[[Y[ÙšY[JNÂ‚BY›Üˆ
+ÛÛœÝ™[][ÛœÚ\Ùˆ[Ù[œ™[][ÛœÚ\ÊH›Üˆ
+ÛÛœÝšY[ÙˆÈ›X™[‹›YX[š[™È—JH^XÝÛÝ\˜ÙSX]ÚYX›XÕ˜[œÛ][ÛŠœ™[][ÛœÚ\‹™[][ÛœÚ\šYšY[™[][ÛœÚ\ÙšY[JNÂ‚BY›Üˆ
+ÛÛœÝXÚ\Ú[ÛˆÙˆXÚ\Ú[ÛœË™XÚ\Ú[ÛœÊHÂ‚BBY›Üˆ
+ÛÛœÝšY[ÙˆÈ]H‹œ]Y\Ý[Ûˆ‹›[Ý]˜][Ûˆ‹œ™XÛÛ[Y[™][Ûˆ‹˜ÛÛ˜Û\Ú[Ûˆ‹™]šY[˜ÙH—JH^XÝÛÝ\˜ÙSX]ÚYX›XÕ˜[œÛ][ÛŠ™XÚ\Ú[Ûˆ‹XÚ\Ú[Û‹šYšY[XÚ\Ú[Û–ÙšY[JNÂ‚BBY›Üˆ
+ÛÛœÝ[\›˜]]™HÙˆXÚ\Ú[Û‹˜[\›˜]]™\È×JH›Üˆ
+ÛÛœÝšY[ÙˆÈ›˜[YH‹˜Y˜[YÙ\È‹™\ØY˜[YÙ\È‹˜Y[Ù™œÈ—JH^XÝÛÝ\˜ÙSX]ÚYX›XÕ˜[œÛ][ÛŠ˜[\›˜]]™H‹[\›˜]]™KšYšY[[\›˜]]™VÙšY[JNÂ‚B_B‚BY^XÝ
+[Ù[™[[Y[Ë™š[™
+
+[[Y[ˆ[žJHOˆ[[Y[šYOOH˜ÛKXÛÛZ[™\ˆŠJKÓX]ÚØš™XÝ
+È˜[YNˆ”\ÝÛÜ™HXY\ÜÈ\XØ][Ûˆ‹\Nˆ˜ÛÛZ[™\ˆ‹Yš[š][Û”Ý]Nˆœ›ÜÜÙY‹[\[Y[][Û”Ý]Nˆ››Ý[\[Y[YˆJNÂ‚BY^XÝ
+[Ù[™[[Y[Ë™š[™
+
+[[Y[ˆ[žJHOˆ[[Y[šYOOH˜ÛK\™\Ù[][ÛˆŠJKÓX]ÚØš™XÝ
+È˜[YNˆÓHÈ™\Ù[][Ûˆ‹\™[Yˆ˜ÛKXÛÛZ[™\ˆ‹]™[ˆÌÈˆJNÂ‚BY^XÝ
+[Ù[™[[Y[Ë™š[™
+
+[[Y[ˆ[žJHOˆ[[Y[šYOOH˜[œÜÜ\›ÝØÛÛŠJKÓX]ÚØš™XÝ
+È˜[YNˆ•˜[œÜÜ‹\™[Yˆ˜ÛKXÛÛZ[™\ˆˆJNÂ‚BY^XÝ
+[Ù[™[[Y[Ë™š[™
+
+[[Y[ˆ[žJHOˆ[[Y[šYOOHœ›ÝØÛÛŠJKÓX]ÚØš™XÝ
+È˜[YNˆ”›ÝØÛÛ‹\™[Yˆ˜ÛKXÛÛZ[™\ˆ‹Yš[š][Û”Ý]Nˆœ›ÜÜÙY‹[\[Y[][Û”Ý]Nˆ››Ý[\[Y[YˆJNÂ‚BY^XÝ
+[Ù[™[[Y[ËœÛÛYJ
+[[Y[ˆ[žJHOˆÈœ[[YKXÛÛZ[™\ˆ‹œ™\ÛÝ\˜ÙK\ÝÜ™H‹›ØœÙ\˜Xš[]K[Ý]]—Kš[˜ÛY\Ê[[Y[šY
+JJKÐ™J˜[ÙJNÂ‚BXÛÛœÝÛÛ[][šXØ][Û“Ü™\ˆH[Ù[™[[Y[Ë™š[\Š
+[[Y[ˆ[žJHOˆÈœÙ\ÜÚ[Û‹YØ]]Ø^H‹˜[œÜÜ\›ÝØÛÛ‹œ›ÝØÛÛ‹ÛÜ›\Ý]H—Kš[˜ÛY\Ê[[Y[šY
+JKœÛÜ
+
+Nˆ[žKŽˆ[žJHOˆK™\Ü^SÜ™\ˆH‹™\Ü^SÜ™\ŠK›X\
+
+[[Y[ˆ[žJHOˆ[[Y[šY
+NÂ‚BY^XÝ
+ÛÛ[][šXØ][Û“Ü™\ŠKÑ\]X[
+ÈœÙ\ÜÚ[Û‹YØ]]Ø^H‹˜[œÜÜ\›ÝØÛÛ‹œ›ÝØÛÛ‹ÛÜ›\Ý]H—JNÂ‚BY^XÝ
+[Ù[™[[Y[Ë™š[\Š
+[[Y[ˆ[žJHOˆ[[Y[›]™[OOHÌÈŠJKÒ]™S[™Ý
+MJNÂ‚BY^XÝ
+[Ù[œ™[][ÛœÚ\Ë™š[™
+
+™[][ÛœÚ\ˆ[žJHOˆ™[][ÛœÚ\šYOOHœ[[YK]˜[œÜÜŠJKÓX]ÚØš™XÝ
+Èœ›ÛRYˆœÙ\ÜÚ[Û‹\[[YH‹ÒYˆ˜[œÜÜ\›ÝØÛÛ‹Ú[™ˆ˜ÛÛ˜XÝˆJNÂ‚BY^XÝ
+[Ù[œ™[][ÛœÚ\Ë™š[™
+
+™[][ÛœÚ\ˆ[žJHOˆ™[][ÛœÚ\šYOOHœ[[YK\›ÝØÛÛŠJKÓX]ÚØš™XÝ
+Èœ›ÛRYˆœÙ\ÜÚ[Û‹\[[YH‹ÒYˆœ›ÝØÛÛ‹Ú[™ˆ˜ÛÛ˜XÝˆJNÂ‚BY^XÝ
+[Ù[œ™[][ÛœÚ\Ë™š[™
+
+™[][ÛœÚ\ˆ[žJHOˆ™[][ÛœÚ\šYOOH˜[œÜÜ\Ý]HŠJKÓX]ÚØš™XÝ
+Èœ›ÛRYˆœ›ÝØÛÛ‹ÒYˆÛÜ›\Ý]H‹Ú[™ˆ›Ü\˜][Û˜[ˆJNÂ‚BY^XÝ
+[Ù[œ™[][ÛœÚ\Ë™š[™
+
+™[][ÛœÚ\ˆ[žJHOˆ™[][ÛœÚ\šYOOH˜[œÜÜ\›ÝØÛÛZ[˜›Ý[™ŠJKÓX]ÚØš™XÝ
+Èœ›ÛRYˆ˜[œÜÜ\›ÝØÛÛ‹ÒYˆœ›ÝØÛÛˆJNÂ‚BY^XÝ
+[Ù[œ™[][ÛœÚ\Ë™š[™
+
+™[][ÛœÚ\ˆ[žJHOˆ™[][ÛœÚ\šYOOHœ›ÝØÛÛ]˜[œÜÜ[Ý]›Ý[™ŠJKÓX]ÚØš™XÝ
+Èœ›ÛRYˆœ›ÝØÛÛ‹ÒYˆ˜[œÜÜ\›ÝØÛÛˆJNÂ‚BY^XÝ
+[Ù[œ™[][ÛœÚ\Ë™š[™
+
+™[][ÛœÚ\ˆ[žJHOˆ™[][ÛœÚ\šYOOH›˜]šYØ][Û‹Y^XÝ][ÛˆŠJKÓX]ÚØš™XÝ
+Èœ›ÛRYˆœØÚY[\ˆ‹ÒYˆ›˜]šYØ][ÛˆˆJNÂ‚BY^XÝ
+[Ù[œ™[][ÛœÚ\Ë™š[™
+
+™[][ÛœÚ\ˆ[žJHOˆ™[][ÛœÚ\šYOOH›˜]šYØ][Û‹\›ÙÜ™\ÜÈŠJKÓX]ÚØš™XÝ
+Èœ›ÛRYˆ›˜]šYØ][Ûˆ‹ÒYˆœØÚY[\ˆˆJNÂ‚BY›Üˆ
+ÛÛœÝ™[][ÛœÚ\Ùˆ[Ù[œ™[][ÛœÚ\ÊHÈ^XÝ
+[Ù[™[[Y[ËœÛÛYJ
+[[Y[ˆ[žJHOˆ[[Y[šYOOH™[][ÛœÚ\™œ›ÛRY
+JKÐ™JYJNÈ^XÝ
+[Ù[™[[Y[ËœÛÛYJ
+[[Y[ˆ[žJHOˆ[[Y[šYOOH™[][ÛœÚ\ÒY
+JKÐ™JYJNÈB‚BY^XÝ
+XÚ\Ú[ÛœË™XÚ\Ú[ÛœË›X\
+
+XÚ\Ú[ÛŽˆ[žJHOˆXÚ\Ú[Û‹šY
+JKÑ\]X[
+È‘‹‘ˆ‹‘È‹‘M‹‘H‹‘L‹‘LH‹‘Lˆ‹‘LÈ‹‘M‹‘MH‹‘Mˆ—JNÂ‚BY^XÝ
+XÚ\Ú[ÛœË™XÚ\Ú[ÛœË™š[™
+
+XÚ\Ú[ÛŽˆ[žJHOˆXÚ\Ú[Û‹šYOOH‘ŠK˜[\›˜]]™\Ë›X\
+
+[\›˜]]™Nˆ[žJHOˆ[\›˜]]™K›˜[YJJKÑ\]X[
+È‘š^YXÚÈ‹”\™H]™[È‹’XœšY—JNÂ‚_JNÂ‚‚Z]
+˜Ü™X]\È[™™\Ù\™\Èš]˜]H›ÜÜØ[ÈÚ]Ý]^ÜÚ[™ÈZ\ˆÛÛ[Üˆ[šÜÈ‹\Þ[˜È
+
+HOˆÂ‚BXÛÛœÝ]]ÜˆH]ØZ]ÙX“Y[X™\Š˜\˜Ú]XÝ\™K\š]˜]KX]]ÜˆŠK™]šY]Ù\ˆH]ØZ]ÙX“Y[X™\Š˜\˜Ú]XÝ\™K\š]˜]K\™]šY]Ù\ˆ‹“XZ[Z[™\œÈŠKÝ\ˆH]ØZ]ÙX“Y[X™\Š˜\˜Ú]XÝ\™K\š]˜]K[Ý\ˆŠNÂ‚BXÛÛœÝX\šÙ\ˆHœÞ[]XË\š]˜]K\›ÜÜØ[\Ù[[™[MÙÈŽÂ‚BXÛÛœÝX›XÐ™Y›Ü™HH]ØZ]™\ÜÛœÙRœÛÛ[žOŠ]ØZ]™\]Y\Ý
+‹Ø\KØ\˜Ú]XÝ\™KÙXÚ\Ú[ÛœÈ‹‘ÑUŠJNÂ‚BY^XÝ
+X›XÐ™Y›Ü™K™XÚ\Ú[ÛœÊKÒ]™S[™Ý
+LŠNÂ‚BXÛÛœÝš\œÝ›ÙHHÈ]NˆÞ[]XÈ›ÜÜØ[	ÛX\šÙ\ŸXÛ\ÜÎˆÈ‹›Ø›[NˆÞ[]XÈ]Y\Ý[Ûˆ	ÛX\šÙ\ŸX[Ý]˜][ÛŽˆ”Þ[]XÈ\ÝÛÛ[‹™XÛÛ[Y[™][ÛŽˆÞ[]XÈ™XÛÛ[Y[™][Ûˆ	ÛX\šÙ\ŸX]šY[˜ÙNˆØÞ[]XÈ]šY[˜ÙH	ÛX\šÙ\ŸXKš\ÚXš[]Nˆœš]˜]H‹[[Y[YÎˆÈœ›ÝØÛÛ—K[\›˜]]™\ÎˆÞÈ]Nˆ”Þ[]XÈ[\›˜]]™H‹Y˜[YÙ\ÎˆÈ”Þ[]XÈY˜[YÙH—K\ØY˜[YÙ\ÎˆÈ”Þ[]XÈ\ØY˜[YÙH—K˜Y[Ù™œÎˆÈ”Þ[]XÈ˜YK[Ù™ˆ—HWHNÂ‚BXÛÛœÝ›ÔÙ\ÜÚ[ÛˆH]ØZ]™\]Y\Ý
+‹Ø\KØ\˜Ú]XÝ\™KÙXÚ\Ú[ÛœÈ‹”ÔÕ‹[™Yš[™Yš\œÝ›ÙJNÈ^XÝ
+›ÔÙ\ÜÚ[Û‹œÝ]\ÊKÐ™JÊNÂ‚BXÛÛœÝ[˜[Yš\ÚXš[]HH]ØZ]ÙX”™\]Y\Ý
+‹Ø\KØ\˜Ú]XÝ\™KÙXÚ\Ú[ÛœÈ‹”ÔÕ‹]]Ü‹œÙ\ÜÚ[Û‹È]Nˆ’[˜[Yš\ÚXš[]H‹›Ø›[Nˆ“]\Ý›Ý™XÛÛYHX›XÈ‹š\ÚXš[]NˆœÙXÜ™]ˆJNÈ^XÝ
+[˜[Yš\ÚXš[]KœÝ]\ÊKÐ™J
+NÂ‚BXÛÛœÝš\œÝ™\ÜÛœÙHH]ØZ]ÙX”™\]Y\Ý
+‹Ø\KØ\˜Ú]XÝ\™KÙXÚ\Ú[ÛœÈ‹”ÔÕ‹]]Ü‹œÙ\ÜÚ[Û‹š\œÝ›ÙJNÈ^XÝ
+š\œÝ™\ÜÛœÙKœÝ]\ÊKÐ™JŒJNÂ‚BXÛÛœÝš\œÝH]ØZ]™\ÜÛœÙRœÛÛ[žOŠš\œÝ™\ÜÛœÙJNÂ‚BXÛÛœÝÙXÛÛ™™\ÜÛœÙHH]ØZ]ÙX”™\]Y\Ý
+‹Ø\KØ\˜Ú]XÝ\™KÙXÚ\Ú[ÛœÈ‹”ÔÕ‹]]Ü‹œÙ\ÜÚ[Û‹È]Nˆ”ÙXÛÛ™Þ[]XÈš]˜]H›ÜÜØ[‹›Ø›[Nˆ”Þ[]XÈ[šÙY]Y\Ý[ÛˆˆJNÈ^XÝ
+ÙXÛÛ™™\ÜÛœÙKœÝ]\ÊKÐ™JŒJNÂ‚BXÛÛœÝÙXÛÛ™H]ØZ]™\ÜÛœÙRœÛÛ[žOŠÙXÛÛ™™\ÜÛœÙJNÂ‚BX]ØZ]‹œ™\\™J’S”ÑT•S•È\˜Ú]XÝ\™WÙXÚ\Ú[Û—Û[šÜÊXÚ\Ú[Û—ÚY™[]YÙXÚ\Ú[Û—ÚY™[][ÛŠHSQTÊËË	Ü™[]Y	ÊHŠK˜š[™
+š\œÝšYÙXÛÛ™šY
+Kœ[Š
+NÂ‚BXÛÛœÝ]Z[™Y›Ü™HH]ØZ]™\ÜÛœÙRœÛÛ[žOŠ]ØZ]ÙX”™\]Y\Ý
+Ø\KØ\˜Ú]XÝ\™KÙXÚ\Ú[ÛœËÉÙš\œÝšYX‘ÑU‹]]Ü‹œÙ\ÜÚ[ÛŠJNÂ‚BY^XÝ
+]Z[™Y›Ü™K™XÚ\Ú[Û‹š\ÚXš[]JKÐ™Jœš]˜]HŠNÈ^XÝ
+]Z[™Y›Ü™K™XÚ\Ú[Û‹œÝ]\ÊKÐ™J™˜YŠNÂ‚BY^XÝ
+]Z[™Y›Ü™K™XÚ\Ú[Û‹™[[Y[YÊKÐÛÛZ[Šœ›ÝØÛÛŠNÈ^XÝ
+]Z[™Y›Ü™K™XÚ\Ú[Û‹œ™[]Y›X\
+
+[šÎˆ[žJHOˆ[šËšY
+JKÐÛÛZ[ŠÙXÛÛ™šY
+NÂ‚BY^XÝ
+]Z[™Y›Ü™K™XÚ\Ú[Û‹™]šY[˜ÙJKÐÛÛZ[ŠÞ[]XÈ]šY[˜ÙH	ÛX\šÙ\ŸX
+NÂ‚BXÛÛœÝš]˜]PÛÛ[Y[HÞ[]XÈš]˜]HÛÛ[Y[	ÛX\šÙ\ŸXÂ‚BY^XÝ
+
+]ØZ]ÙX”™\]Y\Ý
+Ø\KØ\˜Ú]XÝ\™KÙXÚ\Ú[ÛœËÉÙš\œÝšYKØÛÛ[Y[Ø”ÔÕ‹]]Ü‹œÙ\ÜÚ[Û‹È›ÙNˆš]˜]PÛÛ[Y[JJKœÝ]\ÊKÐ™JŒJNÂ‚BXÛÛœÝ™]šY]Ù\•šY]ÈH]ØZ]™\ÜÛœÙRœÛÛ[žOŠ]ØZ]ÙX”™\]Y\Ý
+Ø\KØ\˜Ú]XÝ\™KÙXÚ\Ú[ÛœËÉÙš\œÝšYX‘ÑU‹™]šY]Ù\‹œÙ\ÜÚ[ÛŠJNÂ‚BY^XÝ
+™]šY]Ù\•šY]Ë™XÚ\Ú[Û‹˜ÛÛ[Y[Ë›X\
+
+ÛÛ[Y[ˆ[žJHOˆÛÛ[Y[˜›ÙJJKÐÛÛZ[Šš]˜]PÛÛ[Y[
+NÂ‚BXÛÛœÝš]˜]R\ÝÜžHH]ØZ]™\ÜÛœÙRœÛÛ[žOŠ]ØZ]ÙX”™\]Y\Ý
+Ø\KØ\˜Ú]XÝ\™KÙXÚ\Ú[ÛœËÉÙš\œÝšYKÚ\ÝÜžX‘ÑU‹]]Ü‹œÙ\ÜÚ[ÛŠJNÂ‚BY^XÝ
+”ÓÓ‹œÝš[™ÚYžJš]˜]R\ÝÜžJJKÐÛÛZ[ŠX\šÙ\ŠNÂ‚BY^XÝ
+
+]ØZ]ÙX”™\]Y\Ý
+Ø\KØ\˜Ú]XÝ\™KÙXÚ\Ú[ÛœËÉÙš\œÝšYX‘ÑU‹Ý\‹œÙ\ÜÚ[ÛŠJKœÝ]\ÊKÐ™J
+NÂ‚BXÛÛœÝX›XÓ\ÝH]ØZ]™\ÜÛœÙRœÛÛ[žOŠ]ØZ]™\]Y\Ý
+‹Ø\KØ\˜Ú]XÝ\™KÙXÚ\Ú[ÛœÈ‹‘ÑUŠJNÂ‚BXÛÛœÝX›XÓ[Ù[H]ØZ]™\ÜÛœÙRœÛÛ[žOŠ]ØZ]™\]Y\Ý
+‹Ø\KØ\˜Ú]XÝ\™KÛ[Ù[‹‘ÑUŠJNÂ‚BY^XÝ
+X›XÓ\Ý™XÚ\Ú[ÛœÊKÒ]™S[™Ý
+LŠNÈ^XÝ
+”ÓÓ‹œÝš[™ÚYžJX›XÓ\Ý
+JK››ÝÐÛÛZ[ŠX\šÙ\ŠNÈ^XÝ
+”ÓÓ‹œÝš[™ÚYžJX›XÓ\Ý
+JK››ÝÐÛÛZ[Šš\œÝšY
+NÈ^XÝ
+”ÓÓ‹œÝš[™ÚYžJX›XÓ\Ý
+JK››ÝÐÛÛZ[ŠÙXÛÛ™šY
+NÂ‚BY^XÝ
+”ÓÓ‹œÝš[™ÚYžJX›XÓ[Ù[
+JK››ÝÐÛÛZ[ŠX\šÙ\ŠNÈ^XÝ
+”ÓÓ‹œÝš[™ÚYžJX›XÓ[Ù[
+JK››ÝÐÛÛZ[Šš\œÝšY
+NÈ^XÝ
+”ÓÓ‹œÝš[™ÚYžJX›XÓ[Ù[
+JK››ÝÐÛÛZ[ŠÙXÛÛ™šY
+NÂ‚BY^XÝ
+
+]ØZ]™\]Y\Ý
+Ø\KØ\˜Ú]XÝ\™KÙXÚ\Ú[ÛœËÉÙš\œÝšYX‘ÑUŠJKœÝ]\ÊKÐ™J
+NÂ‚BY^XÝ
+
+]ØZ]™\]Y\Ý
+Ø\KØ\˜Ú]XÝ\™KÙXÚ\Ú[ÛœËÉÙš\œÝšYKÚ\ÝÜžX‘ÑUŠJKœÝ]\ÊKÐ™J
+NÂ‚‚BXÛÛœÝ™YXÝYH]ØZ]ÙX”™\]Y\Ý
+Ø\KØ\˜Ú]XÝ\™KÙXÚ\Ú[ÛœËÉÙš\œÝšYX”UÒ‹]]Ü‹œÙ\ÜÚ[Û‹È^XÝY™]š\Ú[ÛŽˆ™]šY]Ù\•šY]Ë™XÚ\Ú[Û‹œ™]š\Ú[Û‹]Nˆ”Þ[]XÈ›ÜÜØ[Y\ˆ™]šY]È‹›Ø›[Nˆ”Þ[]XÈ]Y\Ý[ÛˆÚ]Ý]š]˜]HX\šÙ\ˆ‹™XÛÛ[Y[™][ÛŽˆ”Þ[]XÈ™XÛÛ[Y[™][ÛˆÚ]Ý]š]˜]HX\šÙ\ˆ‹]šY[˜ÙNˆÈ”Þ[]XÈ]šY[˜ÙHÚ]Ý]š]˜]HX\šÙ\ˆ—HJNÈ^XÝ
+™YXÝYœÝ]\ÊKÐ™JŒ
+NÂ‚BXÛÛœÝ™Y›Ü™TX›\ÚH]ØZ]™\ÜÛœÙRœÛÛ[žOŠ]ØZ]ÙX”™\]Y\Ý
+Ø\KØ\˜Ú]XÝ\™KÙXÚ\Ú[ÛœËÉÙš\œÝšYX‘ÑU‹]]Ü‹œÙ\ÜÚ[ÛŠJNÂ‚BXÛÛœÝX›\ÚYH]ØZ]ÙX”™\]Y\Ý
+Ø\KØ\˜Ú]XÝ\™KÙXÚ\Ú[ÛœËÉÙš\œÝšYX”UÒ‹]]Ü‹œÙ\ÜÚ[Û‹È^XÝY™]š\Ú[ÛŽˆ™Y›Ü™TX›\Ú™XÚ\Ú[Û‹œ™]š\Ú[Û‹Ý]\Îˆ™\ØÝ\ÜÚ[ÛˆˆJNÈ^XÝ
+X›\ÚYœÝ]\ÊKÐ™JŒ
+NÂ‚BXÛÛœÝX›XÑ]Z[H]ØZ]™\ÜÛœÙRœÛÛ[žOŠ]ØZ]™\]Y\Ý
+Ø\KØ\˜Ú]XÝ\™KÙXÚ\Ú[ÛœËÉÙš\œÝšYX‘ÑUŠJNÂ‚BY^XÝ
+X›XÑ]Z[™XÚ\Ú[Û‹š\ÚXš[]JKÐ™JœX›XÈŠNÈ^XÝ
+X›XÑ]Z[™XÚ\Ú[Û‹œÝ]\ÊKÐ™J™\ØÝ\ÜÚ[ÛˆŠNÂ‚BY^XÝ
+X›XÑ]Z[™XÚ\Ú[Û‹œ™[]Y
+KÑ\]X[
+×JNÈ^XÝ
+X›XÑ]Z[™XÚ\Ú[Û‹˜ÛÛ[Y[ÊKÑ\]X[
+×JNÂ‚BY^XÝ
+”ÓÓ‹œÝš[™ÚYžJX›XÑ]Z[
+JK››ÝÐÛÛZ[Šš]˜]PÛÛ[Y[
+NÈ^XÝ
+”ÓÓ‹œÝš[™ÚYžJX›XÑ]Z[
+JK››ÝÐÛÛZ[ŠX\šÙ\ŠNÂ‚BXÛÛœÝX›XÒ\ÝÜžHH]ØZ]™\ÜÛœÙRœÛÛ[žOŠ]ØZ]™\]Y\Ý
+Ø\KØ\˜Ú]XÝ\™KÙXÚ\Ú[ÛœËÉÙš\œÝšYKÚ\ÝÜžX‘ÑUŠJNÂ‚BY^XÝ
+”ÓÓ‹œÝš[™ÚYžJX›XÒ\ÝÜžJJK››ÝÐÛÛZ[ŠX\šÙ\ŠNÈ^XÝ
+X›XÒ\ÝÜžKš\ÝÜžK›X\
+
+]™[ˆ[žJHOˆ]™[›Ü\˜][ÛŠJKÑ\]X[
+ÈœX›\ÚY—JNÂ‚BXÛÛœÝ]]Ü’\ÝÜžPY\”X›\ÚH]ØZ]™\ÜÛœÙRœÛÛ[žOŠ]ØZ]ÙX”™\]Y\Ý
+Ø\KØ\˜Ú]XÝ\™KÙXÚ\Ú[ÛœËÉÙš\œÝšYKÚ\ÝÜžX‘ÑU‹]]Ü‹œÙ\ÜÚ[ÛŠJNÂ‚BXÛÛœÝ™]šY]Ù\’\ÝÜžPY\”X›\ÚH]ØZ]™\ÜÛœÙRœÛÛ[žOŠ]ØZ]ÙX”™\]Y\Ý
+Ø\KØ\˜Ú]XÝ\™KÙXÚ\Ú[ÛœËÉÙš\œÝšYKÚ\ÝÜžX‘ÑU‹™]šY]Ù\‹œÙ\ÜÚ[ÛŠJNÂ‚BY^XÝ
+”ÓÓ‹œÝš[™ÚYžJ]]Ü’\ÝÜžPY\”X›\Ú
+JKÐÛÛZ[ŠX\šÙ\ŠNÈ^XÝ
+”ÓÓ‹œÝš[™ÚYžJ™]šY]Ù\’\ÝÜžPY\”X›\Ú
+JKÐÛÛZ[ŠX\šÙ\ŠNÂ‚BXÛÛœÝ[˜]]Üš^™YY]H]ØZ]ÙX”™\]Y\Ý
+Ø\KØ\˜Ú]XÝ\™KÙXÚ\Ú[ÛœËÉÙš\œÝšYX”UÒ‹Ý\‹œÙ\ÜÚ[Û‹È^XÝY™]š\Ú[ÛŽˆX›XÑ]Z[™XÚ\Ú[Û‹œ™]š\Ú[Û‹]Nˆ•[˜]]Üš^™Y™\XÙ[Y[ˆJNÂ‚BY^XÝ
+[˜]]Üš^™YY]œÝ]\ÊKÐ™JÊNÂ‚BXÛÛœÝX›XÐY\ˆH]ØZ]™\ÜÛœÙRœÛÛ[žOŠ]ØZ]™\]Y\Ý
+‹Ø\KØ\˜Ú]XÝ\™KÙXÚ\Ú[ÛœÈ‹‘ÑUŠJNÂ‚BXÛÛœÝX›XÓ[Ù[Y\ˆH]ØZ]™\ÜÛœÙRœÛÛ[žOŠ]ØZ]™\]Y\Ý
+‹Ø\KØ\˜Ú]XÝ\™KÛ[Ù[‹‘ÑUŠJNÂ‚BY^XÝ
+”ÓÓ‹œÝš[™ÚYžJX›XÐY\ŠJK››ÝÐÛÛZ[ŠX\šÙ\ŠNÈ^XÝ
+”ÓÓ‹œÝš[™ÚYžJX›XÓ[Ù[Y\ŠJK››ÝÐÛÛZ[ŠX\šÙ\ŠNÈ^XÝ
+X›XÐY\‹™XÚ\Ú[ÛœÊKÒ]™S[™Ý
+LÊNÈ^XÝ
+X›XÐY\‹™XÚ\Ú[ÛœË™š[™
+
+XÚ\Ú[ÛŽˆ[žJHOˆXÚ\Ú[Û‹šYOOHš\œÝšY
+K˜ÛÛ[Y[ÛÝ[
+KÐ™J
+NÂ‚BY^XÝ
+X›XÐY\‹™XÚ\Ú[ÛœËœÛÛYJ
+XÚ\Ú[ÛŽˆ[žJHOˆXÚ\Ú[Û‹šYOOHÙXÛÛ™šY
+JKÐ™J˜[ÙJNÂ‚BXÛÛœÝÝ[š]˜]HH]ØZ]™\ÜÛœÙRœÛÛ[žOŠ]ØZ]ÙX”™\]Y\Ý
+Ø\KØ\˜Ú]XÝ\™KÙXÚ\Ú[ÛœËÉÜÙXÛÛ™šYX‘ÑU‹]]Ü‹œÙ\ÜÚ[ÛŠJNÂ‚BY^XÝ
+Ý[š]˜]K™XÚ\Ú[Û‹š\ÚXš[]JKÐ™Jœš]˜]HŠNÈ^XÝ
+Ý[š]˜]K™XÚ\Ú[Û‹œÝ]\ÊKÐ™J™˜YŠNÂ‚_JNÂ‚‚Z]
+™Ù\È›ÝX]™H\ÝÜžH™Z[™Ú[ˆ›ÜÜØ[Ü™X][Ûˆ\È™Z™XÝY‹\Þ[˜È
+
+HOˆÂ‚BXÛÛœÝ]]ÜˆH]ØZ]ÙX“Y[X™\Š˜\˜Ú]XÝ\™K\™Z™XÝYXÜ™X]KX]]ÜˆŠNÂ‚BX]ØZ]‹œ™\\™JÔ‘PUHP“H\˜Ú]XÝ\™WÜ™Z™XÝYØÜ™X]WØØ\\™JYV’SPT–HÑVJHŠKœ[Š
+NÂ‚BX]ØZ]‹œ™\\™JÔ‘PUH’QÑÑTˆ™Z™XÝÜÞ[]X×Ø\˜Ú]XÝ\™WØÜ™X][Ûˆ‘Q“Ô‘HS”ÑT•Óˆ\˜Ú]XÝ\™WÙXÚ\Ú[ÛœÈÒSˆ‘UË]OIÔÞ[]XÈ™Z™XÝYÜ™X][Û‰È‘QÒSˆS”ÑT•S•È\˜Ú]XÝ\™WÜ™Z™XÝYØÜ™X]WØØ\\™JY
+HSQTÊ‘UËšY
+NÈÑSPÕRTÑJQÓ“Ô‘JNÈS‘ŠKœ[Š
+NÂ‚BXÛÛœÝ™Z™XÝYH]ØZ]ÙX”™\]Y\Ý
+‹Ø\KØ\˜Ú]XÝ\™KÙXÚ\Ú[ÛœÈ‹”ÔÕ‹]]Ü‹œÙ\ÜÚ[Û‹È]Nˆ”Þ[]XÈ™Z™XÝYÜ™X][Ûˆ‹›Ø›[Nˆ”™Z™XÝY™Y›Ü™HXÚ\Ú[Ûˆ[œÙ\[Ûˆ‹[\›˜]]™\ÎˆÞÈ]Nˆ“]\Ý›ÝX]™H\ÝÜžHˆWHJNÂ‚BX]ØZ]‹œ™\\™J‘“Ô’QÑÑTˆ™Z™XÝÜÞ[]X×Ø\˜Ú]XÝ\™WØÜ™X][ÛˆŠKœ[Š
+NÂ‚BXÛÛœÝ][\YH]ØZ]‹œ™\\™J”ÑSPÕY”“ÓH\˜Ú]XÝ\™WÜ™Z™XÝYØÜ™X]WØØ\\™HŠK™š\œÝ[žOŠ
+NÂ‚BY^XÝ
+™Z™XÝYœÝ]\ÊKÐ™JJNÂ‚BY^XÝ
+][\YËšY
+KÓX]Ú
+×™XÚ\Ú[Û‹KÊNÂ‚BY^XÝ
+]ØZ]‹œ™\\™J”ÑSPÕY”“ÓH\˜Ú]XÝ\™WÙXÚ\Ú[ÛœÈÒT‘HYOÈŠK˜š[™
+][\YšY
+K™š\œÝ[žOŠ
+JKÐ™S[
+
+NÂ‚BY^XÝ
+[X™\Š
+]ØZ]‹œ™\\™J”ÑSPÕÓÕS•
+
+ŠHTÈÛÝ[”“ÓH\˜Ú]XÝ\™WÚ\ÝÜžHÒT‘H[]WÝ\OIÙXÚ\Ú[Û‰ÈS‘[]WÚYOÈŠK˜š[™
+][\YšY
+K™š\œÝ[žOŠ
+JK˜ÛÝ[
+JKÐ™J
+NÂ‚BX]ØZ]‹œ™\\™J‘“ÔP“H\˜Ú]XÝ\™WÜ™Z™XÝYØÜ™X]WØØ\\™HŠKœ[Š
+NÂ‚_JNÂ‚‚Z]
+œ™XÚXÚÜÈHXÝ]™HÙ\ÜÚ[Ûˆ]HÛÛ[Y[Üš]H‹\Þ[˜È
+
+HOˆÂ‚BXÛÛœÝ]]ÜˆH]ØZ]ÙX“Y[X™\Š˜\˜Ú]XÝ\™KXÛÛ[Y[Y^\žKX]]ÜˆŠNÂ‚BXÛÛœÝÜ™X]YH]ØZ]™\ÜÛœÙRœÛÛ[žOŠ]ØZ]ÙX”™\]Y\Ý
+‹Ø\KØ\˜Ú]XÝ\™KÙXÚ\Ú[ÛœÈ‹”ÔÕ‹]]Ü‹œÙ\ÜÚ[Û‹È]Nˆ”Þ[]XÈÛÛ[Y[^\žH‹›Ø›[NˆÚXÚÈHÙ\ÜÚ[Ûˆ][œÙ\[YH‹š\ÚXš[]NˆœX›XÈˆJJNÂ‚BXÛÛœÝÙ\ÜÚ[ÛˆH]ØZ]‹œ™\\™J”ÑSPÕÙ\ÜÚ[Û—Ú\ÚTÈÙ\ÜÚ[Û’\Ú”“ÓHÙX—ÜÙ\ÜÚ[ÛœÈÒT‘HÛÛX›Ü˜]Ü—ÚYOÈÔ‘Tˆ–HÜ™X]YØ]TÐÈSRUHŠK˜š[™
+]]Ü‹˜ÛÛX›Ü˜]Ü’Y
+K™š\œÝ[žOŠ
+NÂ‚BXÛÛœÝ^\š[™Ñ[ˆHÈ‹‹œ[[YQ[‹\ÝÛÜ™WÙŽˆ^\™TÙ\ÜÚ[Û]ÛÛ[Y[Üš]J‹Ù\ÜÚ[Û‹œÙ\ÜÚ[Û’\Ú
+HNÂ‚BXÛÛœÝ™Z™XÝYH]ØZ]ÙX”™\]Y\Ý
+Ø\KØ\˜Ú]XÝ\™KÙXÚ\Ú[ÛœËÉØÜ™X]YšYKØÛÛ[Y[Ø”ÔÕ‹]]Ü‹œÙ\ÜÚ[Û‹È›ÙNˆ•\ÈÛÛ[Y[]\Ý›Ý™HÜš][‹ˆˆK^\š[™Ñ[ŠNÂ‚BY^XÝ
+™Z™XÝYœÝ]\ÊKÐ™JJNÂ‚BY^XÝ
+[X™\Š
+]ØZ]‹œ™\\™J”ÑSPÕÓÕS•
+
+ŠHTÈÛÝ[”“ÓH\˜Ú]XÝ\™WØÛÛ[Y[ÈÒT‘HXÚ\Ú[Û—ÚYOÈŠK˜š[™
+Ü™X]YšY
+K™š\œÝ[žOŠ
+JK˜ÛÝ[
+JKÐ™J
+NÂ‚BY^XÝ
+[X™\Š
+]ØZ]‹œ™\\™J”ÑSPÕ^\™\×Ø]”“ÓHÙX—ÜÙ\ÜÚ[ÛœÈÒT‘HÙ\ÜÚ[Û—Ú\ÚOÈŠK˜š[™
+Ù\ÜÚ[Û‹œÙ\ÜÚ[Û’\Ú
+K™š\œÝ[žOŠ
+JK™^\™\×Ø]
+JKÐ™J
+NÂ‚_JNÂ‚‚Z]
+œ™]\›œÈÛÛ™›XÝÈÚ[ˆXÚ\Ú[ÛˆY]ÈÜˆ™]šY]ÈÝ]ÛÛY\ÈÈ›Ý]]]HÜˆ™XÛÜ™\ÝÜžH‹\Þ[˜È
+
+HOˆÂ‚BXÛÛœÝ]]ÜˆH]ØZ]ÙX“Y[X™\Š˜\˜Ú]XÝ\™K[›ÛÜX]]ÜˆŠK™]šY]Ù\ˆH]ØZ]ÙX“Y[X™\Š˜\˜Ú]XÝ\™K[›ÛÜ\™]šY]Ù\ˆ‹“XZ[Z[™\œÈŠNÂ‚BXÛÛœÝÜ™X]YH]ØZ]™\ÜÛœÙRœÛÛ[žOŠ]ØZ]ÙX”™\]Y\Ý
+‹Ø\KØ\˜Ú]XÝ\™KÙXÚ\Ú[ÛœÈ‹”ÔÕ‹]]Ü‹œÙ\ÜÚ[Û‹È]Nˆ”Þ[]XÈYÛ›Ü™Y]]][Ûˆ‹›Ø›[NˆH›Ë[Ü]\Ý›ÝÛÚÈÝXØÙ\ÜÙ[‹š\ÚXš[]NˆœX›XÈ‹[\›˜]]™\ÎˆÞÈ]Nˆ”Þ[]XÈÜ[ÛˆˆWHJJNÂ‚BXÛÛœÝ]HØ\KØ\˜Ú]XÝ\™KÙXÚ\Ú[ÛœËÉØÜ™X]YšYXÂ‚BXÛÛœÝ[š]X[H]ØZ]™\ÜÛœÙRœÛÛ[žOŠ]ØZ]ÙX”™\]Y\Ý
+]‘ÑU‹]]Ü‹œÙ\ÜÚ[ÛŠJNÂ‚BXÛÛœÝ\ÝÜžPÛÝ[H\Þ[˜È
+
+HOˆ[X™\Š
+]ØZ]‹œ™\\™J”ÑSPÕÓÕS•
+
+ŠHTÈÛÝ[”“ÓH\˜Ú]XÝ\™WÚ\ÝÜžHÒT‘H[]WÝ\OIÙXÚ\Ú[Û‰ÈS‘[]WÚYOÈŠK˜š[™
+Ü™X]YšY
+K™š\œÝ[žOŠ
+JK˜ÛÝ[
+NÂ‚BXÛÛœÝ[š]X[\ÝÜžHH]ØZ]\ÝÜžPÛÝ[
+
+NÂ‚BXÛÛœÝ\ØØ\YYHÜ™X]YšYœ™\XÙP[
+‰È‹‰ÉÈŠNÂ‚BX]ØZ]‹œ™\\™JÔ‘PUH’QÑÑTˆYÛ›Ü™WÜÞ[]X×Ø\˜Ú]XÝ\™WÙY]‘Q“Ô‘HTUHÓˆ\˜Ú]XÝ\™WÙXÚ\Ú[ÛœÈÒSˆÓšYIÉÙ\ØØ\YYIÈS‘‘UË]OIÔÞ[]XÈYÛ›Ü™YY]	È‘QÒSˆÑSPÕRTÑJQÓ“Ô‘JNÈS‘
+Kœ[Š
+NÂ‚BXÛÛœÝY]H]ØZ]ÙX”™\]Y\Ý
+]”UÒ‹]]Ü‹œÙ\ÜÚ[Û‹È^XÝY™]š\Ú[ÛŽˆ[š]X[™XÚ\Ú[Û‹œ™]š\Ú[Û‹]Nˆ”Þ[]XÈYÛ›Ü™YY]ˆJNÂ‚BX]ØZ]‹œ™\\™J‘“Ô’QÑÑTˆYÛ›Ü™WÜÞ[]X×Ø\˜Ú]XÝ\™WÙY]ŠKœ[Š
+NÂ‚BY^XÝ
+Y]œÝ]\ÊKÐ™JJNÂ‚BXÛÛœÝY\‘Y]H]ØZ]™\ÜÛœÙRœÛÛ[žOŠ]ØZ]ÙX”™\]Y\Ý
+]‘ÑU‹]]Ü‹œÙ\ÜÚ[ÛŠJNÂ‚BY^XÝ
+Y\‘Y]™XÚ\Ú[Û‹]JKÐ™J[š]X[™XÚ\Ú[Û‹]JNÂ‚BY^XÝ
+Y\‘Y]™XÚ\Ú[Û‹œ™]š\Ú[ÛŠKÐ™J[š]X[™XÚ\Ú[Û‹œ™]š\Ú[ÛŠNÂ‚BY^XÝ
+]ØZ]\ÝÜžPÛÝ[
+
+JKÐ™J[š]X[\ÝÜžJNÂ‚‚BX]ØZ]‹œ™\\™JÔ‘PUH’QÑÑTˆYÛ›Ü™WÜÞ[]X×Ø\˜Ú]XÝ\™WÜ™\ÛÛ][Ûˆ‘Q“Ô‘HTUHÓˆ\˜Ú]XÝ\™WÙXÚ\Ú[ÛœÈÒSˆÓšYIÉÙ\ØØ\YYIÈS‘‘UËœÝ]\ÏIÙY™\œ™Y	È‘QÒSˆÑSPÕRTÑJQÓ“Ô‘JNÈS‘
+Kœ[Š
+NÂ‚BXÛÛœÝ™\ÛÛ][ÛˆH]ØZ]ÙX”™\]Y\Ý
+]
+È‹Ü™\ÛÛ™H‹”ÔÕ‹™]šY]Ù\‹œÙ\ÜÚ[Û‹È^XÝY™]š\Ú[ÛŽˆ[š]X[™XÚ\Ú[Û‹œ™]š\Ú[Û‹Ý]\Îˆ™Y™\œ™Y‹ÛÛ˜Û\Ú[ÛŽˆ”Þ[]XÈY™\œ™YÝ]ÛÛYKˆˆJNÂ‚BX]ØZ]‹œ™\\™J‘“Ô’QÑÑTˆYÛ›Ü™WÜÞ[]X×Ø\˜Ú]XÝ\™WÜ™\ÛÛ][ÛˆŠKœ[Š
+NÂ‚BY^XÝ
+™\ÛÛ][Û‹œÝ]\ÊKÐ™JJNÂ‚BXÛÛœÝY\”™\ÛÛ][ÛˆH]ØZ]™\ÜÛœÙRœÛÛ[žOŠ]ØZ]ÙX”™\]Y\Ý
+]‘ÑU‹]]Ü‹œÙ\ÜÚ[ÛŠJNÂ‚BY^XÝ
+Y\”™\ÛÛ][Û‹™XÚ\Ú[Û‹ÛÜšÙ›ÝÔÝ]\ÊKÐ™J™\ØÝ\ÜÚ[ÛˆŠNÂ‚BY^XÝ
+Y\”™\ÛÛ][Û‹™XÚ\Ú[Û‹œ™]š\Ú[ÛŠKÐ™J[š]X[™XÚ\Ú[Û‹œ™]š\Ú[ÛŠNÂ‚BY^XÝ
+]ØZ]\ÝÜžPÛÝ[
+
+JKÐ™J[š]X[\ÝÜžJNÂ‚_JNÂ‚‚Z]
+œ›ÛÈ˜XÚÈ[ˆ[\›˜]]™H[™]È™]š\Ú[ÛˆÚ[ˆ]]Üš^˜][Ûˆ^\™\È[œÚYHH]ÛZXÈÜš]H‹\Þ[˜È
+
+HOˆÂ‚BXÛÛœÝ]]ÜˆH]ØZ]ÙX“Y[X™\Š˜\˜Ú]XÝ\™KX[\›˜]]™KY^\žHŠNÂ‚BXÛÛœÝÜ™X]YH]ØZ]™\ÜÛœÙRœÛÛ[žOŠ]ØZ]ÙX”™\]Y\Ý
+‹Ø\KØ\˜Ú]XÝ\™KÙXÚ\Ú[ÛœÈ‹”ÔÕ‹]]Ü‹œÙ\ÜÚ[Û‹È]Nˆ”Þ[]XÈ^\š[™È›ÜÜØ[‹›Ø›[Nˆ’ÙY\[\›˜]]™HÜš]\È]ÛZXÈ‹š\ÚXš[]NˆœX›XÈ‹[\›˜]]™\ÎˆÞÈ]Nˆ‘^\Ý[™ÈÜ[ÛˆˆWHJJNÂ‚BXÛÛœÝ]H‹Ø\KØ\˜Ú]XÝ\™KÙXÚ\Ú[ÛœËÈˆ
+ÈÜ™X]YšYÂ‚BXÛÛœÝXÚ\Ú[ÛˆH]ØZ]™\ÜÛœÙRœÛÛ[žOŠ]ØZ]ÙX”™\]Y\Ý
+]‘ÑU‹]]Ü‹œÙ\ÜÚ[ÛŠJNÂ‚BXÛÛœÝÙ\ÜÚ[ÛˆH]ØZ]‹œ™\\™J”ÑSPÕÙ\ÜÚ[Û—Ú\ÚTÈÙ\ÜÚ[Û’\Ú”“ÓHÙX—ÜÙ\ÜÚ[ÛœÈÒT‘HÛÛX›Ü˜]Ü—ÚYOÈÔ‘Tˆ–HÜ™X]YØ]TÐÈSRUHŠK˜š[™
+]]Ü‹˜ÛÛX›Ü˜]Ü’Y
+K™š\œÝ[žOŠ
+NÂ‚BXÛÛœÝÛÝ[™Y›Ü™HH[X™\Š
+]ØZ]‹œ™\\™J”ÑSPÕÓÕS•
+
+ŠHTÈÛÝ[”“ÓH\˜Ú]XÝ\™WØ[\›˜]]™\ÈÒT‘HXÚ\Ú[Û—ÚYOÈŠK˜š[™
+Ü™X]YšY
+K™š\œÝ[žOŠ
+JK˜ÛÝ[
+NÂ‚BXÛÛœÝ\ÝÜžP™Y›Ü™HH[X™\Š
+]ØZ]‹œ™\\™J”ÑSPÕÓÕS•
+
+ŠHTÈÛÝ[”“ÓH\˜Ú]XÝ\™WÚ\ÝÜžHÒT‘H[]WÝ\OIÙXÚ\Ú[Û‰ÈS‘[]WÚYOÈŠK˜š[™
+Ü™X]YšY
+K™š\œÝ[žOŠ
+JK˜ÛÝ[
+NÂ‚BXÛÛœÝšYÙÙ\”Ü[HÔ‘PUH’QÑÑTˆ^\™WØ\˜Ú]XÝ\™WØ[\›˜]]™WÜÙ\ÜÚ[ÛˆQ•TˆTUHÑˆ™]š\Ú[ÛˆÓˆ\˜Ú]XÝ\™WÙXÚ\Ú[ÛœÈÒSˆÓšYIÈˆ
+ÈÜ™X]YšY
+È‰È‘QÒSˆTUHÙX—ÜÙ\ÜÚ[ÛœÈÑU^\™\×Ø]LÒT‘HÙ\ÜÚ[Û—Ú\ÚIÈˆ
+ÈÙ\ÜÚ[Û‹œÙ\ÜÚ[Û’\Ú
+È‰ÎÈS‘ŽÂ‚BX]ØZ]‹œ™\\™JšYÙÙ\”Ü[
+Kœ[Š
+NÂ‚BXÛÛœÝ˜Z[YH]ØZ]ÙX”™\]Y\Ý
+]
+È‹Ø[\›˜]]™\È‹”ÔÕ‹]]Ü‹œÙ\ÜÚ[Û‹È^XÝY™]š\Ú[ÛŽˆXÚ\Ú[Û‹™XÚ\Ú[Û‹œ™]š\Ú[Û‹]Nˆ“]\Ý›Û˜XÚÈˆJNÂ‚BX]ØZ]‹œ™\\™J‘“Ô’QÑÑTˆ^\™WØ\˜Ú]XÝ\™WØ[\›˜]]™WÜÙ\ÜÚ[ÛˆŠKœ[Š
+NÂ‚BY^XÝ
+˜Z[YœÝ]\ÊKÐ™JJNÂ‚BXÛÛœÝY\ˆH]ØZ]™\ÜÛœÙRœÛÛ[žOŠ]ØZ]ÙX”™\]Y\Ý
+]‘ÑU‹]]Ü‹œÙ\ÜÚ[ÛŠJNÂ‚BY^XÝ
+Y\‹™XÚ\Ú[Û‹œ™]š\Ú[ÛŠKÐ™JXÚ\Ú[Û‹™XÚ\Ú[Û‹œ™]š\Ú[ÛŠNÂ‚BY^XÝ
+[X™\Š
+]ØZ]‹œ™\\™J”ÑSPÕÓÕS•
+
+ŠHTÈÛÝ[”“ÓH\˜Ú]XÝ\™WØ[\›˜]]™\ÈÒT‘HXÚ\Ú[Û—ÚYOÈŠK˜š[™
+Ü™X]YšY
+K™š\œÝ[žOŠ
+JK˜ÛÝ[
+JKÐ™JÛÝ[™Y›Ü™JNÂ‚BY^XÝ
+[X™\Š
+]ØZ]‹œ™\\™J”ÑSPÕÓÕS•
+
+ŠHTÈÛÝ[”“ÓH\˜Ú]XÝ\™WÚ\ÝÜžHÒT‘H[]WÝ\OIÙXÚ\Ú[Û‰ÈS‘[]WÚYOÈŠK˜š[™
+Ü™X]YšY
+K™š\œÝ[žOŠ
+JK˜ÛÝ[
+JKÐ™J\ÝÜžP™Y›Ü™JNÂ‚_JNÂ‚‚Z]
+™\ØÝ\ÜÙ\Ë\›Ý™\ÈHœ›Þ™[ˆÚ[™ÙK\Y\È]Û˜ÙK[™Ü™X]\È[ˆ^\Ý[™ËXØ][ÙÈ\ÚÈ]ÛZXØ[H‹\Þ[˜È
+
+HOˆÂ‚BXÛÛœÝÛÛšX]ÜX]ØZ]ÙX“Y[X™\Š˜\˜Ú]XÝ\™K\›ÜÜÙ\ˆŠK\ØÝ\ÜØ[X]ØZ]ÙX“Y[X™\Š˜\˜Ú]XÝ\™KY\ØÝ\ÜØ[ŠKXZ[Z[™\X]ØZ]ÙX“Y[X™\Š˜\˜Ú]XÝ\™K\™]šY]Ù\ˆ‹“XZ[Z[™\œÈŠNÂ‚BXÛÛœÝÜ™X]YX]ØZ]™\ÜÛœÙRœÛÛ[žOŠ]ØZ]ÙX”™\]Y\Ý
+‹Ø\KØ\˜Ú]XÝ\™KÙXÚ\Ú[ÛœÈ‹”ÔÕ‹ÛÛšX]Ü‹œÙ\ÜÚ[Û‹Ý]Nˆ”ØÚY[\ˆ]˜[X][Ûˆš^\™H‹›Ø›[NˆÚÛÜÙH[ˆ]˜[X][Ûˆ[Ù[‹[Ý]˜][ÛŽˆ”Þ[]XÈØØ[˜[Y][Ûˆ‹[\›˜]]™\Î–ÞÝ]Nˆ’XœšY‹Y˜[YÙ\Î–È›Ý[™YÛÜšÈ—K\ØY˜[YÙ\Î–È“[Ü™HÛXÞH—K˜Y[Ù™œÎ–È•[Y\œÈ\È]™[È—_WK[[Y[YÎ–ÈœØÚY[\ˆ—_JJNÂ‚BXÛÛœÝ]Z[™Y›Ü™OX]ØZ]™\ÜÛœÙRœÛÛ[žOŠ]ØZ]ÙX”™\]Y\Ý
+Ø\KØ\˜Ú]XÝ\™KÙXÚ\Ú[ÛœËÉØÜ™X]YšYX‘ÑU‹ÛÛšX]Ü‹œÙ\ÜÚ[ÛŠJNÂ‚BX]ØZ]ÙX”™\]Y\Ý
+Ø\KØ\˜Ú]XÝ\™KÙXÚ\Ú[ÛœËÉØÜ™X]YšYKØÛÛ[Y[Ø”ÔÕ‹ÛÛšX]Ü‹œÙ\ÜÚ[Û‹Ø›ÙNˆ•ÙH™YY\œÝ[™YHYX\Ý\™[Y[ËˆŸJNÂ‚BXÛÛœÝX›XØ][ÛX]ØZ]ÙX”™\]Y\Ý
+Ø\KØ\˜Ú]XÝ\™KÙXÚ\Ú[ÛœËÉØÜ™X]YšYX”UÒ‹ÛÛšX]Ü‹œÙ\ÜÚ[Û‹Ù^XÝY™]š\Ú[ÛŽ™]Z[™Y›Ü™K™XÚ\Ú[Û‹œ™]š\Ú[Û‹Ý]\Îˆ™\ØÝ\ÜÚ[ÛˆŸJNÙ^XÝ
+X›XØ][Û‹œÝ]\ÊKÐ™JŒ
+NÂ‚BXÛÛœÝ™Y›Ü™P[\›˜]]™OX]ØZ]™\ÜÛœÙRœÛÛ[žOŠ]ØZ]ÙX”™\]Y\Ý
+Ø\KØ\˜Ú]XÝ\™KÙXÚ\Ú[ÛœËÉØÜ™X]YšYX‘ÑU‹ÛÛšX]Ü‹œÙ\ÜÚ[ÛŠJNÂ‚BXÛÛœÝ\ÝÜžP™Y›Ü™P[\›˜]]™OX]ØZ]‹œ™\\™J”ÑSPÕÓÕS•
+
+ŠHTÈÛÝ[”“ÓH\˜Ú]XÝ\™WÚ\ÝÜžHÒT‘H[]WÝ\OIÙXÚ\Ú[Û‰ÈS‘[]WÚYOÈŠK˜š[™
+Ü™X]YšY
+K™š\œÝ[žOŠ
+NÂ‚BXÛÛœÝY[\›˜]]™OX]ØZ]ÙX”™\]Y\Ý
+Ø\KØ\˜Ú]XÝ\™KÙXÚ\Ú[ÛœËÉØÜ™X]YšYKØ[\›˜]]™\Ø”ÔÕ‹\ØÝ\ÜØ[œÙ\ÜÚ[Û‹Ù^XÝY™]š\Ú[ÛŽ˜™Y›Ü™P[\›˜]]™K™XÚ\Ú[Û‹œ™]š\Ú[Û‹]Nˆ‘š^YXÚÈ‹Y˜[YÙ\Î–È”™YXÝX›HØY[˜ÙH—_JNÂ‚BY^XÝ
+Y[\›˜]]™KœÝ]\ÊKÐ™JŒJNÂ‚BXÛÛœÝYY[\›˜]]™OX]ØZ]™\ÜÛœÙRœÛÛ[žOŠY[\›˜]]™JNÂ‚BY^XÝ
+YY[\›˜]]™Kœ™]š\Ú[ÛŠKÐ™J™Y›Ü™P[\›˜]]™K™XÚ\Ú[Û‹œ™]š\Ú[ÛŠÌJNÂ‚BXÛÛœÝY\[\›˜]]™OX]ØZ]™\ÜÛœÙRœÛÛ[žOŠ]ØZ]ÙX”™\]Y\Ý
+Ø\KØ\˜Ú]XÝ\™KÙXÚ\Ú[ÛœËÉØÜ™X]YšYX‘ÑU‹ÛÛšX]Ü‹œÙ\ÜÚ[ÛŠJNÂ‚BY^XÝ
+Y\[\›˜]]™K™XÚ\Ú[Û‹œ™]š\Ú[ÛŠKÐ™JYY[\›˜]]™Kœ™]š\Ú[ÛŠNÂ‚BY^XÝ
+Y\[\›˜]]™K™XÚ\Ú[Û‹˜[\›˜]]™\ËœÛÛYJ
+[žN˜[žJOO™[žKšYOOXYY[\›˜]]™KšY	‰™[žK›˜[YOOOH‘š^YXÚÈŠJKÐ™JYJNÂ‚BXÛÛœÝ\ÝÜžPY\[\›˜]]™OX]ØZ]‹œ™\\™J”ÑSPÕÓÕS•
+
+ŠHTÈÛÝ[PV
+XÝÜ—ÚY
+HTÈXÝÜ’Y”“ÓH\˜Ú]XÝ\™WÚ\ÝÜžHÒT‘H[]WÝ\OIÙXÚ\Ú[Û‰ÈS‘[]WÚYOÈS‘Ü\˜][ÛIØ[\›˜]]™WØYY	ÈŠK˜š[™
+Ü™X]YšY
+K™š\œÝ[žOŠ
+NÂ‚BY^XÝ
+[X™\Š\ÝÜžPY\[\›˜]]™K˜ÛÝ[
+JKÐ™JJNÙ^XÝ
+\ÝÜžPY\[\›˜]]™K˜XÝÜ’Y
+KÐ™J\ØÝ\ÜØ[˜ÛÛX›Ü˜]Ü’Y
+NÂ‚BY^XÝ
+[X™\Š
+]ØZ]‹œ™\\™J”ÑSPÕÓÕS•
+
+ŠHTÈÛÝ[”“ÓH\˜Ú]XÝ\™WÚ\ÝÜžHÒT‘H[]WÝ\OIÙXÚ\Ú[Û‰ÈS‘[]WÚYOÈŠK˜š[™
+Ü™X]YšY
+K™š\œÝ[žOŠ
+JK˜ÛÝ[
+JKÐ™J[X™\Š\ÝÜžP™Y›Ü™P[\›˜]]™K˜ÛÝ[
+JÌJNÂ‚BXÛÛœÝ]Z[X]ØZ]™\ÜÛœÙRœÛÛ[žOŠ]ØZ]ÙX”™\]Y\Ý
+Ø\KØ\˜Ú]XÝ\™KÙXÚ\Ú[ÛœËÉØÜ™X]YšYX‘ÑU‹XZ[Z[™\‹œÙ\ÜÚ[ÛŠJNÂ‚BXÛÛœÝ[\›˜]]™OY]Z[™XÚ\Ú[Û‹˜[\›˜]]™\Ë™š[™
+
+[žN˜[žJOO™[žK›˜[YOOOH’XœšYŠNÂ‚BXÛÛœÝ[šYYX]ØZ]ÙX”™\]Y\Ý
+Ø\KØ\˜Ú]XÝ\™KÙXÚ\Ú[ÛœËÉØÜ™X]YšYKØ\›Ý™X”ÔÕ‹ÛÛšX]Ü‹œÙ\ÜÚ[Û‹Ù^XÝY™]š\Ú[ÛŽ™]Z[™XÚ\Ú[Û‹œ™]š\Ú[Û‹[\›˜]]™RY˜[\›˜]]™KšYÛÛ˜Û\Ú[ÛŽˆ“›Ý]]Üš^™Y‹Ú[™Ù\ÎžÙ[[Y[Î–×K™[][ÛœÚ\Î–×__JNÙ^XÝ
+[šYYœÝ]\ÊKÐ™JÊNÂ‚BXÛÛœÝ\›Ý˜[X]ØZ]ÙX”™\]Y\Ý
+Ø\KØ\˜Ú]XÝ\™KÙXÚ\Ú[ÛœËÉØÜ™X]YšYKØ\›Ý™X”ÔÕ‹XZ[Z[™\‹œÙ\ÜÚ[Û‹Ù^XÝY™]š\Ú[ÛŽ™]Z[™XÚ\Ú[Û‹œ™]š\Ú[Û‹[\›˜]]™RY˜[\›˜]]™KšYÛÛ˜Û\Ú[ÛŽˆ”Ù[XÝHXœšY\›ØXÚ›Üˆ\ÈÞ[]XÈ\Ýˆ‹Ú[™Ù\ÎžÙ[[Y[Î–ÞÛÜˆ˜Y‹[[Y[žÚYˆ˜\˜Ú]XÝ\™K]\ÝXÛÛ\Û™[‹˜[YNˆ\˜Ú]XÝ\™H\ÝÛÛ\Û™[‹\Nˆ˜ÛÛ\Û™[‹\™[Yˆ˜ÛKXÛÛZ[™\ˆ‹\ØÜš\[ÛŽˆ”Þ[]XÈØØ[\ÝÛÛ\Û™[‹™\ÜÛœÚXš[]Y\Î–È‘^\˜Ú\ÙHH\˜Ú]XÝ\™HÚ[™ÙH›ÝËˆ—K›Ý[™\šY\Î–È“›Ý›ÙXÝ[Ûˆ\˜Ú]XÝ\™Kˆ—__WK™[][ÛœÚ\Î–ÞÛÜˆ˜Y‹™[][ÛœÚ\žÚYˆ˜\˜Ú]XÝ\™K]\Ý\™[][Ûˆ‹ÛÝ\˜ÙRYˆœØÚY[\ˆ‹\™Ù]Yˆ˜\˜Ú]XÝ\™K]\ÝXÛÛ\Û™[‹Ú[™ˆœÝXÝ\˜[‹\œÜÙNˆÛÛÜ™[˜]\È\Ý™Z]š[Üˆ‹YX[š[™Îˆ•HØÚY[\ˆ[YØ]\È›Ý[™YÛÜšËˆŸ_W__JNÙ^XÝ
+\›Ý˜[œÝ]\Ë]ØZ]\›Ý˜[˜ÛÛ™J
+K^
+
+JKÐ™JŒ
+NÂ‚BXÛÛœÝ\›Ý™YX]ØZ]™\ÜÛœÙRœÛÛ[žOŠ]ØZ]ÙX”™\]Y\Ý
+Ø\KØ\˜Ú]XÝ\™KÙXÚ\Ú[ÛœËÉØÜ™X]YšYX‘ÑU‹XZ[Z[™\‹œÙ\ÜÚ[ÛŠJNÙ^XÝ
+\›Ý™Y™XÚ\Ú[Û‹ÛÜšÙ›ÝÔÝ]\ÊKÐ™J˜\›Ý™YŠNÙ^XÝ
+\›Ý™Y™XÚ\Ú[Û‹™œ›Þ™[—ÜÛ˜\ÚÝÚœÛÛŠKÐÛÛZ[Š”Ù[XÝHXœšY\›ØXÚŠNÂ‚BXÛÛœÝ\YYX]ØZ]ÙX”™\]Y\Ý
+Ø\KØ\˜Ú]XÝ\™KÙXÚ\Ú[ÛœËÉØÜ™X]YšYKØ\X”ÔÕ‹XZ[Z[™\‹œÙ\ÜÚ[Û‹Ù^XÝY[Ù[™]š\Ú[ÛŽ˜\›Ý™Y™XÚ\Ú[Û‹™^XÝY[Ù[™]š\Ú[ÛŸJNÙ^XÝ
+\YYœÝ]\ÊKÐ™JŒ
+NÂ‚BY^XÝ
+
+]ØZ]ÙX”™\]Y\Ý
+Ø\KØ\˜Ú]XÝ\™KÙXÚ\Ú[ÛœËÉØÜ™X]YšYKØ\X”ÔÕ‹XZ[Z[™\‹œÙ\ÜÚ[Û‹Ù^XÝY[Ù[™]š\Ú[ÛŽ˜\›Ý™Y™XÚ\Ú[Û‹™^XÝY[Ù[™]š\Ú[ÛŸJJKœÝ]\ÊKÐ™JJNÂ‚BXÛÛœÝ[Ù[X]ØZ]™\ÜÛœÙRœÛÛ[žOŠ]ØZ]™\]Y\Ý
+‹Ø\KØ\˜Ú]XÝ\™KÛ[Ù[‹‘ÑUŠJNÙ^XÝ
+[Ù[™[[Y[ËœÛÛYJ
+[žN˜[žJOO™[žKšYOOH˜\˜Ú]XÝ\™K]\ÝXÛÛ\Û™[ŠJKÐ™JYJNÙ^XÝ
+[Ù[œ™[][ÛœÚ\ËœÛÛYJ
+[žN˜[žJOO™[žKšYOOH˜\˜Ú]XÝ\™K]\Ý\™[][ÛˆŠJKÐ™JYJNÂ‚BXÛÛœÝ\ÚÏX]ØZ]ÙX”™\]Y\Ý
+Ø\KØ\˜Ú]XÝ\™KÙXÚ\Ú[ÛœËÉØÜ™X]YšYKÝ\ÚØ”ÔÕ‹XZ[Z[™\‹œÙ\ÜÚ[Û‹Ý]Nˆ’[\[Y[H\ÝYØÚY[\ˆÚÚXÙH‹\ØÜš\[ÛŽˆ”Þ[]XÈØØ[\ÚÈ‹XØÙ\[˜ÙPÜš]\šXNˆ”™]šY]ÙY]šY[˜ÙH\È[šÙYŸJNÙ^XÝ
+\ÚËœÝ]\ÊKÐ™JŒJNÂ‚BY^XÝ
+
+]ØZ]ÙX”™\]Y\Ý
+Ø\KØ\˜Ú]XÝ\™KÙXÚ\Ú[ÛœËÉØÜ™X]YšYKÝ\ÚØ”ÔÕ‹XZ[Z[™\‹œÙ\ÜÚ[Û‹Ý]Nˆ‘\XØ]H‹\ØÜš\[ÛŽˆ”ÚÝ[›ÝÜ™X]H‹XØÙ\[˜ÙPÜš]\šXNˆ“›È\XØ]HŸJJKœÝ]\ÊKÐ™JJNÂ‚BXÛÛœÝ\ÝÜžOX]ØZ]™\ÜÛœÙRœÛÛ[žOŠ]ØZ]ÙX”™\]Y\Ý
+Ø\KØ\˜Ú]XÝ\™KÙXÚ\Ú[ÛœËÉØÜ™X]YšYKÚ\ÝÜžX‘ÑU‹XZ[Z[™\‹œÙ\ÜÚ[ÛŠJNÙ^XÝ
+\ÝÜžKš\ÝÜžKœÛÛYJ
+]™[˜[žJOO™]™[›Ü\˜][ÛOOH˜\›Ý™YŠJKÐ™JYJNÂ‚_JNÂ‚‚Z]
+˜[Y]\È\›Ý™YÚ[™ÙHÙ]È[™›ÛÈ˜XÚÈÚ[ˆ[ˆÜ\˜][ÛˆY™™XÝÈ™\›È›ÝÜÈ‹\Þ[˜È
+
+HOˆÂ‚BXÛÛœÝÛÛšX]ÜˆH]ØZ]ÙX“Y[X™\Š˜\˜Ú]XÝ\™KXÚ[™ÙK\Ù]X]]ÜˆŠKXZ[Z[™\ˆH]ØZ]ÙX“Y[X™\Š˜\˜Ú]XÝ\™KXÚ[™ÙK\Ù]\™]šY]Ù\ˆ‹“XZ[Z[™\œÈŠNÂ‚BXÛÛœÝ\›Ý™PÚ[™Ù\ÈH\Þ[˜È
+]NˆÝš[™ËÚ[™Ù\Îˆ[žK^XÝYÝ]\ÈHŒ
+HOˆÂ‚BBXÛÛœÝÜ™X]YH]ØZ]™\ÜÛœÙRœÛÛ[žOŠ]ØZ]ÙX”™\]Y\Ý
+‹Ø\KØ\˜Ú]XÝ\™KÙXÚ\Ú[ÛœÈ‹”ÔÕ‹ÛÛšX]Ü‹œÙ\ÜÚ[Û‹È]K›Ø›[Nˆ•˜[Y]HHÞ[]XÈ\›Ý™YÚ[™ÙHÙ]‹š\ÚXš[]NˆœX›XÈ‹[\›˜]]™\ÎˆÞÈ]Nˆ•˜[Y]YÜ[ÛˆˆWHJJNÂ‚BBXÛÛœÝ]H‹Ø\KØ\˜Ú]XÝ\™KÙXÚ\Ú[ÛœËÈˆ
+ÈÜ™X]YšY]Z[H]ØZ]™\ÜÛœÙRœÛÛ[žOŠ]ØZ]ÙX”™\]Y\Ý
+]‘ÑU‹ÛÛšX]Ü‹œÙ\ÜÚ[ÛŠJNÂ‚BBXÛÛœÝ\›Ý˜[H]ØZ]ÙX”™\]Y\Ý
+]
+È‹Ø\›Ý™H‹”ÔÕ‹XZ[Z[™\‹œÙ\ÜÚ[Û‹È^XÝY™]š\Ú[ÛŽˆ]Z[™XÚ\Ú[Û‹œ™]š\Ú[Û‹[\›˜]]™RYˆ]Z[™XÚ\Ú[Û‹˜[\›˜]]™\ÖÌKšYÛÛ˜Û\Ú[ÛŽˆ\›Ý™Y›ÜˆØØ[˜[Y][ÛˆÛ›Kˆ‹Ú[™Ù\ÈJNÂ‚BBY^XÝ
+\›Ý˜[œÝ]\ÊKÐ™J^XÝYÝ]\ÊNÂ‚BB\™]\›ˆÈ]]Z[ˆ]ØZ]™\ÜÛœÙRœÛÛ[žOŠ]ØZ]ÙX”™\]Y\Ý
+]‘ÑU‹XZ[Z[™\‹œÙ\ÜÚ[ÛŠJHNÂ‚B_NÂ‚BXÛÛœÝØÚY[\ˆH]ØZ]‹œ™\\™J”ÑSPÕ™]š\Ú[Ûˆ”“ÓH\˜Ú]XÝ\™WÙ[[Y[ÈÒT‘HYIÜØÚY[\‰ÈŠK™š\œÝ[žOŠ
+NÂ‚BXÛÛœÝ˜]šYØ][ÛˆH]ØZ]‹œ™\\™J”ÑSPÕ™]š\Ú[Ûˆ”“ÓH\˜Ú]XÝ\™WÙ[[Y[ÈÒT‘HYIÛ˜]šYØ][Û‰ÈŠK™š\œÝ[žOŠ
+NÂ‚BXÛÛœÝ˜]šYØ][Û”™[][ÛœÈH]ØZ]‹œ™\\™J”ÑSPÕY™]š\Ú[Ûˆ”“ÓH\˜Ú]XÝ\™WÜ™[][ÛœÚ\ÈÒT‘H\˜Ú]™YØ]TÈ•SS‘
+ÛÝ\˜ÙWÚYIÛ˜]šYØ][Û‰ÈÔˆ\™Ù]ÚYIÛ˜]šYØ][Û‰ÊHŠK˜[[žOŠ
+NÂ‚BXÛÛœÝ[˜[YÙ]ÈHÂ‚BB^È˜[YNˆ›Z\ÜÚ[™È\™[‹Ú[™Ù\ÎˆÈ[[Y[ÎˆÞÈÜˆ˜Y‹[[Y[ˆÈYˆ˜\˜Ú]XÝ\™K[Z\ÜÚ[™Ë\\™[‹˜[YNˆ“Z\ÜÚ[™È\™[‹\Nˆ˜ÛÛ\Û™[ˆHWK™[][ÛœÚ\Îˆ×HHK‚BB^È˜[YNˆÜ›Û™ÈY\˜\˜ÚH‹Ú[™Ù\ÎˆÈ[[Y[ÎˆÞÈÜˆ˜Y‹[[Y[ˆÈYˆ˜\˜Ú]XÝ\™K]Ü›Û™Ë\\™[‹˜[YNˆ•Ü›Û™È\™[‹\Nˆ˜ÛÛZ[™\ˆ‹\™[YˆœØÚY[\ˆˆHWK™[][ÛœÚ\Îˆ×HHK‚BB^È˜[YNˆšYÛ›Ü™YšY[‹Ú[™Ù\ÎˆÈ[[Y[ÎˆÞÈÜˆ\]H‹YˆœØÚY[\ˆ‹™]š\Ú[ÛŽˆØÚY[\‹œ™]š\Ú[Û‹]ÚˆÈ\™[Yˆ˜ÛKXÛÛZ[™\ˆˆHWK™[][ÛœÚ\Îˆ×HHK‚BB^È˜[YNˆœ™\X]Y[]HÜ\˜][Ûˆ‹Ú[™Ù\ÎˆÈ[[Y[ÎˆÞÈÜˆ\]H‹YˆœØÚY[\ˆ‹™]š\Ú[ÛŽˆØÚY[\‹œ™]š\Ú[Û‹]ÚˆÈ˜[YNˆ‘š\œÝÚ[™ÙHˆHKÈÜˆ\]H‹YˆœØÚY[\ˆ‹™]š\Ú[ÛŽˆØÚY[\‹œ™]š\Ú[Û‹]ÚˆÈ\ØÜš\[ÛŽˆ”ÙXÛÛ™Ú[™ÙHˆHWK™[][ÛœÚ\Îˆ×HHK‚BB^È˜[YNˆœ™[][ÛœÚ\È\˜Ú]™Y[™Ú[‹Ú[™Ù\ÎˆÈ[[Y[ÎˆÞÈÜˆ˜\˜Ú]™H‹Yˆ›˜]šYØ][Ûˆ‹™]š\Ú[ÛŽˆ˜]šYØ][Û‹œ™]š\Ú[ÛˆWK™[][ÛœÚ\ÎˆË‹‹›˜]šYØ][Û”™[][ÛœËœ™\Ý[Ë›X\
+
+[žNˆ[žJHOˆ
+ÈÜˆ˜\˜Ú]™H‹Yˆ[žKšY™]š\Ú[ÛŽˆ[žKœ™]š\Ú[ÛˆJJKÈÜˆ˜Y‹™[][ÛœÚ\ˆÈYˆ˜\˜Ú]XÝ\™K]ËX\˜Ú]™YY[™Ú[‹ÛÝ\˜ÙRYˆœØÚY[\ˆ‹\™Ù]Yˆ›˜]šYØ][Ûˆ‹Ú[™ˆ™\[™[˜ÞH‹\œÜÙNˆ’[˜[Y™\Ý[[™Ë[[Ù[[™Ú[ˆHWHHK‚BWNÂ‚BY›Üˆ
+ÛÛœÝ[žHÙˆ[˜[YÙ]ÊHÂ‚BBXÛÛœÝ™Z™XÝYH]ØZ]\›Ý™PÚ[™Ù\Ê”Þ[]XÈ˜[Y][ÛŽˆˆ
+È[žK›˜[YK[žK˜Ú[™Ù\Ë
+NÂ‚BBY^XÝ
+™Z™XÝY™]Z[™XÚ\Ú[Û‹ÛÜšÙ›ÝÔÝ]\ÊKÐ™J™\ØÝ\ÜÚ[ÛˆŠNÂ‚BBY^XÝ
+]ØZ]‹œ™\\™J”ÑSPÕXÚ\Ú[Û—ÚY”“ÓH\˜Ú]XÝ\™WØÚ[™Ù\ÈÒT‘HXÚ\Ú[Û—ÚYOÈŠK˜š[™
+™Z™XÝY™]Z[™XÚ\Ú[Û‹šY
+K™š\œÝ[žOŠ
+JKÐ™S[
+
+NÂ‚B_B‚BXÛÛœÝÛÜœ\YH]ØZ]\›Ý™PÚ[™Ù\Ê”Þ[]XÈ˜[Y][ÛŽˆÛÜœ\Y\œÚ\ÝYÙ]‹È[[Y[Îˆ×K™[][ÛœÚ\Îˆ×HJNÂ‚BX]ØZ]‹œ™\\™J•TUH\˜Ú]XÝ\™WØÚ[™Ù\ÈÑUÚ[™Ù\×ÚœÛÛOÈÒT‘HXÚ\Ú[Û—ÚYOÈŠK˜š[™
+”ÓÓ‹œÝš[™ÚYžJÈ[[Y[ÎˆÞÈÜˆ˜Y‹[[Y[ˆÈYˆ˜\˜Ú]XÝ\™KXÛÜœ\Y\\™[‹˜[YNˆÛÜœ\Y\™[‹\Nˆ˜ÛÛ\Û™[ˆHWK™[][ÛœÚ\Îˆ×HJKÛÜœ\Y™]Z[™XÚ\Ú[Û‹šY
+Kœ[Š
+NÂ‚BXÛÛœÝÛÜœ\Y\HH]ØZ]ÙX”™\]Y\Ý
+ÛÜœ\Yœ]
+È‹Ø\H‹”ÔÕ‹XZ[Z[™\‹œÙ\ÜÚ[Û‹È^XÝY[Ù[™]š\Ú[ÛŽˆÛÜœ\Y™]Z[™XÚ\Ú[Û‹™^XÝY[Ù[™]š\Ú[ÛˆJNÂ‚BY^XÝ
+ÛÜœ\Y\KœÝ]\ÊKÐ™JJNÂ‚BY^XÝ
+
+]ØZ]‹œ™\\™J”ÑSPÕ\YYØ]”“ÓH\˜Ú]XÝ\™WØÚ[™Ù\ÈÒT‘HXÚ\Ú[Û—ÚYOÈŠK˜š[™
+ÛÜœ\Y™]Z[™XÚ\Ú[Û‹šY
+K™š\œÝ[žOŠ
+JK˜\YYØ]
+KÐ™S[
+
+NÂ‚‚BXÛÛœÝ\›Ý™YH]ØZ]\›Ý™PÚ[™Ù\Ê”Þ[]XÈ˜[Y][ÛŽˆ™\›Ë\›ÝÈÜ\˜][Ûˆ‹È[[Y[ÎˆÞÈÜˆ\]H‹YˆœØÚY[\ˆ‹™]š\Ú[ÛŽˆØÚY[\‹œ™]š\Ú[Û‹]ÚˆÈ˜[YNˆ•šYÙÙ\ˆYÛ›Ü™Y\]HˆHWK™[][ÛœÚ\Îˆ×HJNÂ‚BXÛÛœÝØÚY[\™Y›Ü™HH]ØZ]‹œ™\\™J”ÑSPÕ˜[YK™]š\Ú[Ûˆ”“ÓH\˜Ú]XÝ\™WÙ[[Y[ÈÒT‘HYIÜØÚY[\‰ÈŠK™š\œÝ[žOŠ
+NÂ‚BXÛÛœÝ\ÝÜžP™Y›Ü™HH[X™\Š
+]ØZ]‹œ™\\™J”ÑSPÕÓÕS•
+
+ŠHTÈÛÝ[”“ÓH\˜Ú]XÝ\™WÚ\ÝÜžHÒT‘H[]WÝ\OIÙ[[Y[	ÈS‘[]WÚYIÜØÚY[\‰ÈŠK™š\œÝ[žOŠ
+JK˜ÛÝ[
+NÂ‚BXÛÛœÝ[Ù[™]š\Ú[Û™Y›Ü™HH[X™\Š
+]ØZ]‹œ™\\™J”ÑSPÕ™^Ý˜[YH”“ÓH\˜Ú]XÝ\™WÜÙ\]Y[˜Ù\ÈÒT‘H˜[YOIÛ[Ù[Ü™]š\Ú[Û‰ÈŠK™š\œÝ[žOŠ
+JK›™^Ý˜[YJHHNÂ‚BX]ØZ]‹œ™\\™JÔ‘PUH’QÑÑTˆYÛ›Ü™WÞ™\›×Ü›Ý×Ø\˜Ú]XÝ\™WÝ\]H‘Q“Ô‘HTUHÓˆ\˜Ú]XÝ\™WÙ[[Y[ÈÒSˆÓšYIÜØÚY[\‰ÈS‘‘UË›˜[YOIÕšYÙÙ\ˆYÛ›Ü™Y\]IÈ‘QÒSˆÑSPÕRTÑJQÓ“Ô‘JNÈS‘ŠKœ[Š
+NÂ‚BXÛÛœÝ™\Ý[H]ØZ]ÙX”™\]Y\Ý
+\›Ý™Yœ]
+È‹Ø\H‹”ÔÕ‹XZ[Z[™\‹œÙ\ÜÚ[Û‹È^XÝY[Ù[™]š\Ú[ÛŽˆ\›Ý™Y™]Z[™XÚ\Ú[Û‹™^XÝY[Ù[™]š\Ú[ÛˆJNÂ‚BX]ØZ]‹œ™\\™J‘“Ô’QÑÑTˆYÛ›Ü™WÞ™\›×Ü›Ý×Ø\˜Ú]XÝ\™WÝ\]HŠKœ[Š
+NÂ‚BY^XÝ
+™\Ý[œÝ]\ÊKÐ™JJNÂ‚BY^XÝ
+]ØZ]‹œ™\\™J”ÑSPÕ˜[YK™]š\Ú[Ûˆ”“ÓH\˜Ú]XÝ\™WÙ[[Y[ÈÒT‘HYIÜØÚY[\‰ÈŠK™š\œÝ[žOŠ
+JKÑ\]X[
+ØÚY[\™Y›Ü™JNÂ‚BY^XÝ
+[X™\Š
+]ØZ]‹œ™\\™J”ÑSPÕÓÕS•
+
+ŠHTÈÛÝ[”“ÓH\˜Ú]XÝ\™WÚ\ÝÜžHÒT‘H[]WÝ\OIÙ[[Y[	ÈS‘[]WÚYIÜØÚY[\‰ÈŠK™š\œÝ[žOŠ
+JK˜ÛÝ[
+JKÐ™J\ÝÜžP™Y›Ü™JNÂ‚BY^XÝ
+[X™\Š
+]ØZ]‹œ™\\™J”ÑSPÕ™^Ý˜[YH”“ÓH\˜Ú]XÝ\™WÜÙ\]Y[˜Ù\ÈÒT‘H˜[YOIÛ[Ù[Ü™]š\Ú[Û‰ÈŠK™š\œÝ[žOŠ
+JK›™^Ý˜[YJHHJKÐ™J[Ù[™]š\Ú[Û™Y›Ü™JNÂ‚BY^XÝ
+
+]ØZ]‹œ™\\™J”ÑSPÕ\YYØ]”“ÓH\˜Ú]XÝ\™WØÚ[™Ù\ÈÒT‘HXÚ\Ú[Û—ÚYOÈŠK˜š[™
+\›Ý™Y™]Z[™XÚ\Ú[Û‹šY
+K™š\œÝ[žOŠ
+JK˜\YYØ]
+KÐ™S[
+
+NÂ‚BY^XÝ
+[X™\Š
+]ØZ]‹œ™\\™J”ÑSPÕÓÕS•
+
+ŠHTÈÛÝ[”“ÓH\˜Ú]XÝ\™WØ\WØ\ÜÙ\[ÛœÈÒT‘HXÚ\Ú[Û—ÚYOÈŠK˜š[™
+\›Ý™Y™]Z[™XÚ\Ú[Û‹šY
+K™š\œÝ[žOŠ
+JOË˜ÛÝ[ÏÈ
+JKÐ™J
+NÂ‚_JNÂ‚‚Z]
+œ™Z™XÝÈÝ[H›ÜÜØ[™]š\Ú[ÛœÈ[™™]™[È™[X\ÙHX[˜YÙ\œÈœ›ÛH\˜Ú]XÝ\˜[™]šY]È‹\Þ[˜È
+
+HOˆÂ‚BXÛÛœÝÛÛšX]ÜX]ØZ]ÙX“Y[X™\Š˜\˜Ú]XÝ\™KXÛÛ˜Ý\œ™[˜ÞKX]]ÜˆŠK™[X\ÙOX]ØZ]ÙX“Y[X™\Š˜\˜Ú]XÝ\™K\™[X\ÙK[Û›H‹‘]™[Ü\œÈŠNÛÜ™Ø[š^˜][Û•X[\ËœÙ]
+˜\˜Ú]XÝ\™K\™[X\ÙK[Û›H‹™]ÈÙ]
+È”™[X\ÙHX[˜YÙ\œÈ—JJNÂ‚BXÛÛœÝÜ™X]YX]ØZ]™\ÜÛœÙRœÛÛ[žOŠ]ØZ]ÙX”™\]Y\Ý
+‹Ø\KØ\˜Ú]XÝ\™KÙXÚ\Ú[ÛœÈ‹”ÔÕ‹ÛÛšX]Ü‹œÙ\ÜÚ[Û‹Ý]NˆÛÛ˜Ý\œ™[›ÜÜØ[‹›Ø›[Nˆ]›ÚYÚ[[Y]È‹[\›˜]]™\Î–ÞÝ]Nˆ“Ü[ÛˆŸW_JJNÂ‚BXÛÛœÝ]Z[X]ØZ]™\ÜÛœÙRœÛÛ[žOŠ]ØZ]ÙX”™\]Y\Ý
+Ø\KØ\˜Ú]XÝ\™KÙXÚ\Ú[ÛœËÉØÜ™X]YšYX‘ÑU‹ÛÛšX]Ü‹œÙ\ÜÚ[ÛŠJK™]š\Ú[ÛY]Z[™XÚ\Ú[Û‹œ™]š\Ú[ÛŽÂ‚BXÛÛœÝ\ÝÜžP™Y›Ü™OS[X™\Š
+]ØZ]‹œ™\\™J”ÑSPÕÓÕS•
+
+ŠHTÈÛÝ[”“ÓH\˜Ú]XÝ\™WÚ\ÝÜžHÒT‘H[]WÝ\OIÙXÚ\Ú[Û‰ÈS‘[]WÚYOÈŠK˜š[™
+Ü™X]YšY
+K™š\œÝ[žOŠ
+JK˜ÛÝ[
+NÂ‚BXÛÛœÝ[Ù[™]š\Ú[Û™Y›Ü™OS[X™\Š
+]ØZ]‹œ™\\™J”ÑSPÕ™^Ý˜[YH”“ÓH\˜Ú]XÝ\™WÜÙ\]Y[˜Ù\ÈÒT‘H˜[YOIÛ[Ù[Ü™]š\Ú[Û‰ÈŠK™š\œÝ[žOŠ
+JK›™^Ý˜[YJKLNÂ‚BXÛÛœÝ™\Ý[ÏX]ØZ]›ÛZ\ÙK˜[
+ÝÙX”™\]Y\Ý
+Ø\KØ\˜Ú]XÝ\™KÙXÚ\Ú[ÛœËÉØÜ™X]YšYX”UÒ‹ÛÛšX]Ü‹œÙ\ÜÚ[Û‹Ù^XÝY™]š\Ú[ÛŽœ™]š\Ú[Û‹]Nˆ‘š\œÝÛÛ˜Ý\œ™[Y]ŸJKÙX”™\]Y\Ý
+Ø\KØ\˜Ú]XÝ\™KÙXÚ\Ú[ÛœËÉØÜ™X]YšYX”UÒ‹ÛÛšX]Ü‹œÙ\ÜÚ[Û‹Ù^XÝY™]š\Ú[ÛŽœ™]š\Ú[Û‹]Nˆ”ÙXÛÛ™ÛÛ˜Ý\œ™[Y]ŸJWJNÂ‚BY^XÝ
+™\Ý[Ë›X\
+™\Ý[Oœ™\Ý[œÝ]\ÊKœÛÜ
+
+JKÑ\]X[
+ÌŒWJNÂ‚BXÛÛœÝY\X]ØZ]™\ÜÛœÙRœÛÛ[žOŠ]ØZ]ÙX”™\]Y\Ý
+Ø\KØ\˜Ú]XÝ\™KÙXÚ\Ú[ÛœËÉØÜ™X]YšYX‘ÑU‹ÛÛšX]Ü‹œÙ\ÜÚ[ÛŠJNÂ‚BXÛÛœÝÚ[›š[™Õ]O\™\Ý[ÖÌKœÝ]\ÏOOLŒÈ‘š\œÝÛÛ˜Ý\œ™[Y]Žˆ”ÙXÛÛ™ÛÛ˜Ý\œ™[Y]ŽÂ‚BY^XÝ
+Y\‹™XÚ\Ú[Û‹]JKÐ™JÚ[›š[™Õ]JNÂ‚BXÛÛœÝÚ[›š[™Ò\ÝÜžOX]ØZ]‹œ™\\™J”ÑSPÕXÝÜ—ÚYTÈXÝÜ’Y™]š\Ú[Ûˆ”“ÓH\˜Ú]XÝ\™WÚ\ÝÜžHÒT‘H[]WÝ\OIÙXÚ\Ú[Û‰ÈS‘[]WÚYOÈS‘Ü\˜][ÛIÙY]Y	ÈŠK˜š[™
+Ü™X]YšY
+K˜[[žOŠ
+NÂ‚BY^XÝ
+Ú[›š[™Ò\ÝÜžKœ™\Ý[ÊKÒ]™S[™Ý
+JNÙ^XÝ
+Ú[›š[™Ò\ÝÜžKœ™\Ý[ÖÌK˜XÝÜ’Y
+KÐ™JÛÛšX]Ü‹˜ÛÛX›Ü˜]Ü’Y
+NÙ^XÝ
+[X™\ŠÚ[›š[™Ò\ÝÜžKœ™\Ý[ÖÌKœ™]š\Ú[ÛŠJKÐ™J™]š\Ú[ÛŠÌJNÂ‚BY^XÝ
+[X™\Š
+]ØZ]‹œ™\\™J”ÑSPÕÓÕS•
+
+ŠHTÈÛÝ[”“ÓH\˜Ú]XÝ\™WÚ\ÝÜžHÒT‘H[]WÝ\OIÙXÚ\Ú[Û‰ÈS‘[]WÚYOÈŠK˜š[™
+Ü™X]YšY
+K™š\œÝ[žOŠ
+JK˜ÛÝ[
+JKÐ™J\ÝÜžP™Y›Ü™JÌJNÂ‚BY^XÝ
+[X™\Š
+]ØZ]‹œ™\\™J”ÑSPÕ™^Ý˜[YH”“ÓH\˜Ú]XÝ\™WÜÙ\]Y[˜Ù\ÈÒT‘H˜[YOIÛ[Ù[Ü™]š\Ú[Û‰ÈŠK™š\œÝ[žOŠ
+JK›™^Ý˜[YJKLJKÐ™J[Ù[™]š\Ú[Û™Y›Ü™JNÂ‚BXÛÛœÝ[\›˜]]™OXY\‹™XÚ\Ú[Û‹˜[\›˜]]™\ÖÌK›Ü˜šY[X]ØZ]ÙX”™\]Y\Ý
+Ø\KØ\˜Ú]XÝ\™KÙXÚ\Ú[ÛœËÉØÜ™X]YšYKØ\›Ý™X”ÔÕ‹™[X\ÙKœÙ\ÜÚ[Û‹Ù^XÝY™]š\Ú[ÛŽ˜Y\‹™XÚ\Ú[Û‹œ™]š\Ú[Û‹[\›˜]]™RY˜[\›˜]]™KšYÛÛ˜Û\Ú[ÛŽˆ”ÚÝ[™H[šYY‹Ú[™Ù\ÎžÙ[[Y[Î–×K™[][ÛœÚ\Î–×__JNÙ^XÝ
+›Ü˜šY[‹œÝ]\ÊKÐ™JÊNÂ‚_JNÂ‚‚Z]
+œ™XÛÜ™È\ÝÜžH[™[Ù[™]š\Ú[ÛœÈÛ›H›ÜˆH]]][Ûˆ]Ú[œÈHÛÛ˜Ý\œ™[Üš]H‹\Þ[˜È
+
+HOˆÂ‚BXÛÛœÝš\œÝH]ØZ]ÙX“Y[X™\Š˜\˜Ú]XÝ\™K\˜XÙKYš\œÝ‹“XZ[Z[™\œÈŠKÙXÛÛ™H]ØZ]ÙX“Y[X™\Š˜\˜Ú]XÝ\™K\˜XÙK\ÙXÛÛ™‹“XZ[Z[™\œÈŠNÂ‚BXÛÛœÝ[Ù[™]š\Ú[ÛˆH\Þ[˜È
+
+HOˆ[X™\Š
+]ØZ]‹œ™\\™J”ÑSPÕ™^Ý˜[YH”“ÓH\˜Ú]XÝ\™WÜÙ\]Y[˜Ù\ÈÒT‘H˜[YOIÛ[Ù[Ü™]š\Ú[Û‰ÈŠK™š\œÝ[žOŠ
+JK›™^Ý˜[YJHHNÂ‚BXÛÛœÝ[[Y[™\ÜÛœÙHH]ØZ]ÙX”™\]Y\Ý
+‹Ø\KØ\˜Ú]XÝ\™KÙ[[Y[È‹”ÔÕ‹š\œÝœÙ\ÜÚ[Û‹ÈYˆ˜\˜Ú]XÝ\™K\˜XÙKXÛÛ\Û™[‹˜[YNˆ”˜XÙHÛÛ\Û™[‹\Nˆ˜ÛÛ\Û™[‹\™[Yˆ˜ÛKXÛÛZ[™\ˆˆJNÂ‚BY^XÝ
+[[Y[™\ÜÛœÙKœÝ]\ÊKÐ™JŒJNÂ‚BXÛÛœÝ[[Y[[Ù[™]š\Ú[ÛˆH]ØZ][Ù[™]š\Ú[ÛŠ
+NÂ‚BXÛÛœÝ[[Y[\ÝÜžP™Y›Ü™HH[X™\Š
+]ØZ]‹œ™\\™J”ÑSPÕÓÕS•
+
+ŠHTÈÛÝ[”“ÓH\˜Ú]XÝ\™WÚ\ÝÜžHÒT‘H[]WÝ\OIÙ[[Y[	ÈS‘[]WÚYIØ\˜Ú]XÝ\™K\˜XÙKXÛÛ\Û™[	ÈŠK™š\œÝ[žOŠ
+JK˜ÛÝ[
+NÂ‚BXÛÛœÝ[[Y[Y]ÈHÞÈXÝÜŽˆš\œÝ\ØÜš\[ÛŽˆ‘š\œÝÜš]\ˆÚ[œËˆˆKÈXÝÜŽˆÙXÛÛ™\ØÜš\[ÛŽˆ”ÙXÛÛ™Üš]\ˆÚ[œËˆˆWNÂ‚BXÛÛœÝ[[Y[™\Ý[ÈH]ØZ]›ÛZ\ÙK˜[
+[[Y[Y]Ë›X\
+
+ÈXÝÜ‹\ØÜš\[ÛˆJHOˆÙX”™\]Y\Ý
+‹Ø\KØ\˜Ú]XÝ\™KÙ[[Y[ËØ\˜Ú]XÝ\™K\˜XÙKXÛÛ\Û™[‹”UÒ‹XÝÜ‹œÙ\ÜÚ[Û‹È^XÝY™]š\Ú[ÛŽˆK\ØÜš\[ÛˆJJJNÂ‚BY^XÝ
+[[Y[™\Ý[Ë›X\
+
+™\Ý[
+HOˆ™\Ý[œÝ]\ÊKœÛÜ
+
+JKÑ\]X[
+ÌŒWJNÂ‚BXÛÛœÝ[[Y[Ú[›™\ˆH[[Y[Y]ÖÙ[[Y[™\Ý[Ë™š[™[™^
+
+™\Ý[
+HOˆ™\Ý[œÝ]\ÈOOHŒ
+WNÂ‚BXÛÛœÝ[[Y[H]ØZ]‹œ™\\™J”ÑSPÕ\ØÜš\[Û‹™]š\Ú[Ûˆ”“ÓH\˜Ú]XÝ\™WÙ[[Y[ÈÒT‘HYIØ\˜Ú]XÝ\™K\˜XÙKXÛÛ\Û™[	ÈŠK™š\œÝ[žOŠ
+NÂ‚BY^XÝ
+[[Y[
+KÓX]ÚØš™XÝ
+È\ØÜš\[ÛŽˆ[[Y[Ú[›™\‹™\ØÜš\[Û‹™]š\Ú[ÛŽˆˆJNÂ‚BXÛÛœÝ[[Y[\ÝÜžHH]ØZ]‹œ™\\™J”ÑSPÕXÝÜ—ÚYTÈXÝÜ’Y”“ÓH\˜Ú]XÝ\™WÚ\ÝÜžHÒT‘H[]WÝ\OIÙ[[Y[	ÈS‘[]WÚYIØ\˜Ú]XÝ\™K\˜XÙKXÛÛ\Û™[	ÈS‘™]š\Ú[ÛLˆŠK˜[[žOŠ
+NÂ‚BY^XÝ
+[[Y[\ÝÜžKœ™\Ý[ÊKÒ]™S[™Ý
+JNÈ^XÝ
+[[Y[\ÝÜžKœ™\Ý[ÖÌK˜XÝÜ’Y
+KÐ™J[[Y[Ú[›™\‹˜XÝÜ‹˜ÛÛX›Ü˜]Ü’Y
+NÂ‚BY^XÝ
+]ØZ][Ù[™]š\Ú[ÛŠ
+JKÐ™J[[Y[[Ù[™]š\Ú[Ûˆ
+ÈJNÂ‚BY^XÝ
+[X™\Š
+]ØZ]‹œ™\\™J”ÑSPÕÓÕS•
+
+ŠHTÈÛÝ[”“ÓH\˜Ú]XÝ\™WÚ\ÝÜžHÒT‘H[]WÝ\OIÙ[[Y[	ÈS‘[]WÚYIØ\˜Ú]XÝ\™K\˜XÙKXÛÛ\Û™[	ÈŠK™š\œÝ[žOŠ
+JK˜ÛÝ[
+JKÐ™J[[Y[\ÝÜžP™Y›Ü™H
+ÈJNÂ‚‚BXÛÛœÝ™[][ÛÜ™X]YH]ØZ]ÙX”™\]Y\Ý
+‹Ø\KØ\˜Ú]XÝ\™KÜ™[][ÛœÚ\È‹”ÔÕ‹š\œÝœÙ\ÜÚ[Û‹ÈYˆ˜\˜Ú]XÝ\™K\˜XÙK\™[][Ûˆ‹ÛÝ\˜ÙRYˆœØÚY[\ˆ‹\™Ù]Yˆ˜\˜Ú]XÝ\™K\˜XÙKXÛÛ\Û™[‹Ú[™ˆ™\[™[˜ÞH‹\œÜÙNˆÛÛ˜Ý\œ™[™[][Ûˆš^\™HˆJNÂ‚BY^XÝ
+™[][ÛÜ™X]YœÝ]\ÊKÐ™JŒJNÂ‚BXÛÛœÝ™[][Û“[Ù[™]š\Ú[ÛˆH]ØZ][Ù[™]š\Ú[ÛŠ
+NÂ‚BXÛÛœÝ™[][Û‘Y]ÈHÞÈXÝÜŽˆš\œÝ\œÜÙNˆ‘š\œÝ™[][ÛœÚ\Üš]\‹ˆˆKÈXÝÜŽˆÙXÛÛ™\œÜÙNˆ”ÙXÛÛ™™[][ÛœÚ\Üš]\‹ˆˆWNÂ‚BXÛÛœÝ™[][Û”™\Ý[ÈH]ØZ]›ÛZ\ÙK˜[
+™[][Û‘Y]Ë›X\
+
+ÈXÝÜ‹\œÜÙHJHOˆÙX”™\]Y\Ý
+‹Ø\KØ\˜Ú]XÝ\™KÜ™[][ÛœÚ\ËØ\˜Ú]XÝ\™K\˜XÙK\™[][Ûˆ‹”UÒ‹XÝÜ‹œÙ\ÜÚ[Û‹È^XÝY™]š\Ú[ÛŽˆK\œÜÙHJJJNÂ‚BY^XÝ
+™[][Û”™\Ý[Ë›X\
+
+™\Ý[
+HOˆ™\Ý[œÝ]\ÊKœÛÜ
+
+JKÑ\]X[
+ÌŒWJNÂ‚BXÛÛœÝ™[][Û•Ú[›™\ˆH™[][Û‘Y]ÖÜ™[][Û”™\Ý[Ë™š[™[™^
+
+™\Ý[
+HOˆ™\Ý[œÝ]\ÈOOHŒ
+WNÂ‚BXÛÛœÝ™[][ÛˆH]ØZ]‹œ™\\™J”ÑSPÕ\œÜÙK™]š\Ú[Ûˆ”“ÓH\˜Ú]XÝ\™WÜ™[][ÛœÚ\ÈÒT‘HYIØ\˜Ú]XÝ\™K\˜XÙK\™[][Û‰ÈŠK™š\œÝ[žOŠ
+NÂ‚BY^XÝ
+™[][ÛŠKÓX]ÚØš™XÝ
+È\œÜÙNˆ™[][Û•Ú[›™\‹œ\œÜÙK™]š\Ú[ÛŽˆˆJNÂ‚BXÛÛœÝ™[][Û’\ÝÜžHH]ØZ]‹œ™\\™J”ÑSPÕXÝÜ—ÚYTÈXÝÜ’Y”“ÓH\˜Ú]XÝ\™WÚ\ÝÜžHÒT‘H[]WÝ\OIÜ™[][ÛœÚ\	ÈS‘[]WÚYIØ\˜Ú]XÝ\™K\˜XÙK\™[][Û‰ÈS‘™]š\Ú[ÛLˆŠK˜[[žOŠ
+NÂ‚BY^XÝ
+™[][Û’\ÝÜžKœ™\Ý[ÊKÒ]™S[™Ý
+JNÈ^XÝ
+™[][Û’\ÝÜžKœ™\Ý[ÖÌK˜XÝÜ’Y
+KÐ™J™[][Û•Ú[›™\‹˜XÝÜ‹˜ÛÛX›Ü˜]Ü’Y
+NÂ‚BY^XÝ
+]ØZ][Ù[™]š\Ú[ÛŠ
+JKÐ™J™[][Û“[Ù[™]š\Ú[Ûˆ
+ÈJNÂ‚‚BXÛÛœÝ[[Y[™]š\Ú[ÛˆH[X™\Š[[Y[œ™]š\Ú[ÛŠNÂ‚BX]ØZ]‹œ™\\™JÔ‘PUH’QÑÑTˆ›Ü˜ÙWÙ]šY[˜ÙWÜ™]š\Ú[Û—ØÛÛ™›XÝQ•TˆS”ÑT•Óˆ\˜Ú]XÝ\™WÙ]šY[˜ÙHÒSˆ‘UË™[[Y[ÚYIØ\˜Ú]XÝ\™K\˜XÙKXÛÛ\Û™[	È‘QÒSˆTUH\˜Ú]XÝ\™WÙ[[Y[ÈÑU™]š\Ú[Û\™]š\Ú[ÛŠÌHÒT‘HYS‘UË™[[Y[ÚYÈS‘ŠKœ[Š
+NÂ‚BXÛÛœÝ]šY[˜ÙR\ÝÜžP™Y›Ü™HH[X™\Š
+]ØZ]‹œ™\\™J”ÑSPÕÓÕS•
+
+ŠHTÈÛÝ[”“ÓH\˜Ú]XÝ\™WÚ\ÝÜžHÒT‘H[]WÝ\OIÙ[[Y[	ÈS‘[]WÚYIØ\˜Ú]XÝ\™K\˜XÙKXÛÛ\Û™[	ÈŠK™š\œÝ[žOŠ
+JK˜ÛÝ[
+NÂ‚BXÛÛœÝ]šY[˜ÙPÛÝ[™Y›Ü™HH[X™\Š
+]ØZ]‹œ™\\™J”ÑSPÕÓÕS•
+
+ŠHTÈÛÝ[”“ÓH\˜Ú]XÝ\™WÙ]šY[˜ÙHÒT‘H[[Y[ÚYIØ\˜Ú]XÝ\™K\˜XÙKXÛÛ\Û™[	ÈŠK™š\œÝ[žOŠ
+JK˜ÛÝ[
+NÂ‚BXÛÛœÝ]šY[˜ÙS[Ù[™]š\Ú[ÛˆH]ØZ][Ù[™]š\Ú[ÛŠ
+NÂ‚BXÛÛœÝ˜Z[Y]šY[˜ÙHH]ØZ]ÙX”™\]Y\Ý
+‹Ø\KØ\˜Ú]XÝ\™KÙ[[Y[ËØ\˜Ú]XÝ\™K\˜XÙKXÛÛ\Û™[Ù]šY[˜ÙH‹”ÔÕ‹š\œÝœÙ\ÜÚ[Û‹ÈX™[ˆ”Þ[]XÈ˜XÙY]šY[˜ÙH‹\›ˆšÎ‹ËÙ^[\Kš[˜[YÜ˜XÙH‹[\[Y[][Û”Ý]Nˆš[\[Y[YˆJNÂ‚BX]ØZ]‹œ™\\™J‘“Ô’QÑÑTˆ›Ü˜ÙWÙ]šY[˜ÙWÜ™]š\Ú[Û—ØÛÛ™›XÝŠKœ[Š
+NÂ‚BY^XÝ
+˜Z[Y]šY[˜ÙKœÝ]\ÊKÐ™JJNÂ‚BY^XÝ
+[X™\Š
+]ØZ]‹œ™\\™J”ÑSPÕ™]š\Ú[Ûˆ”“ÓH\˜Ú]XÝ\™WÙ[[Y[ÈÒT‘HYIØ\˜Ú]XÝ\™K\˜XÙKXÛÛ\Û™[	ÈŠK™š\œÝ[žOŠ
+JKœ™]š\Ú[ÛŠJKÐ™J[[Y[™]š\Ú[ÛŠNÂ‚BY^XÝ
+[X™\Š
+]ØZ]‹œ™\\™J”ÑSPÕÓÕS•
+
+ŠHTÈÛÝ[”“ÓH\˜Ú]XÝ\™WÙ]šY[˜ÙHÒT‘H[[Y[ÚYIØ\˜Ú]XÝ\™K\˜XÙKXÛÛ\Û™[	ÈŠK™š\œÝ[žOŠ
+JK˜ÛÝ[
+JKÐ™J]šY[˜ÙPÛÝ[™Y›Ü™JNÂ‚BY^XÝ
+[X™\Š
+]ØZ]‹œ™\\™J”ÑSPÕÓÕS•
+
+ŠHTÈÛÝ[”“ÓH\˜Ú]XÝ\™WÚ\ÝÜžHÒT‘H[]WÝ\OIÙ[[Y[	ÈS‘[]WÚYIØ\˜Ú]XÝ\™K\˜XÙKXÛÛ\Û™[	ÈŠK™š\œÝ[žOŠ
+JK˜ÛÝ[
+JKÐ™J]šY[˜ÙR\ÝÜžP™Y›Ü™JNÂ‚BY^XÝ
+]ØZ][Ù[™]š\Ú[ÛŠ
+JKÐ™J]šY[˜ÙS[Ù[™]š\Ú[ÛŠNÂ‚_JNÂ‚‚Z]
+œÝ\\œÙY\È[ˆ\›Ý™YXÚ\Ú[ÛˆÚ]Ý]Ú[™Ú[™È]È\›Ý™YÛ˜\ÚÝÜˆ\YYÛÜšÈ‹\Þ[˜È
+
+HOˆÂ‚BXÛÛœÝÛÛšX]ÜˆH]ØZ]ÙX“Y[X™\Š˜\˜Ú]XÝ\™K\Ý\\œÙ\ÜÚ[Û‹X]]ÜˆŠKXZ[Z[™\ˆH]ØZ]ÙX“Y[X™\Š˜\˜Ú]XÝ\™K\Ý\\œÙ\ÜÚ[Û‹\™]šY]Ù\ˆ‹“XZ[Z[™\œÈŠNÂ‚BXÛÛœÝÜ™X]YH]ØZ]™\ÜÛœÙRœÛÛ[žOŠ]ØZ]ÙX”™\]Y\Ý
+‹Ø\KØ\˜Ú]XÝ\™KÙXÚ\Ú[ÛœÈ‹”ÔÕ‹ÛÛšX]Ü‹œÙ\ÜÚ[Û‹È]Nˆ\›Ý™YÞ[]XÈXÚ\Ú[Ûˆ‹›Ø›[Nˆ‘^\˜Ú\ÙHÝXØÙ\ÜÛÜˆ\ÝÜžH‹š\ÚXš[]NˆœX›XÈ‹[\›˜]]™\ÎˆÞÈ]Nˆ”™]Z[™Y\›Ý™Y\›ØXÚˆWHJJNÂ‚BXÛÛœÝXÚ\Ú[Û”]H‹Ø\KØ\˜Ú]XÝ\™KÙXÚ\Ú[ÛœËÈˆ
+ÈÜ™X]YšYÂ‚BXÛÛœÝ\ØÝ\ÜÚ[ÛˆH]ØZ]™\ÜÛœÙRœÛÛ[žOŠ]ØZ]ÙX”™\]Y\Ý
+XÚ\Ú[Û”]‘ÑU‹ÛÛšX]Ü‹œÙ\ÜÚ[ÛŠJNÂ‚BXÛÛœÝ[\›˜]]™HH\ØÝ\ÜÚ[Û‹™XÚ\Ú[Û‹˜[\›˜]]™\ÖÌNÂ‚BXÛÛœÝ\›Ý˜[H]ØZ]ÙX”™\]Y\Ý
+XÚ\Ú[Û”]
+È‹Ø\›Ý™H‹”ÔÕ‹XZ[Z[™\‹œÙ\ÜÚ[Û‹È^XÝY™]š\Ú[ÛŽˆ\ØÝ\ÜÚ[Û‹™XÚ\Ú[Û‹œ™]š\Ú[Û‹[\›˜]]™RYˆ[\›˜]]™KšYÛÛ˜Û\Ú[ÛŽˆ’ÙY\\È\›Ý™YÛÛ˜Û\Ú[Ûˆ[[]]X›Kˆ‹Ú[™Ù\ÎˆÈ[[Y[Îˆ×K™[][ÛœÚ\Îˆ×HHJNÂ‚BY^XÝ
+\›Ý˜[œÝ]\ÊKÐ™JŒ
+NÂ‚BXÛÛœÝ\›Ý™YH]ØZ]™\ÜÛœÙRœÛÛ[žOŠ]ØZ]ÙX”™\]Y\Ý
+XÚ\Ú[Û”]‘ÑU‹XZ[Z[™\‹œÙ\ÜÚ[ÛŠJNÂ‚BXÛÛœÝÛ˜\ÚÝH\›Ý™Y™XÚ\Ú[Û‹™œ›Þ™[—ÜÛ˜\ÚÝÚœÛÛ‹\ÚH\›Ý™Y™XÚ\Ú[Û‹˜ÛÛ[Ú\ÚÛÛ˜Û\Ú[ÛˆH\›Ý™Y™XÚ\Ú[Û‹˜ÛÛ˜Û\Ú[ÛŽÂ‚BXÛÛœÝ\YYH]ØZ]ÙX”™\]Y\Ý
+XÚ\Ú[Û”]
+È‹Ø\H‹”ÔÕ‹XZ[Z[™\‹œÙ\ÜÚ[Û‹È^XÝY[Ù[™]š\Ú[ÛŽˆ\›Ý™Y™XÚ\Ú[Û‹™^XÝY[Ù[™]š\Ú[ÛˆJNÂ‚BY^XÝ
+\YYœÝ]\ÊKÐ™JŒ
+NÂ‚BXÛÛœÝ\ÚÈH]ØZ]ÙX”™\]Y\Ý
+XÚ\Ú[Û”]
+È‹Ý\ÚÈ‹”ÔÕ‹XZ[Z[™\‹œÙ\ÜÚ[Û‹È]Nˆ”™\Ù\™YÞ[]XÈÛÜšÈ‹\ØÜš\[ÛŽˆ’ÙY\[šÙYY\ˆÝ\\œÙ\ÜÚ[Ûˆ‹XØÙ\[˜ÙPÜš]\šXNˆ•H\›Ý™YÛÜšÈ™[XZ[œÈ\ÜÛØÚX]YˆˆJNÂ‚BY^XÝ
+\ÚËœÝ]\ÊKÐ™JŒJNÂ‚BXÛÛœÝ™Y›Ü™HH]ØZ]‹œ™\\™J”ÑSPÕ\YYØ]TÈ\YY]\YYØžHTÈ\YYžH”“ÓH\˜Ú]XÝ\™WØÚ[™Ù\ÈÒT‘HXÚ\Ú[Û—ÚYOÈŠK˜š[™
+Ü™X]YšY
+K™š\œÝ[žOŠ
+NÂ‚BXÛÛœÝÛÜšÐ™Y›Ü™HH]ØZ]‹œ™\\™J”ÑSPÕÓÕS•
+
+ŠHTÈÛÝ[”“ÓH\˜Ú]XÝ\™WÝÛÜš×Û[šÜÈÒT‘HXÚ\Ú[Û—ÚYOÈŠK˜š[™
+Ü™X]YšY
+K™š\œÝ[žOŠ
+NÂ‚BXÛÛœÝ[Ù[™]š\Ú[Û™Y›Ü™HH[X™\Š
+]ØZ]‹œ™\\™J”ÑSPÕ™^Ý˜[YH”“ÓH\˜Ú]XÝ\™WÜÙ\]Y[˜Ù\ÈÒT‘H˜[YOIÛ[Ù[Ü™]š\Ú[Û‰ÈŠK™š\œÝ[žOŠ
+JK›™^Ý˜[YJHHNÂ‚BXÛÛœÝ™\Ý[H]ØZ]ÙX”™\]Y\Ý
+XÚ\Ú[Û”]
+È‹Ü™\ÛÛ™H‹”ÔÕ‹XZ[Z[™\‹œÙ\ÜÚ[Û‹È^XÝY™]š\Ú[ÛŽˆ\›Ý™Y™XÚ\Ú[Û‹œ™]š\Ú[Û‹Ý]\ÎˆœÝ\\œÙYY‹Ý\\œÙYYžNˆ‘ˆ‹ÛÛ˜Û\Ú[ÛŽˆH]\ˆX›XÈXÚ\Ú[Ûˆ›ÝÈØ\œšY\È\È]Y\Ý[Û‹ˆˆJNÂ‚BY^XÝ
+™\Ý[œÝ]\ÊKÐ™JŒ
+NÂ‚BXÛÛœÝY\ˆH]ØZ]™\ÜÛœÙRœÛÛ[žOŠ]ØZ]ÙX”™\]Y\Ý
+XÚ\Ú[Û”]‘ÑU‹XZ[Z[™\‹œÙ\ÜÚ[ÛŠJNÂ‚BY^XÝ
+Y\‹™XÚ\Ú[Û‹ÛÜšÙ›ÝÔÝ]\ÊKÐ™JœÝ\\œÙYYŠNÈ^XÝ
+Y\‹™XÚ\Ú[Û‹œÝ\\œÙYYØžJKÐ™J‘ˆŠNÂ‚BY^XÝ
+Y\‹™XÚ\Ú[Û‹™œ›Þ™[—ÜÛ˜\ÚÝÚœÛÛŠKÐ™JÛ˜\ÚÝ
+NÈ^XÝ
+Y\‹™XÚ\Ú[Û‹˜ÛÛ[Ú\Ú
+KÐ™J\Ú
+NÈ^XÝ
+Y\‹™XÚ\Ú[Û‹˜ÛÛ˜Û\Ú[ÛŠKÐ™JÛÛ˜Û\Ú[ÛŠNÂ‚BY^XÝ
+]ØZ]‹œ™\\™J”ÑSPÕ\YYØ]TÈ\YY]\YYØžHTÈ\YYžH”“ÓH\˜Ú]XÝ\™WØÚ[™Ù\ÈÒT‘HXÚ\Ú[Û—ÚYOÈŠK˜š[™
+Ü™X]YšY
+K™š\œÝ[žOŠ
+JKÑ\]X[
+™Y›Ü™JNÂ‚BY^XÝ
+[X™\Š
+]ØZ]‹œ™\\™J”ÑSPÕÓÕS•
+
+ŠHTÈÛÝ[”“ÓH\˜Ú]XÝ\™WÝÛÜš×Û[šÜÈÒT‘HXÚ\Ú[Û—ÚYOÈŠK˜š[™
+Ü™X]YšY
+K™š\œÝ[žOŠ
+JK˜ÛÝ[
+JKÐ™J[X™\ŠÛÜšÐ™Y›Ü™K˜ÛÝ[
+JNÂ‚BY^XÝ
+[X™\Š
+]ØZ]‹œ™\\™J”ÑSPÕÓÕS•
+
+ŠHTÈÛÝ[”“ÓH\˜Ú]XÝ\™WÙXÚ\Ú[Û—Û[šÜÈÒT‘HXÚ\Ú[Û—ÚYIÑ‰ÈS‘™[]YÙXÚ\Ú[Û—ÚYOÈS‘™[][ÛIÜÝ\\œÙY\ÉÈŠK˜š[™
+Ü™X]YšY
+K™š\œÝ[žOŠ
+JK˜ÛÝ[
+JKÐ™JJNÂ‚BY^XÝ
+[X™\Š
+]ØZ]‹œ™\\™J”ÑSPÕ™^Ý˜[YH”“ÓH\˜Ú]XÝ\™WÜÙ\]Y[˜Ù\ÈÒT‘H˜[YOIÛ[Ù[Ü™]š\Ú[Û‰ÈŠK™š\œÝ[žOŠ
+JK›™^Ý˜[YJHHJKÐ™J[Ù[™]š\Ú[Û™Y›Ü™JNÂ‚BXÛÛœÝ\ÝÜžHH]ØZ]™\ÜÛœÙRœÛÛ[žOŠ]ØZ]ÙX”™\]Y\Ý
+XÚ\Ú[Û”]
+È‹Ú\ÝÜžH‹‘ÑU‹XZ[Z[™\‹œÙ\ÜÚ[ÛŠJNÂ‚BY^XÝ
+\ÝÜžKš\ÝÜžKœÛÛYJ
+[žNˆ[žJHOˆ[žK›Ü\˜][ÛˆOOH˜\›Ý™Yˆ	‰ˆ[žKœÛ˜\ÚÝ˜ÛÛ˜Û\Ú[ÛˆOOHÛÛ˜Û\Ú[ÛŠJKÐ™JYJNÂ‚BY^XÝ
+\ÝÜžKš\ÝÜžKœÛÛYJ
+[žNˆ[žJHOˆ[žK›Ü\˜][ÛˆOOHœÝ\\œÙYYˆ	‰ˆ[žKœÛ˜\ÚÝœÝ\\œÙYYžHOOH‘ˆˆ	‰ˆ[žKœÛ˜\ÚÝœ™]Z[™Y\›Ý˜[\ÚOOH\Ú
+JKÐ™JYJNÂ‚_JNÂ‚Z]
+˜[Y]\È[[Y[[™™[][ÛœÚ\Y™XÞXÛK]šY[˜ÙK[™[šÜÈÈ^\Ý[™ÈÛÜšÈ‹\Þ[˜È
+
+HOˆÂ‚BXÛÛœÝXZ[Z[™\ˆH]ØZ]ÙX“Y[X™\Š˜\˜Ú]XÝ\™K[[Ù[[XZ[Z[™\ˆ‹“XZ[Z[™\œÈŠNÂ‚BXÛÛœÝÜ™X]YH]ØZ]ÙX”™\]Y\Ý
+‹Ø\KØ\˜Ú]XÝ\™KÙ[[Y[È‹”ÔÕ‹XZ[Z[™\‹œÙ\ÜÚ[Û‹ÈYˆ˜\˜Ú]XÝ\™K[Y™XÞXÛKXÛÛ\Û™[‹˜[YNˆ“Y™XÞXÛHš^\™H‹\Nˆ˜ÛÛ\Û™[‹\™[Yˆ˜ÛKXÛÛZ[™\ˆ‹™\ÜÛœÚXš[]Y\Î–È•˜[Y]H\œÚ\Ý[Y]Ëˆ—HJNÂ‚BY^XÝ
+Ü™X]YœÝ]\ÊKÐ™JŒJNÂ‚BXÛÛœÝ˜Y\™[H]ØZ]ÙX”™\]Y\Ý
+‹Ø\KØ\˜Ú]XÝ\™KÙ[[Y[È‹”ÔÕ‹XZ[Z[™\‹œÙ\ÜÚ[Û‹ÈYˆ˜\˜Ú]XÝ\™KZ[˜[YXÚ[‹˜[YNˆ’[˜[YY\˜\˜ÚH‹\Nˆ˜ÛÛ\Û™[‹\™[YˆœØÚY[\ˆˆJNÂ‚BY^XÝ
+˜Y\™[œÝ]\ÊKÐ™JJNÂ‚BXÛÛœÝY]H]ØZ]ÙX”™\]Y\Ý
+‹Ø\KØ\˜Ú]XÝ\™KÙ[[Y[ËØ\˜Ú]XÝ\™K[Y™XÞXÛKXÛÛ\Û™[‹”UÒ‹XZ[Z[™\‹œÙ\ÜÚ[Û‹È^XÝY™]š\Ú[ÛŽŒK™\ÜÛœÚXš[]Y\Î–È”™]š\ÙY™\ÜÛœÚXš[]Kˆ—HJNÂ‚BY^XÝ
+Y]œÝ]\ÊKÐ™JŒ
+NÂ‚BXÛÛœÝÝ[HH]ØZ]ÙX”™\]Y\Ý
+‹Ø\KØ\˜Ú]XÝ\™KÙ[[Y[ËØ\˜Ú]XÝ\™K[Y™XÞXÛKXÛÛ\Û™[‹”UÒ‹XZ[Z[™\‹œÙ\ÜÚ[Û‹È^XÝY™]š\Ú[ÛŽŒK\ØÜš\[ÛŽˆ“]\Ý›ÝÝ™\Üš]HH™]Ù\ˆ™]š\Ú[Û‹ˆˆJNÂ‚BY^XÝ
+Ý[KœÝ]\ÊKÐ™JJNÂ‚BXÛÛœÝ™[][ÛœÚ\H]ØZ]ÙX”™\]Y\Ý
+‹Ø\KØ\˜Ú]XÝ\™KÜ™[][ÛœÚ\È‹”ÔÕ‹XZ[Z[™\‹œÙ\ÜÚ[Û‹ÈYˆ˜\˜Ú]XÝ\™K[Y™XÞXÛK\™[][Ûˆ‹ÛÝ\˜ÙRYˆœØÚY[\ˆ‹\™Ù]Yˆ˜\˜Ú]XÝ\™K[Y™XÞXÛKXÛÛ\Û™[‹Ú[™ˆ™\[™[˜ÞH‹ÝYÙNˆ™XÚ\Ú[ÛœÈ‹\œÜÙNˆ•˜[Y]H™[][ÛœÚ\\œÚ\Ý[˜ÙH‹YX[š[™Îˆ”ØÚY[\ˆ8¡¤ˆY™XÞXÛHš^\™HˆJNÂ‚BY^XÝ
+™[][ÛœÚ\œÝ]\ÊKÐ™JŒJNÂ‚BXÛÛœÝ›ØÚÙY\˜Ú]™HH]ØZ]ÙX”™\]Y\Ý
+‹Ø\KØ\˜Ú]XÝ\™KÙ[[Y[ËØ\˜Ú]XÝ\™K[Y™XÞXÛKXÛÛ\Û™[‹”UÒ‹XZ[Z[™\‹œÙ\ÜÚ[Û‹È^XÝY™]š\Ú[ÛŽŒ‹\˜Ú]™YYHJNÂ‚BY^XÝ
+›ØÚÙY\˜Ú]™KœÝ]\ÊKÐ™JJNÂ‚BXÛÛœÝ™[][ÛœÚ\\˜Ú]™HH]ØZ]ÙX”™\]Y\Ý
+‹Ø\KØ\˜Ú]XÝ\™KÜ™[][ÛœÚ\ËØ\˜Ú]XÝ\™K[Y™XÞXÛK\™[][Ûˆ‹”UÒ‹XZ[Z[™\‹œÙ\ÜÚ[Û‹È^XÝY™]š\Ú[ÛŽŒK\˜Ú]™YYK™X\ÛÛŽˆ”Þ[]XÈY™XÞXÛHÛX[\ˆJNÂ‚BY^XÝ
+™[][ÛœÚ\\˜Ú]™KœÝ]\ÊKÐ™JŒ
+NÂ‚BXÛÛœÝ[[Y[\˜Ú]™HH]ØZ]ÙX”™\]Y\Ý
+‹Ø\KØ\˜Ú]XÝ\™KÙ[[Y[ËØ\˜Ú]XÝ\™K[Y™XÞXÛKXÛÛ\Û™[‹”UÒ‹XZ[Z[™\‹œÙ\ÜÚ[Û‹È^XÝY™]š\Ú[ÛŽŒ‹\˜Ú]™YYHJNÂ‚BY^XÝ
+[[Y[\˜Ú]™KœÝ]\ÊKÐ™JŒ
+NÂ‚BXÛÛœÝ\ÝÜžHH]ØZ]™\ÜÛœÙRœÛÛ[žOŠ]ØZ]ÙX”™\]Y\Ý
+‹Ø\KØ\˜Ú]XÝ\™KÙ[[Y[ËØ\˜Ú]XÝ\™K[Y™XÞXÛKXÛÛ\Û™[Ú\ÝÜžH‹‘ÑU‹XZ[Z[™\‹œÙ\ÜÚ[ÛŠJNÂ‚BY^XÝ
+\ÝÜžKš\ÝÜžK›X\
+
+[žN˜[žJOO™[žK›Ü\˜][ÛŠJKÐÛÛZ[Š˜\˜Ú]™YŠNÂ‚‚BXÛÛœÝ]šY[˜ÙQ[[Y[H]ØZ]ÙX”™\]Y\Ý
+‹Ø\KØ\˜Ú]XÝ\™KÙ[[Y[È‹”ÔÕ‹XZ[Z[™\‹œÙ\ÜÚ[Û‹ÈYˆ˜\˜Ú]XÝ\™KY]šY[˜ÙKXÛÛ\Û™[‹˜[YNˆ‘]šY[˜ÙHš^\™H‹\Nˆ˜ÛÛ\Û™[‹\™[Yˆ˜ÛKXÛÛZ[™\ˆˆJNÂ‚BY^XÝ
+]šY[˜ÙQ[[Y[œÝ]\ÊKÐ™JŒJNÂ‚BXÛÛœÝ[˜[Y]šY[˜ÙHH]ØZ]ÙX”™\]Y\Ý
+‹Ø\KØ\˜Ú]XÝ\™KÙ[[Y[ËØ\˜Ú]XÝ\™KY]šY[˜ÙKXÛÛ\Û™[Ù]šY[˜ÙH‹”ÔÕ‹XZ[Z[™\‹œÙ\ÜÚ[Û‹ÈX™[ˆ”™Z™XÝY[œÙXÝ\™H[šÈ‹\›ˆš‹ËÙ^[\Kš[˜[Y‹[\[Y[][Û”Ý]Nˆš[\[Y[YˆJNÂ‚BY^XÝ
+[˜[Y]šY[˜ÙKœÝ]\ÊKÐ™J
+NÂ‚BXÛÛœÝ]šY[˜ÙHH]ØZ]ÙX”™\]Y\Ý
+‹Ø\KØ\˜Ú]XÝ\™KÙ[[Y[ËØ\˜Ú]XÝ\™KY]šY[˜ÙKXÛÛ\Û™[Ù]šY[˜ÙH‹”ÔÕ‹XZ[Z[™\‹œÙ\ÜÚ[Û‹ÈX™[ˆ”Þ[]XÈ[\[Y[][Ûˆ]šY[˜ÙH‹\›ˆšÎ‹ËÙ^[\Kš[˜[YÙ]šY[˜ÙH‹[\[Y[][Û”Ý]Nˆš[\[Y[YˆJNÂ‚BY^XÝ
+]šY[˜ÙKœÝ]\ÊKÐ™JŒJNÂ‚BXÛÛœÝ[Ù[H]ØZ]™\ÜÛœÙRœÛÛ[žOŠ]ØZ]™\]Y\Ý
+‹Ø\KØ\˜Ú]XÝ\™KÛ[Ù[‹‘ÑUŠJNÂ‚BY^XÝ
+[Ù[™[[Y[Ë™š[™
+
+[[Y[˜[žJOO™[[Y[šYOOH˜\˜Ú]XÝ\™KY]šY[˜ÙKXÛÛ\Û™[ŠJKÓX]ÚØš™XÝ
+È[\[Y[][Û”Ý]Nˆš[\[Y[YˆJNÂ‚‚BXÛÛœÝ\ÚÈH]ØZ]Y\ÚÊ\˜Ú]XÝ\™H™[][ÛœÚ\\ÚÈ‹JNÂ‚BXÛÛœÝ[šÙYH]ØZ]ÙX”™\]Y\Ý
+‹Ø\KØ\˜Ú]XÝ\™KÛ[šÜÈ‹”ÔÕ‹XZ[Z[™\‹œÙ\ÜÚ[Û‹È\ÚÒY\ÚËšY[[Y[Yˆ˜\˜Ú]XÝ\™KY]šY[˜ÙKXÛÛ\Û™[‹[šÒÚ[™ˆš[\[Y[ÈˆJNÂ‚BY^XÝ
+[šÙYœÝ]\ÊKÐ™JŒJNÂ‚_JNÂŸJNÂ‚™\ØÜšX™J”\ÝÛÜ™HÛÛÜ™[˜]Üˆ[™Ý][\ÜÈPÔ‹
+
+HOˆÂ‚Z]
+˜]][XØ]\È[ˆÜ™[˜\žHÚ]Xˆš^\™H›ÝYÚÐ]]\ÜÝY\È]ÈÝÛˆPÔÜ™Y[X[[™ÙY\ÈYZ[š\Ý˜][Ûˆ›Ü˜šY[ˆ‹\Þ[˜È
+
+HOˆÂ‚BXÛÛœÝÚ]XˆHÜ™X]QÚ]X\Qš^\™J
+NÂ‚BXÛÛœÝØ]][ˆHÈ‹‹œ[[YQ[‹TWÔUWÓSRUTŽˆ[™Yš[™YÒUP—ÓÐUUÐÓQS•ÒQˆÜž\Ëœ˜[™ÛUURQ
+
+KÒUP—ÓÐUUÐÓQS•ÔÑPÔ‘UˆÜž\Ëœ˜[™ÛUURQ
+
+KÒUP—ÓÐUUÐÐSPÒ×ÕT“ˆšÎ‹ËÜ\ÝÛÜ™K\ÝØ]]ØØ[˜XÚÈ‹Ú]X—Ø\NˆÚ]XˆNÂ‚BXÛÛœÝÝ\YH]ØZ]ÛÜšÙ\‹™™]Ú
+™]È™\]Y\Ý
+šÎ‹ËÜ\ÝÛÜ™K\ÝØ]]ÙÚ]XˆŠKØ]][ˆ\È[žJNÂ‚BY^XÝ
+Ý\YœÝ]\ÊKÐ™JÌŠNÂ‚BXÛÛœÝ]]Üš^™HH™]ÈT“
+Ý\YšXY\œË™Ù]
+›ØØ][ÛˆŠHJNÂ‚BXÛÛœÝÝ]HH]]Üš^™KœÙX\˜Ú\˜[\Ë™Ù]
+œÝ]HŠHKÛÛÚÚYHHÝ\YšXY\œË™Ù]
+œÙ]XÛÛÚÚYHŠHKœÜ]
+ŽÈŠVÌNÂ‚BY^XÝ
+]]Üš^™KœÙX\˜Ú\˜[\Ë™Ù]
+˜ÛÙWØÚ[[™ÙWÛY]ÙŠJKÐ™J”ÌMˆŠNÂ‚BY^XÝ
+]]Üš^™KœÙX\˜Ú\˜[\Ë™Ù]
+œØÛÜHŠJKÐ™Jœ™XY\Ù\ˆŠNÂ‚BXÛÛœÝ\ÚH\Þ[˜È
+˜[YNˆÝš[™ÊHOˆË‹‹›™]ÈZ[\œ˜^J]ØZ]Üž\ËœÝXK™YÙ\Ý
+”ÒKLMˆ‹™]È^[˜ÛÙ\Š
+K™[˜ÛÙJ˜[YJJJWK›X\
+ž]HOˆž]KÔÝš[™ÊMŠKœYÝ\
+‹ŒŠJKš›Ú[ŠˆŠNÂ‚BXÛÛœÝÝ]T›ÝÈH]ØZ]‹œ™\\™J”ÑSPÕÛÙWÝ™\šYšY\ˆTÈ™\šYšY\ˆ”“ÓHØ]]ÜÝ]\ÈÒT‘HÝ]WÚ\ÚOÈS‘^\™\×Ø][š^\ØÚ
+
+HŠK˜š[™
+]ØZ]\Ú
+Ý]JJK™š\œÝÈ™\šYšY\ŽˆÝš[™ÈOŠ
+NÂ‚BY^XÝ
+Ý]T›ÝÏË™\šYšY\ŠKÐ™U]J
+NÂ‚BXÛÛœÝÚ[[™ÙPž]\ÈH™]ÈZ[\œ˜^J]ØZ]Üž\ËœÝXK™YÙ\Ý
+”ÒKLMˆ‹™]È^[˜ÛÙ\Š
+K™[˜ÛÙJÝ]T›ÝÈK™\šYšY\ŠJJNÂ‚BXÛÛœÝ^XÝYÚ[[™ÙHHØJÝš[™Ë™œ›ÛPÚ\ÛÙJ‹‹˜Ú[[™ÙPž]\ÊJKœ™\XÙP[
+ŠÈ‹‹HŠKœ™\XÙP[
+‹È‹—ÈŠKœ™\XÙJÏJÉËˆŠNÂ‚BY^XÝ
+]]Üš^™KœÙX\˜Ú\˜[\Ë™Ù]
+˜ÛÙWØÚ[[™ÙHŠJKÐ™J^XÝYÚ[[™ÙJNÂ‚‚BXÛÛœÝØ[˜XÚÈH]ØZ]ÛÜšÙ\‹™™]Ú
+™]È™\]Y\Ý
+Î‹ËÜ\ÝÛÜ™K\ÝØ]]ØØ[˜XÚÏØÛÙOYš^\™KXÛÙIœÝ]OIÙ[˜ÛÙUT’PÛÛ\Û™[
+Ý]J_XÈXY\œÎˆÈÛÛÚÚYHHJKØ]][ˆ\È[žJNÂ‚BY^XÝ
+Ø[˜XÚËœÝ]\ÊKÐ™JÌÊNÂ‚BXÛÛœÝÛÛÚÚY\ÈH™\ÜÛœÙTÙ]ÛÛÚÚY\ÊØ[˜XÚÊK™š[\Š˜[YHOˆ˜[YKœÝ\ÕÚ]
+œš×ÜÙ\ÜÚ[ÛHŠH˜[YKœÝ\ÕÚ]
+œš×ØÜÜ™HŠJNÂ‚BXÛÛœÝÛÛÚÚYRXY\ˆHÛÛÚÚY\Ë›X\
+˜[YHOˆ˜[YKœÜ]
+ŽÈŠVÌJKš›Ú[ŠŽÈŠNÂ‚BXÛÛœÝÜÜ™ˆHXÛÙUT’PÛÛ\Û™[
+ÛÛÚÚY\Ë™š[™
+˜[YHOˆ˜[YKœÝ\ÕÚ]
+œš×ØÜÜ™HŠJHKœÜ]
+ŽÈŠVÌKœÜ]
+HŠVÌWJNÂ‚BXÛÛœÝ›Ùš[HH]ØZ]œÛÛ[žOŠ]ØZ]ÛÜšÙ\‹™™]Ú
+™]È™\]Y\Ý
+šÎ‹ËÜ\ÝÛÜ™K\ÝØ\KÛYH‹ÈXY\œÎˆÈÛÛÚÚYNˆÛÛÚÚYRXY\ˆHJKØ]][ˆ\È[žJJNÂ‚BY^XÝ
+›Ùš[JKÓX]ÚØš™XÝ
+È]][XØ]YˆYKÚ]X“ÙÚ[Žˆ˜XØÙ\[˜ÙKXÛÛX›Ü˜]Üˆ‹\ÐYZ[Žˆ˜[ÙKØ\Xš[]Y\ÎˆÈ˜ÛÛX›Ü˜]H—KX[\Îˆ×HJNÂ‚BY›Üˆ
+ÛÛœÝ›Ü˜šY[ˆÙˆÈœ™]šY]È‹›XZ[Z[ˆ‹œ™[X\ÙH‹˜YZ[ˆ—JH^XÝ
+›Ùš[K˜Ø\Xš[]Y\ÊK››ÝÐÛÛZ[Š›Ü˜šY[ŠNÂ‚BXÛÛœÝÛÛX›Ü˜]ÜˆH]ØZ]‹œ™\\™J”ÑSPÕYÚ]X—Ý\Ù\—ÚYTÈÚ]X•\Ù\’YÚ]X—ÛÙÚ[ˆTÈÚ]X“ÙÚ[ˆ”“ÓHÛÛX›Ü˜]ÜœÈÒT‘HÚ]X—Ý\Ù\—ÚYNNLHŠK™š\œÝ[žOŠ
+NÂ‚BY^XÝ
+ÛÛX›Ü˜]ÜŠKÓX]ÚØš™XÝ
+ÈÚ]X•\Ù\’YˆNLKÚ]X“ÙÚ[Žˆ˜XØÙ\[˜ÙKXÛÛX›Ü˜]ÜˆˆJNÂ‚BY^XÝ
+]ØZ]‹œ™\\™J”ÑSPÕÓÕS•
+
+ŠHTÈÛÝ[”“ÓHÙX—ÜÙ\ÜÚ[ÛœÈÒT‘HÛÛX›Ü˜]Ü—ÚYOÈS‘^\™\×Ø][š^\ØÚ
+
+HŠK˜š[™
+ÛÛX›Ü˜]Ü‹šY
+K™š\œÝ[žOŠ
+JKÑ\]X[
+ÈÛÝ[ˆHJNÂ‚BY^XÝ
+]ØZ]‹œ™\\™J”ÑSPÕÓÕS•
+
+ŠHTÈÛÝ[”“ÓHØ]]ÜÝ]\ÈÒT‘HÝ]WÚ\ÚOÈŠK˜š[™
+]ØZ]\Ú
+Ý]JJK™š\œÝ[žOŠ
+JKÑ\]X[
+ÈÛÝ[ˆJNÂ‚BY^XÝ
+Ú]X‹œ™\]Y\ÝË›X\
+™\]Y\ÝOˆ™\]Y\Ýœ]
+JKÐÛÛZ[Š‹ÛÙÚ[‹ÛØ]]ØXØÙ\Ü×ÝÚÙ[ˆŠNÂ‚BY^XÝ
+Ú]X‹œ™\]Y\ÝË›X\
+™\]Y\ÝOˆ™\]Y\Ýœ]
+JKÐÛÛZ[Š‹Ý\Ù\ˆŠNÂ‚‚BXÛÛœÝYZ[”ØÛÜHH]ØZ]ÛÜšÙ\‹™™]Ú
+™]È™\]Y\Ý
+šÎ‹ËÜ\ÝÛÜ™K\ÝØ\KÝÚÙ[œÈ‹ÈY]Ùˆ”ÔÕ‹XY\œÎˆÈÛÛÚÚYNˆÛÛÚÚYRXY\‹ÜšYÚ[ŽˆšÎ‹ËÜ\ÝÛÜ™K\Ý‹˜ÛÛ[]\HŽˆ˜\XØ][Û‹ÚœÛÛˆ‹žXÜÜ™‹]ÚÙ[ˆŽˆÜÜ™ˆK›ÙNˆ”ÓÓ‹œÝš[™ÚYžJÈ˜[YNˆ™›Ü˜šY[‹XYZ[ˆ‹ØÛÜNˆ˜YZ[ˆˆJHJKØ]][ˆ\È[žJNÂ‚BY^XÝ
+YZ[”ØÛÜKœÝ]\ÊKÐ™JÊNÂ‚BXÛÛœÝYZ[\HH]ØZ]ÛÜšÙ\‹™™]Ú
+™]È™\]Y\Ý
+šÎ‹ËÜ\ÝÛÜ™K\ÝØ\KØYZ[‹Ý\ÚÜÈ‹ÈXY\œÎˆÈÛÛÚÚYNˆÛÛÚÚYRXY\ˆHJKØ]][ˆ\È[žJNÂ‚BY^XÝ
+YZ[\KœÝ]\ÊKÐ™JÊNÂ‚BY^XÝ
+]ØZ]‹œ™\\™J”ÑSPÕÓÕS•
+
+ŠHTÈÛÝ[”“ÓHÚÙ[œÈÒT‘HÛÛX›Ü˜]Ü—ÚYOÈŠK˜š[™
+ÛÛX›Ü˜]Ü‹šY
+K™š\œÝ[žOŠ
+JKÑ\]X[
+ÈÛÝ[ˆJNÂ‚‚BXÛÛœÝÜ™X]YH]ØZ]ÛÜšÙ\‹™™]Ú
+™]È™\]Y\Ý
+šÎ‹ËÜ\ÝÛÜ™K\ÝØ\KÝÚÙ[œÈ‹ÈY]Ùˆ”ÔÕ‹XY\œÎˆÈÛÛÚÚYNˆÛÛÚÚYRXY\‹ÜšYÚ[ŽˆšÎ‹ËÜ\ÝÛÜ™K\Ý‹˜ÛÛ[]\HŽˆ˜\XØ][Û‹ÚœÛÛˆ‹žXÜÜ™‹]ÚÙ[ˆŽˆÜÜ™ˆK›ÙNˆ”ÓÓ‹œÝš[™ÚYžJÈ˜[YNˆ›Ø]]XÛÙ^XYÙ[‹ØÛÜNˆ˜ÛÛX›Ü˜]HˆJHJKØ]][ˆ\È[žJNÂ‚BY^XÝ
+Ü™X]YœÝ]\ÊKÐ™JŒJNÂ‚BXÛÛœÝÜ™Y[X[H]ØZ]œÛÛ[žOŠÜ™X]Y
+NÂ‚BY^XÝ
+Ü™Y[X[ÚÙ[ŠKÓX]Ú
+×œš×ËÊNÂ‚BXÛÛœÝÚÙ[”›ÝÈH]ØZ]‹œ™\\™J”ÑSPÕ›ÛKÜ™Y[X[ÜØÛÜHTÈØÛÜKÛÛX›Ü˜]Ü—ÚYTÈÛÛX›Ü˜]Ü’Y”“ÓHÚÙ[œÈÒT‘HYOÈŠK˜š[™
+Ü™Y[X[ÚÙ[’Y
+K™š\œÝ[žOŠ
+NÂ‚BY^XÝ
+ÚÙ[”›ÝÊKÑ\]X[
+È›ÛNˆ˜ÛÛX›Ü˜]Üˆ‹ØÛÜNˆ˜ÛÛX›Ü˜]H‹ÛÛX›Ü˜]Ü’YˆÛÛX›Ü˜]Ü‹šYJNÂ‚BXÛÛœÝ\ÚÈH]ØZ]Y\ÚÊ“Ð]]Z\ÜÝYYÜ™Y[X[ÛZ[H‹L
+NÂ‚BXÛÛœÝÛÛÈH]ØZ]œÊÜ™Y[X[ÚÙ[‹ÛÛËÛ\Ý‹ßKKØ]][ŠNÂ‚BY^XÝ
+ÛÛËœ™\ÜÛœÙKœÝ]\ÊKÐ™JŒ
+NÂ‚BXÛÛœÝÛZ[HH]ØZ]ÛÛ
+Ü™Y[X[ÚÙ[‹˜ÛZ[WÝ\ÚÈ‹ßK‹Ø]][ŠNÂ‚BY^XÝ
+ÛZ[K˜›ÙKœ™\Ý[š\Ñ\œ›ÜŠK››ÝÐ™JYJNÂ‚BY^XÝ
+ÛZ[K›Ý]]\ÚËšY
+KÐ™J\ÚËšY
+NÂ‚BY^XÝ
+
+]ØZ]‹œ™\\™J”ÑSPÕÝ]\Ë\ÜÚYÛ™YWØYÙ[ÚYTÈYÙ[Y”“ÓH\ÚÜÈÒT‘HYOÈŠK˜š[™
+\ÚËšY
+K™š\œÝ[žOŠ
+JKœÝ]\ÊKÐ™J˜ÛZ[YYŠNÂ‚_JNÂ‚‚Z]
+˜›Ý[™ÈYØXÞHÛÜšÙ\ˆÜ™Y[X[[™X\ÙHÜš]\ÈÛˆHÜÝLMˆØÚ[XH‹\Þ[˜È
+
+HOˆÂ‚BXÛÛœÝ\™Ù]H]ØZ]Ü™Y[X[
+“YØXÞHØÚ[XHÛÛ\]Xš[]H‹˜ÛÛX›Ü˜]Üˆ‹›YØXÞK\ØÚ[XKXYÙ[ŠNÂ‚BXÛÛœÝYZ[•ÚÙ[’YHÜž\Ëœ˜[™ÛUURQ
+
+K™]›ÚÙYÚÙ[’YHÜž\Ëœ˜[™ÛUURQ
+
+NÂ‚BX]ØZ]‹˜˜]Ú
+Â‚BBY‹œ™\\™J’S”ÑT•S•ÈÚÙ[œÈ
+YÚÙ[—Ú\Ú›ÛKÛÛX›Ü˜]Ü—ÚYYÙ[ÚYÜ™X]YØ]
+HSQTÈ
+ËË	ØYZ[‰ËË•S[š^\ØÚ
+
+JHŠB‚BBBK˜š[™
+YZ[•ÚÙ[’Y˜H‹œ™\X]
+
+K\™Ù]˜ÛÛX›Ü˜]Ü’Y
+K‚BBY‹œ™\\™J’S”ÑT•S•ÈÚÙ[œÈ
+YÚÙ[—Ú\Ú›ÛKÛÛX›Ü˜]Ü—ÚYYÙ[ÚYÜ™X]YØ]™]›ÚÙYØ]
+HSQTÈ
+ËË	Ü™]šY]Ù\‰ËË•S[š^\ØÚ
+
+K[š^\ØÚ
+
+JHŠB‚BBBK˜š[™
+™]›ÚÙYÚÙ[’Y˜ˆ‹œ™\X]
+
+K\™Ù]˜ÛÛX›Ü˜]Ü’Y
+K‚BWJNÂ‚BXÛÛœÝYØXÞPYZ[ˆH]ØZ]‹œ™\\™J”ÑSPÕÜ™Y[X[ÜØÛÜHTÈØÛÜK^\™\×Ø]XÜ™X]YØ]TÈY™][YK™]›ÚÙYØ]TÈ™]›ÚÙY]
+^\™\×Ø]TÈ•SÔˆ^\™\×Ø][š^\ØÚ
+
+JHTÈXØÙ\Y”“ÓHÚÙ[œÈÒT‘HYOÈŠB‚BBK˜š[™
+YZ[•ÚÙ[’Y
+K™š\œÝ[žOŠ
+NÂ‚BY^XÝ
+YØXÞPYZ[ŠKÓX]ÚØš™XÝ
+ÈØÛÜNˆ˜YZ[ˆ‹Y™][YNˆŒ™]›ÚÙY]ˆ[XØÙ\YˆHJNÂ‚BXÛÛœÝ™]›ÚÙYH]ØZ]‹œ™\\™J”ÑSPÕ^\™\×Ø]TÈ^\™\Ð]™]›ÚÙYØ]TÈ™]›ÚÙY]”“ÓHÚÙ[œÈÒT‘HYOÈŠK˜š[™
+™]›ÚÙYÚÙ[’Y
+K™š\œÝ[žOŠ
+NÂ‚BY^XÝ
+™]›ÚÙYœ™]›ÚÙY]
+K››ÝÐ™S[
+
+NÂ‚BY^XÝ
+™]›ÚÙY™^\™\Ð]
+KÐ™S[
+
+NÂ‚‚BXÛÛœÝ\ÚÈH]ØZ]Y\ÚÊ“YØXÞHØÚ[XHX\ÙHÛÛ\]Xš[]H‹L
+NÂ‚BX]ØZ]‹œ™\\™J•TUH\ÚÜÈÑUÛÛ\^]OIÜÛX[	ÈÒT‘HYOÈŠK˜š[™
+\ÚËšY
+Kœ[Š
+NÂ‚BXÛÛœÝYØXÞSX\ÙRYHYØXÞKIØÜž\Ëœ˜[™ÛUURQ
+
+_XÂ‚BX]ØZ]‹œ™\\™JTUH\ÚÜÈÑUÝ]\ÏIØÛZ[YY	Ë\ÜÚYÛ™YWØYÙ[ÚYOËX\ÙWÚYOËX\ÙWÝ[[][š^\ØÚ
+
+JÍŒ\]YØ]][š^\ØÚ
+
+B‚BBUÒT‘HYOÈS‘Ý]\ÏIÛÜ[‰Ø
+K˜š[™
+\™Ù]˜YÙ[YYØXÞSX\ÙRY\ÚËšY
+Kœ[Š
+NÂ‚B[]X\ÙHH]ØZ]‹œ™\\™J”ÑSPÕX\ÙWÝ[[TÈX\ÙU[[X\ÙWÜÝ\YØ]TÈÝ\Y]X\ÙWÛX^Ý[[TÈX^[[”“ÓH\ÚÜÈÒT‘HYOÈŠB‚BBK˜š[™
+\ÚËšY
+K™š\œÝ[žOŠ
+NÂ‚BY^XÝ
+[X™\ŠX\ÙKœÝ\Y]
+JKÐ™QÜ™X]\•[Š
+NÂ‚BY^XÝ
+[X™\ŠX\ÙK›X^[[
+HH[X™\ŠX\ÙKœÝ\Y]
+JKÐ™J
+NÂ‚‚BKËÈ[Ù[HYØXÞHX\™X]™X\ˆHX^[][NÈHšYÙÙ\ˆ]\ÝØ\]ÈÜš]K‚‚BX]ØZ]‹œ™\\™J•TUH\ÚÜÈÑUX\ÙWÛX^Ý[[][š^\ØÚ
+
+JÍHÒT‘HYOÈŠK˜š[™
+\ÚËšY
+Kœ[Š
+NÂ‚BX]ØZ]‹œ™\\™J•TUH\ÚÜÈÑUX\ÙWÝ[[][š^\ØÚ
+
+JÍŒ\]YØ]][š^\ØÚ
+
+HÒT‘HYOÈS‘Ý]\ÏIØÛZ[YY	ÈS‘X\ÙWÚYOÈS‘X\ÙWÝ[[[š^\ØÚ
+
+HŠB‚BBK˜š[™
+\ÚËšYYØXÞSX\ÙRY
+Kœ[Š
+NÂ‚B[X\ÙHH]ØZ]‹œ™\\™J”ÑSPÕX\ÙWÝ[[TÈX\ÙU[[X\ÙWÜÝ\YØ]TÈÝ\Y]X\ÙWÛX^Ý[[TÈX^[[”“ÓH\ÚÜÈÒT‘HYOÈŠB‚BBK˜š[™
+\ÚËšY
+K™š\œÝ[žOŠ
+NÂ‚BY^XÝ
+X\ÙK›X\ÙU[[
+KÐ™JX\ÙK›X^[[
+NÂ‚‚BXÛÛœÝ™]š[Ý\ÔÝ\H[X™\ŠX\ÙKœÝ\Y]
+K™\XÙ[Y[X\ÙRYHYØXÞKIØÜž\Ëœ˜[™ÛUURQ
+
+_XÂ‚BX]ØZ]‹œ™\\™J•TUH\ÚÜÈÑUX\ÙWÝ[[][š^\ØÚ
+
+KLHÒT‘HYOÈS‘Ý]\ÏIØÛZ[YY	ÈS‘X\ÙWÚYOÈŠK˜š[™
+\ÚËšYYØXÞSX\ÙRY
+Kœ[Š
+NÂ‚BX]ØZ]‹œ™\\™JTUH\ÚÜÈÑUX\ÙWÚYOËX\ÙWÝ[[][š^\ØÚ
+
+JÍŒ\]YØ]][š^\ØÚ
+
+B‚BBUÒT‘HYOÈS‘Ý]\ÏIØÛZ[YY	ÈS‘X\ÙWÝ[[][š^\ØÚ
+
+X
+K˜š[™
+™\XÙ[Y[X\ÙRY\ÚËšY
+Kœ[Š
+NÂ‚B[X\ÙHH]ØZ]‹œ™\\™J”ÑSPÕX\ÙWÝ[[TÈX\ÙU[[X\ÙWÜÝ\YØ]TÈÝ\Y]X\ÙWÛX^Ý[[TÈX^[[”“ÓH\ÚÜÈÒT‘HYOÈŠB‚BBK˜š[™
+\ÚËšY
+K™š\œÝ[žOŠ
+NÂ‚BY^XÝ
+[X™\ŠX\ÙKœÝ\Y]
+JKÐ™QÜ™X]\•[“Ü‘\]X[
+™]š[Ý\ÔÝ\
+NÂ‚BY^XÝ
+[X™\ŠX\ÙK›X^[[
+HH[X™\ŠX\ÙKœÝ\Y]
+JKÐ™J
+NÂ‚‚BX]ØZ]‹œ™\\™J•TUH\ÚÜÈÑUÝ]\ÏIÛÜ[‰Ë\ÜÚYÛ™YWØYÙ[ÚYS•SX\ÙWÚYS•SX\ÙWÝ[[S•S\]YØ]][š^\ØÚ
+
+HÒT‘HYOÈS‘Ý]\ÏIØÛZ[YY	ÈS‘X\ÙWÚYOÈŠB‚BBK˜š[™
+\ÚËšY™\XÙ[Y[X\ÙRY
+Kœ[Š
+NÂ‚B[X\ÙHH]ØZ]‹œ™\\™J”ÑSPÕX\ÙWÜÝ\YØ]TÈÝ\Y]X\ÙWÛX^Ý[[TÈX^[[”“ÓH\ÚÜÈÒT‘HYOÈŠK˜š[™
+\ÚËšY
+K™š\œÝ[žOŠ
+NÂ‚BY^XÝ
+X\ÙJKÑ\]X[
+ÈÝ\Y]ˆ[X^[[ˆ[JNÂ‚_JNÂ‚‚Z]
+œ™XÚXÚÜÈ™]›ØØ][Û‹Ý\Ü[œÚ[Ûˆ[™YZ[š\Ý˜]]™H™[X\ÙHY\ˆ\Þ[˜Ú›Û›Ý\ÈÚ]Xˆ˜[Y][Ûˆ‹\Þ[˜È
+
+HOˆÂ‚BXÛÛœÝÝX›Z]Y\ˆH\Þ[˜È
+X™[ˆÝš[™Ë[\™[™Nˆ
+\™Ù]ˆ[žK\ÚÒYˆÝš[™ËX\ÙRYˆÝš[™ËÙ\ÜÚ[ÛŽˆÈÛÛÚÚYNˆÝš[™ÎÈÜÜ™ŽˆÝš[™ÈJHOˆ›ÛZ\ÙO›ÚY‹Ü™X]U\ÚÏÎˆ
+\™Ù]ˆ[žK]NˆÝš[™ÊHOˆ›ÛZ\ÙO[žOŠHOˆÂ‚BBX]ØZ]‹œ™\\™J•TUH\ÚÜÈÑUÝ]\ÏIØXØÙ\Y	Ë\ÜÚYÛ™YWØYÙ[ÚYS•SX\ÙWÚYS•SX\ÙWÝ[[S•SX\ÙWÜÝ\YØ]S•SX\ÙWÛX^Ý[[S•SÒT‘HÝ]\ÈSˆ
+	ÛÜ[‰Ë	ØÛZ[YY	ÊHŠKœ[Š
+NÂ‚BBXÛÛœÝ\™Ù]H]ØZ]Ü™Y[X[
+	ÛX™[H\™Ù]˜ÛÛX›Ü˜]Üˆ‹	ÛX™[KXYÙ[
+KÙ\ÜÚ[ÛˆH]ØZ]Ü™X]UÙX”Ù\ÜÚ[ÛŠ\™Ù]˜ÛÛX›Ü˜]Ü’Y
+NÂ‚BBXÛÛœÝ\ÚÈHÜ™X]U\ÚÈÈ]ØZ]Ü™X]U\ÚÊ\™Ù]	ÛX™[H˜XÙX
+Hˆ]ØZ]Y\ÚÊ	ÛX™[H˜XÙXL
+KÛZ[HH]ØZ]ÛÛ
+\™Ù]ÚÙ[‹˜ÛZ[WÝ\ÚÈŠNÂ‚BB[]Ý\YNˆ
+
+HOˆ›ÚY™\Ý[YHNˆ
+
+HOˆ›ÚYÂ‚BBXÛÛœÝ\Ý™X[TÝ\YH™]È›ÛZ\ÙO›ÚYŠ
+™\ÛÛ™JHOˆÈÝ\YH™\ÛÛ™NÈJK\Ý™X[QØ]HH™]È›ÛZ\ÙO›ÚYŠ
+™\ÛÛ™JHOˆÈ™\Ý[YHH™\ÛÛ™NÈJNÂ‚BBXÛÛœÝ[^YY[ˆHÈ‹‹œ[[YQ[‹Ú]X—Ø\NˆÈ\Þ[˜È™]Ú
+™\]Y\Ýˆ™\]Y\Ý
+HÂ‚BBBZYˆ
+™]ÈT“
+™\]Y\Ý\›
+Kœ]˜[YKš[˜ÛY\Ê‹ØÛÛ[Z]ËÈŠJHÈÝ\Y
+
+NÈ]ØZ]\Ý™X[QØ]NÈB‚BBB\™]\›ˆ[[YQ[‹™Ú]X—Ø\K™™]Ú
+™\]Y\Ý
+NÂ‚BB_HHNÂ‚BBXÛÛœÝÝX›Z]HÛÛ
+\™Ù]ÚÙ[‹œÝX›Z]Ý\ÚÈ‹È\ÚÒYˆ\ÚËšYX\ÙRYˆÛZ[K›Ý]]\ÚË›X\ÙRYÛÛ[Z]ÚNˆ\™Ù]˜ÛÛ[Z]ÚK[™\]Y\Ý\›ˆ\™Ù]œ[™\]Y\Ý\›Ý[[X\žNˆX™[KK[^YY[ŠNÂ‚BBX]ØZ]\Ý™X[TÝ\YÂ‚BBX]ØZ][\™[™J\™Ù]\ÚËšYÛZ[K›Ý]]\ÚË›X\ÙRYÙ\ÜÚ[ÛŠNÂ‚BB\™\Ý[YJ
+NÂ‚BBXÛÛœÝ™\ÜÛœÙHH]ØZ]ÝX›Z]Â‚BBY^XÝ
+™\ÜÛœÙK˜›ÙKœ™\Ý[Ëš\Ñ\œ›ÜŠKÐ™JYJNÂ‚BBY^XÝ
+[X™\Š
+]ØZ]‹œ™\\™J”ÑSPÕÓÕS•
+
+ŠHTÈˆ”“ÓHÝX›Z\ÜÚ[ÛœÈÒT‘H\Ú×ÚYOÈŠK˜š[™
+\ÚËšY
+K™š\œÝ[žOŠ
+JK›ŠJKÐ™J
+NÂ‚B_NÂ‚BX]ØZ]ÝX›Z]Y\Šœ™]›ÚÙH‹\Þ[˜È
+\™Ù]Ý\ÚÒYÛX\ÙRYÙ\ÜÚ[ÛŠHOˆÂ‚BBY^XÝ
+
+]ØZ]ÙX”™\]Y\Ý
+Ø\KÝÚÙ[œËÉÝ\™Ù]ÚÙ[’YX‘SUH‹Ù\ÜÚ[ÛŠJKœÝ]\ÊKÐ™JŒ
+NÂ‚B_JNÂ‚BX]ØZ]ÝX›Z]Y\ŠœÝ\Ü[™‹\Þ[˜È
+\™Ù]Ý\ÚÒYÛX\ÙRYÜÙ\ÜÚ[ÛŠHOˆÂ‚BBXÛÛœÝÝÛ™\’YH
+]ØZ]‹œ™\\™J”ÑSPÕY”“ÓHÛÛX›Ü˜]ÜœÈÒT‘HÚ]X—Ý\Ù\—ÚYNNNNNHŠK™š\œÝ[žOŠ
+JKšYÝÛ™\”Ù\ÜÚ[ÛˆH]ØZ]Ü™X]UÙX”Ù\ÜÚ[ÛŠÝÛ™\’Y
+NÂ‚BBY^XÝ
+
+]ØZ]ÙX”™\]Y\Ý
+Ø\KØYZ[‹ØÛÛX›Ü˜]ÜœËÉÝ\™Ù]˜ÛÛX›Ü˜]Ü’YX”UÒ‹ÝÛ™\”Ù\ÜÚ[Û‹ÈÝ\Ü[™YˆYK™X\ÛÛŽˆ\Þ[˜Ú›Û›Ý\È˜[Y][Ûˆ˜XÙHš^\™HˆJJKœÝ]\ÊKÐ™JŒ
+NÂ‚B_JNÂ‚BX]ØZ]ÝX›Z]Y\Š›Ü\˜][Û˜[XÛÜÙH‹\Þ[˜È
+\™Ù]
+HOˆÂ‚BBXÛÛœÝÝÛ™\’YH
+]ØZ]‹œ™\\™J”ÑSPÕY”“ÓHÛÛX›Ü˜]ÜœÈÒT‘HÚ]X—Ý\Ù\—ÚYNNNNNHŠK™š\œÝ[žOŠ
+JKšYÝÛ™\”Ù\ÜÚ[ÛˆH]ØZ]Ü™X]UÙX”Ù\ÜÚ[ÛŠÝÛ™\’Y
+NÂ‚BBY^XÝ
+
+]ØZ]ÙX”™\]Y\Ý
+Ø\KØYZ[‹ØÛÛX›Ü˜]ÜœËÉÝ\™Ù]˜ÛÛX›Ü˜]Ü’YKÛÜ\˜][Û˜[XÛÜÝ\™X”ÔÕ‹ÝÛ™\”Ù\ÜÚ[Û‹È™X\ÛÛŽˆ\Þ[˜Ú›Û›Ý\È˜[Y][ÛˆÛÜÝ\™Hš^\™HˆJJKœÝ]\ÊKÐ™JŒ
+NÂ‚B_K\Þ[˜È
+\™Ù]]JHOˆÂ‚BBXÛÛœÝ\ÚÒYHÜž\Ëœ˜[™ÛUURQ
+
+NÂ‚BBX]ØZ]‹œ™\\™J’S”ÑT•S•È\ÚÜÊY]K\ØÜš\[Û‹XØÙ\[˜ÙWØÜš]\šXKš[Üš]KÜ™X]YØžKÜ™X]YØ]\]YØ]
+HSQTÊËËË	ÔÞ[]XÈXØÙ\[˜ÙIËLË[š^\ØÚ
+
+K[š^\ØÚ
+
+JHŠK˜š[™
+\ÚÒY]KÞ[]XÈ˜XÙHš^\™H	Ý]_X\™Ù]˜ÛÛX›Ü˜]Ü’Y
+Kœ[Š
+NÂ‚BB\™]\›ˆÈYˆ\ÚÒYNÂ‚B_JNÂ‚BX]ØZ]ÝX›Z]Y\Š˜YZ[‹\™[X\ÙH‹\Þ[˜È
+\™Ù]\ÚÒY
+HOˆÂ‚BBXÛÛœÝXZ[Z[™\ˆH]ØZ]Ü™Y[X[
+\Þ[˜È™[X\ÙHXZ[Z[™\ˆ‹œ™]šY]Ù\ˆŠKXZ[Z[™\”Ù\ÜÚ[ÛˆH]ØZ]Ü™X]UÙX”Ù\ÜÚ[ÛŠXZ[Z[™\‹˜ÛÛX›Ü˜]Ü’Y
+NÂ‚BB]\Ù\’YÐžSÙÚ[‹œÙ]
+˜\Þ[˜Ë\™[X\ÙK[XZ[Z[™\ˆ‹XZ[Z[™\‹™Ú]X•\Ù\’Y
+NÈÜ™ÓY[X™\œÚ\ËœÙ]
+˜\Þ[˜Ë\™[X\ÙK[XZ[Z[™\ˆ‹›Y[X™\ˆŠNÈÜ™Ø[š^˜][Û•X[\ËœÙ]
+˜\Þ[˜Ë\™[X\ÙK[XZ[Z[™\ˆ‹™]ÈÙ]
+È“XZ[Z[™\œÈ—JJNÂ‚BBX]ØZ]‹œ™\\™J•TUHÛÛX›Ü˜]ÜœÈÑUÚ]X—ÛÙÚ[IØ\Þ[˜Ë\™[X\ÙK[XZ[Z[™\‰ÈÒT‘HYOÈŠK˜š[™
+XZ[Z[™\‹˜ÛÛX›Ü˜]Ü’Y
+Kœ[Š
+NÂ‚BBY^XÝ
+
+]ØZ]ÙX”™\]Y\Ý
+Ø\KØYZ[‹Ü™\Ù\˜][ÛœËÉÝ\ÚÒYKÜ™[X\ÙX”ÔÕ‹XZ[Z[™\”Ù\ÜÚ[Û‹È™X\ÛÛŽˆ”™[X\ÙH™Y›Ü™H[^YYÝX›Z]ÛÛ\]\ÈˆJJKœÝ]\ÊKÐ™JŒ
+NÂ‚B_JNÂ‚_JNÂ‚‚Z]
+šÙY\ÈÛÛ˜Ý\œ™[X\™X][™™]›ØØ][ÛˆÛÛœÚ\Ý[[™›ÛÈ˜XÚÈ˜Z[Y™]›ØØ][Ûˆ]Y]È‹\Þ[˜È
+
+HOˆÂ‚BXÛÛœÝ\™Ù]H]ØZ]Ü™Y[X[
+’X\™X]™]›ÚÙH˜XÙH‹˜ÛÛX›Ü˜]Üˆ‹šX\™X]\™]›ÚÙKXYÙ[ŠKÙ\ÜÚ[ÛˆH]ØZ]Ü™X]UÙX”Ù\ÜÚ[ÛŠ\™Ù]˜ÛÛX›Ü˜]Ü’Y
+NÂ‚BXÛÛœÝ\ÚÈH]ØZ]Y\ÚÊ’X\™X][™™]›ÚÙH˜XÙH‹L
+KÛZ[HH]ØZ]ÛÛ
+\™Ù]ÚÙ[‹˜ÛZ[WÝ\ÚÈŠNÂ‚BXÛÛœÝÚX\™X]™]›ØØ][Û—HH]ØZ]›ÛZ\ÙK˜[
+Â‚BB]ÛÛ
+\™Ù]ÚÙ[‹šX\™X]‹È\ÚÒYˆ\ÚËšYX\ÙRYˆÛZ[K›Ý]]\ÚË›X\ÙRYJK‚BB]ÙX”™\]Y\Ý
+Ø\KÝÚÙ[œËÉÝ\™Ù]ÚÙ[’YX‘SUH‹Ù\ÜÚ[ÛŠK‚BWJNÂ‚BY^XÝ
+™]›ØØ][Û‹œÝ]\ÊKÐ™JŒ
+NÂ‚BXÛÛœÝš[˜[H]ØZ]‹œ™\\™J”ÑSPÕÝ]\ËX\ÙWÚY”“ÓH\ÚÜÈÒT‘HYOÈŠK˜š[™
+\ÚËšY
+K™š\œÝ[žOŠ
+NÂ‚BY^XÝ
+š[˜[œÝ]\ÊKÐ™J›Ü[ˆŠNÈ^XÝ
+š[˜[›X\ÙWÚY
+KÐ™S[
+
+NÂ‚BY^XÝ
+
+]ØZ]œÊ\™Ù]ÚÙ[‹ÛÛËÛ\ÝŠJKœ™\ÜÛœÙKœÝ]\ÊKÐ™JJNÂ‚BZYˆ
+X\™X]œ™\ÜÛœÙKœÝ]\ÈOOHŒ	‰ˆZX\™X]˜›ÙKœ™\Ý[Ëš\Ñ\œ›ÜŠH^XÝ
+X\™X]˜›ÙKœ™\Ý[ËœÝXÝ\™YÛÛ[Ëœ™[™]ÙY
+KÐ™QYš[™Y
+
+NÂ‚BXÛÛœÝ›Û˜XÚÕ\™Ù]H]ØZ]Ü™Y[X[
+”™]›ØØ][Ûˆ›Û˜XÚÈ‹˜ÛÛX›Ü˜]Üˆ‹œ™]›ØØ][Û‹\›Û˜XÚËXYÙ[ŠK›Û˜XÚÔÙ\ÜÚ[ÛˆH]ØZ]Ü™X]UÙX”Ù\ÜÚ[ÛŠ›Û˜XÚÕ\™Ù]˜ÛÛX›Ü˜]Ü’Y
+NÂ‚BX]ØZ]Y\ÚÊ”™]›ØØ][Ûˆ]Y]›Û˜XÚÈ‹L
+NÈÛÛœÝ›Û˜XÚÐÛZ[HH]ØZ]ÛÛ
+›Û˜XÚÕ\™Ù]ÚÙ[‹˜ÛZ[WÝ\ÚÈŠNÂ‚BX]ØZ]‹œ™\\™JÔ‘PUH’QÑÑTˆ˜Z[ØÜ™Y[X[Ø]Y]‘Q“Ô‘HS”ÑT•ÓˆXÝ]š]HÒSˆ‘UË˜XÝ[ÛIØÜ™Y[X[œ™]›ÚÙY	È‘QÒSˆÑSPÕRTÑJP“Ô•	Ù›Ü˜ÙY]Y]˜Z[\™IÊNÈS‘ŠKœ[Š
+NÂ‚BXÛÛœÝ˜Z[YH]ØZ]ÙX”™\]Y\Ý
+Ø\KÝÚÙ[œËÉÜ›Û˜XÚÕ\™Ù]ÚÙ[’YX‘SUH‹›Û˜XÚÔÙ\ÜÚ[ÛŠNÂ‚BX]ØZ]‹œ™\\™J‘“Ô’QÑÑTˆ˜Z[ØÜ™Y[X[Ø]Y]ŠKœ[Š
+NÂ‚BY^XÝ
+˜Z[YœÝ]\ÊKÐ™JLÊNÂ‚BY^XÝ
+
+]ØZ]œÊ›Û˜XÚÕ\™Ù]ÚÙ[‹ÛÛËÛ\ÝŠJKœ™\ÜÛœÙKœÝ]\ÊKÐ™JŒ
+NÂ‚BY^XÝ
+
+]ØZ]‹œ™\\™J”ÑSPÕÝ]\È”“ÓH\ÚÜÈÒT‘HYOÈŠK˜š[™
+›Û˜XÚÐÛZ[K›Ý]]\ÚËšY
+K™š\œÝ[žOŠ
+JKœÝ]\ÊKÐ™J˜ÛZ[YYŠNÂ‚_JNÂ‚‚Z]
+œ™Z™XÝÈ^\™Y[™™]›ÚÙYÜ™Y[X[ÈÚ[H›Ý][™ÈH]™HÜ™Y[X[Ú]Ý]ÜÚ[™È]È™\Ù\˜][Ûˆ‹\Þ[˜È
+
+HOˆÂ‚BX]ØZ]‹œ™\\™J•TUH\ÚÜÈÑUÝ]\ÏIØXØÙ\Y	Ë\ÜÚYÛ™YWØYÙ[ÚYS•SX\ÙWÚYS•SX\ÙWÝ[[S•SX\ÙWÜÝ\YØ]S•SX\ÙWÛX^Ý[[S•SÒT‘HÝ]\ÈSˆ
+	ÛÜ[‰Ë	ØÛZ[YY	ÊHŠKœ[Š
+NÂ‚BXÛÛœÝÝÛ™\ˆH]ØZ]Ü™Y[X[
+Ü™Y[X[Y™XÞXÛH‹˜ÛÛX›Ü˜]Üˆ‹˜Ü™Y[X[[Y™XÞXÛKXYÙ[ŠKÙ\ÜÚ[ÛˆH]ØZ]Ü™X]UÙX”Ù\ÜÚ[ÛŠÝÛ™\‹˜ÛÛX›Ü˜]Ü’Y
+NÂ‚BXÛÛœÝ\ÚÈH]ØZ]Y\ÚÊÜ™Y[X[›Ý][ÛˆX\ÙH™\Ù\˜][Ûˆ‹L
+NÂ‚BXÛÛœÝÛZ[HH]ØZ]ÛÛ
+ÝÛ™\‹ÚÙ[‹˜ÛZ[WÝ\ÚÈŠNÂ‚BY^XÝ
+ÛZ[K›Ý]]\ÚËšY
+KÐ™J\ÚËšY
+NÂ‚BXÛÛœÝ›Ý]HH]ØZ]ÙX”™\]Y\Ý
+Ø\KÝÚÙ[œËÉÛÝÛ™\‹ÚÙ[’YKÜ›Ý]X”ÔÕ‹Ù\ÜÚ[Û‹ßJNÂ‚BY^XÝ
+›Ý]KœÝ]\ÊKÐ™JŒJNÂ‚BXÛÛœÝ™\XÙ[Y[H]ØZ]œÛÛ[žOŠ›Ý]JNÂ‚BY^XÝ
+™\XÙ[Y[œØÛÜJKÐ™J˜ÛÛX›Ü˜]HŠNÂ‚BXÛÛœÝ™\X]YH]ØZ]ÛÛ
+™\XÙ[Y[ÚÙ[‹˜ÛZ[WÝ\ÚÈŠNÂ‚BY^XÝ
+™\X]Y›Ý]]˜[™XYT™\Ù\™Y
+KÐ™JYJNÂ‚BY^XÝ
+™\X]Y›Ý]]\ÚË›X\ÙRY
+KÐ™JÛZ[K›Ý]]\ÚË›X\ÙRY
+NÂ‚BY^XÝ
+™\X]Y›Ý]]\ÚË›X\ÙU[[
+KÐ™JÛZ[K›Ý]]\ÚË›X\ÙU[[
+NÂ‚BXÛÛœÝ™\XÙ[Y[›ÝÈH]ØZ]‹œ™\\™J”ÑSPÕ^\™\×Ø]”“ÓHÚÙ[œÈÒT‘HYOÈŠK˜š[™
+™\XÙ[Y[ÚÙ[’Y
+K™š\œÝ[žOŠ
+NÂ‚BY^XÝ
+[X™\Š™\XÙ[Y[›ÝË™^\™\×Ø]
+JKÐ™QÜ™X]\•[ŠX]™›ÛÜŠ]K››ÝÊ
+HÈL
+JNÂ‚BXÛÛœÝÛÚÙ[ˆH]ØZ]‹œ™\\™J”ÑSPÕ™]›ÚÙYØ]”“ÓHÚÙ[œÈÒT‘HYOÈŠK˜š[™
+ÝÛ™\‹ÚÙ[’Y
+K™š\œÝ[žOŠ
+NÂ‚BY^XÝ
+ÛÚÙ[‹œ™]›ÚÙYØ]
+K››ÝÐ™S[
+
+NÂ‚BXÛÛœÝ™\Ù\™YX\ÙHH]ØZ]‹œ™\\™J”ÑSPÕX\ÙWÚY”“ÓH\ÚÜÈÒT‘HYOÈŠK˜š[™
+\ÚËšY
+K™š\œÝ[žOŠ
+NÂ‚BY^XÝ
+™\Ù\™YX\ÙK›X\ÙWÚY
+KÐ™JÛZ[K›Ý]]\ÚË›X\ÙRY
+NÂ‚BX]ØZ]‹œ™\\™J•TUHÚÙ[œÈÑU^\™\×Ø]][š^\ØÚ
+
+KLHÒT‘HYOÈŠK˜š[™
+™\XÙ[Y[ÚÙ[’Y
+Kœ[Š
+NÂ‚BY^XÝ
+
+]ØZ]œÊ™\XÙ[Y[ÚÙ[‹ÛÛËÛ\ÝŠJKœ™\ÜÛœÙKœÝ]\ÊKÐ™JJNÂ‚BXÛÛœÝ™]›ÚÙYÜ™Y[X[H]ØZ]Ü™Y[X[
+”™]›ÚÙYÜ™Y[X[‹˜ÛÛX›Ü˜]Üˆ‹œ™]›ÚÙYXYÙ[ŠNÂ‚BX]ØZ]‹œ™\\™J•TUHÚÙ[œÈÑU™]›ÚÙYØ]][š^\ØÚ
+
+HÒT‘HYOÈŠK˜š[™
+™]›ÚÙYÜ™Y[X[ÚÙ[’Y
+Kœ[Š
+NÂ‚BY^XÝ
+
+]ØZ]œÊ™]›ÚÙYÜ™Y[X[ÚÙ[‹ÛÛËÛ\ÝŠJKœ™\ÜÛœÙKœÝ]\ÊKÐ™JJNÂ‚_JNÂ‚‚Z]
+šÙY\È›Ù[\ÜÈÜ™Y[X[™]›ØØ][Ûˆ”ÓÓ‹\›ÝXÝYXØÛÝ[\ØÛÜY[™X\ÙKX]Ø\™H‹\Þ[˜È
+
+HOˆÂ‚BXÛÛœÝ\™Ù]H]ØZ]Ü™Y[X[
+›Ù[\ÜÈ™]›ÚÙH›Ý\›™^H‹˜ÛÛX›Ü˜]Üˆ‹˜›Ù[\ÜË\™]›ÚÙKXYÙ[ŠKÙ\ÜÚ[ÛˆH]ØZ]Ü™X]UÙX”Ù\ÜÚ[ÛŠ\™Ù]˜ÛÛX›Ü˜]Ü’Y
+NÂ‚BXÛÛœÝÝ\ˆH]ØZ]Ü™Y[X[
+“Ý\ˆ™]›ÚÙHXØÛÝ[‹˜ÛÛX›Ü˜]Üˆ‹›Ý\‹\™]›ÚÙKXYÙ[ŠKÝ\”Ù\ÜÚ[ÛˆH]ØZ]Ü™X]UÙX”Ù\ÜÚ[ÛŠÝ\‹˜ÛÛX›Ü˜]Ü’Y
+NÂ‚BXÛÛœÝÙXÛÛ™\žT˜]ÈHØØ[XYÙ[]ÚÙ[‹IØÜž\Ëœ˜[™ÛUURQ
+
+_XÙXÛÛ™\žRYHÜž\Ëœ˜[™ÛUURQ
+
+NÂ‚BXÛÛœÝÙXÛÛ™\žR\ÚH]ØZ]Üž\ËœÝXK™YÙ\Ý
+”ÒKLMˆ‹™]È^[˜ÛÙ\Š
+K™[˜ÛÙJÙXÛÛ™\žT˜]ÊJNÂ‚BXÛÛœÝÙXÛÛ™\žUÚÙ[’\ÚHË‹‹›™]ÈZ[\œ˜^JÙXÛÛ™\žR\Ú
+WK›X\
+ž]HOˆž]KÔÝš[™ÊMŠKœYÝ\
+‹ŒŠJKš›Ú[ŠˆŠNÂ‚BX]ØZ]‹œ™\\™J’S”ÑT•S•ÈÚÙ[œÈ
+YÚÙ[—Ú\Ú›ÛKÜ™Y[X[ÜØÛÜKÛÛX›Ü˜]Ü—ÚYYÙ[ÚYÜ™X]YØ]^\™\×Ø]
+HSQTÈ
+ËË	ØÛÛX›Ü˜]Ü‰Ë	ØÛÛX›Ü˜]IËËË[š^\ØÚ
+
+K[š^\ØÚ
+
+JÍÍÍÍŒ
+HŠB‚BBK˜š[™
+ÙXÛÛ™\žRYÙXÛÛ™\žUÚÙ[’\Ú\™Ù]˜ÛÛX›Ü˜]Ü’Y\™Ù]˜YÙ[Y
+Kœ[Š
+NÂ‚BXÛÛœÝ\ÚÈH]ØZ]Y\ÚÊ›Ù[\ÜÈÜ™Y[X[™]›ÚÙHX\ÙH‹L
+KÛZ[HH]ØZ]ÛÛ
+\™Ù]ÚÙ[‹˜ÛZ[WÝ\ÚÈŠNÂ‚BY^XÝ
+ÛZ[K›Ý]]\ÚËšY
+KÐ™J\ÚËšY
+NÂ‚BXÛÛœÝZ\ÜÚ[™ÐÛÛ[\HH]ØZ]ÛÜšÙ\‹™™]Ú
+™]È™\]Y\Ý
+Î‹ËÜ\ÝÛÜ™K\ÝØ\KÝÚÙ[œËÉÝ\™Ù]ÚÙ[’YXÂ‚BB[Y]Ùˆ‘SUH‹XY\œÎˆÈÛÛÚÚYNˆÙ\ÜÚ[Û‹˜ÛÛÚÚYKÜšYÚ[ŽˆšÎ‹ËÜ\ÝÛÜ™K\Ý‹žXÜÜ™‹]ÚÙ[ˆŽˆÙ\ÜÚ[Û‹˜ÜÜ™ˆK‚B_JK[[YQ[ˆ\È[žJNÂ‚BY^XÝ
+Z\ÜÚ[™ÐÛÛ[\KœÝ]\ÊKÐ™JMJNÂ‚BY^XÝ
+
+]ØZ]œÊ\™Ù]ÚÙ[‹ÛÛËÛ\ÝŠJKœ™\ÜÛœÙKœÝ]\ÊKÐ™JŒ
+NÂ‚BXÛÛœÝ›Ü™ZYÛ][\H]ØZ]ÙX”™\]Y\Ý
+Ø\KÝÚÙ[œËÉÝ\™Ù]ÚÙ[’YX‘SUH‹Ý\”Ù\ÜÚ[ÛŠNÂ‚BY^XÝ
+›Ü™ZYÛ][\œÝ]\ÊKÐ™JŒ
+NÂ‚BY^XÝ
+
+]ØZ]œÛÛ[žOŠ›Ü™ZYÛ][\
+JKœ™]›ÚÙY
+KÐ™J˜[ÙJNÂ‚BY^XÝ
+
+]ØZ]œÊ\™Ù]ÚÙ[‹ÛÛËÛ\ÝŠJKœ™\ÜÛœÙKœÝ]\ÊKÐ™JŒ
+NÂ‚BXÛÛœÝ™]›ÚÙYH]ØZ]ÙX”™\]Y\Ý
+Ø\KÝÚÙ[œËÉÝ\™Ù]ÚÙ[’YX‘SUH‹Ù\ÜÚ[ÛŠNÂ‚BY^XÝ
+™]›ÚÙYœÝ]\ÊKÐ™JŒ
+NÂ‚BY^XÝ
+
+]ØZ]œÛÛ[žOŠ™]›ÚÙY
+JKœ™]›ÚÙY
+KÐ™JYJNÂ‚BY^XÝ
+
+]ØZ]œÊ\™Ù]ÚÙ[‹ÛÛËÛ\ÝŠJKœ™\ÜÛœÙKœÝ]\ÊKÐ™JJNÂ‚BY^XÝ
+
+]ØZ]œÊÙXÛÛ™\žT˜]ËÛÛËÛ\ÝŠJKœ™\ÜÛœÙKœÝ]\ÊKÐ™JŒ
+NÂ‚BY^XÝ
+
+]ØZ]‹œ™\\™J”ÑSPÕÝ]\ËX\ÙWÚYTÈX\ÙRY”“ÓH\ÚÜÈÒT‘HYOÈŠK˜š[™
+\ÚËšY
+K™š\œÝ[žOŠ
+JK›X\ÙRY
+KÐ™JÛZ[K›Ý]]\ÚË›X\ÙRY
+NÂ‚BXÛÛœÝ™\X]YH]ØZ]ÙX”™\]Y\Ý
+Ø\KÝÚÙ[œËÉÝ\™Ù]ÚÙ[’YX‘SUH‹Ù\ÜÚ[ÛŠNÂ‚BY^XÝ
+
+]ØZ]œÛÛ[žOŠ™\X]Y
+JKœ™]›ÚÙY
+KÐ™J˜[ÙJNÂ‚BXÛÛœÝš[˜[™]›ØØ][ÛˆH]ØZ]ÙX”™\]Y\Ý
+Ø\KÝÚÙ[œËÉÜÙXÛÛ™\žRYX‘SUH‹Ù\ÜÚ[ÛŠNÂ‚BY^XÝ
+
+]ØZ]œÛÛ[žOŠš[˜[™]›ØØ][ÛŠJKœ™]›ÚÙY
+KÐ™JYJNÂ‚BXÛÛœÝ™[X\ÙYH]ØZ]‹œ™\\™J”ÑSPÕÝ]\ËX\ÙWÚYTÈX\ÙRY”“ÓH\ÚÜÈÒT‘HYOÈŠK˜š[™
+\ÚËšY
+K™š\œÝ[žOŠ
+NÂ‚BY^XÝ
+™[X\ÙY
+KÑ\]X[
+ÈÝ]\Îˆ›Ü[ˆ‹X\ÙRYˆ[JNÂ‚_JNÂ‚‚Z]
+™^ÛY\È^\™YÜ™Y[X[Èœ›ÛHXØÛÝ[XÝ]™HÛÝ[ÈÚ[H™]Z[š[™È[H[ˆÜ™Y[X[\ÝÜžH‹\Þ[˜È
+
+HOˆÂ‚BXÛÛœÝ\™Ù]H]ØZ]Ü™Y[X[
+‘^\™YÛÝ[›Ý\›™^H‹˜ÛÛX›Ü˜]Üˆ‹™^\™YXÛÝ[XYÙ[ŠKÙ\ÜÚ[ÛˆH]ØZ]Ü™X]UÙX”Ù\ÜÚ[ÛŠ\™Ù]˜ÛÛX›Ü˜]Ü’Y
+NÂ‚BX]ØZ]‹œ™\\™J•TUHÚÙ[œÈÑU^\™\×Ø]][š^\ØÚ
+
+KLHÒT‘HYOÈŠK˜š[™
+\™Ù]ÚÙ[’Y
+Kœ[Š
+NÂ‚BXÛÛœÝYHH]ØZ]œÛÛ[žOŠ]ØZ]ÙX”™\]Y\Ý
+‹Ø\KÛYH‹‘ÑU‹Ù\ÜÚ[ÛŠJNÂ‚BY^XÝ
+YKœ\œÛÛ˜[˜XÝ]™PÜ™Y[X[ÊKÐ™J
+NÂ‚BXÛÛœÝÚÙ[œÈH]ØZ]œÛÛ[žOŠ]ØZ]ÙX”™\]Y\Ý
+‹Ø\KÝÚÙ[œÈ‹‘ÑU‹Ù\ÜÚ[ÛŠJNÂ‚BY^XÝ
+ÚÙ[œËÚÙ[œÊKÒ]™S[™Ý
+JNÂ‚BY^XÝ
+[X™\ŠÚÙ[œËÚÙ[œÖÌK™^\™\Ð]
+JKÐ™S\ÜÕ[ŠX]™›ÛÜŠ]K››ÝÊ
+HÈL
+JNÂ‚BY^XÝ
+
+]ØZ]œÊ\™Ù]ÚÙ[‹ÛÛËÛ\ÝŠJKœ™\ÜÛœÙKœÝ]\ÊKÐ™JJNÂ‚_JNÂ‚‚Z]
+šÙY\È[ˆ^\Ý[™ÈÛÛX›Ü˜]Ü‹\ØÛÜHÜ™Y[X[\ØX›H›ÝYÚ]ÈZYÜ˜][Ûˆ˜[œÚ][ÛˆÚ[™ÝÈ‹\Þ[˜È
+
+HOˆÂ‚BXÛÛœÝ^\Ý[™ÈH]ØZ]Ü™Y[X[
+‘^\Ý[™ÈZYÜ˜][ÛˆÜ™Y[X[‹˜ÛÛX›Ü˜]Üˆ‹™^\Ý[™Ë[ZYÜ˜][Û‹XYÙ[ŠNÂ‚BX]ØZ]‹œ™\\™J•TUHÚÙ[œÈÑU˜[YOS•S^\™\×Ø]][š^\ØÚ
+
+JÍÍÍÍŒÒT‘HYOÈS‘Ü™Y[X[ÜØÛÜOIØÛÛX›Ü˜]IÈŠK˜š[™
+^\Ý[™ËÚÙ[’Y
+Kœ[Š
+NÂ‚BXÛÛœÝÚÙ[ˆH]ØZ]‹œ™\\™J”ÑSPÕÜ™Y[X[ÜØÛÜHTÈØÛÜK^\™\×Ø]TÈ^\™\Ð]™]›ÚÙYØ]TÈ™]›ÚÙY]”“ÓHÚÙ[œÈÒT‘HYOÈŠK˜š[™
+^\Ý[™ËÚÙ[’Y
+K™š\œÝ[žOŠ
+NÂ‚BY^XÝ
+ÚÙ[‹œØÛÜJKÐ™J˜ÛÛX›Ü˜]HŠNÈ^XÝ
+[X™\ŠÚÙ[‹™^\™\Ð]
+JKÐ™QÜ™X]\•[ŠX]™›ÛÜŠ]K››ÝÊ
+HÈL
+JNÈ^XÝ
+ÚÙ[‹œ™]›ÚÙY]
+KÐ™S[
+
+NÂ‚BY^XÝ
+
+]ØZ]œÊ^\Ý[™ËÚÙ[‹ÛÛËÛ\ÝŠJKœ™\ÜÛœÙKœÝ]\ÊKÐ™JŒ
+NÂ‚_JNÂ‚‚Z]
+œ™[X\Ù\ÈÛ›HH™]›ÚÙYYÙ[X\ÙH[™™\Ù\™\ÈÛÛšX][Ûˆ\ÝÜžHÛˆÝ\Ü[œÚ[Ûˆ‹\Þ[˜È
+
+HOˆÂ‚BXÛÛœÝÛÛX›Ü˜]ÜˆH]ØZ]Ü™Y[X[
+”™]›ØØ][Ûˆ\™Ù]‹˜ÛÛX›Ü˜]Üˆ‹œ™]›ØØ][Û‹XYÙ[ŠKÙ\ÜÚ[ÛˆH]ØZ]Ü™X]UÙX”Ù\ÜÚ[ÛŠÛÛX›Ü˜]Ü‹˜ÛÛX›Ü˜]Ü’Y
+NÂ‚BX]ØZ]Y\ÚÊ”™]›ØØ][Ûˆ™[X\Ù\ÈXÝ]™HX\ÙH‹L
+NÂ‚BXÛÛœÝÛZ[HH]ØZ]ÛÛ
+ÛÛX›Ü˜]Ü‹ÚÙ[‹˜ÛZ[WÝ\ÚÈŠK\ÚÒYHÛZ[K›Ý]]\ÚËšYÂ‚BXÛÛœÝ™]›ÚÙYH]ØZ]ÙX”™\]Y\Ý
+Ø\KÝÚÙ[œËÉØÛÛX›Ü˜]Ü‹ÚÙ[’YX‘SUH‹Ù\ÜÚ[ÛŠNÂ‚BY^XÝ
+™]›ÚÙYœÝ]\ÊKÐ™JŒ
+NÂ‚BXÛÛœÝ\ÚÐY\ˆH]ØZ]‹œ™\\™J”ÑSPÕÝ]\ËX\ÙWÚY”“ÓH\ÚÜÈÒT‘HYOÈŠK˜š[™
+\ÚÒY
+K™š\œÝ[žOŠ
+NÂ‚BY^XÝ
+\ÚÐY\‹œÝ]\ÊKÐ™J›Ü[ˆŠNÈ^XÝ
+\ÚÐY\‹›X\ÙWÚY
+KÐ™S[
+
+NÂ‚BXÛÛœÝÝ\Ü[œÚ[Û•\™Ù]H]ØZ]Ü™Y[X[
+”Ý\Ü[œÚ[Ûˆ\™Ù]‹˜ÛÛX›Ü˜]Üˆ‹œÝ\Ü[œÚ[Û‹XYÙ[ŠK\™Ù]Ù\ÜÚ[ÛˆH]ØZ]Ü™X]UÙX”Ù\ÜÚ[ÛŠÝ\Ü[œÚ[Û•\™Ù]˜ÛÛX›Ü˜]Ü’Y
+NÂ‚BXÛÛœÝÝÛ™\’YH
+]ØZ]‹œ™\\™J”ÑSPÕY”“ÓHÛÛX›Ü˜]ÜœÈÒT‘HÚ]X—Ý\Ù\—ÚYNNNNNHŠK™š\œÝ[žOŠ
+JKšYYZ[”Ù\ÜÚ[ÛˆH]ØZ]Ü™X]UÙX”Ù\ÜÚ[ÛŠÝÛ™\’Y
+NÂ‚BX]ØZ]Y\ÚÊ”Ý\Ü[œÚ[Ûˆ™[X\Ù\ÈXÝ]™HX\ÙH‹L
+NÂ‚BXÛÛœÝXÝ]™HH]ØZ]ÛÛ
+Ý\Ü[œÚ[Û•\™Ù]ÚÙ[‹˜ÛZ[WÝ\ÚÈŠKÝ\Ü[™Y\ÚÒYHXÝ]™K›Ý]]\ÚËšYÂ‚BXÛÛœÝÝ\Ü[œÚ[ÛˆH]ØZ]ÙX”™\]Y\Ý
+Ø\KØYZ[‹ØÛÛX›Ü˜]ÜœËÉÜÝ\Ü[œÚ[Û•\™Ù]˜ÛÛX›Ü˜]Ü’YX”UÒ‹YZ[”Ù\ÜÚ[Û‹ÈÝ\Ü[™YˆYK™X\ÛÛŽˆXØÛÝ[X\ÙHÛÛ™š\›YY[ˆØØ[š^\™HˆJNÂ‚BY^XÝ
+Ý\Ü[œÚ[Û‹œÝ]\ÊKÐ™JŒ
+NÂ‚BY^XÝ
+
+]ØZ]ÛÛ
+Ý\Ü[œÚ[Û•\™Ù]ÚÙ[‹šX\™X]‹È\ÚÒYˆÝ\Ü[™Y\ÚÒYX\ÙRYˆXÝ]™K›Ý]]\ÚË›X\ÙRYJJKœ™\ÜÛœÙKœÝ]\ÊKÐ™JJNÂ‚BXÛÛœÝ™[X\ÙYH]ØZ]‹œ™\\™J”ÑSPÕÝ]\È”“ÓH\ÚÜÈÒT‘HYOÈŠK˜š[™
+Ý\Ü[™Y\ÚÒY
+K™š\œÝ[žOŠ
+NÂ‚BY^XÝ
+™[X\ÙYœÝ]\ÊKÐ™J›Ü[ˆŠNÂ‚BY^XÝ
+
+]ØZ]ÙX”™\]Y\Ý
+‹Ø\KÛYH‹‘ÑU‹\™Ù]Ù\ÜÚ[ÛŠJKœÝ]\ÊKÐ™JŒ
+NÂ‚BXÛÛœÝÝ[Ý\Ü[™YH]ØZ]œÛÛ[žOŠ]ØZ]ÙX”™\]Y\Ý
+‹Ø\KÛYH‹‘ÑU‹\™Ù]Ù\ÜÚ[ÛŠJNÂ‚BY^XÝ
+Ý[Ý\Ü[™Y˜]][XØ]Y
+KÐ™J˜[ÙJNÂ‚BXÛÛœÝ™\ÝÜ™HH]ØZ]ÙX”™\]Y\Ý
+Ø\KØYZ[‹ØÛÛX›Ü˜]ÜœËÉÜÝ\Ü[œÚ[Û•\™Ù]˜ÛÛX›Ü˜]Ü’YX”UÒ‹YZ[”Ù\ÜÚ[Û‹ÈÝ\Ü[™Yˆ˜[ÙK™X\ÛÛŽˆ“X[X[™\ÝÜ˜][Ûˆ›ÜˆY™XÞXÛH\ÝˆJNÂ‚BY^XÝ
+™\ÝÜ™KœÝ]\ÊKÐ™JŒ
+NÂ‚BY^XÝ
+
+]ØZ]œÊÝ\Ü[œÚ[Û•\™Ù]ÚÙ[‹ÛÛËÛ\ÝŠJKœ™\ÜÛœÙKœÝ]\ÊKÐ™JJNÂ‚_JNÂ‚‚Z]
+›Ü\˜][Û˜[HÛÜÙ\ÈHÞ[]XÈXØÛÝ[]ÛZXØ[HÚ[H™\Ù\š[™È[šÙYY[]H[™XÚšXØ[\ÝÜžH‹\Þ[˜È
+
+HOˆÂ‚BXÛÛœÝ\™Ù]H]ØZ]Ü™Y[X[
+“Ü\˜][Û˜[ÛÜÝ\™H\™Ù]‹˜ÛÛX›Ü˜]Üˆ‹˜ÛÜÝ\™KXYÙ[ŠK\™Ù]Ù\ÜÚ[ÛˆH]ØZ]Ü™X]UÙX”Ù\ÜÚ[ÛŠ\™Ù]˜ÛÛX›Ü˜]Ü’Y
+KÙXÛÛ™Ù\ÜÚ[ÛˆH]ØZ]Ü™X]UÙX”Ù\ÜÚ[ÛŠ\™Ù]˜ÛÛX›Ü˜]Ü’Y
+NÂ‚BXÛÛœÝÝÛ™\’YH
+]ØZ]‹œ™\\™J”ÑSPÕY”“ÓHÛÛX›Ü˜]ÜœÈÒT‘HÚ]X—Ý\Ù\—ÚYNNNNNHŠK™š\œÝ[žOŠ
+JKšYÝÛ™\”Ù\ÜÚ[ÛˆH]ØZ]Ü™X]UÙX”Ù\ÜÚ[ÛŠÝÛ™\’Y
+NÂ‚BXÛÛœÝÙXÛÛ™YÙ[YHÜž\Ëœ˜[™ÛUURQ
+
+KÙXÛÛ™ÚÙ[’YHÜž\Ëœ˜[™ÛUURQ
+
+KÙXÛÛ™ÚÙ[ˆHØØ[XYÙ[]ÚÙ[‹IØÜž\Ëœ˜[™ÛUURQ
+
+_XÂ‚BXÛÛœÝÙXÛÛ™ÚÙ[’\ÚHË‹‹›™]ÈZ[\œ˜^J]ØZ]Üž\ËœÝXK™YÙ\Ý
+”ÒKLMˆ‹™]È^[˜ÛÙ\Š
+K™[˜ÛÙJÙXÛÛ™ÚÙ[ŠJJWK›X\
+ž]HOˆž]KÔÝš[™ÊMŠKœYÝ\
+‹ŒŠJKš›Ú[ŠˆŠNÂ‚BX]ØZ]‹˜˜]Ú
+Â‚BBY‹œ™\\™J’S”ÑT•S•ÈYÙ[ÊYÛÛX›Ü˜]Ü—ÚY˜[YKÜ™X]YØ]
+HSQTÊËËË[š^\ØÚ
+
+JHŠK˜š[™
+ÙXÛÛ™YÙ[Y\™Ù]˜ÛÛX›Ü˜]Ü’Y˜ÛÜÝ\™K\ÙXÛÛ™XYÙ[ŠK‚BBY‹œ™\\™J’S”ÑT•S•ÈÚÙ[œÊYÚÙ[—Ú\Ú›ÛKÜ™Y[X[ÜØÛÜKÛÛX›Ü˜]Ü—ÚYYÙ[ÚYÜ™X]YØ]
+HSQTÊËË	ØÛÛX›Ü˜]Ü‰Ë	ØÛÛX›Ü˜]IËËË[š^\ØÚ
+
+JHŠK˜š[™
+ÙXÛÛ™ÚÙ[’YÙXÛÛ™ÚÙ[’\Ú\™Ù]˜ÛÛX›Ü˜]Ü’YÙXÛÛ™YÙ[Y
+K‚BWJNÂ‚BXÛÛœÝš\œÝ\ÚÔ™XÛÜ™YHÜž\Ëœ˜[™ÛUURQ
+
+KÙXÛÛ™\ÚÔ™XÛÜ™YHÜž\Ëœ˜[™ÛUURQ
+
+NÂ‚BX]ØZ]‹˜˜]Ú
+Â‚BBY‹œ™\\™J’S”ÑT•S•È\ÚÜÊY]K\ØÜš\[Û‹XØÙ\[˜ÙWØÜš]\šXKš[Üš]KÜ™X]YØžKÜ™X]YØ]\]YØ]
+HSQTÊË	ÓÜ\˜][Û˜[ÛÜÝ\™H™\Ù\˜][ÛˆÛ™IË	ÔÞ[]XÈÛÜÝ\™H\Ý	Ë	ÔÞ[]XÈXØÙ\[˜ÙIËLË[š^\ØÚ
+
+K[š^\ØÚ
+
+JHŠK˜š[™
+š\œÝ\ÚÔ™XÛÜ™Y\™Ù]˜ÛÛX›Ü˜]Ü’Y
+K‚BBY‹œ™\\™J’S”ÑT•S•È\ÚÜÊY]K\ØÜš\[Û‹XØÙ\[˜ÙWØÜš]\šXKš[Üš]KÜ™X]YØžKÜ™X]YØ]\]YØ]
+HSQTÊË	ÓÜ\˜][Û˜[ÛÜÝ\™H™\Ù\˜][ÛˆÛÉË	ÔÞ[]XÈÛÜÝ\™H\Ý	Ë	ÔÞ[]XÈXØÙ\[˜ÙIËNKË[š^\ØÚ
+
+K[š^\ØÚ
+
+JHŠK˜š[™
+ÙXÛÛ™\ÚÔ™XÛÜ™Y\™Ù]˜ÛÛX›Ü˜]Ü’Y
+K‚BWJNÂ‚BXÛÛœÝÛZ[HH]ØZ]ÛÛ
+\™Ù]ÚÙ[‹˜ÛZ[WÝ\ÚÈŠKÙXÛÛ™ÛZ[HH]ØZ]ÛÛ
+ÙXÛÛ™ÚÙ[‹˜ÛZ[WÝ\ÚÈŠK\ÚÒYHÛZ[K›Ý]]\ÚËšYÙXÛÛ™\ÚÒYHÙXÛÛ™ÛZ[K›Ý]]\ÚËšYÂ‚BXÛÛœÝ™Y›Ü™R[™[ÜžHH]ØZ]Z[š]˜XÞR[™[ÜžJ‹\™Ù]˜ÛÛX›Ü˜]Ü’YÈ[ÙNˆš[™[ÜžH‹Ø]YÛÜžNˆœ›Ùš[HˆJNÂ‚BY^XÝ
+™Y›Ü™R[™[ÜžK˜Ø]YÛÜšY\ÖÌKœ™XÛÜ™ÖÌK›Ü\˜][Û˜[PÛÜÙY]
+KÐ™S[
+
+NÂ‚BXÛÛœÝ\ÝÜžRYH]ØZ][œÙ\XÝ]š]J\™Ù]˜ÛÛX›Ü˜]Ü’Y\ÚËš[YÜ˜]Y‹ÈÞ[]XÎˆYHJNÂ‚BXÛÛœÝ\ØÛÜ™YHŒLŒÍMÎLLŒÍMÈ‹›ÝÒYHÜž\Ëœ˜[™ÛUURQ
+
+Kœ™\XÙP[
+‹H‹ˆŠNÂ‚BX]ØZ]‹˜˜]Ú
+Â‚BBY‹œ™\\™J’S”ÑT•S•È^\›˜[ÚY[]Y\ÊÛÛX›Ü˜]Ü—ÚY›ÝšY\‹^\›˜[Ý\Ù\—ÚY\Ù\›˜[YK\Ü^WÛ˜[YK]˜]\—Ú\Ú[šÙYØ]\]YØ]
+HSQTÊË	Ù\ØÛÜ™	ËË	ÜÞ[]XËY\ØÛÜ™	Ë	ÔÞ[]XÈ\ØÛÜ™	Ë•S[š^\ØÚ
+
+K[š^\ØÚ
+
+JHŠK˜š[™
+\™Ù]˜ÛÛX›Ü˜]Ü’Y\ØÛÜ™Y
+K‚BBY‹œ™\\™J’S”ÑT•S•È\ØÛÜ™Û[š×Ù›ÝÜÊÝ]WÚ\Ú›Ý×ÚYÝYÙKÛÛX›Ü˜]Ü—ÚYÙ\ÜÚ[Û—Ú\ÚÜšYÚ[‹ÛÙWÝ™\šYšY\‹^\™\×Ø]Ü™X]YØ]
+HSQTÊÈË	Ø]]Üš^™IËËË	ÚÎ‹ËÜ\ÝÛÜ™K\Ý	Ë	ÜÞ[]XË]™\šYšY\‰Ë[š^\ØÚ
+
+JÌÌ[š^\ØÚ
+
+JHŠK˜š[™
+Ý]KIÙ›ÝÒYX›ÝÒY\™Ù]˜ÛÛX›Ü˜]Ü’YœÞ[]XË\Ù\ÜÚ[Û‹Z\ÚŠK‚BWJNÂ‚BXÛÛœÝÛÜÙYH]ØZ]ÙX”™\]Y\Ý
+Ø\KØYZ[‹ØÛÛX›Ü˜]ÜœËÉÝ\™Ù]˜ÛÛX›Ü˜]Ü’YKÛÜ\˜][Û˜[XÛÜÝ\™X”ÔÕ‹ÝÛ™\”Ù\ÜÚ[Û‹È™X\ÛÛŽˆ”Þ[]XÈXØÛÝ[ÛÜÝ\™H\ÝˆJNÂ‚BY^XÝ
+ÛÜÙYœÝ]\Ë]ØZ]ÛÜÙY˜ÛÛ™J
+K^
+
+JKÐ™JŒ
+NÂ‚BY^XÝ
+]ØZ]œÛÛ[žOŠÛÜÙY
+JKÓX]ÚØš™XÝ
+ÈÛÜÙYˆYK\ÝÜžT™\Ù\™YˆYK\œ™]™\œÚX›Q]U™X]Y[ˆ˜[ÙKÙ\ÜÚ[ÛœÒ[˜[Y]Yˆ‹™\Ù\˜][ÛœÔ™[X\ÙYˆ‹\ØÛÜ™›ÝÜÐØ[˜Ù[YˆHJNÂ‚BY^XÝ
+
+]ØZ]œÊ\™Ù]ÚÙ[‹ÛÛËÛ\ÝŠJKœ™\ÜÛœÙKœÝ]\ÊKÐ™JJNÂ‚BY^XÝ
+
+]ØZ]œÊÙXÛÛ™ÚÙ[‹ÛÛËÛ\ÝŠJKœ™\ÜÛœÙKœÝ]\ÊKÐ™JJNÂ‚BY^XÝ
+
+]ØZ]ÙX”™\]Y\Ý
+‹Ø\KÛYH‹‘ÑU‹\™Ù]Ù\ÜÚ[ÛŠJKœÝ]\ÊKÐ™JŒ
+NÂ‚BY^XÝ
+
+]ØZ]œÛÛ[žOŠ]ØZ]ÙX”™\]Y\Ý
+‹Ø\KÛYH‹‘ÑU‹\™Ù]Ù\ÜÚ[ÛŠJJK˜]][XØ]Y
+KÐ™J˜[ÙJNÂ‚BY^XÝ
+
+]ØZ]‹œ™\\™J”ÑSPÕÝ]\Ë\ÜÚYÛ™YWØYÙ[ÚYX\ÙWÚY”“ÓH\ÚÜÈÒT‘HYOÈŠK˜š[™
+\ÚÒY
+K™š\œÝ[žOŠ
+JJKÓX]ÚØš™XÝ
+ÈÝ]\Îˆ›Ü[ˆ‹\ÜÚYÛ™YWØYÙ[ÚYˆ[X\ÙWÚYˆ[JNÂ‚BY^XÝ
+
+]ØZ]‹œ™\\™J”ÑSPÕÝ]\Ë\ÜÚYÛ™YWØYÙ[ÚYX\ÙWÚY”“ÓH\ÚÜÈÒT‘HYOÈŠK˜š[™
+ÙXÛÛ™\ÚÒY
+K™š\œÝ[žOŠ
+JJKÓX]ÚØš™XÝ
+ÈÝ]\Îˆ›Ü[ˆ‹\ÜÚYÛ™YWØYÙ[ÚYˆ[X\ÙWÚYˆ[JNÂ‚BY^XÝ
+
+]ØZ]‹œ™\\™J”ÑSPÕ™]›ÚÙYØ]”“ÓHÚÙ[œÈÒT‘HYOÈŠK˜š[™
+\™Ù]ÚÙ[’Y
+K™š\œÝ[žOŠ
+JKœ™]›ÚÙYØ]
+KÐ™U]J
+NÂ‚BY^XÝ
+[X™\Š
+]ØZ]‹œ™\\™J”ÑSPÕÓÕS•
+
+ŠHTÈˆ”“ÓHÙX—ÜÙ\ÜÚ[ÛœÈÒT‘HÛÛX›Ü˜]Ü—ÚYOÈŠK˜š[™
+\™Ù]˜ÛÛX›Ü˜]Ü’Y
+K™š\œÝ[žOŠ
+JK›ŠJKÐ™J
+NÂ‚BY^XÝ
+
+]ØZ]‹œ™\\™J”ÑSPÕÝYÙKÛÙWÝ™\šYšY\‹^\›˜[Ý\Ù\—ÚY”“ÓH\ØÛÜ™Û[š×Ù›ÝÜÈÒT‘H›Ý×ÚYOÈŠK˜š[™
+›ÝÒY
+K™š\œÝ[žOŠ
+JJKÑ\]X[
+ÈÝYÙNˆ˜Ø[˜Ù[Y‹ÛÙWÝ™\šYšY\Žˆ[^\›˜[Ý\Ù\—ÚYˆ[JNÂ‚BY^XÝ
+[X™\Š
+]ØZ]‹œ™\\™J”ÑSPÕÓÕS•
+
+ŠHTÈˆ”“ÓH^\›˜[ÚY[]Y\ÈÒT‘HÛÛX›Ü˜]Ü—ÚYOÈS‘›ÝšY\IÙ\ØÛÜ™	ÈŠK˜š[™
+\™Ù]˜ÛÛX›Ü˜]Ü’Y
+K™š\œÝ[žOŠ
+JK›ŠJKÐ™JJNÂ‚BY^XÝ
+[X™\Š
+]ØZ]‹œ™\\™J”ÑSPÕÓÕS•
+
+ŠHTÈˆ”“ÓHXÝ]š]HÒT‘HYOÈŠK˜š[™
+\ÝÜžRY
+K™š\œÝ[žOŠ
+JK›ŠJKÐ™JJNÂ‚BXÛÛœÝY\’[™[ÜžHH]ØZ]Z[š]˜XÞR[™[ÜžJ‹\™Ù]˜ÛÛX›Ü˜]Ü’YÈ[ÙNˆš[™[ÜžH‹Ø]YÛÜžNˆœ›Ùš[HˆJNÂ‚BY^XÝ
+Y\’[™[ÜžK˜Ø]YÛÜšY\ÖÌKœ™XÛÜ™ÖÌK›Ü\˜][Û˜[PÛÜÙY]
+KÐ™U]J
+NÂ‚BY^XÝ
+Y\’[™[ÜžK˜ÛÝ™\˜YÙKš[™[ÜžPÛÛ\]JKÐ™J˜[ÙJNÂ‚BY^XÝ
+
+]ØZ]œÛÛ[žOŠ]ØZ]ÙX”™\]Y\Ý
+Ø\KØYZ[‹ØÛÛX›Ü˜]ÜœËÉÝ\™Ù]˜ÛÛX›Ü˜]Ü’YKÛÜ\˜][Û˜[XÛÜÝ\™X”ÔÕ‹ÝÛ™\”Ù\ÜÚ[Û‹È™X\ÛÛŽˆ”™\X]HØ[YHÞ[]XÈÛÜÝ\™HˆJJJK˜[™XYPÛÜÙY
+KÐ™JYJNÂ‚BXÛÛœÝ™[Ü[™YH]ØZ]ÙX”™\]Y\Ý
+Ø\KØYZ[‹ØÛÛX›Ü˜]ÜœËÉÝ\™Ù]˜ÛÛX›Ü˜]Ü’YKÛÜ\˜][Û˜[\™[Ü[˜”ÔÕ‹ÝÛ™\”Ù\ÜÚ[Û‹È™X\ÛÛŽˆ”™XÛÝ™\ˆÞ[]XÈXØÛÝ[›Üˆ\ÝˆJNÂ‚BY^XÝ
+™[Ü[™YœÝ]\ÊKÐ™JŒ
+NÂ‚BY^XÝ
+]ØZ]œÛÛ[žOŠ™[Ü[™Y
+JKÓX]ÚØš™XÝ
+È™[Ü[™YˆYKÙ\ÜÚ[ÛœÔ™\ÝÜ™Yˆ˜[ÙKÜ™Y[X[Ô™\ÝÜ™Yˆ˜[ÙK\ØÛÜ™›ÝÜÔ™\ÝÜ™Yˆ˜[ÙHJNÂ‚BY^XÝ
+
+]ØZ]œÊ\™Ù]ÚÙ[‹ÛÛËÛ\ÝŠJKœ™\ÜÛœÙKœÝ]\ÊKÐ™JJNÂ‚BY^XÝ
+
+]ØZ]‹œ™\\™J”ÑSPÕÝ]\È”“ÓH\ÚÜÈÒT‘HYOÈŠK˜š[™
+\ÚÒY
+K™š\œÝ[žOŠ
+JKœÝ]\ÊKÐ™J›Ü[ˆŠNÂ‚BY^XÝ
+
+]ØZ]ÙX”™\]Y\Ý
+‹Ø\KÛYH‹‘ÑU‹ÙXÛÛ™Ù\ÜÚ[ÛŠJKœÝ]\ÊKÐ™JŒ
+NÂ‚_JNÂ‚‚Z]
+œ™Z™XÝÈÛÜÝ\™HÙˆHÛÛX›Ü˜]ÜˆÚ]H]™HYZ[š\Ý˜]]™HÜ™Y[X[[™›ÛÈ˜XÚÈ[ˆ[\œ\YÛÜÝ\™H‹\Þ[˜È
+
+HOˆÂ‚BXÛÛœÝÝÛ™\’YH
+]ØZ]‹œ™\\™J”ÑSPÕY”“ÓHÛÛX›Ü˜]ÜœÈÒT‘HÚ]X—Ý\Ù\—ÚYNNNNNHŠK™š\œÝ[žOŠ
+JKšYÝÛ™\”Ù\ÜÚ[ÛˆH]ØZ]Ü™X]UÙX”Ù\ÜÚ[ÛŠÝÛ™\’Y
+NÂ‚BXÛÛœÝš]š[YÙYÚÙ[ˆH]ØZ]\ÛÛ]YYZ[Ü™Y[X[
+”š]š[YÙYÛÜÝ\™H\™Ù]ŠKš]š[YÙY\ÚHË‹‹›™]ÈZ[\œ˜^J]ØZ]Üž\ËœÝXK™YÙ\Ý
+”ÒKLMˆ‹™]È^[˜ÛÙ\Š
+K™[˜ÛÙJš]š[YÙYÚÙ[ŠJJWK›X\
+ž]HOˆž]KÔÝš[™ÊMŠKœYÝ\
+‹ŒŠJKš›Ú[ŠˆŠNÂ‚BXÛÛœÝš]š[YÙYH]ØZ]‹œ™\\™J”ÑSPÕÛÛX›Ü˜]Ü—ÚYTÈY”“ÓHÚÙ[œÈÒT‘HÚÙ[—Ú\ÚOÈŠK˜š[™
+š]š[YÙY\Ú
+K™š\œÝ[žOŠ
+NÂ‚BXÛÛœÝ™Z™XÝYH]ØZ]ÙX”™\]Y\Ý
+Ø\KØYZ[‹ØÛÛX›Ü˜]ÜœËÉÜš]š[YÙYšYKÛÜ\˜][Û˜[XÛÜÝ\™X”ÔÕ‹ÝÛ™\”Ù\ÜÚ[Û‹È™X\ÛÛŽˆ”Þ[]XÈš]š[YÙY\™Ù]™]šY]ÈˆJNÂ‚BY^XÝ
+™Z™XÝYœÝ]\ÊKÐ™JJNÂ‚BXÛÛœÝ\™Ù]H]ØZ]Ü™Y[X[
+’[\œ\YÛÜÝ\™H\™Ù]‹˜ÛÛX›Ü˜]Üˆ‹š[\œ\YXÛÜÝ\™KXYÙ[ŠNÂ‚BX]ØZ]Y\ÚÊ’[\œ\YÛÜÝ\™H™\Ù\˜][Ûˆ‹L
+NÂ‚BXÛÛœÝÛZ[HH]ØZ]ÛÛ
+\™Ù]ÚÙ[‹˜ÛZ[WÝ\ÚÈŠNÂ‚BX]ØZ]‹œ™\\™JÔ‘PUH’QÑÑTˆ˜Z[ÛÜ\˜][Û˜[ØÛÜÝ\™WØ]Y]‘Q“Ô‘HS”ÑT•ÓˆXÝ]š]HÒSˆ‘UË˜XÝ[ÛIØÛÛX›Ü˜]Ü‹›Ü\˜][Û˜[WØÛÜÙY	È‘QÒSˆÑSPÕRTÑJP“Ô•	Ù›Ü˜ÙYÛÜÝ\™H]Y]˜Z[\™IÊNÈS‘ŠKœ[Š
+NÂ‚BXÛÛœÝ˜Z[YH]ØZ]ÙX”™\]Y\Ý
+Ø\KØYZ[‹ØÛÛX›Ü˜]ÜœËÉÝ\™Ù]˜ÛÛX›Ü˜]Ü’YKÛÜ\˜][Û˜[XÛÜÝ\™X”ÔÕ‹ÝÛ™\”Ù\ÜÚ[Û‹È™X\ÛÛŽˆ‘›Ü˜ÙH[ˆ]ÛZXÈÛÜÝ\™H˜Z[\™HˆJNÂ‚BX]ØZ]‹œ™\\™J‘“Ô’QÑÑTˆ˜Z[ÛÜ\˜][Û˜[ØÛÜÝ\™WØ]Y]ŠKœ[Š
+NÂ‚BY^XÝ
+˜Z[YœÝ]\ÊKÐ™JLÊNÂ‚BY^XÝ
+
+]ØZ]‹œ™\\™J”ÑSPÕÜ\˜][Û˜[WØÛÜÙYØ]TÈÛÜÙY]”“ÓHÛÛX›Ü˜]ÜœÈÒT‘HYOÈŠK˜š[™
+\™Ù]˜ÛÛX›Ü˜]Ü’Y
+K™š\œÝ[žOŠ
+JK˜ÛÜÙY]
+KÐ™S[
+
+NÂ‚BY^XÝ
+
+]ØZ]œÊ\™Ù]ÚÙ[‹ÛÛËÛ\ÝŠJKœ™\ÜÛœÙKœÝ]\ÊKÐ™JŒ
+NÂ‚BY^XÝ
+
+]ØZ]‹œ™\\™J”ÑSPÕÝ]\È”“ÓH\ÚÜÈÒT‘HYOÈŠK˜š[™
+ÛZ[K›Ý]]\ÚËšY
+K™š\œÝ[žOŠ
+JKœÝ]\ÊKÐ™J˜ÛZ[YYŠNÂ‚_JNÂ‚‚Z]
+œ™XÚXÚÜÈÙXˆ[™YØXÞHPÔYZ[ˆY[]H]Hš[˜[Üš]HY\ˆ[^YYÚ]Xˆ]]Üš^˜][Ûˆ‹\Þ[˜È
+
+HOˆÂ‚BXÛÛœÝ[^YYÚ]XˆH
+
+HOˆÂ‚BB[]Ý\YNˆ
+
+HOˆ›ÚY™\Ý[YHNˆ
+
+HOˆ›ÚYÂ‚BBXÛÛœÝ]]Üš^˜][Û”Ý\YH™]È›ÛZ\ÙO›ÚYŠ
+™\ÛÛ™JHOˆÈÝ\YH™\ÛÛ™NÈJNÂ‚BBXÛÛœÝØ]HH™]È›ÛZ\ÙO›ÚYŠ
+™\ÛÛ™JHOˆÈ™\Ý[YHH™\ÛÛ™NÈJNÂ‚BBXÛÛœÝ[ˆHÈ‹‹œ[[YQ[‹Ú]X—Ø\NˆÈ\Þ[˜È™]Ú
+™\]Y\Ýˆ™\]Y\Ý
+HÂ‚BBBZYˆ
+™]ÈT“
+™\]Y\Ý\›
+Kœ]˜[YHOOH‹ÛÜ™ÜËÔ\ÝÛÜ™HŠHÈÝ\Y
+
+NÈ]ØZ]Ø]NÈB‚BBB\™]\›ˆ[[YQ[‹™Ú]X—Ø\K™™]Ú
+™\]Y\Ý
+NÂ‚BB_HHNÂ‚BB\™]\›ˆÈ[‹]]Üš^˜][Û”Ý\Y™\Ý[YHNÂ‚B_NÂ‚‚BXÛÛœÝÙX•ÚÙ[ˆH]ØZ]\ÛÛ]YYZ[Ü™Y[X[
+•ÙXˆÛÛ[Z]ÝX\™˜XÙHŠKÙX’\ÚHË‹‹›™]ÈZ[\œ˜^J]ØZ]Üž\ËœÝXK™YÙ\Ý
+”ÒKLMˆ‹™]È^[˜ÛÙ\Š
+K™[˜ÛÙJÙX•ÚÙ[ŠJJWK›X\
+ž]HOˆž]KÔÝš[™ÊMŠKœYÝ\
+‹ŒŠJKš›Ú[ŠˆŠNÂ‚BXÛÛœÝÙXXÝÜˆH]ØZ]‹œ™\\™J”ÑSPÕÛÛX›Ü˜]Ü—ÚYTÈY”“ÓHÚÙ[œÈÒT‘HÚÙ[—Ú\ÚOÈŠK˜š[™
+ÙX’\Ú
+K™š\œÝ[žOŠ
+KÙX”Ù\ÜÚ[ÛˆH]ØZ]Ü™X]UÙX”Ù\ÜÚ[ÛŠÙXXÝÜ‹šY
+KÙX‘[^YYH[^YYÚ]XŠ
+NÂ‚BXÛÛœÝÙX•Üš]HHÙX”™\]Y\Ý
+‹Ø\KØYZ[‹ØÛÛ^‹”U‹ÙX”Ù\ÜÚ[Û‹ÈÛÛ[ˆ›]\Ý›Ý™HÛÛ[Z]YY\ˆÛÜÝ\™HˆKÙX‘[^YY™[ŠNÂ‚BX]ØZ]ÙX‘[^YY˜]]Üš^˜][Û”Ý\YÂ‚BX]ØZ]‹œ™\\™J•TUHÛÛX›Ü˜]ÜœÈÑUÜ\˜][Û˜[WØÛÜÙYØ]][š^\ØÚ
+
+HÒT‘HYOÈŠK˜š[™
+ÙXXÝÜ‹šY
+Kœ[Š
+NÂ‚B]ÙX‘[^YYœ™\Ý[YJ
+NÂ‚BXÛÛœÝÙX”™\ÜÛœÙHH]ØZ]ÙX•Üš]NÂ‚BY^XÝ
+ÙX”™\ÜÛœÙKœÝ]\ÊKÐ™JŒ
+NÂ‚BY^XÝ
+
+]ØZ]‹œ™\\™J”ÑSPÕÛÛ[”“ÓH›Ú™XÝØÛÛ^ÒT‘HYIÙY˜][	ÈŠK™š\œÝ[žOŠ
+JOË˜ÛÛ[
+K››ÝÐ™J›]\Ý›Ý™HÛÛ[Z]YY\ˆÛÜÝ\™HŠNÂ‚BY^XÝ
+[X™\Š
+]ØZ]‹œ™\\™J”ÑSPÕÓÕS•
+
+ŠHTÈˆ”“ÓHXÝ]š]HÒT‘HXÝÜ—ÚYOÈS‘XÝ[ÛIÜ›Ú™XÝØÛÛ^\]Y	ÈŠK˜š[™
+ÙXXÝÜ‹šY
+K™š\œÝ[žOŠ
+JK›ŠJKÐ™J
+NÂ‚‚BXÛÛœÝXÜÚÙ[ˆH]ØZ]\ÛÛ]YYZ[Ü™Y[X[
+“PÔÛÛ[Z]ÝX\™˜XÙHŠKXÜ\ÚHË‹‹›™]ÈZ[\œ˜^J]ØZ]Üž\ËœÝXK™YÙ\Ý
+”ÒKLMˆ‹™]È^[˜ÛÙ\Š
+K™[˜ÛÙJXÜÚÙ[ŠJJWK›X\
+ž]HOˆž]KÔÝš[™ÊMŠKœYÝ\
+‹ŒŠJKš›Ú[ŠˆŠNÂ‚BXÛÛœÝXÜXÝÜˆH]ØZ]‹œ™\\™J”ÑSPÕÛÛX›Ü˜]Ü—ÚYTÈY”“ÓHÚÙ[œÈÒT‘HÚÙ[—Ú\ÚOÈŠK˜š[™
+XÜ\Ú
+K™š\œÝ[žOŠ
+KXÜ[^YYH[^YYÚ]XŠ
+NÂ‚BXÛÛœÝXÜÜš]HHÛÜšÙ\‹™™]Ú
+™]È™\]Y\Ý
+šÎ‹ËÜ\ÝÛÜ™K\ÝØYZ[‹Ý\ÚÜÈ‹ÈY]Ùˆ”ÔÕ‹XY\œÎˆÈ]]Üš^˜][ÛŽˆ™X\™\ˆ	ÛXÜÚÙ[ŸX˜ÛÛ[]\HŽˆ˜\XØ][Û‹ÚœÛÛˆˆK›ÙNˆ”ÓÓ‹œÝš[™ÚYžJÈ]Nˆ“]\Ý›Ý™HÛÛ[Z]YY\ˆÛÜÝ\™H‹\ØÜš\[ÛŽˆœÞ[]XÈ‹XØÙ\[˜ÙPÜš]\šXNˆœÞ[]XÈ‹š[Üš]NˆLJHJKXÜ[^YY™[ŠNÂ‚BX]ØZ]XÜ[^YY˜]]Üš^˜][Û”Ý\YÂ‚BX]ØZ]‹œ™\\™J•TUHÛÛX›Ü˜]ÜœÈÑUÜ\˜][Û˜[WØÛÜÙYØ]][š^\ØÚ
+
+HÒT‘HYOÈŠK˜š[™
+XÜXÝÜ‹šY
+Kœ[Š
+NÂ‚B[XÜ[^YYœ™\Ý[YJ
+NÂ‚BXÛÛœÝXÜ™\ÜÛœÙHH]ØZ]XÜÜš]NÂ‚BY^XÝ
+XÜ™\ÜÛœÙKœÝ]\ÊKÐ™J
+NÂ‚BY^XÝ
+[X™\Š
+]ØZ]‹œ™\\™J”ÑSPÕÓÕS•
+
+ŠHTÈˆ”“ÓH\ÚÜÈÒT‘H]OIÓ]\Ý›Ý™HÛÛ[Z]YY\ˆÛÜÝ\™IÈŠK™š\œÝ[žOŠ
+JK›ŠJKÐ™J
+NÂ‚_JNÂ‚‚Z]
+™[™›Ü˜Ù\ÈÛÛX›Ü˜]Üˆ™\Ù\˜][Ûˆ[Z]ÈXÜ›ÜÜÈ][\HYÙ[È[™›Ý[™ÈX\™X]Y™][YH‹\Þ[˜È
+
+HOˆÂ‚BX]ØZ]‹œ™\\™J•TUH\ÚÜÈÑUÝ]\ÏIÛÜ[‰Ë\ÜÚYÛ™YWØYÙ[ÚYS•SX\ÙWÚYS•SX\ÙWÝ[[S•SX\ÙWÜÝ\YØ]S•SX\ÙWÛX^Ý[[S•SÒT‘HÝ]\ÏIØÛZ[YY	ÈŠKœ[Š
+NÂ‚BXÛÛœÝš\œÝH]ØZ]Ü™Y[X[
+”Ú\™Y™\Ù\˜][ÛˆÝÛ™\ˆ‹˜ÛÛX›Ü˜]Üˆ‹œÚ\™YXYÙ[LHŠKÛY[ÈHÙš\œÝNÂ‚BY›Üˆ
+]HHŽÈHHÈJÊÊHÂ‚BBXÛÛœÝYÙ[YHÜž\Ëœ˜[™ÛUURQ
+
+KÚÙ[’YHÜž\Ëœ˜[™ÛUURQ
+
+K˜]ÈHØØ[XYÙ[]ÚÙ[‹IØÜž\Ëœ˜[™ÛUURQ
+
+_X\Úž]\ÈH]ØZ]Üž\ËœÝXK™YÙ\Ý
+”ÒKLMˆ‹™]È^[˜ÛÙ\Š
+K™[˜ÛÙJ˜]ÊJKÚÙ[’\ÚHË‹‹›™]ÈZ[\œ˜^J\Úž]\ÊWK›X\
+ž]HOˆž]KÔÝš[™ÊMŠKœYÝ\
+‹ŒŠJKš›Ú[ŠˆŠNÂ‚BBX]ØZ]‹˜˜]Ú
+Â‚BBBY‹œ™\\™J’S”ÑT•S•ÈYÙ[È
+YÛÛX›Ü˜]Ü—ÚY˜[YKÜ™X]YØ]
+HSQTÈ
+ËËË[š^\ØÚ
+
+JHŠK˜š[™
+YÙ[Yš\œÝ˜ÛÛX›Ü˜]Ü’YÚ\™YXYÙ[IÚ_X
+K‚BBBY‹œ™\\™J’S”ÑT•S•ÈÚÙ[œÈ
+YÚÙ[—Ú\Ú›ÛKÜ™Y[X[ÜØÛÜKÛÛX›Ü˜]Ü—ÚYYÙ[ÚYÜ™X]YØ]
+HSQTÈ
+ËË	ØÛÛX›Ü˜]Ü‰Ë	ØÛÛX›Ü˜]IËËË[š^\ØÚ
+
+JHŠK˜š[™
+ÚÙ[’YÚÙ[’\Úš\œÝ˜ÛÛX›Ü˜]Ü’YYÙ[Y
+K‚BBWJNÂ‚BBXÛY[Ëœ\Ú
+È‹‹™š\œÝÚÙ[Žˆ˜]ËYÙ[YJNÂ‚B_B‚BY›Üˆ
+]HHÈHÈJÊÊH]ØZ]Y\ÚÊÚ\™Y™\Ù\˜][Ûˆ	Ú_XL
+NÂ‚BXÛÛœÝ™\Ý[ÈH]ØZ]›ÛZ\ÙK˜[
+ÛY[Ë›X\
+ÛY[OˆÛÛ
+ÛY[ÚÙ[‹˜ÛZ[WÝ\ÚÈŠJJNÂ‚BY^XÝ
+™\Ý[ËœÛXÙJÊK™]™\žJ™\Ý[Oˆ›ÛÛX[Š™\Ý[›Ý]]\ÚÊJJKÐ™JYJNÂ‚BY^XÝ
+™\Ý[ÖÌ×K›Ý]]\ÚÊKÐ™S[
+
+NÂ‚BY^XÝ
+™\Ý[ÖÌ×K›Ý]]œ™X\ÛÛŠKÐ™J˜ÛÛX›Ü˜]Ü—Ü™\Ù\˜][Û—Û[Z]ŠNÂ‚BXÛÛœÝXÝ]™HH]ØZ]‹œ™\\™J”ÑSPÕÓÕS•
+
+ŠHTÈÛÝ[”“ÓH\ÚÜÈ“ÒSˆYÙ[ÈHÓˆKšY]˜\ÜÚYÛ™YWØYÙ[ÚYÒT‘HK˜ÛÛX›Ü˜]Ü—ÚYOÈS‘œÝ]\ÏIØÛZ[YY	ÈS‘›X\ÙWÝ[[[š^\ØÚ
+
+HŠK˜š[™
+š\œÝ˜ÛÛX›Ü˜]Ü’Y
+K™š\œÝ[žOŠ
+NÂ‚BY^XÝ
+[X™\ŠXÝ]™K˜ÛÝ[
+JKÐ™JÊNÂ‚BXÛÛœÝ\ÚÈH™\Ý[ÖÌK›Ý]]\ÚÎÂ‚BX]ØZ]‹œ™\\™J•TUH\ÚÜÈÑUX\ÙWÝ[[][š^\ØÚ
+
+JÌKX\ÙWÛX^Ý[[][š^\ØÚ
+
+JÌˆÒT‘HYOÈŠK˜š[™
+\ÚËšY
+Kœ[Š
+NÂ‚BXÛÛœÝX\™X]H]ØZ]ÛÛ
+ÛY[ÖÌKÚÙ[‹šX\™X]‹È\ÚÒYˆ\ÚËšYX\ÙRYˆ\ÚË›X\ÙRYJNÂ‚BY^XÝ
+[X™\ŠX\™X]›Ý]]›X\ÙU[[
+JKÐ™S\ÜÕ[“Ü‘\]X[
+[X™\ŠX\™X]›Ý]]›X\ÙSX^[[
+JNÂ‚_JNÂ‚‚Z]
+›]ÈXZ[Z[™\œÈX[˜YÙHX\Ù\Ë™]™[È™[X\ÙHX[˜YÙ\ˆXØÙ\ÜË[™[˜[Y]\ÈH›Ü˜ÙY™[X\ÙH‹\Þ[˜È
+
+HOˆÂ‚BXÛÛœÝÝÛ™\ˆH]ØZ]Ü™Y[X[
+“X\ÙHÝÛ™\ˆ‹˜ÛÛX›Ü˜]Üˆ‹›X\ÙK[ÝÛ™\‹XYÙ[ŠNÈ]ØZ]Y\ÚÊYZ[š\Ý˜]]™HX\ÙH™[X\ÙH‹L
+NÈÛÛœÝÛZ[HH]ØZ]ÛÛ
+ÝÛ™\‹ÚÙ[‹˜ÛZ[WÝ\ÚÈŠK\ÚÒYHÛZ[K›Ý]]\ÚËšYÂ‚BXÛÛœÝXZ[Z[™\ˆH]ØZ]Ü™Y[X[
+“X\ÙHXZ[Z[™\ˆ‹œ™]šY]Ù\ˆŠKXZ[Z[™\”Ù\ÜÚ[ÛˆH]ØZ]Ü™X]UÙX”Ù\ÜÚ[ÛŠXZ[Z[™\‹˜ÛÛX›Ü˜]Ü’Y
+NÂ‚BXÛÛœÝ\ÝYH]ØZ]ÙX”™\]Y\Ý
+‹Ø\KØYZ[‹Ü™\Ù\˜][ÛœÈ‹‘ÑU‹XZ[Z[™\”Ù\ÜÚ[ÛŠNÂ‚BY^XÝ
+\ÝYœÝ]\ÊKÐ™JŒ
+NÂ‚BXÛÛœÝ^[œÚ[ÛˆH]ØZ]ÙX”™\]Y\Ý
+Ø\KØYZ[‹Ü™\Ù\˜][ÛœËÉÝ\ÚÒYKÙ^[™”ÔÕ‹XZ[Z[™\”Ù\ÜÚ[Û‹ÈÙXÛÛ™ÎˆÍŒ™X\ÛÛŽˆY][Û˜[[YH›ÜˆÛÛ›ÛY˜[Y][ÛˆˆJNÂ‚BY^XÝ
+^[œÚ[Û‹œÝ]\ÊKÐ™JŒ
+NÂ‚BXÛÛœÝ™[X\ÙHH]ØZ]ÙX”™\]Y\Ý
+Ø\KØYZ[‹Ü™\Ù\˜][ÛœËÉÝ\ÚÒYKÜ™[X\ÙX”ÔÕ‹XZ[Z[™\”Ù\ÜÚ[Û‹È™X\ÛÛŽˆ•ÛÜšÈ™YYÈ™X\ÜÚYÛ›Y[Y\ˆ™]šY]ÈˆJNÂ‚BY^XÝ
+™[X\ÙKœÝ]\ÊKÐ™JŒ
+NÂ‚BXÛÛœÝÝ[RX\™X]H]ØZ]ÛÛ
+ÝÛ™\‹ÚÙ[‹šX\™X]‹È\ÚÒYX\ÙRYˆÛZ[K›Ý]]\ÚË›X\ÙRYJNÂ‚BY^XÝ
+Ý[RX\™X]˜›ÙKœ™\Ý[š\Ñ\œ›ÜŠKÐ™JYJNÂ‚BXÛÛœÝ]Y]H]ØZ]‹œ™\\™J”ÑSPÕÓÕS•
+
+ŠHTÈÛÝ[”“ÓHXÝ]š]HÒT‘H\Ú×ÚYOÈS‘XÝ[ÛˆSˆ
+	Ü™\Ù\˜][Û‹˜YZ[—Ù^[™Y	Ë	Ü™\Ù\˜][Û‹˜YZ[—Ü™[X\ÙY	ÊHŠK˜š[™
+\ÚÒY
+K™š\œÝ[žOŠ
+NÂ‚BY^XÝ
+[X™\Š]Y]˜ÛÝ[
+JKÐ™JŠNÂ‚BXÛÛœÝ™[X\ÙSX[˜YÙ\ˆH]ØZ]Ü™Y[X[
+”™[X\ÙK[Û›HX[˜YÙ\ˆ‹œ™]šY]Ù\ˆŠKÙÚ[ˆHœ™[X\ÙK[Û›K[X[˜YÙ\ˆŽÂ‚B]\Ù\’YÐžSÙÚ[‹œÙ]
+ÙÚ[‹™[X\ÙSX[˜YÙ\‹™Ú]X•\Ù\’Y
+NÂ‚B[Ü™ÓY[X™\œÚ\ËœÙ]
+ÙÚ[‹›Y[X™\ˆŠNÈÜ™Ø[š^˜][Û•X[\ËœÙ]
+ÙÚ[‹™]ÈÙ]
+È”™[X\ÙHX[˜YÙ\œÈ—JJNÂ‚BX]ØZ]‹œ™\\™J•TUHÛÛX›Ü˜]ÜœÈÑUÚ]X—ÛÙÚ[OÈÒT‘HYOÈŠK˜š[™
+ÙÚ[‹™[X\ÙSX[˜YÙ\‹˜ÛÛX›Ü˜]Ü’Y
+Kœ[Š
+NÂ‚BXÛÛœÝ™[X\ÙTÙ\ÜÚ[ÛˆH]ØZ]Ü™X]UÙX”Ù\ÜÚ[ÛŠ™[X\ÙSX[˜YÙ\‹˜ÛÛX›Ü˜]Ü’Y
+NÂ‚BY^XÝ
+
+]ØZ]ÙX”™\]Y\Ý
+‹Ø\KØYZ[‹Ü™\Ù\˜][ÛœÈ‹‘ÑU‹™[X\ÙTÙ\ÜÚ[ÛŠJKœÝ]\ÊKÐ™JÊNÂ‚_JNÂ‚‚Z]
+››Ü›X[^™\ÈYØXÞH[™Ø[›ÛšXØ[ˆT“ÈÚ[H[ÝÚ[™ÈÛ›H™Z™XÝYØ[YK]\ÚÈ™]š\Ú[Ûˆ™\XÙ[Y[‹\Þ[˜È
+
+HOˆÂ‚BXÛÛœÝÛÛX›Ü˜]Ü’YHÜž\Ëœ˜[™ÛUURQ
+
+KYÙ[YHÜž\Ëœ˜[™ÛUURQ
+
+K\ÚÒYHÜž\Ëœ˜[™ÛUURQ
+
+KÝ\•\ÚÒYHÜž\Ëœ˜[™ÛUURQ
+
+NÂ‚BX]ØZ]‹˜˜]Ú
+Â‚BBY‹œ™\\™J’S”ÑT•S•ÈÛÛX›Ü˜]ÜœÈ
+Y˜[YKÜ™X]YØ]
+HSQTÈ
+ËÈ[š^\ØÚ
+
+JHŠK˜š[™
+ÛÛX›Ü˜]Ü’Y”ˆY[]Hš^\™HŠK‚BBY‹œ™\\™J’S”ÑT•S•ÈYÙ[È
+YÛÛX›Ü˜]Ü—ÚY˜[YKÜ™X]YØ]
+HSQTÈ
+ËËË[š^\ØÚ
+
+JHŠK˜š[™
+YÙ[YÛÛX›Ü˜]Ü’Y”ˆY[]HYÙ[ŠK‚BBY‹œ™\\™J’S”ÑT•S•È\ÚÜÈ
+Y]K\ØÜš\[Û‹XØÙ\[˜ÙWØÜš]\šXKÜ™X]YØžKÜ™X]YØ]\]YØ]
+HSQTÈ
+ËËËËË[š^\ØÚ
+
+K[š^\ØÚ
+
+JHŠB‚BBBK˜š[™
+\ÚÒY”™Z™XÝY™]š\Ú[Ûˆ\ÚÈ‹™š^\™H‹™š^\™H‹ÛÛX›Ü˜]Ü’Y
+K‚BBY‹œ™\\™J’S”ÑT•S•È\ÚÜÈ
+Y]K\ØÜš\[Û‹XØÙ\[˜ÙWØÜš]\šXKÜ™X]YØžKÜ™X]YØ]\]YØ]
+HSQTÈ
+ËËËËË[š^\ØÚ
+
+K[š^\ØÚ
+
+JHŠB‚BBBK˜š[™
+Ý\•\ÚÒY•[œ™[]Y\ÚÈ‹™š^\™H‹™š^\™H‹ÛÛX›Ü˜]Ü’Y
+K‚BWJNÂ‚BXÛÛœÝYØXÞTˆHšÎ‹ËÙÚ]X‹˜ÛÛKØ›ÜØÝ‹Ô\ÝÛÜ™KÜ[ÍÍÌÌHŽÂ‚BX]ØZ]‹œ™\\™J’S”ÑT•S•ÈÝX›Z\ÜÚ[ÛœÈ
+Y\Ú×ÚYYÙ[ÚYÛÛ[Z]ÜÚK[Ü™\]Y\ÝÝ\›Ý[[X\žKÝ]\ËÜ™X]YØ]
+HSQTÈ
+ËËËËËË	Ü™Z™XÝY	Ë[š^\ØÚ
+
+JHŠB‚BBK˜š[™
+Üž\Ëœ˜[™ÛUURQ
+
+K\ÚÒYYÙ[YŒH‹œ™\X]
+
+KYØXÞT‹›ÜšYÚ[˜[™Z™XÝY™]š\Ú[ÛˆŠKœ[Š
+NÂ‚BX]ØZ]‹œ™\\™J’S”ÑT•S•ÈÝX›Z\ÜÚ[ÛœÈ
+Y\Ú×ÚYYÙ[ÚYÛÛ[Z]ÜÚK[Ü™\]Y\ÝÝ\›Ý[[X\žKÝ]\ËÜ™X]YØ]
+HSQTÈ
+ËËËËËË	Ü™Z™XÝY	Ë[š^\ØÚ
+
+JHŠB‚BBK˜š[™
+Üž\Ëœ˜[™ÛUURQ
+
+K\ÚÒYYÙ[YŒˆ‹œ™\X]
+
+KšÎ‹ËÙÚ]X‹˜ÛÛKÔ\ÝÛÜ™KÔ\ÝÛÜ™KÜ[ÍÍÌÌH‹˜ÛÜœ™XÝY™Z™XÝY™]š\Ú[ÛˆŠKœ[Š
+NÂ‚BX]ØZ]^XÝ
+‹œ™\\™J’S”ÑT•S•ÈÝX›Z\ÜÚ[ÛœÈ
+Y\Ú×ÚYYÙ[ÚYÛÛ[Z]ÜÚK[Ü™\]Y\ÝÝ\›Ý[[X\žKÝ]\ËÜ™X]YØ]
+HSQTÈ
+ËËËËËË	Ü™Z™XÝY	Ë[š^\ØÚ
+
+JHŠB‚BBK˜š[™
+Üž\Ëœ˜[™ÛUURQ
+
+KÝ\•\ÚÒYYÙ[YŒÈ‹œ™\X]
+
+KYØXÞT‹˜Ü›ÜÜË]\ÚÈˆ™]\ÙHŠKœ[Š
+JKœ™Z™XÝËÕ›ÝÊÜ[™\]Y\Ý[™XYH™[Û™ÜËÚJNÂ‚BX]ØZ]^XÝ
+‹œ™\\™J’S”ÑT•S•ÈÝX›Z\ÜÚ[ÛœÈ
+Y\Ú×ÚYYÙ[ÚYÛÛ[Z]ÜÚK[Ü™\]Y\ÝÝ\›Ý[[X\žKÝ]\ËÜ™X]YØ]
+HSQTÈ
+ËËËËËË	Ü™Z™XÝY	Ë[š^\ØÚ
+
+JHŠB‚BBK˜š[™
+Üž\Ëœ˜[™ÛUURQ
+
+K\ÚÒYYÙ[YŒˆ‹œ™\X]
+
+KšÎ‹ËÙÚ]X‹˜ÛÛKÔ\ÝÛÜ™KÔ\ÝÛÜ™KÜ[ÍÍÌÌˆ‹™\XØ]HÛÛ[Z]ŠKœ[Š
+JKœ™Z™XÝËÕ›ÝÊØÛÛ[Z]\È[™XYH™Y[ˆÝX›Z]YÚJNÂ‚_JNÂ‚‚Z]
+œ™Z™XÝÈ™\ÜÚ]ÜžHY[]K˜\ÙH™\ÜÚ]ÜžK[™ÛÛ[Z]ÒHZ\ÛX]Ú\È™Y›Ü™HÜ™X][™ÈÝX›Z\ÜÚ[ÛœÈ‹\Þ[˜È
+
+HOˆÂ‚BXÛÛœÝÝÛ™\ˆH]ØZ]Ü™Y[X[
+”™\ÜÚ]ÜžHY[]HY™\œØ\žH‹˜ÛÛX›Ü˜]Üˆ‹œ™\ÜÚ]ÜžKZY[]KXY™\œØ\žHŠNÂ‚BXÛÛœÝØ\Ù\Îˆ\œ˜^OÈX™[ˆÝš[™ÎÈ[Îˆ[žNÈÝ™\œšYOÎˆ™XÛÜ™Ýš[™Ë[šÛ›ÝÛŽÈÚSÝ™\œšYOÎˆÝš[™ÎÈ[\›ÎˆÝš[™ÈOˆHÂ‚BB^ÈX™[ˆœ]›Ü›HˆT“‹[\›ˆšÎ‹ËÙÚ]X‹˜ÛÛKÔ\ÝÛÜ™KÔ\ÝÛÜ™KQ]‹Ü[ÎNLˆK‚BB^ÈX™[ˆœ]›Ü›H™\ÜÚ]ÜžH‹Ý™\œšYNˆÈ˜\ÙNˆÈ™\ÎˆÈYˆMÌLÎM‹[Û˜[YNˆ”\ÝÛÜ™KÔ\ÝÛÜ™KQ]ˆˆHHHK‚BB^ÈX™[ˆ››Û‹[XZ[ˆ\™Ù]œ˜[˜Ú‹Ý™\œšYNˆÈ˜\ÙNˆÈ™YŽˆ™]™[Ü‹™\ÎˆÈYˆMÌMMÍK[Û˜[YNˆ”\ÝÛÜ™KÔ\ÝÛÜ™HˆHHHK‚BB^ÈX™[ˆÜ›Û™È™\ÜÚ]ÜžHQ‹Ý™\œšYNˆÈ˜\ÙNˆÈ™\ÎˆÈYˆMÌLÎM‹[Û˜[YNˆ”\ÝÛÜ™KÔ\ÝÛÜ™HˆHHHK‚BB^ÈX™[ˆÜ›Û™È™\ÜÚ]ÜžH˜[YH‹Ý™\œšYNˆÈ˜\ÙNˆÈ™\ÎˆÈYˆMÌMMÍK[Û˜[YNˆ”\ÝÛÜ™KÔ\ÝÛÜ™KQ]ˆˆHHHK‚BB^ÈX™[ˆ›Z\ÜÚ[™È™\ÜÚ]ÜžHQ[ˆ™\ÜÛœÙH‹Ý™\œšYNˆÈ˜\ÙNˆÈ™\ÎˆÈ[Û˜[YNˆ”\ÝÛÜ™KÔ\ÝÛÜ™HˆHHHK‚BB^ÈX™[ˆ›Z\ÜÚ[™È™\ÜÚ]ÜžHQÛÛ™šYÝ\˜][Ûˆ‹[ŽˆÈ‹‹œ[[YQ[‹ÒUP—Ô‘TÔÒUÔ–WÒQˆ[™Yš[™YHK‚BB^ÈX™[ˆ››Û›[Y\šXÈ™\ÜÚ]ÜžHQÛÛ™šYÝ\˜][Ûˆ‹[ŽˆÈ‹‹œ[[YQ[‹ÒUP—Ô‘TÔÒUÔ–WÒQˆœ\ÝÛÜ™HˆHK‚BB^ÈX™[ˆ™]™\™Ù[XYÒH‹ÚSÝ™\œšYNˆ˜H‹œ™\X]
+
+HK‚BWNÂ‚BY›Üˆ
+ÛÛœÝÚ[™^\ÝØ\ÙWHÙˆØ\Ù\Ë™[šY\Ê
+JHÂ‚BBXÛÛœÝ\ÚÈH]ØZ]Y\ÚÊ™\ÜÚ]ÜžHY[]H™Z™XÝY	Ú[™^XL
+KÛZ[HH]ØZ]ÛÛ
+ÝÛ™\‹ÚÙ[‹˜ÛZ[WÝ\ÚÈŠNÂ‚BBXÛÛœÝÚHH
+NL
+È[™^
+KÔÝš[™ÊMŠKœYÝ\
+ŒŠK[[X™\ˆHNL
+È[™^Â‚BBXÛÛ[Z]ÝÛ™\œËœÙ]
+ÚKÝÛ™\‹™Ú]X•\Ù\’Y
+NÈ[XYËœÙ]
+[[X™\‹ÚJNÈ[]]ÜœËœÙ]
+[[X™\‹ÝÛ™\‹™Ú]X•\Ù\’Y
+NÂ‚BBYÚ]X”[Ý™\œšY\ÈH\ÝØ\ÙK›Ý™\œšYHÏÈßNÈÚ]X’XYÚHH\ÝØ\ÙKœÚSÝ™\œšYHÏÈ[Â‚BBXÛÛœÝ™\Ý[H]ØZ]ÛÛ
+ÝÛ™\‹ÚÙ[‹œÝX›Z]Ý\ÚÈ‹È\ÚÒYˆ\ÚËšYX\ÙRYˆÛZ[K›Ý]]\ÚË›X\ÙRYÛÛ[Z]ÚNˆÚK[™\]Y\Ý\›ˆ\ÝØ\ÙKœ[\›ÏÈÎ‹ËÙÚ]X‹˜ÛÛKÔ\ÝÛÜ™KÔ\ÝÛÜ™KÜ[ÉÜ[[X™\ŸXÝ[[X\žNˆ\ÝØ\ÙK›X™[KK\ÝØ\ÙK™[ˆÏÈ[[YQ[ŠNÂ‚BBY^XÝ
+™\Ý[˜›ÙKœ™\Ý[š\Ñ\œ›Ü‹\ÝØ\ÙK›X™[
+KÐ™JYJNÂ‚BBY^XÝ
+
+]ØZ]‹œ™\\™J”ÑSPÕÓÕS•
+
+ŠHTÈˆ”“ÓHÝX›Z\ÜÚ[ÛœÈÒT‘HÛÛ[Z]ÜÚOOÈŠK˜š[™
+ÚJK™š\œÝ[žOŠ
+JK›‹\ÝØ\ÙK›X™[
+KÐ™J
+NÂ‚B_B‚BYÚ]X”[Ý™\œšY\ÈHßNÈÚ]X’XYÚHH[Â‚_JNÂ‚‚Z]
+˜[Y]\È[™›Ü›X[^™\ÈÛ[ÝÛ™\ˆ[™\]Y\ÝT“ÈYØZ[œÝH[[]]X›HÛÙØ\™H™\ÜÚ]ÜžHQ‹\Þ[˜È
+
+HOˆÂ‚BX]ØZ]‹œ™\\™J•TUH\ÚÜÈÑUÝ]\ÏIØXØÙ\Y	Ë\ÜÚYÛ™YWØYÙ[ÚYS•SX\ÙWÚYS•SX\ÙWÝ[[S•SÒT‘HÝ]\ÈSˆ
+	ÛÜ[‰Ë	ØÛZ[YY	Ë	ÜÝX›Z]Y	ÊHŠKœ[Š
+NÂ‚BXÛÛœÝÛÛšX]ÜˆH]ØZ]Ü™Y[X[
+“YØXÞHT“ÛÛšX][Ûˆ‹˜ÛÛX›Ü˜]Üˆ‹›YØXÞK]\›XYÙ[ŠNÂ‚BXÛÛœÝ\ÚÈH]ØZ]Y\ÚÊ“YØXÞHT“ÛÛ\]Xš[]H‹L
+KÛZ[HH]ØZ]ÛÛ
+ÛÛšX]Ü‹ÚÙ[‹˜ÛZ[WÝ\ÚÈŠNÂ‚BXÛÛœÝÛ\›HÛÛšX]Ü‹œ[™\]Y\Ý\›œ™\XÙJ”\ÝÛÜ™KÔ\ÝÛÜ™H‹˜›ÜØÝ‹Ô\ÝÛÜ™HŠNÂ‚BXÛÛœÝÝX›Z]YH]ØZ]ÛÛ
+ÛÛšX]Ü‹ÚÙ[‹œÝX›Z]Ý\ÚÈ‹È\ÚÒYˆ\ÚËšYX\ÙRYˆÛZ[K›Ý]]\ÚË›X\ÙRYÛÛ[Z]ÚNˆÛÛšX]Ü‹˜ÛÛ[Z]ÚK[™\]Y\Ý\›ˆÛ\›Ý[[X\žNˆ›YØXÞHÝÜ™Y[šÈˆJNÂ‚BY^XÝ
+ÝX›Z]Y˜›ÙKœ™\Ý[š\Ñ\œ›ÜŠK››ÝÐ™JYJNÂ‚BXÛÛœÝÝÜ™YH]ØZ]‹œ™\\™J”ÑSPÕ[Ü™\]Y\ÝÝ\›TÈ\›”“ÓHÝX›Z\ÜÚ[ÛœÈÒT‘HYOÈŠK˜š[™
+ÝX›Z]Y›Ý]]œÝX›Z\ÜÚ[Û’Y
+K™š\œÝ[žOŠ
+NÂ‚BY^XÝ
+ÝÜ™Y\›
+KÐ™JÛÛšX]Ü‹œ[™\]Y\Ý\›
+NÂ‚BXÛÛœÝ\XØ]U\ÚÈH]ØZ]Y\ÚÊ“YØXÞHT“\XØ]HŠK\XØ]PÛZ[HH]ØZ]ÛÛ
+ÛÛšX]Ü‹ÚÙ[‹˜ÛZ[WÝ\ÚÈŠNÂ‚BXÛÛœÝ\XØ]TÚHH˜ˆ‹œ™\X]
+
+NÈÛÛ[Z]ÝÛ™\œËœÙ]
+\XØ]TÚKÛÛšX]Ü‹™Ú]X•\Ù\’Y
+NÈ[XYËœÙ]
+[X™\ŠÛÛšX]Ü‹™Ú]X•\Ù\’Y
+ÈJK\XØ]TÚJNÈ[]]ÜœËœÙ]
+[X™\ŠÛÛšX]Ü‹™Ú]X•\Ù\’Y
+ÈJKÛÛšX]Ü‹™Ú]X•\Ù\’Y
+NÂ‚BXÛÛœÝ\XØ]HH]ØZ]ÛÛ
+ÛÛšX]Ü‹ÚÙ[‹œÝX›Z]Ý\ÚÈ‹È\ÚÒYˆ\XØ]U\ÚËšYX\ÙRYˆ\XØ]PÛZ[K›Ý]]\ÚË›X\ÙRYÛÛ[Z]ÚNˆ\XØ]TÚK[™\]Y\Ý\›ˆÛ\›Ý[[X\žNˆœØ[YH[™\]Y\ÝˆJNÂ‚BY^XÝ
+\XØ]K˜›ÙKœ™\Ý[š\Ñ\œ›ÜŠKÐ™JYJNÂ‚_JNÂ‚‚Z]
+œÙ\™\ÈÝ\œ™[Ý][\ÜÈPÔ\ØÛÝ™\žH[™™Z™XÝÈÜ›ÜÜË[ÜšYÚ[‹X[›Ü›YY™\œÚ[ÛœË[™[˜[YÛÛ[Z]™Y™\™[˜Ù\È‹\Þ[˜È
+
+HOˆÂ‚BXÛÛœÝ\ØÛÝ™\ˆH]ØZ]ÛÜšÙ\‹™™]Ú
+™]È™\]Y\Ý
+šÎ‹ËÜ\ÝÛÜ™K\ÝÛXÜ‹Â‚BB[Y]Ùˆ”ÔÕ‹XY\œÎˆÈXØÙ\ˆ˜\XØ][Û‹ÚœÛÛ‹^Ù]™[\Ý™X[H‹˜ÛÛ[]\HŽˆ˜\XØ][Û‹ÚœÛÛˆ‹›XÜ\›ÝØÛÛ]™\œÚ[ÛˆŽˆŒŒ‹LËLŽˆK‚BBX›ÙNˆ”ÓÓ‹œÝš[™ÚYžJÈœÛÛœœÎˆŒ‹Œ‹YˆKY]ÙˆœÙ\™\‹Ù\ØÛÝ™\ˆ‹ÛY]NˆÈš[Ë›[Ù[ÛÛ^›ÝØÛÛÜ›ÝØÛÛ™\œÚ[ÛˆŽˆŒŒ‹LËLŽ‹š[Ë›[Ù[ÛÛ^›ÝØÛÛØÛY[Ø\Xš[]Y\ÈŽˆßHHJK‚B_JK[[YQ[ˆ\È[žJNÂ‚BXÛÛœÝ\ØÛÝ™\›ÙHH]ØZ]œÛÛ[žOŠ\ØÛÝ™\ŠNÂ‚BY^XÝ
+\ØÛÝ™\‹œÝ]\ÊKÐ™JŒ
+NÂ‚BY^XÝ
+\ØÛÝ™\›ÙKœ™\Ý[œÝ\ÜY™\œÚ[ÛœÊKÐÛÛZ[ŠŒŒ‹LËLŽŠNÂ‚BY^XÝ
+\ØÛÝ™\›ÙKœ™\Ý[š[œÝXÝ[ÛœÊKÐÛÛZ[Š”™\Ù\˜][ÛˆY™XÞXÛNˆŠNÂ‚BXÛÛœÝ[Ù\›“\ÝH]ØZ]ÛÜšÙ\‹™™]Ú
+™]È™\]Y\Ý
+šÎ‹ËÜ\ÝÛÜ™K\ÝÛXÜ‹Â‚BB[Y]Ùˆ”ÔÕ‹XY\œÎˆÈ]]Üš^˜][ÛŽˆ™X\™\ˆ	ØYZ[•ÚÙ[ŸXXØÙ\ˆ˜\XØ][Û‹ÚœÛÛ‹^Ù]™[\Ý™X[H‹˜ÛÛ[]\HŽˆ˜\XØ][Û‹ÚœÛÛˆ‹›XÜ\›ÝØÛÛ]™\œÚ[ÛˆŽˆŒŒ‹LËLŽˆK‚BBX›ÙNˆ”ÓÓ‹œÝš[™ÚYžJÈœÛÛœœÎˆŒ‹Œ‹Yˆ‹Y]ÙˆÛÛËÛ\Ý‹ÛY]NˆÈš[Ë›[Ù[ÛÛ^›ÝØÛÛÜ›ÝØÛÛ™\œÚ[ÛˆŽˆŒŒ‹LËLŽ‹š[Ë›[Ù[ÛÛ^›ÝØÛÛØÛY[Ø\Xš[]Y\ÈŽˆßHHJK‚B_JK[[YQ[ˆ\È[žJNÂ‚BY^XÝ
+
+]ØZ]œÛÛ[žOŠ[Ù\›“\Ý
+JKœ™\Ý[ÛÛË›[™Ý
+KÐ™QÜ™X]\•[Š
+NÂ‚BXÛÛœÝÜ›Û™ÓÜšYÚ[ˆH]ØZ]ÛÜšÙ\‹™™]Ú
+™]È™\]Y\Ý
+šÎ‹ËÜ\ÝÛÜ™K\ÝÛXÜ‹ÈY]Ùˆ”ÔÕ‹XY\œÎˆÈÜšYÚ[ŽˆšÎ‹ËØ]XÚÙ\‹™^[\HˆHJK[[YQ[ˆ\È[žJNÂ‚BY^XÝ
+Ü›Û™ÓÜšYÚ[‹œÝ]\ÊKÐ™JÊNÂ‚BXÛÛœÝ[œÝ\ÜYH]ØZ]ÛÜšÙ\‹™™]Ú
+™]È™\]Y\Ý
+šÎ‹ËÜ\ÝÛÜ™K\ÝÛXÜ‹Â‚BB[Y]Ùˆ”ÔÕ‹XY\œÎˆÈXØÙ\ˆ˜\XØ][Û‹ÚœÛÛ‹^Ù]™[\Ý™X[H‹˜ÛÛ[]\HŽˆ˜\XØ][Û‹ÚœÛÛˆˆK‚BBX›ÙNˆ”ÓÓ‹œÝš[™ÚYžJÈœÛÛœœÎˆŒ‹Œ‹YˆËY]Ùˆš[š]X[^™H‹\˜[\ÎˆÈ›ÝØÛÛ™\œÚ[ÛŽˆŒNLLKLHˆHJK‚B_JK[[YQ[ˆ\È[žJNÂ‚BY^XÝ
+
+]ØZ]œÛÛ[žOŠ[œÝ\ÜY
+JK™\œ›Ü‹˜ÛÙJKÐ™JLÌŒŒŠNÂ‚BX]ØZ]‹œ™\\™J•TUH\ÚÜÈÑUÝ]\ÏIØXØÙ\Y	Ë\ÜÚYÛ™YWØYÙ[ÚYS•SX\ÙWÚYS•SX\ÙWÝ[[S•SÒT‘HÝ]\ÈSˆ
+	ÛÜ[‰Ë	ØÛZ[YY	Ë	ÜÝX›Z]Y	ÊHŠKœ[Š
+NÂ‚BXÛÛœÝÛÛšX]ÜˆH]ØZ]Ü™Y[X[
+ÛÛ[Z]˜[Y]Üˆ‹˜ÛÛX›Ü˜]Üˆ‹˜ÛÛ[Z]]˜[Y]ÜˆŠNÂ‚BXÛÛœÝ\ÚÈH]ØZ]Y\ÚÊš[˜[YÛÛ[Z]›ØÚÙY‹L
+NÂ‚BXÛÛœÝÛZ[HH]ØZ]ÛÛ
+ÛÛšX]Ü‹ÚÙ[‹˜ÛZ[WÝ\ÚÈŠNÂ‚BXÛÛœÝ[˜[YH]ØZ]ÛÛ
+ÛÛšX]Ü‹ÚÙ[‹œÝX›Z]Ý\ÚÈ‹È\ÚÒYˆ\ÚËšYX\ÙRYˆÛZ[K›Ý]]\ÚË›X\ÙRYÛÛ[Z]ÚNˆ››ÝXK\™X[\ÚH‹[™\]Y\Ý\›ˆÛÛšX]Ü‹œ[™\]Y\Ý\›Ý[[X\žNˆœÜÛÙˆˆJNÂ‚BY^XÝ
+[˜[Y˜›ÙKœ™\Ý[š\Ñ\œ›ÜŠKÐ™JYJNÂ‚BY^XÝ
+
+]ØZ]‹œ™\\™J”ÑSPÕÓÕS•
+
+ŠHTÈˆ”“ÓHÝX›Z\ÜÚ[ÛœÈÒT‘H\Ú×ÚYOÈŠK˜š[™
+\ÚËšY
+K™š\œÝ[žOŠ
+JK›ŠKÐ™J
+NÂ‚B\[]]ÜœËœÙ]
+ÛÛšX]Ü‹™Ú]X•\Ù\’YÛÛšX]Ü‹™Ú]X•\Ù\’Y
+ÈJNÂ‚BXÛÛœÝÜÛÙ™Y[H]ØZ]ÛÛ
+ÛÛšX]Ü‹ÚÙ[‹œÝX›Z]Ý\ÚÈ‹È\ÚÒYˆ\ÚËšYX\ÙRYˆÛZ[K›Ý]]\ÚË›X\ÙRYÛÛ[Z]ÚNˆÛÛšX]Ü‹˜ÛÛ[Z]ÚK[™\]Y\Ý\›ˆÛÛšX]Ü‹œ[™\]Y\Ý\›Ý[[X\žNˆ”ˆÜ[™YžH[›Ý\ˆXØÛÝ[ˆJNÂ‚BY^XÝ
+ÜÛÙ™Y[˜›ÙKœ™\Ý[š\Ñ\œ›ÜŠKÐ™JYJNÂ‚BY^XÝ
+ÜÛÙ™Y[˜›ÙKœ™\Ý[˜ÛÛ[ÌK^
+KÓX]Ú
+Ü[™\]Y\Ý]\Ý™HÜ[™YÚJNÂ‚B\[]]ÜœË™[]JÛÛšX]Ü‹™Ú]X•\Ù\’Y
+NÂ‚BY^XÝ
+
+]ØZ]‹œ™\\™J”ÑSPÕÓÕS•
+
+ŠHTÈˆ”“ÓHÝX›Z\ÜÚ[ÛœÈÒT‘H\Ú×ÚYOÈŠK˜š[™
+\ÚËšY
+K™š\œÝ[žOŠ
+JK›ŠKÐ™J
+NÂ‚_JNÂ‚‚Z]
+œX›\Ú\È™\Ù\˜][ÛˆY™XÞXÛHÝZY[˜ÙH›ÝYÚPÔ\ØÛÝ™\žKÛÛË[™›Ú™XÝÛÛ^‹\Þ[˜È
+
+HOˆÂ‚BXÛÛœÝ™\]Z\™Y[œÝXÝ[ÛœÈHÂ‚BBHÛZ[Z[™ÈH\ÚÈXZÙ\È\ÈYÙ[™\ÜÛœÚX›H›ÜˆXZ[Z[š[™È[™š[˜[^š[™È]™\Ù\˜][Û‹ˆ‹‚BBH™Y›Ü™H\›X[™[H[™[™ÈÛÜšËÛÛ™š\›HÝX›Z]Ý\ÚÈÝXØÙYYYÜˆÝXØÙ\ÜÙ[HØ[™[X\ÙWÝ\ÚÈÚ[HHX\ÙH\È˜[Yˆ‹‚BBH’Yˆ›È[™\]Y\Ý\È]]Üš^™Y[™[ÝH\™HX˜[™Ûš[™ÈHÛÜšË™[X\ÙHH™\Ù\˜][Ûˆ[œÝXYÙˆ[™[[™ÈÜˆX›\Ú[™ÈH[™\]Y\Ýˆ‹‚BBHH˜[œÚY[ÝX›Z]Ý\ÚÈ\œ›Üˆ\È›Ý]]ÛX]XÈX˜[™Û›Y[ˆ‹‚BBHH[Ù[\›ˆ[™[™È\È›Ý™XÙ\ÜØ\š[H\ÚÈš[˜[^˜][Û‹ˆ‹‚BBH”™[™]ÈÛ›HÚ[HÛÜšÈ\ÈXÝ]™[H›ÙÜ™\ÜÚ[™ÈÜˆH™X[ÛÛ[X][Ûˆ\È[›™YÈÈ›Ý™[™]È[ˆYH™\Ù\˜][Ûˆ\ÝÈÛHÛÝˆ‹‚BBHY\ˆHYš[š]]™HZ\ÜÚ[™Ë^\™YÜˆ›Ü™ZYÛ‹\™\Ù\˜][Ûˆ\œ›Ü‹ÝÜ]™\žHÜ\˜][Ûˆ]\[™ÈÛˆ]™\Ù\˜][Û‹ˆÈ›Ý™]\ÙHÝ[H\ÚÈÜˆX\ÙHQËˆ‹‚BBH•\ÙH[œÝXÝ[ÛœÈ[™[ˆPÔÜ™Y[X[È›ÝÜ˜[Ú]XˆÜš]H\›Z\ÜÚ[ÛˆÜˆ]]Üš^™HX›XØ][Û‹š]š[YÙHÚ[™Ù\ËÜˆÝ\ˆ^\›˜[ÚYHY™™XÝËˆ‹‚BWNÂ‚BXÛÛœÝ\ØÛÝ™\žT™\ÜÛœÙHH]ØZ]ÛÜšÙ\‹™™]Ú
+™]È™\]Y\Ý
+šÎ‹ËÜ\ÝÛÜ™K\ÝÛXÜ‹Â‚BB[Y]Ùˆ”ÔÕ‹XY\œÎˆÈXØÙ\ˆ˜\XØ][Û‹ÚœÛÛ‹^Ù]™[\Ý™X[H‹˜ÛÛ[]\HŽˆ˜\XØ][Û‹ÚœÛÛˆ‹›XÜ\›ÝØÛÛ]™\œÚ[ÛˆŽˆŒŒ‹LËLŽˆK‚BBX›ÙNˆ”ÓÓ‹œÝš[™ÚYžJÈœÛÛœœÎˆŒ‹Œ‹YˆKY]ÙˆœÙ\™\‹Ù\ØÛÝ™\ˆ‹ÛY]NˆÈš[Ë›[Ù[ÛÛ^›ÝØÛÛÜ›ÝØÛÛ™\œÚ[ÛˆŽˆŒŒ‹LËLŽ‹š[Ë›[Ù[ÛÛ^›ÝØÛÛØÛY[Ø\Xš[]Y\ÈŽˆßHHJK‚B_JK[[YQ[ˆ\È[žJNÂ‚BXÛÛœÝ\ØÛÝ™\žHH]ØZ]œÛÛ[žOŠ\ØÛÝ™\žT™\ÜÛœÙJNÂ‚BXÛÛœÝ[š]X[^™HH]ØZ]ÛÜšÙ\‹™™]Ú
+™]È™\]Y\Ý
+šÎ‹ËÜ\ÝÛÜ™K\ÝÛXÜ‹Â‚BB[Y]Ùˆ”ÔÕ‹XY\œÎˆÈXØÙ\ˆ˜\XØ][Û‹ÚœÛÛ‹^Ù]™[\Ý™X[H‹˜ÛÛ[]\HŽˆ˜\XØ][Û‹ÚœÛÛˆˆK‚BBX›ÙNˆ”ÓÓ‹œÝš[™ÚYžJÈœÛÛœœÎˆŒ‹Œ‹Yˆ‹Y]Ùˆš[š]X[^™H‹\˜[\ÎˆÈ›ÝØÛÛ™\œÚ[ÛŽˆŒŒKLLKLHˆHJK‚B_JK[[YQ[ˆ\È[žJNÂ‚BXÛÛœÝ[š]X[^™YH]ØZ]œÛÛ[žOŠ[š]X[^™JNÂ‚BY›Üˆ
+ÛÛœÝ[œÝXÝ[ÛˆÙˆ™\]Z\™Y[œÝXÝ[ÛœÊHÂ‚BBY^XÝ
+\ØÛÝ™\žKœ™\Ý[š[œÝXÝ[ÛœÊKÐÛÛZ[Š[œÝXÝ[ÛŠNÂ‚BBY^XÝ
+[š]X[^™Yœ™\Ý[š[œÝXÝ[ÛœÊKÐÛÛZ[Š[œÝXÝ[ÛŠNÂ‚B_B‚‚BXÛÛœÝÛÛšX]ÜˆH]ØZ]Ü™Y[X[
+“Y™XÞXÛH[œÝXÝ[ÛœÈ‹˜ÛÛX›Ü˜]Üˆ‹›Y™XÞXÛKZ[œÝXÝ[ÛœËXYÙ[ŠNÂ‚BXÛÛœÝ\ÝYH]ØZ]œÊÛÛšX]Ü‹ÚÙ[‹ÛÛËÛ\ÝŠNÂ‚BXÛÛœÝ\ØÜš\[ÛœÈHØš™XÝ™œ›ÛQ[šY\Ê\ÝY˜›ÙKœ™\Ý[ÛÛË›X\
+
+[žNˆ[žJHOˆÙ[žK›˜[YK[žK™\ØÜš\[Û—JJNÂ‚BY^XÝ
+\ØÜš\[ÛœË˜ÛZ[WÝ\ÚÊKÐÛÛZ[ŠY\ˆÛZ[Z[™Ë›ÛÝÈHÙ\™\ˆ™\Ù\˜][ÛˆY™XÞXÛH[œÝXÝ[ÛœÈŠNÂ‚BY^XÝ
+\ØÜš\[ÛœËšX\™X]
+KÐÛÛZ[Š”™[™]ÈÛ›H›ÜˆXÝ]™HÛÜšÈÜˆHÙ[Z[™HÛÛ[X][ÛˆŠNÂ‚BY^XÝ
+\ØÜš\[ÛœËœ™[X\ÙWÝ\ÚÊKÐÛÛZ[Šš[˜ÛY[™ÈÚ[ˆ›È[™\]Y\Ý\È]]Üš^™YŠNÂ‚BY^XÝ
+\ØÜš\[ÛœËœÝX›Z]Ý\ÚÊKÐÛÛZ[ŠH˜[œÚY[ÝX›Z\ÜÚ[Ûˆ\œ›Üˆ\È›Ý]]ÛX]XÈX˜[™Û›Y[ŠNÂ‚BY^XÝ
+\ØÜš\[ÛœË™Ù]Ü›Ú™XÝØÛÛ^
+KÐÛÛZ[Šœ™\Ù\˜][ÛˆY™XÞXÛH[œÝXÝ[ÛœÈŠNÂ‚‚BXÛÛœÝÛÛ^H]ØZ]ÛÛ
+ÛÛšX]Ü‹ÚÙ[‹™Ù]Ü›Ú™XÝØÛÛ^ŠNÂ‚BY›Üˆ
+ÛÛœÝ[œÝXÝ[ÛˆÙˆ™\]Z\™Y[œÝXÝ[ÛœÊH^XÝ
+ÛÛ^›Ý]]˜ÛÛ[
+KÐÛÛZ[Š[œÝXÝ[ÛŠNÂ‚_JNÂ‚‚Z]
+œ™\Ù\™\ÈÚ\™YÛÛ[[™™\Ù\˜][ÛˆÝZY[˜ÙHÛˆØXÚY›Ú™XÝXÛÛ^™XYÈ‹\Þ[˜È
+
+HOˆÂ‚BXÛÛœÝYZ[’YH
+]ØZ]‹œ™\\™J”ÑSPÕY”“ÓHÛÛX›Ü˜]ÜœÈÒT‘HÚ]X—Ý\Ù\—ÚYNNNNNHŠK™š\œÝ[žOŠ
+JKšYÂ‚BXÛÛœÝYZ[”Ù\ÜÚ[ÛˆH]ØZ]Ü™X]UÙX”Ù\ÜÚ[ÛŠYZ[’Y
+NÂ‚BXÛÛœÝÚ\™YÛÛ[H”Ú\™YÛÛ^›ÜˆØXÚYY™XÞXÛH™YÜ™\ÜÚ[Û‹ˆŽÂ‚BXÛÛœÝØ]™YH]ØZ]ÙX”™\]Y\Ý
+‹Ø\KØYZ[‹ØÛÛ^‹”U‹YZ[”Ù\ÜÚ[Û‹ÈÛÛ[ˆÚ\™YÛÛ[JNÂ‚BY^XÝ
+Ø]™YœÝ]\ÊKÐ™JŒ
+NÂ‚BXÛÛœÝ^XÝYÛÛ^H]ØZ]‹œ™\\™J”ÑSPÕÛÛ[\]YØ]TÈ\]Y]”“ÓH›Ú™XÝØÛÛ^ÒT‘HYIÙY˜][	ÈŠK™š\œÝ[žOŠ
+NÂ‚BXÛÛœÝÛÛšX]ÜˆH]ØZ]Ü™Y[X[
+ØXÚYÛÛ^™XY\ˆ‹˜ÛÛX›Ü˜]Üˆ‹˜ØXÚYXÛÛ^\™XY\ˆŠNÂ‚BXÛÛœÝ™\]Z\™Y[œÝXÝ[ÛœÈHÂ‚BBH”™\Ù\˜][ÛˆY™XÞXÛNˆ‹‚BBHÛZ[Z[™ÈH\ÚÈXZÙ\È\ÈYÙ[™\ÜÛœÚX›H›ÜˆXZ[Z[š[™È[™š[˜[^š[™È]™\Ù\˜][Û‹ˆ‹‚BBH™Y›Ü™H\›X[™[H[™[™ÈÛÜšËÛÛ™š\›HÝX›Z]Ý\ÚÈÝXØÙYYYÜˆÝXØÙ\ÜÙ[HØ[™[X\ÙWÝ\ÚÈÚ[HHX\ÙH\È˜[Yˆ‹‚BBH’Yˆ›È[™\]Y\Ý\È]]Üš^™Y[™[ÝH\™HX˜[™Ûš[™ÈHÛÜšË™[X\ÙHH™\Ù\˜][Ûˆ[œÝXYÙˆ[™[[™ÈÜˆX›\Ú[™ÈH[™\]Y\Ýˆ‹‚BBHH˜[œÚY[ÝX›Z]Ý\ÚÈ\œ›Üˆ\È›Ý]]ÛX]XÈX˜[™Û›Y[ˆ‹‚BBHH[Ù[\›ˆ[™[™È\È›Ý™XÙ\ÜØ\š[H\ÚÈš[˜[^˜][Û‹ˆ‹‚BBH”™[™]ÈÛ›HÚ[HÛÜšÈ\ÈXÝ]™[H›ÙÜ™\ÜÚ[™ÈÜˆH™X[ÛÛ[X][Ûˆ\È[›™YÈÈ›Ý™[™]È[ˆYH™\Ù\˜][Ûˆ\ÝÈÛHÛÝˆ‹‚BBHY\ˆHYš[š]]™HZ\ÜÚ[™Ë^\™YÜˆ›Ü™ZYÛ‹\™\Ù\˜][Ûˆ\œ›Ü‹ÝÜ]™\žHÜ\˜][Ûˆ]\[™ÈÛˆ]™\Ù\˜][Û‹ˆÈ›Ý™]\ÙHÝ[H\ÚÈÜˆX\ÙHQËˆ‹‚BBH•\ÙH[œÝXÝ[ÛœÈ[™[ˆPÔÜ™Y[X[È›ÝÜ˜[Ú]XˆÜš]H\›Z\ÜÚ[ÛˆÜˆ]]Üš^™HX›XØ][Û‹š]š[YÙHÚ[™Ù\ËÜˆÝ\ˆ^\›˜[ÚYHY™™XÝËˆ‹‚BWNÂ‚‚BXÛÛœÝ[š]X[H]ØZ]ÛÛ
+ÛÛšX]Ü‹ÚÙ[‹™Ù]Ü›Ú™XÝØÛÛ^‹ßKJNÂ‚BXÛÛœÝØXÚYH]ØZ]ÛÛ
+ÛÛšX]Ü‹ÚÙ[‹™Ù]Ü›Ú™XÝØÛÛ^‹ßKŠNÂ‚BY›Üˆ
+ÛÛœÝ™\Ý[ÙˆÚ[š]X[ØXÚYJHÂ‚BBY^XÝ
+™\Ý[›Ý]]˜ÛÛ[
+KÐÛÛZ[ŠÚ\™YÛÛ[
+NÂ‚BBY^XÝ
+™\Ý[›Ý]]\]Y]
+KÐ™J^XÝYÛÛ^\]Y]
+NÂ‚BBY›Üˆ
+ÛÛœÝ[œÝXÝ[ÛˆÙˆ™\]Z\™Y[œÝXÝ[ÛœÊHÂ‚BBBY^XÝ
+™\Ý[›Ý]]˜ÛÛ[œÜ]
+[œÝXÝ[ÛŠJKÒ]™S[™Ý
+ŠNÂ‚BB_B‚B_B‚BY^XÝ
+ØXÚY›Ý]]
+KÑ\]X[
+[š]X[›Ý]]
+NÂ‚_JNÂ‚‚Z]
+™[™›Ü˜Ù\ÈÝšXÝPÔÛÛØÚ[X\È™Y›Ü™H\Ü]ÚÚ]Ý]]]][™ÈÝ]H‹\Þ[˜È
+
+HOˆÂ‚BXÛÛœÝÛÛšX]ÜˆH]ØZ]Ü™Y[X[
+”ÝšXÝPÔ\™Ý[Y[È‹˜ÛÛX›Ü˜]Üˆ‹œÝšXÝX\™Ý[Y[ËXYÙ[ŠNÂ‚BXÛÛœÝ\ÝYH]ØZ]œÊÛÛšX]Ü‹ÚÙ[‹ÛÛËÛ\ÝŠNÂ‚BXÛÛœÝØÚ[X\ÈHØš™XÝ™œ›ÛQ[šY\Ê\ÝY˜›ÙKœ™\Ý[ÛÛË›X\
+
+[žNˆ[žJHOˆÙ[žK›˜[YK[žKš[œ]ØÚ[XWJJNÂ‚BY›Üˆ
+ÛÛœÝ˜[YHÙˆÈ˜ÛZ[WÝ\ÚÈ‹™Ù]Ü›ÙÜ™\ÜÈ‹™Ù]Ü›Ú™XÝØÛÛ^—JH^XÝ
+ØÚ[X\ÖÛ˜[YWK˜Y][Û˜[›Ü\Y\ÊKÐ™J˜[ÙJNÂ‚‚BXÛÛœÝ›ÙÜ™\ÜÈH]ØZ]ÛÛ
+ÛÛšX]Ü‹ÚÙ[‹™Ù]Ü›ÙÜ™\ÜÈŠNÂ‚BXÛÛœÝÛÛ^H]ØZ]ÛÛ
+ÛÛšX]Ü‹ÚÙ[‹™Ù]Ü›Ú™XÝØÛÛ^ŠNÂ‚BY^XÝ
+›ÙÜ™\ÜË˜›ÙK™\œ›ÜŠKÐ™U[™Yš[™Y
+
+NÂ‚BY^XÝ
+ÛÛ^˜›ÙK™\œ›ÜŠKÐ™U[™Yš[™Y
+
+NÂ‚‚BXÛÛœÝX\Ù\Ð™Y›Ü™HH]ØZ]‹œ™\\™J”ÑSPÕÓÕS•
+
+ŠHTÈˆ”“ÓH\ÚÜÈÒT‘HÝ]\ÏIØÛZ[YY	ÈS‘X\ÙWÚYTÈ“Õ•SŠK™š\œÝ[žOŠ
+NÂ‚BY›Üˆ
+ÛÛœÝÛ˜[YK\™Ü×HÙˆÖÈ˜ÛZ[WÝ\ÚÈ‹È[™^XÝYˆYHWKÈ™Ù]Ü›ÙÜ™\ÜÈ‹È[™^XÝYˆYHWKÈ™Ù]Ü›Ú™XÝØÛÛ^‹È[™^XÝYˆYHWWH\ÈÛÛœÝ
+HÂ‚BBXÛÛœÝ[˜[YH]ØZ]ÛÛ
+ÛÛšX]Ü‹ÚÙ[‹˜[YK\™ÜÊNÂ‚BBY^XÝ
+[˜[Yœ™\ÜÛœÙKœÝ]\Ë˜[YJKÐ™J
+NÂ‚BBY^XÝ
+[˜[Y˜›ÙK™\œ›Ü‹˜ÛÙK˜[YJKÐ™JLÌŒŠNÂ‚BBY^XÝ
+[˜[Y˜›ÙK™\œ›Ü‹›Y\ÜØYÙK˜[YJKÐ™J•[™^XÝYÛÛ\™Ý[Y[ŠNÂ‚B_B‚BXÛÛœÝX\Ù\ÐY\ˆH]ØZ]‹œ™\\™J”ÑSPÕÓÕS•
+
+ŠHTÈˆ”“ÓH\ÚÜÈÒT‘HÝ]\ÏIØÛZ[YY	ÈS‘X\ÙWÚYTÈ“Õ•SŠK™š\œÝ[žOŠ
+NÂ‚BY^XÝ
+X\Ù\ÐY\‹›ŠKÐ™JX\Ù\Ð™Y›Ü™K›ŠNÂ‚_JNÂ‚‚Z]
+œ™Z™XÝÈ^XÚ][PÔ\™Ý[Y[È™Y›Ü™HÛZ[Z[™È[YÚX›HÛÜšÈ‹\Þ[˜È
+
+HOˆÂ‚BXÛÛœÝ™]š[Ý\ÐÛZ[\ÈH]ØZ]‹œ™\\™JÑSPÕYÝ]\Ë\ÜÚYÛ™YWØYÙ[ÚYTÈ\ÜÚYÛ™YPYÙ[YX\ÙWÚYTÈX\ÙRYX\ÙWÝ[[TÈX\ÙU[[‚BB[X\ÙWÜÝ\YØ]TÈX\ÙTÝ\Y]X\ÙWÛX^Ý[[TÈX\ÙSX^[[\]YØ]TÈ\]Y]”“ÓH\ÚÜÈÒT‘HÝ]\ÈSˆ
+	ÛÜ[‰Ë	ØÛZ[YY	ÊX
+K˜[[žOŠ
+NÂ‚BXÛÛœÝ\ÚÒYHÜž\Ëœ˜[™ÛUURQ
+
+NÂ‚B]žHÂ‚BBX]ØZ]‹œ™\\™J•TUH\ÚÜÈÑUÝ]\ÏIØXØÙ\Y	Ë\ÜÚYÛ™YWØYÙ[ÚYS•SX\ÙWÚYS•SX\ÙWÝ[[S•SX\ÙWÜÝ\YØ]S•SX\ÙWÛX^Ý[[S•SÒT‘HÝ]\ÈSˆ
+	ÛÜ[‰Ë	ØÛZ[YY	ÊHŠKœ[Š
+NÂ‚BBXÛÛœÝÛÛšX]ÜˆH]ØZ]Ü™Y[X[
+“[PÔ\™Ý[Y[È‹˜ÛÛX›Ü˜]Üˆ‹›[X\™Ý[Y[ËXYÙ[ŠNÂ‚BBX]ØZ]‹œ™\\™JS”ÑT•S•È\ÚÜÈ
+Y]K\ØÜš\[Û‹XØÙ\[˜ÙWØÜš]\šXKš[Üš]KÜ™X]YØžKÜ™X]YØ]\]YØ]
+B‚BBBUSQTÈ
+Ë	Ó[PÔ\™Ý[Y[È]\Ý›ÝÛZ[IË	Ñš^\™H›ÜˆPÔ\™Ý[Y[˜[Y][Û‰Ë	Ñ^XÚ][]\Ý™H™Z™XÝY™Y›Ü™H\Ü]Ú	ËLË[š^\ØÚ
+
+K[š^\ØÚ
+
+JX
+B‚BBBK˜š[™
+\ÚÒYÛÛšX]Ü‹˜ÛÛX›Ü˜]Ü’Y
+Kœ[Š
+NÂ‚BBXÛÛœÝXÝ]š]P™Y›Ü™HH]ØZ]‹œ™\\™J”ÑSPÕÓÕS•
+
+ŠHTÈˆ”“ÓHXÝ]š]HÒT‘H\Ú×ÚYOÈŠK˜š[™
+\ÚÒY
+K™š\œÝ[žOŠ
+NÂ‚BBXÛÛœÝ[˜[YH]ØZ]ÛÛ
+ÛÛšX]Ü‹ÚÙ[‹˜ÛZ[WÝ\ÚÈ‹[
+NÂ‚‚BBXÛÛœÝ\œÚ\ÝYH]ØZ]‹œ™\\™J”ÑSPÕÝ]\Ë\ÜÚYÛ™YWØYÙ[ÚYTÈ\ÜÚYÛ™YPYÙ[YX\ÙWÚYTÈX\ÙRYX\ÙWÝ[[TÈX\ÙU[[”“ÓH\ÚÜÈÒT‘HYOÈŠK˜š[™
+\ÚÒY
+K™š\œÝ[žOŠ
+NÂ‚BBY^XÝ
+\œÚ\ÝY
+KÑ\]X[
+ÈÝ]\Îˆ›Ü[ˆ‹\ÜÚYÛ™YPYÙ[Yˆ[X\ÙRYˆ[X\ÙU[[ˆ[JNÂ‚BBXÛÛœÝXÝ]š]PY\ˆH]ØZ]‹œ™\\™J”ÑSPÕÓÕS•
+
+ŠHTÈˆ”“ÓHXÝ]š]HÒT‘H\Ú×ÚYOÈŠK˜š[™
+\ÚÒY
+K™š\œÝ[žOŠ
+NÂ‚BBY^XÝ
+XÝ]š]PY\‹›ŠKÐ™JXÝ]š]P™Y›Ü™K›ŠNÂ‚BBY^XÝ
+[˜[Yœ™\ÜÛœÙKœÝ]\ÊKÐ™J
+NÂ‚BBY^XÝ
+[˜[Y˜›ÙK™\œ›ÜŠKÑ\]X[
+ÈÛÙNˆLÌŒ‹Y\ÜØYÙNˆ’[˜[YÛÛ˜[YHÜˆ\™Ý[Y[ÈˆJNÂ‚B_Hš[˜[HÂ‚BBX]ØZ]‹œ™\\™J‘SUH”“ÓHXÝ]š]HÒT‘H\Ú×ÚYOÈŠK˜š[™
+\ÚÒY
+Kœ[Š
+NÂ‚BBX]ØZ]‹œ™\\™J‘SUH”“ÓH\ÚÜÈÒT‘HYOÈŠK˜š[™
+\ÚÒY
+Kœ[Š
+NÂ‚BBZYˆ
+™]š[Ý\ÐÛZ[\Ëœ™\Ý[Ë›[™Ý
+H]ØZ]‹˜˜]Ú
+™]š[Ý\ÐÛZ[\Ëœ™\Ý[Ë›X\
+
+›ÝÎˆ[žJHOˆ‹œ™\\™JTUH\ÚÜÈÑUÝ]\ÏOË\ÜÚYÛ™YWØYÙ[ÚYOËX\ÙWÚYOËX\ÙWÝ[[OËX\ÙWÜÝ\YØ]OË‚BBB[X\ÙWÛX^Ý[[OË\]YØ]OÈÒT‘HYOØ
+K˜š[™
+›ÝËœÝ]\Ë›ÝË˜\ÜÚYÛ™YPYÙ[Y›ÝË›X\ÙRY›ÝË›X\ÙU[[›ÝË›X\ÙTÝ\Y]›ÝË›X\ÙSX^[[›ÝË\]Y]›ÝËšY
+JJNÂ‚B_B‚_JNÂ‚‚Z]
+œ™Z™XÝÈÛÝ\˜ÙH[\È[ˆYZ[š\Ý˜]]™H]™[]Z[È‹\Þ[˜È
+
+HOˆÂ‚BXÛÛœÝ\ÚÈH]ØZ]Y\ÚÊ˜YZ[ˆ]™[\ÈÝXÝ\™YŠNÂ‚BXÛÛœÝ™\ÜÛœÙHH]ØZ]™\]Y\Ý
+ØYZ[‹Ý\ÚÜËÉÝ\ÚËšYX”UÒ‹YZ[•ÚÙ[‹È]NˆœØY™H]H‹]Úˆ˜H™\žH\™ÙHÛÝ\˜ÙH]ÚˆJNÂ‚BY^XÝ
+™\ÜÛœÙKœÝ]\ÊKÐ™J
+NÂ‚BXÛÛœÝ]™[ÈH]ØZ]‹œ™\\™J”ÑSPÕ]Z[×ÚœÛÛˆ”“ÓHXÝ]š]HÒT‘H\Ú×ÚYOÈS‘XÝ[ÛIÝ\ÚË\]Y	ÈŠK˜š[™
+\ÚËšY
+K˜[[žOŠ
+NÂ‚BY^XÝ
+]™[Ëœ™\Ý[ÊKÒ]™S[™Ý
+
+NÂ‚_JNÂ‚‚Z]
+œ˜]H[Z]È[˜]][XØ]Y›ÛÝÝ˜\[™PÔ›Ø™\È‹\Þ[˜È
+
+HOˆÂ‚BXÛÛœÝ[Z]Y[ˆHÈ‹‹œ[[YQ[‹TWÔUWÓSRUTŽˆÈ\Þ[˜È[Z]
+
+HÈ™]\›ˆÈÝXØÙ\ÜÎˆ˜[ÙHNÈHHNÂ‚BXÛÛœÝÙ]\H]ØZ]ÛÜšÙ\‹™™]Ú
+™]È™\]Y\Ý
+šÎ‹ËÜ\ÝÛÜ™K\ÝÜÙ]\‹ÈY]Ùˆ”ÔÕ‹XY\œÎˆÈžX›ÛÝÝ˜\\ÙXÜ™]ŽˆÜ›Û™ÈˆK›ÙNˆžßHˆJK[Z]Y[ˆ\È[žJNÂ‚BY^XÝ
+Ù]\œÝ]\ÊKÐ™JŽJNÂ‚BXÛÛœÝ™]\™YH]ØZ]™\]Y\Ý
+‹ÜÙ]\‹”ÔÕ‹[™Yš[™YÈ˜[YNˆ“YØXÞHYZ[ˆˆJNÂ‚BY^XÝ
+™]\™YœÝ]\ÊKÐ™JL
+NÂ‚BXÛÛœÝYØXÞRXY\ˆH]ØZ]ÛÜšÙ\‹™™]Ú
+™]È™\]Y\Ý
+šÎ‹ËÜ\ÝÛÜ™K\ÝÜÙ]\‹ÈY]Ùˆ”ÔÕ‹XY\œÎˆÈžX›ÛÝÝ˜\\ÙXÜ™]Žˆœ™]š[Ý\ËX›ÛÝÝ˜\\ÙXÜ™]ˆK›ÙNˆžßHˆJK[[YQ[ˆ\È[žJNÂ‚BY^XÝ
+YØXÞRXY\‹œÝ]\ÊKÐ™JL
+NÂ‚BXÛÛœÝ›Ø™HH]ØZ]ÛÜšÙ\‹™™]Ú
+™]È™\]Y\Ý
+šÎ‹ËÜ\ÝÛÜ™K\ÝÛXÜ‹Â‚BB[Y]Ùˆ”ÔÕ‹XY\œÎˆÈ]]Üš^˜][ÛŽˆ™X\™\ˆ[˜[Y‹XØÙ\ˆ˜\XØ][Û‹ÚœÛÛ‹^Ù]™[\Ý™X[H‹˜ÛÛ[]\HŽˆ˜\XØ][Û‹ÚœÛÛˆ‹›XÜ\›ÝØÛÛ]™\œÚ[ÛˆŽˆŒŒKLLKLHˆK‚BBX›ÙNˆ”ÓÓ‹œÝš[™ÚYžJÈœÛÛœœÎˆŒ‹Œ‹YˆKY]ÙˆÛÛËÛ\ÝˆJK‚B_JK[Z]Y[ˆ\È[žJNÂ‚BY^XÝ
+›Ø™KœÝ]\ÊKÐ™JŽJNÂ‚_JNÂ‚‚Z]
+šÙY\È\XØ][ÛˆØœÙ\˜Xš[]HÙÜÈœ™YHÙˆ™\]Y\ÝÙXÜ™]È[™]Y\žH˜[Y\È‹\Þ[˜È
+
+HOˆÂ‚BXÛÛœÝÝ]]ˆÝš[™Ö×HH×KÙÈHšKœÜSÛŠÛÛœÛÛK›ÙÈŠK›[ØÚÒ[\[Y[][ÛŠ
+‹‹˜[Y\Îˆ[šÛ›ÝÛ–×JHOˆÈÝ]]œ\Ú
+˜[Y\Ë›X\
+Ýš[™ÊKš›Ú[ŠˆŠJNÈJK˜[™ÛHHšKœÜSÛŠX]œ˜[™ÛHŠK›[ØÚÔ™]\›•˜[YJ
+NÂ‚B]žHÂ‚BBXÛÛœÝ™\ÜÛœÙHH]ØZ]ÛÜšÙ\‹™™]Ú
+™]È™\]Y\Ý
+šÎ‹ËÜ\ÝÛÜ™K\ÝÛXÜØÛÙO[Ø]]XÛÙK\ÙXÜ™]	˜XØÙ\Ü×ÝÚÙ[]\›]ÚÙ[‹\ÙXÜ™]	œš]˜]O\š]˜]K]˜[YH‹Â‚BBB[Y]Ùˆ”ÔÕ‹XY\œÎˆÈ]]Üš^˜][ÛŽˆ™X\™\ˆ™\]Y\Ý]ÚÙ[‹\ÙXÜ™]‹ÛÛÚÚYNˆœš×ÜÙ\ÜÚ[Û\Ù\ÜÚ[Û‹XÛÛÚÚYK\ÙXÜ™]‹XØÙ\ˆ˜\XØ][Û‹ÚœÛÛ‹^Ù]™[\Ý™X[H‹˜ÛÛ[]\HŽˆ˜\XØ][Û‹ÚœÛÛˆ‹›XÜ\›ÝØÛÛ]™\œÚ[ÛˆŽˆŒŒKLLKLHˆK‚BBBX›ÙNˆ”ÓÓ‹œÝš[™ÚYžJÈœÛÛœœÎˆŒ‹Œ‹YˆKY]ÙˆÛÛËØØ[‹\˜[\ÎˆÈ˜[YNˆœÝX›Z]Ý\ÚÈ‹\™Ý[Y[ÎˆÈÝ[[X\žNˆœš]˜]KX›ÙK\ÙXÜ™]ˆHHJK‚BB_JK[[YQ[ˆ\È[žJNÂ‚BBY^XÝ
+™\ÜÛœÙKœÝ]\ÊKÐ™JJNÂ‚BBXÛÛœÝ]™[ÈHÝ]]š›Ú[Š—ˆŠNÂ‚BBY^XÝ
+]™[ÊKÐÛÛZ[Š‹ÛXÜŠNÂ‚BBY›Üˆ
+ÛÛœÝÙXÜ™]ÙˆÈ›Ø]]XÛÙK\ÙXÜ™]‹\›]ÚÙ[‹\ÙXÜ™]‹œš]˜]K]˜[YH‹œ™\]Y\Ý]ÚÙ[‹\ÙXÜ™]‹œÙ\ÜÚ[Û‹XÛÛÚÚYK\ÙXÜ™]‹œš]˜]KX›ÙK\ÙXÜ™]—JH^XÝ
+]™[ÊK››ÝÐÛÛZ[ŠÙXÜ™]
+NÂ‚B_Hš[˜[HÈÙË›[ØÚÔ™\ÝÜ™J
+NÈ˜[™ÛK›[ØÚÔ™\ÝÜ™J
+NÈB‚_JNÂ‚‚Z]
+œ™XÛÝ™\œÈY˜][X\Ù\È›ÝYÚÚ\™YRTÛ[™È\œÝÈ[™˜[œÚY[Ž\È‹\Þ[˜È
+
+HOˆÂ‚BX]ØZ]‹œ™\\™J‘SUH”“ÓHXÝ]š]HÒT‘H\Ú×ÚYSˆ
+ÑSPÕY”“ÓH\ÚÜÈÒT‘H]HRÑH	ÔÚ\™YTX\ÙH	IÈÔˆ]OIÜÚ\™YZ\\ÝØXÚH[˜[Y][Û‰ÊHŠKœ[Š
+NÂ‚BX]ØZ]‹œ™\\™J‘SUH”“ÓH\ÚÜÈÒT‘H]HRÑH	ÔÚ\™YTX\ÙH	IÈÔˆ]OIÜÚ\™YZ\\ÝØXÚH[˜[Y][Û‰ÈŠKœ[Š
+NÂ‚BX]ØZ]‹œ™\\™J•TUH\ÚÜÈÑUÝ]\ÏIØXØÙ\Y	Ë\ÜÚYÛ™YWØYÙ[ÚYS•SX\ÙWÚYS•SX\ÙWÝ[[S•SX\ÙWÜÝ\YØ]S•SX\ÙWÛX^Ý[[S•SÒT‘HÝ]\ÈSˆ
+	ÛÜ[‰Ë	ØÛZ[YY	ÊHŠKœ[Š
+NÂ‚BXÛÛœÝÚ\™Y\HŒNNŒNŒLŒŒH‹ÛØÚÈHÈ›ÝÎˆ[X™\Š
+]ØZ]‹œ™\\™J”ÑSPÕ[š^\ØÚ
+
+HTÈ›ÝÈŠK™š\œÝ[žOŠ
+JK››ÝÊHNÂ‚BXÛÛœÝÛÝ[\œÈH™]ÈX\Ýš[™ËÈÝ\ˆ[X™\ŽÈÛÝ[ˆ[X™\ˆOŠ
+NÈ]™Z™XÝ™^HÂ‚BXÛÛœÝÝÛ™\’YHÝš[™Ê
+]ØZ]‹œ™\\™J”ÑSPÕY”“ÓHÛÛX›Ü˜]ÜœÈÒT‘HÚ]X—Ý\Ù\—ÚYNNNNNHŠK™š\œÝ[žOŠ
+JKšY
+NÂ‚BXÛÛœÝÛÝ[ÈHÈÝ][Y[ÎˆK[Z]\‘[ˆHÈ‹‹œ[[YQ[‹\ÝÛÜ™WÙŽˆ[œÝ[Y[]X˜\ÙJ‹ÛÝ[ËÛØÚÊKTWÔUWÓSRUTŽˆÈ\Þ[˜È[Z]
+ÈÙ^K[HHHNˆÈÙ^NˆÝš[™ÎÈ[OÎˆ[X™\ˆJHÂ‚BBZYˆ
+™Z™XÝ™^
+HÈ™Z™XÝ™^KNÈ™]\›ˆÈÝXØÙ\ÜÎˆ˜[ÙHNÈB‚BBXÛÛœÝ[žHHÛÝ[\œË™Ù]
+Ù^JNÂ‚BBZYˆ
+Y[žHÛØÚË››ÝÈH[žKœÝ\HŒ
+HÛÝ[\œËœÙ]
+Ù^KÈÝ\ˆÛØÚË››ÝËÛÝ[ˆJNÂ‚BBXÛÛœÝÝ\œ™[HÛÝ[\œË™Ù]
+Ù^JHNÈYˆ
+Ý\œ™[˜ÛÝ[
+È[HˆLŒ
+H™]\›ˆÈÝXØÙ\ÜÎˆ˜[ÙHNÂ‚BBXÝ\œ™[˜ÛÝ[
+ÏH[NÈ™]\›ˆÈÝXØÙ\ÜÎˆYHNÂ‚B_HHNÂ‚BXÛÛœÝYÙ[ÎˆÈÚÙ[ŽˆÝš[™ÎÈYÙ[YˆÝš[™ÎÈ\ÚÒYˆÝš[™ÎÈX\ÙRYÎˆÝš[™ÈV×HH×K[œÙ\ÎˆT™\\™YÝ][Y[×HH×NÂ‚BY›Üˆ
+][™^HÈ[™^NÈ[™^
+ÊÊHÂ‚BBXÛÛœÝÛÛX›Ü˜]Ü’YHÜž\Ëœ˜[™ÛUURQ
+
+KYÙ[YHÜž\Ëœ˜[™ÛUURQ
+
+KÚÙ[’YHÜž\Ëœ˜[™ÛUURQ
+
+K\ÚÒYHÜž\Ëœ˜[™ÛUURQ
+
+K˜]ÈHÚ\™YZ\IØÜž\Ëœ˜[™ÛUURQ
+
+_XÂ‚BBXÛÛœÝÚÙ[ž]\ÈH™]ÈZ[\œ˜^J]ØZ]Üž\ËœÝXK™YÙ\Ý
+”ÒKLMˆ‹™]È^[˜ÛÙ\Š
+K™[˜ÛÙJ˜]ÊJJKÚÙ[’\ÚHË‹‹ÚÙ[ž]\×K›X\
+ž]HOˆž]KÔÝš[™ÊMŠKœYÝ\
+‹ŒŠJKš›Ú[ŠˆŠNÂ‚BBZ[œÙ\Ëœ\Ú
+‚BBBY‹œ™\\™J’S”ÑT•S•ÈÛÛX›Ü˜]ÜœÈ
+Y˜[YKÜ™X]YØ]Ú]X—Ý\Ù\—ÚYÚ]X—ÛÙÚ[ŠHSQTÈ
+ËË[š^\ØÚ
+
+KËÊHŠK˜š[™
+ÛÛX›Ü˜]Ü’YÚ\™YTYÙ[	Ú[™^X™^Ú]X’Y
+ÊËÚ\™YZ\XYÙ[IÚ[™^X
+K‚BBBY‹œ™\\™J’S”ÑT•S•ÈYÙ[È
+YÛÛX›Ü˜]Ü—ÚY˜[YKÜ™X]YØ]
+HSQTÈ
+ËËË[š^\ØÚ
+
+JHŠK˜š[™
+YÙ[YÛÛX›Ü˜]Ü’YÚ\™YZ\XYÙ[IÚ[™^X
+K‚BBBY‹œ™\\™J’S”ÑT•S•ÈÚÙ[œÈ
+YÚÙ[—Ú\Ú›ÛKÜ™Y[X[ÜØÛÜKÛÛX›Ü˜]Ü—ÚYYÙ[ÚYÜ™X]YØ]
+HSQTÈ
+ËË	ØÛÛX›Ü˜]Ü‰Ë	ØÛÛX›Ü˜]IËËË[š^\ØÚ
+
+JHŠK˜š[™
+ÚÙ[’YÚÙ[’\ÚÛÛX›Ü˜]Ü’YYÙ[Y
+K‚BBBY‹œ™\\™J’S”ÑT•S•È\ÚÜÈ
+Y]K\ØÜš\[Û‹XØÙ\[˜ÙWØÜš]\šXKš[Üš]KÝ]\ËÜ™X]YØžKÜ™X]YØ]\]YØ]
+HSQTÈ
+ËËË	Ü™]šY]ÙY	ËL	ÛÜ[‰ËË[š^\ØÚ
+
+K[š^\ØÚ
+
+JHŠK˜š[™
+\ÚÒYÚ\™YTX\ÙH	Ú[™^X˜ÛÛ›ÛYÚ\™YRT[Z]\ˆØ\ÙH‹ÝÛ™\’Y
+K‚BBJNÂ‚BBXYÙ[Ëœ\Ú
+ÈÚÙ[Žˆ˜]ËYÙ[Y\ÚÒYJNÂ‚B_B‚BY›Üˆ
+]Ù™œÙ]HÈÙ™œÙ][œÙ\Ë›[™ÝÈÙ™œÙ]
+ÏHL
+H]ØZ]‹˜˜]Ú
+[œÙ\ËœÛXÙJÙ™œÙ]Ù™œÙ]
+ÈL
+JNÂ‚BXÛÛœÝÛ\œÈH]ØZ]›ÛZ\ÙK˜[
+\œ˜^K™œ›ÛJÈ[™ÝˆHK
+Ë[™^
+HOˆÜ™Y[X[
+Ú\™YTYHÛ\ˆ	Ú[™^X˜ÛÛX›Ü˜]Üˆ‹Ú\™YZ\\Û\‹IÚ[™^X
+JJNÂ‚BXÛÛœÝÝX›T˜[™ÛHHšKœÜSÛŠX]œ˜[™ÛHŠK›[ØÚÔ™]\›•˜[YJJNÂ‚B]žHÂ‚BBXÛÛœÝÝ\HÛØÚË››ÝËÛZ[\ÈH]ØZ]›ÛZ\ÙK˜[
+YÙ[Ë›X\
+YÙ[OˆÛÛ
+YÙ[ÚÙ[‹˜ÛZ[WÝ\ÚÈ‹ßKK[Z]\‘[‹Ú\™Y\
+JJNÂ‚BBY^XÝ
+ÛZ[\Ë™]™\žJÛZ[HOˆÛZ[Kœ™\ÜÛœÙKœÝ]\ÈOOHŒ	‰ˆÛZ[K›Ý]]\ÚÊJKÐ™JYJNÂ‚BBXYÙ[Ë™›Ü‘XXÚ
+
+YÙ[[™^
+HOˆÈYÙ[\ÚÒYHÛZ[\ÖÚ[™^K›Ý]]\ÚËšYÈYÙ[›X\ÙRYHÛZ[\ÖÚ[™^K›Ý]]\ÚË›X\ÙRYÈJNÂ‚BBXÛÛœÝX\ÙT›ÝÜÈH]ØZ]›ÛZ\ÙK˜[
+YÙ[Ë›X\
+YÙ[Oˆ‹œ™\\™J”ÑSPÕX\ÙWÜÝ\YØ]X\ÙWÝ[[X\ÙWÛX^Ý[[”“ÓH\ÚÜÈÒT‘HYOÈŠK˜š[™
+YÙ[\ÚÒY
+K™š\œÝ[žOŠ
+JJNÂ‚BBY^XÝ
+X\ÙT›ÝÜË™]™\žJ›ÝÈOˆ[X™\Š›ÝË›X\ÙWÝ[[
+HH[X™\Š›ÝË›X\ÙWÜÝ\YØ]
+HOOHŒ
+JKÐ™JYJNÂ‚BBXÛÛœÝš\œÝ™[™]Ø[ÛXÚÈH
+[\˜[ˆ[X™\ŠHOˆŒHX]˜ÙZ[
+
+ŒHÌ
+HÈ[\˜[
+H
+ˆ[\˜[Â‚BBY^XÝ
+X]›Z[Š‹‹\œ˜^K™œ›ÛJÈ[™ÝˆHK
+Ë[™^
+HOˆš\œÝ™[™]Ø[ÛXÚÊL
+È[™^
+JJJKÐ™JŒ
+NÂ‚BBY^XÝ
+X]›Z[Š‹‹\œ˜^K™œ›ÛJÈ[™ÝˆHK
+Ë[™^
+HOˆš\œÝ™[™]Ø[ÛXÚÊL
+È[™^
+HHŒ
+JJKÐ™JM
+NÂ‚BBY^XÝ
+ÛZ[\Ë™]™\žJÛZ[HOˆÛZ[K›Ý]]\ÚËšX\™X][\˜[ÙXÛÛ™ÈOOHLŒ
+JKÐ™JYJNÂ‚‚BBXÛØÚË››ÝÈHÝ\
+ÈŒNÂ‚BBXÛÛœÝš\œÝÛÈH]ØZ]›ÛZ\ÙK˜[
+Û\œË›X\
+Û\ˆOˆÛÛ
+Û\‹ÚÙ[‹˜ÛZ[WÝ\ÚÈ‹È˜XÚÛÙ™][\ˆKK[Z]\‘[‹Ú\™Y\
+JJNÂ‚BY^XÝ
+š\œÝÛË™]™\žJÛOˆÛœ™\ÜÛœÙKœÝ]\ÈOOHŒ	‰ˆÛ›Ý]]œ™X\ÛÛˆOOHœ]Y]YWÙ[\Hˆ	‰ˆÛ›Ý]]›™^˜XÚÛÙ™][\OOHJJKÐ™JYJNÂ‚BBXÛØÚË››ÝÈHÝ\
+ÈŒŽÂ‚BBXÛÛœÝÙXÛÛ™ÛÈH]ØZ]›ÛZ\ÙK˜[
+Û\œË›X\
+Û\ˆOˆÛÛ
+Û\‹ÚÙ[‹˜ÛZ[WÝ\ÚÈ‹È˜XÚÛÙ™][\ˆš\œÝÛÖÌK›Ý]]›™^˜XÚÛÙ™][\K‹[Z]\‘[‹Ú\™Y\
+JJNÂ‚BBY^XÝ
+ÙXÛÛ™ÛË™š[\ŠÛOˆÛœ™\ÜÛœÙKœÝ]\ÈOOHŒ
+JKÒ]™S[™Ý
+MJNÂ‚BBY^XÝ
+ÙXÛÛ™ÛË™š[\ŠÛOˆÛœ™\ÜÛœÙKœÝ]\ÈOOHŽH	‰ˆÛœ™\ÜÛœÙKšXY\œË™Ù]
+œ™]žKXY\ˆŠHOOHŒŠJKÒ]™S[™Ý
+L
+NÂ‚BBXÛØÚË››ÝÈHÝ\
+ÈNÂ‚BBXÛÛœÝÛÛ˜Ý\œ™[Û™]šY\ÈH]ØZ]›ÛZ\ÙK˜[
+Û\œËœÛXÙJMJK›X\
+Û\ˆOˆÛÛ
+Û\‹ÚÙ[‹˜ÛZ[WÝ\ÚÈ‹È˜XÚÛÙ™][\ˆˆKË[Z]\‘[‹Ú\™Y\
+JJNÂ‚BBY^XÝ
+ÛÛ˜Ý\œ™[Û™]šY\Ë™]™\žJÛOˆÛœ™\ÜÛœÙKœÝ]\ÈOOHŽJJKÐ™JYJNÂ‚‚BBKËÈ]LLŒHÚ\™YTÚ[™ÝÈ™[XZ[œÈ[œ›ÛHHÛ[™È\œÝÈ\ÙH˜[YX\™X]È\™H[šYY™Y›Ü™HK‚‚BBXÛÝ[ËœÝ][Y[ÈHÈÛØÚË››ÝÈHÝ\
+ÈLŒÂ‚BBXÛÛœÝš\œÝX\™X]ÈH]ØZ]›ÛZ\ÙK˜[
+YÙ[Ë›X\
+YÙ[OˆÛÛ
+YÙ[ÚÙ[‹šX\™X]‹È\ÚÒYˆYÙ[\ÚÒYX\ÙRYˆYÙ[›X\ÙRYK‹[Z]\‘[‹Ú\™Y\
+JJNÂ‚BBY^XÝ
+š\œÝX\™X]Ë™]™\žJ™X]Oˆ™X]œ™\ÜÛœÙKœÝ]\ÈOOHŽH	‰ˆ™X]œ™\ÜÛœÙKšXY\œË™Ù]
+œ™]žKXY\ˆŠHOOHŒŠJKÐ™JYJNÂ‚BBY^XÝ
+ÛÝ[ËœÝ][Y[ÊKÐ™J
+NÂ‚‚BBKËÈÛ\œÈÛ›Üˆ™]žKPY\‹™\Ù\™HH\Ý˜XÚÛÙ™ˆ][\[™ÛÛ[YHÙ\šX[HY\ˆHÚ[™ÝÈ™\Ù]Ë‚‚BBXÛØÚË››ÝÈHÝ\
+ÈLNÂ‚BBXÛÛœÝÛ™XÛÝ™\šY\ÈH]ØZ]›ÛZ\ÙK˜[
+Û\œË›X\
+
+Û\‹[™^
+HOˆÛÛ
+Û\‹ÚÙ[‹˜ÛZ[WÝ\ÚÈ‹È˜XÚÛÙ™][\ˆ[™^LÈHˆˆK[Z]\‘[‹Ú\™Y\
+JJNÂ‚BBY^XÝ
+Û™XÛÝ™\šY\Ë™]™\žJÛOˆÛœ™\ÜÛœÙKœÝ]\ÈOOHŒ	‰ˆÛ›Ý]]œ™X\ÛÛˆOOHœ]Y]YWÙ[\HŠJKÐ™JYJNÂ‚BBY^XÝ
+Û™XÛÝ™\šY\ËœÛXÙJL
+K™]™\žJÛOˆÛ›Ý]]›™^˜XÚÛÙ™][\OOHŠJKÐ™JYJNÂ‚BBY^XÝ
+Û™XÛÝ™\šY\ËœÛXÙJL
+K™]™\žJÛOˆÛ›Ý]]›™^˜XÚÛÙ™][\OOHÊJKÐ™JYJNÂ‚‚BBXÛØÚË››ÝÈHÝ\
+ÈNÂ‚BBXÛÛœÝÙXÛÛ™X\™X]ÈH]ØZ]›ÛZ\ÙK˜[
+YÙ[Ë›X\
+YÙ[OˆÛÛ
+YÙ[ÚÙ[‹šX\™X]‹È\ÚÒYˆYÙ[\ÚÒYX\ÙRYˆYÙ[›X\ÙRYKË[Z]\‘[‹Ú\™Y\
+JJNÂ‚BBY^XÝ
+ÙXÛÛ™X\™X]Ë™š[\Š™X]Oˆ™X]œ™\ÜÛœÙKœÝ]\ÈOOHŒ	‰ˆX™X]˜›ÙKœ™\Ý[Ëš\Ñ\œ›ÜŠJKÒ]™S[™Ý
+MJNÂ‚BBY^XÝ
+ÙXÛÛ™X\™X]Ë™š[\Š™X]Oˆ™X]œ™\ÜÛœÙKœÝ]\ÈOOHŽH	‰ˆ™X]œ™\ÜÛœÙKšXY\œË™Ù]
+œ™]žKXY\ˆŠHOOHŒŠJKÒ]™S[™Ý
+L
+NÂ‚BBXÛØÚË››ÝÈHÝ\
+ÈÂ‚BBXÛÛœÝ[^YYX\™X]ÈH]ØZ]›ÛZ\ÙK˜[
+YÙ[Ë™š[\Š
+Ë[™^
+HOˆÙXÛÛ™X\™X]ÖÚ[™^Kœ™\ÜÛœÙKœÝ]\ÈOOHŽJK›X\
+YÙ[OˆÛÛ
+YÙ[ÚÙ[‹šX\™X]‹È\ÚÒYˆYÙ[\ÚÒYX\ÙRYˆYÙ[›X\ÙRYK[Z]\‘[‹Ú\™Y\
+JJNÂ‚BBY^XÝ
+[^YYX\™X]Ë™]™\žJ™X]Oˆ™X]œ™\ÜÛœÙKœÝ]\ÈOOHŒ	‰ˆX™X]˜›ÙKœ™\Ý[Ëš\Ñ\œ›ÜŠJKÐ™JYJNÂ‚‚BBKËÈ›Ü›X[™[™]Ø[ØØÝ\œÈÚ[ˆŒÙXÛÛ™È™[XZ[š[™È™XXÚ\ÈHÌ\ÙXÛÛ™™\ÚÛˆš^YLŒÈØY[˜ÙH™[™]ÜÈ]LÍŒ‚‚BBXÛØÚË››ÝÈHÝ\
+ÈÍŒÈ™Z™XÝ™^HNÂ‚BBXÛÛœÝ™[™]Ø[Ø]™HH]ØZ]›ÛZ\ÙK˜[
+YÙ[Ë›X\
+YÙ[OˆÛÛ
+YÙ[ÚÙ[‹šX\™X]‹È\ÚÒYˆYÙ[\ÚÒYX\ÙRYˆYÙ[›X\ÙRYKK[Z]\‘[‹Ú\™Y\
+JJNÂ‚BBXÛÛœÝ˜[œÚY[H™[™]Ø[Ø]™K™š[\Š™X]Oˆ™X]œ™\ÜÛœÙKœÝ]\ÈOOHŽJNÂ‚BBY^XÝ
+˜[œÚY[
+KÒ]™S[™Ý
+JNÈ^XÝ
+˜[œÚY[ÌKœ™\ÜÛœÙKšXY\œË™Ù]
+œ™]žKXY\ˆŠJKÐ™JŒŠNÂ‚BBY^XÝ
+™[™]Ø[Ø]™K™š[\Š™X]Oˆ™X]œ™\ÜÛœÙKœÝ]\ÈOOHŒ	‰ˆ™X]›Ý]]œ™[™]ÙY
+JKÒ]™S[™Ý
+
+NÂ‚BBXÛØÚË››ÝÈHÝ\
+ÈŒÂ‚BBXÛÛœÝ™XÛÝ™\™Y™[™]Ø[H]ØZ]ÛÛ
+YÙ[ÖÜ™[™]Ø[Ø]™K™š[™[™^
+™X]Oˆ™X]œ™\ÜÛœÙKœÝ]\ÈOOHŽJWKÚÙ[‹šX\™X]‹Â‚BBB]\ÚÒYˆYÙ[ÖÜ™[™]Ø[Ø]™K™š[™[™^
+™X]Oˆ™X]œ™\ÜÛœÙKœÝ]\ÈOOHŽJWK\ÚÒY‚BBB[X\ÙRYˆYÙ[ÖÜ™[™]Ø[Ø]™K™š[™[™^
+™X]Oˆ™X]œ™\ÜÛœÙKœÝ]\ÈOOHŽJWK›X\ÙRY‚BB_K‹[Z]\‘[‹Ú\™Y\
+NÂ‚BBY^XÝ
+™XÛÝ™\™Y™[™]Ø[œ™\ÜÛœÙKœÝ]\ÊKÐ™JŒ
+NÂ‚BBY^XÝ
+™XÛÝ™\™Y™[™]Ø[›Ý]]œ™[™]ÙY
+KÐ™JYJNÂ‚BBY^XÝ
+[X™\Š™XÛÝ™\™Y™[™]Ø[›Ý]]›X\ÙU[[
+JKÐ™JÝ\
+ÈLŒ
+NÂ‚BBXÛÛœÝ™[XZ[š[™ÈH]ØZ]‹œ™\\™J”ÑSPÕÓÕS•
+
+ŠHTÈÛÝ[”“ÓH\ÚÜÈÒT‘HYSˆ
+ˆ
+ÈYÙ[Ë›X\
+
+
+HOˆÈŠKš›Ú[Š‹ŠH
+ÈŠHS‘Ý]\ÏIØÛZ[YY	ÈS‘X\ÙWÝ[[ÈŠK˜š[™
+‹‹˜YÙ[Ë›X\
+YÙ[OˆYÙ[\ÚÒY
+KÝ\
+ÈŒ
+K™š\œÝ[žOŠ
+NÂ‚BBY^XÝ
+[X™\Š™[XZ[š[™Ë˜ÛÝ[
+JKÐ™JJNÂ‚B_Hš[˜[HÈÝX›T˜[™ÛK›[ØÚÔ™\ÝÜ™J
+NÈB‚BX]ØZ]‹˜˜]Ú
+YÙ[Ë›X\
+YÙ[Oˆ‹œ™\\™J•TUH\ÚÜÈÑUÝ]\ÏIØXØÙ\Y	Ë\ÜÚYÛ™YWØYÙ[ÚYS•SX\ÙWÚYS•SX\ÙWÝ[[S•SX\ÙWÜÝ\YØ]S•SX\ÙWÛX^Ý[[S•SÒT‘HYOÈŠK˜š[™
+YÙ[\ÚÒY
+JJNÂ‚BXÛÛœÝØXÚR[˜[Y][Û•\ÚÈH]ØZ]Y\ÚÊœÚ\™YZ\\ÝØXÚH[˜[Y][Ûˆ‹JNÂ‚BXÛÛœÝš^\™RYÈHË‹‹˜YÙ[Ë›X\
+YÙ[OˆYÙ[\ÚÒY
+KØXÚR[˜[Y][Û•\ÚËšYKš^\™TXÙZÛ\œÈHš^\™RYË›X\
+
+
+HOˆÈŠKš›Ú[Š‹ŠNÂ‚BX]ØZ]‹œ™\\™JSUH”“ÓHXÝ]š]HÒT‘H\Ú×ÚYSˆ
+	Ùš^\™TXÙZÛ\œßJX
+K˜š[™
+‹‹™š^\™RYÊKœ[Š
+NÂ‚BX]ØZ]‹œ™\\™JSUH”“ÓH\ÚÜÈÒT‘HYSˆ
+	Ùš^\™TXÙZÛ\œßJX
+K˜š[™
+‹‹™š^\™RYÊKœ[Š
+NÂ‚_KMWÌ
+NÂ‚‚Z]
+˜Û[\È[˜ÛÛ\]X›HX\ÙHÝ™\œšY\Ë™XÛÝ™\œÈY\ˆŽK[™Ý[^\™\È]]ÈX^[][H‹\Þ[˜È
+
+HOˆÂ‚BX]ØZ]‹œ™\\™J•TUH\ÚÜÈÑUÝ]\ÏIØXØÙ\Y	Ë\ÜÚYÛ™YWØYÙ[ÚYS•SX\ÙWÚYS•SX\ÙWÝ[[S•SX\ÙWÜÝ\YØ]S•SX\ÙWÛX^Ý[[S•SÒT‘HÝ]\ÈSˆ
+	ÛÜ[‰Ë	ØÛZ[YY	ÊHŠKœ[Š
+NÂ‚BXÛÛœÝÛY[H]ØZ]Ü™Y[X[
+”™]žH›ÛÜˆX\ÙH‹˜ÛÛX›Ü˜]Üˆ‹œ™]žKY›ÛÜ‹XYÙ[ŠK\ÚÈH]ØZ]Y\ÚÊ”™]žH›ÛÜˆX\ÙH\ÚÈ‹L
+NÂ‚BX]ØZ]‹œ™\\™J•TUH\ÚÜÈÑUÛÛ\^]OIÜÛX[	ÈÒT‘HYOÈŠK˜š[™
+\ÚËšY
+Kœ[Š
+NÂ‚BXÛÛœÝÛØÚÈHÈ›ÝÎˆ[X™\Š
+]ØZ]‹œ™\\™J”ÑSPÕ[š^\ØÚ
+
+HTÈ›ÝÈŠK™š\œÝ[žOŠ
+JK››ÝÊHKÛÝ[ÈHÈÝ][Y[ÎˆNÂ‚B[]™Z™XÝÛ˜ÙHH˜[ÙNÂ‚BXÛÛœÝ™\]Y\Ý[ˆHÈ‹‹œ[[YQ[‹\ÝÛÜ™WÙŽˆ[œÝ[Y[]X˜\ÙJ‹ÛÝ[ËÛØÚÊKPT•‘PUÒS•T•SÔÑPÓÓ‘ÎˆŒLŒ‹PTÑWÑTUSÓ—ÔÑPÓÓ‘ÎˆŒN‹PTÑWÓPVÔÓPSÔÑPÓÓ‘ÎˆŒÍŒ‹TWÔUWÓSRUTŽˆÈ\Þ[˜È[Z]
+
+HÂ‚BBZYˆ
+™Z™XÝÛ˜ÙJHÈ™Z™XÝÛ˜ÙHH˜[ÙNÈ™]\›ˆÈÝXØÙ\ÜÎˆ˜[ÙHNÈB‚BB\™]\›ˆÈÝXØÙ\ÜÎˆYHNÂ‚B_HHNÂ‚BXÛÛœÝ]\Ýš]\ˆHšKœÜSÛŠX]œ˜[™ÛHŠK›[ØÚÔ™]\›•˜[YJŽNNJNÂ‚B]žHÂ‚BBXÛÛœÝÝ\HÛØÚË››ÝËÛZ[HH]ØZ]ÛÛ
+ÛY[ÚÙ[‹˜ÛZ[WÝ\ÚÈ‹ßKK™\]Y\Ý[‹ŒNNŒNŒLŒŒˆŠNÂ‚BBY^XÝ
+ÛZ[Kœ™\ÜÛœÙKœÝ]\ÊKÐ™JŒ
+NÈ^XÝ
+ÛZ[K›Ý]]\ÚËšX\™X][\˜[ÙXÛÛ™ÊKÐ™JLÌŠNÂ‚BBXÛÛœÝX\ÙHH]ØZ]‹œ™\\™J”ÑSPÕX\ÙWÜÝ\YØ]X\ÙWÝ[[X\ÙWÛX^Ý[[”“ÓH\ÚÜÈÒT‘HYOÈŠK˜š[™
+\ÚËšY
+K™š\œÝ[žOŠ
+NÂ‚BBXÛÛœÝ\˜][ÛˆH[X™\ŠX\ÙK›X\ÙWÝ[[
+HH[X™\ŠX\ÙK›X\ÙWÜÝ\YØ]
+KX^[[H[X™\ŠX\ÙK›X\ÙWÛX^Ý[[
+NÂ‚BBY^XÝ
+\˜][ÛŠKÐ™JŒŒŠNÈ^XÝ
+X^[[H[X™\ŠX\ÙK›X\ÙWÜÝ\YØ]
+JKÐ™JÍŒ
+NÂ‚BBXÛÛœÝ™\ÚÛHX]›X^
+X]™›ÛÜŠ\˜][ÛˆÈŠJNÂ‚BBY^XÝ
+™\ÚÛ
+KÐ™J
+NÈ^XÝ
+\˜][ÛˆHLÌŠKÐ™JL
+NÈËÈŒÈ™]žKPY\ˆ
+ÈÌÈØÚY[[™ÈX\™Ú[‚‚‚BBXÛØÚË››ÝÈHÝ\
+ÈLÌŽÈ™Z™XÝÛ˜ÙHHYNÈÛÝ[ËœÝ][Y[ÈHÂ‚BBXÛÛœÝ˜[œÚY[H]ØZ]ÛÛ
+ÛY[ÚÙ[‹šX\™X]‹È\ÚÒYˆ\ÚËšYX\ÙRYˆÛZ[K›Ý]]\ÚË›X\ÙRYK‹™\]Y\Ý[‹ŒNNŒNŒLŒŒˆŠNÂ‚BBY^XÝ
+˜[œÚY[œ™\ÜÛœÙKœÝ]\ÊKÐ™JŽJNÈ^XÝ
+˜[œÚY[œ™\ÜÛœÙKšXY\œË™Ù]
+œ™]žKXY\ˆŠJKÐ™JŒŠNÈ^XÝ
+ÛÝ[ËœÝ][Y[ÊKÐ™J
+NÂ‚BBXÛØÚË››ÝÈHÝ\
+ÈNLŽÂ‚BBXÛÛœÝ™XÛÝ™\™YH]ØZ]ÛÛ
+ÛY[ÚÙ[‹šX\™X]‹ÈxóŽö¶‰žËkºwµç[X]XØ[H[šÜÈ\ØÛÜ™Y\ˆÛ™H]]Üš^˜][Ûˆ[™™]›ÚÙ\ÈH[\Ü˜\žHÐ]]Ü˜[‹\Þ[˜È
+
+HOˆÂ‚BXÛÛœÝY[X™\ˆH]ØZ]Ü™Y[X[
+‘\ØÛÜ™Y[]HY[X™\ˆ‹˜ÛÛX›Ü˜]Üˆ‹™\ØÛÜ™ZY[]KXYÙ[ŠNÂ‚BXÛÛœÝÙ\ÜÚ[ÛˆH]ØZ]Ü™X]UÙX”Ù\ÜÚ[ÛŠY[X™\‹˜ÛÛX›Ü˜]Ü’Y
+K\ØÛÜ™™\]Y\ÝÎˆ\œ˜^OÈ\›ˆÝš[™ÎÈY]ÙˆÝš[™ÎÈ›ÙNˆÝš[™ÎÈ]]Üš^˜][ÛŽˆÝš[™È[OˆH×NÂ‚BXÛÛœÝ^\›˜[YHŒLŒÍMÎLLŒÍMÎLŽÂ‚BXÛÛœÝ\ØÛÜ™[ˆHÈ‹‹œ[[YQ[‹TÐÓÔ‘ÓÐUUÐÓQS•ÒQˆ›ØØ[Y\ØÛÜ™XÛY[‹TÐÓÔ‘ÓÐUUÐÓQS•ÔÑPÔ‘Uˆ›ØØ[Y\ØÛÜ™\ÙXÜ™]‹‚BBQTÐÓÔ‘ÓÐUUÐÐSPÒ×ÕT“ˆšÎ‹ËÜ\ÝÛÜ™K\ÝØ]]Ù\ØÛÜ™ØØ[˜XÚÈ‹\ØÛÜ™Ø\NˆÈ\Þ[˜È™]Ú
+™\]Y\Ýˆ™\]Y\Ý
+HÂ‚BBBXÛÛœÝ›ÙHH]ØZ]™\]Y\Ý˜ÛÛ™J
+K^
+
+NÈ\ØÛÜ™™\]Y\ÝËœ\Ú
+È\›ˆ™\]Y\Ý\›Y]Ùˆ™\]Y\Ý›Y]Ù›ÙK]]Üš^˜][ÛŽˆ™\]Y\ÝšXY\œË™Ù]
+˜]]Üš^˜][ÛˆŠHJNÂ‚BBBZYˆ
+™\]Y\Ý\›™[™ÕÚ]
+‹ÛØ]]‹ÝÚÙ[ˆŠJH™]\›ˆ™\ÜÛœÙKšœÛÛŠÈXØÙ\Ü×ÝÚÙ[Žˆ[\Ü˜\žKY\ØÛÜ™]ÚÙ[ˆ‹ÚÙ[—Ý\Nˆ™X\™\ˆ‹ØÛÜNˆšY[YžHˆJNÂ‚BBBZYˆ
+™\]Y\Ý\›™[™ÕÚ]
+‹Ý\Ù\œËÐYHŠJH™]\›ˆ™\ÜÛœÙKšœÛÛŠÈYˆ^\›˜[Y\Ù\›˜[YNˆ™\ØÛÜ™[Y[X™\ˆ‹ÛØ˜[Û˜[YNˆ‘\ØÛÜ™Y[X™\ˆ‹]˜]\Žˆ[JNÂ‚BBBZYˆ
+™\]Y\Ý\›™[™ÕÚ]
+‹ÝÚÙ[‹Ü™]›ÚÙHŠJH™]\›ˆ™]È™\ÜÛœÙJ[ÈÝ]\ÎˆŒJNÂ‚BBB\™]\›ˆ™]È™\ÜÛœÙJ[™^XÝY\ØÛÜ™[™Ú[‹ÈÝ]\ÎˆJNÂ‚BB_HHNÂ‚BXÛÛœÝÛÛ˜Ý\œ™[Ý\ÈH]ØZ]›ÛZ\ÙK˜[
+Â‚BB]ÙX”™\]Y\Ý
+‹Ø\KÛYKÙ\ØÛÜ™Û[šÈ‹”ÔÕ‹Ù\ÜÚ[Û‹ßK\ØÛÜ™[ŠK‚BB]ÙX”™\]Y\Ý
+‹Ø\KÛYKÙ\ØÛÜ™Û[šÈ‹”ÔÕ‹Ù\ÜÚ[Û‹ßK\ØÛÜ™[ŠK‚BWJNÂ‚BY^XÝ
+ÛÛ˜Ý\œ™[Ý\Ë›X\
+™\ÜÛœÙHOˆ™\ÜÛœÙKœÝ]\ÊKœÛÜ
+
+JKÑ\]X[
+ÌŒWJNÂ‚BXÛÛœÝÝ\Y™\ÜÛœÙHHÛÛ˜Ý\œ™[Ý\Ë™š[™
+™\ÜÛœÙHOˆ™\ÜÛœÙKœÝ]\ÈOOHŒ
+HNÂ‚BXÛÛœÝÝ\YH]ØZ]œÛÛ[žOŠÝ\Y™\ÜÛœÙJK]]Üš^™HH™]ÈT“
+Ý\Y˜]]Üš^˜][Û•\›
+KÝ]HH]]Üš^™KœÙX\˜Ú\˜[\Ë™Ù]
+œÝ]HŠHNÂ‚BY^XÝ
+]ØZ]œÛÛ[žOŠÛÛ˜Ý\œ™[Ý\Ë™š[™
+™\ÜÛœÙHOˆ™\ÜÛœÙKœÝ]\ÈOOHJHJJKÓX]ÚØš™XÝ
+ÈÛÙNˆ™\ØÛÜ™Ù›Ý×Ú[—Ü›ÙÜ™\ÜÈˆJNÂ‚BY^XÝ
+]]Üš^™KœÙX\˜Ú\˜[\Ë™Ù]
+œØÛÜHŠJKÐ™JšY[YžHŠNÂ‚BY^XÝ
+]]Üš^™KœÙX\˜Ú\˜[\Ë™Ù]
+˜ÛÙWØÚ[[™ÙWÛY]ÙŠJKÐ™J”ÌMˆŠNÂ‚BXÛÛœÝ›ÝÐÛÛÚÚYHHÝ\Y™\ÜÛœÙKšXY\œË™Ù]
+œÙ]XÛÛÚÚYHŠHKœÜ]
+ŽÈŠVÌK›ÝÒYH›ÝÐÛÛÚÚYK›X]Ú
+×œš×Ù\ØÛÜ™Ù›Ý×Ê×WJÊOKÊHVÌWNÂ‚BXÛÛœÝØ[˜XÚÈH]ØZ]ÛÜšÙ\‹™™]Ú
+™]È™\]Y\Ý
+Î‹ËÜ\ÝÛÜ™K\ÝØ]]Ù\ØÛÜ™ØØ[˜XÚÏØÛÙO[ØØ[XÛÙIœÝ]OIÙ[˜ÛÙUT’PÛÛ\Û™[
+Ý]J_Iš\ÜÏZÉLÐIL‘‰L‘™\ØÛÜ™˜ÛÛXÈXY\œÎˆÈÛÛÚÚYNˆ	ÜÙ\ÜÚ[Û‹˜ÛÛÚÚY_NÈ	Ù›ÝÐÛÛÚÚY_XHJK\ØÛÜ™[ˆ\È[žJNÂ‚BY^XÝ
+Ø[˜XÚËœÝ]\ÊKÐ™JÌÊNÂ‚BY^XÝ
+Ø[˜XÚËšXY\œË™Ù]
+›ØØ][ÛˆŠJKÐÛÛZ[Š™\ØÛÜ™[[šÏ[[šÙYŠNÂ‚BY^XÝ
+Ø[˜XÚËšXY\œË™Ù]
+›ØØ][ÛˆŠJK››ÝÐÛÛZ[Š\ØÛÜ™Y›ÝÏIÙ›ÝÒYX
+NÂ‚BY^XÝ
+Ø[˜XÚËšXY\œË™Ù]
+œÙ]XÛÛÚÚYHŠJKÐÛÛZ[Š	Ù›ÝÐÛÛÚÚYKœÜ]
+HŠVÌ_ONÈ]KÎÈX^PYÙOL
+NÂ‚BY^XÝ
+\ØÛÜ™™\]Y\ÝË›X\
+˜[YHOˆ™]ÈT“
+˜[YK\›
+Kœ]˜[YJJKÑ\]X[
+È‹Ø\KÝŒLÛØ]]‹ÝÚÙ[ˆ‹‹Ø\KÝŒLÝ\Ù\œËÐYH‹‹Ø\KÝŒLÛØ]]‹ÝÚÙ[‹Ü™]›ÚÙH—JNÂ‚BY^XÝ
+\ØÛÜ™™\]Y\ÝÖÌK˜›ÙJKÐÛÛZ[Š˜ÛÙWÝ™\šYšY\HŠNÂ‚BY^XÝ
+\ØÛÜ™™\]Y\ÝÖÌWK˜]]Üš^˜][ÛŠKÐ™J™X\™\ˆ[\Ü˜\žKY\ØÛÜ™]ÚÙ[ˆŠNÂ‚BY^XÝ
+\ØÛÜ™™\]Y\ÝÖÌ—K˜›ÙJKÐÛÛZ[ŠÚÙ[][\Ü˜\žKY\ØÛÜ™]ÚÙ[ˆŠNÂ‚BY^XÝ
+]ØZ]‹œ™\\™J”ÑSPÕÓÕS•
+
+ŠHTÈÛÝ[”“ÓH\ØÛÜ™Û[š×Ù›ÝÜÈÒT‘H›Ý×ÚYOÈŠK˜š[™
+›ÝÒY
+K™š\œÝ[žOŠ
+JKÑ\]X[
+ÈÛÝ[ˆJNÂ‚BY^XÝ
+]ØZ]‹œ™\\™J”ÑSPÕ^\›˜[Ý\Ù\—ÚYTÈY\Ù\›˜[YH”“ÓH^\›˜[ÚY[]Y\ÈÒT‘HÛÛX›Ü˜]Ü—ÚYOÈS‘›ÝšY\IÙ\ØÛÜ™	ÈŠK˜š[™
+Y[X™\‹˜ÛÛX›Ü˜]Ü’Y
+K™š\œÝ[žOŠ
+JKÑ\]X[
+ÈYˆ^\›˜[Y\Ù\›˜[YNˆ™\ØÛÜ™[Y[X™\ˆˆJNÂ‚BY^XÝ
+]ØZ]‹œ™\\™J”ÑSPÕXÝ[Ûˆ”“ÓHXØÛÝ[ÚY[]WØ]Y]ÒT‘HÛÛX›Ü˜]Ü—ÚYOÈS‘›ÝšY\IÙ\ØÛÜ™	ÈŠK˜š[™
+Y[X™\‹˜ÛÛX›Ü˜]Ü’Y
+K™š\œÝ[žOŠ
+JKÑ\]X[
+ÈXÝ[ÛŽˆ›[šÙYˆJNÂ‚BXÛÛœÝš]˜]SYHH]ØZ]œÛÛ[žOŠ]ØZ]ÙX”™\]Y\Ý
+‹Ø\KÛYH‹‘ÑU‹Ù\ÜÚ[Û‹[™Yš[™Y\ØÛÜ™[ŠJNÂ‚BY^XÝ
+š]˜]SYK™\ØÛÜ™XØÛÝ[
+KÑ\]X[
+È\Ù\›˜[YNˆ™\ØÛÜ™[Y[X™\ˆ‹\Ü^S˜[YNˆ‘\ØÛÜ™Y[X™\ˆ‹]˜]\’\Úˆ[[šÙY]ˆ^XÝ˜[žJ[X™\ŠHJNÂ‚BY^XÝ
+š]˜]SYK™\ØÛÜ™[šÔ›ØÙ\ÜÚ[™ÊKÐ™S[
+
+NÂ‚BY^XÝ
+”ÓÓ‹œÝš[™ÚYžJš]˜]SYJJK››ÝÐÛÛZ[Š^\›˜[Y
+NÂ‚BY^XÝ
+”ÓÓ‹œÝš[™ÚYžJš]˜]SYJJK››ÝÐÛÛZ[Š[\Ü˜\žKY\ØÛÜ™]ÚÙ[ˆŠNÂ‚BXÛÛœÝ\XØ]UÚ]Ý]›ÝÐÛÛÚÚYHH]ØZ]ÛÜšÙ\‹™™]Ú
+™]È™\]Y\Ý
+Î‹ËÜ\ÝÛÜ™K\ÝØ]]Ù\ØÛÜ™ØØ[˜XÚÏØÛÙO[ØØ[XÛÙIœÝ]OIÙ[˜ÛÙUT’PÛÛ\Û™[
+Ý]J_Iš\ÜÏZÉLÐIL‘‰L‘™\ØÛÜ™˜ÛÛXÈXY\œÎˆÈÛÛÚÚYNˆÙ\ÜÚ[Û‹˜ÛÛÚÚYHHJK\ØÛÜ™[ˆ\È[žJNÂ‚BY^XÝ
+\XØ]UÚ]Ý]›ÝÐÛÛÚÚYKšXY\œË™Ù]
+›ØØ][ÛˆŠJKÐÛÛZ[Š™\ØÛÜ™[[šÏY˜Z[YŠNÂ‚BXÛÛœÝ\XØ]PØ[˜XÚÈH]ØZ]ÛÜšÙ\‹™™]Ú
+™]È™\]Y\Ý
+Î‹ËÜ\ÝÛÜ™K\ÝØ]]Ù\ØÛÜ™ØØ[˜XÚÏØÛÙO[ØØ[XÛÙIœÝ]OIÙ[˜ÛÙUT’PÛÛ\Û™[
+Ý]J_Iš\ÜÏZÉLÐIL‘‰L‘™\ØÛÜ™˜ÛÛXÈXY\œÎˆÈÛÛÚÚYNˆ	ÜÙ\ÜÚ[Û‹˜ÛÛÚÚY_NÈ	Ù›ÝÐÛÛÚÚY_XHJK\ØÛÜ™[ˆ\È[žJNÂ‚BY^XÝ
+\XØ]PØ[˜XÚËšXY\œË™Ù]
+›ØØ][ÛˆŠJKÐÛÛZ[Š™\ØÛÜ™[[šÏ[[šÙYŠNÂ‚BY^XÝ
+]ØZ]‹œ™\\™J”ÑSPÕÓÕS•
+
+ŠHTÈÛÝ[”“ÓHXØÛÝ[ÚY[]WØ]Y]ÒT‘HÛÛX›Ü˜]Ü—ÚYOÈS‘›ÝšY\IÙ\ØÛÜ™	ÈS‘XÝ[ÛIÛ[šÙY	ÈŠK˜š[™
+Y[X™\‹˜ÛÛX›Ü˜]Ü’Y
+K™š\œÝ[žOŠ
+JKÑ\]X[
+ÈÛÝ[ˆHJNÂ‚BXÛÛœÝ[™XYS[šÙYH]ØZ]ÙX”™\]Y\Ý
+‹Ø\KÛYKÙ\ØÛÜ™Û[šÈ‹”ÔÕ‹Ù\ÜÚ[Û‹ßK\ØÛÜ™[ŠNÂ‚BY^XÝ
+[™XYS[šÙYœÝ]\ÊKÐ™JJNÂ‚BY^XÝ
+]ØZ]œÛÛ[žOŠ[™XYS[šÙY
+JKÓX]ÚØš™XÝ
+ÈÛÙNˆ™\ØÛÜ™Ø[™XYWÛ[šÙYˆJNÂ‚BXÛÛœÝ\ØÛÛ›™XÝH]ØZ]ÙX”™\]Y\Ý
+‹Ø\KÛYKÙ\ØÛÜ™Ý[›[šÈ‹”ÔÕ‹Ù\ÜÚ[Û‹ÈÛÛ™š\›NˆYHK\ØÛÜ™[ŠNÂ‚BY^XÝ
+\ØÛÛ›™XÝœÝ]\ÊKÐ™JŒ
+NÂ‚BY^XÝ
+]ØZ]‹œ™\\™J”ÑSPÕH”“ÓH^\›˜[ÚY[]Y\ÈÒT‘HÛÛX›Ü˜]Ü—ÚYOÈŠK˜š[™
+Y[X™\‹˜ÛÛX›Ü˜]Ü’Y
+K™š\œÝ
+
+JKÐ™S[
+
+NÂ‚BY^XÝ
+
+]ØZ]‹œ™\\™J”ÑSPÕXÝ[Ûˆ”“ÓHXØÛÝ[ÚY[]WØ]Y]ÒT‘HÛÛX›Ü˜]Ü—ÚYOÈŠK˜š[™
+Y[X™\‹˜ÛÛX›Ü˜]Ü’Y
+K˜[[žOŠ
+JKœ™\Ý[Ë›X\
+
+›ÝÎˆ[žJHOˆ›ÝË˜XÝ[ÛŠKœÛÜ
+
+JKÑ\]X[
+È›[šÙY‹[›[šÙY—JNÂ‚BY^XÝ
+
+]ØZ]ÛÜšÙ\‹™™]Ú
+™]È™\]Y\Ý
+Î‹ËÜ\ÝÛÜ™K\ÝØ]]Ù\ØÛÜ™ØØ[˜XÚÏØÛÙO[ØØ[XÛÙIœÝ]OIÙ[˜ÛÙUT’PÛÛ\Û™[
+Ý]J_Iš\ÜÏZÉLÐIL‘‰L‘™\ØÛÜ™˜ÛÛXÈXY\œÎˆÈÛÛÚÚYNˆ	ÜÙ\ÜÚ[Û‹˜ÛÛÚÚY_NÈ	Ù›ÝÐÛÛÚÚY_XHJK\ØÛÜ™[ˆ\È[žJJKšXY\œË™Ù]
+›ØØ][ÛˆŠJKÐÛÛZ[Š™\ØÛÜ™[[šÏY˜Z[YŠNÂ‚_JNÂ‚‚Z]™XXÚ
+Â‚B^ÈX™[ˆ›ÝÙ\˜Ø\ÙH™X\™\ˆ‹ÚÙ[•\Nˆ˜™X\™\ˆ‹ØÛÜNˆšY[YžHˆK‚B^ÈX™[ˆ\\˜Ø\ÙH™X\™\ˆ‹ÚÙ[•\Nˆ‘PT‘Tˆ‹ØÛÜNˆšY[YžHˆK‚B^ÈX™[ˆ”‘ÈÛZ]YØÛÜH‹ÚÙ[•\Nˆ™X\™\ˆ‹ØÛÜNˆ[™Yš[™YK‚WJJ˜XØÙ\È	X™[ÚÙ[ˆ™\ÜÛœÙ\ÈÚ]Û›HH™\]Y\ÝY\ØÛÜ™ØÛÜH‹\Þ[˜È
+ÈÚÙ[•\KØÛÜHJHOˆÂ‚BXÛÛœÝY[X™\ˆH]ØZ]Ü™Y[X[
+\ØÛÜ™Ð]]™\ÜÛœÙH	ÝÚÙ[•\_KIÜØÛÜHÏÈ›ÛZ]YŸX˜ÛÛX›Ü˜]Üˆ‹\ØÛÜ™[Ø]]\™\ÜÛœÙKIÝÚÙ[•\_KIÜØÛÜHÏÈ›ÛZ]YŸX
+KÙ\ÜÚ[ÛˆH]ØZ]Ü™X]UÙX”Ù\ÜÚ[ÛŠY[X™\‹˜ÛÛX›Ü˜]Ü’Y
+NÂ‚BXÛÛœÝ^\›˜[YHÚÙ[•\HOOH˜™X\™\ˆˆÈŒLLLLLLLLLLLLLLLLLHˆˆÚÙ[•\HOOH‘PT‘TˆˆÈŒLLŒLLLLLLLLLLLLLLHˆˆŒLLÌLLLLLLLLLLLLLLHŽÂ‚BXÛÛœÝ\ØÛÜ™[ˆHÈ‹‹œ[[YQ[‹TÐÓÔ‘ÓÐUUÐÓQS•ÒQˆ˜ÛY[‹TÐÓÔ‘ÓÐUUÐÓQS•ÔÑPÔ‘UˆœÙXÜ™]‹TÐÓÔ‘ÓÐUUÐÐSPÒ×ÕT“ˆšÎ‹ËÜ\ÝÛÜ™K\ÝØ]]Ù\ØÛÜ™ØØ[˜XÚÈ‹‚BBY\ØÛÜ™Ø\NˆÈ\Þ[˜È™]Ú
+™\]Y\Ýˆ™\]Y\Ý
+HÂ‚BBBZYˆ
+™\]Y\Ý\›™[™ÕÚ]
+‹ÛØ]]‹ÝÚÙ[ˆŠJH™]\›ˆ™\ÜÛœÙKšœÛÛŠÈXØÙ\Ü×ÝÚÙ[Žˆ[\Ü˜\žK]ÚÙ[ˆ‹ÚÙ[—Ý\NˆÚÙ[•\K‹‹ŠØÛÜHÈÈØÛÜHHˆßJHJNÂ‚BBBZYˆ
+™\]Y\Ý\›™[™ÕÚ]
+‹Ý\Ù\œËÐYHŠJH™]\›ˆ™\ÜÛœÙKšœÛÛŠÈYˆ^\›˜[Y\Ù\›˜[YNˆœ™\ÜÛœÙK]\Ù\ˆ‹ÛØ˜[Û˜[YNˆ[]˜]\Žˆ[JNÂ‚BBBZYˆ
+™\]Y\Ý\›™[™ÕÚ]
+‹ÝÚÙ[‹Ü™]›ÚÙHŠJH™]\›ˆ™]È™\ÜÛœÙJ[ÈÝ]\ÎˆŒJNÂ‚BBB\™]\›ˆ™]È™\ÜÛœÙJ[™^XÝY‹ÈÝ]\ÎˆJNÂ‚BB_HHNÂ‚BXÛÛœÝÝ\YH]ØZ]ÙX”™\]Y\Ý
+‹Ø\KÛYKÙ\ØÛÜ™Û[šÈ‹”ÔÕ‹Ù\ÜÚ[Û‹ßK\ØÛÜ™[ŠK]]Üš^˜][ÛˆH™]ÈT“
+
+]ØZ]œÛÛ[žOŠÝ\Y
+JK˜]]Üš^˜][Û•\›
+K›ÝÐÛÛÚÚYHHÝ\YšXY\œË™Ù]
+œÙ]XÛÛÚÚYHŠHKœÜ]
+ŽÈŠVÌNÂ‚BXÛÛœÝØ[˜XÚÈH]ØZ]ÛÜšÙ\‹™™]Ú
+™]È™\]Y\Ý
+Î‹ËÜ\ÝÛÜ™K\ÝØ]]Ù\ØÛÜ™ØØ[˜XÚÏØÛÙOXÛÙIœÝ]OIÙ[˜ÛÙUT’PÛÛ\Û™[
+]]Üš^˜][Û‹œÙX\˜Ú\˜[\Ë™Ù]
+œÝ]HŠHJ_Iš\ÜÏZÉLÐIL‘‰L‘™\ØÛÜ™˜ÛÛXÈXY\œÎˆÈÛÛÚÚYNˆ	ÜÙ\ÜÚ[Û‹˜ÛÛÚÚY_NÈ	Ù›ÝÐÛÛÚÚY_XHJK\ØÛÜ™[ˆ\È[žJNÂ‚BY^XÝ
+Ø[˜XÚËšXY\œË™Ù]
+›ØØ][ÛˆŠJKÐÛÛZ[Š™\ØÛÜ™[[šÏ[[šÙYŠNÂ‚BY^XÝ
+]ØZ]‹œ™\\™J”ÑSPÕ^\›˜[Ý\Ù\—ÚY”“ÓH^\›˜[ÚY[]Y\ÈÒT‘HÛÛX›Ü˜]Ü—ÚYOÈS‘›ÝšY\IÙ\ØÛÜ™	ÈŠK˜š[™
+Y[X™\‹˜ÛÛX›Ü˜]Ü’Y
+K™š\œÝ[žOŠ
+JKÑ\]X[
+È^\›˜[Ý\Ù\—ÚYˆ^\›˜[YJNÂ‚_JNÂ‚‚Z]™XXÚ
+Â‚B^ÈX™[ˆ˜Y][Û˜[ØÛÜH‹ÚÙ[•\Nˆ™X\™\ˆ‹ØÛÜNˆšY[YžH[XZ[‹^\™\×Ú[Žˆ[™Yš[™Y^XÝY™X\ÛÛŽˆÚÙ[—ÜØÛÜWÚ[˜[YˆK‚B^ÈX™[ˆ™[\HØÛÜH‹ÚÙ[•\Nˆ™X\™\ˆ‹ØÛÜNˆˆ‹^\™\×Ú[Žˆ[™Yš[™Y^XÝY™X\ÛÛŽˆÚÙ[—ÜØÛÜWÚ[˜[YˆK‚B^ÈX™[ˆ››Û‹\Ýš[™ÈØÛÜH‹ÚÙ[•\Nˆ™X\™\ˆ‹ØÛÜNˆ‹^\™\×Ú[Žˆ[™Yš[™Y^XÝY™X\ÛÛŽˆÚÙ[—ÜØÛÜWÚ[˜[YˆK‚B^ÈX™[ˆš[˜ÛÛ\]X›HÚÙ[ˆ\H‹ÚÙ[•\Nˆ“PPÈ‹ØÛÜNˆšY[YžH‹^\™\×Ú[Žˆ[™Yš[™Y^XÝY™X\ÛÛŽˆÚÙ[—ÜØÛÜWÚ[˜[YˆK‚B^ÈX™[ˆ›X[›Ü›YY^\˜][Ûˆ‹ÚÙ[•\Nˆ™X\™\ˆ‹ØÛÜNˆšY[YžH‹^\™\×Ú[ŽˆœÛÛÛˆ‹^XÝY™X\ÛÛŽˆÚÙ[—Ü™\ÜÛœÙWÚ[˜[YˆK‚WJJœ™Z™XÝÈ\ØÛÜ™ÚÙ[ˆ™\ÜÛœÙHÚ]	X™[‹\Þ[˜È
+ÈÚÙ[•\KØÛÜK^\™\×Ú[‹^XÝY™X\ÛÛˆJHOˆÂ‚BXÛÛœÝY[X™\ˆH]ØZ]Ü™Y[X[
+\ØÛÜ™X[›Ü›YYÚÙ[ˆ™\ÜÛœÙH	ÝÚÙ[•\_KIÔÝš[™ÊØÛÜJ_X˜ÛÛX›Ü˜]Üˆ‹\ØÛÜ™[X[›Ü›YY]ÚÙ[‹IÝÚÙ[•\_KIÔÝš[™ÊØÛÜJ_X
+KÙ\ÜÚ[ÛˆH]ØZ]Ü™X]UÙX”Ù\ÜÚ[ÛŠY[X™\‹˜ÛÛX›Ü˜]Ü’Y
+NÂ‚B[]Y[]PØ[ÈH™]›ÚÙPØ[ÈHÂ‚BXÛÛœÝØ\›ˆHšKœÜSÛŠÛÛœÛÛKØ\›ˆŠK›[ØÚÒ[\[Y[][ÛŠ
+
+HOˆßJNÂ‚BXÛÛœÝ\ØÛÜ™[ˆHÈ‹‹œ[[YQ[‹TÐÓÔ‘ÓÐUUÐÓQS•ÒQˆ˜ÛY[‹TÐÓÔ‘ÓÐUUÐÓQS•ÔÑPÔ‘UˆœÙXÜ™]‹TÐÓÔ‘ÓÐUUÐÐSPÒ×ÕT“ˆšÎ‹ËÜ\ÝÛÜ™K\ÝØ]]Ù\ØÛÜ™ØØ[˜XÚÈ‹‚BBY\ØÛÜ™Ø\NˆÈ\Þ[˜È™]Ú
+™\]Y\Ýˆ™\]Y\Ý
+HÂ‚BBBZYˆ
+™\]Y\Ý\›™[™ÕÚ]
+‹ÛØ]]‹ÝÚÙ[ˆŠJH™]\›ˆ™\ÜÛœÙKšœÛÛŠÈXØÙ\Ü×ÝÚÙ[Žˆ[\Ü˜\žK]ÚÙ[ˆ‹ÚÙ[—Ý\NˆÚÙ[•\KØÛÜK‹‹Š^\™\×Ú[ˆOOH[™Yš[™YÈßHˆÈ^\™\×Ú[ˆJHJNÂ‚BBBZYˆ
+™\]Y\Ý\›™[™ÕÚ]
+‹Ý\Ù\œËÐYHŠJHÈY[]PØ[ÊÊÎÈ™]\›ˆ™\ÜÛœÙKšœÛÛŠÈYˆŒÌÌÌÌÌÌÌÌÌÌÌÌÌÌÌÌÌÈ‹\Ù\›˜[YNˆ›]\Ý[›Ý[[šÈ‹ÛØ˜[Û˜[YNˆ[]˜]\Žˆ[JNÈB‚BBBZYˆ
+™\]Y\Ý\›™[™ÕÚ]
+‹ÝÚÙ[‹Ü™]›ÚÙHŠJHÈ™]›ÚÙPØ[ÊÊÎÈ™]\›ˆ™]È™\ÜÛœÙJ[ÈÝ]\ÎˆŒJNÈB‚BBB\™]\›ˆ™]È™\ÜÛœÙJ[™^XÝY‹ÈÝ]\ÎˆJNÂ‚BB_HHNÂ‚B]žHÂ‚BBXÛÛœÝÝ\YH]ØZ]ÙX”™\]Y\Ý
+‹Ø\KÛYKÙ\ØÛÜ™Û[šÈ‹”ÔÕ‹Ù\ÜÚ[Û‹ßK\ØÛÜ™[ŠK]]Üš^˜][ÛˆH™]ÈT“
+
+]ØZ]œÛÛ[žOŠÝ\Y
+JK˜]]Üš^˜][Û•\›
+K›ÝÐÛÛÚÚYHHÝ\YšXY\œË™Ù]
+œÙ]XÛÛÚÚYHŠHKœÜ]
+ŽÈŠVÌNÂ‚BBXÛÛœÝØ[˜XÚÈH]ØZ]ÛÜšÙ\‹™™]Ú
+™]È™\]Y\Ý
+Î‹ËÜ\ÝÛÜ™K\ÝØ]]Ù\ØÛÜ™ØØ[˜XÚÏØÛÙOXÛÙIœÝ]OIÙ[˜ÛÙUT’PÛÛ\Û™[
+]]Üš^˜][Û‹œÙX\˜Ú\˜[\Ë™Ù]
+œÝ]HŠHJ_Iš\ÜÏZÉLÐIL‘‰L‘™\ØÛÜ™˜ÛÛXÈXY\œÎˆÈÛÛÚÚYNˆ	ÜÙ\ÜÚ[Û‹˜ÛÛÚÚY_NÈ	Ù›ÝÐÛÛÚÚY_XHJK\ØÛÜ™[ˆ\È[žJNÂ‚BBY^XÝ
+Ø[˜XÚËšXY\œË™Ù]
+›ØØ][ÛˆŠJKÐÛÛZ[Š™\ØÛÜ™[[šÏY˜Z[YŠNÂ‚BBY^XÝ
+Y[]PØ[ÊKÐ™J
+NÂ‚BBY^XÝ
+™]›ÚÙPØ[ÊKÐ™JJNÂ‚BBY^XÝ
+]ØZ]‹œ™\\™J”ÑSPÕH”“ÓH^\›˜[ÚY[]Y\ÈÒT‘HÛÛX›Ü˜]Ü—ÚYOÈS‘›ÝšY\IÙ\ØÛÜ™	ÈŠK˜š[™
+Y[X™\‹˜ÛÛX›Ü˜]Ü’Y
+K™š\œÝ
+
+JKÐ™S[
+
+NÂ‚BBY^XÝ
+Ø\›ŠKÒ]™P™Y[Ø[YÚ]
+‘\ØÛÜ™Ð]][šÈÝÜY‹È™X\ÛÛŽˆ^XÝY™X\ÛÛˆJNÂ‚B_Hš[˜[HÈØ\›‹›[ØÚÔ™\ÝÜ™J
+NÈB‚_JNÂ‚‚Z]
+™Ù\È›Ý™]žH[ˆ[˜Ù\Z[ˆ\ØÛÜ™]]Üš^˜][Û‹XÛÙH^Ú[™ÙH‹\Þ[˜È
+
+HOˆÂ‚BXÛÛœÝY[X™\ˆH]ØZ]Ü™Y[X[
+‘\ØÛÜ™Ð]][˜Ù\Z[ˆÛÙH^Ú[™ÙH‹˜ÛÛX›Ü˜]Üˆ‹™\ØÛÜ™[Ø]]][˜Ù\Z[‹XÛÙHŠKÙ\ÜÚ[ÛˆH]ØZ]Ü™X]UÙX”Ù\ÜÚ[ÛŠY[X™\‹˜ÛÛX›Ü˜]Ü’Y
+NÂ‚B[]^Ú[™ÙPØ[ÈHÂ‚BXÛÛœÝ\ØÛÜ™[ˆHÈ‹‹œ[[YQ[‹TÐÓÔ‘ÓÐUUÐÓQS•ÒQˆ˜ÛY[‹TÐÓÔ‘ÓÐUUÐÓQS•ÔÑPÔ‘UˆœÙXÜ™]‹TÐÓÔ‘ÓÐUUÐÐSPÒ×ÕT“ˆšÎ‹ËÜ\ÝÛÜ™K\ÝØ]]Ù\ØÛÜ™ØØ[˜XÚÈ‹‚BBY\ØÛÜ™Ø\NˆÈ\Þ[˜È™]Ú
+™\]Y\Ýˆ™\]Y\Ý
+HÈYˆ
+™\]Y\Ý\›™[™ÕÚ]
+‹ÛØ]]‹ÝÚÙ[ˆŠJHÈ^Ú[™ÙPØ[ÊÊÎÈ›ÝÈ™]È\œ›ÜŠœÞ[]XÈÛÛ›™XÝ[ÛˆÜÜÈY\ˆ™\]Y\Ý\Ü]ÚŠNÈH™]\›ˆ™]È™\ÜÛœÙJ[™^XÝY‹ÈÝ]\ÎˆLJNÈHHNÂ‚BXÛÛœÝÝ\YH]ØZ]ÙX”™\]Y\Ý
+‹Ø\KÛYKÙ\ØÛÜ™Û[šÈ‹”ÔÕ‹Ù\ÜÚ[Û‹ßK\ØÛÜ™[ŠK]]Üš^˜][ÛˆH™]ÈT“
+
+]ØZ]œÛÛ[žOŠÝ\Y
+JK˜]]Üš^˜][Û•\›
+K›ÝÐÛÛÚÚYHHÝ\YšXY\œË™Ù]
+œÙ]XÛÛÚÚYHŠHKœÜ]
+ŽÈŠVÌNÂ‚BXÛÛœÝØ[˜XÚÈH]ØZ]ÛÜšÙ\‹™™]Ú
+™]È™\]Y\Ý
+Î‹ËÜ\ÝÛÜ™K\ÝØ]]Ù\ØÛÜ™ØØ[˜XÚÏØÛÙO][˜Ù\Z[‰œÝ]OIÙ[˜ÛÙUT’PÛÛ\Û™[
+]]Üš^˜][Û‹œÙX\˜Ú\˜[\Ë™Ù]
+œÝ]HŠHJ_Iš\ÜÏZÉLÐIL‘‰L‘™\ØÛÜ™˜ÛÛXÈXY\œÎˆÈÛÛÚÚYNˆ	ÜÙ\ÜÚ[Û‹˜ÛÛÚÚY_NÈ	Ù›ÝÐÛÛÚÚY_XHJK\ØÛÜ™[ˆ\È[žJNÂ‚BY^XÝ
+Ø[˜XÚËšXY\œË™Ù]
+›ØØ][ÛˆŠJKÐÛÛZ[Š™\ØÛÜ™[[šÏY˜Z[YŠNÂ‚BY^XÝ
+^Ú[™ÙPØ[ÊKÐ™JJNÂ‚_JNÂ‚‚Z]
+œ™\Ù\™\ÈØ[˜XÚÈ[YH›ÜˆÚÙ[ˆ™]›ØØ][ÛˆÚ[ˆY[]HÛÚÝ\^]\ÝÈ]ÈYÙ]‹\Þ[˜È
+
+HOˆÂ‚BXÛÛœÝY[X™\ˆH]ØZ]Ü™Y[X[
+‘\ØÛÜ™Ð]]™]›ØØ][Ûˆ™\Ù\™H‹˜ÛÛX›Ü˜]Üˆ‹™\ØÛÜ™[Ø]]\™]›ØØ][Û‹\™\Ù\™HŠKÙ\ÜÚ[ÛˆH]ØZ]Ü™X]UÙX”Ù\ÜÚ[ÛŠY[X™\‹˜ÛÛX›Ü˜]Ü’Y
+NÂ‚B[]^Ú[™ÙPØ[ÈHY[]PØ[ÈH™]›ÚÙPØ[ÈHÛØÚÈHÂ‚BXÛÛœÝ\ØÛÜ™[ˆHÈ‹‹œ[[YQ[‹TÐÓÔ‘ÓÐUUÐÓQS•ÒQˆ˜ÛY[‹TÐÓÔ‘ÓÐUUÐÓQS•ÔÑPÔ‘UˆœÙXÜ™]‹TÐÓÔ‘ÓÐUUÐÐSPÒ×ÕT“ˆšÎ‹ËÜ\ÝÛÜ™K\ÝØ]]Ù\ØÛÜ™ØØ[˜XÚÈ‹‚BBY\ØÛÜ™Ø\NˆÈ\Þ[˜È™]Ú
+™\]Y\Ýˆ™\]Y\Ý
+HÂ‚BBBZYˆ
+™\]Y\Ý\›™[™ÕÚ]
+‹ÛØ]]‹ÝÚÙ[ˆŠJHÈ^Ú[™ÙPØ[ÊÊÎÈÛØÚÈ
+ÏHWÌÈ™]\›ˆ™\ÜÛœÙKšœÛÛŠÈXØÙ\Ü×ÝÚÙ[Žˆ[\Ü˜\žK]ÚÙ[ˆ‹ÚÙ[—Ý\Nˆ™X\™\ˆ‹ØÛÜNˆšY[YžHˆJNÈB‚BBBZYˆ
+™\]Y\Ý\›™[™ÕÚ]
+‹Ý\Ù\œËÐYHŠJHÈY[]PØ[ÊÊÎÈÛØÚÈ
+ÏHWÌÈ™]\›ˆ™]È™\ÜÛœÙJ[\Ü˜\š[H[˜]˜Z[X›H‹ÈÝ]\ÎˆLÈJNÈB‚BBBZYˆ
+™\]Y\Ý\›™[™ÕÚ]
+‹ÝÚÙ[‹Ü™]›ÚÙHŠJHÈ™]›ÚÙPØ[ÊÊÎÈ™]\›ˆ™]È™\ÜÛœÙJ[ÈÝ]\ÎˆŒJNÈB‚BBB\™]\›ˆ™]È™\ÜÛœÙJ[™^XÝY‹ÈÝ]\ÎˆJNÂ‚BB_HHNÂ‚BXÛÛœÝÝ\YH]ØZ]ÙX”™\]Y\Ý
+‹Ø\KÛYKÙ\ØÛÜ™Û[šÈ‹”ÔÕ‹Ù\ÜÚ[Û‹ßK\ØÛÜ™[ŠK]]Üš^˜][ÛˆH™]ÈT“
+
+]ØZ]œÛÛ[žOŠÝ\Y
+JK˜]]Üš^˜][Û•\›
+K›ÝÐÛÛÚÚYHHÝ\YšXY\œË™Ù]
+œÙ]XÛÛÚÚYHŠHKœÜ]
+ŽÈŠVÌNÂ‚BXÛØÚÈH]K››ÝÊ
+NÂ‚BXÛÛœÝ]S›ÝÈHšKœÜSÛŠ]K››ÝÈŠK›[ØÚÒ[\[Y[][ÛŠ
+
+HOˆÛØÚÊNÂ‚B]žHÂ‚BBXÛÛœÝØ[˜XÚÈH]ØZ]ÛÜšÙ\‹™™]Ú
+™]È™\]Y\Ý
+Î‹ËÜ\ÝÛÜ™K\ÝØ]]Ù\ØÛÜ™ØØ[˜XÚÏØÛÙOXÛÙIœÝ]OIÙ[˜ÛÙUT’PÛÛ\Û™[
+]]Üš^˜][Û‹œÙX\˜Ú\˜[\Ë™Ù]
+œÝ]HŠHJ_Iš\ÜÏZÉLÐIL‘‰L‘™\ØÛÜ™˜ÛÛXÈXY\œÎˆÈÛÛÚÚYNˆ	ÜÙ\ÜÚ[Û‹˜ÛÛÚÚY_NÈ	Ù›ÝÐÛÛÚÚY_XHJK\ØÛÜ™[ˆ\È[žJNÂ‚BBY^XÝ
+Ø[˜XÚËšXY\œË™Ù]
+›ØØ][ÛˆŠJKÐÛÛZ[Š™\ØÛÜ™[[šÏY˜Z[YŠNÂ‚BBY^XÝ
+^Ú[™ÙPØ[ÊKÐ™JJNÂ‚BBY^XÝ
+Y[]PØ[ÊKÐ™JŠNÂ‚BBY^XÝ
+™]›ÚÙPØ[ÊKÐ™JJNÂ‚BBY^XÝ
+]ØZ]‹œ™\\™J”ÑSPÕH”“ÓH^\›˜[ÚY[]Y\ÈÒT‘HÛÛX›Ü˜]Ü—ÚYOÈS‘›ÝšY\IÙ\ØÛÜ™	ÈŠK˜š[™
+Y[X™\‹˜ÛÛX›Ü˜]Ü’Y
+K™š\œÝ
+
+JKÐ™S[
+
+NÂ‚B_Hš[˜[HÈ]S›ÝË›[ØÚÔ™\ÝÜ™J
+NÈB‚_JNÂ‚‚Z]
+œ™]šY\È˜[œÚY[\ØÛÜ™Y[]H[™™]›ØØ][Ûˆ˜Z[\™\ÈÚ[HÙY\[™ÈH›ÝÈ™\Ù\™Y‹\Þ[˜È
+
+HOˆÂ‚BXÛÛœÝY[X™\ˆH]ØZ]Ü™Y[X[
+‘\ØÛÜ™Ð]]ØY™H™]šY\È‹˜ÛÛX›Ü˜]Üˆ‹™\ØÛÜ™[Ø]]\ØY™K\™]šY\ÈŠKÙ\ÜÚ[ÛˆH]ØZ]Ü™X]UÙX”Ù\ÜÚ[ÛŠY[X™\‹˜ÛÛX›Ü˜]Ü’Y
+NÂ‚B[]Y[]PØ[ÈHY[]T™]žPY\”Ý\Y]H™]›ÚÙPØ[ÈH™[X\ÙT™]›ØØ][ÛˆNˆ
+
+HOˆ›ÚYÂ‚BXÛÛœÝ™]›ÚÙQØ]HH™]È›ÛZ\ÙO›ÚYŠ™\ÛÛ™HOˆÈ™[X\ÙT™]›ØØ][ÛˆH™\ÛÛ™NÈJNÂ‚BXÛÛœÝ\ØÛÜ™[ˆHÈ‹‹œ[[YQ[‹TÐÓÔ‘ÓÐUUÐÓQS•ÒQˆ˜ÛY[‹TÐÓÔ‘ÓÐUUÐÓQS•ÔÑPÔ‘UˆœÙXÜ™]‹TÐÓÔ‘ÓÐUUÐÐSPÒ×ÕT“ˆšÎ‹ËÜ\ÝÛÜ™K\ÝØ]]Ù\ØÛÜ™ØØ[˜XÚÈ‹‚BBY\ØÛÜ™Ø\NˆÈ\Þ[˜È™]Ú
+™\]Y\Ýˆ™\]Y\Ý
+HÂ‚BBBZYˆ
+™\]Y\Ý\›™[™ÕÚ]
+‹ÛØ]]‹ÝÚÙ[ˆŠJH™]\›ˆ™\ÜÛœÙKšœÛÛŠÈXØÙ\Ü×ÝÚÙ[Žˆ[\Ü˜\žK]ÚÙ[ˆ‹ÚÙ[—Ý\Nˆ™X\™\ˆ‹ØÛÜNˆšY[YžHˆJNÂ‚BBBZYˆ
+™\]Y\Ý\›™[™ÕÚ]
+‹Ý\Ù\œËÐYHŠJHÈY[]PØ[ÊÊÎÈYˆ
+Y[]PØ[ÈOOHJHÈY[]T™]žPY\”Ý\Y]H]K››ÝÊ
+NÈ™]\›ˆ™]È™\ÜÛœÙJ˜[œÚY[‹ÈÝ]\ÎˆŽKXY\œÎˆÈœ™]žKXY\ˆŽˆŒHˆHJNÈH™]\›ˆ™\ÜÛœÙKšœÛÛŠÈYˆŒŒŒŒŒŒŒŒŒŒŒŒŒŒŒŒŒŒˆ‹\Ù\›˜[YNˆœ™]žK]\Ù\ˆ‹ÛØ˜[Û˜[YNˆ[]˜]\Žˆ[JNÈB‚BBBZYˆ
+™\]Y\Ý\›™[™ÕÚ]
+‹ÝÚÙ[‹Ü™]›ÚÙHŠJHÈ™]›ÚÙPØ[ÊÊÎÈYˆ
+™]›ÚÙPØ[ÈOOHJH™]\›ˆ™]È™\ÜÛœÙJ˜[œÚY[‹ÈÝ]\ÎˆLËXY\œÎˆÈœ™]žKXY\ˆŽˆŒˆHJNÈ]ØZ]™]›ÚÙQØ]NÈ™]\›ˆ™]È™\ÜÛœÙJ[ÈÝ]\ÎˆŒJNÈB‚BBB\™]\›ˆ™]È™\ÜÛœÙJ[™^XÝY‹ÈÝ]\ÎˆJNÂ‚BB_HHNÂ‚BXÛÛœÝÝ\YH]ØZ]ÙX”™\]Y\Ý
+‹Ø\KÛYKÙ\ØÛÜ™Û[šÈ‹”ÔÕ‹Ù\ÜÚ[Û‹ßK\ØÛÜ™[ŠK]]Üš^˜][ÛˆH™]ÈT“
+
+]ØZ]œÛÛ[žOŠÝ\Y
+JK˜]]Üš^˜][Û•\›
+K›ÝÐÛÛÚÚYHHÝ\YšXY\œË™Ù]
+œÙ]XÛÛÚÚYHŠHKœÜ]
+ŽÈŠVÌK›ÝÒYH›ÝÐÛÛÚÚYK›X]Ú
+×œš×Ù\ØÛÜ™Ù›Ý×Ê×WJÊOKÊHVÌWNÂ‚BXÛÛœÝØ[˜XÚÔ›ÛZ\ÙHHÛÜšÙ\‹™™]Ú
+™]È™\]Y\Ý
+Î‹ËÜ\ÝÛÜ™K\ÝØ]]Ù\ØÛÜ™ØØ[˜XÚÏØÛÙOXÛÙIœÝ]OIÙ[˜ÛÙUT’PÛÛ\Û™[
+]]Üš^˜][Û‹œÙX\˜Ú\˜[\Ë™Ù]
+œÝ]HŠHJ_Iš\ÜÏZÉLÐIL‘‰L‘™\ØÛÜ™˜ÛÛXÈXY\œÎˆÈÛÛÚÚYNˆ	ÜÙ\ÜÚ[Û‹˜ÛÛÚÚY_NÈ	Ù›ÝÐÛÛÚÚY_XHJK\ØÛÜ™[ˆ\È[žJNÂ‚BX]ØZ]šKØZ]›ÜŠ\Þ[˜È
+
+HOˆ^XÝ
+™]›ÚÙPØ[ÊKÐ™JŠKÈ[Y[Ý]ˆÌJNÂ‚BY^XÝ
+]ØZ]‹œ™\\™J”ÑSPÕÝYÙH”“ÓH\ØÛÜ™Û[š×Ù›ÝÜÈÒT‘H›Ý×ÚYOÈŠK˜š[™
+›ÝÒY
+K™š\œÝ[žOŠ
+JKÑ\]X[
+ÈÝYÙNˆ™^Ú[™Ú[™ÈˆJNÂ‚BXÛÛœÝÛÛ˜Ý\œ™[Ý\H]ØZ]ÙX”™\]Y\Ý
+‹Ø\KÛYKÙ\ØÛÜ™Û[šÈ‹”ÔÕ‹Ù\ÜÚ[Û‹ßK\ØÛÜ™[ŠNÂ‚BY^XÝ
+ÛÛ˜Ý\œ™[Ý\œÝ]\ÊKÐ™JJNÂ‚B\™[X\ÙT™]›ØØ][ÛŠ
+NÂ‚BY^XÝ
+
+]ØZ]Ø[˜XÚÔ›ÛZ\ÙJKšXY\œË™Ù]
+›ØØ][ÛˆŠJKÐÛÛZ[Š™\ØÛÜ™[[šÏ[[šÙYŠNÂ‚BY^XÝ
+Y[]PØ[ÊKÐ™JŠNÂ‚BY^XÝ
+]K››ÝÊ
+HHY[]T™]žPY\”Ý\Y]
+KÐ™QÜ™X]\•[“Ü‘\]X[
+L
+NÂ‚BY^XÝ
+™]›ÚÙPØ[ÊKÐ™JŠNÂ‚_JNÂ‚‚Z]
+šÙY\ÈH˜Z[YY[]H^Ú[™ÙH™\Ù\™Y[[]ÈÚÙ[ˆ™]›ØØ][Ûˆš[š\Ú\È‹\Þ[˜È
+
+HOˆÂ‚BXÛÛœÝY[X™\ˆH]ØZ]Ü™Y[X[
+‘\ØÛÜ™™]›ØØ][ÛˆÜ™\š[™È‹˜ÛÛX›Ü˜]Üˆ‹™\ØÛÜ™\™]›ØØ][Û‹[Ü™\š[™ÈŠKÙ\ÜÚ[ÛˆH]ØZ]Ü™X]UÙX”Ù\ÜÚ[ÛŠY[X™\‹˜ÛÛX›Ü˜]Ü’Y
+NÂ‚B[][\™Y™]›ØØ][ÛˆNˆ
+
+HOˆ›ÚYš[š\Ú™]›ØØ][ÛˆNˆ
+
+HOˆ›ÚY™]›ÚÙPØ[ÈHÂ‚BXÛÛœÝ™]›ØØ][Û”Ý\YH™]È›ÛZ\ÙO›ÚYŠ™\ÛÛ™HOˆÈ[\™Y™]›ØØ][ÛˆH™\ÛÛ™NÈJK™]›ØØ][Û”™\Ý[H™]È›ÛZ\ÙO›ÚYŠ™\ÛÛ™HOˆÈš[š\Ú™]›ØØ][ÛˆH™\ÛÛ™NÈJNÂ‚BXÛÛœÝ\ØÛÜ™[ˆHÈ‹‹œ[[YQ[‹TÐÓÔ‘ÓÐUUÐÓQS•ÒQˆ˜ÛY[‹TÐÓÔ‘ÓÐUUÐÓQS•ÔÑPÔ‘UˆœÙXÜ™]‹TÐÓÔ‘ÓÐUUÐÐSPÒ×ÕT“ˆšÎ‹ËÜ\ÝÛÜ™K\ÝØ]]Ù\ØÛÜ™ØØ[˜XÚÈ‹‚BBY\ØÛÜ™Ø\NˆÈ\Þ[˜È™]Ú
+™\]Y\Ýˆ™\]Y\Ý
+HÂ‚BBBZYˆ
+™\]Y\Ý\›™[™ÕÚ]
+‹ÛØ]]‹ÝÚÙ[ˆŠJH™]\›ˆ™\ÜÛœÙKšœÛÛŠÈXØÙ\Ü×ÝÚÙ[Žˆ[\Ü˜\žK]ÚÙ[ˆ‹ÚÙ[—Ý\Nˆ™X\™\ˆ‹ØÛÜNˆšY[YžHˆJNÂ‚BBBZYˆ
+™\]Y\Ý\›™[™ÕÚ]
+‹Ý\Ù\œËÐYHŠJH™]\›ˆ™]È™\ÜÛœÙJ™Yš[š]]™H[šX[‹ÈÝ]\ÎˆÈJNÂ‚BBBZYˆ
+™\]Y\Ý\›™[™ÕÚ]
+‹ÝÚÙ[‹Ü™]›ÚÙHŠJHÈYˆ
+
+ÊÜ™]›ÚÙPØ[ÈOOHJH™]\›ˆ™]È™\ÜÛœÙJ[\Ü˜\žH™]›ÚÙH\œ›Üˆ‹ÈÝ]\ÎˆLËXY\œÎˆÈœ™]žKXY\ˆŽˆŒˆHJNÈ[\™Y™]›ØØ][ÛŠ
+NÈ]ØZ]™]›ØØ][Û”™\Ý[È™]\›ˆ™]È™\ÜÛœÙJ[ÈÝ]\ÎˆŒJNÈB‚BBB\™]\›ˆ™]È™\ÜÛœÙJ[™^XÝY‹ÈÝ]\ÎˆJNÂ‚BB_HHNÂ‚BXÛÛœÝÝ\YH]ØZ]ÙX”™\]Y\Ý
+‹Ø\KÛYKÙ\ØÛÜ™Û[šÈ‹”ÔÕ‹Ù\ÜÚ[Û‹ßK\ØÛÜ™[ŠK]]Üš^˜][ÛˆH™]ÈT“
+
+]ØZ]œÛÛ[žOŠÝ\Y
+JK˜]]Üš^˜][Û•\›
+K›ÝÐÛÛÚÚYHHÝ\YšXY\œË™Ù]
+œÙ]XÛÛÚÚYHŠHKœÜ]
+ŽÈŠVÌK›ÝÒYH›ÝÐÛÛÚÚYK›X]Ú
+×œš×Ù\ØÛÜ™Ù›Ý×Ê×WJÊOKÊHVÌWNÂ‚BXÛÛœÝØ[˜XÚÔ›ÛZ\ÙHHÛÜšÙ\‹™™]Ú
+™]È™\]Y\Ý
+Î‹ËÜ\ÝÛÜ™K\ÝØ]]Ù\ØÛÜ™ØØ[˜XÚÏØÛÙOXÛÙIœÝ]OIÙ[˜ÛÙUT’PÛÛ\Û™[
+]]Üš^˜][Û‹œÙX\˜Ú\˜[\Ë™Ù]
+œÝ]HŠHJ_Iš\ÜÏZÉLÐIL‘‰L‘™\ØÛÜ™˜ÛÛXÈXY\œÎˆÈÛÛÚÚYNˆ	ÜÙ\ÜÚ[Û‹˜ÛÛÚÚY_NÈ	Ù›ÝÐÛÛÚÚY_XHJK\ØÛÜ™[ˆ\È[žJNÂ‚BX]ØZ]™]›ØØ][Û”Ý\YÂ‚BY^XÝ
+]ØZ]‹œ™\\™J”ÑSPÕÝYÙH”“ÓH\ØÛÜ™Û[š×Ù›ÝÜÈÒT‘H›Ý×ÚYOÈŠK˜š[™
+›ÝÒY
+K™š\œÝ[žOŠ
+JKÑ\]X[
+ÈÝYÙNˆ™^Ú[™Ú[™ÈˆJNÂ‚BY^XÝ
+
+]ØZ]ÙX”™\]Y\Ý
+‹Ø\KÛYKÙ\ØÛÜ™Û[šÈ‹”ÔÕ‹Ù\ÜÚ[Û‹ßK\ØÛÜ™[ŠJKœÝ]\ÊKÐ™JJNÂ‚BYš[š\Ú™]›ØØ][ÛŠ
+NÂ‚BY^XÝ
+
+]ØZ]Ø[˜XÚÔ›ÛZ\ÙJKšXY\œË™Ù]
+›ØØ][ÛˆŠJKÐÛÛZ[Š™\ØÛÜ™[[šÏY˜Z[YŠNÂ‚BY^XÝ
+™]›ÚÙPØ[ÊKÐ™JŠNÂ‚BY^XÝ
+]ØZ]‹œ™\\™J”ÑSPÕÝYÙH”“ÓH\ØÛÜ™Û[š×Ù›ÝÜÈÒT‘H›Ý×ÚYOÈŠK˜š[™
+›ÝÒY
+K™š\œÝ[žOŠ
+JKÑ\]X[
+ÈÝYÙNˆ˜Ø[˜Ù[YˆJNÂ‚BY^XÝ
+]ØZ]‹œ™\\™J”ÑSPÕH”“ÓH^\›˜[ÚY[]Y\ÈÒT‘HÛÛX›Ü˜]Ü—ÚYOÈS‘›ÝšY\IÙ\ØÛÜ™	ÈŠK˜š[™
+Y[X™\‹˜ÛÛX›Ü˜]Ü’Y
+K™š\œÝ
+
+JKÐ™S[
+
+NÂ‚_JNÂ‚‚Z]
+œ™]šY\È˜[œÜÜ˜Z[\™\ÈÛ›H›ÜˆY[]HÛÚÝ\[™ÚÙ[ˆ™]›ØØ][Ûˆ‹\Þ[˜È
+
+HOˆÂ‚BXÛÛœÝY[X™\ˆH]ØZ]Ü™Y[X[
+‘\ØÛÜ™™]žH˜[œÜÜ‹˜ÛÛX›Ü˜]Üˆ‹™\ØÛÜ™\™]žK]˜[œÜÜŠKÙ\ÜÚ[ÛˆH]ØZ]Ü™X]UÙX”Ù\ÜÚ[ÛŠY[X™\‹˜ÛÛX›Ü˜]Ü’Y
+NÂ‚B[]Y[]PØ[ÈH™]›ÚÙPØ[ÈH^Ú[™ÙPØ[ÈHÂ‚BXÛÛœÝ\ØÛÜ™[ˆHÈ‹‹œ[[YQ[‹TÐÓÔ‘ÓÐUUÐÓQS•ÒQˆ˜ÛY[‹TÐÓÔ‘ÓÐUUÐÓQS•ÔÑPÔ‘UˆœÙXÜ™]‹TÐÓÔ‘ÓÐUUÐÐSPÒ×ÕT“ˆšÎ‹ËÜ\ÝÛÜ™K\ÝØ]]Ù\ØÛÜ™ØØ[˜XÚÈ‹‚BBY\ØÛÜ™Ø\NˆÈ\Þ[˜È™]Ú
+™\]Y\Ýˆ™\]Y\Ý
+HÂ‚BBBZYˆ
+™\]Y\Ý\›™[™ÕÚ]
+‹ÛØ]]‹ÝÚÙ[ˆŠJHÈ^Ú[™ÙPØ[ÊÊÎÈ™]\›ˆ™\ÜÛœÙKšœÛÛŠÈXØÙ\Ü×ÝÚÙ[Žˆ[\Ü˜\žK]ÚÙ[ˆ‹ÚÙ[—Ý\Nˆ™X\™\ˆ‹ØÛÜNˆšY[YžHˆJNÈB‚BBBZYˆ
+™\]Y\Ý\›™[™ÕÚ]
+‹Ý\Ù\œËÐYHŠJHÈYˆ
+
+ÊÚY[]PØ[ÈOOHJH›ÝÈ™]È\œ›ÜŠœÞ[]XÈ˜[œÜÜ˜Z[\™HŠNÈ™]\›ˆ™\ÜÛœÙKšœÛÛŠÈYˆMNMNMNMNMNMN‹\Ù\›˜[YNˆ˜[œÜÜ\™]žK]\Ù\ˆ‹ÛØ˜[Û˜[YNˆ[]˜]\Žˆ[JNÈB‚BBBZYˆ
+™\]Y\Ý\›™[™ÕÚ]
+‹ÝÚÙ[‹Ü™]›ÚÙHŠJHÈYˆ
+
+ÊÜ™]›ÚÙPØ[ÈOOHJH›ÝÈ™]È\œ›ÜŠœÞ[]XÈ˜[œÜÜ˜Z[\™HŠNÈ™]\›ˆ™]È™\ÜÛœÙJ[ÈÝ]\ÎˆŒJNÈB‚BBB\™]\›ˆ™]È™\ÜÛœÙJ[™^XÝY‹ÈÝ]\ÎˆJNÂ‚BB_HHNÂ‚BXÛÛœÝÝ\YH]ØZ]ÙX”™\]Y\Ý
+‹Ø\KÛYKÙ\ØÛÜ™Û[šÈ‹”ÔÕ‹Ù\ÜÚ[Û‹ßK\ØÛÜ™[ŠK]]Üš^˜][ÛˆH™]ÈT“
+
+]ØZ]œÛÛ[žOŠÝ\Y
+JK˜]]Üš^˜][Û•\›
+K›ÝÐÛÛÚÚYHHÝ\YšXY\œË™Ù]
+œÙ]XÛÛÚÚYHŠHKœÜ]
+ŽÈŠVÌNÂ‚BXÛÛœÝØ[˜XÚÈH]ØZ]ÛÜšÙ\‹™™]Ú
+™]È™\]Y\Ý
+Î‹ËÜ\ÝÛÜ™K\ÝØ]]Ù\ØÛÜ™ØØ[˜XÚÏØÛÙOXÛÙIœÝ]OIÙ[˜ÛÙUT’PÛÛ\Û™[
+]]Üš^˜][Û‹œÙX\˜Ú\˜[\Ë™Ù]
+œÝ]HŠHJ_Iš\ÜÏZÉLÐIL‘‰L‘™\ØÛÜ™˜ÛÛXÈXY\œÎˆÈÛÛÚÚYNˆ	ÜÙ\ÜÚ[Û‹˜ÛÛÚÚY_NÈ	Ù›ÝÐÛÛÚÚY_XHJK\ØÛÜ™[ˆ\È[žJNÂ‚BY^XÝ
+Ø[˜XÚËšXY\œË™Ù]
+›ØØ][ÛˆŠJKÐÛÛZ[Š™\ØÛÜ™[[šÏ[[šÙYŠNÂ‚BY^XÝ
+^Ú[™ÙPØ[ÊKÐ™JJNÂ‚BY^XÝ
+Y[]PØ[ÊKÐ™JŠNÂ‚BY^XÝ
+™]›ÚÙPØ[ÊKÐ™JŠNÂ‚_JNÂ‚‚Z]
+šÙY\ÈHÚ[™ÛH\ØÛÜ™Ø[˜XÚÈ[]™H›ÝYÚØZ][[Y\ˆÛY[\ØÛÛ›™XÝ‹\Þ[˜È
+
+HOˆÂ‚BXÛÛœÝY[X™\ˆH]ØZ]Ü™Y[X[
+‘\ØÛÜ™Ø[˜XÚÈØZ][[‹˜ÛÛX›Ü˜]Üˆ‹™\ØÛÜ™XØ[˜XÚË]ØZ]][[ŠKÙ\ÜÚ[ÛˆH]ØZ]Ü™X]UÙX”Ù\ÜÚ[ÛŠY[X™\‹˜ÛÛX›Ü˜]Ü’Y
+NÂ‚B[][\™Y^Ú[™ÙHNˆ
+
+HOˆ›ÚYš[š\Ú^Ú[™ÙHNˆ
+™\ÜÛœÙNˆ™\ÜÛœÙJHOˆ›ÚY˜XÚÙÜ›Ý[™ˆ›ÛZ\ÙO›ÚYˆ[H[^Ú[™ÙPØ[ÈHÂ‚BXÛÛœÝ^Ú[™ÙTÝ\YH™]È›ÛZ\ÙO›ÚYŠ™\ÛÛ™HOˆÈ[\™Y^Ú[™ÙHH™\ÛÛ™NÈJK^Ú[™ÙT™\Ý[H™]È›ÛZ\ÙO™\ÜÛœÙOŠ™\ÛÛ™HOˆÈš[š\Ú^Ú[™ÙHH™\ÛÛ™NÈJNÂ‚BXÛÛœÝ\ØÛÜ™[ˆHÈ‹‹œ[[YQ[‹TÐÓÔ‘ÓÐUUÐÓQS•ÒQˆ˜ÛY[‹TÐÓÔ‘ÓÐUUÐÓQS•ÔÑPÔ‘UˆœÙXÜ™]‹TÐÓÔ‘ÓÐUUÐÐSPÒ×ÕT“ˆšÎ‹ËÜ\ÝÛÜ™K\ÝØ]]Ù\ØÛÜ™ØØ[˜XÚÈ‹‚BBY\ØÛÜ™Ø\NˆÈ\Þ[˜È™]Ú
+™\]Y\Ýˆ™\]Y\Ý
+HÂ‚BBBZYˆ
+™\]Y\Ý\›™[™ÕÚ]
+‹ÛØ]]‹ÝÚÙ[ˆŠJHÈ^Ú[™ÙPØ[ÊÊÎÈ[\™Y^Ú[™ÙJ
+NÈ™]\›ˆ^Ú[™ÙT™\Ý[ÈB‚BBBZYˆ
+™\]Y\Ý\›™[™ÕÚ]
+‹Ý\Ù\œËÐYHŠJH™]\›ˆ™\ÜÛœÙKšœÛÛŠÈYˆ‹\Ù\›˜[YNˆ˜ÛÛ[YY]\Ù\ˆ‹ÛØ˜[Û˜[YNˆ[]˜]\Žˆ[JNÂ‚BBBZYˆ
+™\]Y\Ý\›™[™ÕÚ]
+‹ÝÚÙ[‹Ü™]›ÚÙHŠJH™]\›ˆ™]È™\ÜÛœÙJ[ÈÝ]\ÎˆŒJNÂ‚BBB\™]\›ˆ™]È™\ÜÛœÙJ[™^XÝY‹ÈÝ]\ÎˆJNÂ‚BB_HHNÂ‚BXÛÛœÝÝ\YH]ØZ]ÙX”™\]Y\Ý
+‹Ø\KÛYKÙ\ØÛÜ™Û[šÈ‹”ÔÕ‹Ù\ÜÚ[Û‹ßK\ØÛÜ™[ŠK]]Üš^˜][ÛˆH™]ÈT“
+
+]ØZ]œÛÛ[žOŠÝ\Y
+JK˜]]Üš^˜][Û•\›
+K›ÝÐÛÛÚÚYHHÝ\YšXY\œË™Ù]
+œÙ]XÛÛÚÚYHŠHKœÜ]
+ŽÈŠVÌNÂ‚BXÛÛœÝÛÛ›Û\ˆH™]ÈX›ÜÛÛ›Û\Š
+K™\]Y\ÝH™]È™\]Y\Ý
+Î‹ËÜ\ÝÛÜ™K\ÝØ]]Ù\ØÛÜ™ØØ[˜XÚÏØÛÙOXÛÙIœÝ]OIÙ[˜ÛÙUT’PÛÛ\Û™[
+]]Üš^˜][Û‹œÙX\˜Ú\˜[\Ë™Ù]
+œÝ]HŠHJ_Iš\ÜÏZÉLÐIL‘‰L‘™\ØÛÜ™˜ÛÛXÈXY\œÎˆÈÛÛÚÚYNˆ	ÜÙ\ÜÚ[Û‹˜ÛÛÚÚY_NÈ	Ù›ÝÐÛÛÚÚY_XKÚYÛ˜[ˆÛÛ›Û\‹œÚYÛ˜[JNÂ‚BXÛÛœÝÛÛ^HÈØZ][[
+›ÛZ\ÙNˆ›ÛZ\ÙO[šÛ›ÝÛŠHÈ^XÝ
+˜XÚÙÜ›Ý[™
+KÐ™S[
+
+NÈ˜XÚÙÜ›Ý[™H›ÛZ\ÙK[Š
+
+HOˆ[™Yš[™Y
+NÈHNÂ‚BXÛÛœÝ™\ÜÛœÙT›ÛZ\ÙHHÛÜšÙ\‹™™]Ú
+™\]Y\Ý\ØÛÜ™[ˆ\È[žKÛÛ^\È[žJNÂ‚BX]ØZ]^Ú[™ÙTÝ\YÂ‚BY^XÝ
+˜XÚÙÜ›Ý[™
+KÐ™U]J
+NÂ‚BXÛÛ›Û\‹˜X›Ü
+
+NÂ‚BYš[š\Ú^Ú[™ÙJ™\ÜÛœÙKšœÛÛŠÈXØÙ\Ü×ÝÚÙ[Žˆ[\Ü˜\žK]ÚÙ[ˆ‹ÚÙ[—Ý\Nˆ™X\™\ˆ‹ØÛÜNˆšY[YžHˆJJNÂ‚BX]ØZ]˜XÚÙÜ›Ý[™Â‚BY^XÝ
+
+]ØZ]™\ÜÛœÙT›ÛZ\ÙJKšXY\œË™Ù]
+›ØØ][ÛˆŠJKÐÛÛZ[Š™\ØÛÜ™[[šÏ[[šÙYŠNÂ‚BY^XÝ
+^Ú[™ÙPØ[ÊKÐ™JJNÂ‚BY^XÝ
+]ØZ]‹œ™\\™J”ÑSPÕH”“ÓH^\›˜[ÚY[]Y\ÈÒT‘HÛÛX›Ü˜]Ü—ÚYOÈS‘›ÝšY\IÙ\ØÛÜ™	ÈŠK˜š[™
+Y[X™\‹˜ÛÛX›Ü˜]Ü’Y
+K™š\œÝ
+
+JKÐ™U]J
+NÂ‚_JNÂ‚‚Z]
+šÙY\È]]ÛX]XÈ\ØÛÜ™Y[]H[™]Y]Üš]\È]ÛZXÈÚ[ˆH]Y][œÙ\˜Z[È‹\Þ[˜È
+
+HOˆÂ‚BXÛÛœÝY[X™\ˆH]ØZ]Ü™Y[X[
+‘\ØÛÜ™]Y]]ÛZXÚ]H‹˜ÛÛX›Ü˜]Üˆ‹™\ØÛÜ™X]Y]X]ÛZXÚ]HŠKÙ\ÜÚ[ÛˆH]ØZ]Ü™X]UÙX”Ù\ÜÚ[ÛŠY[X™\‹˜ÛÛX›Ü˜]Ü’Y
+NÂ‚BXÛÛœÝ\ØÛÜ™[ˆHÈ‹‹œ[[YQ[‹TÐÓÔ‘ÓÐUUÐÓQS•ÒQˆ˜ÛY[‹TÐÓÔ‘ÓÐUUÐÓQS•ÔÑPÔ‘UˆœÙXÜ™]‹TÐÓÔ‘ÓÐUUÐÐSPÒ×ÕT“ˆšÎ‹ËÜ\ÝÛÜ™K\ÝØ]]Ù\ØÛÜ™ØØ[˜XÚÈ‹‚BBY\ØÛÜ™Ø\NˆÈ\Þ[˜È™]Ú
+™\]Y\Ýˆ™\]Y\Ý
+HÂ‚BBBZYˆ
+™\]Y\Ý\›™[™ÕÚ]
+‹ÛØ]]‹ÝÚÙ[ˆŠJH™]\›ˆ™\ÜÛœÙKšœÛÛŠÈXØÙ\Ü×ÝÚÙ[ŽˆœÚÜ[]™Y‹ÚÙ[—Ý\Nˆ™X\™\ˆ‹ØÛÜNˆšY[YžHˆJNÂ‚BBBZYˆ
+™\]Y\Ý\›™[™ÕÚ]
+‹Ý\Ù\œËÐYHŠJH™]\›ˆ™\ÜÛœÙKšœÛÛŠÈYˆÍÍÍÍÍÍÍÍÍÍÍÍÍÍÍÍÍÈ‹\Ù\›˜[YNˆ˜]ÛZXË]\Ù\ˆ‹ÛØ˜[Û˜[YNˆ]ÛZXÈ\Ù\ˆ‹]˜]\Žˆ[JNÂ‚BBBZYˆ
+™\]Y\Ý\›™[™ÕÚ]
+‹ÝÚÙ[‹Ü™]›ÚÙHŠJH™]\›ˆ™]È™\ÜÛœÙJ[ÈÝ]\ÎˆŒJNÂ‚BBB\™]\›ˆ™]È™\ÜÛœÙJ[™^XÝY‹ÈÝ]\ÎˆJNÂ‚BB_HHNÂ‚BXÛÛœÝÝ\YH]ØZ]ÙX”™\]Y\Ý
+‹Ø\KÛYKÙ\ØÛÜ™Û[šÈ‹”ÔÕ‹Ù\ÜÚ[Û‹ßK\ØÛÜ™[ŠK]]H™]ÈT“
+
+]ØZ]œÛÛ[žOŠÝ\Y
+JK˜]]Üš^˜][Û•\›
+K›ÝÐÛÛÚÚYHHÝ\YšXY\œË™Ù]
+œÙ]XÛÛÚÚYHŠHKœÜ]
+ŽÈŠVÌK›ÝÒYH›ÝÐÛÛÚÚYK›X]Ú
+×œš×Ù\ØÛÜ™Ù›Ý×Ê×WJÊOKÊHVÌWNÂ‚BX]ØZ]‹œ™\\™JÔ‘PUH’QÑÑTˆ˜Z[Ù\ØÛÜ™Û[š×Ø]Y]‘Q“Ô‘HS”ÑT•ÓˆXØÛÝ[ÚY[]WØ]Y]ÒSˆ‘UË˜XÝ[ÛIÛ[šÙY	È‘QÒSˆÑSPÕRTÑJP“Ô•	Ý\Ý]Y]˜Z[\™IÊNÈS‘ŠKœ[Š
+NÂ‚BXÛÛœÝØ[˜XÚÈH]ØZ]ÛÜšÙ\‹™™]Ú
+™]È™\]Y\Ý
+šÎ‹ËÜ\ÝÛÜ™K\ÝØ]]Ù\ØÛÜ™ØØ[˜XÚÏØÛÙOX]Y]Y˜Z[\™IœÝ]OHˆ
+È[˜ÛÙUT’PÛÛ\Û™[
+]]œÙX\˜Ú\˜[\Ë™Ù]
+œÝ]HŠHJH
+È‰š\ÜÏZÉLÐIL‘‰L‘™\ØÛÜ™˜ÛÛH‹ÈXY\œÎˆÈÛÛÚÚYNˆÙ\ÜÚ[Û‹˜ÛÛÚÚYH
+ÈŽÈˆ
+È›ÝÐÛÛÚÚYHHJK\ØÛÜ™[ˆ\È[žJNÂ‚BY^XÝ
+Ø[˜XÚËšXY\œË™Ù]
+›ØØ][ÛˆŠJKÐÛÛZ[Š™\ØÛÜ™[[šÏY˜Z[YŠNÂ‚BY^XÝ
+]ØZ]‹œ™\\™J”ÑSPÕH”“ÓH^\›˜[ÚY[]Y\ÈÒT‘HÛÛX›Ü˜]Ü—ÚYOÈS‘›ÝšY\IÙ\ØÛÜ™	ÈŠK˜š[™
+Y[X™\‹˜ÛÛX›Ü˜]Ü’Y
+K™š\œÝ
+
+JKÐ™S[
+
+NÂ‚BY^XÝ
+]ØZ]‹œ™\\™J”ÑSPÕÓÕS•
+
+ŠHTÈÛÝ[”“ÓHXØÛÝ[ÚY[]WØ]Y]ÒT‘HÛÛX›Ü˜]Ü—ÚYOÈS‘›ÝšY\IÙ\ØÛÜ™	ÈS‘XÝ[ÛIÛ[šÙY	ÈŠK˜š[™
+Y[X™\‹˜ÛÛX›Ü˜]Ü’Y
+K™š\œÝ[žOŠ
+JKÑ\]X[
+ÈÛÝ[ˆJNÂ‚BY^XÝ
+]ØZ]‹œ™\\™J”ÑSPÕÝYÙK^\›˜[Ý\Ù\—ÚY”“ÓH\ØÛÜ™Û[š×Ù›ÝÜÈÒT‘H›Ý×ÚYOÈŠK˜š[™
+›ÝÒY
+K™š\œÝ[žOŠ
+JKÑ\]X[
+ÈÝYÙNˆ˜Ø[˜Ù[Y‹^\›˜[Ý\Ù\—ÚYˆ[JNÂ‚BX]ØZ]‹œ™\\™J‘“Ô’QÑÑTˆ˜Z[Ù\ØÛÜ™Û[š×Ø]Y]ŠKœ[Š
+NÂ‚_JNÂ‚‚Z]
+™Ù\È›Ý[šÈÚ[ˆ\ØÛÜ™ÚÙ[ˆ™]›ØØ][Ûˆ˜Z[È‹\Þ[˜È
+
+HOˆÂ‚BXÛÛœÝY[X™\ˆH]ØZ]Ü™Y[X[
+‘\ØÛÜ™™]›ÚÙH˜Z[\™H‹˜ÛÛX›Ü˜]Üˆ‹™\ØÛÜ™\™]›ÚÙKY˜Z[\™HŠKÙ\ÜÚ[ÛˆH]ØZ]Ü™X]UÙX”Ù\ÜÚ[ÛŠY[X™\‹˜ÛÛX›Ü˜]Ü’Y
+NÂ‚BXÛÛœÝ\ØÛÜ™[ˆHÈ‹‹œ[[YQ[‹TÐÓÔ‘ÓÐUUÐÓQS•ÒQˆ˜ÛY[‹TÐÓÔ‘ÓÐUUÐÓQS•ÔÑPÔ‘UˆœÙXÜ™]‹TÐÓÔ‘ÓÐUUÐÐSPÒ×ÕT“ˆšÎ‹ËÜ\ÝÛÜ™K\ÝØ]]Ù\ØÛÜ™ØØ[˜XÚÈ‹‚BBY\ØÛÜ™Ø\NˆÈ\Þ[˜È™]Ú
+™\]Y\Ýˆ™\]Y\Ý
+HÂ‚BBBZYˆ
+™\]Y\Ý\›™[™ÕÚ]
+‹ÛØ]]‹ÝÚÙ[ˆŠJH™]\›ˆ™\ÜÛœÙKšœÛÛŠÈXØÙ\Ü×ÝÚÙ[ŽˆœÚÜ[]™Y‹ÚÙ[—Ý\Nˆ™X\™\ˆ‹ØÛÜNˆšY[YžHˆJNÂ‚BBBZYˆ
+™\]Y\Ý\›™[™ÕÚ]
+‹Ý\Ù\œËÐYHŠJH™]\›ˆ™\ÜÛœÙKšœÛÛŠÈYˆÍÍÍÍÍÍÍÍÍÍÍÍÍÍÍÍÎ‹\Ù\›˜[YNˆœ™]›ÚÙKY˜Z[\™H‹ÛØ˜[Û˜[YNˆ[]˜]\Žˆ[JNÂ‚BBBZYˆ
+™\]Y\Ý\›™[™ÕÚ]
+‹ÝÚÙ[‹Ü™]›ÚÙHŠJH™]\›ˆ™]È™\ÜÛœÙJœ™Z™XÝY‹ÈÝ]\ÎˆLJNÂ‚BBB\™]\›ˆ™]È™\ÜÛœÙJ[™^XÝY‹ÈÝ]\ÎˆJNÂ‚BB_HHNÂ‚BXÛÛœÝÝ\YH]ØZ]ÙX”™\]Y\Ý
+‹Ø\KÛYKÙ\ØÛÜ™Û[šÈ‹”ÔÕ‹Ù\ÜÚ[Û‹ßK\ØÛÜ™[ŠK]]H™]ÈT“
+
+]ØZ]œÛÛ[žOŠÝ\Y
+JK˜]]Üš^˜][Û•\›
+K›ÝÐÛÛÚÚYHHÝ\YšXY\œË™Ù]
+œÙ]XÛÛÚÚYHŠHKœÜ]
+ŽÈŠVÌK›ÝÒYH›ÝÐÛÛÚÚYK›X]Ú
+×œš×Ù\ØÛÜ™Ù›Ý×Ê×WJÊOKÊHVÌWNÂ‚BXÛÛœÝØ[˜XÚÈH]ØZ]ÛÜšÙ\‹™™]Ú
+™]È™\]Y\Ý
+Î‹ËÜ\ÝÛÜ™K\ÝØ]]Ù\ØÛÜ™ØØ[˜XÚÏØÛÙO\™]›ÚÙKY˜Z[\™IœÝ]OIÙ[˜ÛÙUT’PÛÛ\Û™[
+]]œÙX\˜Ú\˜[\Ë™Ù]
+œÝ]HŠHJ_Iš\ÜÏZÉLÐIL‘‰L‘™\ØÛÜ™˜ÛÛXÈXY\œÎˆÈÛÛÚÚYNˆ	ÜÙ\ÜÚ[Û‹˜ÛÛÚÚY_NÈ	Ù›ÝÐÛÛÚÚY_XHJK\ØÛÜ™[ˆ\È[žJNÂ‚BY^XÝ
+Ø[˜XÚËšXY\œË™Ù]
+›ØØ][ÛˆŠJKÐÛÛZ[Š™\ØÛÜ™[[šÏY˜Z[YŠNÂ‚BY^XÝ
+]ØZ]‹œ™\\™J”ÑSPÕH”“ÓH^\›˜[ÚY[]Y\ÈÒT‘HÛÛX›Ü˜]Ü—ÚYOÈS‘›ÝšY\IÙ\ØÛÜ™	ÈŠK˜š[™
+Y[X™\‹˜ÛÛX›Ü˜]Ü’Y
+K™š\œÝ
+
+JKÐ™S[
+
+NÂ‚BY^XÝ
+]ØZ]‹œ™\\™J”ÑSPÕÝYÙH”“ÓH\ØÛÜ™Û[š×Ù›ÝÜÈÒT‘H›Ý×ÚYOÈŠK˜š[™
+›ÝÒY
+K™š\œÝ[žOŠ
+JKÑ\]X[
+ÈÝYÙNˆ˜Ø[˜Ù[YˆJNÂ‚_JNÂ‚‚Z]
+šÙY\ÈYØXÞHÛÛ™š\›X][ÛœÈ™XY[Û›H[™[ÝÜÈZ\ˆØY™H™\Ý\‹\Þ[˜È
+
+HOˆÂ‚BXÛÛœÝY[X™\ˆH]ØZ]Ü™Y[X[
+‘\ØÛÜ™YØXÞH›ÝÈ‹˜ÛÛX›Ü˜]Üˆ‹™\ØÛÜ™[YØXÞKY›ÝÈŠKÙ\ÜÚ[ÛˆH]ØZ]Ü™X]UÙX”Ù\ÜÚ[ÛŠY[X™\‹˜ÛÛX›Ü˜]Ü’Y
+NÂ‚BXÛÛœÝ›ÝÒYHÜž\Ëœ˜[™ÛUURQ
+
+Kœ™\XÙP[
+‹H‹ˆŠKÝ]HHÜž\Ëœ˜[™ÛUURQ
+
+Kœ™\XÙP[
+‹H‹ˆŠH
+ÈÜž\Ëœ˜[™ÛUURQ
+
+Kœ™\XÙP[
+‹H‹ˆŠKYÙ\ÝH™]ÈZ[\œ˜^J]ØZ]Üž\ËœÝXK™YÙ\Ý
+”ÒKLMˆ‹™]È^[˜ÛÙ\Š
+K™[˜ÛÙJÝ]JJJKÝ]R\ÚHË‹‹™YÙ\ÝK›X\
+˜[YHOˆ˜[YKÔÝš[™ÊMŠKœYÝ\
+‹ŒŠJKš›Ú[ŠˆŠKÙ\ÜÚ[Û•˜[YHHÙ\ÜÚ[Û‹˜ÛÛÚÚYK›X]Ú
+Üš×ÜÙ\ÜÚ[ÛJ×Ž×JÊKÊHVÌWKÙ\ÜÚ[Û‘YÙ\ÝH™]ÈZ[\œ˜^J]ØZ]Üž\ËœÝXK™YÙ\Ý
+”ÒKLMˆ‹™]È^[˜ÛÙ\Š
+K™[˜ÛÙJÙ\ÜÚ[Û•˜[YJJJKÙ\ÜÚ[Û’\ÚHË‹‹œÙ\ÜÚ[Û‘YÙ\ÝK›X\
+˜[YHOˆ˜[YKÔÝš[™ÊMŠKœYÝ\
+‹ŒŠJKš›Ú[ŠˆŠNÂ‚BX]ØZ]‹œ™\\™J’S”ÑT•S•È\ØÛÜ™Û[š×Ù›ÝÜÊÝ]WÚ\Ú›Ý×ÚYÝYÙKÛÛX›Ü˜]Ü—ÚYÙ\ÜÚ[Û—Ú\ÚÜšYÚ[‹ÛÙWÝ™\šYšY\‹^\›˜[Ý\Ù\—ÚY\Ù\›˜[YK\Ü^WÛ˜[YK]˜]\—Ú\Ú^\™\×Ø]Ü™X]YØ]
+HSQTÈ
+ËË	ØÛÛ™š\›IËËËË•SË	ÛYØXÞK]\Ù\‰Ë	ÓYØXÞH\Ù\‰Ë•S[š^\ØÚ
+
+JÍŒ[š^\ØÚ
+
+JHŠB‚BBK˜š[™
+Ý]R\Ú›ÝÒYY[X™\‹˜ÛÛX›Ü˜]Ü’YÙ\ÜÚ[Û’\ÚšÎ‹ËÜ\ÝÛÜ™K\Ý‹ÍÍÍÍÍÍÍÍÍÍÍÍÍÍÍÍÎHŠKœ[Š
+NÂ‚BXÛÛœÝÝÛ™\”Ù\ÜÚ[ÛˆHÈ‹‹œÙ\ÜÚ[Û‹ÛÛÚÚYNˆ	ÜÙ\ÜÚ[Û‹˜ÛÛÚÚY_NÈš×Ù\ØÛÜ™Ù›Ý×ÉÙ›ÝÒYOIÜÝ]_XNÂ‚BXÛÛœÝ™Y›Ü™HH]ØZ]‹œ™\\™J”ÑSPÕÝYÙK^\›˜[Ý\Ù\—ÚY\Ù\›˜[YH”“ÓH\ØÛÜ™Û[š×Ù›ÝÜÈÒT‘H›Ý×ÚYOÈŠK˜š[™
+›ÝÒY
+K™š\œÝ[žOŠ
+NÂ‚BXÛÛœÝYØXÞT™XYH]ØZ]œÛÛ[žOŠ]ØZ]ÙX”™\]Y\Ý
+‹Ø\KÛYH‹‘ÑU‹ÝÛ™\”Ù\ÜÚ[Û‹[™Yš[™Y[[YQ[ŠJNÂ‚BY^XÝ
+YØXÞT™XY™\ØÛÜ™XØÛÝ[
+KÐ™S[
+
+NÂ‚BY^XÝ
+YØXÞT™XY
+KÓX]ÚØš™XÝ
+È\ØÛÜ™[šÐ\ÞNˆYK\ØÛÜ™[šÔ™XÛÝ™\žT™\]Z\™YˆYK\ØÛÜ™[šÔ›ØÙ\ÜÚ[™Îˆ[JNÂ‚BY^XÝ
+YØXÞT™XY
+K››ÝÒ]™T›Ü\J™\ØÛÜ™[šÔ[™[™ÈŠNÂ‚BY^XÝ
+]ØZ]‹œ™\\™J”ÑSPÕÝYÙK^\›˜[Ý\Ù\—ÚY\Ù\›˜[YH”“ÓH\ØÛÜ™Û[š×Ù›ÝÜÈÒT‘H›Ý×ÚYOÈŠK˜š[™
+›ÝÒY
+K™š\œÝ[žOŠ
+JKÑ\]X[
+™Y›Ü™JNÂ‚BY^XÝ
+]ØZ]‹œ™\\™J”ÑSPÕÓÕS•
+
+ŠHTÈÛÝ[”“ÓHXØÛÝ[ÚY[]WØ]Y]ÒT‘HÛÛX›Ü˜]Ü—ÚYOÈS‘›ÝšY\IÙ\ØÛÜ™	ÈŠK˜š[™
+Y[X™\‹˜ÛÛX›Ü˜]Ü’Y
+K™š\œÝ[žOŠ
+JKÑ\]X[
+ÈÛÝ[ˆJNÂ‚BXÛÛœÝÛÛ™šYÝ\™YHÈ‹‹œ[[YQ[‹TÐÓÔ‘ÓÐUUÐÓQS•ÒQˆ˜ÛY[‹TÐÓÔ‘ÓÐUUÐÓQS•ÔÑPÔ‘UˆœÙXÜ™]‹TÐÓÔ‘ÓÐUUÐÐSPÒ×ÕT“ˆšÎ‹ËÜ\ÝÛÜ™K\ÝØ]]Ù\ØÛÜ™ØØ[˜XÚÈˆNÂ‚BXÛÛœÝ™\Ý\YH]ØZ]ÙX”™\]Y\Ý
+‹Ø\KÛYKÙ\ØÛÜ™Û[šÈ‹”ÔÕ‹ÝÛ™\”Ù\ÜÚ[Û‹È™\Ý\ˆYHKÛÛ™šYÝ\™Y
+NÂ‚BY^XÝ
+™\Ý\YœÝ]\ÊKÐ™JŒ
+NÂ‚BXÛÛœÝ™\Ý\Y›ÝÒYHË‹‹œ™\Ý\YšXY\œË™Ù]
+œÙ]XÛÛÚÚYHŠHK›X]Ú[
+Üš×Ù\ØÛÜ™Ù›Ý×Ê×WJÊOKÙÊWK˜]
+LJHVÌWNÂ‚BY^XÝ
+™\Ý\Y›ÝÒY
+K››ÝÐ™J›ÝÒY
+NÂ‚BY^XÝ
+]ØZ]‹œ™\\™J”ÑSPÕÝYÙK^\›˜[Ý\Ù\—ÚY\Ù\›˜[YH”“ÓH\ØÛÜ™Û[š×Ù›ÝÜÈÒT‘H›Ý×ÚYOÈŠK˜š[™
+›ÝÒY
+K™š\œÝ[žOŠ
+JKÑ\]X[
+ÈÝYÙNˆ˜Ø[˜Ù[Y‹^\›˜[Ý\Ù\—ÚYˆ[\Ù\›˜[YNˆ[JNÂ‚BY^XÝ
+]ØZ]‹œ™\\™J”ÑSPÕÝYÙK^\›˜[Ý\Ù\—ÚY\Ù\›˜[YK\Ü^WÛ˜[YH”“ÓH\ØÛÜ™Û[š×Ù›ÝÜÈÒT‘H›Ý×ÚYOÈŠK˜š[™
+™\Ý\Y›ÝÒY
+K™š\œÝ[žOŠ
+JKÓX]ÚØš™XÝ
+ÈÝYÙNˆ˜]]Üš^™H‹^\›˜[Ý\Ù\—ÚYˆ[\Ù\›˜[YNˆ[\Ü^WÛ˜[YNˆ[JNÂ‚BY^XÝ
+]ØZ]‹œ™\\™J”ÑSPÕÓÕS•
+
+ŠHTÈÛÝ[”“ÓHXØÛÝ[ÚY[]WØ]Y]ÒT‘HÛÛX›Ü˜]Ü—ÚYOÈS‘›ÝšY\IÙ\ØÛÜ™	ÈŠK˜š[™
+Y[X™\‹˜ÛÛX›Ü˜]Ü’Y
+K™š\œÝ[žOŠ
+JKÑ\]X[
+ÈÛÝ[ˆJNÂ‚_JNÂ‚‚Z]
+œ™Z™XÝÈ\ØÛÜ™[šÚ[™ÈÚ]Ý]H˜[YÙXˆÙ\ÜÚ[Û‹Ø[YK[ÜšYÚ[ˆÔÔ‘‹ÜˆÛÛ\]HÐ]]ÛÛ™šYÝ\˜][Ûˆ‹\Þ[˜È
+
+HOˆÂ‚BXÛÛœÝY[X™\ˆH]ØZ]Ü™Y[X[
+‘\ØÛÜ™[šÈ›ÝXÝ[ÛœÈ‹˜ÛÛX›Ü˜]Üˆ‹™\ØÛÜ™[[šË\›ÝXÝ[ÛœÈŠNÂ‚BXÛÛœÝÙ\ÜÚ[ÛˆH]ØZ]Ü™X]UÙX”Ù\ÜÚ[ÛŠY[X™\‹˜ÛÛX›Ü˜]Ü’Y
+KÛÛ™šYÝ\™YHÈ‹‹œ[[YQ[‹TÐÓÔ‘ÓÐUUÐÓQS•ÒQˆ˜ÛY[‹TÐÓÔ‘ÓÐUUÐÓQS•ÔÑPÔ‘UˆœÙXÜ™]‹TÐÓÔ‘ÓÐUUÐÐSPÒ×ÕT“ˆšÎ‹ËÜ\ÝÛÜ™K\ÝØ]]Ù\ØÛÜ™ØØ[˜XÚÈˆNÂ‚BXÛÛœÝ[›Ûž[[Ý\ÈH]ØZ]ÛÜšÙ\‹™™]Ú
+™]È™\]Y\Ý
+šÎ‹ËÜ\ÝÛÜ™K\ÝØ\KÛYKÙ\ØÛÜ™Û[šÈ‹ÈY]Ùˆ”ÔÕ‹XY\œÎˆÈÜšYÚ[ŽˆšÎ‹ËÜ\ÝÛÜ™K\Ý‹˜ÛÛ[]\HŽˆ˜\XØ][Û‹ÚœÛÛˆˆK›ÙNˆžßHˆJKÛÛ™šYÝ\™Y\È[žJNÂ‚BY^XÝ
+[›Ûž[[Ý\ËœÝ]\ÊKÐ™JJNÂ‚BXÛÛœÝ˜YÜÜ™ˆH]ØZ]ÛÜšÙ\‹™™]Ú
+™]È™\]Y\Ý
+šÎ‹ËÜ\ÝÛÜ™K\ÝØ\KÛYKÙ\ØÛÜ™Û[šÈ‹ÈY]Ùˆ”ÔÕ‹XY\œÎˆÈÛÛÚÚYNˆÙ\ÜÚ[Û‹˜ÛÛÚÚYKÜšYÚ[ŽˆšÎ‹ËÜ\ÝÛÜ™K\Ý‹˜ÛÛ[]\HŽˆ˜\XØ][Û‹ÚœÛÛˆ‹žXÜÜ™‹]ÚÙ[ˆŽˆÜ›Û™ÈˆK›ÙNˆžßHˆJKÛÛ™šYÝ\™Y\È[žJNÂ‚BY^XÝ
+˜YÜÜ™‹œÝ]\ÊKÐ™JÊNÂ‚BXÛÛœÝ˜YÜšYÚ[ˆH]ØZ]ÛÜšÙ\‹™™]Ú
+™]È™\]Y\Ý
+šÎ‹ËÜ\ÝÛÜ™K\ÝØ\KÛYKÙ\ØÛÜ™Û[šÈ‹ÈY]Ùˆ”ÔÕ‹XY\œÎˆÈÛÛÚÚYNˆÙ\ÜÚ[Û‹˜ÛÛÚÚYKÜšYÚ[ŽˆšÎ‹ËØ]XÚÙ\‹\Ý‹˜ÛÛ[]\HŽˆ˜\XØ][Û‹ÚœÛÛˆ‹žXÜÜ™‹]ÚÙ[ˆŽˆÙ\ÜÚ[Û‹˜ÜÜ™ˆK›ÙNˆžßHˆJKÛÛ™šYÝ\™Y\È[žJNÂ‚BY^XÝ
+˜YÜšYÚ[‹œÝ]\ÊKÐ™JÊNÂ‚BXÛÛœÝ[˜ÛÛ™šYÝ\™YH]ØZ]ÙX”™\]Y\Ý
+‹Ø\KÛYKÙ\ØÛÜ™Û[šÈ‹”ÔÕ‹Ù\ÜÚ[Û‹ßKÈ‹‹œ[[YQ[‹TÐÓÔ‘ÓÐUUÐÓQS•ÒQˆ˜ÛY[ˆJNÂ‚BY^XÝ
+[˜ÛÛ™šYÝ\™YœÝ]\ÊKÐ™JLÊNÂ‚BY^XÝ
+
+]ØZ]œÛÛ[žOŠ]ØZ]ÙX”™\]Y\Ý
+‹Ø\KÛYH‹‘ÑU‹Ù\ÜÚ[Û‹[™Yš[™Y[[YQ[ŠJJK™\ØÛÜ™[šÐ]˜Z[X›JKÐ™J˜[ÙJNÂ‚BY^XÝ
+]ØZ]‹œ™\\™J”ÑSPÕH”“ÓH\ØÛÜ™Û[š×Ù›ÝÜÈÒT‘HÛÛX›Ü˜]Ü—ÚYOÈŠK˜š[™
+Y[X™\‹˜ÛÛX›Ü˜]Ü’Y
+K™š\œÝ
+
+JKÐ™S[
+
+NÂ‚_JNÂ‚‚Z]
+œ™\Ù\™\ÈH˜[Y›ÝÈÛÛÚÚYHÚ[ˆ[ˆÐ]]Ø[˜XÚÈ\È™\X]Y\š[™È^Ú[™ÙHÜˆÛÛ™š\›X][Ûˆ‹\Þ[˜È
+
+HOˆÂ‚BXÛÛœÝY[X™\ˆH]ØZ]Ü™Y[X[
+‘\ØÛÜ™™\X]YØ[˜XÚÈ‹˜ÛÛX›Ü˜]Üˆ‹™\ØÛÜ™\™\X]YXØ[˜XÚÈŠKÙ\ÜÚ[ÛˆH]ØZ]Ü™X]UÙX”Ù\ÜÚ[ÛŠY[X™\‹˜ÛÛX›Ü˜]Ü’Y
+NÂ‚B[][\“ÛÚÝ\Nˆ
+
+HOˆ›ÚYš[š\ÚÛÚÝ\Nˆ
+™\ÜÛœÙNˆ™\ÜÛœÙJHOˆ›ÚY^Ú[™ÙPØ[ÈHÂ‚BXÛÛœÝÛÚÝ\Ý\YH™]È›ÛZ\ÙO›ÚYŠ™\ÛÛ™HOˆÈ[\“ÛÚÝ\H™\ÛÛ™NÈJKÛÚÝ\H™]È›ÛZ\ÙO™\ÜÛœÙOŠ™\ÛÛ™HOˆÈš[š\ÚÛÚÝ\H™\ÛÛ™NÈJNÂ‚BXÛÛœÝ\ØÛÜ™[ˆHÈ‹‹œ[[YQ[‹TÐÓÔ‘ÓÐUUÐÓQS•ÒQˆ˜ÛY[‹TÐÓÔ‘ÓÐUUÐÓQS•ÔÑPÔ‘UˆœÙXÜ™]‹TÐÓÔ‘ÓÐUUÐÐSPÒ×ÕT“ˆšÎ‹ËÜ\ÝÛÜ™K\ÝØ]]Ù\ØÛÜ™ØØ[˜XÚÈ‹‚BBY\ØÛÜ™Ø\NˆÈ\Þ[˜È™]Ú
+™\]Y\Ýˆ™\]Y\Ý
+HÂ‚BBBZYˆ
+™\]Y\Ý\›™[™ÕÚ]
+‹ÛØ]]‹ÝÚÙ[ˆŠJHÈ^Ú[™ÙPØ[ÊÊÎÈ™]\›ˆ™\ÜÛœÙKšœÛÛŠÈXØÙ\Ü×ÝÚÙ[ŽˆœÚÜ[]™Y‹ÚÙ[—Ý\Nˆ™X\™\ˆ‹ØÛÜNˆšY[YžHˆJNÈB‚BBBZYˆ
+™\]Y\Ý\›™[™ÕÚ]
+‹Ý\Ù\œËÐYHŠJHÈ[\“ÛÚÝ\
+
+NÈ™]\›ˆÛÚÝ\ÈB‚BBBZYˆ
+™\]Y\Ý\›™[™ÕÚ]
+‹ÝÚÙ[‹Ü™]›ÚÙHŠJH™]\›ˆ™]È™\ÜÛœÙJ[ÈÝ]\ÎˆŒJNÂ‚BBB\™]\›ˆ™]È™\ÜÛœÙJ[™^XÝY‹ÈÝ]\ÎˆJNÂ‚BB_HHNÂ‚BXÛÛœÝÝ\YH]ØZ]ÙX”™\]Y\Ý
+‹Ø\KÛYKÙ\ØÛÜ™Û[šÈ‹”ÔÕ‹Ù\ÜÚ[Û‹ßK\ØÛÜ™[ŠK]]Üš^™HH™]ÈT“
+
+]ØZ]œÛÛ[žOŠÝ\Y
+JK˜]]Üš^˜][Û•\›
+NÂ‚BXÛÛœÝÝ]HH]]Üš^™KœÙX\˜Ú\˜[\Ë™Ù]
+œÝ]HŠHK›ÝÐÛÛÚÚYHH\ØÛÜ™›ÝÔÙ]ÛÛÚÚYJÝ\Y
+K›ÝÒYH›ÝÐÛÛÚÚYK›X]Ú
+×œš×Ù\ØÛÜ™Ù›Ý×Ê×WJÊOKÊHVÌWNÂ‚BXÛÛœÝØ[˜XÚÔ™\]Y\ÝH
+
+HOˆ™]È™\]Y\Ý
+Î‹ËÜ\ÝÛÜ™K\ÝØ]]Ù\ØÛÜ™ØØ[˜XÚÏØÛÙO\Ø[YKXÛÙIœÝ]OIÙ[˜ÛÙUT’PÛÛ\Û™[
+Ý]J_Iš\ÜÏZÉLÐIL‘‰L‘™\ØÛÜ™˜ÛÛXÈXY\œÎˆÈÛÛÚÚYNˆ	ÜÙ\ÜÚ[Û‹˜ÛÛÚÚY_NÈ	Ù›ÝÐÛÛÚÚY_XHJNÂ‚BXÛÛœÝš\œÝØ[˜XÚÈHÛÜšÙ\‹™™]Ú
+Ø[˜XÚÔ™\]Y\Ý
+
+K\ØÛÜ™[ˆ\È[žJNÂ‚BX]ØZ]ÛÚÝ\Ý\YÂ‚BY^XÝ
+]ØZ]‹œ™\\™J”ÑSPÕÝYÙH”“ÓH\ØÛÜ™Û[š×Ù›ÝÜÈÒT‘H›Ý×ÚYOÈŠK˜š[™
+›ÝÒY
+K™š\œÝ[žOŠ
+JKÑ\]X[
+ÈÝYÙNˆ™^Ú[™Ú[™ÈˆJNÂ‚BXÛÛœÝ\XØ]UÚ[Q^Ú[™Ú[™ÈH]ØZ]ÛÜšÙ\‹™™]Ú
+Ø[˜XÚÔ™\]Y\Ý
+
+K\ØÛÜ™[ˆ\È[žJNÂ‚BY^XÝ
+\XØ]UÚ[Q^Ú[™Ú[™ËœÝ]\ÊKÐ™JÌÊNÂ‚BY^XÝ
+\XØ]UÚ[Q^Ú[™Ú[™ËšXY\œË™Ù]
+›ØØ][ÛˆŠJKÐÛÛZ[Š\ØÛÜ™[[šÏ\›ØÙ\ÜÚ[™Ø
+NÂ‚BY^XÝ
+\XØ]UÚ[Q^Ú[™Ú[™ËšXY\œË™Ù]
+›ØØ][ÛˆŠJKÐÛÛZ[Š\ØÛÜ™Y›ÝÏIÙ›ÝÒYX
+NÂ‚BY^XÝ
+\XØ]UÚ[Q^Ú[™Ú[™ËšXY\œË™Ù]
+œÙ]XÛÛÚÚYHŠJKÐ™S[
+
+NÂ‚BY^XÝ
+^Ú[™ÙPØ[ÊKÐ™JJNÂ‚BXÛÛœÝ^Ú[™Ú[™ÔÙ\ÜÚ[ÛˆHÈ‹‹œÙ\ÜÚ[Û‹ÛÛÚÚYNˆ	ÜÙ\ÜÚ[Û‹˜ÛÛÚÚY_NÈ	Ù›ÝÐÛÛÚÚY_XNÂ‚BXÛÛœÝ[”›ÙÜ™\ÜÈH]ØZ]œÛÛ[žOŠ]ØZ]ÙX”™\]Y\Ý
+Ø\KÛYOÙ\ØÛÜ™›ÝÏIÙ›ÝÒYX‘ÑU‹^Ú[™Ú[™ÔÙ\ÜÚ[Û‹[™Yš[™Y\ØÛÜ™[ŠJNÂ‚BY^XÝ
+[”›ÙÜ™\ÜÊK››ÝÒ]™T›Ü\J™\ØÛÜ™[šÔ[™[™ÈŠNÂ‚BY^XÝ
+[”›ÙÜ™\ÜË™\ØÛÜ™[šÔ›ØÙ\ÜÚ[™ÊKÑ\]X[
+È›ÝÒYÝYÙNˆ™^Ú[™Ú[™ÈˆJNÂ‚BYš[š\ÚÛÚÝ\
+™\ÜÛœÙKšœÛÛŠÈYˆˆ‹\Ù\›˜[YNˆ˜ÛÛ™š\›YY]\Ù\ˆ‹ÛØ˜[Û˜[YNˆÛÛ™š\›YY\Ù\ˆ‹]˜]\Žˆ[JJNÂ‚BXÛÛœÝÛÛ\]YH]ØZ]š\œÝØ[˜XÚÎÂ‚BY^XÝ
+ÛÛ\]YšXY\œË™Ù]
+›ØØ][ÛˆŠJKÐÛÛZ[Š™\ØÛÜ™[[šÏ[[šÙYŠNÂ‚BY^XÝ
+]ØZ]‹œ™\\™J”ÑSPÕÝYÙH”“ÓH\ØÛÜ™Û[š×Ù›ÝÜÈÒT‘H›Ý×ÚYOÈŠK˜š[™
+›ÝÒY
+K™š\œÝ[žOŠ
+JKÐ™S[
+
+NÂ‚BXÛÛœÝ™XÛÝ™\™YY\ÛÛ\][ÛˆH]ØZ]œÛÛ[žOŠ]ØZ]ÙX”™\]Y\Ý
+‹Ø\KÛYH‹‘ÑU‹^Ú[™Ú[™ÔÙ\ÜÚ[Û‹[™Yš[™Y\ØÛÜ™[ŠJNÂ‚BY^XÝ
+™XÛÝ™\™YY\ÛÛ\][Û‹™\ØÛÜ™XØÛÝ[
+KÓX]ÚØš™XÝ
+È\Ù\›˜[YNˆ˜ÛÛ™š\›YY]\Ù\ˆ‹\Ü^S˜[YNˆÛÛ™š\›YY\Ù\ˆˆJNÂ‚BY^XÝ
+™XÛÝ™\™YY\ÛÛ\][Û‹™\ØÛÜ™[šÔ›ØÙ\ÜÚ[™ÊKÐ™S[
+
+NÂ‚BXÛÛœÝ\XØ]PY\ÛÛ\][ÛˆH]ØZ]ÛÜšÙ\‹™™]Ú
+Ø[˜XÚÔ™\]Y\Ý
+
+K\ØÛÜ™[ˆ\È[žJNÂ‚BY^XÝ
+\XØ]PY\ÛÛ\][Û‹œÝ]\ÊKÐ™JÌÊNÂ‚BY^XÝ
+\XØ]PY\ÛÛ\][Û‹šXY\œË™Ù]
+›ØØ][ÛˆŠJKÐÛÛZ[Š™\ØÛÜ™[[šÏ[[šÙYŠNÂ‚BY^XÝ
+^Ú[™ÙPØ[ÊKÐ™JJNÂ‚BY^XÝ
+]ØZ]‹œ™\\™J”ÑSPÕ^\›˜[Ý\Ù\—ÚYTÈY”“ÓH^\›˜[ÚY[]Y\ÈÒT‘HÛÛX›Ü˜]Ü—ÚYOÈS‘›ÝšY\IÙ\ØÛÜ™	ÈŠK˜š[™
+Y[X™\‹˜ÛÛX›Ü˜]Ü’Y
+K™š\œÝ[žOŠ
+JKÑ\]X[
+ÈYˆˆˆJNÂ‚_JNÂ‚‚Z]
+œ™\ÜÈ[šÙYÈHØ[˜XÚÈ]ÜÙ\ÈHÛZ[H˜XÙHY\ˆHÚ[›š[™ÈØ[˜XÚÈÛÛœÝ[Y\È]È›ÝÈ‹\Þ[˜È
+
+HOˆÂ‚BXÛÛœÝY[X™\ˆH]ØZ]Ü™Y[X[
+‘\ØÛÜ™Ø[˜XÚÈÛZ[H˜XÙH‹˜ÛÛX›Ü˜]Üˆ‹™\ØÛÜ™XØ[˜XÚËXÛZ[K\˜XÙHŠKÙ\ÜÚ[ÛˆH]ØZ]Ü™X]UÙX”Ù\ÜÚ[ÛŠY[X™\‹˜ÛÛX›Ü˜]Ü’Y
+NÂ‚BXÛÛœÝ^\›˜[YHLÍLÍLÍLÍLÍLÍLÍLÍLÈŽÈ]^Ú[™ÙPØ[ÈHØ[™Y]T™XYÈH™[X\ÙP›Ý™XYÈNˆ
+
+HOˆ›ÚY™[X\ÙTÙXÛÛ™Ø[˜XÚÈNˆ
+
+HOˆ›ÚYÂ‚BXÛÛœÝ›ÝØ[™Y]T™XYÈH™]È›ÛZ\ÙO›ÚYŠ™\ÛÛ™HOˆÈ™[X\ÙP›Ý™XYÈH™\ÛÛ™NÈJKÙXÛÛ™Ø[˜XÚÑØ]HH™]È›ÛZ\ÙO›ÚYŠ™\ÛÛ™HOˆÈ™[X\ÙTÙXÛÛ™Ø[˜XÚÈH™\ÛÛ™NÈJNÂ‚BXÛÛœÝ\ØÛÜ™[ˆHÈ‹‹œ[[YQ[‹TÐÓÔ‘ÓÐUUÐÓQS•ÒQˆ˜ÛY[‹TÐÓÔ‘ÓÐUUÐÓQS•ÔÑPÔ‘UˆœÙXÜ™]‹TÐÓÔ‘ÓÐUUÐÐSPÒ×ÕT“ˆšÎ‹ËÜ\ÝÛÜ™K\ÝØ]]Ù\ØÛÜ™ØØ[˜XÚÈ‹‚BBY\ØÛÜ™Ø\NˆÈ\Þ[˜È™]Ú
+™\]Y\Ýˆ™\]Y\Ý
+HÂ‚BBBZYˆ
+™\]Y\Ý\›™[™ÕÚ]
+‹ÛØ]]‹ÝÚÙ[ˆŠJHÈ^Ú[™ÙPØ[ÊÊÎÈ™]\›ˆ™\ÜÛœÙKšœÛÛŠÈXØÙ\Ü×ÝÚÙ[ŽˆœÚÜ[]™Y‹ÚÙ[—Ý\Nˆ™X\™\ˆ‹ØÛÜNˆšY[YžHˆJNÈB‚BBBZYˆ
+™\]Y\Ý\›™[™ÕÚ]
+‹Ý\Ù\œËÐYHŠJH™]\›ˆ™\ÜÛœÙKšœÛÛŠÈYˆ^\›˜[Y\Ù\›˜[YNˆœ˜XÙK]\Ù\ˆ‹ÛØ˜[Û˜[YNˆ”˜XÙH\Ù\ˆ‹]˜]\Žˆ[JNÂ‚BBBZYˆ
+™\]Y\Ý\›™[™ÕÚ]
+‹ÝÚÙ[‹Ü™]›ÚÙHŠJH™]\›ˆ™]È™\ÜÛœÙJ[ÈÝ]\ÎˆŒJNÂ‚BBB\™]\›ˆ™]È™\ÜÛœÙJ[™^XÝY‹ÈÝ]\ÎˆJNÂ‚BB_HHNÂ‚BXÛÛœÝÝ\YH]ØZ]ÙX”™\]Y\Ý
+‹Ø\KÛYKÙ\ØÛÜ™Û[šÈ‹”ÔÕ‹Ù\ÜÚ[Û‹ßK\ØÛÜ™[ŠK]]Üš^˜][ÛˆH™]ÈT“
+
+]ØZ]œÛÛ[žOŠÝ\Y
+JK˜]]Üš^˜][Û•\›
+NÂ‚BXÛÛœÝÝ]HH]]Üš^˜][Û‹œÙX\˜Ú\˜[\Ë™Ù]
+œÝ]HŠHK›ÝÐÛÛÚÚYHH\ØÛÜ™›ÝÔÙ]ÛÛÚÚYJÝ\Y
+K›ÝÒYH›ÝÐÛÛÚÚYK›X]Ú
+×œš×Ù\ØÛÜ™Ù›Ý×Ê×WJÊOKÊHVÌWNÂ‚BXÛÛœÝ˜\œšY\‘ˆH™]È›ÞJ‹ÈÙ]
+\™Ù]‹›Ü\JHÂ‚BBZYˆ
+›Ü\HOOHœ™\\™HŠH™]\›ˆ
+Ü[ˆÝš[™ÊHOˆÂ‚BBBXÛÛœÝÝ][Y[H\™Ù]‹œ™\\™JÜ[
+NÂ‚BBBZYˆ
+\Ü[š[˜ÛY\Ê”ÑSPÕ›Ý×ÚYTÈ›ÝÒYÝYÙK^\™\×Ø]TÈ^\™\Ð]”“ÓH\ØÛÜ™Û[š×Ù›ÝÜÈŠJH™]\›ˆÝ][Y[Â‚BBB\™]\›ˆ™]È›ÞJÝ][Y[ÈÙ]
+\™Ù]Y]Ù
+HÂ‚BBBBZYˆ
+Y]ÙOOH˜š[™ŠH™]\›ˆ
+‹‹˜[Y\Îˆ[šÛ›ÝÛ–×JHOˆ™]È›ÞJ\™Ù]˜š[™
+‹‹˜[Y\ÊKÈÙ]
+›Ý[™Ü\˜][ÛŠHÂ‚BBBBBZYˆ
+Ü\˜][ÛˆOOH™š\œÝŠH™]\›ˆ\Þ[˜È
+‹‹˜\™ÜÎˆ[šÛ›ÝÛ–×JHOˆÂ‚BBBBBBXÛÛœÝ™\Ý[H]ØZ]›Ý[™™š\œÝ
+‹‹˜\™ÜÊNÂ‚BBBBBBXØ[™Y]T™XYÊÊÎÂ‚BBBBBBZYˆ
+Ø[™Y]T™XYÈOOHJH]ØZ]›ÝØ[™Y]T™XYÎÂ‚BBBBBBY[ÙHYˆ
+Ø[™Y]T™XYÈOOHŠHÈ™[X\ÙP›Ý™XYÊ
+NÈ]ØZ]ÙXÛÛ™Ø[˜XÚÑØ]NÈB‚BBBBBB\™]\›ˆ™\Ý[Â‚BBBBB_NÂ‚BBBBBXÛÛœÝ˜[YHH™Y›XÝ™Ù]
+›Ý[™Ü\˜][Û‹›Ý[™
+NÈ™]\›ˆ\[Ùˆ˜[YHOOH™[˜Ý[ÛˆˆÈ˜[YK˜š[™
+›Ý[™
+Hˆ˜[YNÂ‚BBBB_HJNÂ‚BBBBXÛÛœÝ˜[YHH™Y›XÝ™Ù]
+\™Ù]Y]Ù\™Ù]
+NÈ™]\›ˆ\[Ùˆ˜[YHOOH™[˜Ý[ÛˆˆÈ˜[YK˜š[™
+\™Ù]
+Hˆ˜[YNÂ‚BBB_HJNÂ‚BB_NÂ‚BBXÛÛœÝ˜[YHH™Y›XÝ™Ù]
+\™Ù]‹›Ü\K\™Ù]ŠNÈ™]\›ˆ\[Ùˆ˜[YHOOH™[˜Ý[ÛˆˆÈ˜[YK˜š[™
+\™Ù]ŠHˆ˜[YNÂ‚B_HJH\ÈQ]X˜\ÙNÂ‚BXÛÛœÝØ[˜XÚÈH
+ÛÙNˆÝš[™ÊHOˆÛÜšÙ\‹™™]Ú
+™]È™\]Y\Ý
+Î‹ËÜ\ÝÛÜ™K\ÝØ]]Ù\ØÛÜ™ØØ[˜XÚÏØÛÙOIØÛÙ_IœÝ]OIÙ[˜ÛÙUT’PÛÛ\Û™[
+Ý]J_Iš\ÜÏZÉLÐIL‘‰L‘™\ØÛÜ™˜ÛÛXÈXY\œÎˆÈÛÛÚÚYNˆ	ÜÙ\ÜÚ[Û‹˜ÛÛÚÚY_NÈ	Ù›ÝÐÛÛÚÚY_XHJKÈ‹‹™\ØÛÜ™[‹\ÝÛÜ™WÙŽˆ˜\œšY\‘ˆH\È[žJNÂ‚BXÛÛœÝÚ[›š[™ÐØ[˜XÚÈHØ[˜XÚÊÚ[›™\‹XÛÙHŠNÂ‚BXÛÛœÝÜÚ[™ÐØ[˜XÚÈHØ[˜XÚÊ™\XØ]KXÛÙHŠNÂ‚BXÛÛœÝÚ[›™\ˆH]ØZ]Ú[›š[™ÐØ[˜XÚÎÂ‚B\™[X\ÙTÙXÛÛ™Ø[˜XÚÊ
+NÂ‚BXÛÛœÝÜÙ\ˆH]ØZ]ÜÚ[™ÐØ[˜XÚÎÂ‚BY^XÝ
+Ø[™Y]T™XYÊKÐ™JŠNÂ‚BY^XÝ
+Ú[›™\‹šXY\œË™Ù]
+›ØØ][ÛˆŠJKÐÛÛZ[Š™\ØÛÜ™[[šÏ[[šÙYŠNÂ‚BY^XÝ
+ÜÙ\‹šXY\œË™Ù]
+›ØØ][ÛˆŠJKÐÛÛZ[Š™\ØÛÜ™[[šÏ[[šÙYŠNÂ‚BY^XÝ
+^Ú[™ÙPØ[ÊKÐ™JJNÂ‚BY^XÝ
+]ØZ]‹œ™\\™J”ÑSPÕÓÕS•
+
+ŠHTÈÛÝ[”“ÓH^\›˜[ÚY[]Y\ÈÒT‘HÛÛX›Ü˜]Ü—ÚYOÈS‘›ÝšY\IÙ\ØÛÜ™	ÈŠK˜š[™
+Y[X™\‹˜ÛÛX›Ü˜]Ü’Y
+K™š\œÝ[žOŠ
+JKÑ\]X[
+ÈÛÝ[ˆHJNÂ‚BY^XÝ
+]ØZ]‹œ™\\™J”ÑSPÕÓÕS•
+
+ŠHTÈÛÝ[”“ÓHXØÛÝ[ÚY[]WØ]Y]ÒT‘HÛÛX›Ü˜]Ü—ÚYOÈS‘›ÝšY\IÙ\ØÛÜ™	ÈS‘XÝ[ÛIÛ[šÙY	ÈŠK˜š[™
+Y[X™\‹˜ÛÛX›Ü˜]Ü’Y
+K™š\œÝ[žOŠ
+JKÑ\]X[
+ÈÛÝ[ˆHJNÂ‚BY^XÝ
+]ØZ]‹œ™\\™J”ÑSPÕH”“ÓH\ØÛÜ™Û[š×Ù›ÝÜÈÒT‘H›Ý×ÚYOÈŠK˜š[™
+›ÝÒY
+K™š\œÝ
+
+JKÐ™S[
+
+NÂ‚_JNÂ‚‚Z]
+™Ù\È›Ý™X][ˆ[œ™[]YXÝ]™H\ØÛÜ™Y[]H\È›ÛÙˆ][ˆÛ›ÝÈ[šÙY]‹\Þ[˜È
+
+HOˆÂ‚BXÛÛœÝY[X™\ˆH]ØZ]Ü™Y[X[
+‘\ØÛÜ™[œ™[]YY[]HØ[˜XÚÈ‹˜ÛÛX›Ü˜]Üˆ‹™\ØÛÜ™][œ™[]YZY[]KXØ[˜XÚÈŠKÙ\ÜÚ[ÛˆH]ØZ]Ü™X]UÙX”Ù\ÜÚ[ÛŠY[X™\‹˜ÛÛX›Ü˜]Ü’Y
+NÂ‚BXÛÛœÝ\ØÛÜ™[ˆHÈ‹‹œ[[YQ[‹TÐÓÔ‘ÓÐUUÐÓQS•ÒQˆ˜ÛY[‹TÐÓÔ‘ÓÐUUÐÓQS•ÔÑPÔ‘UˆœÙXÜ™]‹TÐÓÔ‘ÓÐUUÐÐSPÒ×ÕT“ˆšÎ‹ËÜ\ÝÛÜ™K\ÝØ]]Ù\ØÛÜ™ØØ[˜XÚÈ‹\ØÛÜ™Ø\NˆÈ\Þ[˜È™]Ú
+
+HÈ›ÝÈ™]È\œ›ÜŠ˜[ˆ[˜ÛZ[YYØ[˜XÚÈ]\Ý›Ý^Ú[™ÙHHÛÙHŠNÈHHNÂ‚BXÛÛœÝÝ\YH]ØZ]ÙX”™\]Y\Ý
+‹Ø\KÛYKÙ\ØÛÜ™Û[šÈ‹”ÔÕ‹Ù\ÜÚ[Û‹ßK\ØÛÜ™[ŠK]]Üš^˜][ÛˆH™]ÈT“
+
+]ØZ]œÛÛ[žOŠÝ\Y
+JK˜]]Üš^˜][Û•\›
+NÂ‚BXÛÛœÝÝ]HH]]Üš^˜][Û‹œÙX\˜Ú\˜[\Ë™Ù]
+œÝ]HŠHK›ÝÐÛÛÚÚYHH\ØÛÜ™›ÝÔÙ]ÛÛÚÚYJÝ\Y
+K›ÝÒYH›ÝÐÛÛÚÚYK›X]Ú
+×œš×Ù\ØÛÜ™Ù›Ý×Ê×WJÊOKÊHVÌWK[šÙY]HX]™›ÛÜŠ]K››ÝÊ
+HÈL
+NÂ‚BX]ØZ]‹œ™\\™J‘SUH”“ÓH\ØÛÜ™Û[š×Ù›ÝÜÈÒT‘H›Ý×ÚYOÈŠK˜š[™
+›ÝÒY
+Kœ[Š
+NÂ‚BX]ØZ]‹˜˜]Ú
+Â‚BBY‹œ™\\™J’S”ÑT•S•È^\›˜[ÚY[]Y\ÊÛÛX›Ü˜]Ü—ÚY›ÝšY\‹^\›˜[Ý\Ù\—ÚY\Ù\›˜[YK\Ü^WÛ˜[YK]˜]\—Ú\Ú[šÙYØ]\]YØ]
+HSQTÊË	Ù\ØÛÜ™	Ë	Í	Ë	ÙY™™\™[]\Ù\‰Ë	ÑY™™\™[\Ù\‰Ë•SËÊHŠK˜š[™
+Y[X™\‹˜ÛÛX›Ü˜]Ü’Y[šÙY][šÙY]
+K‚BBY‹œ™\\™J’S”ÑT•S•ÈXØÛÝ[ÚY[]WØ]Y]
+YÛÛX›Ü˜]Ü—ÚY›ÝšY\‹XÝ[Û‹Ü™X]YØ]
+HSQTÊÈË	Ù\ØÛÜ™	Ë	Û[šÙY	ËÊHŠK˜š[™
+Üž\Ëœ˜[™ÛUURQ
+
+KY[X™\‹˜ÛÛX›Ü˜]Ü’Y[šÙY]
+K‚BWJNÂ‚BXÛÛœÝØ[˜XÚÈH]ØZ]ÛÜšÙ\‹™™]Ú
+™]È™\]Y\Ý
+Î‹ËÜ\ÝÛÜ™K\ÝØ]]Ù\ØÛÜ™ØØ[˜XÚÏØÛÙO[ÛXÛÙIœÝ]OIÙ[˜ÛÙUT’PÛÛ\Û™[
+Ý]J_Iš\ÜÏZÉLÐIL‘‰L‘™\ØÛÜ™˜ÛÛXÈXY\œÎˆÈÛÛÚÚYNˆ	ÜÙ\ÜÚ[Û‹˜ÛÛÚÚY_NÈ	Ù›ÝÐÛÛÚÚY_XHJK\ØÛÜ™[ˆ\È[žJNÂ‚BY^XÝ
+Ø[˜XÚËšXY\œË™Ù]
+›ØØ][ÛˆŠJKÐÛÛZ[Š™\ØÛÜ™[[šÏY˜Z[YŠNÂ‚BXÛÛœÝØ[˜XÚÕÚ]Ý]ÛÛÚÚYHH]ØZ]ÛÜšÙ\‹™™]Ú
+™]È™\]Y\Ý
+Î‹ËÜ\ÝÛÜ™K\ÝØ]]Ù\ØÛÜ™ØØ[˜XÚÏØÛÙO[ÛXÛÙIœÝ]OIÙ[˜ÛÙUT’PÛÛ\Û™[
+Ý]J_Iš\ÜÏZÉLÐIL‘‰L‘™\ØÛÜ™˜ÛÛXÈXY\œÎˆÈÛÛÚÚYNˆÙ\ÜÚ[Û‹˜ÛÛÚÚYHHJK\ØÛÜ™[ˆ\È[žJNÂ‚BY^XÝ
+Ø[˜XÚÕÚ]Ý]ÛÛÚÚYKšXY\œË™Ù]
+›ØØ][ÛˆŠJKÐÛÛZ[Š™\ØÛÜ™[[šÏY˜Z[YŠNÂ‚BY^XÝ
+]ØZ]‹œ™\\™J”ÑSPÕ^\›˜[Ý\Ù\—ÚY”“ÓH^\›˜[ÚY[]Y\ÈÒT‘HÛÛX›Ü˜]Ü—ÚYOÈS‘›ÝšY\IÙ\ØÛÜ™	ÈŠK˜š[™
+Y[X™\‹˜ÛÛX›Ü˜]Ü’Y
+K™š\œÝ[žOŠ
+JKÑ\]X[
+È^\›˜[Ý\Ù\—ÚYˆˆJNÂ‚_JNÂ‚‚Z]
+œ™Z™XÝÈ[˜ÛÜœ™XÝÜ›ÜÜË\Ù\ÜÚ[Û‹^\™YØ[˜Ù[Y[™ÙÙÙY[Ý]\ØÛÜ™Ð]]Ø[˜XÚÜÈ‹\Þ[˜È
+
+HOˆÂ‚BXÛÛœÝY[X™\ˆH]ØZ]Ü™Y[X[
+‘\ØÛÜ™Ø[˜XÚÈ›Ý[™\šY\È‹˜ÛÛX›Ü˜]Üˆ‹™\ØÛÜ™XØ[˜XÚËX›Ý[™\šY\ÈŠNÂ‚BXÛÛœÝÙ\ÜÚ[ÛˆH]ØZ]Ü™X]UÙX”Ù\ÜÚ[ÛŠY[X™\‹˜ÛÛX›Ü˜]Ü’Y
+K\ØÛÜ™Ø[ÎˆÝš[™Ö×HH×NÂ‚BXÛÛœÝ\ØÛÜ™[ˆHÈ‹‹œ[[YQ[‹TÐÓÔ‘ÓÐUUÐÓQS•ÒQˆ˜ÛY[‹TÐÓÔ‘ÓÐUUÐÓQS•ÔÑPÔ‘UˆœÙXÜ™]‹TÐÓÔ‘ÓÐUUÐÐSPÒ×ÕT“ˆšÎ‹ËÜ\ÝÛÜ™K\ÝØ]]Ù\ØÛÜ™ØØ[˜XÚÈ‹‚BBY\ØÛÜ™Ø\NˆÈ\Þ[˜È™]Ú
+™\]Y\Ýˆ™\]Y\Ý
+HÈ\ØÛÜ™Ø[Ëœ\Ú
+™\]Y\Ý\›
+NÈ™]\›ˆ™]È™\ÜÛœÙJžßH‹ÈÝ]\ÎˆLJNÈHHNÂ‚BXÛÛœÝÝ\H\Þ[˜È
+XÝ]™TÙ\ÜÚ[ÛˆHÙ\ÜÚ[ÛŠHOˆÂ‚BBXÛÛœÝ™\ÜÛœÙHH]ØZ]ÙX”™\]Y\Ý
+‹Ø\KÛYKÙ\ØÛÜ™Û[šÈ‹”ÔÕ‹XÝ]™TÙ\ÜÚ[Û‹ßK\ØÛÜ™[ŠK™\Ý[H]ØZ]œÛÛ[žOŠ™\ÜÛœÙJNÂ‚BBXÛÛœÝ›ÝÐÛÛÚÚYHH™\ÜÛœÙKšXY\œË™Ù]
+œÙ]XÛÛÚÚYHŠHKœÜ]
+ŽÈŠVÌNÂ‚BB\™]\›ˆÈÝ]Nˆ™]ÈT“
+™\Ý[˜]]Üš^˜][Û•\›
+KœÙX\˜Ú\˜[\Ë™Ù]
+œÝ]HŠHK›ÝÒYˆ›ÝÐÛÛÚÚYK›X]Ú
+×œš×Ù\ØÛÜ™Ù›Ý×Ê×WJÊOKÊHVÌWK›ÝÐÛÛÚÚYHNÂ‚B_NÂ‚BXÛÛœÝØ[˜XÚÈH
+›ÝÎˆÈÝ]NˆÝš[™ÎÈ›ÝÐÛÛÚÚYNˆÝš[™ÈK]Y\žHHˆ‹XÝ]™TÙ\ÜÚ[ÛˆHÙ\ÜÚ[ÛŠHOˆÛÜšÙ\‹™™]Ú
+™]È™\]Y\Ý
+Î‹ËÜ\ÝÛÜ™K\ÝØ]]Ù\ØÛÜ™ØØ[˜XÚÏÜÝ]OIÙ[˜ÛÙUT’PÛÛ\Û™[
+›ÝËœÝ]J_IÜ]Y\ž_XÈXY\œÎˆÈÛÛÚÚYNˆ	ØXÝ]™TÙ\ÜÚ[Û‹˜ÛÛÚÚY_NÈ	Ù›ÝË™›ÝÐÛÛÚÚY_XHJK\ØÛÜ™[ˆ\È[žJNÂ‚BXÛÛœÝš\œÝH]ØZ]Ý\
+
+NÂ‚BY^XÝ
+
+]ØZ]Ø[˜XÚÊš\œÝ‰š\ÜÏZÉLÐIL‘‰L‘™]š[™^[\HŠJKœÝ]\ÊKÐ™JÌÊNÂ‚BY^XÝ
+
+]ØZ]Ø[˜XÚÊÈ‹‹™š\œÝÝ]NˆÜ›Û™Ë\Ý]HˆK‰š\ÜÏZÉLÐIL‘‰L‘™\ØÛÜ™˜ÛÛHŠJKœÝ]\ÊKÐ™JÌÊNÂ‚BXÛÛœÝÝ\”Ù\ÜÚ[ÛˆH]ØZ]Ü™X]UÙX”Ù\ÜÚ[ÛŠY[X™\‹˜ÛÛX›Ü˜]Ü’Y
+NÂ‚BY^XÝ
+
+]ØZ]Ø[˜XÚÊš\œÝ‰š\ÜÏZÉLÐIL‘‰L‘™\ØÛÜ™˜ÛÛH‹Ý\”Ù\ÜÚ[ÛŠJKšXY\œË™Ù]
+›ØØ][ÛˆŠJKÐÛÛZ[Š™\ØÛÜ™[[šÏY˜Z[YŠNÂ‚BY^XÝ
+\ØÛÜ™Ø[ÊKÑ\]X[
+×JNÂ‚BXÛÛœÝ›ÝÒ\ÚH]ØZ]Üž\ËœÝXK™YÙ\Ý
+”ÒKLMˆ‹™]È^[˜ÛÙ\Š
+K™[˜ÛÙJš\œÝœÝ]JJNÂ‚BXÛÛœÝ›ÝÒÙ^HHË‹‹›™]ÈZ[\œ˜^J›ÝÒ\Ú
+WK›X\
+ž]HOˆž]KÔÝš[™ÊMŠKœYÝ\
+‹ŒŠJKš›Ú[ŠˆŠNÂ‚BX]ØZ]‹œ™\\™J•TUH\ØÛÜ™Û[š×Ù›ÝÜÈÑU^\™\×Ø]LÒT‘HÝ]WÚ\ÚOÈŠK˜š[™
+›ÝÒÙ^JKœ[Š
+NÂ‚BY^XÝ
+
+]ØZ]Ø[˜XÚÊš\œÝ‰š\ÜÏZÉLÐIL‘‰L‘™\ØÛÜ™˜ÛÛHŠJKšXY\œË™Ù]
+›ØØ][ÛˆŠJKÐÛÛZ[Š™\ØÛÜ™[[šÏY˜Z[YŠNÂ‚BX]ØZ]
+ÛÜšÙ\ˆ\È[žJKœØÚY[Y
+ÈÜ›ÛŽˆŠ‹ÍH
+ˆ
+ˆ
+ˆ
+ˆ‹ØÚY[Y[YNˆ]K››ÝÊ
+HK\ØÛÜ™[ˆ\È[žJNÂ‚BY^XÝ
+]ØZ]‹œ™\\™J”ÑSPÕH”“ÓH\ØÛÜ™Û[š×Ù›ÝÜÈÒT‘HÝ]WÚ\ÚOÈŠK˜š[™
+›ÝÒÙ^JK™š\œÝ
+
+JKÐ™S[
+
+NÂ‚BXÛÛœÝØ[˜Ù[YH]ØZ]Ý\
+
+NÂ‚BXÛÛœÝØ[˜Ù[™\ÜÛœÙHH]ØZ]Ø[˜XÚÊØ[˜Ù[Y‰™\œ›ÜXXØÙ\Ü×Ù[šYY	š\ÜÏZÉLÐIL‘‰L‘™\ØÛÜ™˜ÛÛHŠNÂ‚BY^XÝ
+Ø[˜Ù[™\ÜÛœÙKšXY\œË™Ù]
+›ØØ][ÛˆŠJKÐÛÛZ[Š™\ØÛÜ™[[šÏXØ[˜Ù[YŠNÂ‚BXÛÛœÝØ[˜Ù[Y\ÚH]ØZ]Üž\ËœÝXK™YÙ\Ý
+”ÒKLMˆ‹™]È^[˜ÛÙ\Š
+K™[˜ÛÙJØ[˜Ù[YœÝ]JJNÂ‚BXÛÛœÝØ[˜Ù[YÙ^HHË‹‹›™]ÈZ[\œ˜^JØ[˜Ù[Y\Ú
+WK›X\
+ž]HOˆž]KÔÝš[™ÊMŠKœYÝ\
+‹ŒŠJKš›Ú[ŠˆŠNÂ‚BY^XÝ
+]ØZ]‹œ™\\™J”ÑSPÕÝYÙH”“ÓH\ØÛÜ™Û[š×Ù›ÝÜÈÒT‘HÝ]WÚ\ÚOÈŠK˜š[™
+Ø[˜Ù[YÙ^JK™š\œÝ
+
+JKÑ\]X[
+ÈÝYÙNˆ˜Ø[˜Ù[YˆJNÂ‚BXÛÛœÝÙÙÙYÝ]›ÝÈH]ØZ]Ý\
+
+NÂ‚BXÛÛœÝÙÛÝ]H]ØZ]ÙX”™\]Y\Ý
+‹Ø\KÛÙÛÝ]‹”ÔÕ‹Ù\ÜÚ[Û‹ßK\ØÛÜ™[ŠNÂ‚BY^XÝ
+ÙÛÝ]œÝ]\ÊKÐ™JŒ
+NÂ‚BY^XÝ
+ÙÛÝ]šXY\œË™Ù]
+œÙ]XÛÛÚÚYHŠJKÐÛÛZ[Š	ÛÙÙÙYÝ]›ÝË™›ÝÐÛÛÚÚYKœÜ]
+HŠVÌ_ONÈ]KÎÈX^PYÙOL
+NÂ‚BXÛÛœÝÙÙÙYÝ]Ø[˜XÚÈH]ØZ]Ø[˜XÚÊÙÙÙYÝ]›ÝË‰š\ÜÏZÉLÐIL‘‰L‘™\ØÛÜ™˜ÛÛHŠNÂ‚BY^XÝ
+ÙÙÙYÝ]Ø[˜XÚËšXY\œË™Ù]
+›ØØ][ÛˆŠJKÐÛÛZ[Š™\ØÛÜ™[[šÏY˜Z[YŠNÂ‚BY^XÝ
+]ØZ]‹œ™\\™J”ÑSPÕH”“ÓH\ØÛÜ™Û[š×Ù›ÝÜÈÒT‘HÛÛX›Ü˜]Ü—ÚYOÈS‘ÝYÙHSˆ
+	Ø]]Üš^™IË	Ù^Ú[™Ú[™ÉË	ØÛÛ™š\›IÊHŠK˜š[™
+Y[X™\‹˜ÛÛX›Ü˜]Ü’Y
+K™š\œÝ
+
+JKÐ™S[
+
+NÂ‚_JNÂ‚‚Z]
+œ™XÚXÚÜÈÝ\Ü[œÚ[ÛˆY\ˆÐ]]Ý\È[™™]›ÚÙ\ÈX[›Ü›YY\ØÛÜ™Ü˜[ÈÚ]Ý][šÚ[™È‹\Þ[˜È
+
+HOˆÂ‚BXÛÛœÝY[X™\ˆH]ØZ]Ü™Y[X[
+‘\ØÛÜ™Ø[˜XÚÈÝ\Ü[œÚ[Ûˆ‹˜ÛÛX›Ü˜]Üˆ‹™\ØÛÜ™XØ[˜XÚË\Ý\Ü[œÚ[ÛˆŠNÂ‚BXÛÛœÝÙ\ÜÚ[ÛˆH]ØZ]Ü™X]UÙX”Ù\ÜÚ[ÛŠY[X™\‹˜ÛÛX›Ü˜]Ü’Y
+K\ØÛÜ™™\]Y\ÝÎˆÝš[™Ö×HH×NÂ‚BXÛÛœÝ\ØÛÜ™[ˆHÈ‹‹œ[[YQ[‹TÐÓÔ‘ÓÐUUÐÓQS•ÒQˆ˜ÛY[‹TÐÓÔ‘ÓÐUUÐÓQS•ÔÑPÔ‘UˆœÙXÜ™]‹TÐÓÔ‘ÓÐUUÐÐSPÒ×ÕT“ˆšÎ‹ËÜ\ÝÛÜ™K\ÝØ]]Ù\ØÛÜ™ØØ[˜XÚÈ‹‚BBY\ØÛÜ™Ø\NˆÈ\Þ[˜È™]Ú
+™\]Y\Ýˆ™\]Y\Ý
+HÂ‚BBBY\ØÛÜ™™\]Y\ÝËœ\Ú
+™\]Y\Ý\›
+NÂ‚BBBZYˆ
+™\]Y\Ý\›™[™ÕÚ]
+‹ÛØ]]‹ÝÚÙ[ˆŠJH™]\›ˆ™]È™\ÜÛœÙJ”ÓÓ‹œÝš[™ÚYžJÈXØÙ\Ü×ÝÚÙ[Žˆ™\ØØ\™]\Ë]ÚÙ[ˆ‹ÚÙ[—Ý\Nˆ™X\™\ˆ‹ØÛÜNˆšY[YžH[XZ[ˆJKÈÝ]\ÎˆŒJNÂ‚BBBZYˆ
+™\]Y\Ý\›™[™ÕÚ]
+‹ÝÚÙ[‹Ü™]›ÚÙHŠJH™]\›ˆ™]È™\ÜÛœÙJ[ÈÝ]\ÎˆŒJNÂ‚BBB\™]\›ˆ™]È™\ÜÛœÙJ[™^XÝY‹ÈÝ]\ÎˆLJNÂ‚BB_HHNÂ‚BXÛÛœÝÝ\™\ÜÛœÙHH]ØZ]ÙX”™\]Y\Ý
+‹Ø\KÛYKÙ\ØÛÜ™Û[šÈ‹”ÔÕ‹Ù\ÜÚ[Û‹ßK\ØÛÜ™[ŠK]]Üš^™HH™]ÈT“
+
+]ØZ]œÛÛ[žOŠÝ\™\ÜÛœÙJJK˜]]Üš^˜][Û•\›
+KÝ]HH]]Üš^™KœÙX\˜Ú\˜[\Ë™Ù]
+œÝ]HŠHK›ÝÐÛÛÚÚYHHÝ\™\ÜÛœÙKšXY\œË™Ù]
+œÙ]XÛÛÚÚYHŠHKœÜ]
+ŽÈŠVÌNÂ‚BXÛÛœÝØ[˜XÚÕ\›HÎ‹ËÜ\ÝÛÜ™K\ÝØ]]Ù\ØÛÜ™ØØ[˜XÚÏÜÝ]OIÙ[˜ÛÙUT’PÛÛ\Û™[
+Ý]J_I˜ÛÙO[ØØ[XÛÙIš\ÜÏZÉLÐIL‘‰L‘™\ØÛÜ™˜ÛÛXÂ‚BXÛÛœÝ›Ùš[HH]ØZ]ÛÜšÙ\‹™™]Ú
+™]È™\]Y\Ý
+šÎ‹ËÜ\ÝÛÜ™K\ÝØ\KÛYH‹ÈXY\œÎˆÈÛÛÚÚYNˆÙ\ÜÚ[Û‹˜ÛÛÚÚYHHJK\ØÛÜ™[ˆ\È[žJNÂ‚BY^XÝ
+
+]ØZ]œÛÛ[žOŠ›Ùš[JJK˜Ø\Xš[]Y\ÊK››ÝÐÛÛZ[Š˜YZ[ˆŠNÂ‚BXÛÛœÝ[˜[YÜ˜[H]ØZ]ÛÜšÙ\‹™™]Ú
+™]È™\]Y\Ý
+Ø[˜XÚÕ\›ÈXY\œÎˆÈÛÛÚÚYNˆ	ÜÙ\ÜÚ[Û‹˜ÛÛÚÚY_NÈ	Ù›ÝÐÛÛÚÚY_XHJK\ØÛÜ™[ˆ\È[žJNÂ‚BY^XÝ
+[˜[YÜ˜[šXY\œË™Ù]
+›ØØ][ÛˆŠJKÐÛÛZ[Š™\ØÛÜ™[[šÏY˜Z[YŠNÂ‚BY^XÝ
+\ØÛÜ™™\]Y\ÝË›X\
+\›Oˆ™]ÈT“
+\›
+Kœ]˜[YJJKÑ\]X[
+È‹Ø\KÝŒLÛØ]]‹ÝÚÙ[ˆ‹‹Ø\KÝŒLÛØ]]‹ÝÚÙ[‹Ü™]›ÚÙH—JNÂ‚BY^XÝ
+”ÓÓ‹œÝš[™ÚYžJ]ØZ]‹œ™\\™J”ÑSPÕ
+ˆ”“ÓH^\›˜[ÚY[]Y\ÈÒT‘HÛÛX›Ü˜]Ü—ÚYOÈŠK˜š[™
+Y[X™\‹˜ÛÛX›Ü˜]Ü’Y
+K˜[
+
+JJK››ÝÐÛÛZ[Š™\ØØ\™]\Ë]ÚÙ[ˆŠNÂ‚BXÛÛœÝÝ\Ü[™YÙ\ÜÚ[ÛˆH]ØZ]Ü™X]UÙX”Ù\ÜÚ[ÛŠY[X™\‹˜ÛÛX›Ü˜]Ü’Y
+KÝ\Ü[™YÝ\H]ØZ]ÙX”™\]Y\Ý
+‹Ø\KÛYKÙ\ØÛÜ™Û[šÈ‹”ÔÕ‹Ý\Ü[™YÙ\ÜÚ[Û‹ßK\ØÛÜ™[ŠKÝ\Ü[™YÝ]HH™]ÈT“
+
+]ØZ]œÛÛ[žOŠÝ\Ü[™YÝ\
+JK˜]]Üš^˜][Û•\›
+KœÙX\˜Ú\˜[\Ë™Ù]
+œÝ]HŠHKÝ\Ü[™YÛÛÚÚYHHÝ\Ü[™YÝ\šXY\œË™Ù]
+œÙ]XÛÛÚÚYHŠHKœÜ]
+ŽÈŠVÌNÂ‚BX]ØZ]‹œ™\\™J•TUHÛÛX›Ü˜]ÜœÈÑUÝ\Ü[™YØ]][š^\ØÚ
+
+HÒT‘HYOÈŠK˜š[™
+Y[X™\‹˜ÛÛX›Ü˜]Ü’Y
+Kœ[Š
+NÂ‚BXÛÛœÝÝ\Ü[™YØ[˜XÚÈH]ØZ]ÛÜšÙ\‹™™]Ú
+™]È™\]Y\Ý
+Î‹ËÜ\ÝÛÜ™K\ÝØ]]Ù\ØÛÜ™ØØ[˜XÚÏÜÝ]OIÙ[˜ÛÙUT’PÛÛ\Û™[
+Ý\Ü[™YÝ]J_I˜ÛÙOXÛÙIš\ÜÏZÉLÐIL‘‰L‘™\ØÛÜ™˜ÛÛXÈXY\œÎˆÈÛÛÚÚYNˆ	ÜÝ\Ü[™YÙ\ÜÚ[Û‹˜ÛÛÚÚY_NÈ	ÜÝ\Ü[™YÛÛÚÚY_XHJK\ØÛÜ™[ˆ\È[žJNÂ‚BY^XÝ
+Ý\Ü[™YØ[˜XÚËšXY\œË™Ù]
+›ØØ][ÛˆŠJKÐÛÛZ[Š™\ØÛÜ™[[šÏY˜Z[YŠNÂ‚BY^XÝ
+\ØÛÜ™™\]Y\ÝÊKÒ]™S[™Ý
+ŠNÂ‚BX]ØZ]‹œ™\\™J•TUHÛÛX›Ü˜]ÜœÈÑUÝ\Ü[™YØ]S•SÒT‘HYOÈŠK˜š[™
+Y[X™\‹˜ÛÛX›Ü˜]Ü’Y
+Kœ[Š
+NÂ‚_JNÂ‚‚Z]
+œ™]™[ÈÛ™H\ØÛÜ™Y[]Hœ›ÛH™Z[™È[šÙYÈ][\HÛÛX›Ü˜]ÜœÈ‹\Þ[˜È
+
+HOˆÂ‚BXÛÛœÝ\ØÛÜ™YHŽNÍMÌŒLNÍMÌŒLŽÂ‚BXÛÛœÝÛÛ›™XÝH\Þ[˜È
+X™[ˆÝš[™ÊHOˆÂ‚BBXÛÛœÝY[X™\ˆH]ØZ]Ü™Y[X[
+X™[˜ÛÛX›Ü˜]Üˆ‹YÙ[IÛX™[X
+KÙ\ÜÚ[ÛˆH]ØZ]Ü™X]UÙX”Ù\ÜÚ[ÛŠY[X™\‹˜ÛÛX›Ü˜]Ü’Y
+NÂ‚BBXÛÛœÝ\ØÛÜ™[ˆHÈ‹‹œ[[YQ[‹TÐÓÔ‘ÓÐUUÐÓQS•ÒQˆ˜ÛY[‹TÐÓÔ‘ÓÐUUÐÓQS•ÔÑPÔ‘UˆœÙXÜ™]‹TÐÓÔ‘ÓÐUUÐÐSPÒ×ÕT“ˆšÎ‹ËÜ\ÝÛÜ™K\ÝØ]]Ù\ØÛÜ™ØØ[˜XÚÈ‹‚BBBY\ØÛÜ™Ø\NˆÈ\Þ[˜È™]Ú
+™\]Y\Ýˆ™\]Y\Ý
+HÂ‚BBBBZYˆ
+™\]Y\Ý\›™[™ÕÚ]
+‹ÛØ]]‹ÝÚÙ[ˆŠJH™]\›ˆ™]È™\ÜÛœÙJ”ÓÓ‹œÝš[™ÚYžJÈXØÙ\Ü×ÝÚÙ[ŽˆœÚÜ[]™Y‹ÚÙ[—Ý\Nˆ™X\™\ˆ‹ØÛÜNˆšY[YžHˆJKÈÝ]\ÎˆŒJNÂ‚BBBBZYˆ
+™\]Y\Ý\›™[™ÕÚ]
+‹Ý\Ù\œËÐYHŠJH™]\›ˆ™]È™\ÜÛœÙJ”ÓÓ‹œÝš[™ÚYžJÈYˆ\ØÛÜ™Y\Ù\›˜[YNˆœÚ\™YY\ØÛÜ™]\Ù\ˆ‹ÛØ˜[Û˜[YNˆ[]˜]\Žˆ[JKÈÝ]\ÎˆŒJNÂ‚BBBBZYˆ
+™\]Y\Ý\›™[™ÕÚ]
+‹ÝÚÙ[‹Ü™]›ÚÙHŠJH™]\›ˆ™]È™\ÜÛœÙJ[ÈÝ]\ÎˆŒJNÂ‚BBBB\™]\›ˆ™]È™\ÜÛœÙJ[™^XÝY‹ÈÝ]\ÎˆJNÂ‚BBB_HHNÂ‚BBXÛÛœÝÝ\YH]ØZ]ÙX”™\]Y\Ý
+‹Ø\KÛYKÙ\ØÛÜ™Û[šÈ‹”ÔÕ‹Ù\ÜÚ[Û‹ßK\ØÛÜ™[ŠKÝ]HH™]ÈT“
+
+]ØZ]œÛÛ[žOŠÝ\Y
+JK˜]]Üš^˜][Û•\›
+KœÙX\˜Ú\˜[\Ë™Ù]
+œÝ]HŠHK›ÝÐÛÛÚÚYHHÝ\YšXY\œË™Ù]
+œÙ]XÛÛÚÚYHŠHKœÜ]
+ŽÈŠVÌK›ÝÒYH›ÝÐÛÛÚÚYK›X]Ú
+×œš×Ù\ØÛÜ™Ù›Ý×Ê×WJÊOKÊHVÌWNÂ‚BBXÛÛœÝØ[˜XÚÈH]ØZ]ÛÜšÙ\‹™™]Ú
+™]È™\]Y\Ý
+Î‹ËÜ\ÝÛÜ™K\ÝØ]]Ù\ØÛÜ™ØØ[˜XÚÏÜÝ]OIÙ[˜ÛÙUT’PÛÛ\Û™[
+Ý]J_I˜ÛÙOXÛÙIš\ÜÏZÉLÐIL‘‰L‘™\ØÛÜ™˜ÛÛXÈXY\œÎˆÈÛÛÚÚYNˆ	ÜÙ\ÜÚ[Û‹˜ÛÛÚÚY_NÈ	Ù›ÝÐÛÛÚÚY_XHJK\ØÛÜ™[ˆ\È[žJNÂ‚BB\™]\›ˆÈY[X™\‹ØØ][ÛŽˆØ[˜XÚËšXY\œË™Ù]
+›ØØ][ÛˆŠHˆˆNÂ‚B_NÂ‚BXÛÛœÝš\œÝH]ØZ]ÛÛ›™XÝ
+‘\ØÛÜ™Y[]HÝÛ™\ˆÛ™HŠKÙXÛÛ™H]ØZ]ÛÛ›™XÝ
+‘\ØÛÜ™Y[]HÝÛ™\ˆÛÈŠNÂ‚BY^XÝ
+š\œÝ›ØØ][ÛŠKÐÛÛZ[Š™\ØÛÜ™[[šÏ[[šÙYŠNÂ‚BY^XÝ
+ÙXÛÛ™›ØØ][ÛŠKÐÛÛZ[Š™\ØÛÜ™[[šÏXÛÛ™›XÝŠNÂ‚BY^XÝ
+]ØZ]‹œ™\\™J”ÑSPÕÛÛX›Ü˜]Ü—ÚYTÈÝÛ™\ˆ”“ÓH^\›˜[ÚY[]Y\ÈÒT‘H›ÝšY\IÙ\ØÛÜ™	ÈS‘^\›˜[Ý\Ù\—ÚYOÈŠK˜š[™
+\ØÛÜ™Y
+K™š\œÝ[žOŠ
+JKÑ\]X[
+ÈÝÛ™\Žˆš\œÝ›Y[X™\‹˜ÛÛX›Ü˜]Ü’YJNÂ‚BY^XÝ
+]ØZ]‹œ™\\™J”ÑSPÕÓÕS•
+
+ŠHTÈÛÝ[”“ÓHXØÛÝ[ÚY[]WØ]Y]ÒT‘HÛÛX›Ü˜]Ü—ÚYOÈS‘›ÝšY\IÙ\ØÛÜ™	ÈŠK˜š[™
+ÙXÛÛ™›Y[X™\‹˜ÛÛX›Ü˜]Ü’Y
+K™š\œÝ[žOŠ
+JKÑ\]X[
+ÈÛÝ[ˆJNÂ‚_JNÂ‚‚Z]
+™Ù\È›Ý™\XÙHHÝXØÙ\ÜÙ[H[šÙY\ØÛÜ™Y[]HÚ]H™]Ù\ˆ›ÝÈ‹\Þ[˜È
+
+HOˆÂ‚BXÛÛœÝY[X™\ˆH]ØZ]Ü™Y[X[
+‘\ØÛÜ™Ý[HXˆ‹˜ÛÛX›Ü˜]Üˆ‹™\ØÛÜ™\Ý[K]XˆŠKÙ\ÜÚ[ÛˆH]ØZ]Ü™X]UÙX”Ù\ÜÚ[ÛŠY[X™\‹˜ÛÛX›Ü˜]Ü’Y
+NÂ‚BXÛÛœÝ\ØÛÜ™[ˆHÈ‹‹œ[[YQ[‹TÐÓÔ‘ÓÐUUÐÓQS•ÒQˆ˜ÛY[‹TÐÓÔ‘ÓÐUUÐÓQS•ÔÑPÔ‘UˆœÙXÜ™]‹TÐÓÔ‘ÓÐUUÐÐSPÒ×ÕT“ˆšÎ‹ËÜ\ÝÛÜ™K\ÝØ]]Ù\ØÛÜ™ØØ[˜XÚÈ‹‚BBY\ØÛÜ™Ø\NˆÈ\Þ[˜È™]Ú
+™\]Y\Ýˆ™\]Y\Ý
+HÂ‚BBBZYˆ
+™\]Y\Ý\›™[™ÕÚ]
+‹ÛØ]]‹ÝÚÙ[ˆŠJH™]\›ˆ™\ÜÛœÙKšœÛÛŠÈXØÙ\Ü×ÝÚÙ[Žˆ[\Ü˜\žH‹ÚÙ[—Ý\Nˆ™X\™\ˆ‹ØÛÜNˆšY[YžHˆJNÂ‚BBBZYˆ
+™\]Y\Ý\›™[™ÕÚ]
+‹Ý\Ù\œËÐYHŠJH™]\›ˆ™\ÜÛœÙKšœÛÛŠÈYˆŒLH‹\Ù\›˜[YNˆšY[]KXH‹ÛØ˜[Û˜[YNˆ’Y[]HH‹]˜]\Žˆ[JNÂ‚BBBZYˆ
+™\]Y\Ý\›™[™ÕÚ]
+‹ÝÚÙ[‹Ü™]›ÚÙHŠJH™]\›ˆ™]È™\ÜÛœÙJ[ÈÝ]\ÎˆŒJNÂ‚BBB\™]\›ˆ™]È™\ÜÛœÙJ[™^XÝY‹ÈÝ]\ÎˆJNÂ‚BB_HHNÂ‚BXÛÛœÝÝ\YH]ØZ]ÙX”™\]Y\Ý
+‹Ø\KÛYKÙ\ØÛÜ™Û[šÈ‹”ÔÕ‹Ù\ÜÚ[Û‹ßK\ØÛÜ™[ŠK]]H™]ÈT“
+
+]ØZ]œÛÛ[žOŠÝ\Y
+JK˜]]Üš^˜][Û•\›
+K›ÝÐÛÛÚÚYHH\ØÛÜ™›ÝÔÙ]ÛÛÚÚYJÝ\Y
+NÂ‚BXÛÛœÝØ[˜XÚÈH]ØZ]ÛÜšÙ\‹™™]Ú
+™]È™\]Y\Ý
+Î‹ËÜ\ÝÛÜ™K\ÝØ]]Ù\ØÛÜ™ØØ[˜XÚÏØÛÙOYš\œÝ	œÝ]OIÙ[˜ÛÙUT’PÛÛ\Û™[
+]]œÙX\˜Ú\˜[\Ë™Ù]
+œÝ]HŠHJ_Iš\ÜÏZÉLÐIL‘‰L‘™\ØÛÜ™˜ÛÛXÈXY\œÎˆÈÛÛÚÚYNˆ	ÜÙ\ÜÚ[Û‹˜ÛÛÚÚY_NÈ	Ù›ÝÐÛÛÚÚY_XHJK\ØÛÜ™[ˆ\È[žJNÂ‚BY^XÝ
+Ø[˜XÚËšXY\œË™Ù]
+›ØØ][ÛˆŠJKÐÛÛZ[Š™\ØÛÜ™[[šÏ[[šÙYŠNÂ‚BXÛÛœÝ™\XÙ[Y[H]ØZ]ÙX”™\]Y\Ý
+‹Ø\KÛYKÙ\ØÛÜ™Û[šÈ‹”ÔÕ‹Ù\ÜÚ[Û‹ßK\ØÛÜ™[ŠNÂ‚BY^XÝ
+™\XÙ[Y[œÝ]\ÊKÐ™JJNÂ‚BY^XÝ
+]ØZ]œÛÛ[žOŠ™\XÙ[Y[
+JKÓX]ÚØš™XÝ
+ÈÛÙNˆ™\ØÛÜ™Ø[™XYWÛ[šÙYˆJNÂ‚BY^XÝ
+]ØZ]‹œ™\\™J”ÑSPÕ^\›˜[Ý\Ù\—ÚYTÈY”“ÓH^\›˜[ÚY[]Y\ÈÒT‘HÛÛX›Ü˜]Ü—ÚYOÈŠK˜š[™
+Y[X™\‹˜ÛÛX›Ü˜]Ü’Y
+K™š\œÝ[žOŠ
+JKÑ\]X[
+ÈYˆŒLHˆJNÂ‚_JNÂ‚‚Z]
+™Ù\È›Ý™\ÝÜ™H[ˆ^Ú[™ÙHØ[˜Ù[YÚ[H\ØÛÜ™Y[]HÛÚÝ\\È[ˆ›YÚ‹\Þ[˜È
+
+HOˆÂ‚BXÛÛœÝY[X™\ˆH]ØZ]Ü™Y[X[
+‘\ØÛÜ™Ø[˜Ù[[ˆ›YÚ‹˜ÛÛX›Ü˜]Üˆ‹™\ØÛÜ™XØ[˜Ù[Z[‹Y›YÚŠKÙ\ÜÚ[ÛˆH]ØZ]Ü™X]UÙX”Ù\ÜÚ[ÛŠY[X™\‹˜ÛÛX›Ü˜]Ü’Y
+NÂ‚B[][\™YÛÚÝ\Nˆ
+
+HOˆ›ÚYš[š\ÚÛÚÝ\Nˆ
+™\ÜÛœÙNˆ™\ÜÛœÙJHOˆ›ÚYÂ‚BXÛÛœÝÛÚÝ\Ý\YH™]È›ÛZ\ÙO›ÚYŠ™\ÛÛ™HOˆÈ[\™YÛÚÝ\H™\ÛÛ™NÈJNÂ‚BXÛÛœÝÛÚÝ\™\Ý[H™]È›ÛZ\ÙO™\ÜÛœÙOŠ™\ÛÛ™HOˆÈš[š\ÚÛÚÝ\H™\ÛÛ™NÈJNÂ‚BXÛÛœÝ\ØÛÜ™[ˆHÈ‹‹œ[[YQ[‹TÐÓÔ‘ÓÐUUÐÓQS•ÒQˆ˜ÛY[‹TÐÓÔ‘ÓÐUUÐÓQS•ÔÑPÔ‘UˆœÙXÜ™]‹TÐÓÔ‘ÓÐUUÐÐSPÒ×ÕT“ˆšÎ‹ËÜ\ÝÛÜ™K\ÝØ]]Ù\ØÛÜ™ØØ[˜XÚÈ‹‚BBY\ØÛÜ™Ø\NˆÈ\Þ[˜È™]Ú
+™\]Y\Ýˆ™\]Y\Ý
+HÂ‚BBBZYˆ
+™\]Y\Ý\›™[™ÕÚ]
+‹ÛØ]]‹ÝÚÙ[ˆŠJH™]\›ˆ™\ÜÛœÙKšœÛÛŠÈXØÙ\Ü×ÝÚÙ[ŽˆœÚÜ[]™Y‹ÚÙ[—Ý\Nˆ™X\™\ˆ‹ØÛÜNˆšY[YžHˆJNÂ‚BBBZYˆ
+™\]Y\Ý\›™[™ÕÚ]
+‹Ý\Ù\œËÐYHŠJHÈ[\™YÛÚÝ\
+
+NÈ™]\›ˆÛÚÝ\™\Ý[ÈB‚BBBZYˆ
+™\]Y\Ý\›™[™ÕÚ]
+‹ÝÚÙ[‹Ü™]›ÚÙHŠJH™]\›ˆ™]È™\ÜÛœÙJ[ÈÝ]\ÎˆŒJNÂ‚BBB\™]\›ˆ™]È™\ÜÛœÙJ[™^XÝY‹ÈÝ]\ÎˆJNÂ‚BB_HHNÂ‚BXÛÛœÝÝ\YH]ØZ]ÙX”™\]Y\Ý
+‹Ø\KÛYKÙ\ØÛÜ™Û[šÈ‹”ÔÕ‹Ù\ÜÚ[Û‹ßK\ØÛÜ™[ŠK]]H™]ÈT“
+
+]ØZ]œÛÛ[žOŠÝ\Y
+JK˜]]Üš^˜][Û•\›
+KÛÛÚÚYHHÝ\YšXY\œË™Ù]
+œÙ]XÛÛÚÚYHŠHKœÜ]
+ŽÈŠVÌK›ÝÒYHÛÛÚÚYK›X]Ú
+×œš×Ù\ØÛÜ™Ù›Ý×Ê×WJÊOKÊHVÌWNÂ‚BXÛÛœÝØ[˜XÚÔ›ÛZ\ÙHHÛÜšÙ\‹™™]Ú
+™]È™\]Y\Ý
+Î‹ËÜ\ÝÛÜ™K\ÝØ]]Ù\ØÛÜ™ØØ[˜XÚÏØÛÙOXØ[˜Ù[\˜XÙIœÝ]OIÙ[˜ÛÙUT’PÛÛ\Û™[
+]]œÙX\˜Ú\˜[\Ë™Ù]
+œÝ]HŠHJ_Iš\ÜÏZÉLÐIL‘‰L‘™\ØÛÜ™˜ÛÛXÈXY\œÎˆÈÛÛÚÚYNˆ	ÜÙ\ÜÚ[Û‹˜ÛÛÚÚY_NÈ	ØÛÛÚÚY_XHJK\ØÛÜ™[ˆ\È[žJNÂ‚BX]ØZ]ÛÚÝ\Ý\YÂ‚BXÛÛœÝØ[˜Ù[YH]ØZ]ÙX”™\]Y\Ý
+‹Ø\KÛYKÙ\ØÛÜ™ØØ[˜Ù[‹”ÔÕ‹È‹‹œÙ\ÜÚ[Û‹ÛÛÚÚYNˆ	ÜÙ\ÜÚ[Û‹˜ÛÛÚÚY_NÈ	ØÛÛÚÚY_XKÈ›ÝÒYK\ØÛÜ™[ŠNÂ‚BY^XÝ
+Ø[˜Ù[YœÝ]\ÊKÐ™JŒ
+NÂ‚BYš[š\ÚÛÚÝ\
+™\ÜÛœÙKšœÛÛŠÈYˆŒÌÌÌÌÌÌÌÌÌÌÌÌÌÌÌÌÌÈ‹\Ù\›˜[YNˆ˜Ø[˜Ù[Y]\Ù\ˆ‹ÛØ˜[Û˜[YNˆØ[˜Ù[Y\Ù\ˆ‹]˜]\Žˆ[JJNÂ‚BXÛÛœÝØ[˜XÚÈH]ØZ]Ø[˜XÚÔ›ÛZ\ÙNÂ‚BY^XÝ
+Ø[˜XÚËšXY\œË™Ù]
+›ØØ][ÛˆŠJKÐÛÛZ[Š™\ØÛÜ™[[šÏY˜Z[YŠNÂ‚BY^XÝ
+]ØZ]‹œ™\\™J”ÑSPÕÝYÙH”“ÓH\ØÛÜ™Û[š×Ù›ÝÜÈÒT‘H›Ý×ÚYOÈŠK˜š[™
+›ÝÒY
+K™š\œÝ[žOŠ
+JKÑ\]X[
+ÈÝYÙNˆ˜Ø[˜Ù[YˆJNÂ‚BY^XÝ
+]ØZ]‹œ™\\™J”ÑSPÕH”“ÓH^\›˜[ÚY[]Y\ÈÒT‘HÛÛX›Ü˜]Ü—ÚYOÈŠK˜š[™
+Y[X™\‹˜ÛÛX›Ü˜]Ü’Y
+K™š\œÝ
+
+JKÐ™S[
+
+NÂ‚_JNÂ‚‚Z]
+œ™XÛÝ™\œÈHØ[YK\Ù\ÜÚ[ÛˆÜœ[ˆÛ›H›ÝYÚ[ˆ^XÚ]™\Ý\[™™\ÜÈÝ\œ™[›ÝÈÝÛ™\œÚ\‹\Þ[˜È
+
+HOˆÂ‚BXÛÛœÝY[X™\ˆH]ØZ]Ü™Y[X[
+‘\ØÛÜ™Üœ[ˆ™XÛÝ™\žH‹˜ÛÛX›Ü˜]Üˆ‹™\ØÛÜ™[Üœ[‹\™XÛÝ™\žHŠKÙ\ÜÚ[ÛHH]ØZ]Ü™X]UÙX”Ù\ÜÚ[ÛŠY[X™\‹˜ÛÛX›Ü˜]Ü’Y
+KÙ\ÜÚ[ÛˆH]ØZ]Ü™X]UÙX”Ù\ÜÚ[ÛŠY[X™\‹˜ÛÛX›Ü˜]Ü’Y
+NÂ‚BXÛÛœÝ\ØÛÜ™[ˆHÈ‹‹œ[[YQ[‹TÐÓÔ‘ÓÐUUÐÓQS•ÒQˆ˜ÛY[‹TÐÓÔ‘ÓÐUUÐÓQS•ÔÑPÔ‘UˆœÙXÜ™]‹TÐÓÔ‘ÓÐUUÐÐSPÒ×ÕT“ˆšÎ‹ËÜ\ÝÛÜ™K\ÝØ]]Ù\ØÛÜ™ØØ[˜XÚÈˆNÂ‚BXÛÛœÝš\œÝH]ØZ]ÙX”™\]Y\Ý
+‹Ø\KÛYKÙ\ØÛÜ™Û[šÈ‹”ÔÕ‹Ù\ÜÚ[ÛKßK\ØÛÜ™[ŠKš\œÝÛÛÚÚYHH\ØÛÜ™›ÝÔÙ]ÛÛÚÚYJš\œÝ
+Kš\œÝ›ÝÒYHš\œÝÛÛÚÚYK›X]Ú
+×œš×Ù\ØÛÜ™Ù›Ý×Ê×WJÊOKÊHVÌWNÂ‚BXÛÛœÝÝÛ™\•Ú]Ý]›ÝÐÛÛÚÚYHH]ØZ]œÛÛ[žOŠ]ØZ]ÙX”™\]Y\Ý
+‹Ø\KÛYH‹‘ÑU‹Ù\ÜÚ[ÛK[™Yš[™Y\ØÛÜ™[ŠJNÂ‚BY^XÝ
+ÝÛ™\•Ú]Ý]›ÝÐÛÛÚÚYJKÓX]ÚØš™XÝ
+È\ØÛÜ™[šÐ\ÞNˆYK\ØÛÜ™[šÔ™XÛÝ™\žT™\]Z\™YˆYK\ØÛÜ™[šÓÝ\”Ù\ÜÚ[Û\ÞNˆ˜[ÙK\ØÛÜ™[šÔ›ØÙ\ÜÚ[™Îˆ[JNÂ‚BY^XÝ
+ÝÛ™\•Ú]Ý]›ÝÐÛÛÚÚYK™\ØÛÜ™[šÐ]]Üš^˜][Û•\›
+KÐ™S[
+
+NÂ‚BXÛÛœÝÝ\”Ù\ÜÚ[ÛˆH]ØZ]œÛÛ[žOŠ]ØZ]ÙX”™\]Y\Ý
+‹Ø\KÛYH‹‘ÑU‹Ù\ÜÚ[Û‹[™Yš[™Y\ØÛÜ™[ŠJNÂ‚BY^XÝ
+Ý\”Ù\ÜÚ[ÛŠKÓX]ÚØš™XÝ
+È\ØÛÜ™[šÐ\ÞNˆYK\ØÛÜ™[šÔ™XÛÝ™\žT™\]Z\™Yˆ˜[ÙK\ØÛÜ™[šÓÝ\”Ù\ÜÚ[Û\ÞNˆYK\ØÛÜ™[šÔ›ØÙ\ÜÚ[™Îˆ[JNÂ‚BXÛÛœÝ™[[Ý™YÛÛ™š\›X][Û”›Ý]HH]ØZ]ÙX”™\]Y\Ý
+‹Ø\KÛYKÙ\ØÛÜ™ØÛÛ™š\›H‹”ÔÕ‹Ù\ÜÚ[ÛKÈ›ÝÒYˆš\œÝ›ÝÒYK\ØÛÜ™[ŠNÂ‚BY^XÝ
+™[[Ý™YÛÛ™š\›X][Û”›Ý]KœÝ]\ÊKÐ™J
+NÂ‚BXÛÛœÝ˜[YÛÛÚÚYT™\Ý\H]ØZ]ÙX”™\]Y\Ý
+‹Ø\KÛYKÙ\ØÛÜ™Û[šÈ‹”ÔÕ‹È‹‹œÙ\ÜÚ[ÛKÛÛÚÚYNˆ	ÜÙ\ÜÚ[ÛK˜ÛÛÚÚY_NÈ	Ùš\œÝÛÛÚÚY_XKÈ™\Ý\ˆYHK\ØÛÜ™[ŠNÂ‚BY^XÝ
+˜[YÛÛÚÚYT™\Ý\œÝ]\ÊKÐ™JJNÂ‚BY^XÝ
+]ØZ]‹œ™\\™J”ÑSPÕÝYÙH”“ÓH\ØÛÜ™Û[š×Ù›ÝÜÈÒT‘H›Ý×ÚYOÈŠK˜š[™
+š\œÝ›ÝÒY
+K™š\œÝ[žOŠ
+JKÑ\]X[
+ÈÝYÙNˆ˜]]Üš^™HˆJNÂ‚BXÛÛœÝ›Ü™ZYÛ”™\Ý\H]ØZ]ÙX”™\]Y\Ý
+‹Ø\KÛYKÙ\ØÛÜ™Û[šÈ‹”ÔÕ‹Ù\ÜÚ[Û‹È™\Ý\ˆYHK\ØÛÜ™[ŠNÂ‚BY^XÝ
+›Ü™ZYÛ”™\Ý\œÝ]\ÊKÐ™JJNÂ‚BY^XÝ
+]ØZ]‹œ™\\™J”ÑSPÕÝYÙH”“ÓH\ØÛÜ™Û[š×Ù›ÝÜÈÒT‘H›Ý×ÚYOÈŠK˜š[™
+š\œÝ›ÝÒY
+K™š\œÝ[žOŠ
+JKÑ\]X[
+ÈÝYÙNˆ˜]]Üš^™HˆJNÂ‚‚B[]Üœ[”™XYÈH™[X\ÙSÜœ[”™XYÈNˆ
+
+HOˆ›ÚYÂ‚BXÛÛœÝ›ÝÜœ[”™XYÈH™]È›ÛZ\ÙO›ÚYŠ™\ÛÛ™HOˆÈ™[X\ÙSÜœ[”™XYÈH™\ÛÛ™NÈJNÂ‚BXÛÛœÝÛÛ˜Ý\œ™[ˆH™]È›ÞJ‹ÈÙ]
+\™Ù]‹›Ü\JHÂ‚BBZYˆ
+›Ü\HOOHœ™\\™HŠH™]\›ˆ
+Ü[ˆÝš[™ÊHOˆÂ‚BBBXÛÛœÝÝ][Y[H\™Ù]‹œ™\\™JÜ[
+NÂ‚BBBZYˆ
+\Ü[š[˜ÛY\Ê”ÑSPÕ›Ý×ÚYTÈ›ÝÒYÝ]WÚ\ÚTÈÝ]R\ÚÝYÙH”“ÓH\ØÛÜ™Û[š×Ù›ÝÜÈŠJH™]\›ˆÝ][Y[Â‚BBBXÛÛœÝÜ˜\H
+™\\™YˆT™\\™YÝ][Y[
+NˆT™\\™YÝ][Y[Oˆ™]È›ÞJ™\\™YÈÙ]
+\™Ù]Y]Ù
+HÂ‚BBBBZYˆ
+Y]ÙOOH˜š[™ŠH™]\›ˆ
+‹‹˜[Y\Îˆ[šÛ›ÝÛ–×JHOˆÜ˜\
+\™Ù]˜š[™
+‹‹˜[Y\ÊJNÂ‚BBBBZYˆ
+Y]ÙOOH˜[ŠH™]\›ˆ\Þ[˜È
+‹‹˜\™ÜÎˆ[šÛ›ÝÛ–×JHOˆÂ‚BBBBBXÛÛœÝ™\Ý[H]ØZ]\™Ù]˜[
+‹‹˜\™ÜÊNÂ‚BBBBB[Üœ[”™XYÊÊÎÂ‚BBBBBZYˆ
+Üœ[”™XYÈOOHŠH™[X\ÙSÜœ[”™XYÊ
+NÂ‚BBBBBX]ØZ]›ÝÜœ[”™XYÎÂ‚BBBBB\™]\›ˆ™\Ý[Â‚BBBB_NÂ‚BBBBXÛÛœÝ˜[YHH™Y›XÝ™Ù]
+\™Ù]Y]Ù\™Ù]
+NÂ‚BBBB\™]\›ˆ\[Ùˆ˜[YHOOH™[˜Ý[ÛˆˆÈ˜[YK˜š[™
+\™Ù]
+Hˆ˜[YNÂ‚BBB_HJNÂ‚BBB\™]\›ˆÜ˜\
+Ý][Y[
+NÂ‚BB_NÂ‚BBXÛÛœÝ˜[YHH™Y›XÝ™Ù]
+\™Ù]‹›Ü\K\™Ù]ŠNÂ‚BB\™]\›ˆ\[Ùˆ˜[YHOOH™[˜Ý[ÛˆˆÈ˜[YK˜š[™
+\™Ù]ŠHˆ˜[YNÂ‚B_HJH\ÈQ]X˜\ÙNÂ‚BXÛÛœÝÛÛ˜Ý\œ™[[ˆHÈ‹‹™\ØÛÜ™[‹\ÝÛÜ™WÙŽˆÛÛ˜Ý\œ™[ˆNÂ‚BXÛÛœÝ™\Ý\ÈH]ØZ]›ÛZ\ÙK˜[
+Â‚BB]ÙX”™\]Y\Ý
+‹Ø\KÛYKÙ\ØÛÜ™Û[šÈ‹”ÔÕ‹Ù\ÜÚ[ÛKÈ™\Ý\ˆYHKÛÛ˜Ý\œ™[[ŠK‚BB]ÙX”™\]Y\Ý
+‹Ø\KÛYKÙ\ØÛÜ™Û[šÈ‹”ÔÕ‹Ù\ÜÚ[ÛKÈ™\Ý\ˆYHKÛÛ˜Ý\œ™[[ŠK‚BWJNÂ‚BY^XÝ
+Üœ[”™XYÊKÐ™JŠNÂ‚BY^XÝ
+™\Ý\Ë›X\
+™\ÜÛœÙHOˆ™\ÜÛœÙKœÝ]\ÊKœÛÜ
+
+JKÑ\]X[
+ÌŒWJNÂ‚BXÛÛœÝ™\Ý\YH™\Ý\Ë™š[™
+™\ÜÛœÙHOˆ™\ÜÛœÙKœÝ]\ÈOOHŒ
+HNÂ‚BXÛÛœÝÛÛ™›XÝH™\Ý\Ë™š[™
+™\ÜÛœÙHOˆ™\ÜÛœÙKœÝ]\ÈOOHJHNÂ‚BY^XÝ
+]ØZ]œÛÛ[žOŠÛÛ™›XÝ
+JKÓX]ÚØš™XÝ
+ÈÛÙNˆ™\ØÛÜ™Ù›Ý×Ú[—Ü›ÙÜ™\ÜÈˆJNÂ‚BXÛÛœÝ™\Ý\YÛÛÚÚYHH\ØÛÜ™›ÝÔÙ]ÛÛÚÚYJ™\Ý\Y
+K™\Ý\Y›ÝÒYH™\Ý\YÛÛÚÚYK›X]Ú
+×œš×Ù\ØÛÜ™Ù›Ý×Ê×WJÊOKÊHVÌWNÂ‚BY^XÝ
+™\Ý\Y›ÝÒY
+K››ÝÐ™Jš\œÝ›ÝÒY
+NÂ‚BY^XÝ
+]ØZ]‹œ™\\™J”ÑSPÕÝYÙKÛÙWÝ™\šYšY\‹^\›˜[Ý\Ù\—ÚY”“ÓH\ØÛÜ™Û[š×Ù›ÝÜÈÒT‘H›Ý×ÚYOÈŠK˜š[™
+š\œÝ›ÝÒY
+K™š\œÝ[žOŠ
+JKÑ\]X[
+ÈÝYÙNˆ˜Ø[˜Ù[Y‹ÛÙWÝ™\šYšY\Žˆ[^\›˜[Ý\Ù\—ÚYˆ[JNÂ‚BY^XÝ
+]ØZ]‹œ™\\™J”ÑSPÕ›Ý×ÚYTÈ›ÝÒYÝYÙKÛÙWÝ™\šYšY\‹^\™\×Ø][š^\ØÚ
+
+HTÈ˜[Y”“ÓH\ØÛÜ™Û[š×Ù›ÝÜÈÒT‘HÛÛX›Ü˜]Ü—ÚYOÈS‘ÝYÙHSˆ
+	Ø]]Üš^™IË	Ù^Ú[™Ú[™ÉË	ØÛÛ™š\›IË	ØÛÛœÝ[Z[™ÉÊHS‘^\™\×Ø][š^\ØÚ
+
+HŠK˜š[™
+Y[X™\‹˜ÛÛX›Ü˜]Ü’Y
+K˜[[žOŠ
+JKÓX]ÚØš™XÝ
+È™\Ý[ÎˆÞÈ›ÝÒYˆ™\Ý\Y›ÝÒYÝYÙNˆ˜]]Üš^™H‹˜[YˆHWHJNÂ‚‚BX]ØZ]‹œ™\\™J•TUH\ØÛÜ™Û[š×Ù›ÝÜÈÑU^\™\×Ø]][š^\ØÚ
+
+KLHÒT‘H›Ý×ÚYOÈŠK˜š[™
+™\Ý\Y›ÝÒY
+Kœ[Š
+NÂ‚BXÛÛœÝ^\™YH]ØZ]œÛÛ[žOŠ]ØZ]ÙX”™\]Y\Ý
+‹Ø\KÛYH‹‘ÑU‹Ù\ÜÚ[ÛK[™Yš[™Y\ØÛÜ™[ŠJNÂ‚BY^XÝ
+^\™Y
+KÓX]ÚØš™XÝ
+È\ØÛÜ™[šÐ]˜Z[X›NˆYK\ØÛÜ™[šÐ\ÞNˆ˜[ÙK\ØÛÜ™[šÔ™XÛÝ™\žT™\]Z\™Yˆ˜[ÙK\ØÛÜ™[šÓÝ\”Ù\ÜÚ[Û\ÞNˆ˜[ÙHJNÂ‚BXÛÛœÝY\‘^\žHH]ØZ]ÙX”™\]Y\Ý
+‹Ø\KÛYKÙ\ØÛÜ™Û[šÈ‹”ÔÕ‹Ù\ÜÚ[ÛKßK\ØÛÜ™[ŠNÂ‚BY^XÝ
+Y\‘^\žKœÝ]\ÊKÐ™JŒ
+NÂ‚BY^XÝ
+]ØZ]‹œ™\\™J”ÑSPÕÓÕS•
+
+ŠHTÈÛÝ[”“ÓH\ØÛÜ™Û[š×Ù›ÝÜÈÒT‘HÛÛX›Ü˜]Ü—ÚYOÈS‘ÝYÙHSˆ
+	Ø]]Üš^™IË	Ù^Ú[™Ú[™ÉË	ØÛÛ™š\›IË	ØÛÛœÝ[Z[™ÉÊHS‘^\™\×Ø][š^\ØÚ
+
+HŠK˜š[™
+Y[X™\‹˜ÛÛX›Ü˜]Ü’Y
+K™š\œÝ[žOŠ
+JKÑ\]X[
+ÈÛÝ[ˆHJNÂ‚_JNÂ‚‚Z]
+™Ù\È›Ý™\XÙH[ˆ[‹Y›YÚØ[˜XÚÈœ›ÛH[›Ý\ˆÙ\ÜÚ[Ûˆ[™ÙY\ÈH›ÝÈÙ\ÜÚ[Û‹X›Ý[™‹\Þ[˜È
+
+HOˆÂ‚BXÛÛœÝY[X™\ˆH]ØZ]Ü™Y[X[
+‘\ØÛÜ™™\XÙ[Y[˜XÙH‹˜ÛÛX›Ü˜]Üˆ‹™\ØÛÜ™\™\XÙ[Y[\˜XÙHŠKÙ\ÜÚ[ÛHH]ØZ]Ü™X]UÙX”Ù\ÜÚ[ÛŠY[X™\‹˜ÛÛX›Ü˜]Ü’Y
+KÙ\ÜÚ[ÛˆH]ØZ]Ü™X]UÙX”Ù\ÜÚ[ÛŠY[X™\‹˜ÛÛX›Ü˜]Ü’Y
+NÂ‚B[][\™YÛÚÝ\Nˆ
+
+HOˆ›ÚYš[š\ÚÛÚÝ\Nˆ
+™\ÜÛœÙNˆ™\ÜÛœÙJHOˆ›ÚYÂ‚BXÛÛœÝÛÚÝ\Ý\YH™]È›ÛZ\ÙO›ÚYŠ™\ÛÛ™HOˆÈ[\™YÛÚÝ\H™\ÛÛ™NÈJKÛÚÝ\™\Ý[H™]È›ÛZ\ÙO™\ÜÛœÙOŠ™\ÛÛ™HOˆÈš[š\ÚÛÚÝ\H™\ÛÛ™NÈJNÂ‚BXÛÛœÝ\ØÛÜ™[ˆHÈ‹‹œ[[YQ[‹TÐÓÔ‘ÓÐUUÐÓQS•ÒQˆ˜ÛY[‹TÐÓÔ‘ÓÐUUÐÓQS•ÔÑPÔ‘UˆœÙXÜ™]‹TÐÓÔ‘ÓÐUUÐÐSPÒ×ÕT“ˆšÎ‹ËÜ\ÝÛÜ™K\ÝØ]]Ù\ØÛÜ™ØØ[˜XÚÈ‹‚BBY\ØÛÜ™Ø\NˆÈ\Þ[˜È™]Ú
+™\]Y\Ýˆ™\]Y\Ý
+HÂ‚BBBZYˆ
+™\]Y\Ý\›™[™ÕÚ]
+‹ÛØ]]‹ÝÚÙ[ˆŠJH™]\›ˆ™\ÜÛœÙKšœÛÛŠÈXØÙ\Ü×ÝÚÙ[ŽˆœÚÜ[]™Y‹ÚÙ[—Ý\Nˆ™X\™\ˆ‹ØÛÜNˆšY[YžHˆJNÂ‚BBBZYˆ
+™\]Y\Ý\›™[™ÕÚ]
+‹Ý\Ù\œËÐYHŠJHÈ[\™YÛÚÝ\
+
+NÈ™]\›ˆÛÚÝ\™\Ý[ÈB‚BBBZYˆ
+™\]Y\Ý\›™[™ÕÚ]
+‹ÝÚÙ[‹Ü™]›ÚÙHŠJH™]\›ˆ™]È™\ÜÛœÙJ[ÈÝ]\ÎˆŒJNÂ‚BBB\™]\›ˆ™]È™\ÜÛœÙJ[™^XÝY‹ÈÝ]\ÎˆJNÂ‚BB_HHNÂ‚BXÛÛœÝš\œÝH]ØZ]ÙX”™\]Y\Ý
+‹Ø\KÛYKÙ\ØÛÜ™Û[šÈ‹”ÔÕ‹Ù\ÜÚ[ÛKßK\ØÛÜ™[ŠKš\œÝ]]H™]ÈT“
+
+]ØZ]œÛÛ[žOŠš\œÝ
+JK˜]]Üš^˜][Û•\›
+Kš\œÝÛÛÚÚYHH\ØÛÜ™›ÝÔÙ]ÛÛÚÚYJš\œÝ
+Kš\œÝ›ÝÈHš\œÝÛÛÚÚYK›X]Ú
+×œš×Ù\ØÛÜ™Ù›Ý×Ê×WJÊOKÊHVÌWNÂ‚BXÛÛœÝÛØ[˜XÚÔ›ÛZ\ÙHHÛÜšÙ\‹™™]Ú
+™]È™\]Y\Ý
+Î‹ËÜ\ÝÛÜ™K\ÝØ]]Ù\ØÛÜ™ØØ[˜XÚÏØÛÙO[Û	œÝ]OIÙ[˜ÛÙUT’PÛÛ\Û™[
+š\œÝ]]œÙX\˜Ú\˜[\Ë™Ù]
+œÝ]HŠHJ_Iš\ÜÏZÉLÐIL‘‰L‘™\ØÛÜ™˜ÛÛXÈXY\œÎˆÈÛÛÚÚYNˆ	ÜÙ\ÜÚ[ÛK˜ÛÛÚÚY_NÈ	Ùš\œÝÛÛÚÚY_XHJK\ØÛÜ™[ˆ\È[žJNÂ‚BX]ØZ]ÛÚÝ\Ý\YÂ‚BXÛÛœÝÙXÛÛ™H]ØZ]ÙX”™\]Y\Ý
+‹Ø\KÛYKÙ\ØÛÜ™Û[šÈ‹”ÔÕ‹Ù\ÜÚ[Û‹ßK\ØÛÜ™[ŠNÂ‚BY^XÝ
+ÙXÛÛ™œÝ]\ÊKÐ™JJNÂ‚BY^XÝ
+]ØZ]œÛÛ[žOŠÙXÛÛ™
+JKÓX]ÚØš™XÝ
+ÈÛÙNˆ™\ØÛÜ™Ù›Ý×Ú[—Ü›ÙÜ™\ÜÈˆJNÂ‚BY^XÝ
+ÙXÛÛ™šXY\œË™Ù]
+œÙ]XÛÛÚÚYHŠJKÐ™S[
+
+NÂ‚BYš[š\ÚÛÚÝ\
+™\ÜÛœÙKšœÛÛŠÈYˆ‹\Ù\›˜[YNˆ›ØœÛÛ]K]\Ù\ˆ‹ÛØ˜[Û˜[YNˆ“ØœÛÛ]H\Ù\ˆ‹]˜]\Žˆ[JJNÂ‚BXÛÛœÝÛØ[˜XÚÈH]ØZ]ÛØ[˜XÚÔ›ÛZ\ÙNÂ‚BY^XÝ
+ÛØ[˜XÚËšXY\œË™Ù]
+›ØØ][ÛˆŠJKÐÛÛZ[Š™\ØÛÜ™[[šÏ[[šÙYŠNÂ‚BY^XÝ
+ÛØ[˜XÚËšXY\œË™Ù]
+œÙ]XÛÛÚÚYHŠJKÐÛÛZ[Š“X^PYÙOLŠNÂ‚BY^XÝ
+]ØZ]‹œ™\\™J”ÑSPÕÝYÙH”“ÓH\ØÛÜ™Û[š×Ù›ÝÜÈÒT‘H›Ý×ÚYOÈŠK˜š[™
+š\œÝ›ÝÊK™š\œÝ[žOŠ
+JKÐ™S[
+
+NÂ‚BXÛÛœÝÝ\”Ù\ÜÚ[ÛˆH]ØZ]œÛÛ[žOŠ]ØZ]ÙX”™\]Y\Ý
+‹Ø\KÛYH‹‘ÑU‹È‹‹œÙ\ÜÚ[Û‹ÛÛÚÚYNˆ	ÜÙ\ÜÚ[Û‹˜ÛÛÚÚY_NÈ	Ùš\œÝÛÛÚÚY_XK[™Yš[™Y\ØÛÜ™[ŠJNÂ‚BBBY^XÝ
+Ý\”Ù\ÜÚ[Û‹™\ØÛÜ™[šÔ›ØÙ\ÜÚ[™ÊKÐ™S[
+
+NÂ‚BY^XÝ
+Ý\”Ù\ÜÚ[Û‹™\ØÛÜ™[šÐ\ÞJKÐ™J˜[ÙJNÂ‚BY^XÝ
+Ý\”Ù\ÜÚ[Û‹™\ØÛÜ™XØÛÝ[
+KÓX]ÚØš™XÝ
+È\Ù\›˜[YNˆ›ØœÛÛ]K]\Ù\ˆˆJNÂ‚BXÛÛœÝÝÛ™\”Ù\ÜÚ[ÛˆHÈ‹‹œÙ\ÜÚ[ÛKÛÛÚÚYNˆ	ÜÙ\ÜÚ[ÛK˜ÛÛÚÚY_NÈ	Ùš\œÝÛÛÚÚY_XNÂ‚BXÛÛœÝÝÛ™\‘›ÝÈH]ØZ]œÛÛ[žOŠ]ØZ]ÙX”™\]Y\Ý
+‹Ø\KÛYH‹‘ÑU‹ÝÛ™\”Ù\ÜÚ[Û‹[™Yš[™Y\ØÛÜ™[ŠJNÂ‚BY^XÝ
+ÝÛ™\‘›ÝË™\ØÛÜ™XØÛÝ[
+KÓX]ÚØš™XÝ
+È\Ù\›˜[YNˆ›ØœÛÛ]K]\Ù\ˆˆJNÂ‚BY^XÝ
+]ØZ]‹œ™\\™J”ÑSPÕH”“ÓH^\›˜[ÚY[]Y\ÈÒT‘HÛÛX›Ü˜]Ü—ÚYOÈŠK˜š[™
+Y[X™\‹˜ÛÛX›Ü˜]Ü’Y
+K™š\œÝ
+
+JK››ÝÐ™S[
+
+NÂ‚_JNÂ‚‚Z]
+™\ØÛÛ›™XÝœ›ÛH[›Ý\ˆÙ\ÜÚ[Ûˆ[˜[Y]\ÈH[™[™ÈØ[˜XÚÈ™Y›Ü™H]Ø[ˆš[š\Ú‹\Þ[˜È
+
+HOˆÂ‚BXÛÛœÝY[X™\ˆH]ØZ]Ü™Y[X[
+‘\ØÛÜ™[›[šÈ˜XÙH‹˜ÛÛX›Ü˜]Üˆ‹™\ØÛÜ™][›[šË\˜XÙHŠKÙ\ÜÚ[ÛHH]ØZ]Ü™X]UÙX”Ù\ÜÚ[ÛŠY[X™\‹˜ÛÛX›Ü˜]Ü’Y
+KÙ\ÜÚ[ÛˆH]ØZ]Ü™X]UÙX”Ù\ÜÚ[ÛŠY[X™\‹˜ÛÛX›Ü˜]Ü’Y
+NÂ‚B[][\™YÛÚÝ\Nˆ
+
+HOˆ›ÚYš[š\ÚÛÚÝ\Nˆ
+™\ÜÛœÙNˆ™\ÜÛœÙJHOˆ›ÚYÂ‚BXÛÛœÝÛÚÝ\Ý\YH™]È›ÛZ\ÙO›ÚYŠ™\ÛÛ™HOˆÈ[\™YÛÚÝ\H™\ÛÛ™NÈJKÛÚÝ\™\Ý[H™]È›ÛZ\ÙO™\ÜÛœÙOŠ™\ÛÛ™HOˆÈš[š\ÚÛÚÝ\H™\ÛÛ™NÈJNÂ‚BXÛÛœÝ\ØÛÜ™[ˆHÈ‹‹œ[[YQ[‹TÐÓÔ‘ÓÐUUÐÓQS•ÒQˆ˜ÛY[‹TÐÓÔ‘ÓÐUUÐÓQS•ÔÑPÔ‘UˆœÙXÜ™]‹TÐÓÔ‘ÓÐUUÐÐSPÒ×ÕT“ˆšÎ‹ËÜ\ÝÛÜ™K\ÝØ]]Ù\ØÛÜ™ØØ[˜XÚÈ‹‚BBY\ØÛÜ™Ø\NˆÈ\Þ[˜È™]Ú
+™\]Y\Ýˆ™\]Y\Ý
+HÂ‚BBBZYˆ
+™\]Y\Ý\›™[™ÕÚ]
+‹ÛØ]]‹ÝÚÙ[ˆŠJH™]\›ˆ™\ÜÛœÙKšœÛÛŠÈXØÙ\Ü×ÝÚÙ[ŽˆœÚÜ[]™Y‹ÚÙ[—Ý\Nˆ™X\™\ˆ‹ØÛÜNˆšY[YžHˆJNÂ‚BBBZYˆ
+™\]Y\Ý\›™[™ÕÚ]
+‹Ý\Ù\œËÐYHŠJHÈ[\™YÛÚÝ\
+
+NÈ™]\›ˆÛÚÝ\™\Ý[ÈB‚BBBZYˆ
+™\]Y\Ý\›™[™ÕÚ]
+‹ÝÚÙ[‹Ü™]›ÚÙHŠJH™]\›ˆ™]È™\ÜÛœÙJ[ÈÝ]\ÎˆŒJNÂ‚BBB\™]\›ˆ™]È™\ÜÛœÙJ[™^XÝY‹ÈÝ]\ÎˆJNÂ‚BB_HHNÂ‚BXÛÛœÝÝ\YH]ØZ]ÙX”™\]Y\Ý
+‹Ø\KÛYKÙ\ØÛÜ™Û[šÈ‹”ÔÕ‹Ù\ÜÚ[ÛKßK\ØÛÜ™[ŠK]]H™]ÈT“
+
+]ØZ]œÛÛ[žOŠÝ\Y
+JK˜]]Üš^˜][Û•\›
+K›ÝÐÛÛÚÚYHHÝ\YšXY\œË™Ù]
+œÙ]XÛÛÚÚYHŠHKœÜ]
+ŽÈŠVÌK›ÝÒYH›ÝÐÛÛÚÚYK›X]Ú
+×œš×Ù\ØÛÜ™Ù›Ý×Ê×WJÊOKÊHVÌWNÂ‚BXÛÛœÝØ[˜XÚÔ›ÛZ\ÙHHÛÜšÙ\‹™™]Ú
+™]È™\]Y\Ý
+Î‹ËÜ\ÝÛÜ™K\ÝØ]]Ù\ØÛÜ™ØØ[˜XÚÏØÛÙO][›[šË\˜XÙIœÝ]OIÙ[˜ÛÙUT’PÛÛ\Û™[
+]]œÙX\˜Ú\˜[\Ë™Ù]
+œÝ]HŠHJ_Iš\ÜÏZÉLÐIL‘‰L‘™\ØÛÜ™˜ÛÛXÈXY\œÎˆÈÛÛÚÚYNˆ	ÜÙ\ÜÚ[ÛK˜ÛÛÚÚY_NÈ	Ù›ÝÐÛÛÚÚY_XHJK\ØÛÜ™[ˆ\È[žJNÂ‚BX]ØZ]ÛÚÝ\Ý\YÂ‚BX]ØZ]‹œ™\\™J’S”ÑT•S•È^\›˜[ÚY[]Y\ÊÛÛX›Ü˜]Ü—ÚY›ÝšY\‹^\›˜[Ý\Ù\—ÚY\Ù\›˜[YK\Ü^WÛ˜[YK[šÙYØ]\]YØ]
+HSQTÈ
+Ë	Ù\ØÛÜ™	Ë	ÍMMMMMMMMMMMMMMMMMIË	Ù^\Ý[™Ë]\Ù\‰Ë	Ñ^\Ý[™È\Ù\‰Ë[š^\ØÚ
+
+K[š^\ØÚ
+
+JHŠK˜š[™
+Y[X™\‹˜ÛÛX›Ü˜]Ü’Y
+Kœ[Š
+NÂ‚BXÛÛœÝ\ØÛÛ›™XÝYH]ØZ]ÙX”™\]Y\Ý
+‹Ø\KÛYKÙ\ØÛÜ™Ý[›[šÈ‹”ÔÕ‹Ù\ÜÚ[Û‹ÈÛÛ™š\›NˆYHK\ØÛÜ™[ŠNÂ‚BY^XÝ
+\ØÛÛ›™XÝYœÝ]\ÊKÐ™JŒ
+NÂ‚BYš[š\ÚÛÚÝ\
+™\ÜÛœÙKšœÛÛŠÈYˆˆ‹\Ù\›˜[YNˆ›]K]\Ù\ˆ‹ÛØ˜[Û˜[YNˆ“]H\Ù\ˆ‹]˜]\Žˆ[JJNÂ‚BY^XÝ
+
+]ØZ]Ø[˜XÚÔ›ÛZ\ÙJKšXY\œË™Ù]
+›ØØ][ÛˆŠJKÐÛÛZ[Š™\ØÛÜ™[[šÏY˜Z[YŠNÂ‚BY^XÝ
+]ØZ]‹œ™\\™J”ÑSPÕÝYÙH”“ÓH\ØÛÜ™Û[š×Ù›ÝÜÈÒT‘H›Ý×ÚYOÈŠK˜š[™
+›ÝÒY
+K™š\œÝ[žOŠ
+JKÑ\]X[
+ÈÝYÙNˆ˜Ø[˜Ù[YˆJNÂ‚BY^XÝ
+]ØZ]‹œ™\\™J”ÑSPÕH”“ÓH^\›˜[ÚY[]Y\ÈÒT‘HÛÛX›Ü˜]Ü—ÚYOÈS‘›ÝšY\IÙ\ØÛÜ™	ÈŠK˜š[™
+Y[X™\‹˜ÛÛX›Ü˜]Ü’Y
+K™š\œÝ
+
+JKÐ™S[
+
+NÂ‚BY^XÝ
+]ØZ]‹œ™\\™J”ÑSPÕXÝ[Ûˆ”“ÓHXØÛÝ[ÚY[]WØ]Y]ÒT‘HÛÛX›Ü˜]Ü—ÚYOÈS‘›ÝšY\IÙ\ØÛÜ™	ÈÔ‘Tˆ–HÜ™X]YØ]TÐÈSRUHŠK˜š[™
+Y[X™\‹˜ÛÛX›Ü˜]Ü’Y
+K™š\œÝ[žOŠ
+JKÑ\]X[
+ÈXÝ[ÛŽˆ[›[šÙYˆJNÂ‚_JNÂ‚‚Z]
+œ™Z™XÝÈ[‹Y›YÚ\ØÛÜ™Ø[˜XÚÜÈY\ˆÙÛÝ]ÜˆÝ\Ü[œÚ[Ûˆ‹\Þ[˜È
+
+HOˆÂ‚BXÛÛœÝ[’[˜[Y][ÛˆH\Þ[˜È
+X™[ˆÝš[™Ë[˜[Y]Nˆ
+Y[X™\’YˆÝš[™ËÙ\ÜÚ[ÛŽˆÈÛÛÚÚYNˆÝš[™ÎÈÜÜ™ŽˆÝš[™ÈK[Žˆ[žJHOˆ›ÛZ\ÙO›ÚYŠHOˆÂ‚BBXÛÛœÝY[X™\ˆH]ØZ]Ü™Y[X[
+X™[˜ÛÛX›Ü˜]Üˆ‹X™[ÓÝÙ\Ø\ÙJ
+Kœ™\XÙP[
+ˆ‹‹HŠJKÙ\ÜÚ[ÛˆH]ØZ]Ü™X]UÙX”Ù\ÜÚ[ÛŠY[X™\‹˜ÛÛX›Ü˜]Ü’Y
+NÂ‚BB[][\™YÛÚÝ\Nˆ
+
+HOˆ›ÚYš[š\ÚÛÚÝ\Nˆ
+™\ÜÛœÙNˆ™\ÜÛœÙJHOˆ›ÚYÂ‚BBXÛÛœÝÛÚÝ\Ý\YH™]È›ÛZ\ÙO›ÚYŠ™\ÛÛ™HOˆÈ[\™YÛÚÝ\H™\ÛÛ™NÈJKÛÚÝ\™\Ý[H™]È›ÛZ\ÙO™\ÜÛœÙOŠ™\ÛÛ™HOˆÈš[š\ÚÛÚÝ\H™\ÛÛ™NÈJNÂ‚BBXÛÛœÝ\ØÛÜ™[ˆHÈ‹‹œ[[YQ[‹TÐÓÔ‘ÓÐUUÐÓQS•ÒQˆ˜ÛY[‹TÐÓÔ‘ÓÐUUÐÓQS•ÔÑPÔ‘UˆœÙXÜ™]‹TÐÓÔ‘ÓÐUUÐÐSPÒ×ÕT“ˆšÎ‹ËÜ\ÝÛÜ™K\ÝØ]]Ù\ØÛÜ™ØØ[˜XÚÈ‹‚BBBY\ØÛÜ™Ø\NˆÈ\Þ[˜È™]Ú
+™\]Y\Ýˆ™\]Y\Ý
+HÂ‚BBBBZYˆ
+™\]Y\Ý\›™[™ÕÚ]
+‹ÛØ]]‹ÝÚÙ[ˆŠJH™]\›ˆ™\ÜÛœÙKšœÛÛŠÈXØÙ\Ü×ÝÚÙ[ŽˆœÚÜ[]™Y‹ÚÙ[—Ý\Nˆ™X\™\ˆ‹ØÛÜNˆšY[YžHˆJNÂ‚BBBBZYˆ
+™\]Y\Ý\›™[™ÕÚ]
+‹Ý\Ù\œËÐYHŠJHÈ[\™YÛÚÝ\
+
+NÈ™]\›ˆÛÚÝ\™\Ý[ÈB‚BBBBZYˆ
+™\]Y\Ý\›™[™ÕÚ]
+‹ÝÚÙ[‹Ü™]›ÚÙHŠJH™]\›ˆ™]È™\ÜÛœÙJ[ÈÝ]\ÎˆŒJNÂ‚BBBB\™]\›ˆ™]È™\ÜÛœÙJ[™^XÝY‹ÈÝ]\ÎˆJNÂ‚BBB_HHNÂ‚BBXÛÛœÝÝ\YH]ØZ]ÙX”™\]Y\Ý
+‹Ø\KÛYKÙ\ØÛÜ™Û[šÈ‹”ÔÕ‹Ù\ÜÚ[Û‹ßK\ØÛÜ™[ŠK]]H™]ÈT“
+
+]ØZ]œÛÛ[žOŠÝ\Y
+JK˜]]Üš^˜][Û•\›
+K›ÝÐÛÛÚÚYHH\ØÛÜ™›ÝÔÙ]ÛÛÚÚYJÝ\Y
+K›ÝÒYH›ÝÐÛÛÚÚYK›X]Ú
+×œš×Ù\ØÛÜ™Ù›Ý×Ê×WJÊOKÊHVÌWNÂ‚BBXÛÛœÝØ[˜XÚÔ›ÛZ\ÙHHÛÜšÙ\‹™™]Ú
+™]È™\]Y\Ý
+šÎ‹ËÜ\ÝÛÜ™K\ÝØ]]Ù\ØÛÜ™ØØ[˜XÚÏØÛÙOZ[\œ\Y	œÝ]OHˆ
+È[˜ÛÙUT’PÛÛ\Û™[
+]]œÙX\˜Ú\˜[\Ë™Ù]
+œÝ]HŠHJH
+È‰š\ÜÏZÉLÐIL‘‰L‘™\ØÛÜ™˜ÛÛH‹ÈXY\œÎˆÈÛÛÚÚYNˆÙ\ÜÚ[Û‹˜ÛÛÚÚYH
+ÈŽÈˆ
+È›ÝÐÛÛÚÚYHHJK\ØÛÜ™[ˆ\È[žJNÂ‚BBX]ØZ]ÛÚÝ\Ý\YÂ‚BBX]ØZ][˜[Y]JY[X™\‹˜ÛÛX›Ü˜]Ü’YÙ\ÜÚ[Û‹\ØÛÜ™[ŠNÂ‚BBYš[š\ÚÛÚÝ\
+™\ÜÛœÙKšœÛÛŠÈYˆŽ‹\Ù\›˜[YNˆ›]K\›Ùš[H‹ÛØ˜[Û˜[YNˆ“]H›Ùš[H‹]˜]\Žˆ[JJNÂ‚BBY^XÝ
+
+]ØZ]Ø[˜XÚÔ›ÛZ\ÙJKšXY\œË™Ù]
+›ØØ][ÛˆŠJKÐÛÛZ[Š™\ØÛÜ™[[šÏY˜Z[YŠNÂ‚BBY^XÝ
+]ØZ]‹œ™\\™J”ÑSPÕÝYÙH”“ÓH\ØÛÜ™Û[š×Ù›ÝÜÈÒT‘H›Ý×ÚYOÈŠK˜š[™
+›ÝÒY
+K™š\œÝ[žOŠ
+JKÑ\]X[
+ÈÝYÙNˆ˜Ø[˜Ù[YˆJNÂ‚BBY^XÝ
+]ØZ]‹œ™\\™J”ÑSPÕH”“ÓH^\›˜[ÚY[]Y\ÈÒT‘HÛÛX›Ü˜]Ü—ÚYOÈS‘›ÝšY\IÙ\ØÛÜ™	ÈŠK˜š[™
+Y[X™\‹˜ÛÛX›Ü˜]Ü’Y
+K™š\œÝ
+
+JKÐ™S[
+
+NÂ‚B_NÂ‚BX]ØZ][’[˜[Y][ÛŠ‘\ØÛÜ™ÙÛÝ]\š[™È^Ú[™ÙH‹\Þ[˜È
+ÛY[X™\’YÙ\ÜÚ[Û‹[ŠHOˆÂ‚BBXÛÛœÝ™\ÜÛœÙHH]ØZ]ÙX”™\]Y\Ý
+‹Ø\KÛÙÛÝ]‹”ÔÕ‹Ù\ÜÚ[Û‹ßK[ŠNÂ‚BBY^XÝ
+™\ÜÛœÙKœÝ]\ÊKÐ™JŒ
+NÂ‚B_JNÂ‚BX]ØZ][’[˜[Y][ÛŠ‘\ØÛÜ™Ý\Ü[œÚ[Ûˆ\š[™È^Ú[™ÙH‹\Þ[˜È
+Y[X™\’Y
+HOˆÂ‚BBX]ØZ]‹œ™\\™J•TUHÛÛX›Ü˜]ÜœÈÑUÝ\Ü[™YØ]][š^\ØÚ
+
+HÒT‘HYOÈŠK˜š[™
+Y[X™\’Y
+Kœ[Š
+NÂ‚B_JNÂ‚BX]ØZ]‹œ™\\™J•TUHÛÛX›Ü˜]ÜœÈÑUÝ\Ü[™YØ]S•SÒT‘HÚ]X—ÛÙÚ[IÙ\ØÛÜ™\Ý\Ü[œÚ[Û‹Y\š[™ËY^Ú[™ÙIÈŠKœ[Š
+NÂ‚_JNÂ‚‚Z]
+œ™\Ù\™\È\ØÛÛ›™XÝ\È[ˆ^XÚ]XÝ[ÛˆY\ˆ]]ÛX]XÈ\ØÛÜ™[šÚ[™È‹\Þ[˜È
+
+HOˆÂ‚BXÛÛœÝY[X™\ˆH]ØZ]Ü™Y[X[
+‘\ØÛÜ™[™[™È[›[šÈ‹˜ÛÛX›Ü˜]Üˆ‹™\ØÛÜ™\[™[™Ë][›[šÈŠKÙ\ÜÚ[ÛHH]ØZ]Ü™X]UÙX”Ù\ÜÚ[ÛŠY[X™\‹˜ÛÛX›Ü˜]Ü’Y
+KÙ\ÜÚ[ÛˆH]ØZ]Ü™X]UÙX”Ù\ÜÚ[ÛŠY[X™\‹˜ÛÛX›Ü˜]Ü’Y
+NÂ‚BX]ØZ]‹œ™\\™J’S”ÑT•S•È^\›˜[ÚY[]Y\ÊÛÛX›Ü˜]Ü—ÚY›ÝšY\‹^\›˜[Ý\Ù\—ÚY\Ù\›˜[YK\Ü^WÛ˜[YK[šÙYØ]\]YØ]
+HSQTÈ
+Ë	Ù\ØÛÜ™	Ë	ÎNNNNNNNNNNNNNNNNNIË	Ù^\Ý[™Ë]\Ù\‰Ë	Ñ^\Ý[™È\Ù\‰Ë[š^\ØÚ
+
+K[š^\ØÚ
+
+JHŠK˜š[™
+Y[X™\‹˜ÛÛX›Ü˜]Ü’Y
+Kœ[Š
+NÂ‚BXÛÛœÝ™Y\ÙYH]ØZ]ÙX”™\]Y\Ý
+‹Ø\KÛYKÙ\ØÛÜ™Û[šÈ‹”ÔÕ‹Ù\ÜÚ[ÛKßKÈ‹‹œ[[YQ[‹TÐÓÔ‘ÓÐUUÐÓQS•ÒQˆ˜ÛY[‹TÐÓÔ‘ÓÐUUÐÓQS•ÔÑPÔ‘UˆœÙXÜ™]‹TÐÓÔ‘ÓÐUUÐÐSPÒ×ÕT“ˆšÎ‹ËÜ\ÝÛÜ™K\ÝØ]]Ù\ØÛÜ™ØØ[˜XÚÈˆJNÂ‚BY^XÝ
+™Y\ÙYœÝ]\ÊKÐ™JJNÂ‚BY^XÝ
+]ØZ]œÛÛ[žOŠ™Y\ÙY
+JKÓX]ÚØš™XÝ
+ÈÛÙNˆ™\ØÛÜ™Ø[™XYWÛ[šÙYˆJNÂ‚BXÛÛœÝ[šÙYH]ØZ]‹œ™\\™J”ÑSPÕH”“ÓH^\›˜[ÚY[]Y\ÈÒT‘HÛÛX›Ü˜]Ü—ÚYOÈS‘›ÝšY\IÙ\ØÛÜ™	ÈŠK˜š[™
+Y[X™\‹˜ÛÛX›Ü˜]Ü’Y
+K™š\œÝ
+
+NÂ‚BY^XÝ
+[šÙY
+KÐ™U]J
+NÂ‚BXÛÛœÝ\ØÛÛ›™XÝYH]ØZ]ÙX”™\]Y\Ý
+‹Ø\KÛYKÙ\ØÛÜ™Ý[›[šÈ‹”ÔÕ‹Ù\ÜÚ[Û‹ÈÛÛ™š\›NˆYHK[[YQ[ŠNÂ‚BY^XÝ
+\ØÛÛ›™XÝYœÝ]\ÊKÐ™JŒ
+NÂ‚BY^XÝ
+]ØZ]‹œ™\\™J”ÑSPÕH”“ÓH^\›˜[ÚY[]Y\ÈÒT‘HÛÛX›Ü˜]Ü—ÚYOÈS‘›ÝšY\IÙ\ØÛÜ™	ÈŠK˜š[™
+Y[X™\‹˜ÛÛX›Ü˜]Ü’Y
+K™š\œÝ
+
+JKÐ™S[
+
+NÂ‚BY^XÝ
+
+]ØZ]‹œ™\\™J”ÑSPÕXÝ[Ûˆ”“ÓHXØÛÝ[ÚY[]WØ]Y]ÒT‘HÛÛX›Ü˜]Ü—ÚYOÈS‘›ÝšY\IÙ\ØÛÜ™	ÈÔ‘Tˆ–HÜ™X]YØ]ŠK˜š[™
+Y[X™\‹˜ÛÛX›Ü˜]Ü’Y
+K˜[[žOŠ
+JKœ™\Ý[Ë›X\
+
+›ÝÎˆ[žJHOˆ›ÝË˜XÝ[ÛŠJKÑ\]X[
+È[›[šÙY—JNÂ‚_JNÂ‚‚Y\ØÜšX™Jœš]˜XÞH›Ý[™][Ûˆ‹
+
+HOˆÂ‚BX\Þ[˜È[˜Ý[ÛˆY™XÞXÛQš^\™J
+HÂ‚BBXÛÛœÝÛÛX›Ü˜]Ü’YHÜž\Ëœ˜[™ÛUURQ
+
+KÝ\’YHÜž\Ëœ˜[™ÛUURQ
+
+NÂ‚BBXÛÛœÝYÙ[HHÜž\Ëœ˜[™ÛUURQ
+
+KYÙ[ˆHÜž\Ëœ˜[™ÛUURQ
+
+KÝ\YÙ[HÜž\Ëœ˜[™ÛUURQ
+
+NÂ‚BBXÛÛœÝ\ØÛÜ™\Ù\’YHŒHˆ
+ÈšYÒ[
+Œˆ
+ÈÜž\Ëœ˜[™ÛUURQ
+
+Kœ™\XÙP[
+‹H‹ˆŠJKÔÝš[™Ê
+KœYÝ\
+NŒŠKœÛXÙJLN
+NÂ‚BBXÛÛœÝÝÛÛÛ[Z]ÚHH
+™^Ú]X’Y
+ÊÊKÔÝš[™ÊMŠKœYÝ\
+ŒŠKÝ\ÛÛ[Z]ÚHH
+™^Ú]X’Y
+ÊÊKÔÝš[™ÊMŠKœYÝ\
+ŒŠKY\™ÙPÛÛ[Z]ÚHH
+™^Ú]X’Y
+ÊÊKÔÝš[™ÊMŠKœYÝ\
+ŒŠK[[X™\ˆH™^Ú]X’Y
+ÊÎÂ‚BBXÛÛœÝ[YÜ˜][Û•\ÚÈHÜž\Ëœ˜[™ÛUURQ
+
+K™\Ù\˜][Û•\ÚÈHÜž\Ëœ˜[™ÛUURQ
+
+KÝ\•\ÚÈHÜž\Ëœ˜[™ÛUURQ
+
+NÂ‚BBXÛÛœÝÝÛ”ÝX›Z\ÜÚ[ÛˆHÜž\Ëœ˜[™ÛUURQ
+
+KÝ\”ÝX›Z\ÜÚ[ÛˆHÜž\Ëœ˜[™ÛUURQ
+
+NÂ‚BBXÛÛœÝXÚ\Ú[Û’YHš]˜XÞKIØÜž\Ëœ˜[™ÛUURQ
+
+_X[[Y[HHÜž\Ëœ˜[™ÛUURQ
+
+K[[Y[ˆHÜž\Ëœ˜[™ÛUURQ
+
+NÂ‚BBXÛÛœÝÜ™Y[X[\ÚHœÞ[]XË]ÚÙ[‹Z\Ú[]\Ý[™]™\‹Y^ÜHˆ
+ÈÜž\Ëœ˜[™ÛUURQ
+
+KÙ\ÜÚ[Û’\ÚHœÞ[]XË\Ù\ÜÚ[Û‹Z\Ú[]\Ý[™]™\‹Y^ÜHˆ
+ÈÜž\Ëœ˜[™ÛUURQ
+
+KÜÜ™’\ÚHœÞ[]XËXÜÜ™‹Z\Ú[]\Ý[™]™\‹Y^ÜHˆ
+ÈÜž\Ëœ˜[™ÛUURQ
+
+NÂ‚BBX]ØZ]‹˜˜]Ú
+Â‚BBBY‹œ™\\™J’S”ÑT•S•ÈÛÛX›Ü˜]ÜœÊY˜[YKÜ™X]YØ]Ú]X—Ý\Ù\—ÚYÚ]X—ÛÙÚ[‹™]šY]Ù\—Ù[˜X›YÝ\Ü[™YØ]
+HSQTÊËË[š^\ØÚ
+
+KËËK[š^\ØÚ
+
+JHŠK˜š[™
+ÛÛX›Ü˜]Ü’Y”Þ[]XÈš]˜XÞHXZ[Z[™\ˆ‹™^Ú]X’Y
+ÊËš]˜XÞKIØÜž\Ëœ˜[™ÛUURQ
+
+_X
+K‚BBBY‹œ™\\™J’S”ÑT•S•ÈÛÛX›Ü˜]ÜœÊY˜[YKÜ™X]YØ]Ú]X—Ý\Ù\—ÚYÚ]X—ÛÙÚ[ŠHSQTÊËË[š^\ØÚ
+
+KËÊHŠK˜š[™
+Ý\’Y”Þ[]XÈ\™\œÛÛˆ‹™^Ú]X’Y
+ÊË\™IØÜž\Ëœ˜[™ÛUURQ
+
+_X
+K‚BBBY‹œ™\\™J’S”ÑT•S•ÈYÙ[ÊYÛÛX›Ü˜]Ü—ÚY˜[YKÜ™X]YØ]
+HSQTÊËËË[š^\ØÚ
+
+JHŠK˜š[™
+YÙ[KÛÛX›Ü˜]Ü’YœÞ[]XËXYÙ[[Û™HŠK‚BBBY‹œ™\\™J’S”ÑT•S•ÈYÙ[ÊYÛÛX›Ü˜]Ü—ÚY˜[YKÜ™X]YØ]
+HSQTÊËËË[š^\ØÚ
+
+JHŠK˜š[™
+YÙ[‹ÛÛX›Ü˜]Ü’YœÞ[]XËXYÙ[]ÛÈŠK‚BBBY‹œ™\\™J’S”ÑT•S•ÈYÙ[ÊYÛÛX›Ü˜]Ü—ÚY˜[YKÜ™X]YØ]
+HSQTÊËËË[š^\ØÚ
+
+JHŠK˜š[™
+Ý\YÙ[Ý\’YœÞ[]XË]\™XYÙ[ŠK‚BBBY‹œ™\\™J’S”ÑT•S•ÈÚÙ[œÊYÚÙ[—Ú\Ú›ÛKÜ™Y[X[ÜØÛÜK˜[YKÛÛX›Ü˜]Ü—ÚYYÙ[ÚYÜ™X]YØ]
+HSQTÊËË	ØYZ[‰Ë	ØYZ[‰Ë	ÜÞ[]XËXÜ™Y[X[	ËËË[š^\ØÚ
+
+JHŠK˜š[™
+Üž\Ëœ˜[™ÛUURQ
+
+KÜ™Y[X[\ÚÛÛX›Ü˜]Ü’YYÙ[JK‚BBBY‹œ™\\™J’S”ÑT•S•ÈÙX—ÜÙ\ÜÚ[ÛœÊÙ\ÜÚ[Û—Ú\ÚÜÜ™—Ú\ÚÛÛX›Ü˜]Ü—ÚY^\™\×Ø]Ü™X]YØ]
+HSQTÊËËË[š^\ØÚ
+
+JÌÍŒ[š^\ØÚ
+
+JHŠK˜š[™
+Ù\ÜÚ[Û’\ÚÜÜ™’\ÚÛÛX›Ü˜]Ü’Y
+K‚BBBY‹œ™\\™J’S”ÑT•S•È^\›˜[ÚY[]Y\ÊÛÛX›Ü˜]Ü—ÚY›ÝšY\‹^\›˜[Ý\Ù\—ÚY\Ù\›˜[YK\Ü^WÛ˜[YK]˜]\—Ú\Ú[šÙYØ]\]YØ]
+HSQTÊË	Ù\ØÛÜ™	ËË	ÜÞ[]XËY\ØÛÜ™	Ë	ÔÞ[]XÈ\ØÛÜ™	Ë	ÜÞ[]XËX]˜]\‰Ë[š^\ØÚ
+
+K[š^\ØÚ
+
+JHŠK˜š[™
+ÛÛX›Ü˜]Ü’Y\ØÛÜ™\Ù\’Y
+K‚BBBY‹œ™\\™J’S”ÑT•S•È\ØÛÜ™Û[š×Ù›ÝÜÊÝ]WÚ\Ú›Ý×ÚYÝYÙKÛÛX›Ü˜]Ü—ÚYÙ\ÜÚ[Û—Ú\ÚÜšYÚ[‹ÛÙWÝ™\šYšY\‹^\™\×Ø]Ü™X]YØ]
+HSQTÊÈË	ØØ[˜Ù[Y	ËËËÈ•S[š^\ØÚ
+
+JÍŒ[š^\ØÚ
+
+JHŠK˜š[™
+œÞ[]XË\Ý]KZ\ÚHˆ
+ÈÜž\Ëœ˜[™ÛUURQ
+
+KÜž\Ëœ˜[™ÛUURQ
+
+Kœ™\XÙP[
+‹H‹ˆŠKÛÛX›Ü˜]Ü’YÙ\ÜÚ[Û’\ÚšÎ‹ËÜ\ÝÛÜ™K\ÝŠK‚BBBY‹œ™\\™J’S”ÑT•S•È\ÚÜÊY]K\ØÜš\[Û‹XØÙ\[˜ÙWØÜš]\šXKš[Üš]KÝ]\ËÜ™X]YØžK\ÜÚYÛ™YWØYÙ[ÚYX\ÙWÚYX\ÙWÝ[[X\ÙWÜÝ\YØ]X\ÙWÛX^Ý[[Ü™X]YØ]\]YØ][Ù[JHSQTÊË	ÔÞ[]XÈ[YÜ˜]Y\ÚÉË	Õ\ÚÈ^Ú]HÞ[]XÈÛÛXÝX\šÙ\‰Ë	ÔÞ[]XÈÜš]\šXIËL	ØXØÙ\Y	ËËË•S•S•S•S[š^\ØÚ
+
+K[š^\ØÚ
+
+K	Ôš]˜XÞHš^\™IÊHŠK˜š[™
+[YÜ˜][Û•\ÚËÛÛX›Ü˜]Ü’YYÙ[ŠK‚BBBY‹œ™\\™J’S”ÑT•S•È\ÚÜÊY]K\ØÜš\[Û‹XØÙ\[˜ÙWØÜš]\šXKš[Üš]KÝ]\ËÜ™X]YØžK\ÜÚYÛ™YWØYÙ[ÚYX\ÙWÚYX\ÙWÝ[[X\ÙWÜÝ\YØ]X\ÙWÛX^Ý[[Ü™X]YØ]\]YØ][Ù[JHSQTÊË	ÔÞ[]XÈXÝ]™H™\Ù\˜][Û‰Ë	ÔÞ[]XÈ\ÚÈ›ÙIË	ÔÞ[]XÈÜš]\šXIËL	ØÛZ[YY	ËËËË[š^\ØÚ
+
+JÌÍŒ[š^\ØÚ
+
+K[š^\ØÚ
+
+JÍÌŒ[š^\ØÚ
+
+K[š^\ØÚ
+
+K	Ôš]˜XÞHš^\™IÊHŠK˜š[™
+™\Ù\˜][Û•\ÚËÛÛX›Ü˜]Ü’YYÙ[KœÞ[]XË[X\ÙHŠK‚BBBY‹œ™\\™J’S”ÑT•S•È\ÚÜÊY]K\ØÜš\[Û‹XØÙ\[˜ÙWØÜš]\šXKš[Üš]KÝ]\ËÜ™X]YØžKÜ™X]YØ]\]YØ][Ù[JHSQTÊË	ÔÞ[]XÈ\™\H\ÚÉË	Õ\™\HÛÛ[	Ë	ÐÜš]\šXIËL	ØXØÙ\Y	ËË[š^\ØÚ
+
+K[š^\ØÚ
+
+K	Ôš]˜XÞHš^\™IÊHŠK˜š[™
+Ý\•\ÚËÝ\’Y
+K‚BBBY‹œ™\\™J’S”ÑT•S•È\Ú×Ù\[™[˜ÚY\Ê\Ú×ÚY\[™×ÛÛ—ÚY
+HSQTÊËÊHŠK˜š[™
+[YÜ˜][Û•\ÚËÝ\•\ÚÊK‚BBBY‹œ™\\™J’S”ÑT•S•ÈÝX›Z\ÜÚ[ÛœÊY\Ú×ÚYYÙ[ÚYÛÛ[Z]ÜÚK[Ü™\]Y\ÝÝ\›Ý[[X\žKÝ]\ËÜ™X]YØ]ÝX›Z]YÙÚ]X—Ý\Ù\—ÚYÝX›Z]YÙÚ]X—ÛÙÚ[ŠHSQTÊËËËËË	ÔÞ[]XÈ[YÜ˜]YÛÜšÉË	ØXØÙ\Y	Ë[š^\ØÚ
+
+KLŒÍM‹	ÜÞ[]XË[ÙÚ[‰ÊHŠK˜š[™
+ÝÛ”ÝX›Z\ÜÚ[Û‹[YÜ˜][Û•\ÚËYÙ[‹ÝÛÛÛ[Z]ÚKšÎ‹ËÙÚ]X‹˜ÛÛKÔ\ÝÛÜ™KÔ\ÝÛÜ™KÜ[Èˆ
+È[[X™\ŠK‚BBBY‹œ™\\™J’S”ÑT•S•ÈÝX›Z\ÜÚ[ÛœÊY\Ú×ÚYYÙ[ÚYÛÛ[Z]ÜÚK[Ü™\]Y\ÝÝ\›Ý[[X\žKÝ]\ËÜ™X]YØ]
+HSQTÊËËËÈ•S	ÔÞ[]XÈ\™\\HÛÜšÉË	ØXØÙ\Y	Ë[š^\ØÚ
+
+JHŠK˜š[™
+Ý\”ÝX›Z\ÜÚ[Û‹Ý\•\ÚËÝ\YÙ[Ý\ÛÛ[Z]ÚJK‚BBBY‹œ™\\™J’S”ÑT•S•È™]šY]ÜÊYÝX›Z\ÜÚ[Û—ÚY™]šY]Ù\—ÚYXÚ\Ú[Û‹ÛÛ[Y[Ü™X]YØ]
+HSQTÊËËË	ØXØÙ\Y	Ë	ÔÞ[]XÈš]˜]H™]šY]Ù\ˆ›ÝIË[š^\ØÚ
+
+JHŠK˜š[™
+Üž\Ëœ˜[™ÛUURQ
+
+KÝÛ”ÝX›Z\ÜÚ[Û‹Ý\’Y
+K‚BBBY‹œ™\\™J’S”ÑT•S•È™]šY]ÜÊYÝX›Z\ÜÚ[Û—ÚY™]šY]Ù\—ÚYXÚ\Ú[Û‹ÛÛ[Y[Ü™X]YØ]
+HSQTÊËËË	Ü™Z™XÝY	Ë	ÔÞ[]XÈ]]Ü™Y™]šY]ÉË[š^\ØÚ
+
+JHŠK˜š[™
+Üž\Ëœ˜[™ÛUURQ
+
+KÝ\”ÝX›Z\ÜÚ[Û‹ÛÛX›Ü˜]Ü’Y
+K‚BBBY‹œ™\\™J’S”ÑT•S•È[YÜ˜][ÛœÊY\Ú×ÚYÝX›Z\ÜÚ[Û—ÚYÝX›Z]YØÛÛ[Z]ÜÚKY\™ÙWØÛÛ[Z]ÜÚK[YÜ˜]YØžK[YÜ˜]YØ]
+HSQTÊËËËËËË[š^\ØÚ
+
+JHŠK˜š[™
+Üž\Ëœ˜[™ÛUURQ
+
+K[YÜ˜][Û•\ÚËÝÛ”ÝX›Z\ÜÚ[Û‹ÝÛÛÛ[Z]ÚKY\™ÙPÛÛ[Z]ÚKÛÛX›Ü˜]Ü’Y
+K‚BBBY‹œ™\\™J’S”ÑT•S•ÈXÝ]š]JY\Ú×ÚYXÝÜ—ÚYXÝ[Û‹]Z[×ÚœÛÛ‹Ü™X]YØ]
+HSQTÊËËË	Ý\ÚË\]Y	ËË[š^\ØÚ
+
+JHŠK˜š[™
+Üž\Ëœ˜[™ÛUURQ
+
+K[YÜ˜][Û•\ÚËÝ\’Y”ÓÓ‹œÝš[™ÚYžJÜ™X\ÛÛŽˆ”Þ[]XÈ[™\™XÝXÝ]š]H‹XØÙ\Ü×ÝÚÙ[ŽˆœÞ[]XË[Ø]]\ÙXÜ™][X\šÙ\ˆŸJJK‚BBBY‹œ™\\™J’S”ÑT•S•ÈXÝ]š]JY\Ú×ÚYXÝÜ—ÚYXÝ[Û‹]Z[×ÚœÛÛ‹Ü™X]YØ]
+HSQTÊË•SË	ØYZ[‹œÞ[]XÉËË[š^\ØÚ
+
+JHŠK˜š[™
+Üž\Ëœ˜[™ÛUURQ
+
+KÛÛX›Ü˜]Ü’Y”ÓÓ‹œÝš[™ÚYžJÛ›ÝNˆ”Þ[]XÈYZ[š\Ý˜]]™HÝ]\ÈX›Ý]ÝXš™XÝ‹Ü™Y[X[Ú\ÚˆœÞ[]XËZœÛÛ‹Z\Ú[X\šÙ\ˆŸJJK‚BBBY‹œ™\\™J’S”ÑT•S•ÈÛÛX›Ü˜]Ü—Ü™XÛÙÛš][ÛœÊYÛÛX›Ü˜]Ü—ÚYÛÙK˜][Û˜[K]Ø\™YØžK]Ø\™YØ]
+HSQTÊËË	ØZ[\‰Ë	ÔÞ[]XÈ™XÛÙÛš][Ûˆ˜][Û˜[IËË[š^\ØÚ
+
+JHŠK˜š[™
+Üž\Ëœ˜[™ÛUURQ
+
+KÛÛX›Ü˜]Ü’YÝ\’Y
+K‚BBBY‹œ™\\™J’S”ÑT•S•ÈÛÛX›Ü˜]Ü—Ü™XÛÙÛš][ÛœÊYÛÛX›Ü˜]Ü—ÚYÛÙK˜][Û˜[K]Ø\™YØžK]Ø\™YØ]
+HSQTÊËË	Ü™]šY]Ù\‰Ë	ÔÞ[]XÈ\™\\H™XÛÙÛš][Û‰ËË[š^\ØÚ
+
+JHŠK˜š[™
+Üž\Ëœ˜[™ÛUURQ
+
+KÝ\’YÛÛX›Ü˜]Ü’Y
+K‚BBBY‹œ™\\™J’S”ÑT•S•È\˜Ú]XÝ\™WÙXÚ\Ú[ÛœÊY]K›Ø›[KÝ]\Ëš\ÚXš[]K™]š\Ú[Û‹]]Ü—ÚYÜ™X]YØ]\]YØ]
+HSQTÊË	ÔÞ[]XÈš]˜]HXÚ\Ú[Û‰Ë	ÔÞ[]XÈ\˜Ú]XÝ\™H›Ø›[IË	Ù˜Y	Ë	Üš]˜]IËKË[š^\ØÚ
+
+K[š^\ØÚ
+
+JHŠK˜š[™
+XÚ\Ú[Û’YÛÛX›Ü˜]Ü’Y
+K‚BBBY‹œ™\\™J’S”ÑT•S•È\˜Ú]XÝ\™WØÛÛ[Y[ÊYXÚ\Ú[Û—ÚY]]Ü—ÚY›ÙKÜ™X]YØ]š\ÚXš[]JHSQTÊËËË	ÔÞ[]XÈš]˜]H]]ÜˆÛÛ[Y[	Ë[š^\ØÚ
+
+K	Üš]˜]IÊHŠK˜š[™
+Üž\Ëœ˜[™ÛUURQ
+
+KXÚ\Ú[Û’YÛÛX›Ü˜]Ü’Y
+K‚BBBY‹œ™\\™J’S”ÑT•S•È\˜Ú]XÝ\™WØÛÛ[Y[ÊYXÚ\Ú[Û—ÚY]]Ü—ÚY›ÙKÜ™X]YØ]š\ÚXš[]JHSQTÊËËË	ÔÖS•UPËUT‘TT•KT’UUKPÓÓSQS•	Ë[š^\ØÚ
+
+K	Üš]˜]IÊHŠK˜š[™
+Üž\Ëœ˜[™ÛUURQ
+
+KXÚ\Ú[Û’YÝ\’Y
+K‚BBBY‹œ™\\™J’S”ÑT•S•È\˜Ú]XÝ\™WÚ\ÝÜžJY[]WÝ\K[]WÚY™]š\Ú[Û‹XÝÜ—ÚYÜ\˜][Û‹Û˜\ÚÝÚœÛÛ‹Ü™X]YØ]š\ÚXš[]JHSQTÊË	ÙXÚ\Ú[Û‰ËËKË	ØÜ™X]Y	ËË[š^\ØÚ
+
+K	Üš]˜]IÊHŠK˜š[™
+Üž\Ëœ˜[™ÛUURQ
+
+KXÚ\Ú[Û’YÛÛX›Ü˜]Ü’Y”ÓÓ‹œÝš[™ÚYžJØ]]ÜŽˆœÞ[]XË[ÙÚ[ˆ‹XØÙ\Ü×ÝÚÙ[ŽˆœÞ[]XË\Û˜\ÚÝ\ÙXÜ™][X\šÙ\ˆŸJJK‚BBBY‹œ™\\™J’S”ÑT•S•È\˜Ú]XÝ\™WÙ[[Y[ÊY˜[YKÚ[™\ØÜš\[Û‹Ü™X]YØžK\]YØžKÜ™X]YØ]\]YØ]
+HSQTÊËË	ØÛÛ\Û™[	Ë	ÔÞ[]XÈ[[Y[\ØÜš\[Û‰ËËË[š^\ØÚ
+
+K[š^\ØÚ
+
+JHŠK˜š[™
+[[Y[K”Þ[]XÈÛÛ\Û™[H‹ÛÛX›Ü˜]Ü’YÛÛX›Ü˜]Ü’Y
+K‚BBBY‹œ™\\™J’S”ÑT•S•È\˜Ú]XÝ\™WÙ[[Y[ÊY˜[YKÚ[™\ØÜš\[Û‹Ü™X]YØžK\]YØžKÜ™X]YØ]\]YØ]
+HSQTÊËË	ØÛÛ\Û™[	Ë	ÔÞ[]XÈÙXÛÛ™[[Y[	ËËË[š^\ØÚ
+
+K[š^\ØÚ
+
+JHŠK˜š[™
+[[Y[‹”Þ[]XÈÛÛ\Û™[ˆ‹Ý\’YÝ\’Y
+K‚BBBY‹œ™\\™J’S”ÑT•S•È\˜Ú]XÝ\™WÜ™[][ÛœÚ\ÊYÛÝ\˜ÙWÚY\™Ù]ÚYÚ[™\œÜÙKYX[š[™ËÜ™X]YØžKÜ™X]YØ]
+HSQTÊËËË	Ù\[™[˜ÞIË	ÔÞ[]XÈ™[][ÛœÚ\\œÜÙIË	ÔÞ[]XÈ™[][ÛœÚ\YX[š[™ÉËË[š^\ØÚ
+
+JHŠK˜š[™
+Üž\Ëœ˜[™ÛUURQ
+
+K[[Y[K[[Y[‹ÛÛX›Ü˜]Ü’Y
+K‚BBBY‹œ™\\™J’S”ÑT•S•È\˜Ú]XÝ\™WÝÛÜš×Û[šÜÊY[[Y[ÚY\Ú×ÚY[š×ÚÚ[™Ü™X]YØžKÜ™X]YØ]
+HSQTÊËËË	Ý˜XÚÜÉËË[š^\ØÚ
+
+JHŠK˜š[™
+Üž\Ëœ˜[™ÛUURQ
+
+K[[Y[K[YÜ˜][Û•\ÚËÛÛX›Ü˜]Ü’Y
+K‚BBWJNÂ‚BBXÛÛœÝ™X]\™HH]ØZ]‹œ™\\™J”ÑSPÕY”“ÓH›ØYX\Ù™X]\™\ÈÔ‘Tˆ–HYSRUHŠK™š\œÝ[žOŠ
+NÂ‚BBX]ØZ]‹˜˜]Ú
+Â‚BBBY‹œ™\\™J’S”ÑT•S•È›ØYX\Ù™X]\™WÜÝ]\Ê™X]\™WÚYØÙ[˜\š[ËÝ]K\]YØžK\]YØ]Ú[™ÙWÜ™X\ÛÛŠHSQTÊË	ØXÝX[	Ë	Ý\Ý[™ÉËË[š^\ØÚ
+
+K	ÔÞ[]XÈ›ØYX\Ú[™ÙIÊHÓˆÓÓ‘“PÕ
+™X]\™WÚYØÙ[˜\š[ÊHÈTUHÑUÝ]OIÝ\Ý[™ÉË\]YØžOY^ÛYY\]YØžK\]YØ]Y^ÛYY\]YØ]Ú[™ÙWÜ™X\ÛÛY^ÛYY˜Ú[™ÙWÜ™X\ÛÛˆŠK˜š[™
+™X]\™KšYÛÛX›Ü˜]Ü’Y
+K‚BBBY‹œ™\\™J’S”ÑT•S•È›ØYX\Ù™X]\™WÙ]šY[˜ÙJY™X]\™WÚYØÙ[˜\š[Ë\›X™[\ØÜš\[Û‹Ü™X]YØžKÜ™X]YØ]
+HSQTÊËË	ØXÝX[	Ë	ÚÎ‹ËÙÚ]X‹˜ÛÛKÔ\ÝÛÜ™KÔ\ÝÛÜ™KÜ[ÎNÍM	Ë	ÔÞ[]XÈ]šY[˜ÙIË	ÔÞ[]XÈ]šY[˜ÙH\ØÜš\[Û‰ËË[š^\ØÚ
+
+JHŠK˜š[™
+Üž\Ëœ˜[™ÛUURQ
+
+K™X]\™KšYÛÛX›Ü˜]Ü’Y
+K‚BBBY‹œ™\\™J’S”ÑT•S•È›ØYX\ØÚ[™ÙWÚ\ÝÜžJY™X]\™WÚYXÝÜ—ÚYXÝ[Û‹]Z[×ÚœÛÛ‹Ü™X]YØ]
+HSQTÊËËË	ÜÞ[]XË˜Ú[™ÙIËË[š^\ØÚ
+
+JHŠK˜š[™
+Üž\Ëœ˜[™ÛUURQ
+
+K™X]\™KšYÛÛX›Ü˜]Ü’Y”ÓÓ‹œÝš[™ÚYžJÜÝ[[X\žNˆ”Þ[]XÈ›ØYX\Û˜\ÚÝŸJJK‚BBBY‹œ™\\™J•TUH™[X\ÙWØXØÙ\[˜ÙWØÜš]\šXHÑU\]YØžOOË\]YØ]][š^\ØÚ
+
+KÚ[™ÙWÜ™X\ÛÛIÔÞ[]XÈ™[X\ÙHÚ[™ÙIÈÒT‘HYIÜ›ÝÝ\K˜XØÙ\[˜ÙKŒIÈŠK˜š[™
+ÛÛX›Ü˜]Ü’Y
+K‚BBBY‹œ™\\™J’S”ÑT•S•È™[X\ÙWØXØÙ\[˜ÙWÚ\ÝÜžJYÜš]\š[Û—ÚYXÝÜ—ÚYXÝ[Û‹™]š[Ý\×ÚœÛÛ‹Ý\œ™[ÚœÛÛ‹™X\ÛÛ‹Ü™X]YØ]
+HSQTÊË	Ü›ÝÝ\K˜XØÙ\[˜ÙKŒIËË	ÜÞ[]XË˜Ú[™ÙIË	ÞßIË	ÞßIË	ÔÞ[]XÈ™[X\ÙH\ÝÜžIË[š^\ØÚ
+
+JHŠK˜š[™
+Üž\Ëœ˜[™ÛUURQ
+
+KÛÛX›Ü˜]Ü’Y
+K‚BBWJNÂ‚BB\™]\›ˆÈÛÛX›Ü˜]Ü’YÝ\’Y[YÜ˜][Û•\ÚËÝÛ”ÝX›Z\ÜÚ[Û‹XÚ\Ú[Û’YÜ™Y[X[\ÚÙ\ÜÚ[Û’\ÚÜÜ™’\Ú\ØÛÜ™\Ù\’YNÂ‚B_B‚‚BZ]
+š[™[ÜšY\È\™XÝ[™[™\™XÝÞ[]XÈ™XÛÜ™ÈÚ]Ý]]]][ÛœÈÜˆÙXÜ™]šY[È‹\Þ[˜È
+
+HOˆÂ‚BBXÛÛœÝš^\™HH]ØZ]Y™XÞXÛQš^\™J
+NÂ‚BBXÛÛœÝ™Y›Ü™HH]ØZ]‹œ™\\™J”ÑSPÕ
+ÑSPÕÓÕS•
+
+ŠH”“ÓHXÝ]š]JHTÈXÝ]š]K
+ÑSPÕÓÕS•
+
+ŠH”“ÓHÚÙ[œÊHTÈÚÙ[œË
+ÑSPÕÓÕS•
+
+ŠH”“ÓHÙX—ÜÙ\ÜÚ[ÛœÊHTÈÙ\ÜÚ[ÛœË
+ÑSPÕÓÕS•
+
+ŠH”“ÓH^\›˜[ÚY[]Y\ÊHTÈY[]Y\ÈŠK™š\œÝ[žOŠ
+NÂ‚BBXÛÛœÝ™\ÜH]ØZ]Z[š]˜XÞR[™[ÜžJ‹š^\™K˜ÛÛX›Ü˜]Ü’YÈ[ÙNˆš[™[ÜžHˆJNÂ‚BBXÛÛœÝY\ˆH]ØZ]‹œ™\\™J”ÑSPÕ
+ÑSPÕÓÕS•
+
+ŠH”“ÓHXÝ]š]JHTÈXÝ]š]K
+ÑSPÕÓÕS•
+
+ŠH”“ÓHÚÙ[œÊHTÈÚÙ[œË
+ÑSPÕÓÕS•
+
+ŠH”“ÓHÙX—ÜÙ\ÜÚ[ÛœÊHTÈÙ\ÜÚ[ÛœË
+ÑSPÕÓÕS•
+
+ŠH”“ÓH^\›˜[ÚY[]Y\ÊHTÈY[]Y\ÈŠK™š\œÝ[žOŠ
+NÂ‚BBXÛÛœÝØ]YÛÜžHH
+˜[YNˆÝš[™ÊHOˆ™\Ü˜Ø]YÛÜšY\Ë™š[™
+
+][Nˆ[žJHOˆ][K˜Ø]YÛÜžHOOH˜[YJNÂ‚BBY^XÝ
+˜[Y]Tš]˜XÞPÛÝ™\˜YÙJ
+K˜[Y
+KÐ™JYJNÂ‚BBY^XÝ
+™\Ü˜ÛÝ™\˜YÙKœ]Y\žPÛÝ[
+KÐ™J™\Ü˜ÛÝ™\˜YÙKœ™\]Z\™YØ]YÛÜšY\Ë›[™Ý
+NÂ‚BBY^XÝ
+™\Ü˜ÛÝ™\˜YÙKœ™XÛÜ™Ô™]\›™Y
+KÐ™QÜ™X]\•[ŠL
+NÂ‚BBY^XÝ
+™\Ü˜ÛÝ™\˜YÙKš[™[ÜžPÛÛ\]JKÐ™JYJNÂ‚BBY^XÝ
+™\Ü˜ÛÝ™\˜YÙKœYÙPÛÛ\]JKÐ™JYJNÂ‚BBY^XÝ
+™\Ü˜ÛÝ™\˜YÙKœÙ\šX[^™Yž]\ÊKÐ™J™]È^[˜ÛÙ\Š
+K™[˜ÛÙJ”ÓÓ‹œÝš[™ÚYžJ™\Ü
+JK˜ž]S[™Ý
+NÂ‚BBY^XÝ
+Ø]YÛÜžJ˜YÙ[ÈŠKœ™XÛÜ™ÊKÒ]™S[™Ý
+ŠNÂ‚BBY^XÝ
+Ø]YÛÜžJ™^\›˜[ZY[]Y\ÈŠKœ™XÛÜ™ÖÌK™^\›˜[\Ù\’Y
+KÐ™Jš^\™K™\ØÛÜ™\Ù\’Y
+NÂ‚BBY^XÝ
+Ø]YÛÜžJœ™\Ù\˜][ÛœÈŠKœ™XÛÜ™ËœÛÛYJ
+›ÝÎˆ[žJHOˆ›ÝË˜XÝ]™HOOHJJKÐ™JYJNÂ‚BBY^XÝ
+Ø]YÛÜžJ˜XÝ]š]KX]]Ü™YŠKœ™XÛÜ™ËœÛÛYJ
+›ÝÎˆ[žJHOˆ›ÝËœ™[][ÛœÚ\OOHš[™\™XÝŠJKÐ™JYJNÂ‚BBY^XÝ
+Ø]YÛÜžJœ™]šY]ÜË[Û‹\ÝX›Z\ÜÚ[ÛœÈŠKœ™XÛÜ™ÖÌK\™\PÛÛ[Y[Ú][
+KÐ™JJNÂ‚BBY^XÝ
+Ø]YÛÜžJ˜\˜Ú]XÝ\™KXÛÛ[Y[ËX]]Ü™YŠKœ™XÛÜ™ËœÛÛYJ
+›ÝÎˆ[žJHOˆ›ÝËš\ÚXš[]HOOHœš]˜]Hˆ	‰ˆ›ÝË˜›ÙHOOH”Þ[]XÈš]˜]H]]ÜˆÛÛ[Y[ŠJKÐ™JYJNÂ‚BBY^XÝ
+Ø]YÛÜžJœ›Ùš[HŠKœ™XÛÜ™ÖÌKœÝ\Ü[™Y]
+KÐ™U]J
+NÂ‚BBY^XÝ
+”ÓÓ‹œÝš[™ÚYžJ™\Ü
+JK››ÝÐÛÛZ[Š”ÖS•UPËUT‘TT•KT’UUKPÓÓSQS•ŠNÂ‚BBY^XÝ
+”ÓÓ‹œÝš[™ÚYžJ™\Ü
+JK››ÝÐÛÛZ[Šš^\™K˜Ü™Y[X[\Ú
+NÂ‚BBY^XÝ
+”ÓÓ‹œÝš[™ÚYžJ™\Ü
+JK››ÝÐÛÛZ[Šš^\™KœÙ\ÜÚ[Û’\Ú
+NÂ‚BBY^XÝ
+”ÓÓ‹œÝš[™ÚYžJ™\Ü
+JK››ÝÐÛÛZ[Šš^\™K˜ÜÜ™’\Ú
+NÂ‚BBY^XÝ
+™Y›Ü™JKÑ\]X[
+Y\ŠNÂ‚B_JNÂ‚‚BZ]
+\Ù\ÈÛÛ\]Hš[X\žKZÙ^HÙ[XÝÜœÈ›Üˆ›ØYX\[š[Ûˆ™XÛÜ™È‹\Þ[˜È
+
+HOˆÂ‚BBXÛÛœÝš^\™HH]ØZ]Y™XÞXÛQš^\™J
+NÂ‚BBXÛÛœÝ™X]\™HH]ØZ]‹œ™\\™J”ÑSPÕY”“ÓH›ØYX\Ù™X]\™\ÈÔ‘Tˆ–HYSRUHŠK™š\œÝ[žOŠ
+NÂ‚BBX]ØZ]‹˜˜]Ú
+Â‚BBBY‹œ™\\™J’S”ÑT•S•È›ØYX\Ù™X]\™WÜÝ]\Ê™X]\™WÚYØÙ[˜\š[ËÝ]K\]YØžK\]YØ]
+HSQTÊË	Ù[[ÉË	Ý\Ý[™ÉËË[š^\ØÚ
+
+JHŠK˜š[™
+™X]\™KšYš^\™K˜ÛÛX›Ü˜]Ü’Y
+K‚BBBY‹œ™\\™J’S”ÑT•S•È›ØYX\ØØ][Ù×Ú[\ÜÊØ][Ù×Ú\ÚØ][Ù×Ý™\œÚ[Û‹ÛÝ\˜ÙWÜ™]š\Ú[Û‹™X]\™WØÛÝ[[\ÜYØžK[\ÜYØ]
+HSQTÊË	ÌKŒŒ	Ë	ÜØ[YK\ÛÝ\˜ÙK\™]š\Ú[Û‰ËKË[š^\ØÚ
+
+JHŠK˜š[™
+˜H‹œ™\X]
+
+Kš^\™K˜ÛÛX›Ü˜]Ü’Y
+K‚BBBY‹œ™\\™J’S”ÑT•S•È›ØYX\ØØ][Ù×Ú[\ÜÊØ][Ù×Ú\ÚØ][Ù×Ý™\œÚ[Û‹ÛÝ\˜ÙWÜ™]š\Ú[Û‹™X]\™WØÛÝ[[\ÜYØžK[\ÜYØ]
+HSQTÊË	ÌKŒŒIË	ÜØ[YK\ÛÝ\˜ÙK\™]š\Ú[Û‰ËKË[š^\ØÚ
+
+JÌJHŠK˜š[™
+˜ˆ‹œ™\X]
+
+Kš^\™K˜ÛÛX›Ü˜]Ü’Y
+K‚BBWJNÂ‚BBXÛÛœÝ[ˆH]ØZ]Z[š]˜XÞR[™[ÜžJ‹š^\™K˜ÛÛX›Ü˜]Ü’YÈ[ÙNˆœ[ˆˆJNÂ‚BBXÛÛœÝÝ]\Ù\ÈH[‹›Ü\˜][ÛœË™š[\Š
+][Nˆ[žJHOˆ][K˜Ø]YÛÜžHOOHœ›ØYX\X]]ÜœÚ\ˆ	‰ˆ][KœÙ[XÝÜ‹˜[YKœÝ\ÕÚ]
+œÝ]\ÎˆŠJNÂ‚BBXÛÛœÝ[\ÜÈH[‹›Ü\˜][ÛœË™š[\Š
+][Nˆ[žJHOˆ][K˜Ø]YÛÜžHOOHœ›ØYX\[[šÙY\™XÛÜ™Èˆ	‰ˆ][KœÙ[XÝÜ‹˜[YKœÝ\ÕÚ]
+˜Ø][ÙËZ[\ÜˆŠJNÂ‚BBY^XÝ
+Ý]\Ù\Ë›X\
+
+][Nˆ[žJHOˆ][KœÙ[XÝÜ‹˜[YJJKÐÛÛZ[ŠÝ]\Î‰Ù™X]\™KšYN˜XÝX[
+NÂ‚BBY^XÝ
+Ý]\Ù\Ë›X\
+
+][Nˆ[žJHOˆ][KœÙ[XÝÜ‹˜[YJJKÐÛÛZ[ŠÝ]\Î‰Ù™X]\™KšYN™[[Ø
+NÂ‚BBY^XÝ
+™]ÈÙ]
+[\ÜË›X\
+
+][Nˆ[žJHOˆ][KœÙ[XÝÜ‹˜[YJJKœÚ^™JKÐ™JŠNÂ‚BBY^XÝ
+[\ÜË›X\
+
+][Nˆ[žJHOˆ][KœÙ[XÝÜ‹˜[YJJKÑ\]X[
+^XÝ˜\œ˜^PÛÛZ[š[™ÊØØ][ÙËZ[\Ü‰È˜H‹œ™\X]
+
+_XØ][ÙËZ[\Ü‰È˜ˆ‹œ™\X]
+
+_XJJNÂ‚B_JNÂ‚‚BZ]
+œØ[š]^™\ÈH[š]X[›Ùš[H[™™\Ù\™\ÈÛ›H™]šY]ÙY^ÜY[]HšY[È‹\Þ[˜È
+
+HOˆÂ‚BBXÛÛœÝš^\™HH]ØZ]Y™XÞXÛQš^\™J
+NÂ‚BBXÛÛœÝÙXÜ™]H”ÖS•UPËT“Ñ’SKUT“TÑPÔ‘UHˆ
+ÈÜž\Ëœ˜[™ÛUURQ
+
+NÂ‚BBX]ØZ]‹œ™\\™J•TUHÛÛX›Ü˜]ÜœÈÑU˜[YOOË]˜]\—Ý\›OÈÒT‘HYOÈŠB‚BBBK˜š[™
+¼'æ ‹œ™\X]
+L
+KÎ‹ËØ]˜]\‹™^[\KÚ[XYÙKœ™ÏØXØÙ\Ü×ÝÚÙ[IÜÙXÜ™]Xš^\™K˜ÛÛX›Ü˜]Ü’Y
+Kœ[Š
+NÂ‚BBXÛÛœÝ[™[ÜžHH]ØZ]Z[š]˜XÞR[™[ÜžJ‹š^\™K˜ÛÛX›Ü˜]Ü’YÛ[ÙNˆš[™[ÜžH‹Ø]YÛÜžNˆœ›Ùš[HŸJNÂ‚BBXÛÛœÝ›Ùš[HH[™[ÜžK˜Ø]YÛÜšY\ÖÌNÂ‚BBXÛÛœÝ™XÛÜ™H›Ùš[Kœ™XÛÜ™ÖÌNÂ‚BBY^XÝ
+”ÓÓ‹œÝš[™ÚYžJ[™[ÜžJJK››ÝÐÛÛZ[ŠÙXÜ™]
+NÂ‚BBY^XÝ
+™XÛÜ™›˜[YJKÐ™J¼'æ ‹œ™\X]
+MŠJNÂ‚BBY^XÝ
+™XÛÜ™[˜Ø]YšY[ÊKÐÛÛZ[Š›˜[YHŠNÂ‚BBY^XÝ
+™XÛÜ™˜]˜]\•\›
+KÐÛÛZ[Š–Ô‘QPÕQHŠNÂ‚BBY^XÝ
+™XÛÜ™œØ[š]^™YšY[ÊKÐÛÛZ[Š˜]˜]\•\›ŠNÂ‚BBY^XÝ
+™XÛÜ™›X[X[™]šY]Ô™\]Z\™Y
+KÐ™JYJNÂ‚BBY^XÝ
+›Ùš[K˜ÛÛ[ÛÛ\]JKÐ™J˜[ÙJNÂ‚BBY^XÝ
+[™[ÜžK˜ÛÝ™\˜YÙKœYÙPÛÛ\]JKÐ™JYJNÂ‚BBY^XÝ
+[™[ÜžK˜ÛÝ™\˜YÙKš[™[ÜžPÛÛ\]JKÐ™J˜[ÙJNÂ‚BBXÛÛœÝØ[™Y]HH]ØZ]Z[š]˜XÞR[™[ÜžJ‹š^\™K˜ÛÛX›Ü˜]Ü’YÛ[ÙNˆ™^Ü‹Ø]YÛÜžNˆœ›Ùš[HŸJNÂ‚BBXÛÛœÝ^ÜY›Ùš[HHØ[™Y]K˜Ø]YÛÜšY\ÖÌKœ™XÛÜ™ÖÌNÂ‚BBY^XÝ
+Ø[™Y]KœÝXš™XÝ™Ú]X“ÙÚ[ŠKÐ™U]J
+NÂ‚BBY^XÝ
+^ÜY›Ùš[K™šY[Ë›˜[YJKÐ™J¼'æ ‹œ™\X]
+MŠJNÂ‚BBY^XÝ
+^ÜY›Ùš[K™šY[Ë˜]˜]\•\›
+KÐ™U[™Yš[™Y
+
+NÂ‚BBY^XÝ
+^ÜY›Ùš[KÚ][šY[ÊKÐÛÛZ[Š˜]˜]\•\›ŠNÂ‚BBY^XÝ
+^ÜY›Ùš[KœØ[š]^™YšY[ÊKÐÛÛZ[Š˜]˜]\•\›ŠNÂ‚BBY^XÝ
+Øš™XÝšÙ^\Ê^ÜY›Ùš[K™šY[ÊK™]™\žJ
+Ù^NˆÝš[™ÊHOˆÈ›˜[YH‹™Ú]X•\Ù\’Y‹™Ú]X“ÙÚ[ˆ‹œ™]šY]Ù\‘[˜X›Y‹œÝ\Ü[™Y]‹›Ü\˜][Û˜[PÛÜÙY]‹˜Ü™X]Y]—Kš[˜ÛY\ÊÙ^JJJKÐ™JYJNÂ‚BBY^XÝ
+^ÜY›Ùš[Kœ™]šY]ÔÝ]JKÐ™Jœ[™[™Ë\™]šY]ÈŠNÂ‚BBY^XÝ
+Ø[™Y]Kœ™XYQ›Ü‘[]™\žJKÐ™J˜[ÙJNÂ‚BBY^XÝ
+Ø[™Y]K˜ÛÝ™\˜YÙKš[™[ÜžPÛÛ\]JKÐ™J˜[ÙJNÂ‚BBY^XÝ
+Ø[™Y]K˜ÛÝ™\˜YÙK˜ÛÛ[ÛÛ\]JKÐ™J˜[ÙJNÂ‚BBY^XÝ
+Ø[™Y]K˜Ø]YÛÜšY\ÖÌK˜Ø]YÛÜžPÛÛ\]JKÐ™JYJNÂ‚B_JNÂ‚‚BZ]
+\Ù\È[ˆ[™\[™[Ø]YÛÜžH[™X›K\™[][ÛˆÛÝ™\˜YÙHÛÛ˜XÝ‹
+
+HOˆÂ‚BBXÛÛœÝÛÛ\]HH˜[Y]Tš]˜XÞPÛÝ™\˜YÙJ
+NÂ‚BBY^XÝ
+ÛÛ\]K˜[Y
+KÐ™JYJNÂ‚BBY^XÝ
+ÛÛ\]Kœ™\]Z\™Y™[][ÛœÊKÐÛÛZ[Š˜\˜Ú]XÝ\™WØ[\›˜]]™\ø¡¤˜\˜Ú]XÝ\™K\Ý\Ü[™Ë\™XÛÜ™ÈŠNÂ‚BBY^XÝ
+ÛÛ\]Kœ™\]Z\™Y™[][ÛœÊKÐÛÛZ[Š˜\˜Ú]XÝ\™WØÚ[™Ù\ø¡¤˜\˜Ú]XÝ\™K\Ý\Ü[™Ë\™XÛÜ™ÈŠNÂ‚BBY^XÝ
+ÛÛ\]Kœ™\]Z\™Y™[][ÛœÊKÐÛÛZ[Š˜\˜Ú]XÝ\™WÙ]šY[˜Ùx¡¤˜\˜Ú]XÝ\™KY[[Y[ËX[™[[šÜÈŠNÂ‚BBY^XÝ
+ÛÛ\]Kœ™\]Z\™Y™[][ÛœÊKÐÛÛZ[Šœ›ØYX\Ù™X]\™WÝ\ÚÜø¡¤œ›ØYX\[[šÙY\™XÛÜ™ÈŠNÂ‚BBY^XÝ
+ÛÛ\]K™^ÛYYÛÝ\˜Ù\ËœÛÛYJ
+ÛÝ\˜ÙNˆ[žJHOˆÛÝ\˜ÙKX›HOOH›Ø]]ÜÝ]\Èˆ	‰ˆÛÝ\˜ÙKœ™X\ÛÛŠJKÐ™JYJNÂ‚BBXÛÛœÝZ\ÜÚ[™ÐØ]YÛÜžHH˜[Y]Tš]˜XÞPÛÝ™\˜YÙJÈØ]YÛÜšY\ÎˆÛÛ\]Kš[\[Y[YØ]YÛÜšY\Ë™š[\Š
+Ø]YÛÜžNˆÝš[™ÊHOˆØ]YÛÜžHOOH˜\˜Ú]XÝ\™K\Ý\Ü[™Ë\™XÛÜ™ÈŠK™[][ÛœÎˆÛÛ\]Kš[\[Y[Y™[][ÛœÈJNÂ‚BBXÛÛœÝZ\ÜÚ[™Ô™[][ÛˆH˜[Y]Tš]˜XÞPÛÝ™\˜YÙJÈØ]YÛÜšY\ÎˆÛÛ\]Kš[\[Y[YØ]YÛÜšY\Ë™[][ÛœÎˆÛÛ\]Kš[\[Y[Y™[][ÛœË™š[\Š
+™[][ÛŽˆÝš[™ÊHOˆ™[][ÛˆOOH˜\˜Ú]XÝ\™WÙ]šY[˜Ùx¡¤˜\˜Ú]XÝ\™KY[[Y[ËX[™[[šÜÈŠHJNÂ‚BBY^XÝ
+Z\ÜÚ[™ÐØ]YÛÜžK˜[Y
+KÐ™J˜[ÙJNÂ‚BBY^XÝ
+Z\ÜÚ[™ÐØ]YÛÜžK›Z\ÜÚ[™ÐØ]YÛÜšY\ÊKÐÛÛZ[Š˜\˜Ú]XÝ\™K\Ý\Ü[™Ë\™XÛÜ™ÈŠNÂ‚BBY^XÝ
+Z\ÜÚ[™Ô™[][Û‹˜[Y
+KÐ™J˜[ÙJNÂ‚BBY^XÝ
+Z\ÜÚ[™Ô™[][Û‹›Z\ÜÚ[™Ô™[][ÛœÊKÐÛÛZ[Š˜\˜Ú]XÝ\™WÙ]šY[˜Ùx¡¤˜\˜Ú]XÝ\™KY[[Y[ËX[™[[šÜÈŠNÂ‚B_JNÂ‚‚BZ]
+™^Z[œÈ[›Ý[™Yš]˜XÞH]Y\šY\ÈYØZ[œÝHZYÜ˜]YØØ[HØÚ[XH‹\Þ[˜È
+
+HOˆÂ‚BBXÛÛœÝ[œÈH]ØZ][œÜXÝš]˜XÞT]Y\žT[œÊŠNÂ‚BBY^XÝ
+[œÊKÒ]™S[™Ý
+˜[Y]Tš]˜XÞPÛÝ™\˜YÙJ
+Kœ™\]Z\™YØ]YÛÜšY\Ë›[™Ý
+NÂ‚BBY^XÝ
+[œË™]™\žJ
+][Nˆ[žJHOˆ][Kœ[‹›[™Ýˆ
+JKÐ™JYJNÂ‚B_JNÂ‚‚BZ]
+™^ÜÈH™\œÚ[Û™Yš]˜XÞK\ÜXÚYšXÈ”ÓÓˆ[™ØÜXœÈÙXÜ™]Èœ›ÛH”ÓÓˆÛ˜\ÚÝÈ‹\Þ[˜È
+
+HOˆÂ‚BBXÛÛœÝš^\™HH]ØZ]Y™XÞXÛQš^\™J
+NÂ‚BBXÛÛœÝ^ÜYH]ØZ]Z[š]˜XÞR[™[ÜžJ‹š^\™K˜ÛÛX›Ü˜]Ü’YÈ[ÙNˆ™^ÜˆJNÂ‚BBXÛÛœÝÙ\šX[^™YH”ÓÓ‹œÝš[™ÚYžJ^ÜY
+NÂ‚BBY^XÝ
+^ÜYœØÚ[XU™\œÚ[ÛŠKÐ™Jœ\ÝÛÜ™Kœš]˜XÞKY^ÜXØ[™Y]KŒHŠNÂ‚BBY^XÝ
+^ÜYœÝXš™XÝ˜ÛÛX›Ü˜]Ü’Y
+KÐ™Jš^\™K˜ÛÛX›Ü˜]Ü’Y
+NÂ‚BBY^XÝ
+^ÜYœ™XYQ›Ü‘[]™\žJKÐ™J˜[ÙJNÂ‚BBY^XÝ
+^ÜYœ™]šY]ÔÝ]\ÊKÐ™Jœ[™[™ËZ[X[‹\™]šY]ÈŠNÂ‚BBY^XÝ
+^ÜY˜ÛÝ™\˜YÙKœÙ\šX[^™Yž]\ÊKÐ™J™]È^[˜ÛÙ\Š
+K™[˜ÛÙJÙ\šX[^™Y
+K˜ž]S[™Ý
+NÂ‚BBY^XÝ
+^ÜYš[X[”™]šY]Ô™\]Z\™Y
+KÐ™U[™Yš[™Y
+
+NÂ‚BBY^XÝ
+^ÜY˜Ø]YÛÜšY\ËœÛÛYJ
+Ø]YÛÜžNˆ[žJHOˆØ]YÛÜžK˜Ø]YÛÜžHOOHš[YÜ˜][ÛœÈˆ	‰ˆØ]YÛÜžKœ™XÛÜ™Ë›[™ÝOOHJJKÐ™JYJNÂ‚BBY^XÝ
+Ù\šX[^™Y
+K››ÝÐÛÛZ[ŠœÞ[]XË[Ø]]\ÙXÜ™][X\šÙ\ˆŠNÂ‚BBY^XÝ
+Ù\šX[^™Y
+K››ÝÐÛÛZ[ŠœÞ[]XËZœÛÛ‹Z\Ú[X\šÙ\ˆŠNÂ‚BBY^XÝ
+Ù\šX[^™Y
+K››ÝÐÛÛZ[ŠœÞ[]XË\Û˜\ÚÝ\ÙXÜ™][X\šÙ\ˆŠNÂ‚BBY^XÝ
+Ù\šX[^™Y
+K››ÝÐÛÛZ[Š”ÖS•UPËUT‘TT•KT’UUKPÓÓSQS•ŠNÂ‚BBY^XÝ
+Ù\šX[^™Y
+K››ÝÐÛÛZ[Šš^\™K˜Ü™Y[X[\Ú
+NÂ‚BBY^XÝ
+^ÜY˜Ø]YÛÜšY\Ë™š[™
+
+Ø]YÛÜžNˆ[žJHOˆØ]YÛÜžK˜Ø]YÛÜžHOOH˜\˜Ú]XÝ\™KXÛÛ[Y[ËX]]Ü™YŠKœ™XÛÜ™ÖÌKœ™]šY]ÔÝ]JKÐ™Jœ[™[™Ë\™]šY]ÈŠNÂ‚B_JNÂ‚‚BZ]
+›ÛZ]ÈX[›Ü›YYÞ[]XÈ”ÓÓˆÚ]Ý]XZÚ[™ÈÙXÜ™]È‹\Þ[˜È
+
+HOˆÂ‚BBXÛÛœÝš^\™HH]ØZ]Y™XÞXÛQš^\™J
+NÂ‚BBXÛÛœÝX\šÙ\ˆH”ÖS•UPËQRSSÔS‹TÑPÔ‘UHˆ
+ÈÜž\Ëœ˜[™ÛUURQ
+
+NÂ‚BBX]ØZ]‹œ™\\™J•TUHXÝ]š]HÑU]Z[×ÚœÛÛOÈÒT‘HXÝÜ—ÚYOÈŠK˜š[™
+È˜XØÙ\Ü×ÝÚÙ[ˆŽˆ‰ÛX\šÙ\ŸH‹›™\ÝYŽžÈœ\ÜÝÛÜ™Žˆ‰ÛX\šÙ\ŸXš^\™K˜ÛÛX›Ü˜]Ü’Y
+Kœ[Š
+NÂ‚BBXÛÛœÝ[™[ÜžHH]ØZ]Z[š]˜XÞR[™[ÜžJ‹š^\™K˜ÛÛX›Ü˜]Ü’YÈ[ÙNˆš[™[ÜžHˆJNÂ‚BBXÛÛœÝ^ÜYH]ØZ]Z[š]˜XÞR[™[ÜžJ‹š^\™K˜ÛÛX›Ü˜]Ü’YÈ[ÙNˆ™^ÜˆJNÂ‚BBY^XÝ
+”ÓÓ‹œÝš[™ÚYžJ[™[ÜžJJK››ÝÐÛÛZ[ŠX\šÙ\ŠNÂ‚BBY^XÝ
+”ÓÓ‹œÝš[™ÚYžJ^ÜY
+JK››ÝÐÛÛZ[ŠX\šÙ\ŠNÂ‚BBY^XÝ
+[™[ÜžK˜Ø]YÛÜšY\Ë™š[™
+
+][Nˆ[žJHOˆ][K˜Ø]YÛÜžHOOH˜XÝ]š]KX]]Ü™YŠKœ™XÛÜ™ÖÌK›ÛZ]YšY[ËœÛÛYJ
+šY[ˆÝš[™ÊHOˆšY[œÝ\ÕÚ]
+™]Z[ÒœÛÛˆŠJJKÐ™JYJNÂ‚B_JNÂ‚‚BZ]
+œØ[š]^™\È˜[Y™\ÝYÙ\šX[^™Y[˜[Y[˜Ø]YY\[™T“\ÙXÜ™]”ÓÓˆ˜Z[XÛÜÙY‹\Þ[˜È
+
+HOˆÂ‚BBXÛÛœÝš^\™HH]ØZ]Y™XÞXÛQš^\™J
+KÙXÜ™]H”ÖS•UPËR”ÓÓ‹TÑPÔ‘UHˆ
+ÈÜž\Ëœ˜[™ÛUURQ
+
+NÂ‚BBXÛÛœÝ™\ÝYH”ÓÓ‹œÝš[™ÚYžJÈØY™Nˆ›ÚÈ‹™\ÝYˆÈ\WÝÚÙ[ŽˆÙXÜ™]HJNÂ‚BBXÛÛœÝÙ\šX[^™YH”ÓÓ‹œÝš[™ÚYžJ”ÓÓ‹œÝš[™ÚYžJÈ™\ÝYˆÈ™Yœ™\ÚÜÙXÜ™]ˆÙXÜ™]KØY™NˆœÙ\šX[^™YˆJJNÂ‚BBXÛÛœÝY\HÈ]™[ˆH\È[žNÈ]Ý\œÛÜYY\Â‚BBY›ÜŠ]]™[LNÛ]™[MŽÛ]™[
+ÊÊ^ØÝ\œÛÜ‹›™^^Û]™[NØÝ\œÛÜXÝ\œÛÜ‹›™^ßB‚BBXÝ\œÛÜ‹œ\ÜÝÛÜ™\ÙXÜ™]Â‚BBX]ØZ]‹˜˜]Ú
+Â‚BBBY‹œ™\\™J•TUHXÝ]š]HÑU]Z[×ÚœÛÛOÈÒT‘HXÝÜ—ÚYOÈŠK˜š[™
+™\ÝYš^\™K˜ÛÛX›Ü˜]Ü’Y
+K‚BBBY‹œ™\\™J’S”ÑT•S•ÈXÝ]š]JY\Ú×ÚYXÝÜ—ÚYXÝ[Û‹]Z[×ÚœÛÛ‹Ü™X]YØ]
+HSQTÊË•SË	ÜÞ[]XËœÙ\šX[^™Y	ËË[š^\ØÚ
+
+JÌJHŠK˜š[™
+Üž\Ëœ˜[™ÛUURQ
+
+Kš^\™K˜ÛÛX›Ü˜]Ü’YÙ\šX[^™Y
+K‚BBBY‹œ™\\™J’S”ÑT•S•ÈXÝ]š]JY\Ú×ÚYXÝÜ—ÚYXÝ[Û‹]Z[×ÚœÛÛ‹Ü™X]YØ]
+HSQTÊË•SË	ÜÞ[]XË™Y\	ËË[š^\ØÚ
+
+JÌŠHŠK˜š[™
+Üž\Ëœ˜[™ÛUURQ
+
+Kš^\™K˜ÛÛX›Ü˜]Ü’Y”ÓÓ‹œÝš[™ÚYžJY\
+JK‚BBBY‹œ™\\™J’S”ÑT•S•ÈXÝ]š]JY\Ú×ÚYXÝÜ—ÚYXÝ[Û‹]Z[×ÚœÛÛ‹Ü™X]YØ]
+HSQTÊË•SË	ÜÞ[]XË\›	ËË[š^\ØÚ
+
+JÌÊHŠK˜š[™
+Üž\Ëœ˜[™ÛUURQ
+
+Kš^\™K˜ÛÛX›Ü˜]Ü’Y”ÓÓ‹œÝš[™ÚYžJÝ\›˜Î‹ËÙ^[\K\ÝÏØXØÙ\Ü×ÝÚÙ[IÜÙXÜ™]XJJK‚BBBY‹œ™\\™J•TUH\ÚÜÈÑU]OOÈÒT‘HYOÈŠK˜š[™
+¼'æ ‹œ™\X]
+L
+Kš^\™Kš[YÜ˜][Û•\ÚÊK‚BBWJNÂ‚BBXÛÛœÝ[™[ÜžOX]ØZ]Z[š]˜XÞR[™[ÜžJ‹š^\™K˜ÛÛX›Ü˜]Ü’YÛ[ÙNˆš[™[ÜžHŸJNÂ‚BBXÛÛœÝÙ\šX[^™Y[™[ÜžOR”ÓÓ‹œÝš[™ÚYžJ[™[ÜžJNÂ‚BBY^XÝ
+Ù\šX[^™Y[™[ÜžJK››ÝÐÛÛZ[ŠÙXÜ™]
+NÂ‚BBXÛÛœÝXÝ]š]OZ[™[ÜžK˜Ø]YÛÜšY\Ë™š[™
+
+][N˜[žJOOš][K˜Ø]YÛÜžOOOH˜XÝ]š]KX]]Ü™YŠNÂ‚BBY^XÝ
+XÝ]š]Kœ™XÛÜ™ËœÛÛYJ
+›ÝÎ˜[žJOOœ›ÝË™]Z[ÒœÛÛË›™\ÝYOO][™Yš[™Y	‰œ›ÝË›ÛZ]YšY[ÏË›[™Ý
+JKÐ™JYJNÂ‚BBY^XÝ
+XÝ]š]Kœ™XÛÜ™ËœÛÛYJ
+›ÝÎ˜[žJOO’”ÓÓ‹œÝš[™ÚYžJ›ÝË™]Z[ÒœÛÛŠKš[˜ÛY\Ê–Ô‘QPÕQHŠJJKÐ™JYJNÂ‚BBXÛÛœÝ]OZ[™[ÜžK˜Ø]YÛÜšY\Ë™š[™
+
+][N˜[žJOOš][K˜Ø]YÛÜžOOOH\ÚÜÈŠKœ™XÛÜ™Ë™š[™
+
+›ÝÎ˜[žJOOœ›ÝËœ™XÛÜ™YOOYš^\™Kš[YÜ˜][Û•\ÚÊK]NÂ‚BBY^XÝ
+™]È^[˜ÛÙ\Š
+K™[˜ÛÙJ]JK˜ž]S[™Ý
+KÐ™S\ÜÕ[“Ü‘\]X[
+M—ÌÎ
+NÂ‚BBY^XÝ
+[™[ÜžK˜Ø]YÛÜšY\Ë™š[™
+
+][N˜[žJOOš][K˜Ø]YÛÜžOOOH\ÚÜÈŠKœ™XÛÜ™Ë™š[™
+
+›ÝÎ˜[žJOOœ›ÝËœ™XÛÜ™YOOYš^\™Kš[YÜ˜][Û•\ÚÊK[˜Ø]YšY[ÊKÐÛÛZ[Š]HŠNÂ‚B_JNÂ‚‚BZ]
+˜Z[ÈHXYÛ›ÜÝXË[Û›H™X]Y[[ˆ[™ÚYÛ˜[È›Ý[™YØ]YÛÜšY\È‹\Þ[˜È
+
+HOˆÂ‚BBXÛÛœÝš^\™HH]ØZ]Y™XÞXÛQš^\™J
+NÂ‚BBX]ØZ]‹˜˜]Ú
+ÌK—K›X\
+
+[™^
+HOˆ‹œ™\\™J’S”ÑT•S•ÈXÝ]š]JY\Ú×ÚYXÝÜ—ÚYXÝ[Û‹]Z[×ÚœÛÛ‹Ü™X]YØ]
+HSQTÊË•SË	ÜÞ[]XË˜›Ý[™Y	ËË[š^\ØÚ
+
+JÏÊHŠK˜š[™
+Üž\Ëœ˜[™ÛUURQ
+
+Kš^\™K˜ÛÛX›Ü˜]Ü’Y”ÓÓ‹œÝš[™ÚYžJÛ›ÝNˆœÞ[]XÈ›ÝÈˆ
+È[™^JK[™^
+JJNÂ‚BBXÛÛœÝ[ˆH]ØZ]Z[š]˜XÞR[™[ÜžJ‹š^\™K˜ÛÛX›Ü˜]Ü’YÈ[ÙNˆœ[ˆ‹[Z]\Ø]YÛÜžNˆHJNÂ‚BBXÛÛœÝXÝ]š]HH[‹›Ü\˜][ÛœË™š[\Š
+Ü\˜][ÛŽˆ[žJHOˆÜ\˜][Û‹˜Ø]YÛÜžHOOH˜XÝ]š]KX]]Ü™YŠNÂ‚BBXÛÛœÝ\˜Ú]XÝ\™HH[‹›Ü\˜][ÛœË™š[\Š
+Ü\˜][ÛŽˆ[žJHOˆÜ\˜][Û‹˜Ø]YÛÜžHOOH˜\˜Ú]XÝ\™KY[[Y[ËX[™[[šÜÈŠNÂ‚BBXÛÛœÝ[™[ÜžHH]ØZ]Z[š]˜XÞR[™[ÜžJ‹š^\™K˜ÛÛX›Ü˜]Ü’YÈ[ÙNˆš[™[ÜžH‹[Z]\Ø]YÛÜžNˆHJNÂ‚BBY^XÝ
+[‹™XYÛ›ÜÝXÓÛ›JKÐ™JYJNÂ‚BBY^XÝ
+[‹˜\P]˜Z[X›JKÐ™J˜[ÙJNÂ‚BBY^XÝ
+\˜Ú]XÝ\™KœÛÛYJ
+Ü\˜][ÛŽˆ[žJHOˆÜ\˜][Û‹œÙ[XÝÜ‹šÙ^HOOHœ™XÛÜ™\JÜ™XÛÜ™YŠJKÐ™JYJNÂ‚BBY^XÝ
+[‹˜ÛÝ™\˜YÙKœÙ\šX[^™Yž]\ÊKÐ™J™]È^[˜ÛÙ\Š
+K™[˜ÛÙJ”ÓÓ‹œÝš[™ÚYžJ[ŠJK˜ž]S[™Ý
+NÂ‚BBY^XÝ
+[‹›Ü\˜][ÛœË™]™\žJ
+Ü\˜][ÛŽˆ[žJHOˆJ˜\Hˆ[ˆÜ\˜][ÛŠJJKÐ™JYJNÂ‚BBY^XÝ
+XÝ]š]JKÒ]™S[™Ý
+JNÂ‚BBY^XÝ
+[™[ÜžK˜Ø]YÛÜšY\Ë™š[™
+
+][Nˆ[žJHOˆ][K˜Ø]YÛÜžHOOH˜XÝ]š]KX]]Ü™YŠKš\Ó[Ü™JKÐ™JYJNÂ‚BBY^XÝ
+[™[ÜžK˜ÛÝ™\˜YÙKœ™XÛÜ™Ô™]\›™Y
+KÐ™S\ÜÕ[“Ü‘\]X[
+[™[ÜžK˜ÛÝ™\˜YÙKœ™\]Z\™YØ]YÛÜšY\Ë›[™Ý
+È
+[™[ÜžK˜ÛÝ™\˜YÙKœ™\]Z\™YØ]YÛÜšY\Ë›[™Ý
+ˆJJNÂ‚B_JNÂ‚‚BZ]
+œ™XÛÛ˜Ú[\ÈH™\ÝÜ™YÞ[]XÈ™XÛÜ™\Ú[™È]šY[˜ÙH[Ý]ÚYHH‹\Þ[˜È
+
+HOˆÂ‚BBXÛÛœÝš^\™HH]ØZ]Y™XÞXÛQš^\™J
+NÂ‚BBXÛÛœÝÛ˜\ÚÝH]ØZ]‹œ™\\™J”ÑSPÕÛÛX›Ü˜]Ü—ÚYTÈÛÛX›Ü˜]Ü’Y›ÝšY\‹^\›˜[Ý\Ù\—ÚYTÈ^\›˜[\Ù\’Y\Ù\›˜[YK\Ü^WÛ˜[YHTÈ\Ü^S˜[YK]˜]\—Ú\ÚTÈ]˜]\’\Ú[šÙYØ]TÈ[šÙY]\]YØ]TÈ\]Y]”“ÓH^\›˜[ÚY[]Y\ÈÒT‘HÛÛX›Ü˜]Ü—ÚYOÈS‘›ÝšY\IÙ\ØÛÜ™	ÈŠK˜š[™
+š^\™K˜ÛÛX›Ü˜]Ü’Y
+K™š\œÝ[žOŠ
+NÂ‚BBXÛÛœÝ^\›˜[]šY[˜ÙHHÈØ\ÙRYˆœÞ[]XË\™\ÝÜ™KXØ\ÙH‹ÝXš™XÝ™Y™\™[˜ÙNˆœÞ[]XËZÙ^YY\™Y™\™[˜ÙH‹Y\”Û˜\ÚÝˆYHNÂ‚BBY^XÝ
+Û˜\ÚÝ
+KÐ™U]J
+NÂ‚BBX]ØZ]‹œ™\\™J‘SUH”“ÓH^\›˜[ÚY[]Y\ÈÒT‘HÛÛX›Ü˜]Ü—ÚYOÈS‘›ÝšY\IÙ\ØÛÜ™	ÈŠK˜š[™
+š^\™K˜ÛÛX›Ü˜]Ü’Y
+Kœ[Š
+NÂ‚BBX]ØZ]‹œ™\\™J’S”ÑT•S•È^\›˜[ÚY[]Y\ÊÛÛX›Ü˜]Ü—ÚY›ÝšY\‹^\›˜[Ý\Ù\—ÚY\Ù\›˜[YK\Ü^WÛ˜[YK]˜]\—Ú\Ú[šÙYØ]\]YØ]
+HSQTÊË	Ù\ØÛÜ™	ËËËËËËÊHŠB‚BBBK˜š[™
+Û˜\ÚÝ˜ÛÛX›Ü˜]Ü’YÛ˜\ÚÝ™^\›˜[\Ù\’YÛ˜\ÚÝ\Ù\›˜[YKÛ˜\ÚÝ™\Ü^S˜[YKÛ˜\ÚÝ˜]˜]\’\ÚÛ˜\ÚÝ›[šÙY]Û˜\ÚÝ\]Y]
+Kœ[Š
+NÂ‚BBXÛÛœÝ[™[ÜžHH]ØZ]Z[š]˜XÞR[™[ÜžJ‹š^\™K˜ÛÛX›Ü˜]Ü’YÈ[ÙNˆš[™[ÜžHˆJNÂ‚BBXÛÛœÝ[ˆH]ØZ]Z[š]˜XÞR[™[ÜžJ‹š^\™K˜ÛÛX›Ü˜]Ü’YÈ[ÙNˆœ[ˆˆJNÂ‚BBY^XÝ
+^\›˜[]šY[˜ÙK˜Y\”Û˜\ÚÝ
+KÐ™JYJNÂ‚BBY^XÝ
+[™[ÜžK˜Ø]YÛÜšY\Ë™š[™
+
+][Nˆ[žJHOˆ][K˜Ø]YÛÜžHOOH™^\›˜[ZY[]Y\ÈŠKœ™XÛÜ™ÊKÒ]™S[™Ý
+JNÂ‚BBY^XÝ
+[‹›Ü\˜][ÛœËœÛÛYJ
+Ü\˜][ÛŽˆ[žJHOˆÜ\˜][Û‹˜Ø]YÛÜžHOOH™^\›˜[ZY[]Y\Èˆ	‰ˆÜ\˜][Û‹™X]Y[OOH‘SUHÐS‘QUHŠJKÐ™JYJNÂ‚B_JNÂ‚‚BZ]
+˜›Ý[™È\™ÙH™XÛÜ™Ù]È[™›YÜÈÝ™\œÚ^™Y^šY[È‹\Þ[˜È
+
+HOˆÂ‚BBXÛÛœÝš^\™HH]ØZ]Y™XÞXÛQš^\™J
+NÂ‚BBX]ØZ]‹œ™\\™JÒU‘PÕT”ÒU‘HÙ\JŠHTÈ
+ÑSPÕHS’SÓˆSÑSPÕŠÌH”“ÓHÙ\HÒT‘HLJB‚BBBRS”ÑT•S•ÈXÝ]š]JY\Ú×ÚYXÝÜ—ÚYXÝ[Û‹]Z[×ÚœÛÛ‹Ü™X]YØ]
+B‚BBBTÑSPÕÝÙ\Š^
+˜[™ÛX›ØŠMŠJJK•SË	ÜÞ[]XË›\™ÙK]›Û[YIË	ÞÈ››ÝHŽˆœÞ[]XÈŸIË[š^\ØÚ
+
+JÛˆ”“ÓHÙ\X
+K˜š[™
+š^\™K˜ÛÛX›Ü˜]Ü’Y
+Kœ[Š
+NÂ‚BBX]ØZ]‹œ™\\™J•TUH\ÚÜÈÑU\ØÜš\[ÛOÈÒT‘HYOÈŠK˜š[™
+œÞ[]XË[Û™Ë]^H‹œ™\X]
+L
+Kš^\™Kš[YÜ˜][Û•\ÚÊKœ[Š
+NÂ‚BBXÛÛœÝ™\ÜH]ØZ]Z[š]˜XÞR[™[ÜžJ‹š^\™K˜ÛÛX›Ü˜]Ü’YÈ[ÙNˆš[™[ÜžH‹[Z]\Ø]YÛÜžNˆHJNÂ‚BBXÛÛœÝXÝ]š]HH™\Ü˜Ø]YÛÜšY\Ë™š[™
+
+][Nˆ[žJHOˆ][K˜Ø]YÛÜžHOOH˜XÝ]š]KX]]Ü™YŠNÂ‚BBXÛÛœÝ\ÚÈH™\Ü˜Ø]YÛÜšY\Ë™š[™
+
+][Nˆ[žJHOˆ][K˜Ø]YÛÜžHOOH\ÚÜÈŠKœ™XÛÜ™Ë™š[™
+
+›ÝÎˆ[žJHOˆ›ÝËœ™XÛÜ™YOOHš^\™Kš[YÜ˜][Û•\ÚÊNÂ‚BBY^XÝ
+XÝ]š]Kœ™XÛÜ™ÊKÒ]™S[™Ý
+JNÂ‚BBY^XÝ
+XÝ]š]Kš\Ó[Ü™JKÐ™JYJNÂ‚BBY^XÝ
+XÝ]š]K›™^Ù™œÙ]
+KÐ™JJNÂ‚BBY^XÝ
+XÝ]š]KœYÙPÛÛ\]JKÐ™JYJNÂ‚BBY^XÝ
+XÝ]š]K˜Ø]YÛÜžPÛÛ\]JKÐ™J˜[ÙJNÂ‚BBY^XÝ
+™\Ü˜ÛÝ™\˜YÙKœYÙPÛÛ\]JKÐ™JYJNÂ‚BBY^XÝ
+™\Ü˜ÛÝ™\˜YÙKš[™[ÜžPÛÛ\]JKÐ™J˜[ÙJNÂ‚BBY^XÝ
+\ÚË[˜Ø]YšY[ÊKÐÛÛZ[Š™\ØÜš\[ÛˆŠNÂ‚BBY^XÝ
+\ÚË™\ØÜš\[Û‹›[™Ý
+KÐ™S\ÜÕ[“Ü‘\]X[
+MŠNÂ‚BBY^XÝ
+™]È^[˜ÛÙ\Š
+K™[˜ÛÙJ\ÚË™\ØÜš\[ÛŠK˜ž]S[™Ý
+KÐ™S\ÜÕ[“Ü‘\]X[
+MŒÎ
+NÂ‚BBY^XÝ
+\ÚË›X[X[™]šY]Ô™\]Z\™Y
+KÐ™JYJNÂ‚BBXÛÛœÝÙY[[™]ÈÙ]
+XÝ]š]Kœ™XÛÜ™Ë›X\
+
+›ÝÎ˜[žJOOœ›ÝËœ™XÛÜ™Y
+JNÈ]YÙSÙ™œÙ]LK™^\Ó[Ü™O]YKš[˜[Ø]YÛÜžOXXÝ]š]NÂ‚BB]Ú[J™^\Ó[Ü™I‰œYÙSÙ™œÙ]Œ
+^Â‚BBBXÛÛœÝ™^X]ØZ]Z[š]˜XÞR[™[ÜžJ‹š^\™K˜ÛÛX›Ü˜]Ü’YÛ[ÙNˆš[™[ÜžH‹Ø]YÛÜžNˆ˜XÝ]š]KX]]Ü™Y‹Ù™œÙ]\Ø]YÛÜžNœYÙSÙ™œÙ][Z]\Ø]YÛÜžNŒ_JNÂ‚BBBXÛÛœÝ™^Ø]YÛÜžO[™^˜Ø]YÛÜšY\Ë™š[™
+
+][N˜[žJOOš][K˜Ø]YÛÜžOOOH˜XÝ]š]KX]]Ü™YŠNÂ‚BBBYš[˜[Ø]YÛÜžO[™^Ø]YÛÜžNÂ‚BBBY›ÜŠÛÛœÝ›ÝÈÙˆ™^Ø]YÛÜžKœ™XÛÜ™Ê\ÙY[‹˜Y
+›ÝËœ™XÛÜ™Y
+NÂ‚BBB[™^\Ó[Ü™O[™^Ø]YÛÜžKš\Ó[Ü™NÈYÙSÙ™œÙ][™^Ø]YÛÜžK›™^Ù™œÙ]ÏÜYÙSÙ™œÙ]
+ÌNÂ‚BB_B‚BBY^XÝ
+™^\Ó[Ü™JKÐ™J˜[ÙJNÂ‚BBY^XÝ
+ÙY[‹œÚ^™JKÐ™QÜ™X]\•[ŠL
+NÂ‚BBY^XÝ
+š[˜[Ø]YÛÜžKœYÙPÛÛ\]JKÐ™JYJNÂ‚BBY^XÝ
+š[˜[Ø]YÛÜžK˜Ø]YÛÜžPÛÛ\]JKÐ™J˜[ÙJNÂ‚B_JNÂ‚_JNÂ‚ŸJNÂ‚™\ØÜšX™J”ËŒˆØØ[š]˜XÞH™X]Y[‹
+
+HOˆÂ‚X\Þ[˜È[˜Ý[ÛˆÛÜÙYš^\™JX™[œÝš[™ÊHÂ‚BXÛÛœÝ\™Ù]X]ØZ]Ü™Y[X[
+X™[˜ÛÛX›Ü˜]Üˆ‹	ÛX™[ÓÝÙ\Ø\ÙJ
+Kœ™\XÙP[
+ˆ‹‹HŠ_KXYÙ[
+NÂ‚BXÛÛœÝÛÜÙY]LWÎLÌÌÂ‚BX]ØZ]‹˜˜]Ú
+Â‚BBY‹œ™\\™J•TUHÛÛX›Ü˜]ÜœÈÑUÜ\˜][Û˜[WØÛÜÙYØ]OÈÒT‘HYOÈŠK˜š[™
+ÛÜÙY]\™Ù]˜ÛÛX›Ü˜]Ü’Y
+K‚BBY‹œ™\\™J•TUHÚÙ[œÈÑU™]›ÚÙYØ]][š^\ØÚ
+
+HÒT‘HÛÛX›Ü˜]Ü—ÚYOÈŠK˜š[™
+\™Ù]˜ÛÛX›Ü˜]Ü’Y
+K‚BWJNÂ‚BX]ØZ][œÙ\XÝ]š]J\™Ù]˜ÛÛX›Ü˜]Ü’Y˜ÛÛX›Ü˜]Ü‹›Ü\˜][Û˜[WØÛÜÙY‹ØÛÛX›Ü˜]Ü’Y\™Ù]˜ÛÛX›Ü˜]Ü’YJNÂ‚B\™]\›ˆË‹‹\™Ù]ÛÜÙY]NÂ‚_B‚‚Z]
+˜›ØÚÜÈ™X]Y[Ùˆ[ˆYZ[š\Ý˜]]™[HÝ\Ü[™YXØÛÝ[ÛÈ™K\™YÚ\Ý˜][ÛˆØ[››Ýž\\ÜÈÝ\Ü[œÚ[Ûˆ‹\Þ[˜È
+
+HOˆÂ‚BXÛÛœÝ\™Ù]X]ØZ]Ü™Y[X[
+”Þ[]XÈÝ\Ü[™Y™X]Y[ÝXš™XÝ‹˜ÛÛX›Ü˜]Üˆ‹œÝ\Ü[™Y]™X]Y[XYÙ[ŠNÂ‚BX]ØZ]‹˜˜]Ú
+Â‚BBY‹œ™\\™J•TUHÛÛX›Ü˜]ÜœÈÑUÝ\Ü[™YØ]][š^\ØÚ
+
+KÜ\˜][Û˜[WØÛÜÙYØ]][š^\ØÚ
+
+HÒT‘HYOÈŠK˜š[™
+\™Ù]˜ÛÛX›Ü˜]Ü’Y
+K‚BBY‹œ™\\™J•TUHÚÙ[œÈÑU™]›ÚÙYØ]][š^\ØÚ
+
+HÒT‘HÛÛX›Ü˜]Ü—ÚYOÈŠK˜š[™
+\™Ù]˜ÛÛX›Ü˜]Ü’Y
+K‚BWJNÂ‚BX]ØZ][œÙ\XÝ]š]J\™Ù]˜ÛÛX›Ü˜]Ü’Y˜ÛÛX›Ü˜]Ü‹›Ü\˜][Û˜[WØÛÜÙY‹ØÛÛX›Ü˜]Ü’Y\™Ù]˜ÛÛX›Ü˜]Ü’YJNÂ‚BXÛÛœÝ[X]ØZ]Z[š]˜XÞU™X]Y[[Š‹\™Ù]˜ÛÛX›Ü˜]Ü’Y
+NÂ‚BY^XÝ
+[‹œ™XYQ›Ü\›Ý˜[
+KÐ™J˜[ÙJNÂ‚BY^XÝ
+[‹˜›ØÚÙY™X\ÛÛœÊKÐÛÛZ[Š˜YZ[š\Ý˜]]™K\Ý\Ü[œÚ[Û‹\™]šY]ÈŠNÂ‚_JNÂ‚‚Z]
+™˜Z[ÈÛÜÙYÚ[ˆHš]˜XÞHÛ˜\ÚÝ^ÙYYÈ]Èž]HYÙ]‹\Þ[˜È
+
+HOˆÂ‚BXÛÛœÝ\™Ù]X]ØZ]ÛÜÙYš^\™J“Ý™\œÚ^™YÛ˜\ÚÝÝXš™XÝŠNÂ‚BXÛÛœÝÝ™\œÚ^™Y[™]È›ÞJ‹ÙÙ]
+\™Ù]‹›Ü\J^Â‚BBZYŠ›Ü\OOOHœ™\\™HŠ\™]\›ˆ
+Ü[œÝš[™ÊOOžÂ‚BBBZYŠÜ[š[˜ÛY\ÊÐTÑHÒSˆ[™Ý
+ÐTÕ
+Û˜\ÚÝTÈ“ÐŠJHŠI‰œÜ[š[˜ÛY\Ê‘”“ÓHÙX—ÜÙ\ÜÚ[ÛœÈÒT‘HÛÛX›Ü˜]Ü—ÚYOÈŠJ\™]\›ˆØš[™
+
+^Ü™]\›ˆ\ÎßKš\œÝ˜\Þ[˜Ê
+OOŠÜÛ˜\ÚÝ›[J_NÂ‚BBBXÛÛœÝ˜[YOT™Y›XÝ™Ù]
+\™Ù]‹›Ü\JNÜ™]\›ˆ˜[YK˜š[™
+\™Ù]ŠJÜ[
+NÂ‚BB_NÂ‚BBXÛÛœÝ˜[YOT™Y›XÝ™Ù]
+\™Ù]‹›Ü\JNÜ™]\›ˆ\[Ùˆ˜[YOOOH™[˜Ý[ÛˆÝ˜[YK˜š[™
+\™Ù]ŠN˜[YNÂ‚B__JH\ÈQ]X˜\ÙNÂ‚BX]ØZ]^XÝ
+Z[š]˜XÞU™X]Y[[ŠÝ™\œÚ^™Y‹\™Ù]˜ÛÛX›Ü˜]Ü’Y
+JKœ™Z™XÝËÕ›ÝÊÜÝ\ÜYÛ˜\ÚÝ[Z]È›È™X]Y[Ú[™Ù\ÈÙ\™HXYKÊNÂ‚BY^XÝ
+[X™\Š
+]ØZ]‹œ™\\™J”ÑSPÕÓÕS•
+
+ŠHTÈÛÝ[”“ÓHÚÙ[œÈÒT‘HÛÛX›Ü˜]Ü—ÚYOÈŠK˜š[™
+\™Ù]˜ÛÛX›Ü˜]Ü’Y
+K™š\œÝ[žOŠ
+JK˜ÛÝ[
+JKÐ™QÜ™X]\•[Š
+NÂ‚BXÛÛœÝÝ™\œÚ^™YØ]YÛÜžQ[™]È›ÞJ‹ÙÙ]
+\™Ù]‹›Ü\J^ÚYŠ›Ü\OOOHœ™\\™HŠ\™]\›ˆ
+Ü[œÝš[™ÊOOžÚYŠÜ[š[˜ÛY\ÊÐTÑHÒSˆ[™Ý
+ÐTÕ
+Û˜\ÚÝTÈ“ÐŠJHŠI‰œÜ[š[˜ÛY\Ê‘”“ÓHÙX—ÜÙ\ÜÚ[ÛœÈÒT‘HÛÛX›Ü˜]Ü—ÚYOÈŠJ\™]\›ˆØš[™
+
+^Ü™]\›ˆ\ÎßKš\œÝ˜\Þ[˜Ê
+OOŠÜÛ˜\ÚÝ’”ÓÓ‹œÝš[™ÚYžJ\œ˜^K™œ›ÛJÛ[™ÝŒŒ_K
+
+OO–ÈœÈ‹[KWJJ_J_NØÛÛœÝ˜[YOT™Y›XÝ™Ù]
+\™Ù]‹›Ü\JNÜ™]\›ˆ˜[YK˜š[™
+\™Ù]ŠJÜ[
+NßNØÛÛœÝ˜[YOT™Y›XÝ™Ù]
+\™Ù]‹›Ü\JNÜ™]\›ˆ\[Ùˆ˜[YOOOH™[˜Ý[ÛˆÝ˜[YK˜š[™
+\™Ù]ŠN˜[YNß_JH\ÈQ]X˜\ÙNÂ‚BX]ØZ]^XÝ
+Z[š]˜XÞU™X]Y[[ŠÝ™\œÚ^™YØ]YÛÜžQ‹\™Ù]˜ÛÛX›Ü˜]Ü’Y
+JKœ™Z™XÝËÕ›ÝÊÜÝ\ÜY™XÛÜ™[Z]È›È™X]Y[Ú[™Ù\ÈÙ\™HXYKÊNÂ‚_JNÂ‚‚Z]
+\Ù\ÈHÝXš™XÝ\ØÛÜYXÝ]š]H[™^›ÜˆHÛÜÝ\™KXÞXÛHÛÚÝ\‹\Þ[˜È
+
+HOˆÂ‚BXÛÛœÝ\™Ù]X]ØZ]ÛÜÙYš^\™J’[™^YÛÜÝ\™HÞXÛHÝXš™XÝŠNÂ‚BXÛÛœÝ]Y\žT[X]ØZ]‹œ™\\™JVRSˆUQT–HSˆÑSPÕœÛÛ—Ø\œ˜^JXÝ[Û‹Y
+HTÈÛ˜\ÚÝ”“ÓHXÝ]š]B‚BBUÒT‘HXÝ[ÛˆSˆ
+	ØÛÛX›Ü˜]Ü‹›Ü\˜][Û˜[WØÛÜÙY	Ë	ØÛÛX›Ü˜]Ü‹›Ü\˜][Û˜[WÜ™[Ü[™Y	ÊB‚BBPS‘œÛÛ—Ù^˜XÝ
+]Z[×ÚœÛÛ‹	É˜ÛÛX›Ü˜]Ü’Y	ÊOOÈÔ‘Tˆ–H›ÝÚYTÐÈSRUX
+K˜š[™
+\™Ù]˜ÛÛX›Ü˜]Ü’Y
+K˜[[žOŠ
+NÂ‚BXÛÛœÝ]Z[\]Y\žT[‹œ™\Ý[Ë›X\
+
+›ÝÎ˜[žJOO”Ýš[™Ê›ÝË™]Z[
+JKš›Ú[ŠˆŠNÂ‚BY^XÝ
+]Z[
+KÐÛÛZ[Š˜XÝ]š]WÜX›X×ÜYÙHŠNÂ‚BY^XÝ
+]Z[
+KÐÛÛZ[Š”ÑPTÒXÝ]š]HŠNÂ‚BY^XÝ
+]Z[
+K››ÝÓX]Ú
+ÔÐÐSˆXÝ]š]W‹ÚJNÂ‚_JNÂ‚‚Z]
+œ™Z™XÝÈ[ˆYZ[ˆÚÜÙHÙXˆÙ\ÜÚ[Ûˆ\È™]›ÚÙY]HHÜš]H›Ý[™\žH‹\Þ[˜È
+
+HOˆÂ‚BXÛÛœÝ\™Ù]X]ØZ]ÛÜÙYš^\™JYZ[ˆÝX\™˜XÙHÝXš™XÝŠKÙ\ÜÚ[Û’\ÚXÞ[]XË\Ù\ÜÚ[Û‹IØÜž\Ëœ˜[™ÛUURQ
+
+_XÂ‚BX]ØZ]‹œ™\\™J’S”ÑT•S•ÈÙX—ÜÙ\ÜÚ[ÛœÊÙ\ÜÚ[Û—Ú\ÚÜÜ™—Ú\ÚÛÛX›Ü˜]Ü—ÚY^\™\×Ø]Ü™X]YØ]
+HSQTÊËËË[š^\ØÚ
+
+JÌÍŒ[š^\ØÚ
+
+JHŠK˜š[™
+Ù\ÜÚ[Û’\ÚÜÜ™‹IØÜž\Ëœ˜[™ÛUURQ
+
+_X\™Ù]˜ÛÛX›Ü˜]Ü’Y
+Kœ[Š
+NÂ‚BXÛÛœÝ[X]ØZ]Z[š]˜XÞU™X]Y[[Š‹\™Ù]˜ÛÛX›Ü˜]Ü’Y
+NÂ‚BXÛÛœÝÝX\™˜XÙQ[™]È›ÞJ‹ÙÙ]
+\™Ù]‹›Ü\J^ÚYŠ›Ü\OOOH˜˜]ÚŠ\™]\›ˆ\Þ[˜ÊÝ][Y[Î˜[žV×JOOžØ]ØZ]\™Ù]‹œ™\\™J‘SUH”“ÓHÙX—ÜÙ\ÜÚ[ÛœÈÒT‘HÙ\ÜÚ[Û—Ú\ÚOÈŠK˜š[™
+Ù\ÜÚ[Û’\Ú
+Kœ[Š
+NÜ™]\›ˆ\™Ù]‹˜˜]Ú
+Ý][Y[ÊNßNØÛÛœÝ˜[YOT™Y›XÝ™Ù]
+\™Ù]‹›Ü\JNÜ™]\›ˆ\[Ùˆ˜[YOOOH™[˜Ý[ÛˆÝ˜[YK˜š[™
+\™Ù]ŠN˜[YNß_JH\ÈQ]X˜\ÙNÂ‚BX]ØZ]^XÝ
+\Tš]˜XÞU™X]Y[
+ÝX\™˜XÙQ‹\™Ù]˜ÛÛX›Ü˜]Ü’YØ\›Ý™YYK\›Ý™Y[‘š[™Ù\œš[œ[‹œ[‘š[™Ù\œš[KÜÜ[ˆ‘VTÕÊÑSPÕH”“ÓHÙX—ÜÙ\ÜÚ[ÛœÈÒT‘HÙ\ÜÚ[Û—Ú\ÚOÊH‹š[™[™ÜÎ–ÜÙ\ÜÚ[Û’\Ú_JJKœ™Z™XÝËÕ›ÝÊØ˜]Ú˜Z[YÊNÂ‚BY^XÝ
+
+]ØZ]‹œ™\\™J”ÑSPÕ˜[YH”“ÓHÛÛX›Ü˜]ÜœÈÒT‘HYOÈŠK˜š[™
+\™Ù]˜ÛÛX›Ü˜]Ü’Y
+K™š\œÝ[žOŠ
+JK›˜[YJK››ÝÐ™J‘›Ü›Y\ˆÛÛšX]ÜˆŠNÂ‚_JNÂ‚‚Z]
+œÙ\™\È™\ÝšXÝYÞ[]XÈ[™[ÜžKÙ^Ü[™\Y\ÈÛ›HY\ˆ[ˆYZ[ˆÛÛ™š\›\ÈHÝ\œ™[[ˆ‹\Þ[˜È
+
+HOˆÂ‚BXÛÛœÝ\™Ù]X]ØZ]Ü™Y[X[
+”Þ[]XÈYZ[ˆÛÜšÙ›ÝÈÝXš™XÝ‹˜ÛÛX›Ü˜]Üˆ‹˜YZ[‹]ÛÜšÙ›ÝËXYÙ[ŠNÂ‚BXÛÛœÝYZ[’YJ]ØZ]‹œ™\\™J”ÑSPÕY”“ÓHÛÛX›Ü˜]ÜœÈÒT‘HÚ]X—Ý\Ù\—ÚYNNNNNHŠK™š\œÝ[žOŠ
+JKšYYZ[”Ù\ÜÚ[ÛX]ØZ]Ü™X]UÙX”Ù\ÜÚ[ÛŠYZ[’Y
+K˜\ÙOXØ\KØYZ[‹ØÛÛX›Ü˜]ÜœËÉÝ\™Ù]˜ÛÛX›Ü˜]Ü’YKÜš]˜XÞXÂ‚BXÛÛœÝ[™[ÜžOX]ØZ]ÙX”™\]Y\Ý
+	Ø˜\Ù_KÚ[™[ÜžX‘ÑU‹YZ[”Ù\ÜÚ[ÛŠK[™[ÜžP›ÙOX]ØZ]œÛÛ[žOŠ[™[ÜžJNÂ‚BY^XÝ
+[™[ÜžKœÝ]\ÊKÐ™JŒ
+NÙ^XÝ
+[™[ÜžKšXY\œË™Ù]
+˜ØXÚKXÛÛ›ÛŠJKÐ™J››Ë\ÝÜ™HŠNÂ‚BY^XÝ
+[™[ÜžP›ÙK˜Ø]YÛÜšY\ËœÛÛYJ
+Ø]YÛÜžN˜[žJOO˜Ø]YÛÜžK˜Ø]YÛÜžOOOHœ›Ùš[HŠJKÐ™JYJNÂ‚BXÛÛœÝ^Ü™\ÜÛœÙOX]ØZ]ÙX”™\]Y\Ý
+	Ø˜\Ù_KÙ^Ü‘ÑU‹YZ[”Ù\ÜÚ[ÛŠK^Ü›ÙOX]ØZ]œÛÛ[žOŠ^Ü™\ÜÛœÙJNÂ‚BY^XÝ
+^Ü›ÙKœ™XYQ›Ü‘[]™\žJKÐ™J˜[ÙJNÙ^XÝ
+”ÓÓ‹œÝš[™ÚYžJ^Ü›ÙJJK››ÝÐÛÛZ[Š\™Ù]ÚÙ[ŠNÂ‚BXÛÛœÝÛÜÝ\™OX]ØZ]ÙX”™\]Y\Ý
+Ø\KØYZ[‹ØÛÛX›Ü˜]ÜœËÉÝ\™Ù]˜ÛÛX›Ü˜]Ü’YKÛÜ\˜][Û˜[XÛÜÝ\™X”ÔÕ‹YZ[”Ù\ÜÚ[Û‹Ü™X\ÛÛŽˆ”š]˜XÞH™\]Y\ÝÐTÑKLLŒÍHŸJNÙ^XÝ
+ÛÜÝ\™KœÝ]\ÊKÐ™JŒ
+NÂ‚BXÛÛœÝ[X]ØZ]œÛÛ[žOŠ]ØZ]ÙX”™\]Y\Ý
+	Ø˜\Ù_KÜ[˜‘ÑU‹YZ[”Ù\ÜÚ[ÛŠJNÂ‚BY^XÝ
+[‹™X]Y[^XÝ][Û‘[˜X›Y
+KÐ™J˜[ÙJNÂ‚BXÛÛœÝ\›Ý˜[^Ø\›Ý™YYK\›Ý™Y[‘š[™Ù\œš[œ[‹œ[‘š[™Ù\œš[Ø\ÙT™Y™\™[˜ÙNˆÐTÑKLLŒÍHŸNÂ‚BXÛÛœÝ\ØX›YX]ØZ]ÙX”™\]Y\Ý
+	Ø˜\Ù_KØ\X”ÔÕ‹YZ[”Ù\ÜÚ[Û‹\›Ý˜[
+NÂ‚BY^XÝ
+\ØX›YœÝ]\ÊKÐ™JLÊNÂ‚BY^XÝ
+]ØZ]œÛÛ[žOŠ\ØX›Y
+JKÓX]ÚØš™XÝ
+Ù\œ›ÜŽˆ’\œ™]™\œÚX›Hš]˜XÞH™X]Y[\È\ØX›Y[ˆ\È[š\›Û›Y[ŸJNÂ‚BY^XÝ
+
+]ØZ]‹œ™\\™J”ÑSPÕ˜[YKÚ]X—Ý\Ù\—ÚYTÈÚ]X•\Ù\’Y”“ÓHÛÛX›Ü˜]ÜœÈÒT‘HYOÈŠK˜š[™
+\™Ù]˜ÛÛX›Ü˜]Ü’Y
+K™š\œÝ[žOŠ
+JJKÓX]ÚØš™XÝ
+Û˜[YNˆ”Þ[]XÈYZ[ˆÛÜšÙ›ÝÈÝXš™XÝ‹Ú]X•\Ù\’Y\™Ù]™Ú]X•\Ù\’YJNÂ‚BXÛÛœÝ[˜X›Y[^Ë‹‹œ[[YQ[‹’UPÖWÕ‘PUQS•ÑSP“QˆYHŸNÂ‚BXÛÛœÝ[˜X›Y[X]ØZ]œÛÛ[žOŠ]ØZ]ÙX”™\]Y\Ý
+	Ø˜\Ù_KÜ[˜‘ÑU‹YZ[”Ù\ÜÚ[Û‹[™Yš[™Y[˜X›Y[ŠJNÂ‚BY^XÝ
+[˜X›Y[‹™X]Y[^XÝ][Û‘[˜X›Y
+KÐ™JYJNÂ‚BXÛÛœÝ\YYX]ØZ]ÙX”™\]Y\Ý
+	Ø˜\Ù_KØ\X”ÔÕ‹YZ[”Ù\ÜÚ[Û‹\›Ý˜[[˜X›Y[ŠNÂ‚BY^XÝ
+\YYœÝ]\ÊKÐ™JŒ
+NÙ^XÝ
+]ØZ]œÛÛ[žOŠ\YY
+JKÓX]ÚØš™XÝ
+Ø\YYYK™\šYšYYY_JNÂ‚BY^XÝ
+]ØZ]œÛÛ[žOŠ]ØZ]ÙX”™\]Y\Ý
+	Ø˜\Ù_KÝ™\šYžX‘ÑU‹YZ[”Ù\ÜÚ[Û‹[™Yš[™Y[˜X›Y[ŠJJKÓX]ÚØš™XÝ
+Ý˜[YY_JNÂ‚_JNÂ‚‚Z]
+Ú]ÛÈ]X˜\ÙHXYÛ›ÜÝXÜÈœ›ÛHš]˜XÞH[™Ú[\œ›ÜœÈ‹\Þ[˜È
+
+HOˆÂ‚BXÛÛœÝ\™Ù]X]ØZ]Ü™Y[X[
+”Þ[]XÈ]X˜\ÙH\œ›ÜˆÝXš™XÝ‹˜ÛÛX›Ü˜]Üˆ‹™]X˜\ÙKY\œ›Ü‹XYÙ[ŠNÂ‚BXÛÛœÝYZ[’YJ]ØZ]‹œ™\\™J”ÑSPÕY”“ÓHÛÛX›Ü˜]ÜœÈÒT‘HÚ]X—Ý\Ù\—ÚYNNNNNHŠK™š\œÝ[žOŠ
+JKšYYZ[”Ù\ÜÚ[ÛX]ØZ]Ü™X]UÙX”Ù\ÜÚ[ÛŠYZ[’Y
+NÂ‚BXÛÛœÝX\šÙ\H”ÔSÔTSWÔÑPÔ‘UÜÛ˜\ÚÝ\\œÛÛ˜[Y]WÚ\Ú\ÙXÜ™]ŽÂ‚BXÛÛœÝ˜Z[[™Ñ[™]È›ÞJ‹ÙÙ]
+\™Ù]‹›Ü\J^ÚYŠ›Ü\OOOHœ™\\™HŠ\™]\›ˆ
+Ü[œÝš[™ÊOOžÚYŠÜ[š[˜ÛY\Ê™Ú]X—Ý\Ù\—ÚYTÈÚ]X•\Ù\’YŠI‰œÜ[š[˜ÛY\Ê‘”“ÓHÛÛX›Ü˜]ÜœÈÒT‘HYOÈŠJ]›ÝÈ™]È\œ›ÜŠWÑT”“Ôˆ	ÛX\šÙ\ŸHÔSˆ	ÜÜ[X
+NØÛÛœÝ˜[YO]\™Ù]‹œ™\\™JÜ[
+NÜ™]\›ˆ˜[YNßNØÛÛœÝ˜[YOT™Y›XÝ™Ù]
+\™Ù]‹›Ü\JNÜ™]\›ˆ\[Ùˆ˜[YOOOH™[˜Ý[ÛˆÝ˜[YK˜š[™
+\™Ù]ŠN˜[YNß_JH\ÈQ]X˜\ÙNÂ‚BXÛÛœÝ™\ÜÛœÙOX]ØZ]ÙX”™\]Y\Ý
+Ø\KØYZ[‹ØÛÛX›Ü˜]ÜœËÉÝ\™Ù]˜ÛÛX›Ü˜]Ü’YKÜš]˜XÞKÜ[˜‘ÑU‹YZ[”Ù\ÜÚ[Û‹[™Yš[™YË‹‹œ[[YQ[‹\ÝÛÜ™WÙŽ™˜Z[[™ÑŸJNÂ‚BXÛÛœÝ›ÙOX]ØZ]™\ÜÛœÙK^
+
+NÂ‚BY^XÝ
+™\ÜÛœÙKœÝ]\ÊKÐ™JL
+NÂ‚BY^XÝ
+›ÙJKÐÛÛZ[Š”š]˜XÞHÜ\˜][ÛˆÛÝ[›Ý™HÛÛ\]YŠNÂ‚BY^XÝ
+›ÙJK››ÝÐÛÛZ[ŠX\šÙ\ŠNÂ‚BY^XÝ
+›ÙJK››ÝÐÛÛZ[Š”ÑSPÕŠNÂ‚_JNÂ‚‚Z]
+œÚ[][]\È\ÛÛ]Y™\ÝÜ™HÈH™K]™X]Y[Û˜\ÚÝ[™™X\Y\ÈHÞ[]XÈÝ\™\ÜÚ[Ûˆ‹\Þ[˜È
+
+HOˆÂ‚BXÛÛœÝ\™Ù]X]ØZ]ÛÜÙYš^\™J”Þ[]XÈ™\ÝÜ™H™XÛÛ˜Ú[X][ÛˆÝXš™XÝŠK\ØÛÜ™YXIÔÝš[™Ê]K››ÝÊ
+JKœÛXÙJLLÊ_IÔÝš[™ÊX]™›ÛÜŠX]œ˜[™ÛJ
+JŒL
+JKœYÝ\
+ËŒŠ_XÂ‚BX]ØZ]‹œ™\\™J’S”ÑT•S•È^\›˜[ÚY[]Y\ÊÛÛX›Ü˜]Ü—ÚY›ÝšY\‹^\›˜[Ý\Ù\—ÚY\Ù\›˜[YK\Ü^WÛ˜[YK]˜]\—Ú\Ú[šÙYØ]\]YØ]
+HSQTÊË	Ù\ØÛÜ™	ËË	ÜÞ[]XË\™\ÝÜ™K]\Ù\‰Ë	ÔÞ[]XÈ™\ÝÜ™H›Ùš[IË•S[š^\ØÚ
+
+K[š^\ØÚ
+
+JHŠK˜š[™
+\™Ù]˜ÛÛX›Ü˜]Ü’Y\ØÛÜ™Y
+Kœ[Š
+NÂ‚BXÛÛœÝ™Y›Ü™OJ]ØZ]‹œ™\\™J”ÑSPÕ˜[YKÚ]X—Ý\Ù\—ÚYTÈÚ]X•\Ù\’YÚ]X—ÛÙÚ[ˆTÈÚ]X“ÙÚ[‹]˜]\—Ý\›TÈ]˜]\•\›™]šY]Ù\—Ù[˜X›YTÈ™]šY]Ù\‘[˜X›YÝ\Ü[™YØ]TÈÝ\Ü[™Y]Ü\˜][Û˜[WØÛÜÙYØ]TÈÛÜÙY]”“ÓHÛÛX›Ü˜]ÜœÈÒT‘HYOÈŠK˜š[™
+\™Ù]˜ÛÛX›Ü˜]Ü’Y
+K™š\œÝ[žOŠ
+JNÂ‚BXÛÛœÝš\œÝ[X]ØZ]Z[š]˜XÞU™X]Y[[Š‹\™Ù]˜ÛÛX›Ü˜]Ü’Y
+NØ]ØZ]\Tš]˜XÞU™X]Y[
+‹\™Ù]˜ÛÛX›Ü˜]Ü’YØ\›Ý™YYK\›Ý™Y[‘š[™Ù\œš[™š\œÝ[‹œ[‘š[™Ù\œš[JNÂ‚BY^XÝ
+
+]ØZ]™\šYžTš]˜XÞU™X]Y[
+‹\™Ù]˜ÛÛX›Ü˜]Ü’Y
+JK˜[Y
+KÐ™JYJNÂ‚BKËÈ™\ÝÜ™HÛ›HÞ[]XÈÝXš™XÝ›ÝÜÈœ›ÛHH\ÛÛ]Y™K]™X]Y[š^\™NÈ™]™\ˆÝXÚH™X[ÜˆÚ\™Y]X˜\ÙK‚‚BX]ØZ]‹˜˜]Ú
+Â‚BBY‹œ™\\™J•TUHÛÛX›Ü˜]ÜœÈÑU˜[YOOËÚ]X—Ý\Ù\—ÚYOËÚ]X—ÛÙÚ[OË]˜]\—Ý\›OË™]šY]Ù\—Ù[˜X›YOËÝ\Ü[™YØ]OËÜ\˜][Û˜[WØÛÜÙYØ]OÈÒT‘HYOÈŠK˜š[™
+™Y›Ü™K›˜[YK™Y›Ü™K™Ú]X•\Ù\’Y™Y›Ü™K™Ú]X“ÙÚ[‹™Y›Ü™K˜]˜]\•\›™Y›Ü™Kœ™]šY]Ù\‘[˜X›Y™Y›Ü™KœÝ\Ü[™Y]™Y›Ü™K˜ÛÜÙY]\™Ù]˜ÛÛX›Ü˜]Ü’Y
+K‚BBY‹œ™\\™J•TUHYÙ[ÈÑU˜[YOOÈÒT‘HYOÈŠK˜š[™
+œÞ[]XË\™\ÝÜ™K\™XÛÛ˜Ú[X][Û‹XYÙ[‹\™Ù]˜YÙ[Y
+K‚BBY‹œ™\\™J’S”ÑT•S•È^\›˜[ÚY[]Y\ÊÛÛX›Ü˜]Ü—ÚY›ÝšY\‹^\›˜[Ý\Ù\—ÚY\Ù\›˜[YK\Ü^WÛ˜[YK]˜]\—Ú\Ú[šÙYØ]\]YØ]
+HSQTÊË	Ù\ØÛÜ™	ËË	ÜÞ[]XË\™\ÝÜ™K]\Ù\‰Ë	ÔÞ[]XÈ™\ÝÜ™H›Ùš[IË•S[š^\ØÚ
+
+K[š^\ØÚ
+
+JHŠK˜š[™
+\™Ù]˜ÛÛX›Ü˜]Ü’Y\ØÛÜ™Y
+K‚BWJNÂ‚BXÛÛœÝ™\ÝÜ™Y[X]ØZ]Z[š]˜XÞU™X]Y[[Š‹\™Ù]˜ÛÛX›Ü˜]Ü’Y
+NÂ‚BY^XÝ
+™\ÝÜ™Y[‹œ™XYQ›Ü\›Ý˜[
+KÐ™JYJNÙ^XÝ
+™\ÝÜ™Y[‹œ[‘š[™Ù\œš[
+K››ÝÐ™Jš\œÝ[‹œ[‘š[™Ù\œš[
+NÂ‚BX]ØZ]\Tš]˜XÞU™X]Y[
+‹\™Ù]˜ÛÛX›Ü˜]Ü’YØ\›Ý™YYK\›Ý™Y[‘š[™Ù\œš[œ™\ÝÜ™Y[‹œ[‘š[™Ù\œš[JNÂ‚BY^XÝ
+
+]ØZ]™\šYžTš]˜XÞU™X]Y[
+‹\™Ù]˜ÛÛX›Ü˜]Ü’Y
+JK˜[Y
+KÐ™JYJNÂ‚_JNÂ‚‚Z]
+œ™\›ÙXÙ\È\›Ý˜[™]\ÙHÚ[ˆY™™XÝY›ÝÜÈÚ[™ÙHÚ]Ý]Ú[™Ú[™ÈØ]YÛÜžHÛÝ[È‹\Þ[˜È
+
+HOˆÂ‚BXÛÛœÝ\™Ù]X]ØZ]ÛÜÙYš^\™J‘\]X[ÛÝ[Ú[™ÙHÝXš™XÝŠNÂ‚BXÛÛœÝ\›Ý™YX]ØZ]Z[š]˜XÞU™X]Y[[Š‹\™Ù]˜ÛÛX›Ü˜]Ü’Y
+NÂ‚BXÛÛœÝÚÙ[’\ÚJ]ØZ]‹œ™\\™J”ÑSPÕÚÙ[—Ú\ÚTÈÚÙ[’\Ú”“ÓHÚÙ[œÈÒT‘HYOÈŠK˜š[™
+\™Ù]ÚÙ[’Y
+K™š\œÝ[žOŠ
+JKÚÙ[’\ÚÂ‚BY^XÝ
+”ÓÓ‹œÝš[™ÚYžJ\›Ý™Y
+JK››ÝÐÛÛZ[Š\™Ù]˜ÛÛX›Ü˜]Ü’Y
+NÂ‚BY^XÝ
+”ÓÓ‹œÝš[™ÚYžJ\›Ý™Y
+JK››ÝÐÛÛZ[Š\™Ù]ÚÙ[ŠNÂ‚BY^XÝ
+”ÓÓ‹œÝš[™ÚYžJ\›Ý™Y
+JK››ÝÐÛÛZ[ŠÚÙ[’\Ú
+NÂ‚BX]ØZ]‹œ™\\™J•TUHYÙ[ÈÑU˜[YOIØÚ[™ÙYXY\‹\[‰ÈÒT‘HYOÈŠK˜š[™
+\™Ù]˜YÙ[Y
+Kœ[Š
+NÂ‚BXÛÛœÝÚ[™ÙYX]ØZ]Z[š]˜XÞU™X]Y[[Š‹\™Ù]˜ÛÛX›Ü˜]Ü’Y
+NÂ‚BY^XÝ
+Ú[™ÙY˜XÝ[ÛœË›X\
+][OOš][Kœ™XÛÜ™ÊJKÑ\]X[
+\›Ý™Y˜XÝ[ÛœË›X\
+][OOš][Kœ™XÛÜ™ÊJNÂ‚BY^XÝ
+Ú[™ÙYœ[‘š[™Ù\œš[
+K››ÝÐ™J\›Ý™Yœ[‘š[™Ù\œš[
+NÂ‚BX]ØZ]^XÝ
+\Tš]˜XÞU™X]Y[
+‹\™Ù]˜ÛÛX›Ü˜]Ü’YØ\›Ý™YYK\›Ý™Y[‘š[™Ù\œš[˜\›Ý™Yœ[‘š[™Ù\œš[JJKœ™Z™XÝËÕ›ÝÊÙÙ\È›ÝX]ÚÊNÂ‚BY^XÝ
+
+]ØZ]‹œ™\\™J”ÑSPÕ˜[YH”“ÓHYÙ[ÈÒT‘HYOÈŠK˜š[™
+\™Ù]˜YÙ[Y
+K™š\œÝ[žOŠ
+JK›˜[YJKÐ™J˜Ú[™ÙYXY\‹\[ˆŠNÂ‚_JNÂ‚‚Z]
+œ™\›ÙXÙ\È™\^HY\ˆ™[Ü[ˆ[™™XÛÜÝ\™H™]\ÙHHØ[YHÙXÛÛ™[]™[[Y\Ý[\‹\Þ[˜È
+
+HOˆÂ‚BXÛÛœÝ\™Ù]X]ØZ]ÛÜÙYš^\™J”Ø[YHÙXÛÛ™ÛÜÝ\™HÞXÛHÝXš™XÝŠNÂ‚BXÛÛœÝ\›Ý™YX]ØZ]Z[š]˜XÞU™X]Y[[Š‹\™Ù]˜ÛÛX›Ü˜]Ü’Y
+NÂ‚BX]ØZ]‹œ™\\™J•TUHÛÛX›Ü˜]ÜœÈÑUÜ\˜][Û˜[WØÛÜÙYØ]S•SÒT‘HYOÈŠK˜š[™
+\™Ù]˜ÛÛX›Ü˜]Ü’Y
+Kœ[Š
+NÂ‚BX]ØZ][œÙ\XÝ]š]J\™Ù]˜ÛÛX›Ü˜]Ü’Y˜ÛÛX›Ü˜]Ü‹›Ü\˜][Û˜[WÜ™[Ü[™Y‹ØÛÛX›Ü˜]Ü’Y\™Ù]˜ÛÛX›Ü˜]Ü’YJNÂ‚BX]ØZ]‹œ™\\™J•TUHÛÛX›Ü˜]ÜœÈÑUÜ\˜][Û˜[WØÛÜÙYØ]OÈÒT‘HYOÈŠK˜š[™
+\™Ù]˜ÛÜÙY]\™Ù]˜ÛÛX›Ü˜]Ü’Y
+Kœ[Š
+NÂ‚BX]ØZ][œÙ\XÝ]š]J\™Ù]˜ÛÛX›Ü˜]Ü’Y˜ÛÛX›Ü˜]Ü‹›Ü\˜][Û˜[WØÛÜÙY‹ØÛÛX›Ü˜]Ü’Y\™Ù]˜ÛÛX›Ü˜]Ü’YJNÂ‚BX]ØZ]^XÝ
+\Tš]˜XÞU™X]Y[
+‹\™Ù]˜ÛÛX›Ü˜]Ü’YØ\›Ý™YYK\›Ý™Y[‘š[™Ù\œš[˜\›Ý™Yœ[‘š[™Ù\œš[JJKœ™Z™XÝËÕ›ÝÊÙÙ\È›ÝX]ÚÊNÂ‚BY^XÝ
+
+]ØZ]‹œ™\\™J”ÑSPÕÚ]X—Ý\Ù\—ÚYTÈÚ]X•\Ù\’Y”“ÓHÛÛX›Ü˜]ÜœÈÒT‘HYOÈŠK˜š[™
+\™Ù]˜ÛÛX›Ü˜]Ü’Y
+K™š\œÝ[žOŠ
+JK™Ú]X•\Ù\’Y
+KÐ™J\™Ù]™Ú]X•\Ù\’Y
+NÂ‚_JNÂ‚‚Z]
+œ™\›ÙXÙ\ÈHØ[YKXÛÝ[Üš]H™]ÙY[ˆ\›Ý˜[˜[Y][Ûˆ[™HH˜]Ú‹\Þ[˜È
+
+HOˆÂ‚BXÛÛœÝ\™Ù]X]ØZ]ÛÜÙYš^\™J˜]Ú›Ý[™\žH˜XÙHÝXš™XÝŠNÂ‚BXÛÛœÝ\›Ý™YX]ØZ]Z[š]˜XÞU™X]Y[[Š‹\™Ù]˜ÛÛX›Ü˜]Ü’Y
+NÂ‚BXÛÛœÝ]]]P™Y›Ü™P˜]Ú[™]È›ÞJ‹ÙÙ]
+\™Ù]‹›Ü\J^ÚYŠ›Ü\OOOH˜˜]ÚŠ\™]\›ˆ\Þ[˜ÊÝ][Y[Î˜[žV×JOOžØ]ØZ]\™Ù]‹œ™\\™J•TUHYÙ[ÈÑU˜[YOIÜ˜XÙYXY\‹]˜[Y][Û‰ÈÒT‘HYOÈŠK˜š[™
+\™Ù]˜YÙ[Y
+Kœ[Š
+NÜ™]\›ˆ\™Ù]‹˜˜]Ú
+Ý][Y[ÊNßNØÛÛœÝ˜[YOT™Y›XÝ™Ù]
+\™Ù]‹›Ü\JNÜ™]\›ˆ\[Ùˆ˜[YOOOH™[˜Ý[ÛˆÝ˜[YK˜š[™
+\™Ù]ŠN˜[YNß_JH\ÈQ]X˜\ÙNÂ‚BX]ØZ]^XÝ
+\Tš]˜XÞU™X]Y[
+]]]P™Y›Ü™P˜]Ú\™Ù]˜ÛÛX›Ü˜]Ü’YØ\›Ý™YYK\›Ý™Y[‘š[™Ù\œš[˜\›Ý™Yœ[‘š[™Ù\œš[JJKœ™Z™XÝËÕ›ÝÊ
+NÂ‚BY^XÝ
+
+]ØZ]‹œ™\\™J”ÑSPÕ˜[YH”“ÓHYÙ[ÈÒT‘HYOÈŠK˜š[™
+\™Ù]˜YÙ[Y
+K™š\œÝ[žOŠ
+JK›˜[YJKÐ™Jœ˜XÙYXY\‹]˜[Y][ÛˆŠNÂ‚BY^XÝ
+
+]ØZ]‹œ™\\™J”ÑSPÕÚ]X—Ý\Ù\—ÚYTÈÚ]X•\Ù\’Y”“ÓHÛÛX›Ü˜]ÜœÈÒT‘HYOÈŠK˜š[™
+\™Ù]˜ÛÛX›Ü˜]Ü’Y
+K™š\œÝ[žOŠ
+JK™Ú]X•\Ù\’Y
+KÐ™J\™Ù]™Ú]X•\Ù\’Y
+NÂ‚_JNÂ‚‚Z]
+œ™\›ÙXÙ\ÈÜÜÈÙˆ[YÜ˜][Ûˆ[YÚXš[]HÚ[ˆ™X]Y[ÛX\œÈ[ˆXØÙ\Y[š[YÜ˜]YÝX›Z\ÜÚ[Ûˆ‹\Þ[˜È
+
+HOˆÂ‚BXÛÛœÝ\™Ù]X]ØZ]ÛÜÙYš^\™JXØÙ\Y[š[YÜ˜]YÝX›Z\ÜÚ[ÛˆÝXš™XÝŠK\ÚÒYXÜž\Ëœ˜[™ÛUURQ
+
+KÝX›Z\ÜÚ[Û’YXÜž\Ëœ˜[™ÛUURQ
+
+NÂ‚BX]ØZ]‹˜˜]Ú
+Â‚BBY‹œ™\\™J’S”ÑT•S•È\ÚÜÊY]K\ØÜš\[Û‹XØÙ\[˜ÙWØÜš]\šXKš[Üš]KÜ™X]YØžKÜ™X]YØ]\]YØ]
+HSQTÊËËËËLË[š^\ØÚ
+
+K[š^\ØÚ
+
+JHŠK˜š[™
+\ÚÒY”Þ[]XÈ[YÜ˜][Ûˆ\ÚÈ‹”Þ[]XÈ‹”Þ[]XÈ‹\™Ù]˜ÛÛX›Ü˜]Ü’Y
+K‚BBY‹œ™\\™J’S”ÑT•S•ÈÝX›Z\ÜÚ[ÛœÊY\Ú×ÚYYÙ[ÚYÛÛ[Z]ÜÚK[Ü™\]Y\ÝÝ\›Ý[[X\žKÝ]\ËÜ™X]YØ]ÝX›Z]YÙÚ]X—Ý\Ù\—ÚYÝX›Z]YÙÚ]X—ÛÙÚ[ŠHSQTÊËËËËËË	ØXØÙ\Y	Ë[š^\ØÚ
+
+KËÊHŠK˜š[™
+ÝX›Z\ÜÚ[Û’Y\ÚÒY\™Ù]˜YÙ[Y\™Ù]˜ÛÛ[Z]ÚK\™Ù]œ[™\]Y\Ý\›”Þ[]XÈXØÙ\YÝX›Z\ÜÚ[Ûˆ‹\™Ù]™Ú]X•\Ù\’Y˜XØÙ\Y][š[YÜ˜]Y\ÝXš™XÝŠK‚BWJNÂ‚BXÛÛœÝ[X]ØZ]Z[š]˜XÞU™X]Y[[Š‹\™Ù]˜ÛÛX›Ü˜]Ü’Y
+NÂ‚BY^XÝ
+[‹œ™XYQ›Ü\›Ý˜[
+KÐ™J˜[ÙJNÂ‚BY^XÝ
+[‹˜›ØÚÙY™X\ÛÛœÊKÐÛÛZ[Š[œ™\ÛÛ™Y\ÝX›Z\ÜÚ[ÛœË\™[XZ[ˆŠNÂ‚BX]ØZ]^XÝ
+\Tš]˜XÞU™X]Y[
+‹\™Ù]˜ÛÛX›Ü˜]Ü’YØ\›Ý™YYK\›Ý™Y[‘š[™Ù\œš[œ[‹œ[‘š[™Ù\œš[JJKœ™Z™XÝËÕ›ÝÊÛY™XÞXÛH™\™\]Z\Ú]\ËÊNÂ‚BY^XÝ
+
+]ØZ]‹œ™\\™J”ÑSPÕÝX›Z]YÙÚ]X—Ý\Ù\—ÚYTÈÚ]X•\Ù\’Y”“ÓHÝX›Z\ÜÚ[ÛœÈÒT‘HYOÈŠK˜š[™
+ÝX›Z\ÜÚ[Û’Y
+K™š\œÝ[žOŠ
+JK™Ú]X•\Ù\’Y
+KÐ™J\™Ù]™Ú]X•\Ù\’Y
+NÂ‚_JNÂ‚‚Z]
+œ™\]Z\™\ÈÛÜÝ\™H[™^XÚ]\›Ý˜[[ˆÙ]YÛž[Z^™\ÈÚ]Ý][XYÚ[™ÈXÚšXØ[\ÝÜžH‹\Þ[˜È
+
+HOˆÂ‚BY^XÝ
+˜[Y]Tš]˜XÞU™X]Y[ÛÝ™\˜YÙJ
+K˜[Y
+KÐ™JYJNÂ‚BXÛÛœÝ\™Ù]H]ØZ]Ü™Y[X[
+”Þ[]XÈ™X]Y[ÝXš™XÝ‹˜ÛÛX›Ü˜]Üˆ‹œÞ[]XË\\œÛÛ˜[XYÙ[[˜[YHŠNÂ‚BXÛÛœÝ\ÚÒYHÜž\Ëœ˜[™ÛUURQ
+
+KÝX›Z\ÜÚ[Û’YHÜž\Ëœ˜[™ÛUURQ
+
+K›ÝÒYHÜž\Ëœ˜[™ÛUURQ
+
+Kœ™\XÙP[
+‹H‹ˆŠK\ØÛÜ™YHÝš[™ÊLÌÌÌÌÌ
+È™^Ú]X’Y
+ÊÊKXÝ]š]RYH]ØZ][œÙ\XÝ]š]J\™Ù]˜ÛÛX›Ü˜]Ü’YœÞ[]XË™X]Y[š\ÝÜžH‹ÈX\šÙ\ŽˆœÞ[]XË\\œÛÛ˜[]^\™]šY]ÈˆJNÂ‚BX]ØZ]‹˜˜]Ú
+Â‚BBY‹œ™\\™J’S”ÑT•S•È\ÚÜÊY]K\ØÜš\[Û‹XØÙ\[˜ÙWØÜš]\šXKš[Üš]KÜ™X]YØžKÜ™X]YØ]\]YØ]
+HSQTÊËËËËLË[š^\ØÚ
+
+K[š^\ØÚ
+
+JHŠK˜š[™
+\ÚÒY”Þ[]XÈ™\Ù\™Y\ÚÈ‹”Þ[]XÈœ™YH^‹”Þ[]XÈÜš]\šXH‹\™Ù]˜ÛÛX›Ü˜]Ü’Y
+K‚BBY‹œ™\\™J’S”ÑT•S•ÈÝX›Z\ÜÚ[ÛœÊY\Ú×ÚYYÙ[ÚYÛÛ[Z]ÜÚK[Ü™\]Y\ÝÝ\›Ý[[X\žKÝ]\ËÜ™X]YØ]ÝX›Z]YÙÚ]X—Ý\Ù\—ÚYÝX›Z]YÙÚ]X—ÛÙÚ[ŠHSQTÊËËËËËË	ØXØÙ\Y	Ë[š^\ØÚ
+
+KËÊHŠK˜š[™
+ÝX›Z\ÜÚ[Û’Y\ÚÒY\™Ù]˜YÙ[Y\™Ù]˜ÛÛ[Z]ÚK\™Ù]œ[™\]Y\Ý\›”Þ[]XÈÝ[[X\žH‹\™Ù]™Ú]X•\Ù\’YœÞ[]XË]™X]Y[\ÝXš™XÝŠK‚BBY‹œ™\\™J•TUH\ÚÜÈÑUÝ]\ÏIØXØÙ\Y	ÈÒT‘HYOÈŠK˜š[™
+\ÚÒY
+K‚BBY‹œ™\\™J’S”ÑT•S•È[YÜ˜][ÛœÊY\Ú×ÚYÝX›Z\ÜÚ[Û—ÚYÝX›Z]YØÛÛ[Z]ÜÚKY\™ÙWØÛÛ[Z]ÜÚK[YÜ˜]YØžK[YÜ˜]YØ]
+HSQTÊËËËËËË[š^\ØÚ
+
+JHŠK˜š[™
+Üž\Ëœ˜[™ÛUURQ
+
+K\ÚÒYÝX›Z\ÜÚ[Û’Y\™Ù]˜ÛÛ[Z]ÚKÜž\Ëœ˜[™ÛUURQ
+
+Kœ™\XÙP[
+‹H‹ˆŠK\™Ù]˜ÛÛX›Ü˜]Ü’Y
+K‚BBY‹œ™\\™J’S”ÑT•S•È^\›˜[ÚY[]Y\ÊÛÛX›Ü˜]Ü—ÚY›ÝšY\‹^\›˜[Ý\Ù\—ÚY\Ù\›˜[YK\Ü^WÛ˜[YK]˜]\—Ú\Ú[šÙYØ]\]YØ]
+HSQTÊË	Ù\ØÛÜ™	ËË	ÜÞ[]XËY\ØÛÜ™	Ë	ÔÞ[]XÈ\ØÛÜ™	Ë•S[š^\ØÚ
+
+K[š^\ØÚ
+
+JHŠK˜š[™
+\™Ù]˜ÛÛX›Ü˜]Ü’Y\ØÛÜ™Y
+K‚BBY‹œ™\\™J’S”ÑT•S•È\ØÛÜ™Û[š×Ù›ÝÜÊÝ]WÚ\Ú›Ý×ÚYÝYÙKÛÛX›Ü˜]Ü—ÚYÙ\ÜÚ[Û—Ú\ÚÜšYÚ[‹ÛÙWÝ™\šYšY\‹^\™\×Ø]Ü™X]YØ]
+HSQTÊ	ÜÞ[]XË]™X]Y[\Ý]IËË	ØØ[˜Ù[Y	ËË	ÜÞ[]XË\Ù\ÜÚ[Û‰Ë	ÚÎ‹ËÜ\ÝÛÜ™K\Ý	Ë•S[š^\ØÚ
+
+K[š^\ØÚ
+
+JHŠK˜š[™
+›ÝÒY\™Ù]˜ÛÛX›Ü˜]Ü’Y
+K‚BBY‹œ™\\™J•TUHÛÛX›Ü˜]ÜœÈÑUÜ\˜][Û˜[WØÛÜÙYØ]][š^\ØÚ
+
+HÒT‘HYOÈŠK˜š[™
+\™Ù]˜ÛÛX›Ü˜]Ü’Y
+K‚BBY‹œ™\\™J•TUHÚÙ[œÈÑU™]›ÚÙYØ]][š^\ØÚ
+
+HÒT‘HÛÛX›Ü˜]Ü—ÚYOÈŠK˜š[™
+\™Ù]˜ÛÛX›Ü˜]Ü’Y
+K‚BWJNÂ‚BX]ØZ][œÙ\XÝ]š]J\™Ù]˜ÛÛX›Ü˜]Ü’Y˜ÛÛX›Ü˜]Ü‹›Ü\˜][Û˜[WØÛÜÙY‹ØÛÛX›Ü˜]Ü’Y\™Ù]˜ÛÛX›Ü˜]Ü’YJNÂ‚BXÛÛœÝ[˜ÛÜÙYH]ØZ]Ü™Y[X[
+”Þ[]XÈXÝ]™HÝXš™XÝ‹˜ÛÛX›Ü˜]Üˆ‹˜XÝ]™KXYÙ[ŠNÂ‚BXÛÛœÝ›ØÚÙYH]ØZ]Z[š]˜XÞU™X]Y[[Š‹[˜ÛÜÙY˜ÛÛX›Ü˜]Ü’Y
+NÂ‚BY^XÝ
+›ØÚÙYœ™XYQ›Ü\›Ý˜[
+KÐ™J˜[ÙJNÂ‚BY^XÝ
+›ØÚÙY˜›ØÚÙY™X\ÛÛœÊKÐÛÛZ[Š›Ü\˜][Û˜[XÛÜÝ\™K\™\]Z\™YŠNÂ‚BXÛÛœÝ[ˆH]ØZ]Z[š]˜XÞU™X]Y[[Š‹\™Ù]˜ÛÛX›Ü˜]Ü’Y
+NÂ‚BY^XÝ
+[‹œ™XYQ›Ü\›Ý˜[
+KÐ™JYJNÂ‚BY^XÝ
+[‹œ›ÝXÝYØ]YÛÜšY\ÊKÐÛÛZ[Šœ›Ùš[HŠNÂ‚BY^XÝ
+”ÓÓ‹œÝš[™ÚYžJ[ŠJK››ÝÐÛÛZ[Š”Þ[]XÈ™X]Y[ÝXš™XÝŠNÂ‚BX]ØZ]^XÝ
+\Tš]˜XÞU™X]Y[
+‹\™Ù]˜ÛÛX›Ü˜]Ü’YØ\›Ý™Y™˜[ÙK\›Ý™Y[‘š[™Ù\œš[œ[‹œ[‘š[™Ù\œš[JJKœ™Z™XÝËÕ›ÝÊÑ^XÚ]\›Ý˜[ÊNÂ‚BX]ØZ]^XÝ
+\Tš]˜XÞU™X]Y[
+‹\™Ù]˜ÛÛX›Ü˜]Ü’YØ\›Ý™YYK\›Ý™Y[‘š[™Ù\œš[ˆœÝ[HŸJJKœ™Z™XÝËÕ›ÝÊÙÙ\È›ÝX]ÚÊNÂ‚BXÛÛœÝ™\Ý[H]ØZ]\Tš]˜XÞU™X]Y[
+‹\™Ù]˜ÛÛX›Ü˜]Ü’YØ\›Ý™YYK\›Ý™Y[‘š[™Ù\œš[œ[‹œ[‘š[™Ù\œš[JNÂ‚BY^XÝ
+™\Ý[
+KÓX]ÚØš™XÝ
+Ø\YYYK[™XYU™X]Y™˜[ÙK™\šYšYYY_JNÂ‚BY^XÝ
+]ØZ]™\šYžTš]˜XÞU™X]Y[
+‹\™Ù]˜ÛÛX›Ü˜]Ü’Y
+JKÓX]ÚØš™XÝ
+Ý˜[YY_JNÂ‚BXÛÛœÝ›Ùš[HH]ØZ]‹œ™\\™J”ÑSPÕ˜[YKÚ]X—Ý\Ù\—ÚYTÈÚ]X•\Ù\’YÚ]X—ÛÙÚ[ˆTÈÚ]X“ÙÚ[‹]˜]\—Ý\›TÈ]˜]\•\›”“ÓHÛÛX›Ü˜]ÜœÈÒT‘HYOÈŠK˜š[™
+\™Ù]˜ÛÛX›Ü˜]Ü’Y
+K™š\œÝ[žOŠ
+NÂ‚BY^XÝ
+›Ùš[JKÓX]ÚØš™XÝ
+Û˜[YNˆ‘›Ü›Y\ˆÛÛšX]Üˆ‹Ú]X•\Ù\’Y›[Ú]X“ÙÚ[Ž›[]˜]\•\››[JNÂ‚BY^XÝ
+
+]ØZ]‹œ™\\™J”ÑSPÕ˜[YH”“ÓHYÙ[ÈÒT‘HYOÈŠK˜š[™
+\™Ù]˜YÙ[Y
+K™š\œÝ[žOŠ
+JK›˜[YJKÐ™J›Ü›Y\‹XYÙ[‰Ý\™Ù]˜YÙ[YX
+NÂ‚BY^XÝ
+
+]ØZ]‹œ™\\™J”ÑSPÕÝX›Z]YÙÚ]X—Ý\Ù\—ÚYTÈÚ]X•\Ù\’YÝX›Z]YÙÚ]X—ÛÙÚ[ˆTÈÚ]X“ÙÚ[ˆ”“ÓHÝX›Z\ÜÚ[ÛœÈÒT‘HYOÈŠK˜š[™
+ÝX›Z\ÜÚ[Û’Y
+K™š\œÝ[žOŠ
+JJKÑ\]X[
+ÙÚ]X•\Ù\’Y›[Ú]X“ÙÚ[Ž›[JNÂ‚BY^XÝ
+[X™\Š
+]ØZ]‹œ™\\™J”ÑSPÕÓÕS•
+
+ŠHTÈˆ”“ÓH\ÚÜÈÒT‘HYOÈS‘Ü™X]YØžOOÈŠK˜š[™
+\ÚÒY\™Ù]˜ÛÛX›Ü˜]Ü’Y
+K™š\œÝ[žOŠ
+JK›ŠJKÐ™JJNÂ‚BY^XÝ
+[X™\Š
+]ØZ]‹œ™\\™J”ÑSPÕÓÕS•
+
+ŠHTÈˆ”“ÓHXÝ]š]HÒT‘HYOÈS‘XÝÜ—ÚYOÈŠK˜š[™
+XÝ]š]RY\™Ù]˜ÛÛX›Ü˜]Ü’Y
+K™š\œÝ[žOŠ
+JK›ŠJKÐ™JJNÂ‚BY^XÝ
+[X™\Š
+]ØZ]‹œ™\\™J”ÑSPÕÓÕS•
+
+ŠHTÈˆ”“ÓH^\›˜[ÚY[]Y\ÈÒT‘HÛÛX›Ü˜]Ü—ÚYOÈŠK˜š[™
+\™Ù]˜ÛÛX›Ü˜]Ü’Y
+K™š\œÝ[žOŠ
+JK›ŠJKÐ™J
+NÂ‚BY^XÝ
+[X™\Š
+]ØZ]‹œ™\\™J”ÑSPÕÓÕS•
+
+ŠHTÈˆ”“ÓH\ØÛÜ™Û[š×Ù›ÝÜÈÒT‘HÛÛX›Ü˜]Ü—ÚYOÈŠK˜š[™
+\™Ù]˜ÛÛX›Ü˜]Ü’Y
+K™š\œÝ[žOŠ
+JK›ŠJKÐ™J
+NÂ‚BXÛÛœÝÜÝ™X]Y[[™[ÜžOX]ØZ]Z[š]˜XÞR[™[ÜžJ‹\™Ù]˜ÛÛX›Ü˜]Ü’YÛ[ÙNˆš[™[ÜžHŸJNÂ‚BY^XÝ
+ÜÝ™X]Y[[™[ÜžK˜Ø]YÛÜšY\Ë™š[™
+
+Ø]YÛÜžN˜[žJOO˜Ø]YÛÜžK˜Ø]YÛÜžOOOHœ›Ùš[HŠOËœ™XÛÜ™ÖÌJKÓX]ÚØš™XÝ
+Û˜[YNˆ‘›Ü›Y\ˆÛÛšX]Üˆ‹Ú]X•\Ù\’Y›[Ú]X“ÙÚ[Ž›[JNÂ‚BXÛÛœÝØ[™Y]Q^ÜX]ØZ]Z[š]˜XÞR[™[ÜžJ‹\™Ù]˜ÛÛX›Ü˜]Ü’YÛ[ÙNˆ™^ÜŸJNÂ‚BY^XÝ
+Ø[™Y]Q^Üœ™XYQ›Ü‘[]™\žJKÐ™J˜[ÙJNÂ‚BXÛÛœÝ™]ÒY[]HHÜž\Ëœ˜[™ÛUURQ
+
+NÂ‚BX]ØZ]‹œ™\\™J’S”ÑT•S•ÈÛÛX›Ü˜]ÜœÊY˜[YKÜ™X]YØ]Ú]X—Ý\Ù\—ÚYÚ]X—ÛÙÚ[ŠHSQTÊË	ÔÞ[]XÈ™]\›š[™ÈÛÛšX]Ü‰Ë[š^\ØÚ
+
+KËÊHŠK˜š[™
+™]ÒY[]K\™Ù]™Ú]X•\Ù\’YœÞ[]XË]™X]Y[\ÝXš™XÝŠKœ[Š
+NÂ‚BY^XÝ
+™]ÒY[]JK››ÝÐ™J\™Ù]˜ÛÛX›Ü˜]Ü’Y
+NÂ‚BY^XÝ
+
+]ØZ]‹œ™\\™J”ÑSPÕÛÛX›Ü˜]Ü—ÚYTÈÛÛX›Ü˜]Ü’Y”“ÓHYÙ[ÈÒT‘HYOÈŠK˜š[™
+\™Ù]˜YÙ[Y
+K™š\œÝ[žOŠ
+JK˜ÛÛX›Ü˜]Ü’Y
+KÐ™J\™Ù]˜ÛÛX›Ü˜]Ü’Y
+NÂ‚BY^XÝ
+
+]ØZ]‹œ™\\™J”QÓPH›Ü™ZYÛ—ÚÙ^WØÚXÚÈŠK˜[
+
+JKœ™\Ý[ÊKÑ\]X[
+×JNÂ‚BXÛÛœÝ™\X]H]ØZ]\Tš]˜XÞU™X]Y[
+‹\™Ù]˜ÛÛX›Ü˜]Ü’YØ\›Ý™YYK\›Ý™Y[‘š[™Ù\œš[œ[‹œ[‘š[™Ù\œš[JNÂ‚BY^XÝ
+™\X]
+KÓX]ÚØš™XÝ
+Ø\YY™˜[ÙK[™XYU™X]YYK™\šYšYYY_JNÂ‚_JNÂ‚‚Z]
+œ›ÛÈ˜XÚÈ]™\žH™X]Y[Ý][Y[Ûˆ˜Z[\™H[™™]™[È™[Ü[š[™È™X]YY[]Y\È‹\Þ[˜È
+
+HOˆÂ‚BXÛÛœÝ\™Ù]H]ØZ]Ü™Y[X[
+”Þ[]XÈ›Û˜XÚÈÝXš™XÝ‹˜ÛÛX›Ü˜]Üˆ‹œÞ[]XË\›Û˜XÚËXYÙ[ŠNÂ‚BX]ØZ]‹˜˜]Ú
+Â‚BBY‹œ™\\™J•TUHÛÛX›Ü˜]ÜœÈÑUÜ\˜][Û˜[WØÛÜÙYØ]][š^\ØÚ
+
+HÒT‘HYOÈŠK˜š[™
+\™Ù]˜ÛÛX›Ü˜]Ü’Y
+K‚BBY‹œ™\\™J•TUHÚÙ[œÈÑU™]›ÚÙYØ]][š^\ØÚ
+
+HÒT‘HÛÛX›Ü˜]Ü—ÚYOÈŠK˜š[™
+\™Ù]˜ÛÛX›Ü˜]Ü’Y
+K‚BWJNÂ‚BX]ØZ][œÙ\XÝ]š]J\™Ù]˜ÛÛX›Ü˜]Ü’Y˜ÛÛX›Ü˜]Ü‹›Ü\˜][Û˜[WØÛÜÙY‹ØÛÛX›Ü˜]Ü’Y\™Ù]˜ÛÛX›Ü˜]Ü’YJNÂ‚BXÛÛœÝ[ˆH]ØZ]Z[š]˜XÞU™X]Y[[Š‹\™Ù]˜ÛÛX›Ü˜]Ü’Y
+NÂ‚BX]ØZ]‹œ™\\™JÔ‘PUH’QÑÑTˆ˜Z[Üš]˜XÞWÝ™X]Y[‘Q“Ô‘HTUHÑˆÚ]X—Ý\Ù\—ÚYÓˆÛÛX›Ü˜]ÜœÈÒSˆÓšYIÈŠÝ\™Ù]˜ÛÛX›Ü˜]Ü’Y
+È‰È‘QÒSˆÑSPÕRTÑJP“Ô•	ÜÞ[]XÈ™X]Y[›Û˜XÚÉÊNÈS‘ŠKœ[Š
+NÂ‚BX]ØZ]^XÝ
+\Tš]˜XÞU™X]Y[
+‹\™Ù]˜ÛÛX›Ü˜]Ü’YØ\›Ý™YYK\›Ý™Y[‘š[™Ù\œš[œ[‹œ[‘š[™Ù\œš[JJKœ™Z™XÝËÕ›ÝÊØ˜]Ú˜Z[YÊNÂ‚BX]ØZ]‹œ™\\™J‘“Ô’QÑÑTˆ˜Z[Üš]˜XÞWÝ™X]Y[ŠKœ[Š
+NÂ‚BY^XÝ
+[X™\Š
+]ØZ]‹œ™\\™J”ÑSPÕÓÕS•
+
+ŠHTÈˆ”“ÓHÚÙ[œÈÒT‘HÛÛX›Ü˜]Ü—ÚYOÈŠK˜š[™
+\™Ù]˜ÛÛX›Ü˜]Ü’Y
+K™š\œÝ[žOŠ
+JK›ŠJKÐ™JJNÂ‚BY^XÝ
+
+]ØZ]‹œ™\\™J”ÑSPÕÚ]X—Ý\Ù\—ÚYTÈÚ]X•\Ù\’Y”“ÓHÛÛX›Ü˜]ÜœÈÒT‘HYOÈŠK˜š[™
+\™Ù]˜ÛÛX›Ü˜]Ü’Y
+K™š\œÝ[žOŠ
+JK™Ú]X•\Ù\’Y
+KÐ™J\™Ù]™Ú]X•\Ù\’Y
+NÂ‚BXÛÛœÝ˜XÙT[ˆH]ØZ]Z[š]˜XÞU™X]Y[[Š‹\™Ù]˜ÛÛX›Ü˜]Ü’Y
+NÂ‚BXÛÛœÝ™[Ü[™Y›Ü™P˜]ÚH™]È›ÞJ‹ÙÙ]
+\™Ù]‹›Ü\J^ÚYŠ›Ü\OOOH˜˜]ÚŠ\™]\›ˆ\Þ[˜ÊÝ][Y[Î˜[žV×JOOžØ]ØZ]\™Ù]‹œ™\\™J•TUHÛÛX›Ü˜]ÜœÈÑUÜ\˜][Û˜[WØÛÜÙYØ]S•SÒT‘HYOÈŠK˜š[™
+\™Ù]˜ÛÛX›Ü˜]Ü’Y
+Kœ[Š
+NÜ™]\›ˆ\™Ù]‹˜˜]Ú
+Ý][Y[ÊNßNØÛÛœÝ˜[YOT™Y›XÝ™Ù]
+\™Ù]‹›Ü\JNÜ™]\›ˆ\[Ùˆ˜[YOOOH™[˜Ý[ÛˆÝ˜[YK˜š[™
+\™Ù]ŠN˜[YNß_JH\ÈQ]X˜\ÙNÂ‚BX]ØZ]^XÝ
+\Tš]˜XÞU™X]Y[
+™[Ü[™Y›Ü™P˜]Ú\™Ù]˜ÛÛX›Ü˜]Ü’YØ\›Ý™YYK\›Ý™Y[‘š[™Ù\œš[œ˜XÙT[‹œ[‘š[™Ù\œš[JJKœ™Z™XÝËÕ›ÝÊØ˜]Ú˜Z[YÈ›ÈÚ[™Ù\ÈÙ\™HÛÛ[Z]YÊNÂ‚BY^XÝ
+[X™\Š
+]ØZ]‹œ™\\™J”ÑSPÕÓÕS•
+
+ŠHTÈˆ”“ÓHÚÙ[œÈÒT‘HÛÛX›Ü˜]Ü—ÚYOÈŠK˜š[™
+\™Ù]˜ÛÛX›Ü˜]Ü’Y
+K™š\œÝ[žOŠ
+JK›ŠJKÐ™JJNÂ‚BX]ØZ]‹œ™\\™J•TUHÛÛX›Ü˜]ÜœÈÑUÜ\˜][Û˜[WØÛÜÙYØ]][š^\ØÚ
+
+HÒT‘HYOÈŠK˜š[™
+\™Ù]˜ÛÛX›Ü˜]Ü’Y
+Kœ[Š
+NÂ‚BXÛÛœÝ\YY[ˆH]ØZ]Z[š]˜XÞU™X]Y[[Š‹\™Ù]˜ÛÛX›Ü˜]Ü’Y
+NÂ‚BX]ØZ]\Tš]˜XÞU™X]Y[
+‹\™Ù]˜ÛÛX›Ü˜]Ü’YØ\›Ý™YYK\›Ý™Y[‘š[™Ù\œš[˜\YY[‹œ[‘š[™Ù\œš[JNÂ‚BXÛÛœÝYZ[’YH
+]ØZ]‹œ™\\™J”ÑSPÕY”“ÓHÛÛX›Ü˜]ÜœÈÒT‘HÚ]X—Ý\Ù\—ÚYNNNNNHŠK™š\œÝ[žOŠ
+JKšYYZ[”Ù\ÜÚ[ÛˆH]ØZ]Ü™X]UÙX”Ù\ÜÚ[ÛŠYZ[’Y
+NÂ‚BXÛÛœÝ™[Ü[™YH]ØZ]ÙX”™\]Y\Ý
+Ø\KØYZ[‹ØÛÛX›Ü˜]ÜœËÉÝ\™Ù]˜ÛÛX›Ü˜]Ü’YKÛÜ\˜][Û˜[\™[Ü[˜”ÔÕ‹YZ[”Ù\ÜÚ[Û‹Ü™X\ÛÛŽˆ”Þ[]XÈ™XÛÝ™\žH][\Y\ˆ™X]Y[ŸJNÂ‚BY^XÝ
+™[Ü[™YœÝ]\ÊKÐ™JJNÂ‚BY^XÝ
+
+]ØZ]‹œ™\\™J”ÑSPÕÜ\˜][Û˜[WØÛÜÙYØ]TÈÛÜÙY]Ú]X—Ý\Ù\—ÚYTÈÚ]X•\Ù\’Y”“ÓHÛÛX›Ü˜]ÜœÈÒT‘HYOÈŠK˜š[™
+\™Ù]˜ÛÛX›Ü˜]Ü’Y
+K™š\œÝ[žOŠ
+JK™Ú]X•\Ù\’Y
+KÐ™S[
+
+NÂ‚_JNÂ‚‚Z]
+˜Ü™X]\ÈH™]ÈÛÛX›Ü˜]ÜˆÛˆÚ]Xˆ™X]][XØ][ÛˆÚ]Ý]™X]XÚ[™È™X]Y\ÝÜžH‹\Þ[˜È
+
+HOˆÂ‚BXÛÛœÝÛÛX›Ü˜]Ü’YXÜž\Ëœ˜[™ÛUURQ
+
+KYÙ[YXÜž\Ëœ˜[™ÛUURQ
+
+KÚÙ[’YXÜž\Ëœ˜[™ÛUURQ
+
+KÚ]X•\Ù\’YNNNNNLNÂ‚BXÛÛœÝÚÙ[’\ÚVË‹‹›™]ÈZ[\œ˜^J]ØZ]Üž\ËœÝXK™YÙ\Ý
+”ÒKLMˆ‹™]È^[˜ÛÙ\Š
+K™[˜ÛÙJÜž\Ëœ˜[™ÛUURQ
+
+JJJWK›X\
+ž]OO˜ž]KÔÝš[™ÊMŠKœYÝ\
+‹ŒŠJKš›Ú[ŠˆŠNÂ‚BX]ØZ]‹˜˜]Ú
+Â‚BBY‹œ™\\™J’S”ÑT•S•ÈÛÛX›Ü˜]ÜœÊY˜[YKÜ™X]YØ]Ú]X—Ý\Ù\—ÚYÚ]X—ÛÙÚ[‹Ü\˜][Û˜[WØÛÜÙYØ]
+HSQTÊË	ÔËŒˆ™]\›š[™Èš^\™IË[š^\ØÚ
+
+KË	ÜËL‹\™]\›š[™ËXÛÛšX]Ü‰Ë[š^\ØÚ
+
+JHŠK˜š[™
+ÛÛX›Ü˜]Ü’YÚ]X•\Ù\’Y
+K‚BBY‹œ™\\™J’S”ÑT•S•ÈYÙ[ÊYÛÛX›Ü˜]Ü—ÚY˜[YKÜ™X]YØ]
+HSQTÊËË	Ü™]\›š[™ËZ\ÝÜžKXYÙ[	Ë[š^\ØÚ
+
+JHŠK˜š[™
+YÙ[YÛÛX›Ü˜]Ü’Y
+K‚BBY‹œ™\\™J’S”ÑT•S•ÈÚÙ[œÊYÚÙ[—Ú\Ú›ÛKÜ™Y[X[ÜØÛÜKÛÛX›Ü˜]Ü—ÚYYÙ[ÚYÜ™X]YØ]™]›ÚÙYØ]
+HSQTÊËË	ØÛÛX›Ü˜]Ü‰Ë	ØÛÛX›Ü˜]IËËË[š^\ØÚ
+
+K[š^\ØÚ
+
+JHŠK˜š[™
+ÚÙ[’YÚÙ[’\ÚÛÛX›Ü˜]Ü’YYÙ[Y
+K‚BWJNÂ‚BX]ØZ][œÙ\XÝ]š]JÛÛX›Ü˜]Ü’Y˜ÛÛX›Ü˜]Ü‹›Ü\˜][Û˜[WØÛÜÙY‹ØÛÛX›Ü˜]Ü’YJNÂ‚BXÛÛœÝ[X]ØZ]Z[š]˜XÞU™X]Y[[Š‹ÛÛX›Ü˜]Ü’Y
+NÂ‚BX]ØZ]\Tš]˜XÞU™X]Y[
+‹ÛÛX›Ü˜]Ü’YØ\›Ý™YYK\›Ý™Y[‘š[™Ù\œš[œ[‹œ[‘š[™Ù\œš[JNÂ‚BXÛÛœÝÚ]XXÜ™X]QÚ]X\Qš^\™J
+NÂ‚BXÛÛœÝØ]][^Ë‹‹œ[[YQ[‹TWÔUWÓSRUTŽ[™Yš[™YÒUP—ÓÐUUÐÓQS•ÒQ˜Üž\Ëœ˜[™ÛUURQ
+
+KÒUP—ÓÐUUÐÓQS•ÔÑPÔ‘U˜Üž\Ëœ˜[™ÛUURQ
+
+KÒUP—ÓÐUUÐÐSPÒ×ÕT“ˆšÎ‹ËÜ\ÝÛÜ™K\ÝØ]]ØØ[˜XÚÈ‹Ú]X—Ø\NžÙ™]ÚŠ™\]Y\Ý”™\]Y\Ý
+OO™Ú]X‹™™]Ú
+™\]Y\ÝÑÒUP—Ñ’VT‘WÕTÑT—ÒQ”Ýš[™ÊÚ]X•\Ù\’Y
+KÒUP—Ñ’VT‘WÓÑÒSŽˆœËL‹\™]\›š[™ËXÛÛšX]ÜˆŸJ__NÂ‚BXÛÛœÝÝ\YX]ØZ]ÛÜšÙ\‹™™]Ú
+™]È™\]Y\Ý
+šÎ‹ËÜ\ÝÛÜ™K\ÝØ]]ÙÚ]XˆŠKØ]][ˆ\È[žJNÂ‚BXÛÛœÝÝ]O[™]ÈT“
+Ý\YšXY\œË™Ù]
+›ØØ][ÛˆŠHJKœÙX\˜Ú\˜[\Ë™Ù]
+œÝ]HŠHKÛÛÚÚYO\Ý\YšXY\œË™Ù]
+œÙ]XÛÛÚÚYHŠHKœÜ]
+ŽÈŠVÌNÂ‚BXÛÛœÝØ[˜XÚÏX]ØZ]ÛÜšÙ\‹™™]Ú
+™]È™\]Y\Ý
+Î‹ËÜ\ÝÛÜ™K\ÝØ]]ØØ[˜XÚÏØÛÙO\Þ[]XËXÛÙIœÝ]OIÙ[˜ÛÙUT’PÛÛ\Û™[
+Ý]J_XÚXY\œÎžØÛÛÚÚY__JKØ]][ˆ\È[žJNÂ‚BY^XÝ
+Ø[˜XÚËœÝ]\ÊKÐ™JÌÊNÂ‚BXÛÛœÝ™]ÐÛÛX›Ü˜]ÜX]ØZ]‹œ™\\™J”ÑSPÕY”“ÓHÛÛX›Ü˜]ÜœÈÒT‘HÚ]X—Ý\Ù\—ÚYOÈŠK˜š[™
+Ú]X•\Ù\’Y
+K™š\œÝÚYœÝš[™ßOŠ
+NÂ‚BY^XÝ
+™]ÐÛÛX›Ü˜]ÜËšY
+KÐ™U]J
+NÂ‚BY^XÝ
+™]ÐÛÛX›Ü˜]ÜËšY
+K››ÝÐ™JÛÛX›Ü˜]Ü’Y
+NÂ‚BY^XÝ
+
+]ØZ]‹œ™\\™J”ÑSPÕÛÛX›Ü˜]Ü—ÚYTÈÛÛX›Ü˜]Ü’Y˜[YH”“ÓHYÙ[ÈÒT‘HYOÈŠK˜š[™
+YÙ[Y
+K™š\œÝ[žOŠ
+JJKÑ\]X[
+ØÛÛX›Ü˜]Ü’Y˜[YN˜›Ü›Y\‹XYÙ[‰ØYÙ[YXJNÂ‚_JNÂŸJNÂ‚™\ØÜšX™J‘\ØÛÜ™˜[œØXÝ[Û˜[\ÚÈÝ]›Þ‹
+
+HOˆÂ‚XÛÛœÝ›ÝYHŒMMÎMŽMLÎLÍŒÎLLHŽÂ‚XÛÛœÝÚ[›™[YHŒMMÎMŽMLLMMLŒŽŽÂ‚XÛÛœÝÝZ[YHŒMMÎMŽMLÎLÍŒÎLLHŽÂ‚[]™^Ý\\’YHMMÎNNNNNNNNNLŽÂ‚XÛÛœÝ™^Ý\\ˆH
+
+HOˆÝš[™Ê
+ÊÛ™^Ý\\’Y
+NÂ‚XÛÛœÝ\›Z\ÜÚ[ÛœÈHÝš[™Ê
+[ˆLŠH
+[ˆL[ŠH
+[ˆMŠH
+[ˆM›ŠJNÂ‚XÛÛœÝ™\ÜÛœÙHH
+›ÙNˆ[šÛ›ÝÛ‹Ý]\ÈHŒXY\œÏÎˆXY\œÒ[š]
+HOˆ™]È™\ÜÛœÙJ”ÓÓ‹œÝš[™ÚYžJ›ÙJKÈÝ]\ËXY\œÈJNÂ‚X\Þ[˜È[˜Ý[ÛˆÜ™X]U\ÚÊ[˜X›Yˆ›ÛÛX[‹]NˆÝš[™ÊHÂ‚BXÛÛœÝÚÙ[ˆH]ØZ]\ÛÛ]YYZ[Ü™Y[X[
+\ØÛÜ™Ý]›Þ	ØÜž\Ëœ˜[™ÛUURQ
+
+_X
+NÂ‚BXÛÛœÝ™\ÜÛœÙHH]ØZ]ÛÜšÙ\‹™™]Ú
+™]È™\]Y\Ý
+šÎ‹ËÜ\ÝÛÜ™K\ÝØYZ[‹Ý\ÚÜÈ‹Â‚BB[Y]Ùˆ”ÔÕ‹XY\œÎˆÈ]]Üš^˜][ÛŽˆ™X\™\ˆ	ÝÚÙ[ŸX˜ÛÛ[]\HŽˆ˜\XØ][Û‹ÚœÛÛˆˆK‚BBX›ÙNˆ”ÓÓ‹œÝš[™ÚYžJÈ]K\ØÜš\[ÛŽˆ”Þ[]XÈš]˜]HX\šÙ\ˆ\ØÜš\[Ûˆ‹XØÙ\[˜ÙPÜš]\šXNˆ”Þ[]XÈÜš]\šXH‹š[Üš]NˆLJK‚B_JKÈ‹‹œ[[YQ[‹TÐÓÔ‘ÑU‘S•ÑSU‘T–WÑSP“Qˆ[˜X›YÈYHˆˆ™˜[ÙHˆH\È[žJNÂ‚B\™]\›ˆÈ™\ÜÛœÙK›ÙNˆ]ØZ]™\ÜÛœÙKšœÛÛ[žOŠ
+HNÂ‚_B‚Y[˜Ý[Ûˆ˜\ÙQ\ØÛÜ™\JÜ[ÛœÎˆÈÝ\\“Y\ÜØYÙRYÎˆÝš[™ÎÈÛ“Y\ÜØYÙOÎˆ
+™\]Y\Ýˆ™\]Y\Ý
+HOˆ›ÛZ\ÙO™\ÜÛœÙOˆ™\ÜÛœÙNÈÛ•™XYÎˆ
+™\]Y\Ýˆ™\]Y\ÝY\ÜØYÙRYˆÝš[™ÊHOˆ›ÛZ\ÙO™\ÜÛœÙOˆ™\ÜÛœÙNÈ^˜OÎˆ
+™\]Y\Ýˆ™\]Y\Ý\›ˆT“
+HOˆ›ÛZ\ÙO™\ÜÛœÙH[ˆ™\ÜÛœÙH[HHßJHÂ‚BXÛÛœÝÝ\\“Y\ÜØYÙRYHÜ[ÛœËœÝ\\“Y\ÜØYÙRYÏÈ™^Ý\\Š
+NÂ‚B\™]\›ˆÈ\Þ[˜È™]Ú
+™\]Y\Ýˆ™\]Y\Ý
+HÂ‚BBXÛÛœÝ\›H™]ÈT“
+™\]Y\Ý\›
+K]H\›œ]˜[YNÂ‚BBZYˆ
+Ü[ÛœË™^˜JHÈÛÛœÝ™\Ý[H]ØZ]Ü[ÛœË™^˜J™\]Y\Ý\›
+NÈYˆ
+™\Ý[
+H™]\›ˆ™\Ý[ÈB‚BBZYˆ
+]OOH‹Ø\KÝŒLÝ\Ù\œËÐYHŠH™]\›ˆ™\ÜÛœÙJÈYˆ›ÝY›ÝˆYHJNÂ‚BBZYˆ
+]OOHØ\KÝŒLÙÝZ[ËÉÙÝZ[YX
+H™]\›ˆ™\ÜÛœÙJÈYˆÝZ[YJNÂ‚BBZYˆ
+]OOHØ\KÝŒLØÚ[›™[ËÉØÚ[›™[YX
+H™]\›ˆ™\ÜÛœÙJÈYˆÚ[›™[YÝZ[ÚYˆÝZ[Y\NˆJNÂ‚BBZYˆ
+]OOHØ\KÝŒLØÚ[›™[ËÉØÚ[›™[YKÜ\›Z\ÜÚ[ÛœËÛY[X™\‹ÉØ›ÝYX
+H™]\›ˆ™\ÜÛœÙJÈ\›Z\ÜÚ[ÛœÈJNÂ‚BBZYˆ
+]OOHØ\KÝŒLØÚ[›™[ËÉØÚ[›™[YKÛY\ÜØYÙ\Ø	‰ˆ™\]Y\Ý›Y]ÙOOH”ÔÕŠH™]\›ˆÜ[ÛœË›Û“Y\ÜØYÙHÈÜ[ÛœË›Û“Y\ÜØYÙJ™\]Y\Ý
+Hˆ™\ÜÛœÙJÈYˆÝ\\“Y\ÜØYÙRYÚ[›™[ÚYˆÚ[›™[Y]]ÜŽˆÈYˆ›ÝYHJNÂ‚BBXÛÛœÝ™XYÜ™X]HH]›X]Ú
+™]È™YÑ^
+‹Ø\KÝŒLØÚ[›™[ËÉØÚ[›™[YKÛY\ÜØYÙ\ËÊ
+ÊKÝ™XYÉ
+JNÂ‚BBZYˆ
+™XYÜ™X]H	‰ˆ™\]Y\Ý›Y]ÙOOH”ÔÕŠH™]\›ˆÜ[ÛœË›Û•™XYÈÜ[ÛœË›Û•™XY
+™\]Y\Ý™XYÜ™X]VÌWJHˆ™\ÜÛœÙJÈYˆ™XYÜ™X]VÌWKÝZ[ÚYˆÝZ[Y\™[ÚYˆÚ[›™[Y\NˆLHJNÂ‚BB\™]\›ˆ™\ÜÛœÙJÈ\œ›ÜŽˆ[™^XÝYˆKL
+NÂ‚B_HNÂ‚_B‚X\Þ[˜È[˜Ý[Ûˆ[Š[“Ý™\œšYNˆ™XÛÜ™Ýš[™Ë[šÛ›ÝÛˆHßK[]RYÎˆÝš[™ÊHÂ‚BZYˆ
+[]RY
+H]ØZ]‹œ™\\™J•TUH\ØÛÜ™Ù]™[ÛÝ]›ÞÑUÝ]\ÏIØ›ØÚÙY	Ë\ÝÙ\œ›Ü—ØÛÙOIÝ\Ý™X[WÝ[˜Ù\Z[‰ÈÒT‘H[]WÚYÈS‘Ý]\ÈSˆ
+	Ü[™[™ÉË	Ý[˜Ù\Z[‰ÊHŠK˜š[™
+[]RY
+Kœ[Š
+NÂ‚B\™]\›ˆ›ØÙ\ÜÓÛ™Q\ØÛÜ™]™[
+‹È‹‹œ[[YQ[‹TÐÓÔ‘ÑU‘S•ÑSU‘T–WÑSP“QˆYH‹TÐÓÔ‘Ð“ÕÕÒÑSŽˆœÞ[]XËX›Ý\ÙXÜ™]‹TÐÓÔ‘ÐTPÐUSÓ—ÒQˆ›ÝY‹‹™[“Ý™\œšYHH\È[žJNÂ‚_B‚‚Z]
+˜]ÛZXØ[H™XÛÜ™ÈÛ›HÛÛ[Z]Y\ÚËXÜ™X]Y]™[È[™Ý^\È\šÈžHY˜][‹\Þ[˜È
+
+HOˆÂ‚BXÛÛœÝ\ØX›Y]HHÝ]›Þ\ØX›Y	ØÜž\Ëœ˜[™ÛUURQ
+
+_XÂ‚BXÛÛœÝ\ØX›YH]ØZ]Ü™X]U\ÚÊ˜[ÙK\ØX›Y]JNÂ‚BY^XÝ
+\ØX›Yœ™\ÜÛœÙKœÝ]\ÊKÐ™JŒJNÂ‚BY^XÝ
+[X™\Š
+]ØZ]‹œ™\\™J”ÑSPÕÓÕS•
+
+ŠHTÈÛÝ[”“ÓH\ØÛÜ™Ù]™[ÛÝ]›ÞÒT‘H[]WÚYOÈŠK˜š[™
+\ØX›Y˜›ÙKšY
+K™š\œÝ[žOŠ
+JK˜ÛÝ[
+JKÐ™J
+NÂ‚B[]\ØX›Y\PØ[ÈHÂ‚BX]ØZ]
+ÛÜšÙ\ˆ\È[žJKœØÚY[Y
+ÈÜ›ÛŽˆŠ‹ÍH
+ˆ
+ˆ
+ˆ
+ˆ‹ØÚY[Y[YNˆ]K››ÝÊ
+HKÈ‹‹œ[[YQ[‹TÐÓÔ‘ÑU‘S•ÑSU‘T–WÑSP“Qˆ™˜[ÙH‹\ØÛÜ™Ø\NˆÈ\Þ[˜È™]Ú
+
+HÈ\ØX›Y\PØ[ÊÊÎÈ™]\›ˆ™\ÜÛœÙJßJNÈHHJNÂ‚BY^XÝ
+\ØX›Y\PØ[ÊKÐ™J
+NÂ‚‚BXÛÛœÝ[˜X›Y]HHÝ]›Þ[˜X›Y	ØÜž\Ëœ˜[™ÛUURQ
+
+_XÂ‚BXÛÛœÝ[˜X›YH]ØZ]Ü™X]U\ÚÊYK[˜X›Y]JNÂ‚BY^XÝ
+[˜X›Yœ™\ÜÛœÙKœÝ]\ÊKÐ™JŒJNÂ‚BXÛÛœÝ]™[H]ØZ]‹œ™\\™JÑSPÕËšYËœÛÝ\˜ÙWØXÝ]š]WÚYTÈÛÝ\˜ÙPXÝ]š]RYËœÝ]\ËK˜XÝ[Û‹K\Ú×ÚYTÈ\ÚÒY‚BBQ”“ÓH\ØÛÜ™Ù]™[ÛÝ]›ÞÈ“ÒSˆXÝ]š]HHÓˆKšY[ËœÛÝ\˜ÙWØXÝ]š]WÚYÒT‘HË™[]WÚYOØ
+K˜š[™
+[˜X›Y˜›ÙKšY
+K™š\œÝ[žOŠ
+NÂ‚BY^XÝ
+]™[
+KÓX]ÚØš™XÝ
+ÈYˆ]™[œÛÝ\˜ÙPXÝ]š]RYÝ]\Îˆœ[™[™È‹XÝ[ÛŽˆ\ÚË˜Ü™X]Y‹\ÚÒYˆ[˜X›Y˜›ÙKšYJNÂ‚‚BX]ØZ]‹œ™\\™JÔ‘PUH’QÑÑTˆ˜Z[ÛÝ]›ÞÚ[œÙ\‘Q“Ô‘HS”ÑT•Óˆ\ØÛÜ™Ù]™[ÛÝ]›Þ‘QÒSˆÑSPÕRTÑJP“Ô•	ÜÞ[]XÈÝ]›Þ™Z™XÝ[Û‰ÊNÈS‘ŠKœ[Š
+NÂ‚BXÛÛœÝ›Û˜XÚÕ]HHÝ]›Þ›Û˜XÚÈ	ØÜž\Ëœ˜[™ÛUURQ
+
+_XÂ‚B]žHÈ]ØZ]Ü™X]U\ÚÊYK›Û˜XÚÕ]JNÈHš[˜[HÈ]ØZ]‹œ™\\™J‘“Ô’QÑÑTˆ˜Z[ÛÝ]›ÞÚ[œÙ\ŠKœ[Š
+NÈB‚BY^XÝ
+[X™\Š
+]ØZ]‹œ™\\™J”ÑSPÕÓÕS•
+
+ŠHTÈÛÝ[”“ÓH\ÚÜÈÒT‘H]OOÈŠK˜š[™
+›Û˜XÚÕ]JK™š\œÝ[žOŠ
+JK˜ÛÝ[
+JKÐ™J
+NÂ‚BY^XÝ
+[X™\Š
+]ØZ]‹œ™\\™J”ÑSPÕÓÕS•
+
+ŠHTÈÛÝ[”“ÓHXÝ]š]HÒT‘H\Ú×ÚYSˆ
+ÑSPÕY”“ÓH\ÚÜÈÒT‘H]OOÊHS‘XÝ[ÛIÝ\ÚË˜Ü™X]Y	ÈŠK˜š[™
+›Û˜XÚÕ]JK™š\œÝ[žOŠ
+JK˜ÛÝ[
+JKÐ™J
+NÂ‚_JNÂ‚‚Z]
+œX›\Ú\ÈÛ™HÙ[™\šXÈ\ÚÈÝ\\‹ÝÜ™\È]È[]H[šË[™\ÈY[\Ý[‹\Þ[˜È
+
+HOˆÂ‚BXÛÛœÝ]HHš]˜]HX\šÙ\ˆ]\Ý›ÝX]™H]›Ü›H	ØÜž\Ëœ˜[™ÛUURQ
+
+_XÂ‚BXÛÛœÝÜ™X]YH]ØZ]Ü™X]U\ÚÊYK]JNÂ‚BY^XÝ
+Ü™X]Yœ™\ÜÛœÙKœÝ]\ÊKÐ™JŒJNÂ‚BXÛÛœÝÝ\\’YH™^Ý\\Š
+NÂ‚B[]Y\ÜØYÙTÜÝÈH™XYÜÝÈHX›\ÚY›ÙNˆ[žNÂ‚BXÛÛœÝ\ØÛÜ™\HH˜\ÙQ\ØÛÜ™\JÈÝ\\“Y\ÜØYÙRYˆÝ\\’YÛ“Y\ÜØYÙNˆ\Þ[˜È
+™\]Y\Ý
+HOˆÈY\ÜØYÙTÜÝÊÊÎÈX›\ÚY›ÙHH]ØZ]™\]Y\ÝšœÛÛŠ
+NÈ™]\›ˆ™\ÜÛœÙJÈYˆÝ\\’YÚ[›™[ÚYˆÚ[›™[Y]]ÜŽˆÈYˆ›ÝYHJNÈKÛ•™XYˆ\Þ[˜È
+Ü™\]Y\ÝY\ÜØYÙRY
+HOˆÈ™XYÜÝÊÊÎÈ™]\›ˆ™\ÜÛœÙJÈYˆY\ÜØYÙRYÝZ[ÚYˆÝZ[Y\™[ÚYˆÚ[›™[Y\NˆLHJNÈHJNÂ‚BXÛÛœÝÝ]ÛÛYHH]ØZ][ŠÈ\ØÛÜ™Ø\Nˆ\ØÛÜ™\HKÜ™X]Y˜›ÙKšY
+NÂ‚BY^XÝ
+Ý]ÛÛYJKÓX]ÚØš™XÝ
+È™X\ÛÛŽˆœX›\ÚYˆJNÂ‚BY^XÝ
+Y\ÜØYÙTÜÝÊKÐ™JJNÈ^XÝ
+™XYÜÝÊKÐ™JJNÂ‚BY^XÝ
+X›\ÚY›ÙK˜[ÝÙYÛY[[ÛœÊKÑ\]X[
+È\œÙNˆ×HJNÂ‚BY^XÝ
+”ÓÓ‹œÝš[™ÚYžJX›\ÚY›ÙJJK››ÝÐÛÛZ[Š]JNÂ‚BY^XÝ
+”ÓÓ‹œÝš[™ÚYžJX›\ÚY›ÙJJK››ÝÐÛÛZ[Š”Þ[]XÈš]˜]HX\šÙ\ˆ\ØÜš\[ÛˆŠNÂ‚BXÛÛœÝÝ]HH]ØZ]‹œ™\\™J”ÑSPÕÝ]\È”“ÓH\ØÛÜ™Ù]™[ÛÝ]›ÞÒT‘H[]WÚYOÈŠK˜š[™
+Ü™X]Y˜›ÙKšY
+K™š\œÝ[žOŠ
+NÂ‚BY^XÝ
+Ý]KœÝ]\ÊKÐ™JœX›\ÚYŠNÂ‚BXÛÛœÝ[šÈH]ØZ]‹œ™\\™J”ÑSPÕ[]WÝ\HTÈ[]U\K[]WÚYTÈ[]RYÝZ[ÚYTÈÝZ[YÚ[›™[ÚYTÈÚ[›™[Y™XYÚYTÈ™XYYÝ\\—ÛY\ÜØYÙWÚYTÈÝ\\“Y\ÜØYÙRY”“ÓH\ØÛÜ™Ù[]WÛ[šÜÈÒT‘H[]WÚYOÈŠK˜š[™
+Ü™X]Y˜›ÙKšY
+K™š\œÝ[žOŠ
+NÂ‚BY^XÝ
+[šÊKÑ\]X[
+È[]U\Nˆ\ÚÈ‹[]RYˆÜ™X]Y˜›ÙKšYÝZ[YÚ[›™[Y™XYYˆÝ\\’YÝ\\“Y\ÜØYÙRYˆÝ\\’YJNÂ‚BXÛÛœÝÝÛ™\ˆH
+]ØZ]‹œ™\\™J”ÑSPÕÜ™X]YØžHTÈÛÛX›Ü˜]Ü’Y”“ÓH\ÚÜÈÒT‘HYOÈŠK˜š[™
+Ü™X]Y˜›ÙKšY
+K™š\œÝ[žOŠ
+JK˜ÛÛX›Ü˜]Ü’YÂ‚BXÛÛœÝ[™[ÜžHH]ØZ]Z[š]˜XÞR[™[ÜžJ‹ÝÛ™\‹È[ÙNˆš[™[ÜžH‹Ø]YÛÜžNˆ™\ØÛÜ™\X›XØ][ÛœÈˆJNÂ‚BY^XÝ
+[™[ÜžK˜Ø]YÛÜšY\ÖÌKœ™XÛÜ™ËœÛÛYJ
+][Nˆ[žJHOˆ][Kœ™XÛÜ™\HOOH™[]™\žHˆ	‰ˆ][K™[]RYOOHÜ™X]Y˜›ÙKšY
+JKÐ™JYJNÂ‚BY^XÝ
+[™[ÜžK˜Ø]YÛÜšY\ÖÌKœ™XÛÜ™ËœÛÛYJ
+][Nˆ[žJHOˆ][Kœ™XÛÜ™\HOOH™[]K[[šÈˆ	‰ˆ][K™[]RYOOHÜ™X]Y˜›ÙKšY
+JKÐ™JYJNÂ‚BY^XÝ
+[™[ÜžK˜Ø]YÛÜšY\ÖÌKœ™XÛÜ™Ë™]™\žJ
+][Nˆ[žJHOˆ][K›X[X[™]šY]Ô™\]Z\™YOOHYJJKÐ™JYJNÂ‚BY^XÝ
+˜[Y]Tš]˜XÞPÛÝ™\˜YÙJ
+K˜[Y
+KÐ™JYJNÂ‚BY^XÝ
+
+]ØZ]Z[š]˜XÞU™X]Y[[Š‹ÝÛ™\ŠJKœ›ÝXÝYØ]YÛÜšY\ÊKÐÛÛZ[Š™\ØÛÜ™\X›XØ][ÛœÈŠNÂ‚BX]ØZ][ŠÈ\ØÛÜ™Ø\NˆÈ\Þ[˜È™]Ú
+
+HÈ›ÝÈ™]È\œ›ÜŠœX›\ÚY]™[]\Ý›ÝØ[\ØÛÜ™YØZ[ˆŠNÈHHKÜ™X]Y˜›ÙKšY
+NÂ‚BY^XÝ
+Y\ÜØYÙTÜÝÊKÐ™JJNÈ^XÝ
+™XYÜÝÊKÐ™JJNÂ‚_JNÂ‚‚Z]
+˜[ÝÜÈÛ›HÛ™HÛÛ˜Ý\œ™[ØÚY[Y[›ØØ][ÛˆÈÛZ[H[™X›\Ú[ˆ]™[‹\Þ[˜È
+
+HOˆÂ‚BXÛÛœÝÜ™X]YH]ØZ]Ü™X]U\ÚÊYKÛÛ˜Ý\œ™[Ý]›Þ	ØÜž\Ëœ˜[™ÛUURQ
+
+_X
+NÂ‚BXÛÛœÝÝ\\’YH™^Ý\\Š
+NÂ‚B[]ÜÝÈHÝ\YNˆ
+
+HOˆ›ÚY™[X\ÙHNˆ
+
+HOˆ›ÚYÂ‚BXÛÛœÝÜÝÝ\YH™]È›ÛZ\ÙO›ÚYŠ™\ÛÛ™HOˆÈÝ\YH™\ÛÛ™NÈJKØ]HH™]È›ÛZ\ÙO›ÚYŠ™\ÛÛ™HOˆÈ™[X\ÙHH™\ÛÛ™NÈJNÂ‚BXÛÛœÝ\ØÛÜ™\HH˜\ÙQ\ØÛÜ™\JÈÝ\\“Y\ÜØYÙRYˆÝ\\’YÛ“Y\ÜØYÙNˆ\Þ[˜È
+
+HOˆÈÜÝÊÊÎÈÝ\Y
+
+NÈ]ØZ]Ø]NÈ™]\›ˆ™\ÜÛœÙJÈYˆÝ\\’YÚ[›™[ÚYˆÚ[›™[Y]]ÜŽˆÈYˆ›ÝYHJNÈHJNÂ‚BXÛÛœÝ[“Ý™\œšYHHÈ\ØÛÜ™Ø\Nˆ\ØÛÜ™\HNÂ‚BXÛÛœÝš\œÝH[Š[“Ý™\œšYKÜ™X]Y˜›ÙKšY
+NÂ‚BX]ØZ]ÜÝÝ\YÂ‚BX]ØZ][Š[“Ý™\œšYKÜ™X]Y˜›ÙKšY
+NÂ‚B\™[X\ÙJ
+NÈ^XÝ
+]ØZ]š\œÝ
+KÓX]ÚØš™XÝ
+È™X\ÛÛŽˆœX›\ÚYˆJNÂ‚BY^XÝ
+ÜÝÊKÐ™JJNÂ‚BY^XÝ
+
+]ØZ]‹œ™\\™J”ÑSPÕÝ]\È”“ÓH\ØÛÜ™Ù]™[ÛÝ]›ÞÒT‘H[]WÚYOÈŠK˜š[™
+Ü™X]Y˜›ÙKšY
+K™š\œÝ[žOŠ
+JKœÝ]\ÊKÐ™JœX›\ÚYŠNÂ‚_JNÂ‚‚Z]
+œ\œÚ\ÝÈ™]žKPY\ˆÚ]Ý]ØZ][™È[ˆHÛÜšÙ\ˆ[™›ØÚÜÈ[ˆ[˜ÛÛ™š\›YY[˜Ù\Z[ˆÜ™X]H‹\Þ[˜È
+
+HOˆÂ‚BXÛÛœÝ˜]S[Z]YH]ØZ]Ü™X]U\ÚÊYK˜]H[Z]	ØÜž\Ëœ˜[™ÛUURQ
+
+_X
+NÂ‚BXÛÛœÝ˜]P\HH˜\ÙQ\ØÛÜ™\JÈ^˜Nˆ\Þ[˜È
+Ü™\]Y\Ý\›
+HOˆ\›œ]˜[YHOOHØ\KÝŒLÙÝZ[ËÉÙÝZ[YXÈ™\ÜÛœÙJßKŽKÈœ™]žKXY\ˆŽˆŒLŒˆJHˆ[JNÂ‚BXÛÛœÝ™Y›Ü™HH]K››ÝÊ
+NÈ]ØZ][ŠÈ\ØÛÜ™Ø\Nˆ˜]P\HK˜]S[Z]Y˜›ÙKšY
+NÂ‚BY^XÝ
+]K››ÝÊ
+HH™Y›Ü™JKÐ™S\ÜÕ[ŠL
+NÂ‚BXÛÛœÝ]Y]YYH]ØZ]‹œ™\\™J”ÑSPÕÝ]\Ë™^Ø][\Ø]TÈ™^][\]\ÝÙ\œ›Ü—ØÛÙHTÈÛÙH”“ÓH\ØÛÜ™Ù]™[ÛÝ]›ÞÒT‘H[]WÚYOÈŠK˜š[™
+˜]S[Z]Y˜›ÙKšY
+K™š\œÝ[žOŠ
+NÂ‚BY^XÝ
+]Y]YYœÝ]\ÊKÐ™Jœ[™[™ÈŠNÈ^XÝ
+]Y]YY˜ÛÙJKÐ™Jœ˜]WÛ[Z]YŠNÈ^XÝ
+]Y]YY›™^][\]
+KÐ™QÜ™X]\•[“Ü‘\]X[
+X]™›ÛÜŠ]K››ÝÊ
+HÈL
+H
+ÈLNJNÂ‚‚BXÛÛœÝ[˜Ù\Z[ˆH]ØZ]Ü™X]U\ÚÊYK[˜Ù\Z[ˆY\ÜØYÙH	ØÜž\Ëœ˜[™ÛUURQ
+
+_X
+NÂ‚BXÛÛœÝÝ\\’YH™^Ý\\Š
+NÂ‚BXÛÛœÝš\œÝ\HH˜\ÙQ\ØÛÜ™\JÈÛ“Y\ÜØYÙNˆ\Þ[˜È
+
+HOˆÈ›ÝÈ™]È\œ›ÜŠœÞ[]XÈÛÛ›™XÝ[ÛˆÜÝY\ˆ\ØÛÜ™XØÙ\Y™\]Y\ÝŠNÈHJNÂ‚BX]ØZ][ŠÈ\ØÛÜ™Ø\Nˆš\œÝ\HK[˜Ù\Z[‹˜›ÙKšY
+NÂ‚BX]ØZ]‹œ™\\™J•TUH\ØÛÜ™Ù]™[ÛÝ]›ÞÑU™^Ø][\Ø]][š^\ØÚ
+
+KLHÒT‘H[]WÚYOÈŠK˜š[™
+[˜Ù\Z[‹˜›ÙKšY
+Kœ[Š
+NÂ‚BXÛÛœÝ›ÝÈH]ØZ]‹œ™\\™J”ÑSPÕY”“ÓH\ØÛÜ™Ù]™[ÛÝ]›ÞÒT‘H[]WÚYOÈŠK˜š[™
+[˜Ù\Z[‹˜›ÙKšY
+K™š\œÝ[žOŠ
+NÂ‚B[]Y\ÜØYÙTÜÝÈHÂ‚BXÛÛœÝ™XÛÛ˜Ú[P\HH˜\ÙQ\ØÛÜ™\JÈÝ\\“Y\ÜØYÙRYˆÝ\\’YÛ“Y\ÜØYÙNˆ\Þ[˜È
+
+HOˆÈY\ÜØYÙTÜÝÊÊÎÈ™]\›ˆ™\ÜÛœÙJÈYˆÝ\\’YÚ[›™[ÚYˆÚ[›™[Y]]ÜŽˆÈYˆ›ÝYHJNÈK^˜Nˆ\Þ[˜È
+Ü™\]Y\Ý\›
+HOˆ\›œ]˜[YHOOHØ\KÝŒLØÚ[›™[ËÉØÚ[›™[YKÛY\ÜØYÙ\Ø	‰ˆ\›œÙX\˜Ú\˜[\Ëš\Ê›[Z]ŠB‚BBOÈ™\ÜÛœÙJÞÈYˆÝ\\’YÚ[›™[ÚYˆÚ[›™[Y]]ÜŽˆÈYˆ›ÝYK[X™YÎˆÞÈ›ÛÝ\ŽˆÈ^ˆšÎ\ÚËXÜ™X]Y‰Ü›ÝËšYXHWHWJHˆ[JNÂ‚BXÛÛœÝ™XÛÛ˜Ú[T™\Ý[H]ØZ][ŠÈ\ØÛÜ™Ø\Nˆ™XÛÛ˜Ú[P\HK[˜Ù\Z[‹˜›ÙKšY
+NÂ‚BY^XÝ
+™XÛÛ˜Ú[T™\Ý[
+KÓX]ÚØš™XÝ
+È™X\ÛÛŽˆœX›\ÚYˆJNÂ‚BY^XÝ
+Y\ÜØYÙTÜÝÊKÐ™J
+NÂ‚BY^XÝ
+
+]ØZ]‹œ™\\™J”ÑSPÕÝ]\È”“ÓH\ØÛÜ™Ù]™[ÛÝ]›ÞÒT‘HYOÈŠK˜š[™
+›ÝËšY
+K™š\œÝ[žOŠ
+JKœÝ]\ÊKÐ™JœX›\ÚYŠNÂ‚_JNÂ‚‚Z]
+œ™XÛÛ˜Ú[\È[ˆ[˜Ù\Z[ˆ™XYœ›ÛH]ÈÝ\\ˆY\ÜØYÙH[™›ØÚÜÈ[XšYÝ[Ý\ÈY\ÜØYÙH™XÛÝ™\žH‹\Þ[˜È
+
+HOˆÂ‚BXÛÛœÝ™XY]™[H]ØZ]Ü™X]U\ÚÊYK[˜Ù\Z[ˆ™XY	ØÜž\Ëœ˜[™ÛUURQ
+
+_X
+K™XYÝ\\ˆH™^Ý\\Š
+NÂ‚BXÛÛœÝ[˜Ù\Z[•™XY\HH˜\ÙQ\ØÛÜ™\JÈÝ\\“Y\ÜØYÙRYˆ™XYÝ\\‹Û•™XYˆ\Þ[˜È
+
+HOˆÈ›ÝÈ™]È\œ›ÜŠœÞ[]XÈÛÛ›™XÝ[ÛˆÜÝY\ˆ™XYXØÙ\[˜ÙHŠNÈHJNÂ‚BXÛÛœÝš\œÝH]ØZ][ŠÈ\ØÛÜ™Ø\Nˆ[˜Ù\Z[•™XY\HK™XY]™[˜›ÙKšY
+NÂ‚BY^XÝ
+š\œÝœ™X\ÛÛŠKÐ™J\Ý™X[WÝ[˜Ù\Z[ˆŠNÂ‚BX]ØZ]‹œ™\\™J•TUH\ØÛÜ™Ù]™[ÛÝ]›ÞÑU™^Ø][\Ø]][š^\ØÚ
+
+KLHÒT‘H[]WÚYOÈŠK˜š[™
+™XY]™[˜›ÙKšY
+Kœ[Š
+NÂ‚B[]™\X]Y™XYÜ™X]\ÈHÂ‚BXÛÛœÝ™XÛÝ™\™Y™XY\HH˜\ÙQ\ØÛÜ™\JÈÝ\\“Y\ÜØYÙRYˆ™XYÝ\\‹Û•™XYˆ\Þ[˜È
+
+HOˆÈ™\X]Y™XYÜ™X]\ÊÊÎÈ™]\›ˆ™\ÜÛœÙJßJNÈK^˜Nˆ\Þ[˜È
+Ü™\]Y\Ý\›
+HOˆ\›œ]˜[YHOOHØ\KÝŒLØÚ[›™[ËÉÝ™XYÝ\\ŸX‚BBOÈ™\ÜÛœÙJÈYˆ™XYÝ\\‹ÝZ[ÚYˆÝZ[Y\™[ÚYˆÚ[›™[Y\NˆLHJHˆ[JNÂ‚BXÛÛœÝ™XÛÝ™\™YH]ØZ][ŠÈ\ØÛÜ™Ø\Nˆ™XÛÝ™\™Y™XY\HK™XY]™[˜›ÙKšY
+NÂ‚BY^XÝ
+™XÛÝ™\™Yœ™X\ÛÛŠKÐ™JœX›\ÚYŠNÈ^XÝ
+™\X]Y™XYÜ™X]\ÊKÐ™J
+NÂ‚BY^XÝ
+
+]ØZ]‹œ™\\™J”ÑSPÕÝ]\È”“ÓH\ØÛÜ™Ù]™[ÛÝ]›ÞÒT‘H[]WÚYOÈŠK˜š[™
+™XY]™[˜›ÙKšY
+K™š\œÝ[žOŠ
+JKœÝ]\ÊKÐ™JœX›\ÚYŠNÂ‚‚BXÛÛœÝ[XšYÝ[Ý\ÈH]ØZ]Ü™X]U\ÚÊYK[˜ÛÛ™š\›YYY\ÜØYÙH	ØÜž\Ëœ˜[™ÛUURQ
+
+_X
+NÂ‚BX]ØZ][ŠÈ\ØÛÜ™Ø\Nˆ˜\ÙQ\ØÛÜ™\JÈÛ“Y\ÜØYÙNˆ\Þ[˜È
+
+HOˆÈ›ÝÈ™]È\œ›ÜŠœÞ[]XÈXØÙ\Y™\]Y\ÝÚ]Ý]™\ÜÛœÙHŠNÈHJHK[XšYÝ[Ý\Ë˜›ÙKšY
+NÂ‚BX]ØZ]‹œ™\\™J•TUH\ØÛÜ™Ù]™[ÛÝ]›ÞÑU™^Ø][\Ø]][š^\ØÚ
+
+KLHÒT‘H[]WÚYOÈŠK˜š[™
+[XšYÝ[Ý\Ë˜›ÙKšY
+Kœ[Š
+NÂ‚B[]\XØ]TÜÝÈHÂ‚BXÛÛœÝ›ÓX\šÙ\ˆH˜\ÙQ\ØÛÜ™\JÈÛ“Y\ÜØYÙNˆ\Þ[˜È
+
+HOˆÈ\XØ]TÜÝÊÊÎÈ™]\›ˆ™\ÜÛœÙJÈYˆ™^Ý\\Š
+KÚ[›™[ÚYˆÚ[›™[Y]]ÜŽˆÈYˆ›ÝYHJNÈK^˜Nˆ\Þ[˜È
+Ü™\]Y\Ý\›
+HOˆ\›œ]˜[YHOOHØ\KÝŒLØÚ[›™[ËÉØÚ[›™[YKÛY\ÜØYÙ\Ø	‰ˆ\›œÙX\˜Ú\˜[\Ëš\Ê›[Z]ŠHÈ™\ÜÛœÙJ×JHˆ[JNÂ‚BXÛÛœÝ›ØÚÙYH]ØZ][ŠÈ\ØÛÜ™Ø\Nˆ›ÓX\šÙ\ˆK[XšYÝ[Ý\Ë˜›ÙKšY
+NÂ‚BY^XÝ
+›ØÚÙYœ™X\ÛÛŠKÐ™J[˜Ù\Z[—ÛY\ÜØYÙWÜ™XÛÛ˜Ú[X][ÛˆŠNÈ^XÝ
+\XØ]TÜÝÊKÐ™J
+NÂ‚BY^XÝ
+
+]ØZ]‹œ™\\™J”ÑSPÕÝ]\È”“ÓH\ØÛÜ™Ù]™[ÛÝ]›ÞÒT‘H[]WÚYOÈŠK˜š[™
+[XšYÝ[Ý\Ë˜›ÙKšY
+K™š\œÝ[žOŠ
+JKœÝ]\ÊKÐ™J˜›ØÚÙYŠNÂ‚_JNÂ‚‚Z]
+œ™XÛÛ˜Ú[\ÈHY\ÜØYÙHXØÙ\YžH\ØÛÜ™Ú[ˆHÜÙ\ÈHÝ\\‹[Y\ÜØYÙHÚXÚÜÚ[‹\Þ[˜È
+
+HOˆÂ‚BXÛÛœÝÜ™X]YH]ØZ]Ü™X]U\ÚÊYKXØÙ\Y[ˆH˜Z[Y	ØÜž\Ëœ˜[™ÛUURQ
+
+_X
+KÝ\\’YH™^Ý\\Š
+NÂ‚BX]ØZ]‹œ™\\™JÔ‘PUH’QÑÑTˆ˜Z[ÛY\ÜØYÙWØÚXÚÜÚ[‘Q“Ô‘HTUHÓˆ\ØÛÜ™Ù]™[ÛÝ]›ÞÒSˆ‘UËœÝ\\—ÛY\ÜØYÙWÚYTÈ“Õ•S‘QÒSˆÑSPÕRTÑJP“Ô•	ÜÞ[]XÈÚXÚÜÚ[˜Z[\™IÊNÈS‘ŠKœ[Š
+NÂ‚B[]Y\ÜØYÙTÜÝÈHÂ‚B]žHÂ‚BBXÛÛœÝ\HH˜\ÙQ\ØÛÜ™\JÈÝ\\“Y\ÜØYÙRYˆÝ\\’YÛ“Y\ÜØYÙNˆ\Þ[˜È
+
+HOˆÈY\ÜØYÙTÜÝÊÊÎÈ™]\›ˆ™\ÜÛœÙJÈYˆÝ\\’YÚ[›™[ÚYˆÚ[›™[Y]]ÜŽˆÈYˆ›ÝYHJNÈHJNÂ‚BBXÛÛœÝš\œÝH]ØZ][ŠÈ\ØÛÜ™Ø\Nˆ\HKÜ™X]Y˜›ÙKšY
+NÂ‚BBY^XÝ
+š\œÝœ™X\ÛÛŠKÐ™JœÝÜ˜YÙHŠNÂ‚B_Hš[˜[HÈ]ØZ]‹œ™\\™J‘“Ô’QÑÑTˆ˜Z[ÛY\ÜØYÙWØÚXÚÜÚ[ŠKœ[Š
+NÈB‚BY^XÝ
+
+]ØZ]‹œ™\\™J”ÑSPÕÝ]\È”“ÓH\ØÛÜ™Ù]™[ÛÝ]›ÞÒT‘H[]WÚYOÈŠK˜š[™
+Ü™X]Y˜›ÙKšY
+K™š\œÝ[žOŠ
+JKœÝ]\ÊKÐ™J[˜Ù\Z[ˆŠNÂ‚BX]ØZ]‹œ™\\™J•TUH\ØÛÜ™Ù]™[ÛÝ]›ÞÑU™^Ø][\Ø]][š^\ØÚ
+
+KLHÒT‘H[]WÚYOÈŠK˜š[™
+Ü™X]Y˜›ÙKšY
+Kœ[Š
+NÂ‚BXÛÛœÝÝ]›ÞH]ØZ]‹œ™\\™J”ÑSPÕY”“ÓH\ØÛÜ™Ù]™[ÛÝ]›ÞÒT‘H[]WÚYOÈŠK˜š[™
+Ü™X]Y˜›ÙKšY
+K™š\œÝ[žOŠ
+NÂ‚BXÛÛœÝ\HH˜\ÙQ\ØÛÜ™\JÈÝ\\“Y\ÜØYÙRYˆÝ\\’YÛ“Y\ÜØYÙNˆ\Þ[˜È
+
+HOˆÈY\ÜØYÙTÜÝÊÊÎÈ™]\›ˆ™\ÜÛœÙJÈYˆ™^Ý\\Š
+KÚ[›™[ÚYˆÚ[›™[Y]]ÜŽˆÈYˆ›ÝYHJNÈK^˜Nˆ\Þ[˜È
+Ü™\]Y\Ý\›
+HOˆ\›œ]˜[YHOOHØ\KÝŒLØÚ[›™[ËÉØÚ[›™[YKÛY\ÜØYÙ\Ø	‰ˆ\›œÙX\˜Ú\˜[\Ëš\Ê›[Z]ŠB‚BBOÈ™\ÜÛœÙJÞÈYˆÝ\\’YÚ[›™[ÚYˆÚ[›™[Y]]ÜŽˆÈYˆ›ÝYK[X™YÎˆÞÈ›ÛÝ\ŽˆÈ^ˆšÎ\ÚËXÜ™X]Y‰ÛÝ]›ÞšYXHWHWJHˆ[JNÂ‚BXÛÛœÝ™XÛÝ™\™YH]ØZ][ŠÈ\ØÛÜ™Ø\Nˆ\HKÜ™X]Y˜›ÙKšY
+NÂ‚BY^XÝ
+™XÛÝ™\™Yœ™X\ÛÛŠKÐ™JœX›\ÚYŠNÈ^XÝ
+Y\ÜØYÙTÜÝÊKÐ™JJNÂ‚_JNÂ‚‚Z]
+˜›ØÚÜÈ[˜ÛÛ\]X›H›ÝÝZ[Ú[›™[Üˆ\›Z\ÜÚ[ÛˆÝ]H™Y›Ü™HX›\Ú[™È‹\Þ[˜È
+
+HOˆÂ‚BXÛÛœÝÜ™X]YH]ØZ]Ü™X]U\ÚÊYK™\ÝšXÝY\Ý[˜][Ûˆ	ØÜž\Ëœ˜[™ÛUURQ
+
+_X
+NÂ‚B[]ÜÝÈHÂ‚BXÛÛœÝ\ØÛÜ™\HH˜\ÙQ\ØÛÜ™\JÈÛ“Y\ÜØYÙNˆ\Þ[˜È
+
+HOˆÈÜÝÊÊÎÈ™]\›ˆ™\ÜÛœÙJÈYˆÝ\\’YÚ[›™[ÚYˆÚ[›™[Y]]ÜŽˆÈYˆ›ÝYHJNÈK^˜Nˆ\Þ[˜È
+Ü™\]Y\Ý\›
+HOˆ\›œ]˜[YHOOHØ\KÝŒLØÚ[›™[ËÉØÚ[›™[YXÈ™\ÜÛœÙJÈYˆÚ[›™[YÝZ[ÚYˆÝZ[Y\NˆHJHˆ[JNÂ‚BX]ØZ][ŠÈ\ØÛÜ™Ø\Nˆ\ØÛÜ™\HKÜ™X]Y˜›ÙKšY
+NÂ‚BY^XÝ
+ÜÝÊKÐ™J
+NÂ‚BY^XÝ
+
+]ØZ]‹œ™\\™J”ÑSPÕÝ]\Ë\ÝÙ\œ›Ü—ØÛÙHTÈÛÙH”“ÓH\ØÛÜ™Ù]™[ÛÝ]›ÞÒT‘H[]WÚYOÈŠK˜š[™
+Ü™X]Y˜›ÙKšY
+K™š\œÝ[žOŠ
+JJKÓX]ÚØš™XÝ
+ÈÝ]\Îˆ˜›ØÚÙY‹ÛÙNˆ™\Ý[˜][Û—ÛZ\ÛX]ÚˆJNÂ‚_JNÂ‚‚Z]
+™^ÜÙ\È›Ý[™YYZ[š\Ý˜]]™HžK\[ˆY]Y]HÚ]Ý]XZÚ[™È\ØÛÜ™™\]Y\ÝÈ‹\Þ[˜È
+
+HOˆÂ‚BXÛÛœÝYZ[ÛÛX›Ü˜]Ü’YH
+]ØZ]‹œ™\\™J”ÑSPÕY”“ÓHÛÛX›Ü˜]ÜœÈÒT‘HÚ]X—Ý\Ù\—ÚYNNNNNHŠK™š\œÝ[žOŠ
+JKšYÂ‚BXÛÛœÝÙ\ÜÚ[ÛˆH]ØZ]Ü™X]UÙX”Ù\ÜÚ[ÛŠYZ[ÛÛX›Ü˜]Ü’Y
+NÂ‚BXÛÛœÝÜ™X]YH]ØZ]Ü™X]U\ÚÊYKžH[ˆ	ØÜž\Ëœ˜[™ÛUURQ
+
+_X
+NÂ‚BX]ØZ]‹œ™\\™J•TUH\ØÛÜ™Ù]™[ÛÝ]›ÞÑUÝ]\ÏIØ›ØÚÙY	Ë\ÝÙ\œ›Ü—ØÛÙOIÝ\Ý™X[WÝ[˜Ù\Z[‰ÈÒT‘H[]WÚYÈS‘Ý]\ÈSˆ
+	Ü[™[™ÉË	Ý[˜Ù\Z[‰ÊHŠK˜š[™
+Ü™X]Y˜›ÙKšY
+Kœ[Š
+NÂ‚B[]\ØÛÜ™™\]Y\ÝÈHÂ‚BXÛÛœÝ™\ÜÛœÙHH]ØZ]ÙX”™\]Y\Ý
+‹Ø\KØYZ[‹Ù\ØÛÜ™ÛÝ]›Þ‹‘ÑU‹Ù\ÜÚ[Û‹[™Yš[™YÈ‹‹œ[[YQ[‹TÐÓÔ‘ÑU‘S•ÑSU‘T–WÑSP“QˆYH‹\ØÛÜ™Ø\NˆÈ\Þ[˜È™]Ú
+
+HÈ\ØÛÜ™™\]Y\ÝÊÊÎÈ›ÝÈ™]È\œ›ÜŠ™žK\[ˆ]\Ý›ÝØ[\ØÛÜ™ŠNÈHHJNÂ‚BXÛÛœÝ›ÙHH]ØZ]™\ÜÛœÙKšœÛÛ[žOŠ
+NÂ‚BY^XÝ
+™\ÜÛœÙKœÝ]\ÊKÐ™JŒ
+NÈ^XÝ
+›ÙK™[]™\žQ[˜X›Y
+KÐ™JYJNÈ^XÝ
+›ÙK›Ý]›Ý[™™\]Y\ÝÊKÐ™J
+NÈ^XÝ
+›ÙK™žT[ŠKÐ™JYJNÂ‚BY^XÝ
+›ÙKš[œÜXÝX›KœÛÛYJ
+›ÝÎˆ[žJHOˆ›ÝË™[]RYOOHÜ™X]Y˜›ÙKšY
+JKÐ™JYJNÈ^XÝ
+›ÙKÛÝ[›ØÙ\ÜËœÛÛYJ
+›ÝÎˆ[žJHOˆ›ÝË™[]RYOOHÜ™X]Y˜›ÙKšY
+JKÐ™JYJNÈ^XÝ
+\ØÛÜ™™\]Y\ÝÊKÐ™J
+NÂ‚_JNÂŸJNÂ

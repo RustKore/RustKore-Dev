@@ -2,12 +2,13 @@ type Role = "admin" | "collaborator" | "reviewer";
 type CredentialScope = "collaborate" | "review" | "maintain" | "release" | "admin";
 type Capability = CredentialScope;
 type OrganizationPermissions = { capabilities: Capability[]; teams: string[]; expiresAt: number };
-type Env = { rustkore_db: D1Database; ASSETS?: { fetch(request: Request): Promise<Response> }; API_RATE_LIMITER?: { limit(input: { key: string; delta?: number }): Promise<{ success: boolean }> }; PRIVACY_TREATMENT_ENABLED?: string; GITHUB_REPOSITORY?: string; GITHUB_REPOSITORY_ID?: string; GITHUB_API_TOKEN?: string; GITHUB_OAUTH_CLIENT_ID?: string; GITHUB_OAUTH_CLIENT_SECRET?: string; GITHUB_OAUTH_CALLBACK_URL?: string; DISCORD_OAUTH_CLIENT_ID?: string; DISCORD_OAUTH_CLIENT_SECRET?: string; DISCORD_OAUTH_CALLBACK_URL?: string; github_api?: { fetch(request: Request): Promise<Response> }; discord_api?: { fetch(request: Request): Promise<Response> }; HEARTBEAT_INTERVAL_SECONDS?: string; LEASE_DURATION_SECONDS?: string; MAX_RESERVATIONS_PER_COLLABORATOR?: string; CREDENTIAL_TTL_COLLABORATOR_SECONDS?: string; CREDENTIAL_TTL_REVIEWER_SECONDS?: string; CREDENTIAL_TTL_ADMIN_SECONDS?: string; LEASE_MAX_SMALL_SECONDS?: string; LEASE_MAX_MEDIUM_SECONDS?: string; LEASE_MAX_LARGE_SECONDS?: string; LEASE_MAX_EXTRA_LARGE_SECONDS?: string };
+type Env = { rustkore_db: D1Database; ASSETS?: { fetch(request: Request): Promise<Response> }; API_RATE_LIMITER?: { limit(input: { key: string; delta?: number }): Promise<{ success: boolean }> }; PRIVACY_TREATMENT_ENABLED?: string; DISCORD_EVENT_DELIVERY_ENABLED?: string; DISCORD_BOT_TOKEN?: string; DISCORD_APPLICATION_ID?: string; GITHUB_REPOSITORY?: string; GITHUB_REPOSITORY_ID?: string; GITHUB_API_TOKEN?: string; GITHUB_OAUTH_CLIENT_ID?: string; GITHUB_OAUTH_CLIENT_SECRET?: string; GITHUB_OAUTH_CALLBACK_URL?: string; DISCORD_OAUTH_CLIENT_ID?: string; DISCORD_OAUTH_CLIENT_SECRET?: string; DISCORD_OAUTH_CALLBACK_URL?: string; github_api?: { fetch(request: Request): Promise<Response> }; discord_api?: { fetch(request: Request): Promise<Response> }; HEARTBEAT_INTERVAL_SECONDS?: string; LEASE_DURATION_SECONDS?: string; MAX_RESERVATIONS_PER_COLLABORATOR?: string; CREDENTIAL_TTL_COLLABORATOR_SECONDS?: string; CREDENTIAL_TTL_REVIEWER_SECONDS?: string; CREDENTIAL_TTL_ADMIN_SECONDS?: string; LEASE_MAX_SMALL_SECONDS?: string; LEASE_MAX_MEDIUM_SECONDS?: string; LEASE_MAX_LARGE_SECONDS?: string; LEASE_MAX_EXTRA_LARGE_SECONDS?: string };
 type Identity = { id: string; role: Role; credentialScope: CredentialScope; collaboratorId: string; agentId: string | null; name: string; githubUserId: number; githubLogin: string; expiresAt: number | null };
 type WebIdentity = { collaboratorId: string; githubUserId: number; githubLogin: string; name: string; avatarUrl: string | null; sessionHash: string };
 import { architectureApi } from "./architecture.js";
 import { buildPrivacyInventory } from "./privacy.js";
 import { applyPrivacyTreatment, buildPrivacyTreatmentPlan, verifyPrivacyTreatment } from "./privacy-treatment.js";
+import { inspectDiscordOutbox, processOneDiscordEvent, taskCreatedOutboxStatement } from "./discord-events.js";
 
 const DEFAULT_HEARTBEAT_SECONDS = 120;
 const DEFAULT_LEASE_SECONDS = 600;
@@ -877,7 +878,7 @@ async function verifyGitHubSubmissionCoalesced(commitSha: string, pullRequestUrl
 	try { return await pending; } finally { if (githubValidationInflight.get(key) === pending) githubValidationInflight.delete(key); }
 }
 
-async function createTask(db: D1Database, input: any, actor: Identity | WebIdentity | string, relatedStatements: (taskId: string) => D1PreparedStatement[] = () => [], commitGuard?: { sql: string; bindings: unknown[] }) {
+async function createTask(db: D1Database, input: any, actor: Identity | WebIdentity | string, relatedStatements: (taskId: string) => D1PreparedStatement[] = () => [], commitGuard?: { sql: string; bindings: unknown[] }, discordDeliveryEnabled = false) {
 	const taskId = id();
 	const priority = Number.isInteger(input.priority) ? Math.max(0, Math.min(100, input.priority)) : 50;
 	const module = input.module == null ? "General" : text(input.module, "module", 100);
@@ -905,6 +906,7 @@ async function createTask(db: D1Database, input: any, actor: Identity | WebIdent
 		: db.prepare("INSERT INTO task_dependencies (task_id, depends_on_id) VALUES (?, ?)").bind(taskId, dep));
 	stmts.push(db.prepare(`INSERT INTO activity (id,task_id,actor_id,action,details_json,created_at)
 		SELECT ?,id,?,'task.created',?,? FROM tasks WHERE id=?`).bind(id(), typeof actor === "string" ? actor : actor.collaboratorId, JSON.stringify({ title: text(input.title, "title", 200), priority, dependencies }), now(), taskId));
+	if (discordDeliveryEnabled) stmts.push(taskCreatedOutboxStatement(db, taskId));
 	stmts.push(...relatedStatements(taskId));
 	try {
 		const result = await db.batch(stmts);
@@ -1677,7 +1679,7 @@ async function dashboardApi(request: Request, env: Env) {
 		getIdentity: (incoming) => getWebIdentity(incoming, db, env),
 		requireWrite: (incoming, identity) => requireWebWrite(incoming, identity as WebIdentity, db),
 		authorize: (identity, capability) => authorizeCapability(identity as WebIdentity, capability, env, request.method !== "GET"),
-		createTask: (input, identity, decisionId) => createTask(db, input, identity as WebIdentity, (taskId) => [db.prepare(`INSERT INTO architecture_work_links(id,decision_id,task_id,derived_from_decision,link_kind,created_by) VALUES(?,?,?,?,'implements',?)`).bind(id(), decisionId, taskId, decisionId, identity.collaboratorId)], webCommitGuard(identity as WebIdentity)),
+		createTask: (input, identity, decisionId) => createTask(db, input, identity as WebIdentity, (taskId) => [db.prepare(`INSERT INTO architecture_work_links(id,decision_id,task_id,derived_from_decision,link_kind,created_by) VALUES(?,?,?,?,'implements',?)`).bind(id(), decisionId, taskId, decisionId, identity.collaboratorId)], webCommitGuard(identity as WebIdentity), env.DISCORD_EVENT_DELIVERY_ENABLED === "true"),
 	}).catch((error) => {
 		const message = error instanceof Error ? error.message : "Request failed";
 		if (message.startsWith("Forbidden:")) return json({ error: message }, 403);
@@ -1814,6 +1816,10 @@ async function dashboardApi(request: Request, env: Env) {
 			if (error instanceof AuthorizationUnavailable) return json({ error: error.message }, 503, { "retry-after": "30" });
 			return json({ error: error instanceof Error ? error.message : "Forbidden" }, 403);
 		}
+	}
+	if (path === "/api/admin/discord/outbox" && request.method === "GET") {
+		try { return json(await inspectDiscordOutbox(db, env.DISCORD_EVENT_DELIVERY_ENABLED === "true"), 200, { "cache-control": "no-store" }); }
+		catch { return json({ error: "Outbox inspection is temporarily unavailable" }, 503, { "cache-control": "no-store", "retry-after": "30" }); }
 	}
 	if (path === "/api/admin/roadmap/catalog" && request.method === "GET") {
 		const row = await db.prepare(`SELECT catalog_version AS catalogVersion,source_revision AS sourceRevision,imported_at AS importedAt,feature_count AS totalRequirements
@@ -2190,7 +2196,7 @@ async function dashboardApi(request: Request, env: Env) {
 	}
 	if (path === "/api/admin/tasks" && request.method === "POST") {
 		const actor: Identity = { id: identity.collaboratorId, role: "admin", credentialScope: "admin", collaboratorId: identity.collaboratorId, agentId: null, name: identity.name, githubUserId: identity.githubUserId, githubLogin: identity.githubLogin, expiresAt: null };
-		try { return json(await createTask(db, await request.json<any>(), actor, () => [], requestCommitGuard), 201); }
+		try { return json(await createTask(db, await request.json<any>(), actor, () => [], requestCommitGuard, env.DISCORD_EVENT_DELIVERY_ENABLED === "true"), 201); }
 		catch (error) { return json({ error: error instanceof Error ? error.message : "Task could not be created" }, 400); }
 	}
 	if (path === "/api/admin/submissions" && request.method === "GET") {
@@ -2374,7 +2380,7 @@ async function handleFetch(request: Request, env: Env, ctx?: ExecutionContext): 
 					const revoked = await revokeCredential(db, tokenId, identity.collaboratorId, "Credential revoked by an organization Owner", null, credentialCommitGuard(identity));
 					return json({ revoked });
 				}
-				if (url.pathname === "/admin/tasks" && request.method === "POST") return json(await createTask(db, await request.json(), identity, () => [], credentialCommitGuard(identity)), 201);
+				if (url.pathname === "/admin/tasks" && request.method === "POST") return json(await createTask(db, await request.json(), identity, () => [], credentialCommitGuard(identity), env.DISCORD_EVENT_DELIVERY_ENABLED === "true"), 201);
 				const taskMatch = url.pathname.match(/^\/admin\/tasks\/([^/]+)$/);
 				if (taskMatch && request.method === "PATCH") {
 					const taskId = decodeURIComponent(taskMatch[1]), body = await request.json<any>(), ts = now(), sets: string[] = [], values: unknown[] = [];
@@ -2430,6 +2436,10 @@ async function handleFetch(request: Request, env: Env, ctx?: ExecutionContext): 
 export default {
 	async scheduled(_event: ScheduledController, env: Env): Promise<void> {
 		await env.rustkore_db.prepare("DELETE FROM discord_link_flows WHERE expires_at<=unixepoch()").run();
+		if (env.DISCORD_EVENT_DELIVERY_ENABLED === "true") {
+			const result = await processOneDiscordEvent(env.rustkore_db, env);
+			if (result.processed && result.reason !== "published") console.log(JSON.stringify({ event: "discord.outbox", outcome: result.reason }));
+		}
 	},
 	async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
 		const started = performance.now();
