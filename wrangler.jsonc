@@ -15,7 +15,7 @@
 	"triggers": { "crons": ["*/5 * * * *"] },
 	"vars": {
 		"PRIVACY_TREATMENT_ENABLED": "false",
-		"DISCORD_EVENT_DELIVERY_ENABLED": "false",
+		"DISCORD_EVENT_DELIVERY_ENABLED": "true",
 		"GITHUB_OAUTH_CLIENT_ID": "Ov23ligWeQeA1W2oSAsI",
 		"GITHUB_OAUTH_CALLBACK_URL": "https://rustkore.dev/auth/callback",
 		"DISCORD_OAUTH_CLIENT_ID": "1578814293993066649",
@@ -64,7 +64,7 @@
 	// "placement": {  "mode": "smart" }
 	/**
 	 * Bindings
-	 * Bindings allow your Worker to interact with resources on the Cloudflare Developer Platform, including
+	 * Bindings allow your Worker to interact with Cloudflare Developer Platform, including
 	 * databases, object storage, AI inference, real-time communication and more.
 	 * https://developers.cloudflare.com/workers/runtime-apis/bindings/
 	 */
