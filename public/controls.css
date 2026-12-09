@@ -79,3 +79,50 @@ details:not(.account-menu)[open] > summary::before {
 .account-menu[open] .account-menu-chevron {
 	transform: rotate(180deg);
 }
+
+/* Brand sign-in and connection controls (GitHub, Discord) */
+.button-brand { display: inline-flex; align-items: center; gap: 8px; }
+.brand-icon { width: 16px; height: 16px; flex: none; }
+.button-brand-github { background: #24292f; border-color: #6e7681; color: #ffffff; }
+.button-brand-github:hover { background: #30363d; }
+.button-brand-discord { background: #5865f2; border-color: #5865f2; color: #ffffff; }
+.button-brand-discord:hover { background: #4752c4; border-color: #4752c4; }
+.project-purpose { margin: 0 0 8px; color: var(--text); font-size: 17px; font-weight: 600; }
+.connected-accounts-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 12px 0; }
+.connected-account-card { display: flex; align-items: flex-start; gap: 12px; padding: 14px; border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--surface); min-width: 0; }
+.connected-account-brand { display: grid; width: 40px; height: 40px; flex: none; place-items: center; border-radius: var(--radius); background: var(--elevated); color: var(--text); }
+.connected-account-brand .brand-icon { width: 22px; height: 22px; }
+.connected-account-discord .connected-account-brand { color: #8c96ff; }
+.connected-account-body { display: grid; gap: 4px; min-width: 0; justify-items: start; }
+.connected-account-status { color: var(--available); font-size: 13px; }
+.connected-account-body .button { margin-top: 6px; }
+@media (max-width: 760px) { .connected-accounts-grid { grid-template-columns: minmax(0, 1fr); } }
+
+/* Per-section failure with retry */
+.section-error { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; padding: 12px 13px; border: 1px solid var(--line-strong); border-left: 3px solid var(--danger); border-radius: var(--radius); background: var(--surface); color: var(--muted); font-size: 13px; }
+.section-error p { margin: 0; }
+.section-error-item { list-style: none; }
+
+/* In-app dialogs replace native prompt() and confirm() */
+.app-dialog { width: min(440px, calc(100% - 32px)); max-height: min(90vh, 640px); padding: 0; border: 1px solid var(--line-strong); border-radius: 6px; background: #17191b; color: var(--text); box-shadow: 0 22px 70px #0009; }
+.app-dialog::backdrop { background: #08090bd9; }
+.app-dialog form { display: grid; gap: 14px; padding: 20px; }
+.app-dialog h2 { margin: 0; font-size: 19px; line-height: 1.3; }
+.app-dialog-field { display: grid; gap: 6px; color: var(--muted); font-size: 13px; }
+.app-dialog-field input { min-height: 40px; padding: 8px 10px; border: 1px solid var(--line-strong); border-radius: 3px; background: #111315; color: var(--text); font: inherit; }
+.app-dialog-field input:focus-visible { outline: 2px solid var(--accent-soft); outline-offset: 2px; }
+.app-dialog-error { margin: 0; color: var(--danger); font-size: 13px; }
+.app-dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
+
+/* Visible keyboard focus on interactive graphics and map nodes */
+:focus-visible { outline: 2px solid var(--accent-soft); outline-offset: 2px; }
+.architecture-node:focus-visible, .architecture-relationship:focus-visible, .module-map-node:focus-visible, .guidance-hint-trigger:focus-visible, .roadmap-section:focus-visible { outline: 2px solid var(--accent-soft); outline-offset: 3px; }
+
+/* Mobile navigation: a menu button opens the links */
+.nav-toggle { display: none; min-height: 40px; padding: 0 12px; border: 1px solid var(--line-strong); border-radius: var(--radius); background: transparent; color: var(--text); font: inherit; font-size: 13px; cursor: pointer; }
+@media (max-width: 760px) {
+  .nav-toggle { display: inline-flex; align-items: center; order: 2; }
+  .has-nav-toggle .site-header nav { display: none; }
+  .has-nav-toggle .site-header nav.is-open { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0; order: 3; width: 100%; overflow: visible; margin: 0; padding: 6px 0 10px; border-top: 1px solid var(--line); }
+  .has-nav-toggle .site-header nav.is-open a { min-height: 44px; }
+}
