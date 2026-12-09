@@ -20,8 +20,10 @@ type EventEnv = {
 type ClaimedEvent = {
 	id: string; sourceActivityId: string; entityType: "task" | "decision" | "issue" | "release"; entityId: string; destinationKey: "tasks" | "discussions" | "issues" | "releases"; aggregateRevision: number;
 	status: "pending" | "uncertain" | "processing"; attempts: number; reconcileRequired: number; leaseToken: string;
+	attemptedTopicName: string | null;
 	notificationRequired: number; snapshotCompleted: number; notificationCompleted: number; notificationReconcileRequired: number;
 };
+export type DiscordCorrelationIdentity = Pick<ClaimedEvent, "entityType" | "entityId" | "sourceActivityId" | "aggregateRevision">;
 type ForumChannel = { id?: string; guild_id?: string; type?: number; flags?: number; available_tags?: Array<{ id?: string; moderated?: boolean }> };
 type ForumThread = { id?: string; guild_id?: string; parent_id?: string; type?: number; name?: string; owner_id?: string; applied_tags?: string[]; thread_metadata?: { archive_timestamp?: string; archived?: boolean; locked?: boolean } };
 type ForumMessage = { id?: string; channel_id?: string; author?: { id?: string }; content?: string; components?: Array<{ components?: Array<{ type?: number; style?: number; url?: string }> }>; embeds?: Array<{ footer?: { text?: string } }> };
@@ -64,7 +66,7 @@ const ISSUE_SNAPSHOT_LABEL = eventSubtext("🐛 GitHub issue");
 const permissions = { VIEW_CHANNEL: 1n << 10n, SEND_MESSAGES: 1n << 11n, EMBED_LINKS: 1n << 14n, READ_MESSAGE_HISTORY: 1n << 16n, SEND_MESSAGES_IN_THREADS: 1n << 38n };
 const requiredPermissions = Object.values(permissions).reduce((all, permission) => all | permission, 0n);
 const REQUIRE_TAG_FLAG = 1 << 4;
-const safeCodes = new Set(["configuration", "identity_mismatch", "destination_mismatch", "permissions", "rate_limited", "upstream_rejected", "upstream_uncertain", "invalid_response", "storage"]);
+const safeCodes = new Set(["configuration", "identity_mismatch", "destination_mismatch", "permissions", "rate_limited", "upstream_rejected", "upstream_uncertain", "invalid_response", "link_too_long", "storage"]);
 const EVENT_COLORS = { brand: 0xc67446, info: 0x4f8bd6, success: 0x3d9b72, rejection: 0xc94b4b, discussion: 0x8a63c7, neutral: 0x747f8d } as const;
 
 function cleanCode(value: string) { return safeCodes.has(value) ? value : "storage"; }
@@ -84,16 +86,16 @@ function safeDiscordText(value: unknown, max: number) {
 }
 function markerFor(row: Pick<ClaimedEvent, "entityId" | "entityType">) { return row.entityType === "decision" ? `rk-decision:${row.entityId}` : row.entityType === "issue" ? `rk-issue:${row.entityId}` : row.entityType === "release" ? `rk-release:${row.entityId}` : `rk-task:${row.entityId}`; }
 function friendlyFooter(row: Pick<ClaimedEvent, "entityType">) { return row.entityType === "decision" ? "RustKore · Architecture" : row.entityType === "issue" ? "RustKore · GitHub Issues" : row.entityType === "release" ? "RustKore · Releases" : "RustKore · Development Tasks"; }
-function correlationUrl(baseUrl: string, row: Pick<ClaimedEvent, "entityType" | "entityId" | "sourceActivityId" | "aggregateRevision">, kind: "snapshot" | "event", action?: string) {
+export function buildDiscordCorrelationUrl(baseUrl: string, row: DiscordCorrelationIdentity, kind: "snapshot" | "event", action?: string) {
 	const url = new URL(baseUrl);
 	if (url.protocol !== "https:" || url.username || url.password || url.search || !isAllowedEntityUrl(url, row)) throw new Error("identity_mismatch");
-	url.searchParams.set("rk_ref", kind);
-	url.searchParams.set("rk_type", row.entityType);
-	url.searchParams.set("rk_entity", row.entityId);
-	url.searchParams.set("rk_revision", String(row.aggregateRevision));
-	url.searchParams.set("rk_source", row.sourceActivityId);
-	if (action) url.searchParams.set("rk_action", action);
-	if (url.toString().length > 512) throw new Error("invalid_response");
+	const typeCode:Record<ClaimedEvent["entityType"],string>={task:"t",decision:"d",issue:"i",release:"r"};
+	const actionCode:Record<string,string>={"task.submitted":"s","submission.accepted":"a","submission.rejected":"r","task.integrated":"i",approved:"a",rejected:"r",superseded:"u",applied_decision:"p",closed:"c",reopened:"o"};
+	if(kind==="event"&&!actionCode[action??""]||kind==="snapshot"&&action!==undefined)throw new Error("identity_mismatch");
+	const encode=(value:string)=>encodeURIComponent(value).replaceAll(".","%2E");
+	const correlation=["1",kind==="snapshot"?"s":"e",typeCode[row.entityType],encode(row.entityId),String(row.aggregateRevision),encode(row.sourceActivityId),...(action?[actionCode[action]]:[])].join(".");
+	url.searchParams.set("rk",correlation);
+	if (url.toString().length > 512) throw new Error("link_too_long");
 	return url.toString();
 }
 function isAllowedEntityUrl(url: URL, row: Pick<ClaimedEvent, "entityType" | "entityId">) {
@@ -106,9 +108,9 @@ function isAllowedEntityUrl(url: URL, row: Pick<ClaimedEvent, "entityType" | "en
 	if (row.entityType === "issue") return url.pathname === `/${repository}/issues/${remoteId}`;
 	return url.pathname.startsWith(`/${repository}/releases/tag/`) && url.pathname.length > `/${repository}/releases/tag/`.length;
 }
-function linkButton(label: string, url: string) { if (!label || label.length > 80 || url.length > 512) throw new Error("invalid_response"); return [{ type: 1, components: [{ type: 2, style: 5, label, url }] }]; }
+function linkButton(label: string, url: string) { if (!label || label.length > 80) throw new Error("invalid_response"); if(url.length>512)throw new Error("link_too_long"); return [{ type: 1, components: [{ type: 2, style: 5, label, url }] }]; }
 function entityButton(row: ClaimedEvent, baseUrl: string, kind: "snapshot" | "event", label: string, action?: string) {
-	return linkButton(label, correlationUrl(baseUrl,row,kind,action));
+	return linkButton(label, buildDiscordCorrelationUrl(baseUrl,row,kind,action));
 }
 function taskPageUrl(id: string) { return `https://rustkore.dev/#task/${encodeURIComponent(id)}`; }
 function decisionPageUrl(id: string) { return `https://rustkore.dev/architecture.html#decision=${encodeURIComponent(id)}`; }
@@ -122,6 +124,20 @@ function messageCorrelationUrls(message: ForumMessage) {
 }
 function validCorrelationParameters(url: URL, row: Pick<ClaimedEvent, "entityType" | "entityId" | "sourceActivityId" | "aggregateRevision">, kind: "snapshot" | "event", action?: string) {
 	const p = url.searchParams;
+	const compact=p.getAll("rk");
+	if(compact.length===1&&p.size===1){
+		try{
+			const [version,ref,type,rawEntity,revision,rawSource,actionCode,...extra]=compact[0].split(".");
+			const types:Record<string,ClaimedEvent["entityType"]>={t:"task",d:"decision",i:"issue",r:"release"};
+			const actions:Record<string,string>={s:"task.submitted",a:row.entityType==="decision"?"approved":"submission.accepted",r:row.entityType==="decision"?"rejected":"submission.rejected",i:"task.integrated",u:"superseded",p:"applied_decision",c:"closed",o:"reopened"};
+			const entity=decodeURIComponent(rawEntity??""),source=decodeURIComponent(rawSource??"");
+			const resolvedAction=actionCode?actions[actionCode]:undefined;
+			const allowedActions:Record<string,Set<string>>={task:new Set(["task.submitted","submission.accepted","submission.rejected","task.integrated"]),decision:new Set(["approved","rejected","superseded","applied_decision"]),issue:new Set(["closed","reopened"])};
+			return extra.length===0&&version==="1"&&types[type]===row.entityType&&(ref==="s"||ref==="e")&&ref===(kind==="snapshot"?"s":"e")
+				&&entity===row.entityId&&revision===String(row.aggregateRevision)&&source===row.sourceActivityId&&isAllowedEntityUrl(url,row)
+				&&(kind==="event"?Boolean(resolvedAction&&allowedActions[row.entityType]?.has(resolvedAction)&&(action===undefined||resolvedAction===action)):actionCode===undefined);
+		}catch{return false;}
+	}
 	const actionRequired = kind === "event";
 	const keys = ["rk_ref", "rk_type", "rk_entity", "rk_revision", "rk_source", ...(actionRequired ? ["rk_action"] : [])];
 	const allowedActions:Record<string,Set<string>>={task:new Set(["task.submitted","submission.accepted","submission.rejected","task.integrated"]),decision:new Set(["approved","rejected","superseded","applied_decision"]),issue:new Set(["closed","reopened"])};
@@ -142,7 +158,7 @@ function hasCorrelation(message: ForumMessage, row: Pick<ClaimedEvent, "entityTy
 }
 function hasEntityCorrelation(message:ForumMessage,row:Pick<ClaimedEvent,"entityType"|"entityId">) {
 	const urls=messageCorrelationUrls(message);
-	return urls.length===1&&urls.some((raw)=>{try{const url=new URL(raw),p=url.searchParams;return url.protocol==="https:"&&!url.username&&!url.password&&p.size===5&&["rk_ref","rk_type","rk_entity","rk_revision","rk_source"].every((key)=>p.getAll(key).length===1)&&[...p.keys()].every((key)=>["rk_ref","rk_type","rk_entity","rk_revision","rk_source"].includes(key))&&p.get("rk_ref")==="snapshot"&&p.get("rk_type")==row.entityType&&p.get("rk_entity")==row.entityId&&/^\d+$/.test(p.get("rk_revision")??"")&&Boolean(p.get("rk_source"))&&isAllowedEntityUrl(url,row);}catch{return false;}});
+	return urls.length===1&&urls.some((raw)=>{try{const url=new URL(raw),p=url.searchParams;if(url.protocol!=="https:"||url.username||url.password||!isAllowedEntityUrl(url,row))return false;if(p.size===1&&p.getAll("rk").length===1){const[version,ref,type,rawEntity,revision,rawSource,actionCode,...extra]=p.get("rk")!.split(".");const types:Record<string,string>={t:"task",d:"decision",i:"issue",r:"release"};return extra.length===0&&!actionCode&&version==="1"&&ref==="s"&&types[type]===row.entityType&&decodeURIComponent(rawEntity??"")===row.entityId&&/^\d+$/.test(revision??"")&&Boolean(decodeURIComponent(rawSource??""));}return p.size===5&&["rk_ref","rk_type","rk_entity","rk_revision","rk_source"].every((key)=>p.getAll(key).length===1)&&[...p.keys()].every((key)=>["rk_ref","rk_type","rk_entity","rk_revision","rk_source"].includes(key))&&p.get("rk_ref")==="snapshot"&&p.get("rk_type")==row.entityType&&p.get("rk_entity")==row.entityId&&/^\d+$/.test(p.get("rk_revision")??"")&&Boolean(p.get("rk_source"));}catch{return false;}});
 }
 function legacyFooterHasEntityMarker(footer:string|undefined,row:Pick<ClaimedEvent,"entityId"|"entityType">) { const marker=markerFor(row);return footer===marker||footer?.startsWith(`${marker} · `)===true; }
 function legacyMarkerFor(entityId: string, sourceActivityId: string) { return `rk:t:${entityId}:${sourceActivityId}`; }
@@ -476,7 +492,7 @@ async function claim(db: Database, env: EventEnv): Promise<ClaimedEvent | null> 
 				AND NOT EXISTS(SELECT 1 FROM discord_event_outbox barrier WHERE barrier.entity_type=q.entity_type AND barrier.entity_id=q.entity_id AND barrier.destination_key=q.destination_key AND barrier.notification_required=1 AND barrier.aggregate_revision>q.aggregate_revision AND barrier.aggregate_revision<later.aggregate_revision AND barrier.status NOT IN ('published','disabled'))))
 			ORDER BY q.notification_required DESC,q.aggregate_revision DESC,q.created_at,q.id LIMIT 1)
 		AND ((status IN ('pending','uncertain') AND attempts<? AND next_attempt_at<=unixepoch()) OR (status='processing' AND lease_until<=unixepoch() AND attempts<?))
-		RETURNING id,COALESCE(source_activity_id,source_history_id,source_github_event_id) AS sourceActivityId,entity_type AS entityType,entity_id AS entityId,destination_key AS destinationKey,aggregate_revision AS aggregateRevision,status,attempts,reconcile_required AS reconcileRequired,lease_token AS leaseToken,
+		RETURNING id,COALESCE(source_activity_id,source_history_id,source_github_event_id) AS sourceActivityId,entity_type AS entityType,entity_id AS entityId,destination_key AS destinationKey,aggregate_revision AS aggregateRevision,status,attempts,reconcile_required AS reconcileRequired,attempted_topic_name AS attemptedTopicName,lease_token AS leaseToken,
 			notification_required AS notificationRequired,snapshot_completed AS snapshotCompleted,notification_completed AS notificationCompleted,notification_reconcile_required AS notificationReconcileRequired`)
 		.bind(leaseToken, LEASE_SECONDS, MAX_ATTEMPTS, MAX_ATTEMPTS, validSnowflake(env.DISCORD_TASKS_FORUM_CHANNEL_ID)?1:0, validSnowflake(env.DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID)?1:0, validSnowflake(env.DISCORD_ISSUES_FORUM_CHANNEL_ID)?1:0, validSnowflake(env.DISCORD_RELEASES_CHANNEL_ID)?1:0, MAX_ATTEMPTS, MAX_ATTEMPTS).first<ClaimedEvent>();
 }
@@ -497,10 +513,10 @@ async function finishNotificationNotSent(db: Database, row: ClaimedEvent, code: 
 	if ((result.meta.changes ?? 0) !== 1) throw new Error("lease_lost");
 }
 
-async function assertLeaseAndMarkPossibleWrite(db: Database, row: ClaimedEvent) {
-	const result = await db.prepare(`UPDATE discord_event_outbox SET reconcile_required=1,updated_at=unixepoch()
+async function assertLeaseAndMarkPossibleWrite(db: Database, row: ClaimedEvent, attemptedTopicName: string | null = null) {
+	const result = await db.prepare(`UPDATE discord_event_outbox SET reconcile_required=1,attempted_topic_name=?,updated_at=unixepoch()
 		WHERE id=? AND status='processing' AND lease_token=? AND lease_until>=unixepoch()+? AND reconcile_required=0`)
-		.bind(row.id, row.leaseToken, MIN_WRITE_LEASE_SECONDS).run();
+		.bind(attemptedTopicName, row.id, row.leaseToken, MIN_WRITE_LEASE_SECONDS).run();
 	if ((result.meta.changes ?? 0) !== 1) throw new Error("lease_lost");
 }
 
@@ -521,7 +537,7 @@ async function publishLink(db: Database, row: ClaimedEvent, thread: ForumThread,
 			SELECT entity_type,entity_id,task_id,decision_id,github_entity_type,github_entity_id,destination_key,'forum_thread',?,?,?, ?,NULL,source_activity_id,source_history_id,source_github_event_id,aggregate_revision,unixepoch(),unixepoch() FROM discord_event_outbox
 			WHERE id=? AND status='processing' AND lease_token=? AND lease_until>unixepoch() ON CONFLICT(entity_type,entity_id,destination_key) DO NOTHING`)
 			.bind(GUILD_ID, forumId, thread.id, message.id, row.id, row.leaseToken),
-		db.prepare(`UPDATE discord_event_outbox SET snapshot_completed=1,updated_at=unixepoch(),reconcile_required=0,last_error_code=NULL
+		db.prepare(`UPDATE discord_event_outbox SET snapshot_completed=1,attempted_topic_name=NULL,updated_at=unixepoch(),reconcile_required=0,last_error_code=NULL
 			WHERE id=? AND status='processing' AND lease_token=? AND lease_until>unixepoch() AND EXISTS(SELECT 1 FROM discord_entity_links l WHERE l.entity_type=discord_event_outbox.entity_type AND l.entity_id=discord_event_outbox.entity_id AND l.destination_key=discord_event_outbox.destination_key AND l.guild_id=? AND l.channel_id=? AND l.thread_id=? AND l.starter_message_id=? AND ${sourceMatch})`)
 			.bind(row.id, row.leaseToken, GUILD_ID, forumId, thread.id, message.id),
 	]);
@@ -557,8 +573,10 @@ async function listAllReconciliationCandidates(client: DiscordClient, row: Claim
 
 async function reconcileForumTopic(db: Database, client: DiscordClient, row: ClaimedEvent, forumId: string, botId: string, title: string) {
 	const expectedNames = new Set([topicNameFor(row,title)]);
-	// The topic name is mutable, but the create event keeps its original public title. Include
-	// that exact historical name so a retry can find a topic created before a lost response.
+	// Titles can change before the first event is delivered. Keep the exact title sent to Discord
+	// before the POST so a retry can find a topic accepted before its response was lost.
+	if (row.attemptedTopicName) expectedNames.add(row.attemptedTopicName);
+	// Retain names available from immutable source history for older outbox rows.
 	if (row.entityType === "task") {
 		const source = await db.prepare("SELECT json_extract(details_json,'$.title') AS title FROM activity WHERE id=? AND task_id=? AND action='task.created'").bind(row.sourceActivityId,row.entityId).first<{title:string|null}>();
 		if (source?.title) expectedNames.add(topicNameFor(row,source.title));
@@ -744,8 +762,9 @@ async function processDecisionEvent(db: Database, env: EventEnv, row: ClaimedEve
 			if(prior){await finishFailure(db,row,"blocked","destination_mismatch");return {processed:true,reason:"missing_topic_association"};}
 			if(deadline-performance.now()<MAX_REST_CALL_MS+FINALIZE_RESERVE_MS+250){await finishFailure(db,row,"pending","upstream_uncertain");return {processed:true,reason:"budget_exhausted_before_write"};}
 			if(!await taskEventIsStillPublic(db,row))throw new Error("destination_mismatch");
-			await assertLeaseAndMarkPossibleWrite(db,row);creatingTopic=true;
-			const label=decisionSnapshotLabel(snapshot),embed=decisionEmbed(snapshot,row);const created=await client.post<any>(`/channels/${forum.id}/threads`,{name:topicNameFor(row,snapshot.title),auto_archive_duration:1440,message:{content:label,embeds:[embed],components:entityButton(row,decisionPageUrl(row.entityId),"snapshot","View decision ↗"),allowed_mentions:{parse:[]}}});
+			const attemptedTopicName=topicNameFor(row,snapshot.title),label=decisionSnapshotLabel(snapshot),embed=decisionEmbed(snapshot,row),components=entityButton(row,decisionPageUrl(row.entityId),"snapshot","View decision ↗");
+			await assertLeaseAndMarkPossibleWrite(db,row,attemptedTopicName);creatingTopic=true;
+			const created=await client.post<any>(`/channels/${forum.id}/threads`,{name:attemptedTopicName,auto_archive_duration:1440,message:{content:label,embeds:[embed],components,allowed_mentions:{parse:[]}}});
 			writeMayHaveBeenSent=context.writeMayHaveBeenSent();
 			if(!created.message||created.id!==created.message.id||created.parent_id!==forum.id||created.guild_id!==GUILD_ID||created.type!==11||created.message.author?.id!==botId)throw new Error("invalid_response");
 			await publishLink(db,row,created,created.message,forumId,botId);linkedTopic={thread:created,message:created.message};creatingTopic=false;
@@ -843,8 +862,9 @@ async function processGitHubEvent(db: Database,env: EventEnv,row: ClaimedEvent,c
 			if(!link){
 				const prior=await db.prepare("SELECT 1 AS found FROM discord_event_outbox WHERE entity_type='issue' AND entity_id=? AND destination_key='issues' AND aggregate_revision<? AND (status='published' OR snapshot_completed=1 OR reconcile_required=1) LIMIT 1").bind(row.entityId,row.aggregateRevision).first();
 				if(prior){await finishFailure(db,row,"blocked","destination_mismatch");return {processed:true,reason:"issue_topic_missing_no_recreation"};}
-				await assertLeaseAndMarkPossibleWrite(db,row);creating=true;
-				const embed=issueEmbed(snapshot,row);const created=await client.post<any>(`/channels/${channelId}/threads`,{name:topicNameFor(row,snapshot.title),auto_archive_duration:1440,message:{content:ISSUE_SNAPSHOT_LABEL,embeds:[embed],components:entityButton(row,snapshot.url,"snapshot","View issue ↗"),allowed_mentions:{parse:[]}}});
+				const attemptedTopicName=topicNameFor(row,snapshot.title),embed=issueEmbed(snapshot,row),components=entityButton(row,snapshot.url,"snapshot","View issue ↗");
+				await assertLeaseAndMarkPossibleWrite(db,row,attemptedTopicName);creating=true;
+				const created=await client.post<any>(`/channels/${channelId}/threads`,{name:attemptedTopicName,auto_archive_duration:1440,message:{content:ISSUE_SNAPSHOT_LABEL,embeds:[embed],components,allowed_mentions:{parse:[]}}});
 				writeMayHaveBeenSent=context.writeMayHaveBeenSent();
 				if(!created.message||created.id!==created.message.id||created.parent_id!==channelId||created.guild_id!==GUILD_ID||created.type!==11||created.message.author?.id!==botId)throw new Error("invalid_response");
 				await publishLink(db,row,created,created.message,channelId,botId);linked={thread:created,message:created.message};creating=false;
@@ -874,8 +894,9 @@ async function processGitHubEvent(db: Database,env: EventEnv,row: ClaimedEvent,c
 		if(!releaseLink&&!message){
 			const prior=await db.prepare("SELECT 1 AS found FROM discord_event_outbox WHERE entity_type='release' AND entity_id=? AND destination_key='releases' AND aggregate_revision<? AND (status='published' OR snapshot_completed=1 OR reconcile_required=1) LIMIT 1").bind(row.entityId,row.aggregateRevision).first();
 			if(prior){await finishFailure(db,row,"blocked","destination_mismatch");return {processed:true,reason:"release_message_missing_no_recreation"};}
+			const embed=releaseEmbed(snapshot,row),components=entityButton(row,snapshot.url,"snapshot","View release ↗");
 			await assertLeaseAndMarkPossibleWrite(db,row);creating=true;
-			const embed=releaseEmbed(snapshot,row);message=await client.post<ForumMessage>(`/channels/${channelId}/messages`,{content:eventSubtext(snapshot.prerelease?"🟣 Pre-release":"🚀 Official release"),embeds:[embed],components:entityButton(row,snapshot.url,"snapshot","View release ↗"),allowed_mentions:{parse:[]}});writeMayHaveBeenSent=context.writeMayHaveBeenSent();
+			message=await client.post<ForumMessage>(`/channels/${channelId}/messages`,{content:eventSubtext(snapshot.prerelease?"🟣 Pre-release":"🚀 Official release"),embeds:[embed],components,allowed_mentions:{parse:[]}});writeMayHaveBeenSent=context.writeMayHaveBeenSent();
 			await persistReleaseLink(db,row,channelId,message,botId);creating=false;
 		}else if(!message){
 			if(releaseLink.guildId!==GUILD_ID||releaseLink.channelId!==channelId||!validSnowflake(releaseLink.messageId))throw new Error("destination_mismatch");
@@ -967,12 +988,12 @@ export async function processOneDiscordEvent(db: Database, env: EventEnv, usage?
 				await finishFailure(db, row, "blocked", "destination_mismatch");
 				return { processed: true, reason: "ineligible_event" };
 			}
-			await assertLeaseAndMarkPossibleWrite(db, row);
+			const attemptedTopicName = topicNameFor(row, snapshot.title),label=taskSnapshotLabel(row),initialEmbed=taskEmbed(snapshot,row),components=entityButton(row,taskPageUrl(row.entityId),"snapshot","View task ↗");
+			await assertLeaseAndMarkPossibleWrite(db, row, attemptedTopicName);
 			creatingTopic = true;
-			const label=taskSnapshotLabel(row),initialEmbed=taskEmbed(snapshot,row);
 			const response = await client.post<{ id?: string; guild_id?: string; parent_id?: string; type?: number; name?: string; owner_id?: string; message?: ForumMessage }>(`/channels/${forum.id}/threads`, {
-				name: topicNameFor(row, snapshot.title), auto_archive_duration: 1440, ...(initialTag ? { applied_tags: [initialTag] } : {}),
-				message: { content:label, embeds: [initialEmbed], components:entityButton(row,taskPageUrl(row.entityId),"snapshot","View task ↗"), allowed_mentions: { parse: [] } },
+				name: attemptedTopicName, auto_archive_duration: 1440, ...(initialTag ? { applied_tags: [initialTag] } : {}),
+				message: { content:label, embeds: [initialEmbed], components, allowed_mentions: { parse: [] } },
 			});
 			writeMayHaveBeenSent = context.writeMayHaveBeenSent();
 			if (!response.message || response.id !== response.message.id || response.parent_id !== forum.id || response.guild_id !== GUILD_ID || response.type !== 11 || response.message.author?.id !== botId) throw new Error("invalid_response");

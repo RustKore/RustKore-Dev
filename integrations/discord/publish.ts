@@ -74,7 +74,7 @@ function publicationCorrelationUrl(config: ChannelConfig, publication: Publicati
 }
 
 function publicationComponents(config: ChannelConfig, publication: Publication, channelId: string, embed: Embed) {
-	const revision=contentHash(embed), url=publicationCorrelationUrl(config,publication,channelId,revision);
+	const revision=publicationContentHash(publication.content ?? "",embed), url=publicationCorrelationUrl(config,publication,channelId,revision);
 	return [{type:1,components:[{type:2,style:5,label:"Open in Discord ↗",url}]}];
 }
 
@@ -214,7 +214,9 @@ async function inspectEnvironment(client: DiscordClient, config: ChannelConfig, 
 	return { botId: bot.id };
 }
 
-function contentHash(embed: Embed): string { return createHash("sha256").update(stableJson(embed)).digest("hex"); }
+export function publicationContentHash(content: string, embed: Embed): string {
+	return createHash("sha256").update(stableJson({ content, embed: projectEmbed(embed) })).digest("hex");
+}
 
 const RESPONSE_ONLY_EMBED_KEYS = new Set(["type", "proxy_url", "proxy_icon_url", "height", "width", "content_scan_version"]);
 
@@ -244,12 +246,19 @@ export function projectEmbed(embed: Record<string, unknown>): unknown {
 	return normalizeEmbedValue(embed);
 }
 
-function registeredMessageHash(message: Message): string | null {
+function registeredMessageHashes(message: Message): Set<string> | null {
 	if (message.embeds?.length !== 1) return null;
 	const projected = projectEmbed(message.embeds[0]) as Embed & { fields?: Array<Field & { inline?: boolean }> };
 	const fields = projected.fields?.map(({ inline, ...field }) => ({ ...field, ...(inline ? { inline: true } : {}) }));
 	const canonical = { ...projected, ...(fields?.length ? { fields } : {}) };
-	return createHash("sha256").update(stableJson(canonical)).digest("hex");
+	return new Set([
+		createHash("sha256").update(stableJson(canonical)).digest("hex"),
+		publicationContentHash(message.content ?? "", canonical),
+	]);
+}
+
+function correlationRevisionMatches(correlation: ReturnType<typeof publicationCorrelation>, message: Message): boolean {
+	return Boolean(correlation && registeredMessageHashes(message)?.has(correlation.revision));
 }
 
 export function messageMatches(message: Message, embed: Embed, content = ""): boolean {
@@ -271,7 +280,7 @@ function assessMessage(message: Message, expectedId: string, expectedChannelId: 
 	if (message.author?.id !== botId) return { ok: false, issue: "author", detail: "Message was authored by a different user or bot" };
 	const footer=markerFromMessage(message),legacy=footer===markerFor(publication.key);
 	const correlation=publicationCorrelation(message);
-	const correlated=correlation?.key===publication.key&&correlation.guildId===config.guildId&&correlation.channelId===expectedChannelId;
+	const correlated=correlation?.key===publication.key&&correlation.guildId===config.guildId&&correlation.channelId===expectedChannelId&&correlationRevisionMatches(correlation,message);
 	if (!legacy && footer!==friendlyFooter(publication.key) && !correlated) return { ok: false, issue: "marker", detail: `Institutional marker does not match ${publication.key}` };
 	if (footer===friendlyFooter(publication.key) && !correlated) return { ok: false, issue: "marker", detail: `Institutional correlation does not match ${publication.key}` };
 	if (checkPin && !publication.pin && message.pinned) return { ok: false, issue: "pin", detail: "Message is pinned but this publication is configured not to pin; unpin manually if desired" };
@@ -323,7 +332,7 @@ function planFromMessage(message: Message, expectedId: string, channelId: string
 async function inspectPublication(client: DiscordClient, config: ChannelConfig, inspection: Inspection, registry: Registry, publication: Publication, recover: boolean): Promise<{ row: PlanRow; message?: Message; embed: Embed; hash: string }> {
 	const channel = config.channels[publication.channel];
 	const embed = renderEmbed(publication, config.channels);
-	const hash = contentHash(embed);
+	const hash = publicationContentHash(publication.content ?? "",embed);
 	const entry = registry.entries[publication.key];
 	if (entry) {
 		if (publication.key === "community_roles" && entry.channelId !== channel.id) return { row: { key: publication.key, channel: publication.channel, action: "BLOCKED", detail: "Community roles are still registered in #rules; use the explicit transfer command, not generic recovery" }, embed, hash };
@@ -495,7 +504,7 @@ export async function transferCommunityRoles(options: { confirm: boolean; fetche
 	if (problems.length) throw new Error(problems.join("\n"));
 	const publication = publications.find((candidate) => candidate.key === "community_roles")!;
 	const oldChannel = config.channels.rules, newChannel = config.channels.roles;
-	const embed = renderEmbed(publication, config.channels), hash = contentHash(embed);
+	const embed = renderEmbed(publication, config.channels), hash = publicationContentHash(publication.content ?? "",embed);
 	const token = process.env.DISCORD_BOT_TOKEN;
 	if (!token) throw new TypeError("DISCORD_BOT_TOKEN is required for this operation");
 	const client = new DiscordClient({ token, ...(options.fetcher ? { fetcher: options.fetcher } : {}) });
@@ -508,9 +517,9 @@ export async function transferCommunityRoles(options: { confirm: boolean; fetche
 			|| !/^\d{17,20}$/.test(entry.messageId)) throw new Error("Community roles registry does not point to the expected published #rules message; stop and inspect it manually");
 		const oldMessage = await getMessage(client, oldChannel.id, entry.messageId);
 		const oldFooter=oldMessage?markerFromMessage(oldMessage):undefined,oldCorrelation=oldMessage?publicationCorrelation(oldMessage):null;
-		const oldPublicationIdentity=oldFooter===markerFor("community_roles")||oldFooter===friendlyFooter("community_roles")&&oldCorrelation?.key==="community_roles"&&oldCorrelation.guildId===config.guildId&&oldCorrelation.channelId===oldChannel.id;
+		const oldPublicationIdentity=oldFooter===markerFor("community_roles")||oldFooter===friendlyFooter("community_roles")&&oldCorrelation?.key==="community_roles"&&oldCorrelation.guildId===config.guildId&&oldCorrelation.channelId===oldChannel.id&&correlationRevisionMatches(oldCorrelation,oldMessage!);
 		if (!oldMessage || oldMessage.id !== entry.messageId || oldMessage.channel_id !== oldChannel.id || oldMessage.author?.id !== inspection.botId
-			|| oldMessage.webhook_id || (oldMessage.content ?? "") !== "" || !oldPublicationIdentity || !oldMessage.pinned || registeredMessageHash(oldMessage) !== entry.contentHash) {
+			|| oldMessage.webhook_id || !["",publication.content??""].includes(oldMessage.content??"") || !oldPublicationIdentity || !oldMessage.pinned || !registeredMessageHashes(oldMessage)?.has(entry.contentHash)) {
 			throw new Error("The original pinned #rules message failed identity/marker validation; no changes were made");
 		}
 		const scan = await scanForPublication(client,config,newChannel.id,publication);
