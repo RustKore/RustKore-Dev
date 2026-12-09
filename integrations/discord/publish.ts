@@ -230,15 +230,15 @@ function markerFromMessage(message: Message): string | undefined {
 	return (message.embeds[0].footer as { text?: string } | undefined)?.text;
 }
 
-function assessMessage(message: Message, expectedId: string, expectedChannelId: string, botId: string, publication: Publication, embed: Embed): MessageAssessment {
+function assessMessage(message: Message, expectedId: string, expectedChannelId: string, botId: string, publication: Publication, embed: Embed, checkPin = true): MessageAssessment {
 	if (message.id !== expectedId) return { ok: false, issue: "message_id", detail: "Message ID returned by Discord differs from the registered ID" };
 	if (message.channel_id !== expectedChannelId) return { ok: false, issue: "channel_id", detail: "Message is in a different channel than the configured destination" };
 	if (message.webhook_id) return { ok: false, issue: "webhook", detail: "Message was authored by a webhook" };
 	if (message.author?.id !== botId) return { ok: false, issue: "author", detail: "Message was authored by a different user or bot" };
 	if (markerFromMessage(message) !== markerFor(publication.key)) return { ok: false, issue: "marker", detail: `Institutional marker does not match ${publication.key}` };
-	if (!publication.pin && message.pinned) return { ok: false, issue: "pin", detail: "Message is pinned but this publication is configured not to pin; unpin manually if desired" };
+	if (checkPin && !publication.pin && message.pinned) return { ok: false, issue: "pin", detail: "Message is pinned but this publication is configured not to pin; unpin manually if desired" };
 	if (!messageMatches(message, embed, publication.content ?? "")) return { ok: false, issue: "content", detail: "Message content differs from the configured publication" };
-	if (publication.pin && !message.pinned) return { ok: false, issue: "pin", detail: "Message is not pinned but this publication requires a pin" };
+	if (checkPin && publication.pin && !message.pinned) return { ok: false, issue: "pin", detail: "Message is not pinned but this publication requires a pin" };
 	return { ok: true };
 }
 
@@ -474,16 +474,16 @@ export async function transferCommunityRoles(options: { confirm: boolean; fetche
 		let newMessage: Message | undefined;
 		if (scan.messages.length === 1) {
 			newMessage = scan.messages[0];
-			if (!assessMessage(newMessage, newMessage.id, newChannel.id, inspection.botId, publication, embed).ok) throw new Error("A #roles message with this marker exists but does not match the approved content; no changes were made");
+			if (!assessMessage(newMessage, newMessage.id, newChannel.id, inspection.botId, publication, embed, false).ok) throw new Error("A #roles message with this marker exists but does not match the approved content; no changes were made");
 		} else {
 			const nonce = createHash("sha256").update(`transfer:${publication.key}:${hash}`).digest("hex").slice(0, 25);
 			newMessage = await client.post<Message>(`/channels/${newChannel.id}/messages`, { content: publication.content ?? "", embeds: [embed], allowed_mentions: { parse: [] }, nonce, enforce_nonce: true });
 			if (!newMessage?.id || newMessage.channel_id !== newChannel.id || newMessage.author?.id !== inspection.botId || newMessage.webhook_id) throw new Error("New #roles message failed identity validation; registry still points to #rules");
-			if (!newMessage.pinned) await client.put(`/channels/${newChannel.id}/messages/pins/${newMessage.id}`);
-			const verified = await getMessage(client, newChannel.id, newMessage.id);
-			if (!verified || !assessMessage(verified, newMessage.id, newChannel.id, inspection.botId, publication, embed).ok) throw new Error("New #roles message failed post-write verification; registry still points to #rules");
-			newMessage = verified;
 		}
+		if (publication.pin && !newMessage!.pinned) await client.put(`/channels/${newChannel.id}/messages/pins/${newMessage!.id}`);
+		const verified = await getMessage(client, newChannel.id, newMessage!.id);
+		if (!verified || !assessMessage(verified, newMessage!.id, newChannel.id, inspection.botId, publication, embed).ok) throw new Error("New #roles message failed post-write verification; registry still points to #rules");
+		newMessage = verified;
 		registry.entries.community_roles = { key: "community_roles", guildId: config.guildId, channelId: newChannel.id, messageId: newMessage.id, botId: inspection.botId, contentHash: hash, marker: markerFor("community_roles"), status: "published" };
 		await saveRegistry(registryPath, registry);
 		console.log(`TRANSFERRED community_roles: ${oldChannel.id}/${oldMessage.id} -> ${newChannel.id}/${newMessage.id}; old message retained for separate authorized removal`);

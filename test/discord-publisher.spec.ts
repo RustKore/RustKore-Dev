@@ -269,6 +269,37 @@ describe("publisher operations", () => {
 		expect(env.calls.some((call) => call.method === "DELETE")).toBe(false);
 	});
 
+	it("resumes transfer after Discord accepted the new post but the response was lost before pinning", async () => {
+		const env = await setup();
+		await apply({ confirm: true, fetcher: env.fetcher, registryPath: env.registryPath });
+		const registry = JSON.parse(await readFile(env.registryPath, "utf8"));
+		const oldMessage = env.messages.get(registry.entries.community_roles.messageId)!;
+		oldMessage.channel_id = env.config.channels.rules.id;
+		oldMessage.content = "";
+		registry.entries.community_roles.channelId = env.config.channels.rules.id;
+		await writeFile(env.registryPath, `${JSON.stringify(registry)}\n`);
+		let lostPostResponse = false;
+		const acceptThenLoseResponse: typeof fetch = async (input, init = {}) => {
+			const result = await env.fetcher(input, init);
+			const url = new URL(String(input));
+			if (!lostPostResponse && init.method === "POST" && url.pathname.endsWith(`/channels/${env.config.channels.roles.id}/messages`)) {
+				lostPostResponse = true;
+				throw new TypeError("connection closed after accepted POST");
+			}
+			return result;
+		};
+		await expect(transferCommunityRoles({ confirm: true, fetcher: acceptThenLoseResponse, registryPath: env.registryPath })).rejects.toBeInstanceOf(DiscordRequestUncertainError);
+		const candidate = [...env.messages.values()].find((message) => message.channel_id === env.config.channels.roles.id && !message.pinned && message.embeds?.some((embed) => (embed.footer as { text?: string })?.text === markerFor("community_roles")))!;
+		expect(candidate).toBeDefined();
+		const postCount = env.calls.filter((call) => call.method === "POST" && call.path.endsWith(`/channels/${env.config.channels.roles.id}/messages`)).length;
+		const resumed = await transferCommunityRoles({ confirm: true, fetcher: env.fetcher, registryPath: env.registryPath });
+		const updated = JSON.parse(await readFile(env.registryPath, "utf8"));
+		expect(resumed.newMessageId).toBe(candidate.id);
+		expect(env.messages.get(candidate.id)?.pinned).toBe(true);
+		expect(updated.entries.community_roles.messageId).toBe(candidate.id);
+		expect(env.calls.filter((call) => call.method === "POST" && call.path.endsWith(`/channels/${env.config.channels.roles.id}/messages`))).toHaveLength(postCount);
+	});
+
 	it("blocks community_roles transfer when the registered original message is missing", async () => {
 		const env = await setup();
 		await apply({ confirm: true, fetcher: env.fetcher, registryPath: env.registryPath });
