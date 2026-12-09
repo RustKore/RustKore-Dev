@@ -48,7 +48,7 @@ button, input, select, textarea { font-size: inherit; }
 .skip-link:focus { top: 12px; }
 .site-header { position: sticky; z-index: 20; top: 0; min-height: 66px; display: flex; align-items: center; justify-content: space-between; gap: 24px; padding: 0 max(24px, calc((100vw - var(--content)) / 2)); background: var(--bg); border-bottom: 1px solid var(--line); }
 .brand { display: inline-flex; align-items: center; gap: 10px; flex: none; font-size: 17px; font-weight: 720; letter-spacing: -.035em; white-space: nowrap; }
-.brand-mark { display: grid; width: 30px; height: 30px; place-items: center; border: 1px solid var(--accent); color: var(--accent-soft); font: 600 10px ui-monospace, monospace; letter-spacing: 0; }
+.brand-mark { display: block; width: 30px; height: 30px; flex: none; object-fit: contain; }
 .site-header nav { display: flex; align-items: center; justify-content: center; gap: 4px; min-width: 0; }
 .site-header nav a { display: inline-flex; min-height: 40px; align-items: center; padding: 0 11px; color: var(--muted); font-size: 13px; white-space: nowrap; }
 .site-header nav a:hover, .site-header nav a:focus-visible { color: var(--text); background: var(--elevated); }
