@@ -5649,6 +5649,7 @@ describe("Discord transactional task outbox", () => {
 		const configured = await webRequest("/api/admin/discord/outbox", "GET", session, undefined, { ...runtimeEnv, DISCORD_EVENT_DELIVERY_ENABLED: "true", DISCORD_TASKS_FORUM_CHANNEL_ID: forumId, discord_api: { async fetch() { discordRequests++; throw new Error("dry-run must not call Discord"); } } });
 		const body = await configured.json<any>();
 		expect(configured.status).toBe(200); expect(body.deliveryEnabled).toBe(true); expect(body.forumConfigured).toBe(true); expect(body.outboundRequests).toBe(0); expect(body.dryRun).toBe(true);
+		expect(body.destinationConfigured).toEqual({ tasks: true, discussions: false, issues: false, releases: false });
 		expect(body.inspectable.some((row: any) => row.entityId === created.body.id)).toBe(true); expect(body.wouldProcess.some((row: any) => row.entityId === created.body.id)).toBe(true); expect(discordRequests).toBe(0);
 	});
 
@@ -5723,6 +5724,12 @@ describe("Discord transactional task outbox", () => {
 			return response({}, 404);
 		} };
 		const envOverride = { ...runtimeEnv, DISCORD_EVENT_DELIVERY_ENABLED: "true", DISCORD_BOT_TOKEN: "synthetic-bot-secret", DISCORD_APPLICATION_ID: botId, DISCORD_TASKS_FORUM_CHANNEL_ID: forumId, DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: discussionsForum, DISCORD_ISSUES_FORUM_CHANNEL_ID: issuesForum, DISCORD_RELEASES_CHANNEL_ID: releaseChannel, GITHUB_API_TOKEN: "synthetic-read-token", github_api: githubApi, discord_api: api } as any;
+		const outboxInspection = await webRequest("/api/admin/discord/outbox", "GET", authorSession, undefined, envOverride);
+		const outboxInspectionBody = await outboxInspection.json<any>();
+		expect(outboxInspection.status).toBe(200);
+		expect(outboxInspectionBody.destinationConfigured).toEqual({ tasks: true, discussions: true, issues: true, releases: true });
+		expect(outboxInspectionBody.wouldProcess.some((event: any) => event.destinationKey === "issues" && event.entityId === issueId)).toBe(true);
+		expect(outboxInspectionBody.wouldProcess.some((event: any) => event.destinationKey === "releases" && event.entityId === releaseId)).toBe(true);
 		const deliveries: any[] = [];
 		const delivery = await processDiscordEventBatch(db, envOverride, { maxEvents: 8, restCallBudget: 48, d1QueryBudget: 100, wallBudgetMs: 55_000 });
 		deliveries.push(...delivery.results.filter((result) => result.reason !== "empty"));
