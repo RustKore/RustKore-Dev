@@ -103,9 +103,9 @@
 }
 .architecture-relationship[data-selected="true"] .architecture-edge-label-bg,
 .architecture-relationship:focus-visible .architecture-edge-label-bg { stroke: var(--arch-focus); stroke-width: 2px; }
-.architecture-relationship:focus-visible { outline: none; }
 
-.architecture-node { cursor: pointer; outline: none; opacity: 1; }
+
+.architecture-node { cursor: pointer; opacity: 1; }
 .architecture-node-box {
 	fill: var(--arch-node-fill);
 	stroke: var(--arch-node-stroke);

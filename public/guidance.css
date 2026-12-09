@@ -84,7 +84,7 @@
 .guidance-result-button:hover strong { color: var(--accent-soft); }
 .guidance-result-button strong { font-size: 14px; font-weight: 590; }
 .guidance-result-button span { color: var(--muted); font-size: 12px; line-height: 1.45; }
-.guidance-result-button small { color: var(--dim); font-size: 10px; }
+.guidance-result-button small { color: var(--dim); font-size: 12px; }
 .guidance-empty, .guidance-loading, .guidance-error { padding: 18px 2px; color: var(--muted); font-size: 13px; line-height: 1.5; }
 .guidance-topic-view { max-width: 700px; }
 .guidance-topic-header { padding: 0 0 17px; border-bottom: 1px solid var(--line); }
@@ -105,7 +105,7 @@
 .guidance-area-link { min-height: 40px; }
 .guidance-source-list { gap: 7px; }
 .guidance-source-list a { color: var(--accent-soft); font-size: 12px; line-height: 1.45; overflow-wrap: anywhere; }
-.guidance-source-note { margin-top: 9px !important; color: var(--dim) !important; font-size: 11px !important; }
+.guidance-source-note { margin-top: 9px !important; color: var(--dim) !important; font-size: 12px !important; }
 .guidance-inline-content { display: grid; gap: 8px; padding: 12px 0 2px; }
 .guidance-step-summary { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.55; }
 .guidance-inline-content .guidance-bullet-list { gap: 5px; font-size: 12px; }
@@ -164,7 +164,7 @@
 details.guidance-hint > .guidance-hint-trigger::before { display: none; }
 .guidance-hint-trigger svg { width: 15px; height: 15px; border-radius: 50%; fill: currentColor; }
 .guidance-hint-trigger:hover svg, .guidance-hint[open] > .guidance-hint-trigger svg { background: #c6744612; }
-.guidance-hint-trigger:focus-visible { outline: none; }
+
 .guidance-hint-trigger:focus-visible svg { outline: 2px solid var(--accent); outline-offset: 4px; }
 .guidance-hint-content { position: absolute; z-index: 12; top: calc(100% + 6px); left: 0; width: min(22rem, calc(100vw - 48px)); padding: 11px 13px; border: 1px solid var(--line-strong); border-left: 2px solid var(--accent); background: var(--elevated); color: var(--text); box-shadow: 0 12px 30px #0008; }
 .guidance-hint--align-right .guidance-hint-content { right: 0; left: auto; }
