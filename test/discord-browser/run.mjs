@@ -7,6 +7,13 @@ import { spawn, spawnSync } from "node:child_process";
 import { chromium } from "@playwright/test";
 import { terminateProcessTree } from "../../scripts/acceptance-results.mjs";
 
+// The site asks for confirmation in its own dialog, not with a native browser dialog.
+async function acceptAppDialog(page) {
+	const dialog = page.locator("dialog.app-dialog");
+	await dialog.waitFor({ state: "visible" });
+	await dialog.getByRole("button", { name: /^(Connect Discord|Disconnect Discord)$/ }).click();
+}
+
 const root = process.cwd();
 const baseUrl = "http://127.0.0.1:8787";
 const stateDir = await mkdtemp(join(tmpdir(), "rustkore-discord-browser-"));
@@ -93,8 +100,8 @@ try {
 	catch { throw new Error(`Lost OAuth response did not expose recovery: status=${await page.locator("#discord-account-status").innerText()}, notice=${await page.locator("#notice").innerText()}, cookies=${JSON.stringify((await context.cookies(baseUrl)).map(item => item.name))}, rows=${JSON.stringify(d1("SELECT stage,session_hash FROM discord_link_flows WHERE collaborator_id='browser-member'"))}`); }
 	assert.match(await page.locator("#discord-account-status").innerText(), /browser flow cookie is missing/i);
 	await page.unroute("**/api/me/discord/link", dropFirstAuthorizationResponse);
-	page.once("dialog", dialog => dialog.accept());
 	await page.locator("#discord-connect").click();
+	await acceptAppDialog(page);
 	await page.locator("#discord-disconnect").waitFor({ state: "visible" });
 	assert.equal(await page.locator("#discord-account-status").innerText(), "Discord · Browser User A (@browser-user-a)");
 	assert.match(lastAuthorize.searchParams.get("scope"), /^identify$/);
@@ -113,8 +120,8 @@ try {
 	assert.notEqual(await page.locator("#notice").innerText(), "Discord account connected.", "the UI reports the persisted account state without claiming the failed callback succeeded");
 
 	// Disconnect is a real Account button and a persisted Worker/D1 transition.
-	page.once("dialog", dialog => dialog.accept());
 	await page.locator("#discord-disconnect").click();
+	await acceptAppDialog(page);
 	await page.locator("#discord-connect").waitFor({ state: "visible" });
 	assert.deepEqual(d1("SELECT COUNT(*) AS count FROM external_identities WHERE collaborator_id='browser-member'"), [{ count: 0 }]);
 
@@ -145,8 +152,8 @@ try {
 	await secondTab.locator("#discord-disconnect").waitFor({ state: "visible" });
 	assert.equal(await secondTab.locator("#discord-account-status").innerText(), "Discord · Browser User A (@browser-user-a)");
 	assert.deepEqual(d1("SELECT external_user_id,username FROM external_identities WHERE collaborator_id='browser-member'"), [{ external_user_id: "111111111111111111", username: "browser-user-a" }]);
-	secondTab.once("dialog", dialog => dialog.accept());
 	await secondTab.locator("#discord-disconnect").click();
+	await acceptAppDialog(secondTab);
 	await secondTab.locator("#discord-connect").waitFor({ state: "visible" });
 
 	// A cookie-matched authorize flow can resume, while a second session cannot recover its URL or identity.
@@ -190,8 +197,8 @@ try {
 	await secondTab.locator("#discord-continue").click();
 	await observerPage.locator("#discord-disconnect").waitFor({ state: "visible" });
 	assert.match(await observerPage.locator("#discord-account-status").innerText(), /Browser User B/);
-	secondTab.once("dialog", dialog => dialog.accept());
 	await secondTab.locator("#discord-disconnect").click();
+	await acceptAppDialog(secondTab);
 	await observerPage.locator("#discord-connect").waitFor({ state: "visible" });
 
 	nextAccount = "expire-sync";
@@ -300,8 +307,8 @@ try {
 	assert.match(await pollPage.locator("#discord-account-status").innerText(), /Late Recovery \(@late-recovery\)/);
 	assert.equal(pollStartRequests, 0, "manual status checking must not initiate another OAuth flow");
 	assert(pollMeRequests >= 9, "manual status check runs after the bounded active-flow polling window");
-	pollPage.once("dialog", dialog => dialog.accept());
 	await pollPage.locator("#discord-disconnect").click();
+	await acceptAppDialog(pollPage);
 	await pollPage.locator("#discord-connect").waitFor({ state: "visible" });
 	await pollContext.close();
 

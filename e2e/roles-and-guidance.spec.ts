@@ -81,10 +81,10 @@ test("collaborator issues, rotates, revokes a scoped credential and logs out", a
 	await expect(page.locator("#new-token")).toBeVisible();
 	const firstToken = await page.locator(".new-token-value").textContent();
 	expect(firstToken).toMatch(/^rk_/);
-	await page.once("dialog", dialog => dialog.accept());
 	const rotateResponse = page.waitForResponse(response => /\/api\/tokens\/[^/]+\/rotate$/.test(response.url()));
 	const createdCredential = page.locator("#token-list .token-row").filter({ hasText: "browser acceptance client" });
 	await createdCredential.getByRole("button", { name: "Rotate" }).click();
+	await page.locator("dialog.app-dialog").getByRole("button", { name: "Rotate credential" }).click();
 	expect((await rotateResponse).ok()).toBeTruthy();
 	const rotatedToken = await page.locator(".new-token-value").textContent();
 	expect(rotatedToken).toMatch(/^rk_/);
@@ -96,7 +96,7 @@ test("collaborator issues, rotates, revokes a scoped credential and logs out", a
 	const logoutResponse = page.waitForResponse(response => response.url().endsWith("/api/logout"));
 	await page.locator("#logout-button").click();
 	expect((await logoutResponse).ok()).toBeTruthy();
-	await expect(page.locator("#account-label")).toHaveText("Public workspace");
+	await expect(page.locator("#account-label")).toHaveText("Guest · Sign in");
 });
 
 test("maintainer creates a task while release manager keeps maintainer controls hidden", async ({ page, browser }) => {
@@ -112,9 +112,11 @@ test("maintainer creates a task while release manager keeps maintainer controls 
 	await expect(reservationRow).toContainText("acceptance-collaborator");
 	const reservedBefore = await page.evaluate(async () => (await fetch("/api/dashboard", { cache: "no-store" })).json());
 	expect(reservedBefore.summary.reserved).toBeGreaterThanOrEqual(1);
-	page.once("dialog", dialog => dialog.accept("Release the deterministic admin reservation fixture."));
 	const releaseReservation = page.waitForResponse(response => response.url().endsWith("/api/admin/reservations/acceptance-task-reserved/release") && response.request().method() === "POST");
 	await reservationRow.getByRole("button", { name: "Release" }).click();
+	const releaseDialog = page.locator("dialog.app-dialog");
+	await releaseDialog.getByLabel("Reason").fill("Release the deterministic admin reservation fixture.");
+	await releaseDialog.getByRole("button", { name: "Release", exact: true }).click();
 	expect((await releaseReservation).ok()).toBeTruthy();
 	await expect(reservationRow).toHaveCount(0);
 	const taskAfterRelease = await page.evaluate(async () => (await fetch("/api/tasks/acceptance-task-reserved")).json());

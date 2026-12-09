@@ -294,6 +294,51 @@ function setDashboardDataStatus(stale = false) {
  panel.hidden = false;
  panel.dataset.state = stale ? "stale" : "unavailable";
 }
+function askDialog(options) {
+ return new Promise(resolve => {
+  const dialog = document.createElement("dialog"); dialog.className = "app-dialog"; dialog.setAttribute("aria-labelledby", "app-dialog-title");
+  const form = document.createElement("form"); form.method = "dialog";
+  const heading = document.createElement("h2"); heading.id = "app-dialog-title"; heading.textContent = options.title; form.append(heading);
+  if (options.body) { const body = document.createElement("p"); body.className = "field-help"; body.textContent = options.body; form.append(body); }
+  const inputs = {};
+  (options.fields || []).forEach(field => {
+   const label = document.createElement("label"); label.className = "app-dialog-field"; const text = document.createElement("span"); text.textContent = field.label;
+   const input = document.createElement("input"); input.type = field.type || "text"; input.name = field.name; if (field.value !== undefined) input.value = field.value;
+   if (field.min !== undefined) input.min = field.min; if (field.max !== undefined) input.max = field.max; if (field.maxLength) input.maxLength = field.maxLength; if (field.required) input.required = true;
+   label.append(text, input); form.append(label); inputs[field.name] = { input, field };
+  });
+  const error = document.createElement("p"); error.className = "app-dialog-error"; error.setAttribute("role", "alert"); error.hidden = true; form.append(error);
+  const actions = document.createElement("div"); actions.className = "app-dialog-actions";
+  const cancel = document.createElement("button"); cancel.type = "button"; cancel.className = "button button-quiet"; cancel.textContent = t("common.cancel");
+  const ok = document.createElement("button"); ok.type = "submit"; ok.className = options.danger ? "button button-danger" : "button"; ok.textContent = options.confirmLabel || t("common.confirm");
+  actions.append(cancel, ok); form.append(actions); dialog.append(form); document.body.append(dialog);
+  let settled = false;
+  const finish = value => { if (settled) return; settled = true; dialog.close(); dialog.remove(); resolve(value); };
+  cancel.addEventListener("click", () => finish(null));
+  dialog.addEventListener("cancel", event => { event.preventDefault(); finish(null); });
+  form.addEventListener("submit", event => {
+   event.preventDefault(); const values = {};
+   for (const [name, { input, field }] of Object.entries(inputs)) {
+    const value = input.value.trim();
+    if (field.required && !value) { error.textContent = t("common.requiredField"); error.hidden = false; input.focus(); return; }
+    if (field.type === "number") { const number = Number(value); if (!Number.isInteger(number) || number < (field.min ?? -Infinity) || number > (field.max ?? Infinity)) { error.textContent = t("common.invalidNumber"); error.hidden = false; input.focus(); return; } values[name] = number; }
+    else values[name] = value;
+   }
+   finish(values);
+  });
+  dialog.showModal();
+  const first = Object.values(inputs)[0];
+  (first ? first.input : ok).focus();
+ });
+}
+function confirmDialog(options) { return askDialog({ ...options, fields: [] }).then(values => values !== null); }
+function markSectionsUnavailable() {
+ const message = t("common.sectionUnavailable");
+ const build = () => { const box = el("div", "section-error"); box.setAttribute("role", "status"); const retry = el("button", "button button-small button-quiet", t("overview.retryDashboard")); retry.type = "button"; retry.addEventListener("click", () => refreshDashboard(true)); box.append(el("p", "", message), retry); return box; };
+ ["#project-map-groups", "#task-map-view"].forEach(selector => { const node = $(selector); if (node) node.replaceChildren(build()); });
+ ["#contributors-list", "#active-agents", "#activity-list", "#history-list", "#pipeline-stages"].forEach(selector => { const node = $(selector); if (node) { const item = el("li", "section-error-item"); item.append(build()); node.replaceChildren(item); } });
+ ["#filter-note", "#map-count", "#progress-caption", "#active-agent-summary", "#contributor-summary", "#integration-chart .chart-empty"].forEach(selector => { const node = document.querySelector(selector); if (!node) return; node.dataset.i18n = "common.sectionUnavailable"; node.textContent = message; });
+}
 function clearDashboardDataStatus() {
  const panel = $("#dashboard-data-status");
  if (!panel) return;
@@ -333,7 +378,7 @@ function renderDiscordAccount(session) {
   : processing ? t("account.discordProcessing") : recoveryRequired ? t("account.discordRecoveryRequired")
   : otherSessionBusy ? t("account.discordBusy") : discordPollingExhausted ? t("account.discordPollingPaused") : t("account.discordNotLinked");
  connect.hidden = Boolean(linked || activeFlow || (busy && !recoveryRequired)); connect.disabled = !session.discordLinkAvailable || discordConnectRequestActive;
- connect.textContent = t(recoveryRequired ? "account.discordRestart" : "account.discordConnect");
+ connect.querySelector("span").textContent = t(recoveryRequired ? "account.discordRestart" : "account.discordConnect");
  refresh.hidden = !needsManualCheck; refresh.disabled = discordRefreshActive;
  disconnect.hidden = !linked; flowControls.hidden = !activeFlow;
  $("#discord-flow-label").textContent = processing ? t("account.discordProcessing") : "";
@@ -371,7 +416,7 @@ async function loadTokens() {
 			info.append(nameLine, el("span", "token-meta", `${scope} · ${t("account.createdAt", { date: timeAgo(token.createdAt) })} · ${expiry}${revokedAt} · ${lastUsed}`)); item.append(info);
 			if (status === "active") {
 				const actions = el("div", "token-actions"), rotate = el("button", "button button-quiet", t("account.rotate")), revoke = el("button", "button button-quiet", t("account.revoke")); rotate.type = revoke.type = "button";
-				rotate.addEventListener("click", async () => { if (!confirm(t("account.rotateConfirm", { name: token.name || token.agentName || scope }))) return; rotate.disabled = true; try { const replacement = await api(`/api/tokens/${encodeURIComponent(token.tokenId)}/rotate`, { method: "POST", body: JSON.stringify({}) }); showNewToken(replacement); notice(t("account.rotateSuccess")); await loadSession(); } catch (error) { notice(error.message); rotate.disabled = false; } });
+				rotate.addEventListener("click", async () => { if (!(await confirmDialog({ title: t("account.rotateConfirm", { name: token.name || token.agentName || scope }), confirmLabel: t("account.rotateCredential") }))) return; rotate.disabled = true; try { const replacement = await api(`/api/tokens/${encodeURIComponent(token.tokenId)}/rotate`, { method: "POST", body: JSON.stringify({}) }); showNewToken(replacement); notice(t("account.rotateSuccess")); await loadSession(); } catch (error) { notice(error.message); rotate.disabled = false; } });
 				revoke.addEventListener("click", async () => { revoke.disabled = true; try { const result = await api(`/api/tokens/${encodeURIComponent(token.tokenId)}`, { method: "DELETE" }); await loadSession(); notice(t(result.revoked ? "account.revokeSuccess" : "account.revokeNoLongerActive")); } catch (error) { notice(error.message); revoke.disabled = false; } }); actions.append(rotate, revoke); item.append(actions);
 			} else item.classList.add("revoked");
 			list.append(item);
@@ -390,8 +435,8 @@ async function loadAdminReservations(cursor=null, append=false) {
  const list=$("#admin-reservation-list"),more=$("#admin-reservations-more");if(!append){list.replaceChildren(el("li","empty-state",t("admin.dynamic.loadingReservations")));}
  try {const query=new URLSearchParams({limit:"100"});if(cursor)query.set("cursor",cursor);const page=await api(`/api/admin/reservations?${query}`);if(!append)list.replaceChildren();if(!page.reservations.length&&!append)list.append(el("li","empty-state",t("admin.dynamic.noReservations")));
   page.reservations.forEach(reservation=>{const row=el("li","admin-row reservation-admin-row"),main=el("div","admin-row-main");main.append(el("strong","",`${reservation.title} · ${reservation.module||t("admin.dynamic.moduleFallback")}`),el("span","",`@${reservation.collaboratorLogin||reservation.collaboratorName} · ${reservation.agentName} · ${i18n.complexity(reservation.complexity)}`),el("span","",`${t("admin.dynamic.started")} ${dateTime(reservation.leaseStartedAt)} · ${t("admin.dynamic.expires")} ${dateTime(reservation.leaseUntil)} · ${t("admin.dynamic.maximum")} ${dateTime(reservation.leaseMaxUntil)}`));const actions=el("div","admin-actions"),extend=el("button","button button-quiet",t("admin.dynamic.extendMaximum")),release=el("button","button button-danger",t("admin.dynamic.release"));extend.type=release.type="button";
-   extend.addEventListener("click",async()=>{const hours=Number(prompt(t("admin.dynamic.extraHours"),"24"));if(!Number.isInteger(hours)||hours<1||hours>720)return;const reason=prompt(t("admin.dynamic.extendReason"),"")?.trim();if(!reason)return;extend.disabled=true;try{await api(`/api/admin/reservations/${encodeURIComponent(reservation.taskId)}/extend`,{method:"POST",body:JSON.stringify({seconds:hours*3600,reason})});notice(t("admin.dynamic.maximumExtended"));await loadAdminReservations();await refreshDashboard(true);}catch(error){notice(error.message);extend.disabled=false;}});
-   release.addEventListener("click",async()=>{const reason=prompt(t("admin.dynamic.releaseReason",{title:reservation.title}),"")?.trim();if(!reason)return;release.disabled=true;try{await api(`/api/admin/reservations/${encodeURIComponent(reservation.taskId)}/release`,{method:"POST",body:JSON.stringify({reason})});notice(t("admin.dynamic.releasedInvalidated"));await loadAdminReservations();await refreshDashboard(true);}catch(error){notice(error.message);release.disabled=false;}});actions.append(extend,release);row.append(main,actions);list.append(row);});
+   extend.addEventListener("click",async()=>{const values=await askDialog({title:t("admin.dynamic.extendMaximum"),fields:[{name:"hours",label:t("admin.dynamic.extraHours"),type:"number",min:1,max:720,value:"24",required:true,rangeError:t("common.invalidNumber")},{name:"reason",label:t("admin.dynamic.extendReason"),required:true,maxLength:500}],confirmLabel:t("admin.dynamic.extendMaximum")});if(!values)return;const hours=values.hours,reason=values.reason;extend.disabled=true;try{await api(`/api/admin/reservations/${encodeURIComponent(reservation.taskId)}/extend`,{method:"POST",body:JSON.stringify({seconds:hours*3600,reason})});notice(t("admin.dynamic.maximumExtended"));await loadAdminReservations();await refreshDashboard(true);}catch(error){notice(error.message);extend.disabled=false;}});
+   release.addEventListener("click",async()=>{const values=await askDialog({title:t("admin.dynamic.release"),body:t("admin.dynamic.releaseReason",{title:reservation.title}),fields:[{name:"reason",label:t("common.reason"),required:true,maxLength:500}],confirmLabel:t("admin.dynamic.release"),danger:true});if(!values)return;const reason=values.reason;release.disabled=true;try{await api(`/api/admin/reservations/${encodeURIComponent(reservation.taskId)}/release`,{method:"POST",body:JSON.stringify({reason})});notice(t("admin.dynamic.releasedInvalidated"));await loadAdminReservations();await refreshDashboard(true);}catch(error){notice(error.message);release.disabled=false;}});actions.append(extend,release);row.append(main,actions);list.append(row);});
   more.hidden=!page.nextCursor;more.onclick=()=>{if(page.nextCursor)loadAdminReservations(page.nextCursor,true);};
  }catch(error){if(!append)list.replaceChildren(el("li","error-state",error.message));more.hidden=true;}
 }
@@ -421,7 +466,7 @@ async function loadAdmin() {
    api("/api/admin/submissions"), isOwner ? api("/api/admin/collaborators?limit=100") : Promise.resolve({collaborators:[]}),
    isOwner ? api("/api/admin/context") : Promise.resolve({content:""}), api("/api/admin/roadmap/catalog"), api("/api/admin/reservations?limit=100")
   ]);
-  const reservationList=$("#admin-reservation-list"),reservationMore=$("#admin-reservations-more");reservationList.replaceChildren();if(!reservations.reservations.length)reservationList.append(el("li","empty-state",t("admin.dynamic.noReservations")));reservations.reservations.forEach(reservation=>{const row=el("li","admin-row reservation-admin-row"),main=el("div","admin-row-main");main.append(el("strong","",`${reservation.title} · ${reservation.module||t("admin.dynamic.moduleFallback")}`),el("span","",`@${reservation.collaboratorLogin||reservation.collaboratorName} · ${reservation.agentName} · ${i18n.complexity(reservation.complexity)}`),el("span","",`${t("admin.dynamic.started")} ${dateTime(reservation.leaseStartedAt)} · ${t("admin.dynamic.expires")} ${dateTime(reservation.leaseUntil)} · ${t("admin.dynamic.maximum")} ${dateTime(reservation.leaseMaxUntil)}`));const actions=el("div","admin-actions"),extend=el("button","button button-quiet",t("admin.dynamic.extendMaximum")),release=el("button","button button-danger",t("admin.dynamic.release"));extend.type=release.type="button";extend.addEventListener("click",async()=>{const hours=Number(prompt(t("admin.dynamic.extraHours"),"24"));if(!Number.isInteger(hours)||hours<1||hours>720)return;const reason=prompt(t("admin.dynamic.extendReason"),"")?.trim();if(!reason)return;try{await api(`/api/admin/reservations/${encodeURIComponent(reservation.taskId)}/extend`,{method:"POST",body:JSON.stringify({seconds:hours*3600,reason})});notice(t("admin.dynamic.maximumExtended"));await loadAdmin();}catch(error){notice(error.message);}});release.addEventListener("click",async()=>{const reason=prompt(t("admin.dynamic.releaseReason",{title:reservation.title}),"")?.trim();if(!reason)return;try{await api(`/api/admin/reservations/${encodeURIComponent(reservation.taskId)}/release`,{method:"POST",body:JSON.stringify({reason})});notice(t("admin.dynamic.released"));await loadAdmin();}catch(error){notice(error.message);}});actions.append(extend,release);row.append(main,actions);reservationList.append(row);});reservationMore.hidden=!reservations.nextCursor;reservationMore.onclick=()=>{if(reservations.nextCursor)loadAdminReservations(reservations.nextCursor,true);};
+  const reservationList=$("#admin-reservation-list"),reservationMore=$("#admin-reservations-more");reservationList.replaceChildren();if(!reservations.reservations.length)reservationList.append(el("li","empty-state",t("admin.dynamic.noReservations")));reservations.reservations.forEach(reservation=>{const row=el("li","admin-row reservation-admin-row"),main=el("div","admin-row-main");main.append(el("strong","",`${reservation.title} · ${reservation.module||t("admin.dynamic.moduleFallback")}`),el("span","",`@${reservation.collaboratorLogin||reservation.collaboratorName} · ${reservation.agentName} · ${i18n.complexity(reservation.complexity)}`),el("span","",`${t("admin.dynamic.started")} ${dateTime(reservation.leaseStartedAt)} · ${t("admin.dynamic.expires")} ${dateTime(reservation.leaseUntil)} · ${t("admin.dynamic.maximum")} ${dateTime(reservation.leaseMaxUntil)}`));const actions=el("div","admin-actions"),extend=el("button","button button-quiet",t("admin.dynamic.extendMaximum")),release=el("button","button button-danger",t("admin.dynamic.release"));extend.type=release.type="button";extend.addEventListener("click",async()=>{const values=await askDialog({title:t("admin.dynamic.extendMaximum"),fields:[{name:"hours",label:t("admin.dynamic.extraHours"),type:"number",min:1,max:720,value:"24",required:true,rangeError:t("common.invalidNumber")},{name:"reason",label:t("admin.dynamic.extendReason"),required:true,maxLength:500}],confirmLabel:t("admin.dynamic.extendMaximum")});if(!values)return;const hours=values.hours,reason=values.reason;try{await api(`/api/admin/reservations/${encodeURIComponent(reservation.taskId)}/extend`,{method:"POST",body:JSON.stringify({seconds:hours*3600,reason})});notice(t("admin.dynamic.maximumExtended"));await loadAdmin();}catch(error){notice(error.message);}});release.addEventListener("click",async()=>{const values=await askDialog({title:t("admin.dynamic.release"),body:t("admin.dynamic.releaseReason",{title:reservation.title}),fields:[{name:"reason",label:t("common.reason"),required:true,maxLength:500}],confirmLabel:t("admin.dynamic.release"),danger:true});if(!values)return;const reason=values.reason;try{await api(`/api/admin/reservations/${encodeURIComponent(reservation.taskId)}/release`,{method:"POST",body:JSON.stringify({reason})});notice(t("admin.dynamic.released"));await loadAdmin();}catch(error){notice(error.message);}});actions.append(extend,release);row.append(main,actions);reservationList.append(row);});reservationMore.hidden=!reservations.nextCursor;reservationMore.onclick=()=>{if(reservations.nextCursor)loadAdminReservations(reservations.nextCursor,true);};
   const submissionList = $("#submission-list"); submissionList.replaceChildren();
   if (!submissions.submissions.length) { const empty=el("li","admin-empty-state"),icon=el("span","admin-empty-icon");icon.innerHTML='<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 8v13H3V3h13"/><path d="m16 3 5 5M8 12h8M8 16h8M8 8h3"/></svg>';empty.append(icon);const copy=el("div","","");copy.append(el("strong","",t("admin.dynamic.noPendingTitle")),el("p","",t("admin.dynamic.noPendingDescription")));empty.append(copy);submissionList.append(empty); }
   submissions.submissions.forEach(item => {
@@ -438,7 +483,7 @@ async function loadAdmin() {
    const row = el("li", "admin-row collaborator-admin-row"), identityArea=el("section","collaborator-area collaborator-identity"), identityHead=el("div","collaborator-identity-head"), avatarUrl=safeAvatarUrl(person.avatarUrl);
    if(avatarUrl){const avatar=el("img","collaborator-avatar");avatar.src=avatarUrl;avatar.alt="";avatar.width=36;avatar.height=36;identityHead.append(avatar);}else{const avatar=el("span","collaborator-avatar avatar-fallback",initials(person.name||person.login));avatar.setAttribute("aria-hidden","true");identityHead.append(avatar);}
    const profile=el("a","collaborator-login",`@${person.login}`);setLink(profile,`https://github.com/${encodeURIComponent(person.login)}`,`@${person.login}`);identityHead.append(profile);identityArea.append(el("h4","",t("admin.dynamic.identityHistory")),identityHead,el("p","collaborator-stats",t("admin.dynamic.integratedContributions",{count:count(person.integratedCount),reviews:count(person.reviewCount)})));
-   const accountArea=el("section","collaborator-area collaborator-account-area"),suspended=Boolean(person.suspendedAt),suspend=el("button",`button ${suspended?"button-quiet":"button-danger"}`,suspended?t("admin.dynamic.reactivate"):t("admin.dynamic.suspend"));suspend.type="button";suspend.addEventListener("click",()=>{if(suspended&&!confirm(t("admin.dynamic.reactivateConfirm",{login:person.login})))return;if(!suspended&&!confirm(t("admin.dynamic.suspendConfirm",{login:person.login})))return;updatePerson(person,{suspended:!suspended});});accountArea.append(el("h4","",t("admin.dynamic.accountStatus")),el("p","collaborator-state",t("admin.dynamic.accountState",{state:suspended?t("admin.dynamic.suspended"):t("admin.dynamic.active")})),el("p","field-help",t("admin.dynamic.suspendHelp")),suspend);
+   const accountArea=el("section","collaborator-area collaborator-account-area"),suspended=Boolean(person.suspendedAt),suspend=el("button",`button ${suspended?"button-quiet":"button-danger"}`,suspended?t("admin.dynamic.reactivate"):t("admin.dynamic.suspend"));suspend.type="button";suspend.addEventListener("click",async()=>{if(suspended&&!(await confirmDialog({title:t("admin.dynamic.reactivateConfirm",{login:person.login}),confirmLabel:t("admin.dynamic.reactivate")})))return;if(!suspended&&!(await confirmDialog({title:t("admin.dynamic.suspendConfirm",{login:person.login}),confirmLabel:t("admin.dynamic.suspend"),danger:true})))return;updatePerson(person,{suspended:!suspended});});accountArea.append(el("h4","",t("admin.dynamic.accountStatus")),el("p","collaborator-state",t("admin.dynamic.accountState",{state:suspended?t("admin.dynamic.suspended"):t("admin.dynamic.active")})),el("p","field-help",t("admin.dynamic.suspendHelp")),suspend);
    const recognitionArea=el("section","collaborator-area collaborator-recognitions"),awards=el("div","admin-awards"); (person.recognitions || []).forEach(award => awards.append(el("span", "award-chip", t(AWARDS[award.code] || "award.other"))));
    const form = document.createElement("form"); form.className = "recognition-form";
    const existing = new Set((person.recognitions || []).map(award => award.code)), available = Object.entries(AWARDS).filter(([code]) => !existing.has(code));
@@ -447,7 +492,7 @@ async function loadAdmin() {
     const recognitionLabel=el("label","",t("admin.recognition")),select = document.createElement("select"); select.name = "code"; select.setAttribute("aria-label", t("admin.recognitionFor",{name:person.login})); available.forEach(([code, label]) => select.add(ui.option(t(label), code)));recognitionLabel.append(select);
     const reasonLabel=el("label","",t("admin.dynamic.reason")),rationale = document.createElement("input"); rationale.name = "rationale"; rationale.maxLength = 2000; rationale.required = true; rationale.placeholder=t("admin.dynamic.reasonPlaceholder"); reasonLabel.append(rationale);
     const grant = el("button", "button", t("admin.dynamic.award")); grant.type = "submit";grant.disabled=true;rationale.addEventListener("input",()=>{grant.disabled=!rationale.value.trim();}); form.append(recognitionLabel, reasonLabel, grant);
-    form.addEventListener("submit", async event => { event.preventDefault(); const values = new FormData(form), reason=String(values.get("rationale")||"").trim();if(!reason||!confirm(t("admin.dynamic.awardConfirm",{recognition:select.selectedOptions[0]?.textContent||t("admin.dynamic.award"),login:person.login})))return;grant.disabled=true;try { await api(`/api/admin/collaborators/${encodeURIComponent(person.id)}/recognitions`, { method: "POST", body: JSON.stringify({ code: values.get("code"), rationale: reason }) }); notice(t("admin.dynamic.recognitionRecorded")); await loadAdmin(); await refreshDashboard(true); } catch (error) { notice(error.message); grant.disabled = false; } });
+    form.addEventListener("submit", async event => { event.preventDefault(); const values = new FormData(form), reason=String(values.get("rationale")||"").trim();if(!reason||!(await confirmDialog({title:t("admin.dynamic.awardConfirm",{recognition:select.selectedOptions[0]?.textContent||t("admin.dynamic.award"),login:person.login}),confirmLabel:t("admin.dynamic.award")})))return;grant.disabled=true;try { await api(`/api/admin/collaborators/${encodeURIComponent(person.id)}/recognitions`, { method: "POST", body: JSON.stringify({ code: values.get("code"), rationale: reason }) }); notice(t("admin.dynamic.recognitionRecorded")); await loadAdmin(); await refreshDashboard(true); } catch (error) { notice(error.message); grant.disabled = false; } });
    } else form.append(el("span", "quiet-label", t("admin.dynamic.allRecognitions")));
    recognitionArea.append(form);const privacyButton=el("button","button button-quiet",t("privacy.openWorkflow"));privacyButton.type="button";privacyButton.addEventListener("click",()=>openPrivacyWorkflow(person));accountArea.append(el("p","field-help",t("privacy.workflowSummary")),privacyButton);row.append(identityArea,accountArea,recognitionArea);people.append(row);
   });
@@ -476,7 +521,7 @@ function openPrivacyWorkflow(person) {
  categorySelect.addEventListener("change",()=>{offsetInput.value="0";invalidateDisplayedInventory();});offsetInput.addEventListener("input",invalidateDisplayedInventory);
  inventory.addEventListener("click",async()=>{const requestedScope=selectedScope();try{const report=await api(url("inventory",requestedScope));currentPlan=null;apply.disabled=true;for(const category of report.coverage.requiredCategories||[])if(![...categorySelect.options].some(option=>option.value===category))categorySelect.add(ui.option(category,category));displayedInventoryScope=requestedScope;output.textContent=JSON.stringify(report,null,2);status.textContent=report.coverage.inventoryComplete&&report.coverage.contentComplete?t("privacy.inventoryComplete"):t("privacy.inventoryNotice");sync();}catch(error){displayedInventoryScope=null;sync();status.textContent=error.message;}});
  exportButton.addEventListener("click",async()=>{if(!sameScope(displayedInventoryScope,selectedScope()))return;try{const candidate=await api(url("export",displayedInventoryScope));const blob=new Blob([JSON.stringify(candidate,null,2)],{type:"application/json"}),objectUrl=URL.createObjectURL(blob),anchor=document.createElement("a");anchor.href=objectUrl;anchor.download="rustkore-privacy-export-candidate.json";anchor.click();setTimeout(()=>URL.revokeObjectURL(objectUrl),1000);status.textContent=candidate.coverage.complete?t("privacy.exportNotice"):t("privacy.exportPartial");}catch(error){status.textContent=error.message;}});
- close.addEventListener("click",async()=>{if(!confirm(t("privacy.closeConfirm",{login:person.login})))return;close.disabled=true;try{const result=await api(`/api/admin/collaborators/${encodeURIComponent(person.id)}/operational-closure`,{method:"POST",body:JSON.stringify({reason:`Privacy request ${reference.value.trim()}`})});status.textContent=JSON.stringify(result);await loadAdmin();}catch(error){status.textContent=error.message;close.disabled=false;}});
+ close.addEventListener("click",async()=>{if(!(await confirmDialog({title:t("privacy.closeConfirm",{login:person.login}),confirmLabel:t("common.confirm"),danger:true})))return;close.disabled=true;try{const result=await api(`/api/admin/collaborators/${encodeURIComponent(person.id)}/operational-closure`,{method:"POST",body:JSON.stringify({reason:`Privacy request ${reference.value.trim()}`})});status.textContent=JSON.stringify(result);await loadAdmin();}catch(error){status.textContent=error.message;close.disabled=false;}});
  planButton.addEventListener("click",async()=>{try{currentPlan=await api(url("plan"));const {planFingerprint,...reviewPlan}=currentPlan;output.textContent=JSON.stringify({...reviewPlan,approvalCode:`APPLY-${planFingerprint.slice(0,8)}`},null,2);status.textContent=currentPlan.treatmentExecutionEnabled===true?(currentPlan.readyForApproval?t("privacy.planReady"):t("privacy.planBlocked")):t("privacy.treatmentDisabled");apply.disabled=!canAct()||!currentPlan.readyForApproval||currentPlan.treatmentExecutionEnabled!==true;}catch(error){currentPlan=null;status.textContent=error.message;apply.disabled=true;}});
  apply.addEventListener("click",async()=>{if(!currentPlan?.readyForApproval||currentPlan?.treatmentExecutionEnabled!==true)return;const approvedFingerprint=currentPlan.planFingerprint,confirmation=`APPLY-${approvedFingerprint.slice(0,8)}`;if(prompt(t("privacy.applyPrompt",{confirmation}))!==confirmation)return;if(!confirm(t("privacy.applyConfirm")))return;apply.disabled=true;try{const result=await api(url("apply"),{method:"POST",body:JSON.stringify({approved:true,approvedPlanFingerprint:approvedFingerprint,caseReference:reference.value.trim()})}),verification=await api(url("verify"));const operationRecord={caseReference:reference.value.trim(),recordedAt:new Date().toISOString(),operator:account?.githubLogin||"admin",policyVersion:currentPlan.policyVersion,actions:result.categoriesChanged,verificationPassed:verification.valid};output.textContent=JSON.stringify({result,verification,restrictedCaseRecord:operationRecord},null,2);status.textContent=verification.valid?t("privacy.verified"):t("privacy.verifyFailed");currentPlan=null;}catch(error){status.textContent=error.message;apply.disabled=!canAct()||!currentPlan?.readyForApproval||currentPlan?.treatmentExecutionEnabled!==true;}});
  status.setAttribute("role","status");status.setAttribute("aria-live","polite");buttons.append(inventory,exportButton,close,planButton,apply);content.append(referenceLabel,verifiedLabel,pageLabel,el("p","field-help",t("privacy.manualRecordHelp")),buttons,status,output);sync();$("#privacy-title").textContent=t("privacy.adminTitle");dialog.showModal();
@@ -594,7 +639,7 @@ async function refreshDashboard(force = false) {
   $("#last-updated").textContent = t("common.updatedAt", { time: i18n.dateTime(data.lastUpdatedAt || Date.now() / 1000, { hour: "2-digit", minute: "2-digit" }) });
   if (force || next !== lastFingerprint) { lastFingerprint = next; renderDashboard(data); }
   refreshDelay = 60_000;
- } catch (error) { refreshDelay = Math.min(300_000, Math.max(30_000, refreshDelay * 2 + Math.random() * 10_000)); setDashboardDataStatus(Boolean(dashboard)); if (!dashboard) $("#last-updated").textContent = t("admin.dynamic.dataUnavailable"); }
+ } catch (error) { refreshDelay = Math.min(300_000, Math.max(30_000, refreshDelay * 2 + Math.random() * 10_000)); setDashboardDataStatus(Boolean(dashboard)); if (!dashboard) { $("#last-updated").textContent = t("admin.dynamic.dataUnavailable"); markSectionsUnavailable(); } }
  finally { scheduleRefresh(refreshDelay); }
 }
 function scheduleRefresh(delay) { clearTimeout(refreshTimer); if (!document.hidden) refreshTimer = setTimeout(() => refreshDashboard(), delay); }
@@ -706,7 +751,7 @@ $$('[data-copy-target]').forEach(button => button.addEventListener("click", () =
 $("#discord-connect").addEventListener("click", async () => {
  if (discordConnectRequestActive) return;
  const restart = Boolean(account?.discordLinkRecoveryRequired);
- if (restart && !window.confirm(t("account.discordRestartConfirm"))) return;
+ if (restart && !(await confirmDialog({ title: t("account.discordRestartConfirm"), confirmLabel: t("account.discordConnect") }))) return;
  discordConnectRequestActive = true; $("#discord-connect").disabled = true;
  try { const result = await api("/api/me/discord/link", { method: "POST", body: JSON.stringify({ restart }) }); location.assign(result.authorizationUrl); }
  catch (error) { notice(error.message || t("account.discordUnavailable")); await loadSession(); }
@@ -726,7 +771,7 @@ $("#discord-cancel").addEventListener("click", async () => {
  finally { button.disabled = false; }
 });
 $("#discord-disconnect").addEventListener("click", async () => {
- if (!window.confirm(t("account.discordDisconnectConfirm"))) return;
+ if (!(await confirmDialog({ title: t("account.discordDisconnectTitle"), body: t("account.discordDisconnectConfirm"), confirmLabel: t("account.discordDisconnect"), danger: true }))) return;
  try { await api("/api/me/discord/unlink", { method: "POST", body: JSON.stringify({ confirm: true }) }); notice(t("account.discordUnlinkedSuccess")); await loadSession(); }
  catch (error) { notice(error.message); }
 });
@@ -762,8 +807,17 @@ async function boot() {
  $$('[data-copy-mcp-endpoint]').forEach(button => { button.dataset.copy = mcpEndpoint; });
  if (["localhost", "127.0.0.1"].includes(location.hostname)) $("#local-data-banner").hidden = false;
  try { const data = await api("/api/dashboard"); lastFingerprint = fingerprint(data); clearDashboardDataStatus(); renderDashboard(data); }
- catch (error) { $("#project-map-groups").replaceChildren(el("p", "error-state", t("overview.dashboardLoadFailed"))); $("#last-updated").textContent = t("admin.dynamic.dataUnavailable"); setDashboardDataStatus(false); }
+ catch (error) { markSectionsUnavailable(); $("#last-updated").textContent = t("admin.dynamic.dataUnavailable"); setDashboardDataStatus(false); }
  try { await loadSession(); } catch (error) { notice(error.message); }
  handleLocation(); scheduleRefresh(refreshDelay);
 }
 boot();
+
+(function setupMobileNavigation() {
+ const toggle = $(".nav-toggle"), siteNav = $("#site-nav");
+ if (!toggle || !siteNav) return;
+ const setOpen = open => { siteNav.classList.toggle("is-open", open); toggle.setAttribute("aria-expanded", String(open)); };
+ toggle.addEventListener("click", () => setOpen(!siteNav.classList.contains("is-open")));
+ siteNav.addEventListener("click", event => { if (event.target.closest("a")) setOpen(false); });
+ document.addEventListener("keydown", event => { if (event.key === "Escape" && siteNav.classList.contains("is-open")) { setOpen(false); toggle.focus(); } });
+})();
