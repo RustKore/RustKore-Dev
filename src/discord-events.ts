@@ -152,8 +152,8 @@ function legacyStarterContent(entityId: string, sourceActivityId: string) {
 function isLegacyTopic(thread: ForumThread, message: ForumMessage, entityId: string, sourceActivityId: string) {
 	return Boolean(thread.name?.includes(legacyMarkerFor(entityId,sourceActivityId)) || message.content === legacyStarterContent(entityId,sourceActivityId));
 }
-function topicHasTaskMarker(thread: ForumThread, row: Pick<ClaimedEvent,"entityId" | "entityType">, sourceActivityId: string, expectedName: string) {
-	return Boolean(thread.name === expectedName || thread.name?.endsWith(`[${markerFor(row)}]`) || thread.name?.includes(legacyMarkerFor(row.entityId,sourceActivityId)));
+function topicHasTaskMarker(thread: ForumThread, row: Pick<ClaimedEvent,"entityId" | "entityType">, sourceActivityId: string, expectedNames: ReadonlySet<string>) {
+	return Boolean((thread.name && expectedNames.has(thread.name)) || thread.name?.endsWith(`[${markerFor(row)}]`) || thread.name?.includes(legacyMarkerFor(row.entityId,sourceActivityId)));
 }
 function starterHasTaskMarker(message: ForumMessage, row: Pick<ClaimedEvent,"entityId" | "entityType" | "aggregateRevision">, sourceActivityId: string) {
 	if (hasEntityCorrelation(message,row) || message.embeds?.some((embed) => {
@@ -528,11 +528,11 @@ async function publishLink(db: Database, row: ClaimedEvent, thread: ForumThread,
 	if ((result[1]?.meta.changes ?? 0) !== 1) throw new Error("storage");
 }
 
-async function listAllReconciliationCandidates(client: DiscordClient, row: ClaimedEvent, forumId: string, expectedName: string, botId: string) {
+async function listAllReconciliationCandidates(client: DiscordClient, row: ClaimedEvent, forumId: string, expectedNames: ReadonlySet<string>, botId: string) {
 	const candidates = new Map<string, ForumThread>();
 	const active = await client.get<{ threads?: ForumThread[] }>(`/guilds/${GUILD_ID}/threads/active`);
 	if (!Array.isArray(active.threads)) throw new Error("invalid_response");
-	for (const thread of active.threads) if (thread.parent_id === forumId && thread.owner_id === botId && topicHasTaskMarker(thread,row,row.sourceActivityId,expectedName)) {
+	for (const thread of active.threads) if (thread.parent_id === forumId && thread.owner_id === botId && topicHasTaskMarker(thread,row,row.sourceActivityId,expectedNames)) {
 		if (!validSnowflake(thread.id)) throw new Error("invalid_response");
 		candidates.set(thread.id, thread);
 	}
@@ -543,7 +543,7 @@ async function listAllReconciliationCandidates(client: DiscordClient, row: Claim
 		if (before) query.set("before", before);
 		const archived = await client.get<{ threads?: ForumThread[]; has_more?: boolean }>(`/channels/${forumId}/threads/archived/public?${query.toString()}`);
 		if (!Array.isArray(archived.threads) || typeof archived.has_more !== "boolean") throw new Error("invalid_response");
-		for (const thread of archived.threads) if (thread.parent_id === forumId && thread.owner_id === botId && topicHasTaskMarker(thread,row,row.sourceActivityId,expectedName)) {
+		for (const thread of archived.threads) if (thread.parent_id === forumId && thread.owner_id === botId && topicHasTaskMarker(thread,row,row.sourceActivityId,expectedNames)) {
 			if (!validSnowflake(thread.id)) throw new Error("invalid_response");
 			candidates.set(thread.id, thread);
 		}
@@ -555,8 +555,18 @@ async function listAllReconciliationCandidates(client: DiscordClient, row: Claim
 	return { candidates: [...candidates.values()], complete };
 }
 
-async function reconcileForumTopic(client: DiscordClient, row: ClaimedEvent, forumId: string, botId: string, title: string) {
-	const search = await listAllReconciliationCandidates(client, row, forumId, topicNameFor(row,title),botId);
+async function reconcileForumTopic(db: Database, client: DiscordClient, row: ClaimedEvent, forumId: string, botId: string, title: string) {
+	const expectedNames = new Set([topicNameFor(row,title)]);
+	// The topic name is mutable, but the create event keeps its original public title. Include
+	// that exact historical name so a retry can find a topic created before a lost response.
+	if (row.entityType === "task") {
+		const source = await db.prepare("SELECT json_extract(details_json,'$.title') AS title FROM activity WHERE id=? AND task_id=? AND action='task.created'").bind(row.sourceActivityId,row.entityId).first<{title:string|null}>();
+		if (source?.title) expectedNames.add(topicNameFor(row,source.title));
+	} else if (row.entityType === "decision") {
+		const source = await db.prepare("SELECT json_extract(snapshot_json,'$.title') AS title FROM architecture_history WHERE id=? AND entity_type='decision' AND entity_id=? AND visibility='public'").bind(row.sourceActivityId,row.entityId).first<{title:string|null}>();
+		if (source?.title) expectedNames.add(topicNameFor(row,source.title));
+	}
+	const search = await listAllReconciliationCandidates(client, row, forumId, expectedNames,botId);
 	if (!search.complete || search.candidates.length > MAX_MATCHING_TOPICS) return { state: "blocked" as const, found: false };
 	const matches:Array<{thread:ForumThread;message:ForumMessage}> = [];
 	for (const thread of search.candidates) {
@@ -723,7 +733,7 @@ async function processDecisionEvent(db: Database, env: EventEnv, row: ClaimedEve
 		let link=await db.prepare(`SELECT guild_id AS guildId,channel_id AS channelId,thread_id AS threadId,starter_message_id AS starterMessageId,source_history_id AS sourceActivityId FROM discord_entity_links WHERE entity_type='decision' AND entity_id=? AND destination_key='discussions'`).bind(row.entityId).first<any>();
 		let linkedTopic:{thread:ForumThread;message:ForumMessage}|null=null;
 		if(row.reconcileRequired){
-			const recovered=await reconcileForumTopic(client,row,forumId,botId,snapshot.title);
+			const recovered=await reconcileForumTopic(db,client,row,forumId,botId,snapshot.title);
 			if(recovered.state==="blocked"){await finishFailure(db,row,"blocked","upstream_uncertain",{reconcileRequired:true});return {processed:true,reason:"forum_reconciliation_inconclusive"};}
 			if(recovered.thread.thread_metadata?.locked){await finishFailure(db,row,"blocked","destination_mismatch",{reconcileRequired:true});return {processed:true,reason:"topic_unavailable_or_moderated"};}
 			await publishLink(db,row,recovered.thread,recovered.message,forumId,botId);linkedTopic={thread:recovered.thread,message:recovered.message};row.reconcileRequired=0;
@@ -825,7 +835,7 @@ async function processGitHubEvent(db: Database,env: EventEnv,row: ClaimedEvent,c
 			let link=await db.prepare("SELECT guild_id AS guildId,channel_id AS channelId,thread_id AS threadId,starter_message_id AS starterMessageId,source_github_event_id AS sourceActivityId FROM discord_entity_links WHERE entity_type='issue' AND entity_id=? AND destination_key='issues'").bind(row.entityId).first<any>();
 			let linked:{thread:ForumThread;message:ForumMessage}|null=null;
 			if(row.reconcileRequired===1){
-				const recovered=await reconcileForumTopic(client,row,channelId,botId,snapshot.title);
+				const recovered=await reconcileForumTopic(db,client,row,channelId,botId,snapshot.title);
 				if(recovered.state!=="found"){await finishFailure(db,row,"blocked","upstream_uncertain",{reconcileRequired:true});return {processed:true,reason:"issue_topic_reconciliation_inconclusive"};}
 				await publishLink(db,row,recovered.thread,recovered.message,channelId,botId);linked={thread:recovered.thread,message:recovered.message};row.reconcileRequired=0;
 				link={guildId:GUILD_ID,channelId,threadId:recovered.thread.id,starterMessageId:recovered.message.id,sourceActivityId:row.sourceActivityId};
@@ -918,7 +928,7 @@ export async function processOneDiscordEvent(db: Database, env: EventEnv, usage?
 		let link = await db.prepare(`SELECT guild_id AS guildId,channel_id AS channelId,thread_id AS threadId,starter_message_id AS starterMessageId,source_activity_id AS sourceActivityId
 			FROM discord_entity_links WHERE entity_type='task' AND entity_id=? AND destination_key='tasks'`).bind(row.entityId).first<any>();
 		if (row.reconcileRequired === 1) {
-			const recovered = await reconcileForumTopic(client, row, forumId, botId, snapshot.title);
+			const recovered = await reconcileForumTopic(db, client, row, forumId, botId, snapshot.title);
 			if (recovered.state === "blocked") {
 				await finishFailure(db, row, "blocked", "upstream_uncertain", { reconcileRequired: true });
 				return { processed: true, reason: "forum_reconciliation_inconclusive" };

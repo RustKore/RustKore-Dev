@@ -5502,9 +5502,23 @@ describe("Discord transactional task outbox", () => {
 		expect((await db.prepare("SELECT status,reconcile_required AS reconcileRequired FROM discord_event_outbox WHERE entity_id=?").bind(created.body.id).first<any>()).reconcileRequired).toBe(1);
 		await db.prepare("UPDATE discord_event_outbox SET next_attempt_at=unixepoch()-1 WHERE entity_id=?").bind(created.body.id).run();
 		const existing = forumThread(created.body.id, event.sourceActivityId, threadId,{name:acceptedBody.name});
-		const recoveredApi = baseDiscordApi({ activeThreads: [existing], onMessageRead: async (_request, id) => response({id,channel_id:id,author:{id:botId},content:acceptedBody.message.content,embeds:acceptedBody.message.embeds,components:acceptedBody.message.components}) }, event);
+		await db.prepare("UPDATE tasks SET title='Edited while Discord create response was lost' WHERE id=?").bind(created.body.id).run();
+		expect((await db.prepare("SELECT title FROM tasks WHERE id=?").bind(created.body.id).first<any>()).title).toBe("Edited while Discord create response was lost");
+		const editEvent=crypto.randomUUID(),taskAuthor=(await db.prepare("SELECT created_by AS id FROM tasks WHERE id=?").bind(created.body.id).first<any>()).id;await db.prepare("INSERT INTO activity(id,task_id,actor_id,action,details_json,created_at) VALUES(?,?,?, 'task.updated','{\"fields\":[\"title\"]}',unixepoch())").bind(editEvent,created.body.id,taskAuthor).run();
+		await taskEventOutboxStatement(db,created.body.id,editEvent).run();
+		let recoveredThread=existing,recoveredStarter:any={id:threadId,channel_id:threadId,author:{id:botId},content:acceptedBody.message.content,embeds:acceptedBody.message.embeds,components:acceptedBody.message.components},topicPatch:any;
+		const recoveredApi = baseDiscordApi({ activeThreads: [existing], extra: async(request,url)=>{
+			if(url.pathname===`/api/v10/channels/${threadId}`&&request.method==="GET")return response(recoveredThread);
+			if(url.pathname===`/api/v10/channels/${threadId}`&&request.method==="PATCH"){topicPatch=await request.json<any>();recoveredThread={...recoveredThread,...topicPatch};return response(recoveredThread);}
+			if(url.pathname===`/api/v10/channels/${threadId}/messages/${threadId}`&&request.method==="PATCH"){recoveredStarter={...recoveredStarter,...await request.json<any>()};return response(recoveredStarter);}
+			return null;
+		}, onMessageRead: async () => response(recoveredStarter) }, event);
 		const result = await run({ discord_api: recoveredApi }, created.body.id);
 		expect(result).toMatchObject({ reason: "published" }); expect(creates).toBe(1);
+		expect(topicPatch.name).toBe("Edited while Discord create response was lost");
+		expect((await db.prepare("SELECT COUNT(*) AS count FROM discord_entity_links WHERE entity_id=?").bind(created.body.id).first<any>()).count).toBe(1);
+		expect((await run({ discord_api: recoveredApi }, created.body.id)).reason).toBe("published");
+		expect(recoveredStarter.embeds[0].title).toBe("Edited while Discord create response was lost");
 		const recoveredButton=acceptedBody.message.components[0].components[0],correlation=new URL(recoveredButton.url);
 		expect(recoveredButton.style).toBe(5);expect(recoveredButton.custom_id).toBeUndefined();expect(correlation.searchParams.get("rk_entity")).toBe(created.body.id);expect(correlation.searchParams.get("rk_revision")).toBe("1");expect(correlation.searchParams.get("rk_source")).toBe(event.sourceActivityId);
 		expect((await db.prepare("SELECT thread_id AS threadId FROM discord_entity_links WHERE entity_id=?").bind(created.body.id).first<any>()).threadId).toBe(threadId);
