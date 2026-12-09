@@ -122,7 +122,7 @@ details:not(.account-menu)[open] > summary::before {
 .nav-toggle { display: none; min-height: 40px; padding: 0 12px; border: 1px solid var(--line-strong); border-radius: var(--radius); background: transparent; color: var(--text); font: inherit; font-size: 13px; cursor: pointer; }
 @media (max-width: 760px) {
   .nav-toggle { display: inline-flex; align-items: center; order: 2; }
-  .site-header nav { display: none; }
-  .site-header nav.is-open { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0; order: 3; width: 100%; overflow: visible; margin: 0; padding: 6px 0 10px; border-top: 1px solid var(--line); }
-  .site-header nav.is-open a { min-height: 44px; }
+  .has-nav-toggle .site-header nav { display: none; }
+  .has-nav-toggle .site-header nav.is-open { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0; order: 3; width: 100%; overflow: visible; margin: 0; padding: 6px 0 10px; border-top: 1px solid var(--line); }
+  .has-nav-toggle .site-header nav.is-open a { min-height: 44px; }
 }
