@@ -1848,7 +1848,12 @@ async function dashboardApi(request: Request, env: Env) {
 		}
 	}
 	if (path === "/api/admin/discord/outbox" && request.method === "GET") {
-		try { return json(await inspectDiscordOutbox(db, env.DISCORD_EVENT_DELIVERY_ENABLED === "true", env.DISCORD_TASKS_FORUM_CHANNEL_ID, env.DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID), 200, { "cache-control": "no-store" }); }
+		try { return json(await inspectDiscordOutbox(db, env.DISCORD_EVENT_DELIVERY_ENABLED === "true", {
+			tasks: env.DISCORD_TASKS_FORUM_CHANNEL_ID,
+			discussions: env.DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID,
+			issues: env.DISCORD_ISSUES_FORUM_CHANNEL_ID,
+			releases: env.DISCORD_RELEASES_CHANNEL_ID,
+		}), 200, { "cache-control": "no-store" }); }
 		catch { return json({ error: "Outbox inspection is temporarily unavailable" }, 503, { "cache-control": "no-store", "retry-after": "30" }); }
 	}
 	if (path === "/api/admin/roadmap/catalog" && request.method === "GET") {
