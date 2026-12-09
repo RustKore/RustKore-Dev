@@ -14,9 +14,9 @@ test("Discord OAuth public settings are versioned in Wrangler and the secret is 
 });
 
 test("Discord event delivery is enabled for this activation without exposing bot credentials", () => {
-	assert.match(wranglerConfig, /"DISCORD_EVENT_DELIVERY_ENABLED"\\s*:\\s*"true"/);
+	assert.match(wranglerConfig, /"DISCORD_EVENT_DELIVERY_ENABLED"\s*:\s*"true"/);
 	assert.match(wranglerConfig, /"PRIVACY_TREATMENT_ENABLED"\s*:\s*"false"/);
-	assert.doesNotMatch(wranglerConfig, /"DISCORD_EVENT_DELIVERY_ENABLED"\\s*:\\s*"false"/);
+	assert.doesNotMatch(wranglerConfig, /"DISCORD_EVENT_DELIVERY_ENABLED"\s*:\s*"false"/);
 	assert.doesNotMatch(wranglerConfig, /"DISCORD_BOT_TOKEN"\s*:/);
 	assert.doesNotMatch(wranglerConfig, /"DISCORD_TASKS_FORUM_CHANNEL_ID"\s*:/);
 	assert.doesNotMatch(wranglerConfig, /"DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID"\s*:/);
