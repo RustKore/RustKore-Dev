@@ -4,7 +4,7 @@ test("visitor dashboard, navigation, seeded catalog, search, and view controls",
 	await page.goto("/");
 	await expect(page.getByRole("heading", { level: 1 })).toContainText("Rebuilding OpenKore");
 	await expect.poll(async () => Number(await page.locator("#metric-total").textContent())).toBeGreaterThanOrEqual(2);
-	await expect(page.locator("#account-label")).toHaveText("Public workspace");
+	await expect(page.locator("#account-label")).toHaveText("Guest · Sign in");
 
 	await page.getByRole("link", { name: "Roadmap", exact: true }).click();
 	await expect(page).toHaveURL(/\/roadmap$/);
