@@ -1,12 +1,7 @@
 {
   "key": "welcome",
   "channel": "general",
-  "title": "Welcome to RustKore",
-  "description": "RustKore is an open-source project building a modern automation framework for Ragnarok Online in Rust. People and AI tools work together here, and everyone is welcome to join in.",
-  "fields": [
-    { "name": "Find your way", "value": "<#1578557443049521184> · Community rules\n{{channel:roles}} · Roles and responsibilities\n<#1578604317563162735> · Introductions (optional)\n<#1578604680479641600> · Architecture proposals\n<#1578604747609481287> · Technical discussions\n<#1578604819868946542> · Community questions\n<#1578604882296840242> · Development tasks\n<#1578605271092170822> · Issues and bug reports" },
-    { "name": "Explore the project", "value": "[RustKore on GitHub](https://github.com/RustKore/RustKore) · [Development platform](https://rustkore.dev)" }
-  ],
-  "closing": "You can contribute code, testing, research, documentation, ideas—or simply follow along. No special role or schedule is required. Glad you're here!",
+  "title": "👋 Welcome to RustKore",
+  "description": "RustKore is an open-source project building a modern Ragnarok Online automation framework in Rust. People and AI tools work together here, and everyone is welcome.\n\n**Find your way around**\n<#1578557443049521184> · Community rules\n{{channel:roles}} · Roles and responsibilities\n<#1578604317563162735> · Introductions (optional)\n<#1578604680479641600> · Architecture proposals\n<#1578604747609481287> · Technical discussions\n<#1578604819868946542> · Community questions\n<#1578604882296840242> · Development tasks\n<#1578605271092170822> · Issues and bug reports\n\n**Explore the project**\n[RustKore on GitHub](https://github.com/RustKore/RustKore) · [Development platform](https://rustkore.dev)\n\nContribute code, testing, research, documentation or ideas—or just follow along. No special role or schedule is needed. Glad you're here!",
   "pin": true
 }

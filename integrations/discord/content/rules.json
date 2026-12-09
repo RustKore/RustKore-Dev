@@ -1,18 +1,7 @@
 {
   "key": "rules",
   "channel": "rules",
-  "title": "Community rules",
-  "description": "RustKore is built through voluntary collaboration. Help keep this a welcoming, useful place to work on open-source software together.",
-  "fields": [
-    { "name": "🤝 Be kind", "value": "Treat people with respect. Harassment, discrimination, personal attacks and deliberate disruption are not welcome." },
-    { "name": "🌱 Take part by choice", "value": "Anyone may contribute. There are no activity targets, required assignments or obligation to stay." },
-    { "name": "💬 Keep discussion helpful", "value": "Question ideas and offer alternatives with evidence and technical reasoning. Use the right channel; avoid duplicate topics, spam, unrelated promotion and unnecessary pings." },
-    { "name": "🧪 Share careful work", "value": "Give useful context and reproducible evidence. Be honest about what is unfinished or untested. AI-assisted work is welcome; contributors remain responsible for correctness, security and licensing." },
-    { "name": "🔒 Protect privacy and security", "value": "Keep credentials, personal data and undisclosed vulnerabilities out of public channels. Report sensitive security issues privately to the Core Team." },
-    { "name": "📄 Respect licenses", "value": "Follow software licenses, intellectual-property rights and attribution requirements." },
-    { "name": "✅ Respect project governance", "value": "Everyone can suggest changes and join discussions. Official approvals, repository integration and releases follow the project's review and authorization process." },
-    { "name": "📜 Follow Discord's rules", "value": "All members must follow Discord's Terms of Service and Community Guidelines." }
-  ],
-  "closing": "Build openly. Collaborate freely. Contribute responsibly.",
+  "title": "🤝 Community rules",
+  "description": "RustKore is built by people who choose to contribute. Help keep this a welcoming, useful place to build open-source software together.\n\n**🤝 Be kind**\nTreat everyone with respect. Harassment, discrimination, personal attacks and deliberate disruption have no place here.\n\n**🌱 Take part by choice**\nAnyone can contribute. There are no activity targets, assigned duties or pressure to stay.\n\n**💬 Keep conversations useful**\nQuestion ideas with care and share evidence or technical reasoning. Choose the right channel, avoid duplicate topics and spam, and ping only when needed.\n\n**🧪 Share work honestly**\nInclude useful context and reproducible evidence. Be clear about what is unfinished or untested. AI-assisted work is welcome; contributors remain responsible for correctness, security and licensing.\n\n**🔒 Look after privacy and security**\nKeep credentials, personal data and undisclosed vulnerabilities out of public channels. Bring sensitive security concerns to the Core Team privately.\n\n**📄 Respect licenses**\nFollow software licenses, intellectual-property rights and attribution requirements.\n\n**✅ Respect project governance**\nEveryone can suggest changes and join discussions. Official approvals, integration and releases follow the project’s review and authorization process.\n\n**📜 Follow Discord’s rules**\nAll members must follow Discord’s Terms of Service and Community Guidelines.\n\nBuild openly. Collaborate freely. Contribute responsibly.",
   "pin": true
 }

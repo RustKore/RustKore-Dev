@@ -1,13 +1,7 @@
 {
   "key": "project_status",
   "channel": "project-status",
-  "title": "About RustKore",
-  "description": "RustKore is an open-source effort to build a modern, reliable automation framework for Ragnarok Online in Rust. The work is ongoing and shaped in the open.",
-  "fields": [
-    { "name": "What we care about", "value": "Performance and responsible resource use\nA clear, maintainable architecture\nReliable, extensible automation\nCross-platform support\nOpen development with people and AI tools" },
-    { "name": "Where the work happens", "value": "**RustKore** · The software project and source code.\n**RustKore-DEV** · The task and architecture platform.\n**Discord** · Community conversation and collaboration.\n**GitHub** · Source repositories and code review." },
-    { "name": "Explore", "value": "[Project platform](https://rustkore.dev)\n[Software repository](https://github.com/RustKore/RustKore)\n[Development repository](https://github.com/RustKore/RustKore-Dev)" }
-  ],
-  "closing": "Features, architecture and priorities can change as we learn and build together.",
+  "title": "🦀 About RustKore",
+  "description": "RustKore is an open-source effort to build a modern, reliable Ragnarok Online automation framework in Rust. The work is ongoing and shaped in the open.\n\n**What guides us**\n⚡ Performance and responsible resource use\n🧱 Clear, maintainable architecture\n🛠️ Reliable, extensible automation\n🌍 Cross-platform support\n🤝 Open collaboration between people and AI tools\n\n**Where to find the work**\n[RustKore software](https://github.com/RustKore/RustKore) · [Development platform](https://rustkore.dev) · [RustKore-DEV source](https://github.com/RustKore/RustKore-Dev)\n\nFeatures, architecture and priorities can change as we learn and build together.",
   "pin": true
 }

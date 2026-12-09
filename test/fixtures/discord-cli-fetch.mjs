@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
+import { createHash } from "node:crypto";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const discord = join(root, "integrations/discord");
@@ -21,12 +22,18 @@ for (const publication of publications) {
 	if (!entry?.messageId) continue;
 	const resolve = (text) => text.replace(/\{\{channel:([a-z-]+)\}\}/g, (_match, name) => config.channels[name]?.id ? `<#${config.channels[name].id}>` : `#${name}`);
 	const description = [publication.description, publication.closing].filter(Boolean).map(resolve).join("\n\n");
+	const labels={rules:"Community Rules",community_roles:"Community Roles",welcome:"Welcome",introductions:"Introductions",project_status:"About RustKore",announcements:"Community Updates"};
+	const embed = {title:publication.title,...(description?{description}:{}),color:0xc67446,...(publication.fields?.length?{fields:publication.fields.map((field)=>({name:resolve(field.name),value:resolve(field.value),inline:false}))}:{}),footer:{text:`RustKore · ${labels[publication.key]}`}};
+	const stableJson = (value) => Array.isArray(value) ? `[${value.map(stableJson).join(",")}]` : value && typeof value === "object" ? `{${Object.entries(value).sort(([a],[b]) => a.localeCompare(b)).map(([key, child]) => `${JSON.stringify(key)}:${stableJson(child)}`).join(",")}}` : JSON.stringify(value);
+	const revision=createHash("sha256").update(stableJson(embed)).digest("hex"),correlation=new URL(`https://discord.com/channels/${config.guildId}/${entry.channelId}`);
+	correlation.searchParams.set("rk_ref","official");correlation.searchParams.set("rk_publication",publication.key);correlation.searchParams.set("rk_revision",revision);
 	const message = {
 		id: entry.messageId,
 		channel_id: entry.channelId,
 		author: { id: botId, username: "RustKore", bot: true },
 		content: resolve(publication.content ?? ""),
-		embeds: [{ type: "rich", title: publication.title, ...(description ? { description } : {}), color: 0xc67446, ...(publication.fields?.length ? { fields: publication.fields.map((field) => ({ name: resolve(field.name), value: resolve(field.value), inline: false })) } : {}), footer: { text: `rk:official:${publication.key}` } }],
+		embeds: [embed],
+		components:[{type:1,components:[{type:2,style:5,label:"Open in Discord ↗",url:correlation.toString()}]}],
 		pinned: publication.pin,
 	};
 	messages.set(entry.messageId, message);

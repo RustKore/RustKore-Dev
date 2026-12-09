@@ -1,8 +1,8 @@
 {
   "key": "community_roles",
   "channel": "roles",
-  "title": "How roles work here",
-  "content": "<@&1578558167413952512> — Project governance, infrastructure, security and official releases.\n<@&1578565739718385724> — Trusted contributors who review technical work, integrate code and help maintain project quality.\n<@&1578563782462931105> — Recognition for meaningful contributions; this role adds no authority or ongoing responsibility.\n**Everyone is welcome** to join conversations, share ideas, learn or contribute at your own pace. No special role is needed.",
-  "description": "Roles reflect trust, responsibility or recognition—not jobs or requirements for taking part. All contributions are voluntary.",
+  "title": "🧭 Community roles",
+  "content": "<@&1578558167413952512>\nCore Team stewards project direction, infrastructure, security and official releases.\n\n<@&1578565739718385724>\nMaintainers review technical work, integrate contributions and help care for project quality.\n\n<@&1578563782462931105>\nContributors are recognized for meaningful contributions. The role carries no authority or ongoing obligation.",
+  "description": "Roles reflect trust, responsibility or recognition—they are not jobs or entry requirements.\n\n✨ Everyone is welcome to join in, ask questions, share ideas or contribute at their own pace. All participation is voluntary.",
   "pin": true
 }

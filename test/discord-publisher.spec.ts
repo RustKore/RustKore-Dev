@@ -20,6 +20,11 @@ function response(body: unknown, status = 200, headers: Record<string, string> =
 	return new Response(status === 204 ? null : JSON.stringify(body), { status, headers: { "content-type": "application/json", ...headers } });
 }
 
+function moveCorrelationToChannel(message: any, guildId: string, channelId: string) {
+	const button=message.components?.[0]?.components?.[0];
+	if(button?.url){const url=new URL(button.url);url.pathname=`/channels/${guildId}/${channelId}`;button.url=url.toString();}
+}
+
 async function setup() {
 	const registryDir = await mkdtemp(join(tmpdir(), "rustkore-discord-test-"));
 	registryDirs.push(registryDir);
@@ -55,7 +60,7 @@ async function setup() {
 		}
 		if (method === "POST" && historyMatch) {
 			const id = String(nextId++ + 1_000_000_000_000_000_000n);
-			const message = { id, channel_id: historyMatch[1], author: { id: BOT_ID, bot: true }, content: String(body!.content ?? ""), embeds: body!.embeds, pinned: false, webhook_id: undefined };
+			const message = { id, channel_id: historyMatch[1], author: { id: BOT_ID, bot: true }, content: String(body!.content ?? ""), embeds: body!.embeds, components: body!.components, pinned: false, webhook_id: undefined };
 			messages.set(id, message);
 			return response(message, 200);
 		}
@@ -64,6 +69,7 @@ async function setup() {
 			if (!message) return response({}, 404);
 			message.content = String(body!.content ?? "");
 			message.embeds = body!.embeds as Record<string, unknown>[];
+			message.components = body!.components as Record<string, unknown>[];
 			return response(message);
 		}
 		const pinMatch = path.match(/^\/channels\/(\d+)\/messages\/pins\/(\d+)$/);
@@ -87,12 +93,20 @@ describe("institutional content", () => {
 		expect(config.guildId).toBe("1578496950393639105");
 		expect(validateContent(content, config)).toEqual([]);
 		expect(renderEmbed(content[0]).color).toBe(BRAND_COLOR);
-		expect(renderEmbed(content[0]).footer.text).toBe(markerFor("rules"));
-		expect((renderEmbed(content[2], config.channels).fields?.[0].value ?? "")).toContain("<#1571111111111111111> · Roles and responsibilities");
+		expect(renderEmbed(content[0]).footer.text).toBe("RustKore · Community Rules");
+		expect(renderEmbed(content[2], config.channels).description).toContain("<#1571111111111111111> · Roles and responsibilities");
+		expect(renderEmbed(content[0]).title).toMatch(/^🤝 /);
+		expect(renderEmbed(content[0]).description).toContain("**🤝 Be kind**");
+		expect(renderEmbed(content[0]).color).toBe(0xc67446);
+		expect(content.every((publication) => !renderEmbed(publication, config.channels).footer.text.includes("rk:") && renderEmbed(publication, config.channels).footer.text.startsWith("RustKore · "))).toBe(true);
 		expect(content[1].content).toContain("<@&1578558167413952512>");
 		expect(content[1].content).toContain("<@&1578565739718385724>");
 		expect(content[1].content).toContain("<@&1578563782462931105>");
 		expect(renderEmbed(content[1], config.channels).fields).toBeUndefined();
+		expect(content[1].content).toContain("<@&1578558167413952512>\nCore Team");
+		expect(content[1].content).toContain("\n\n<@&1578565739718385724>\nMaintainers");
+		expect(renderEmbed(content[1]).description).toContain("Everyone is welcome");
+		expect(renderEmbed(content[2], config.channels).description).toContain("https://github.com/RustKore/RustKore");
 		expect(validateContent(content.map((entry) => entry.key === "community_roles" ? { ...entry, content: entry.content?.replace("1578563782463952512", "1578560000000000000") } : entry), config)).toEqual([]);
 		expect(validateContent(content.map((entry) => entry.key === "community_roles" ? { ...entry, content: entry.content?.replace("1578558167413952512", "1578560000000000000") } : entry), config).join(" ")).toContain("approved role references");
 	});
@@ -236,6 +250,15 @@ describe("publisher operations", () => {
 		const rolePost = env.calls.find((entry) => entry.method === "POST" && entry.path.endsWith(`/channels/${env.config.channels.roles.id}/messages`));
 		expect(rolePost?.body?.content).toContain("<@&1578558167413952512>");
 		expect(rolePost?.body?.allowed_mentions).toEqual({ parse: [] });
+		const rulesPost = env.calls.find((entry) => entry.method === "POST" && entry.path.endsWith(`/channels/${env.config.channels.rules.id}/messages`));
+		const linkButton = (rulesPost?.body?.components as Array<{ components: Array<{ type: number; style: number; url?: string; custom_id?: string }> }>)[0]?.components[0];
+		expect(linkButton).toMatchObject({ type: 2, style: 5 });
+		expect(linkButton?.custom_id).toBeUndefined();
+		const correlation = new URL(linkButton!.url!);
+		expect(correlation.origin + correlation.pathname).toBe(`https://discord.com/channels/${env.config.guildId}/${env.config.channels.rules.id}`);
+		expect(correlation.searchParams.get("rk_publication")).toBe("rules");
+		expect(correlation.searchParams.get("rk_revision")).toMatch(/^[a-f0-9]{64}$/);
+		expect([...env.messages.values()].every((message) => message.embeds?.[0]?.footer && !String((message.embeds[0].footer as { text: string }).text).includes("rk:"))).toBe(true);
 		const registry = JSON.parse(await readFile(env.registryPath, "utf8"));
 		expect(Object.keys(registry.entries)).toHaveLength(6);
 		expect(Object.values(registry.entries).every((entry: { status: string; messageId: string; botId: string }) => entry.status === "published" && typeof entry.messageId === "string" && entry.botId === BOT_ID)).toBe(true);
@@ -252,6 +275,7 @@ describe("publisher operations", () => {
 		const registry = JSON.parse(await readFile(env.registryPath, "utf8"));
 		const rolesMessage = env.messages.get(registry.entries.community_roles.messageId)!;
 		rolesMessage.channel_id = env.config.channels.rules.id;
+		moveCorrelationToChannel(rolesMessage,env.config.guildId,env.config.channels.rules.id);
 		rolesMessage.content = ""; // The registered pre-transfer message is embed-only.
 		registry.entries.community_roles.channelId = env.config.channels.rules.id;
 		await writeFile(env.registryPath, `${JSON.stringify(registry)}\n`);
@@ -275,6 +299,7 @@ describe("publisher operations", () => {
 		const registry = JSON.parse(await readFile(env.registryPath, "utf8"));
 		const oldMessage = env.messages.get(registry.entries.community_roles.messageId)!;
 		oldMessage.channel_id = env.config.channels.rules.id;
+		moveCorrelationToChannel(oldMessage,env.config.guildId,env.config.channels.rules.id);
 		oldMessage.content = "";
 		registry.entries.community_roles.channelId = env.config.channels.rules.id;
 		await writeFile(env.registryPath, `${JSON.stringify(registry)}\n`);
@@ -289,7 +314,7 @@ describe("publisher operations", () => {
 			return result;
 		};
 		await expect(transferCommunityRoles({ confirm: true, fetcher: acceptThenLoseResponse, registryPath: env.registryPath })).rejects.toBeInstanceOf(DiscordRequestUncertainError);
-		const candidate = [...env.messages.values()].find((message) => message.channel_id === env.config.channels.roles.id && !message.pinned && message.embeds?.some((embed) => (embed.footer as { text?: string })?.text === markerFor("community_roles")))!;
+		const candidate = [...env.messages.values()].find((message) => message.channel_id === env.config.channels.roles.id && !message.pinned && message.embeds?.some((embed) => (embed.footer as { text?: string })?.text === "RustKore · Community Roles"))!;
 		expect(candidate).toBeDefined();
 		const postCount = env.calls.filter((call) => call.method === "POST" && call.path.endsWith(`/channels/${env.config.channels.roles.id}/messages`)).length;
 		const resumed = await transferCommunityRoles({ confirm: true, fetcher: env.fetcher, registryPath: env.registryPath });
@@ -307,6 +332,7 @@ describe("publisher operations", () => {
 		const entry = registry.entries.community_roles;
 		const original = env.messages.get(entry.messageId)!;
 		original.channel_id = env.config.channels.rules.id;
+		moveCorrelationToChannel(original,env.config.guildId,env.config.channels.rules.id);
 		entry.channelId = env.config.channels.rules.id;
 		await writeFile(env.registryPath, `${JSON.stringify(registry)}\n`);
 		env.messages.delete(entry.messageId);
@@ -319,6 +345,7 @@ describe("publisher operations", () => {
 		const registry = JSON.parse(await readFile(env.registryPath, "utf8"));
 		const entry = registry.entries.community_roles, original = env.messages.get(entry.messageId)!;
 		original.channel_id = env.config.channels.rules.id;
+		moveCorrelationToChannel(original,env.config.guildId,env.config.channels.rules.id);
 		entry.channelId = env.config.channels.rules.id;
 		(original.embeds as Array<{ title: string }>)[0].title = "Manually altered";
 		await writeFile(env.registryPath, `${JSON.stringify(registry)}\n`);
@@ -459,6 +486,20 @@ describe("publisher operations", () => {
 		} finally { publication.title = originalTitle; }
 	});
 
+	it("recovers a previously published layout and edits the same message with its stable marker", async () => {
+		const env = await setup();
+		await apply({ confirm: true, key: "rules", fetcher: env.fetcher, registryPath: env.registryPath });
+		const registry = JSON.parse(await readFile(env.registryPath, "utf8")), id = registry.entries.rules.messageId as string;
+		env.messages.get(id)!.embeds = [{ title: "Community rules", description: "The previously published institutional layout.", color: BRAND_COLOR, footer: { text: markerFor("rules") } }];
+		const plan = await runReadOnly("plan", { fetcher: env.fetcher, registryPath: env.registryPath });
+		expect(plan.find((row) => row.key === "rules")?.action).toBe("UPDATE");
+		const result = await apply({ confirm: true, key: "rules", fetcher: env.fetcher, registryPath: env.registryPath });
+		expect(result[0].action).toBe("UPDATE");
+		expect(JSON.parse(await readFile(env.registryPath, "utf8")).entries.rules.messageId).toBe(id);
+		expect(env.messages.size).toBe(1);
+		expect(env.messages.get(id)?.embeds?.[0]).toMatchObject({ title: "🤝 Community rules", footer: { text: "RustKore · Community Rules" }, color: BRAND_COLOR });
+	});
+
 	it("blocks swapped registry IDs between publications in different channels", async () => {
 		const env = await setup();
 		await apply({ confirm: true, key: "rules", fetcher: env.fetcher, registryPath: env.registryPath });
@@ -552,7 +593,7 @@ describe("publisher operations", () => {
 		expect(env.calls.some((call) => ["POST", "PATCH", "PUT"].includes(call.method))).toBe(false);
 	});
 
-	it("reconciles a lost POST response from its stable footer marker without making another POST", async () => {
+	it("reconciles a lost POST response from the persisted Link Button URL without making another POST", async () => {
 		const env = await setup();
 		let loseFirstCreate = true;
 		const uncertainFetcher: typeof fetch = async (input, init) => {

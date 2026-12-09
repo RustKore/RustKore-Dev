@@ -1,12 +1,7 @@
 {
   "key": "announcements",
   "channel": "announcements",
-  "title": "Build RustKore in the open",
-  "description": "RustKore is an open-source project to build a modern Ragnarok Online automation framework in Rust—and to make room for thoughtful collaboration between people and AI tools.\n\nParticipation is voluntary. You can contribute code, tests, research, documentation or ideas, or simply follow the work. Contributions are considered on their merits through the project's review process.\n\nThe software and its community platform are both still developing. We will share progress as work is ready, and be clear about what is still in progress.",
-  "fields": [
-    { "name": "Join the conversation", "value": "<#1578604747609481287> · Technical discussions\n<#1578604680479641600> · Architecture proposals\n<#1578604882296840242> · Development tasks" },
-    { "name": "Follow along", "value": "[RustKore on GitHub](https://github.com/RustKore/RustKore) · [RustKore-DEV](https://rustkore.dev)" }
-  ],
-  "closing": "Build openly. Collaborate freely. Contribute responsibly.",
+  "title": "📣 Building RustKore in the open",
+  "description": "RustKore is an open-source project building a modern Ragnarok Online automation framework in Rust, with room for thoughtful collaboration between people and AI tools.\n\nParticipation is voluntary. Contribute code, tests, research, documentation or ideas—or just follow the work. Contributions are considered through the project’s review process.\n\n**Follow the work**\n<#1578604747609481287> · Technical discussions\n<#1578604680479641600> · Architecture proposals\n<#1578604882296840242> · Development tasks\n\n[RustKore on GitHub](https://github.com/RustKore/RustKore) · [RustKore-DEV](https://rustkore.dev)\n\nThe software and community platform are still developing. We’ll share progress as it’s ready, and be clear about what’s in progress.\n\nBuild openly. Collaborate freely. Contribute responsibly.",
   "pin": false
 }
