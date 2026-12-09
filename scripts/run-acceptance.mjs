@@ -71,7 +71,7 @@ try {
 		run.durationMs = Date.now() - runStarted;
 		runs.push(run);
 		if (run.migrationsApplied !== migrationCount) failures.push(`run ${index}: D1 migration preflight failed`);
-		if (e2e.exitCode !== 0) failures.push(`run ${index}: rendered browser suite failed (exit ${e2e.exitCode})`);
+		if (e2e.exitCode !== 0) { failures.push(`run ${index}: rendered browser suite failed (exit ${e2e.exitCode})`); await printPlaywrightFailures(join(evidenceDir, "playwright.json")); }
 	}
 } finally {
 	await rm(tmpRoot, { recursive: true, force: true });
@@ -457,3 +457,21 @@ main().catch(error => {
 	console.error(`Acceptance runner failed: ${error.message}`);
 	process.exitCode = 1;
 });
+
+async function printPlaywrightFailures(path) {
+	try {
+		const report = JSON.parse(await readFile(path, "utf8"));
+		const failed = [];
+		const visit = (suite, prefix) => {
+			const title = [prefix, suite.title].filter(Boolean).join(" > ");
+			for (const spec of suite.specs ?? []) for (const test of spec.tests ?? []) for (const result of test.results ?? []) if (!["passed", "skipped"].includes(result.status)) failed.push({ title: [title, spec.title].filter(Boolean).join(" > "), status: result.status, message: sanitizeLog(String(result.error?.message ?? "no error message")).replace(/\u001b\[[0-9;]*m/g, "").slice(0, 1200) });
+			for (const child of suite.suites ?? []) visit(child, title);
+		};
+		for (const suite of report.suites ?? []) visit(suite, "");
+		console.log(`::group::Failing rendered tests (${failed.length})`);
+		for (const item of failed) console.log(`FAILED ${item.title} [${item.status}]\n${item.message}\n`);
+		console.log("::endgroup::");
+	} catch (error) {
+		console.log(`Could not read the Playwright failure report: ${error.message}`);
+	}
+}
