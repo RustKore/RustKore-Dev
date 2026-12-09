@@ -39,6 +39,7 @@ import discordArchitectureDecisionsMigration from "../migrations/0030_discord_ar
 import discordOutboxTypedIntegrityMigration from "../migrations/0031_discord_outbox_typed_integrity.sql?raw";
 import discordGitHubPublicEventsMigration from "../migrations/0032_discord_github_public_events.sql?raw";
 import discordTopicReconciliationNameMigration from "../migrations/0033_discord_topic_reconciliation_name.sql?raw";
+import discordOutboxLinkTooLongMigration from "../migrations/0034_discord_outbox_link_too_long.sql?raw";
 import { hasPublicTranslation, translatePublicContent } from "../public/content-i18n.js";
 import roadmapCatalogFixture from "./fixtures/feature-roadmap-import.json";
 import roadmapMigrationReference from "./fixtures/feature-roadmap-migration-reference.json";
@@ -379,6 +380,9 @@ beforeAll(async () => {
 	await applyD1Migrations(db,[{name:"0033_discord_topic_reconciliation_name.sql",queries:migrationQueries(discordTopicReconciliationNameMigration)}]);
 	expect(await db.prepare("SELECT attempted_topic_name AS attemptedTopicName,source_history_id AS sourceHistoryId,status FROM discord_event_outbox WHERE id=?").bind(migrationDecisionHistory).first<any>()).toEqual({attemptedTopicName:null,sourceHistoryId:migrationDecisionHistory,status:"pending"});
 	expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM discord_event_outbox WHERE entity_type='task' AND entity_id=?").bind(migrationTask).first<any>()).count)).toBe(3);
+	await applyD1Migrations(db,[{name:"0034_discord_outbox_link_too_long.sql",queries:migrationQueries(discordOutboxLinkTooLongMigration)}]);
+	expect(await db.prepare("SELECT source_history_id AS sourceHistoryId,entity_type AS entityType,entity_id AS entityId,status,last_error_code AS lastErrorCode FROM discord_event_outbox WHERE id=?").bind(migrationDecisionHistory).first<any>()).toEqual({sourceHistoryId:migrationDecisionHistory,entityType:"decision",entityId:migrationDecision,status:"pending",lastErrorCode:null});
+	expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM discord_entity_links WHERE entity_id IN (?,?)").bind(migrationTask,migrationDecision).first<any>()).count)).toBe(2);
 	await db.batch([
 		db.prepare("DELETE FROM discord_entity_links WHERE entity_id IN (?,?)").bind(migrationTask,migrationDecision),
 		db.prepare("DELETE FROM discord_event_outbox WHERE entity_id IN (?,?)").bind(migrationTask,migrationDecision),
@@ -4819,6 +4823,45 @@ describe("Discord transactional task outbox", () => {
 		return processOneDiscordEvent(db, { ...runtimeEnv, DISCORD_EVENT_DELIVERY_ENABLED: "true", DISCORD_BOT_TOKEN: "synthetic-bot-secret", DISCORD_APPLICATION_ID: botId, DISCORD_TASKS_FORUM_CHANNEL_ID: forumId, ...envOverride, discord_api: envOverride.discord_api ?? baseDiscordApi({forumId:entity?.entityType==="decision"?String(envOverride.DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID??forumId):forumId}, entity) } as any);
 	}
 
+	it("blocks a release whose correlation link exceeds Discord's URL cap and does not retry it", async () => {
+		const releaseChannel = "1578496955555555557", remoteId = "990001", entityId = `1472554035:${remoteId}`;
+		const eventId = crypto.randomUUID(), ts = Math.floor(Date.now() / 1000), timestamp = new Date(ts * 1000).toISOString();
+		const tagName = "漢".repeat(140), url = `https://github.com/RustKore/RustKore/releases/tag/${encodeURIComponent(tagName)}`;
+		const snapshot = { repository: "RustKore/RustKore", repositoryId: "1472554035", remoteId, tagName, title: "Long URL release", body: "Release fixture for a bounded Link Button URL.", state: "published", labels: [], url, createdAt: timestamp, updatedAt: timestamp, publishedAt: timestamp, prerelease: false, downloads: [] };
+		await db.batch([
+			db.prepare("INSERT INTO discord_github_entities(entity_type,entity_id,repository_id,repository_name,remote_id,public_json,content_hash,state,published_at,created_at,updated_at,prerelease,active,revision,observed_at) VALUES('release',?,'1472554035','RustKore/RustKore',?,?,'long-url-fixture','published',?,?,?,0,1,1,?)")
+				.bind(entityId, remoteId, JSON.stringify(snapshot), timestamp, timestamp, timestamp, ts),
+			db.prepare("INSERT INTO discord_github_events(id,entity_type,entity_id,aggregate_revision,operation,notification_required,created_at) VALUES(?,'release',?,1,'published',0,?)").bind(eventId, entityId, ts),
+			db.prepare("INSERT INTO discord_event_outbox(id,source_github_event_id,entity_type,entity_id,github_entity_type,github_entity_id,destination_key,aggregate_revision,status,next_attempt_at,created_at,updated_at) VALUES(?,?,'release',?,'release',?,'releases',1,'pending',?,?,?)")
+				.bind(eventId, eventId, entityId, entityId, ts, ts, ts),
+		]);
+		let discordWrites = 0;
+		const discordApi = { async fetch(request: Request) {
+			const path = new URL(request.url).pathname;
+			if (path === "/api/v10/users/@me") return response({ id: botId, bot: true });
+			if (path === `/api/v10/guilds/${guildId}`) return response({ id: guildId });
+			if (path === `/api/v10/channels/${releaseChannel}`) return response({ id: releaseChannel, guild_id: guildId, type: 5 });
+			if (path === `/api/v10/channels/${releaseChannel}/permissions/member/${botId}`) return response({ permissions });
+			if (path === `/api/v10/channels/${releaseChannel}/messages` && request.method === "POST") discordWrites++;
+			return response({ error: "unexpected Discord request" }, 500);
+		} };
+		const githubApi = { async fetch(request: Request) {
+			const path = new URL(request.url).pathname;
+			if (path === "/repos/RustKore/RustKore") return response({ id: 1472554035, full_name: "RustKore/RustKore", private: false });
+			if (path === `/repos/RustKore/RustKore/releases/${remoteId}`) return response({ id: Number(remoteId), draft: false, prerelease: false, published_at: timestamp });
+			return response({}, 404);
+		} };
+		const env = { ...runtimeEnv, GITHUB_API_TOKEN: "fixture-read-token", github_api: githubApi, DISCORD_RELEASES_CHANNEL_ID: releaseChannel, discord_api: discordApi };
+		expect(new URL(url).toString().length).toBeGreaterThan(512);
+		expect(await run(env, entityId)).toEqual({ processed: true, reason: "link_too_long" });
+		expect(await db.prepare("SELECT status,attempts,last_error_code AS code,lease_token AS lease FROM discord_event_outbox WHERE id=?").bind(eventId).first<any>())
+			.toEqual({ status: "blocked", attempts: 1, code: "link_too_long", lease: null });
+		expect(discordWrites).toBe(0);
+		expect(await run(env, entityId)).toEqual({ processed: false, reason: "empty" });
+		expect(await db.prepare("SELECT status,attempts,last_error_code AS code FROM discord_event_outbox WHERE id=?").bind(eventId).first<any>())
+			.toEqual({ status: "blocked", attempts: 1, code: "link_too_long" });
+	});
+
 	it("atomically enqueues only committed task-created events and stays disabled by default", async () => {
 		const disabled = await createTask(false, `Outbox disabled ${crypto.randomUUID()}`);
 		expect(disabled.response.status).toBe(201);
@@ -5823,6 +5866,9 @@ describe("Discord transactional task outbox", () => {
 		expect(deliveries.every((result) => result.reason === "published")).toBe(true);
 		expect(forumCreates).toBe(3); expect(releaseCreates).toBe(0); expect(releaseReconcileReads).toBe(2); expect(issueNotificationReads).toBe(1);
 		expect(posted.some((payload) => JSON.stringify(payload).includes("@everyone"))).toBe(false);
+		const buttonLabels = posted.flatMap((payload) => (payload.message?.components ?? payload.components ?? []).flatMap((row: any) => row.components ?? []).filter((button: any) => button.style === 5).map((button: any) => button.label));
+		expect(buttonLabels.length).toBeGreaterThanOrEqual(3);
+		expect(buttonLabels.every((label: string) => !label.includes("↗"))).toBe(true);
 		expect(posted.find((payload) => payload.message?.content === "-# 🐛 GitHub issue")?.message.embeds[0].description).toContain("⚪ Closed");
 		const issueButton=posted.find((payload)=>payload.message?.content==="-# 🐛 GitHub issue")?.message.components[0].components[0];expect(issueButton.style).toBe(5);expect(issueButton.custom_id).toBeUndefined();expect(correlationField(issueButton.url,"entity")).toBe(issueId);
 		expect(posted.every((payload) => payload.allowed_mentions?.parse?.length === 0 || payload.message?.allowed_mentions?.parse?.length === 0)).toBe(true);

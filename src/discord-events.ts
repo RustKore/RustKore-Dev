@@ -617,7 +617,7 @@ async function upgradeRecoveredTopic(db: Database, client: DiscordClient, row: C
 	if (!hasCurrentSnapshot) {
 		if (!await taskEventIsStillPublic(db,row)) throw new Error("destination_mismatch");
 		await assertLease(db,row);
-		message = await client.patch<ForumMessage>(`/channels/${thread.id}/messages/${message.id}`,{content:label,embeds:[desiredEmbed],components:entityButton(row,taskPageUrl(row.entityId),"snapshot","View task ↗"),allowed_mentions:{parse:[]}});
+		message = await client.patch<ForumMessage>(`/channels/${thread.id}/messages/${message.id}`,{content:label,embeds:[desiredEmbed],components:entityButton(row,taskPageUrl(row.entityId),"snapshot","View task"),allowed_mentions:{parse:[]}});
 		if (message.id !== thread.id || message.channel_id !== thread.id || message.author?.id !== botId
 			|| !hasCorrelation(message,row,"snapshot")) throw new Error("invalid_response");
 	}
@@ -762,7 +762,7 @@ async function processDecisionEvent(db: Database, env: EventEnv, row: ClaimedEve
 			if(prior){await finishFailure(db,row,"blocked","destination_mismatch");return {processed:true,reason:"missing_topic_association"};}
 			if(deadline-performance.now()<MAX_REST_CALL_MS+FINALIZE_RESERVE_MS+250){await finishFailure(db,row,"pending","upstream_uncertain");return {processed:true,reason:"budget_exhausted_before_write"};}
 			if(!await taskEventIsStillPublic(db,row))throw new Error("destination_mismatch");
-			const attemptedTopicName=topicNameFor(row,snapshot.title),label=decisionSnapshotLabel(snapshot),embed=decisionEmbed(snapshot,row),components=entityButton(row,decisionPageUrl(row.entityId),"snapshot","View decision ↗");
+			const attemptedTopicName=topicNameFor(row,snapshot.title),label=decisionSnapshotLabel(snapshot),embed=decisionEmbed(snapshot,row),components=entityButton(row,decisionPageUrl(row.entityId),"snapshot","View decision");
 			await assertLeaseAndMarkPossibleWrite(db,row,attemptedTopicName);creatingTopic=true;
 			const created=await client.post<any>(`/channels/${forum.id}/threads`,{name:attemptedTopicName,auto_archive_duration:1440,message:{content:label,embeds:[embed],components,allowed_mentions:{parse:[]}}});
 			writeMayHaveBeenSent=context.writeMayHaveBeenSent();
@@ -779,7 +779,7 @@ async function processDecisionEvent(db: Database, env: EventEnv, row: ClaimedEve
 		if(starter.id!==link.starterMessageId||starter.channel_id!==link.threadId||starter.author?.id!==botId||!starterHasTaskMarker(starter,row,link.sourceActivityId))throw new Error("destination_mismatch");
 		if(!row.snapshotCompleted){
 			const current=await db.prepare("SELECT processed_revision FROM discord_entity_links WHERE entity_type='decision' AND entity_id=? AND destination_key='discussions'").bind(row.entityId).first<{processed_revision:number}>();
-			if(Number(current?.processed_revision??0)<row.aggregateRevision){if(!await taskEventIsStillPublic(db,row))throw new Error("destination_mismatch");await assertLease(db,row);const label=decisionSnapshotLabel(snapshot),embed=decisionEmbed(snapshot,row);starter=await client.patch<ForumMessage>(`/channels/${link.threadId}/messages/${link.starterMessageId}`,{content:label,embeds:[embed],components:entityButton(row,decisionPageUrl(row.entityId),"snapshot","View decision ↗"),allowed_mentions:{parse:[]}});}
+			if(Number(current?.processed_revision??0)<row.aggregateRevision){if(!await taskEventIsStillPublic(db,row))throw new Error("destination_mismatch");await assertLease(db,row);const label=decisionSnapshotLabel(snapshot),embed=decisionEmbed(snapshot,row);starter=await client.patch<ForumMessage>(`/channels/${link.threadId}/messages/${link.starterMessageId}`,{content:label,embeds:[embed],components:entityButton(row,decisionPageUrl(row.entityId),"snapshot","View decision"),allowed_mentions:{parse:[]}});}
 			await markSnapshotComplete(db,row,forumId,link.threadId,link.starterMessageId);
 		}
 		if(row.notificationRequired&&!row.notificationCompleted){
@@ -787,7 +787,7 @@ async function processDecisionEvent(db: Database, env: EventEnv, row: ClaimedEve
 			if(row.notificationReconcileRequired){const state=await reconcileNotification(client,row,link.threadId,botId,context.requestCount);if(state==="found"){await markNotificationComplete(db,row);send=false;}else{await finishFailure(db,row,"blocked","upstream_uncertain");return {processed:true,reason:"notification_reconciliation_inconclusive"};}}
 			if(send){const history=await db.prepare("SELECT operation FROM architecture_history WHERE id=? AND visibility='public'").bind(row.sourceActivityId).first<{operation:string}>();if(!history)throw new Error("destination_mismatch");
 				if(!await taskEventIsStillPublic(db,row))throw new Error("destination_mismatch");if(!row.notificationReconcileRequired)await markNotificationCheckpoint(db,row);
-				const presentation=decisionNotificationEmbed(row,history.operation,snapshot);const before=context.requestCount();let sent:ForumMessage;try{sent=await client.post<ForumMessage>(`/channels/${link.threadId}/messages`,{content:presentation.content,embeds:[presentation.embed],components:entityButton(row,decisionPageUrl(row.entityId),"event","View decision ↗",history.operation),allowed_mentions:{parse:[]}});}catch(error){if(error instanceof DiscordApiError&&error.status===429){await finishNotificationNotSent(db,row,"rate_limited",error.retryAfterMs);return {processed:true,reason:"rate_limited"};}if(context.requestCount()===before){const code=error instanceof Error&&safeCodes.has(error.message)?error.message:"upstream_uncertain";await finishNotificationNotSent(db,row,code);return {processed:true,reason:code};}throw error;}
+				const presentation=decisionNotificationEmbed(row,history.operation,snapshot);const before=context.requestCount();let sent:ForumMessage;try{sent=await client.post<ForumMessage>(`/channels/${link.threadId}/messages`,{content:presentation.content,embeds:[presentation.embed],components:entityButton(row,decisionPageUrl(row.entityId),"event","View decision",history.operation),allowed_mentions:{parse:[]}});}catch(error){if(error instanceof DiscordApiError&&error.status===429){await finishNotificationNotSent(db,row,"rate_limited",error.retryAfterMs);return {processed:true,reason:"rate_limited"};}if(context.requestCount()===before){const code=error instanceof Error&&safeCodes.has(error.message)?error.message:"upstream_uncertain";await finishNotificationNotSent(db,row,code);return {processed:true,reason:code};}throw error;}
 				if(sent.channel_id!==link.threadId||sent.author?.id!==botId||!hasCorrelation(sent,row,"event",history.operation))throw new Error("invalid_response");await markNotificationComplete(db,row);
 			}
 		}
@@ -862,7 +862,7 @@ async function processGitHubEvent(db: Database,env: EventEnv,row: ClaimedEvent,c
 			if(!link){
 				const prior=await db.prepare("SELECT 1 AS found FROM discord_event_outbox WHERE entity_type='issue' AND entity_id=? AND destination_key='issues' AND aggregate_revision<? AND (status='published' OR snapshot_completed=1 OR reconcile_required=1) LIMIT 1").bind(row.entityId,row.aggregateRevision).first();
 				if(prior){await finishFailure(db,row,"blocked","destination_mismatch");return {processed:true,reason:"issue_topic_missing_no_recreation"};}
-				const attemptedTopicName=topicNameFor(row,snapshot.title),embed=issueEmbed(snapshot,row),components=entityButton(row,snapshot.url,"snapshot","View issue ↗");
+				const attemptedTopicName=topicNameFor(row,snapshot.title),embed=issueEmbed(snapshot,row),components=entityButton(row,snapshot.url,"snapshot","View issue");
 				await assertLeaseAndMarkPossibleWrite(db,row,attemptedTopicName);creating=true;
 				const created=await client.post<any>(`/channels/${channelId}/threads`,{name:attemptedTopicName,auto_archive_duration:1440,message:{content:ISSUE_SNAPSHOT_LABEL,embeds:[embed],components,allowed_mentions:{parse:[]}}});
 				writeMayHaveBeenSent=context.writeMayHaveBeenSent();
@@ -879,12 +879,12 @@ async function processGitHubEvent(db: Database,env: EventEnv,row: ClaimedEvent,c
 			if(starter.id!==link.starterMessageId||starter.channel_id!==link.threadId||starter.author?.id!==botId||!starterHasTaskMarker(starter,row,link.sourceActivityId))throw new Error("destination_mismatch");
 			if(!row.snapshotCompleted){
 				const current=await db.prepare("SELECT processed_revision AS revision FROM discord_entity_links WHERE entity_type='issue' AND entity_id=? AND destination_key='issues'").bind(row.entityId).first<any>();
-				if(Number(current?.revision??0)<row.aggregateRevision){await assertLease(db,row);const embed=issueEmbed(snapshot,row);starter=await client.patch<ForumMessage>(`/channels/${link.threadId}/messages/${link.starterMessageId}`,{content:ISSUE_SNAPSHOT_LABEL,embeds:[embed],components:entityButton(row,snapshot.url,"snapshot","View issue ↗"),allowed_mentions:{parse:[]}});}
+				if(Number(current?.revision??0)<row.aggregateRevision){await assertLease(db,row);const embed=issueEmbed(snapshot,row);starter=await client.patch<ForumMessage>(`/channels/${link.threadId}/messages/${link.starterMessageId}`,{content:ISSUE_SNAPSHOT_LABEL,embeds:[embed],components:entityButton(row,snapshot.url,"snapshot","View issue"),allowed_mentions:{parse:[]}});}
 				await markSnapshotComplete(db,row,channelId,link.threadId,link.starterMessageId);
 			}
 			if(row.notificationRequired&&!row.notificationCompleted){
 				let send=true;if(row.notificationReconcileRequired){const found=await reconcileNotification(client,row,link.threadId,botId,context.requestCount);if(found==="found"){await markNotificationComplete(db,row);send=false;}else{await finishFailure(db,row,"blocked","upstream_uncertain");return {processed:true,reason:"issue_notification_reconciliation_inconclusive"};}}
-				if(send){if(!row.notificationReconcileRequired)await markNotificationCheckpoint(db,row);const presentation=issueNotificationEmbed(row,operationRow.operation,snapshot);const before=context.requestCount();let sent:ForumMessage;try{sent=await client.post<ForumMessage>(`/channels/${link.threadId}/messages`,{content:presentation.content,embeds:[presentation.embed],components:entityButton(row,snapshot.url,"event","View issue ↗",operationRow.operation),allowed_mentions:{parse:[]}});}catch(error){if(error instanceof DiscordApiError&&error.status===429){await finishNotificationNotSent(db,row,"rate_limited",error.retryAfterMs);return {processed:true,reason:"rate_limited"};}if(context.requestCount()===before){await finishNotificationNotSent(db,row,error instanceof Error&&safeCodes.has(error.message)?error.message:"upstream_uncertain");return {processed:true,reason:"upstream_uncertain"};}throw error;}if(sent.channel_id!==link.threadId||sent.author?.id!==botId||!hasCorrelation(sent,row,"event",operationRow.operation))throw new Error("invalid_response");await markNotificationComplete(db,row);}
+				if(send){if(!row.notificationReconcileRequired)await markNotificationCheckpoint(db,row);const presentation=issueNotificationEmbed(row,operationRow.operation,snapshot);const before=context.requestCount();let sent:ForumMessage;try{sent=await client.post<ForumMessage>(`/channels/${link.threadId}/messages`,{content:presentation.content,embeds:[presentation.embed],components:entityButton(row,snapshot.url,"event","View issue",operationRow.operation),allowed_mentions:{parse:[]}});}catch(error){if(error instanceof DiscordApiError&&error.status===429){await finishNotificationNotSent(db,row,"rate_limited",error.retryAfterMs);return {processed:true,reason:"rate_limited"};}if(context.requestCount()===before){await finishNotificationNotSent(db,row,error instanceof Error&&safeCodes.has(error.message)?error.message:"upstream_uncertain");return {processed:true,reason:"upstream_uncertain"};}throw error;}if(sent.channel_id!==link.threadId||sent.author?.id!==botId||!hasCorrelation(sent,row,"event",operationRow.operation))throw new Error("invalid_response");await markNotificationComplete(db,row);}
 			}
 			await finishPublished(db,row);return {processed:true,reason:"published"};
 		}
@@ -894,7 +894,7 @@ async function processGitHubEvent(db: Database,env: EventEnv,row: ClaimedEvent,c
 		if(!releaseLink&&!message){
 			const prior=await db.prepare("SELECT 1 AS found FROM discord_event_outbox WHERE entity_type='release' AND entity_id=? AND destination_key='releases' AND aggregate_revision<? AND (status='published' OR snapshot_completed=1 OR reconcile_required=1) LIMIT 1").bind(row.entityId,row.aggregateRevision).first();
 			if(prior){await finishFailure(db,row,"blocked","destination_mismatch");return {processed:true,reason:"release_message_missing_no_recreation"};}
-			const embed=releaseEmbed(snapshot,row),components=entityButton(row,snapshot.url,"snapshot","View release ↗");
+			const embed=releaseEmbed(snapshot,row),components=entityButton(row,snapshot.url,"snapshot","View release");
 			await assertLeaseAndMarkPossibleWrite(db,row);creating=true;
 			message=await client.post<ForumMessage>(`/channels/${channelId}/messages`,{content:eventSubtext(snapshot.prerelease?"🟣 Pre-release":"🚀 Official release"),embeds:[embed],components,allowed_mentions:{parse:[]}});writeMayHaveBeenSent=context.writeMayHaveBeenSent();
 			await persistReleaseLink(db,row,channelId,message,botId);creating=false;
@@ -906,7 +906,7 @@ async function processGitHubEvent(db: Database,env: EventEnv,row: ClaimedEvent,c
 		if(!message||!validSnowflake(message.id))throw new Error("invalid_response");
 		if(!row.snapshotCompleted){
 			const current=await db.prepare("SELECT processed_revision AS revision FROM discord_entity_links WHERE entity_type='release' AND entity_id=? AND destination_key='releases'").bind(row.entityId).first<any>();
-			if(Number(current?.revision??0)<row.aggregateRevision){await assertLease(db,row);const embed=releaseEmbed(snapshot,row);message=await client.patch<ForumMessage>(`/channels/${channelId}/messages/${message.id}`,{content:eventSubtext(snapshot.prerelease?"🟣 Pre-release":"🚀 Official release"),embeds:[embed],components:entityButton(row,snapshot.url,"snapshot","View release ↗"),allowed_mentions:{parse:[]}});if(message.channel_id!==channelId||message.author?.id!==botId||!hasCorrelation(message,row,"snapshot"))throw new Error("invalid_response");}
+			if(Number(current?.revision??0)<row.aggregateRevision){await assertLease(db,row);const embed=releaseEmbed(snapshot,row);message=await client.patch<ForumMessage>(`/channels/${channelId}/messages/${message.id}`,{content:eventSubtext(snapshot.prerelease?"🟣 Pre-release":"🚀 Official release"),embeds:[embed],components:entityButton(row,snapshot.url,"snapshot","View release"),allowed_mentions:{parse:[]}});if(message.channel_id!==channelId||message.author?.id!==botId||!hasCorrelation(message,row,"snapshot"))throw new Error("invalid_response");}
 			if(!validSnowflake(message.id))throw new Error("invalid_response");
 			await markReleaseSnapshotComplete(db,row,channelId,message.id);
 		}
@@ -988,7 +988,7 @@ export async function processOneDiscordEvent(db: Database, env: EventEnv, usage?
 				await finishFailure(db, row, "blocked", "destination_mismatch");
 				return { processed: true, reason: "ineligible_event" };
 			}
-			const attemptedTopicName = topicNameFor(row, snapshot.title),label=taskSnapshotLabel(row),initialEmbed=taskEmbed(snapshot,row),components=entityButton(row,taskPageUrl(row.entityId),"snapshot","View task ↗");
+			const attemptedTopicName = topicNameFor(row, snapshot.title),label=taskSnapshotLabel(row),initialEmbed=taskEmbed(snapshot,row),components=entityButton(row,taskPageUrl(row.entityId),"snapshot","View task");
 			await assertLeaseAndMarkPossibleWrite(db, row, attemptedTopicName);
 			creatingTopic = true;
 			const response = await client.post<{ id?: string; guild_id?: string; parent_id?: string; type?: number; name?: string; owner_id?: string; message?: ForumMessage }>(`/channels/${forum.id}/threads`, {
@@ -1050,7 +1050,7 @@ export async function processOneDiscordEvent(db: Database, env: EventEnv, usage?
 			if (currentRevision < row.aggregateRevision) {
 				if (!await taskEventIsStillPublic(db, row)) throw new Error("destination_mismatch");
 				await assertLease(db, row);
-				const label=taskSnapshotLabel(row),embed=taskEmbed(snapshot,row);await client.patch(`/channels/${link.threadId}/messages/${link.starterMessageId}`, { content:label, embeds: [embed], components:entityButton(row,taskPageUrl(row.entityId),"snapshot","View task ↗"), allowed_mentions: { parse: [] } });
+				const label=taskSnapshotLabel(row),embed=taskEmbed(snapshot,row);await client.patch(`/channels/${link.threadId}/messages/${link.starterMessageId}`, { content:label, embeds: [embed], components:entityButton(row,taskPageUrl(row.entityId),"snapshot","View task"), allowed_mentions: { parse: [] } });
 				await markSnapshotComplete(db, row, forumId, link.threadId, link.starterMessageId);
 			} else {
 				await markSnapshotComplete(db, row, forumId, link.threadId, link.starterMessageId);
@@ -1081,7 +1081,7 @@ export async function processOneDiscordEvent(db: Database, env: EventEnv, usage?
 				let sent: ForumMessage;
 				try {
 					const presentation=notificationEmbed(row, event.action, event.details, snapshot);
-					sent = await client.post<ForumMessage>(`/channels/${link.threadId}/messages`, { content:presentation.content, embeds: [presentation.embed], components:entityButton(row,presentation.taskUrl,"event","View task ↗",event.action), allowed_mentions: { parse: [] } });
+					sent = await client.post<ForumMessage>(`/channels/${link.threadId}/messages`, { content:presentation.content, embeds: [presentation.embed], components:entityButton(row,presentation.taskUrl,"event","View task",event.action), allowed_mentions: { parse: [] } });
 				} catch (error) {
 					if (error instanceof DiscordApiError && error.status === 429) {
 						await finishNotificationNotSent(db, row, "rate_limited", error.retryAfterMs);

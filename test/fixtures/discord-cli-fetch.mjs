@@ -33,7 +33,7 @@ for (const publication of publications) {
 		author: { id: botId, username: "RustKore", bot: true },
 		content: resolve(publication.content ?? ""),
 		embeds: [embed],
-		components:[{type:1,components:[{type:2,style:5,label:"Open in Discord ↗",url:correlation.toString()}]}],
+		components:[{type:1,components:[{type:2,style:5,label:"Open in Discord",url:correlation.toString()}]}],
 		pinned: publication.pin,
 	};
 	messages.set(entry.messageId, message);

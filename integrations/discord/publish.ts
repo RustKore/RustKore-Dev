@@ -75,7 +75,7 @@ function publicationCorrelationUrl(config: ChannelConfig, publication: Publicati
 
 function publicationComponents(config: ChannelConfig, publication: Publication, channelId: string, embed: Embed) {
 	const revision=publicationContentHash(publication.content ?? "",embed), url=publicationCorrelationUrl(config,publication,channelId,revision);
-	return [{type:1,components:[{type:2,style:5,label:"Open in Discord ↗",url}]}];
+	return [{type:1,components:[{type:2,style:5,label:"Open in Discord",url}]}];
 }
 
 function publicationCorrelation(message: Message): { key: string; revision: string; guildId: string; channelId: string } | null {
