@@ -5444,7 +5444,7 @@ describe("Discord transactional task outbox", () => {
 		const integrationResponse = await webRequest(`/api/admin/submissions/${submitted.output.submissionId}/integrate`, "POST", session, {}, { ...runtimeEnv, DISCORD_EVENT_DELIVERY_ENABLED: "true" });
 		expect(integrationResponse.status).toBe(200);
 		expect((await run(deliveryEnv, taskId)).reason).toBe("published");
-		expect(notifications).toHaveLength(3); expect(JSON.stringify(notifications[2])).toContain("Task integrated");
+		expect(notifications).toHaveLength(3); expect(JSON.stringify(notifications[2])).toContain("Work integrated");
 		expect((await db.prepare("SELECT COUNT(*) AS count FROM discord_entity_links WHERE entity_id=?").bind(taskId).first<any>()).count).toBe(1);
 		const dependencyEvent=await db.prepare("SELECT o.source_activity_id AS activityId,o.status,a.action FROM discord_event_outbox o JOIN activity a ON a.id=o.source_activity_id WHERE o.entity_id=? AND json_extract(a.details_json,'$.reason')='dependency_available'").bind(dependentId).first<any>();
 		expect(dependencyEvent).toMatchObject({action:"task.dependency_available"});

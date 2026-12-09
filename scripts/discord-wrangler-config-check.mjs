@@ -24,4 +24,5 @@ test("Discord task event delivery is disabled by default and bot credentials are
 	assert.doesNotMatch(wranglerConfig, /"DISCORD_RELEASES_CHANNEL_ID"\s*:/);
 	assert.equal(discordChannels.channels.tasks, undefined);
 	assert.equal(discordChannels.channels.general.type, 0); // M1 retains its existing text destination.
+	assert.deepEqual(discordChannels.channels.roles, { idEnv: "DISCORD_ROLES_CHANNEL_ID", type: 0 }); // No channel ID is invented before the reviewed channel exists.
 });

@@ -10,6 +10,7 @@ const root = resolve(new URL("..", import.meta.url).pathname);
 const publishPath = join(root, "integrations/discord/publish.ts");
 const preloadPath = join(root, "test/fixtures/discord-cli-fetch.mjs");
 const botId = "1578496950393639105";
+process.env.DISCORD_ROLES_CHANNEL_ID ??= "1571111111111111111";
 
 async function withRegistry(callback) {
 	const directory = await mkdtemp(join(tmpdir(), "rustkore-discord-cli-test-"));
@@ -21,7 +22,7 @@ function runCli(registryPath, args, extras = {}) {
 	return spawnSync(process.execPath, ["--import", preloadPath, publishPath, ...args], {
 		cwd: root,
 		encoding: "utf8",
-		env: { ...process.env, DISCORD_BOT_TOKEN: "cli-test-token", DISCORD_APPLICATION_ID: botId, RUSTKORE_DISCORD_REGISTRY: registryPath, ...extras },
+		env: { ...process.env, DISCORD_BOT_TOKEN: "cli-test-token", DISCORD_APPLICATION_ID: botId, DISCORD_ROLES_CHANNEL_ID: "1571111111111111111", RUSTKORE_DISCORD_REGISTRY: registryPath, ...extras },
 	});
 }
 

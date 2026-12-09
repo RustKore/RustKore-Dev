@@ -1,11 +1,11 @@
 {
   "key": "introductions",
   "channel": "introductions",
-  "title": "Introduce yourself!",
-  "description": "If you'd like, tell us a little about yourself.",
+  "title": "Say hello (if you like)",
+  "description": "A short introduction can help people find shared interests, but there is no required format—and joining in is entirely optional.",
   "fields": [
-    { "name": "You can share", "value": "Your interests and technical background.\nYour experience with Ragnarok Online or OpenKore.\nProgramming languages and technologies you enjoy.\nAreas of RustKore you're interested in.\nWhether you work with AI-assisted development." },
-    { "name": "Take part at your own pace", "value": "There's no required format, and introductions are entirely optional.\n\nFeel free to participate at your own pace. You are equally welcome whether you're here to contribute, learn, discuss or simply follow the project." }
+    { "name": "A few ideas", "value": "What you enjoy working on\nYour experience with Ragnarok Online or OpenKore\nLanguages or tools you like\nA part of RustKore you are curious about" },
+    { "name": "Take your time", "value": "You are welcome here to contribute, learn, discuss or follow the project. Share only what you are comfortable making public." }
   ],
   "pin": true
 }

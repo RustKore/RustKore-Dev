@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const discord = join(root, "integrations/discord");
 const config = JSON.parse(await readFile(join(discord, "channels.json"), "utf8"));
+config.channels = Object.fromEntries(Object.entries(config.channels).map(([name, channel]) => [name, { ...channel, id: channel.id ?? process.env[channel.idEnv] ?? "" }]));
 const files = ["rules.json", "community-roles.json", "welcome.json", "introductions.json", "project-status.json", "announcements.json"];
 const publications = await Promise.all(files.map(async (file) => JSON.parse(await readFile(join(discord, "content", file), "utf8"))));
 const registryPath = process.env.RUSTKORE_DISCORD_REGISTRY;
@@ -18,12 +19,14 @@ const channelIds = new Map(Object.entries(config.channels).map(([name, channel])
 for (const publication of publications) {
 	const entry = entries[publication.key];
 	if (!entry?.messageId) continue;
-	const description = [publication.description, publication.closing].filter(Boolean).join("\n\n");
+	const resolve = (text) => text.replace(/\{\{channel:([a-z-]+)\}\}/g, (_match, name) => config.channels[name]?.id ? `<#${config.channels[name].id}>` : `#${name}`);
+	const description = [publication.description, publication.closing].filter(Boolean).map(resolve).join("\n\n");
 	const message = {
 		id: entry.messageId,
 		channel_id: entry.channelId,
 		author: { id: botId, username: "RustKore", bot: true },
-		embeds: [{ type: "rich", title: publication.title, ...(description ? { description } : {}), color: 0xc67446, ...(publication.fields?.length ? { fields: publication.fields.map((field) => ({ ...field, inline: false })) } : {}), footer: { text: `rk:official:${publication.key}` } }],
+		content: resolve(publication.content ?? ""),
+		embeds: [{ type: "rich", title: publication.title, ...(description ? { description } : {}), color: 0xc67446, ...(publication.fields?.length ? { fields: publication.fields.map((field) => ({ name: resolve(field.name), value: resolve(field.value), inline: false })) } : {}), footer: { text: `rk:official:${publication.key}` } }],
 		pinned: publication.pin,
 	};
 	messages.set(entry.messageId, message);

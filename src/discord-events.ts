@@ -60,6 +60,7 @@ const permissions = { VIEW_CHANNEL: 1n << 10n, SEND_MESSAGES: 1n << 11n, EMBED_L
 const requiredPermissions = Object.values(permissions).reduce((all, permission) => all | permission, 0n);
 const REQUIRE_TAG_FLAG = 1 << 4;
 const safeCodes = new Set(["configuration", "identity_mismatch", "destination_mismatch", "permissions", "rate_limited", "upstream_rejected", "upstream_uncertain", "invalid_response", "storage"]);
+const EVENT_COLORS = { info: 0x4f8bd6, success: 0x3d9b72, rejection: 0xc94b4b, discussion: 0x8a63c7, neutral: 0x747f8d } as const;
 
 function cleanCode(value: string) { return safeCodes.has(value) ? value : "storage"; }
 function now() { return Math.floor(Date.now() / 1000); }
@@ -302,15 +303,19 @@ function decisionEmbed(snapshot: DecisionSnapshot, row: ClaimedEvent) {
 		{name:"State",value:safeDiscordText(snapshot.state.replaceAll("_"," "),40),inline:true},
 		...(alternatives ? [{name:"Alternatives",value:alternatives.slice(0,1000)}] : []),
 	];
-	return {title:safeDiscordText(snapshot.title,256),description:`${safeDiscordText(snapshot.problem,900)}\n\n[View decision](${permalink})`,color:0xc67446,fields,footer:{text:`${markerFor(row)} · ${snapshotMarkerFor(row)}`}};
+	const state = snapshot.state.toLowerCase();
+	const color = state === "approved" || state === "applied" ? EVENT_COLORS.success : state === "rejected" ? EVENT_COLORS.rejection : state === "draft" ? EVENT_COLORS.neutral : EVENT_COLORS.discussion;
+	return {title:safeDiscordText(snapshot.title,256),description:`${safeDiscordText(snapshot.problem,900)}\n\n[Read the decision and join the discussion](${permalink})`,color,fields,footer:{text:`${markerFor(row)} · ${snapshotMarkerFor(row)}`}};
 }
 
 function decisionNotificationEmbed(row: ClaimedEvent, operation: string) {
 	const permalink=`https://rustkore.dev/architecture.html#decision=${encodeURIComponent(row.entityId)}`;
-	const labels:Record<string,string>={approved:"Decision approved",rejected:"Decision rejected",superseded:"Decision replaced",applied_decision:"Decision applied to the architecture model"};
+	const labels:Record<string,string>={approved:"Decision approved",rejected:"Decision rejected",superseded:"Decision replaced",applied_decision:"Architecture model updated"};
 	const title=labels[operation]; if(!title) throw new Error("destination_mismatch");
 	const marker=notificationMarkerFor(row);
-	return {title,description:`[View decision](${permalink})\n${marker}`,color:0xc67446,footer:{text:marker}};
+	const color = operation === "approved" || operation === "applied_decision" ? EVENT_COLORS.success : operation === "rejected" ? EVENT_COLORS.rejection : EVENT_COLORS.discussion;
+	const detail = operation === "approved" ? "The proposal was approved." : operation === "rejected" ? "The proposal was rejected." : operation === "superseded" ? "A newer decision replaces this one." : "The approved decision is now reflected in the architecture model.";
+	return {title,description:`${detail} [Read the decision](${permalink})`,color,footer:{text:marker}};
 }
 
 async function publicGitHubSnapshot(db: Database, row: ClaimedEvent): Promise<PublicGitHubSnapshot | null> {
@@ -331,7 +336,7 @@ function issueEmbed(snapshot: PublicGitHubSnapshot, row: ClaimedEvent) {
 	return {
 		title: safeDiscordText(snapshot.title, 256),
 		description: `${description}\n\n[View GitHub issue](${snapshot.url})`,
-		color: 0xc67446,
+		color: EVENT_COLORS.neutral,
 		fields: [
 			{ name: "Repository · issue", value: `${snapshot.repository} #${snapshot.issueNumber}`, inline: true },
 			{ name: "State", value: safeDiscordText(snapshot.state, 20), inline: true },
@@ -344,19 +349,21 @@ function issueEmbed(snapshot: PublicGitHubSnapshot, row: ClaimedEvent) {
 function releaseEmbed(snapshot: PublicGitHubSnapshot, row: ClaimedEvent) {
 	const notes = safeDiscordText(snapshot.body.replace(/\s+/g, " "), 1900);
 	const downloads = snapshot.downloads.map((asset) => `• [${safeDiscordText(asset.name, 80)}](${asset.url})`).join("\n");
+	const color = snapshot.prerelease ? EVENT_COLORS.discussion : EVENT_COLORS.info;
 	return {
 		title: safeDiscordText(`${snapshot.repository} · ${snapshot.title}${snapshot.prerelease ? " (Pre-release)" : ""}`, 256),
 		description: `${notes}\n\n[View release](${snapshot.url})${downloads ? `\n\n**Downloads**\n${downloads}` : ""}`.slice(0, 4000),
-		color: 0xc67446,
+		color,
 		footer: { text: `${markerFor(row)} · ${snapshotMarkerFor(row)}` },
 	};
 }
 
 function issueNotificationEmbed(row: ClaimedEvent, operation: string, snapshot: PublicGitHubSnapshot) {
 	if (operation !== "closed" && operation !== "reopened") throw new Error("destination_mismatch");
-	const title = operation === "closed" ? "GitHub issue closed" : "GitHub issue reopened";
+	const title = operation === "closed" ? "Issue closed on GitHub" : "Issue reopened on GitHub";
 	const marker = notificationMarkerFor(row);
-	return { title, description: `[${snapshot.repository} #${snapshot.issueNumber}: ${safeDiscordText(snapshot.title, 180)}](${snapshot.url})\n${marker}`, color: 0xc67446, footer: { text: marker } };
+	const state = operation === "closed" ? "The issue is now closed." : "The issue is open for contributions again.";
+	return { title, description: `${state} [View ${snapshot.repository} #${snapshot.issueNumber}: ${safeDiscordText(snapshot.title, 160)}](${snapshot.url})`, color: EVENT_COLORS.info, footer: { text: marker } };
 }
 
 function taskEmbed(snapshot: TaskSnapshot, row: Pick<ClaimedEvent, "entityId" | "entityType" | "aggregateRevision">) {
@@ -370,7 +377,10 @@ function taskEmbed(snapshot: TaskSnapshot, row: Pick<ClaimedEvent, "entityId" | 
 		...(snapshot.agentName ? [{ name: "Reserved by", value: safeDiscordText(snapshot.agentName, 80), inline: true }] : []),
 		...(snapshot.dependencies.length ? [{ name: "Dependencies", value: dependencies || "See task", inline: false }] : []),
 	];
-	return { title: safeDiscordText(snapshot.title, 256), description: `${description}\n\n[View task](https://rustkore.dev/#task/${encodeURIComponent(snapshot.id)})`, color: 0xc67446, fields, footer: { text: `${markerFor(row)} · ${snapshotMarkerFor(row)}` } };
+	const state = snapshot.state.toLowerCase();
+	const color = ["approved", "integrated"].includes(state) ? EVENT_COLORS.success : state === "in_review" ? EVENT_COLORS.info : state === "blocked" ? EVENT_COLORS.neutral : EVENT_COLORS.info;
+	const nextStep = state === "available" ? "Ready to pick up when you are." : state === "blocked" ? "Waiting on a dependency." : state === "reserved" ? "Work is underway." : state === "in_review" ? "A contribution is ready for review." : state === "approved" ? "Approved and ready for integration." : state === "integrated" ? "Integrated into the project." : "See the task for its current status.";
+	return { title: safeDiscordText(snapshot.title, 256), description: `${nextStep}\n\n${description}\n\n[Open task](https://rustkore.dev/#task/${encodeURIComponent(snapshot.id)})`, color, fields, footer: { text: `${markerFor(row)} · ${snapshotMarkerFor(row)}` } };
 }
 
 async function sourceActivity(db: Database, row: ClaimedEvent) {
@@ -519,16 +529,17 @@ function notificationEmbed(row: ClaimedEvent, action: string, detailsJson: strin
 	try { details = JSON.parse(detailsJson); } catch { throw new Error("invalid_response"); }
 	const taskUrl = `https://rustkore.dev/#task/${encodeURIComponent(row.entityId)}`;
 	const prUrl = typeof details.pullRequestUrl === "string" && /^https:\/\/github\.com\/(?:RustKore\/RustKore|boscv\/RustKore)\/pull\/\d+\/?$/i.test(details.pullRequestUrl) ? details.pullRequestUrl : null;
-	let title = "Task update", description = "See the task in RustKore for current details.";
-	if (action === "task.submitted") { title = "Work submitted for review"; description = `${prUrl ? `[Open pull request](${prUrl}) · ` : ""}[View task](${taskUrl})`; }
-	else if (action === "submission.accepted") { title = "Submission approved"; description = `The task is approved. The pull request can be integrated after it is merged. [View task](${taskUrl})`; }
-	else if (action === "submission.rejected") { title = "Submission needs more work"; description = `The task is available for further work. [View task](${taskUrl})`; }
+	let title = "Task updated", description = `Open the task to see its latest details. [View task](${taskUrl})`, color: number = EVENT_COLORS.neutral;
+	if (action === "task.submitted") { title = "Work submitted for review"; description = `A contribution is ready for review. ${prUrl ? `[Review the pull request](${prUrl}) · ` : ""}[Open the task](${taskUrl})`; color = EVENT_COLORS.info; }
+	else if (action === "submission.accepted") { title = "Submission approved"; description = `The review is approved. The pull request can be merged; the task is complete after integration. [Open the task](${taskUrl})`; color = EVENT_COLORS.success; }
+	else if (action === "submission.rejected") { title = "Changes requested"; description = `The task is available again. Review the feedback in RustKore, then update and resubmit your work. [Open the task](${taskUrl})`; color = EVENT_COLORS.rejection; }
 	else if (action === "task.integrated") {
-		title = "Task integrated";
+		title = "Work integrated";
 		const sha = typeof details.mergeCommitSha === "string" && /^[0-9a-f]{40}$/i.test(details.mergeCommitSha) ? details.mergeCommitSha : null;
-		description = `${sha ? `Merge commit: \`${sha.slice(0, 12)}\` · ` : ""}${prUrl ? `[Pull request](${prUrl}) · ` : ""}[View task](${taskUrl})`;
+		description = `The approved contribution is part of RustKore. ${sha ? `Commit \`${sha.slice(0, 12)}\` · ` : ""}${prUrl ? `[Pull request](${prUrl}) · ` : ""}[View the task](${taskUrl})`;
+		color = EVENT_COLORS.success;
 	}
-	return { title, description: `${description}\n${notificationMarkerFor(row)}`, color: 0xc67446, footer: { text: notificationMarkerFor(row) } };
+	return { title, description, color, footer: { text: notificationMarkerFor(row) } };
 }
 
 async function markSnapshotComplete(db: Database, row: ClaimedEvent, forumId: string, threadId: string, starterId: string) {

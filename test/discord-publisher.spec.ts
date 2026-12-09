@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DiscordClient, DiscordApiError, DiscordRequestUncertainError } from "../integrations/discord/client.ts";
-import { apply, BRAND_COLOR, defaultRegistryPath, loadChannelConfig, loadContent, markerFor, messageMatches, renderEmbed, runReadOnly, validateContent } from "../integrations/discord/publish.ts";
+import { apply, BRAND_COLOR, defaultRegistryPath, loadChannelConfig, loadContent, markerFor, messageMatches, renderEmbed, runReadOnly, transferCommunityRoles, validateContent } from "../integrations/discord/publish.ts";
 import messageResponseFixture from "./fixtures/discord-message-response.json" with { type: "json" };
 
 const BOT_ID = "1578496950393639105";
@@ -26,6 +26,7 @@ async function setup() {
 	const registryPath = join(registryDir, "publications.json");
 	vi.stubEnv("DISCORD_BOT_TOKEN", "test-secret-never-log");
 	vi.stubEnv("DISCORD_APPLICATION_ID", BOT_ID);
+	vi.stubEnv("DISCORD_ROLES_CHANNEL_ID", "1571111111111111111");
 	const config = await loadChannelConfig();
 	const channels = new Map(Object.entries(config.channels).map(([name, entry]) => [entry.id, { id: entry.id, guild_id: config.guildId, type: entry.type, permission_overwrites: [], name }]));
 	const messages = new Map<string, Record<string, unknown>>();
@@ -54,13 +55,14 @@ async function setup() {
 		}
 		if (method === "POST" && historyMatch) {
 			const id = String(nextId++ + 1_000_000_000_000_000_000n);
-			const message = { id, channel_id: historyMatch[1], author: { id: BOT_ID, bot: true }, embeds: body!.embeds, pinned: false, webhook_id: undefined };
+			const message = { id, channel_id: historyMatch[1], author: { id: BOT_ID, bot: true }, content: String(body!.content ?? ""), embeds: body!.embeds, pinned: false, webhook_id: undefined };
 			messages.set(id, message);
 			return response(message, 200);
 		}
 		if (method === "PATCH" && singleMatch) {
 			const message = messages.get(singleMatch[2]);
 			if (!message) return response({}, 404);
+			message.content = String(body!.content ?? "");
 			message.embeds = body!.embeds as Record<string, unknown>[];
 			return response(message);
 		}
@@ -78,6 +80,7 @@ async function setup() {
 
 describe("institutional content", () => {
 	it("loads six English publications in order, uses string snowflakes, and respects embed limits", async () => {
+		vi.stubEnv("DISCORD_ROLES_CHANNEL_ID", "1571111111111111111");
 		const [content, config] = await Promise.all([loadContent(), loadChannelConfig()]);
 		expect(content.map((entry) => entry.key)).toEqual(["rules", "community_roles", "welcome", "introductions", "project_status", "announcements"]);
 		expect(Object.values(config.channels).every((channel) => typeof channel.id === "string")).toBe(true);
@@ -85,10 +88,17 @@ describe("institutional content", () => {
 		expect(validateContent(content, config)).toEqual([]);
 		expect(renderEmbed(content[0]).color).toBe(BRAND_COLOR);
 		expect(renderEmbed(content[0]).footer.text).toBe(markerFor("rules"));
-		expect((renderEmbed(content[2]).fields?.[0].value ?? "")).toContain("<#1578604680479641600>");
+		expect((renderEmbed(content[2], config.channels).fields?.[0].value ?? "")).toContain("<#1571111111111111111> · Roles and responsibilities");
+		expect(content[1].content).toContain("<@&1578558167413952512>");
+		expect(content[1].content).toContain("<@&1578565739718385724>");
+		expect(content[1].content).toContain("<@&1578563782462931105>");
+		expect(renderEmbed(content[1], config.channels).fields).toBeUndefined();
+		expect(validateContent(content.map((entry) => entry.key === "community_roles" ? { ...entry, content: entry.content?.replace("1578563782463952512", "1578560000000000000") } : entry), config)).toEqual([]);
+		expect(validateContent(content.map((entry) => entry.key === "community_roles" ? { ...entry, content: entry.content?.replace("1578558167413952512", "1578560000000000000") } : entry), config).join(" ")).toContain("approved role references");
 	});
 
 	it("rejects an unknown destination before making API writes", async () => {
+		vi.stubEnv("DISCORD_ROLES_CHANNEL_ID", "1571111111111111111");
 		const [content, config] = await Promise.all([loadContent(), loadChannelConfig()]);
 		expect(validateContent([{ ...content[0], channel: "forum-do-not-write" }], config)).toContain("Expected six publications; found 1");
 		expect(validateContent(content.map((entry, i) => i ? entry : { ...entry, channel: "forum-do-not-write" }), config).join(" ")).toContain("destination is not allowlisted");
@@ -223,6 +233,9 @@ describe("publisher operations", () => {
 		expect(env.messages.size).toBe(6);
 		expect([...env.messages.values()].filter((message) => message.pinned).length).toBe(5);
 		for (const call of env.calls.filter((entry) => entry.method === "POST")) expect(call.body?.allowed_mentions).toEqual({ parse: [] });
+		const rolePost = env.calls.find((entry) => entry.method === "POST" && entry.path.endsWith(`/channels/${env.config.channels.roles.id}/messages`));
+		expect(rolePost?.body?.content).toContain("<@&1578558167413952512>");
+		expect(rolePost?.body?.allowed_mentions).toEqual({ parse: [] });
 		const registry = JSON.parse(await readFile(env.registryPath, "utf8"));
 		expect(Object.keys(registry.entries)).toHaveLength(6);
 		expect(Object.values(registry.entries).every((entry: { status: string; messageId: string; botId: string }) => entry.status === "published" && typeof entry.messageId === "string" && entry.botId === BOT_ID)).toBe(true);
@@ -231,6 +244,56 @@ describe("publisher operations", () => {
 		expect(second.every((row) => row.action === "UNCHANGED")).toBe(true);
 		expect(env.calls.filter((entry) => entry.method === "POST")).toHaveLength(posts);
 		expect(env.calls.some((entry) => entry.method === "PATCH")).toBe(false);
+	});
+
+	it("transfers community_roles only after validating the old post, verifies the new post, updates the registry, and retains the old post", async () => {
+		const env = await setup();
+		await apply({ confirm: true, fetcher: env.fetcher, registryPath: env.registryPath });
+		const registry = JSON.parse(await readFile(env.registryPath, "utf8"));
+		const rolesMessage = env.messages.get(registry.entries.community_roles.messageId)!;
+		rolesMessage.channel_id = env.config.channels.rules.id;
+		rolesMessage.content = ""; // The registered pre-transfer message is embed-only.
+		registry.entries.community_roles.channelId = env.config.channels.rules.id;
+		await writeFile(env.registryPath, `${JSON.stringify(registry)}\n`);
+		const blocked = await runReadOnly("plan", { fetcher: env.fetcher, registryPath: env.registryPath });
+		expect(blocked.find((row) => row.key === "community_roles")).toMatchObject({ action: "BLOCKED", detail: expect.stringContaining("explicit transfer") });
+		await expect(apply({ confirm: true, key: "community_roles", recover: "community_roles", fetcher: env.fetcher, registryPath: env.registryPath })).rejects.toThrow("preflight failed");
+		await expect(transferCommunityRoles({ confirm: false, fetcher: env.fetcher, registryPath: env.registryPath })).rejects.toThrow("explicit --confirm");
+		const result = await transferCommunityRoles({ confirm: true, fetcher: env.fetcher, registryPath: env.registryPath });
+		const updated = JSON.parse(await readFile(env.registryPath, "utf8"));
+		expect(updated.entries.community_roles.channelId).toBe(env.config.channels.roles.id);
+		expect(updated.entries.community_roles.messageId).toBe(result.newMessageId);
+		expect(env.messages.get(result.oldMessageId)).toBe(rolesMessage);
+		expect(rolesMessage.channel_id).toBe(env.config.channels.rules.id);
+		expect(env.messages.get(result.newMessageId)?.channel_id).toBe(env.config.channels.roles.id);
+		expect(env.calls.some((call) => call.method === "DELETE")).toBe(false);
+	});
+
+	it("blocks community_roles transfer when the registered original message is missing", async () => {
+		const env = await setup();
+		await apply({ confirm: true, fetcher: env.fetcher, registryPath: env.registryPath });
+		const registry = JSON.parse(await readFile(env.registryPath, "utf8"));
+		const entry = registry.entries.community_roles;
+		const original = env.messages.get(entry.messageId)!;
+		original.channel_id = env.config.channels.rules.id;
+		entry.channelId = env.config.channels.rules.id;
+		await writeFile(env.registryPath, `${JSON.stringify(registry)}\n`);
+		env.messages.delete(entry.messageId);
+		await expect(transferCommunityRoles({ confirm: true, fetcher: env.fetcher, registryPath: env.registryPath })).rejects.toThrow("original pinned #rules message");
+	});
+
+	it("blocks community_roles transfer when the registered original content has changed", async () => {
+		const env = await setup();
+		await apply({ confirm: true, fetcher: env.fetcher, registryPath: env.registryPath });
+		const registry = JSON.parse(await readFile(env.registryPath, "utf8"));
+		const entry = registry.entries.community_roles, original = env.messages.get(entry.messageId)!;
+		original.channel_id = env.config.channels.rules.id;
+		entry.channelId = env.config.channels.rules.id;
+		(original.embeds as Array<{ title: string }>)[0].title = "Manually altered";
+		await writeFile(env.registryPath, `${JSON.stringify(registry)}\n`);
+		const postCount = env.calls.filter((call) => call.method === "POST").length;
+		await expect(transferCommunityRoles({ confirm: true, fetcher: env.fetcher, registryPath: env.registryPath })).rejects.toThrow("original pinned #rules message");
+		expect(env.calls.filter((call) => call.method === "POST")).toHaveLength(postCount);
 	});
 
 	it("retries a rate-limited create without duplicating it or losing its nonce", async () => {
@@ -365,7 +428,7 @@ describe("publisher operations", () => {
 		} finally { publication.title = originalTitle; }
 	});
 
-	it("blocks swapped registry IDs between two publications by the same bot in one channel", async () => {
+	it("blocks swapped registry IDs between publications in different channels", async () => {
 		const env = await setup();
 		await apply({ confirm: true, key: "rules", fetcher: env.fetcher, registryPath: env.registryPath });
 		await apply({ confirm: true, key: "community_roles", fetcher: env.fetcher, registryPath: env.registryPath });
@@ -376,7 +439,7 @@ describe("publisher operations", () => {
 		await writeFile(env.registryPath, JSON.stringify(registry), { mode: 0o600 });
 		env.calls.length = 0;
 		const rows = await runReadOnly("plan", { fetcher: env.fetcher, registryPath: env.registryPath });
-		expect(rows.filter((row) => ["rules", "community_roles"].includes(row.key)).every((row) => row.action === "BLOCKED" && row.detail?.includes("marker"))).toBe(true);
+		expect(rows.filter((row) => ["rules", "community_roles"].includes(row.key)).every((row) => row.action === "BLOCKED" && row.detail?.includes("different channel"))).toBe(true);
 		await expect(apply({ confirm: true, fetcher: env.fetcher, registryPath: env.registryPath })).rejects.toThrow("preflight failed");
 		expect(env.calls.some((call) => ["PATCH", "PUT", "POST"].includes(call.method))).toBe(false);
 	});

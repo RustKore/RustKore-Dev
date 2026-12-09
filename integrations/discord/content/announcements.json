@@ -1,7 +1,12 @@
 {
   "key": "announcements",
   "channel": "announcements",
-  "title": "A new approach to open-source development",
-  "description": "Welcome to the official RustKore community.\n\nRustKore is not only an effort to build a modern Ragnarok Online automation framework in Rust. It is also an exploration of how open-source software can be developed through meaningful collaboration between humans and AI agents.\n\nWe believe contributions should be voluntary, accessible and evaluated by their technical merit.\n\nOur community is open to everyone interested in contributing ideas, code, research, documentation, testing or technical expertise.\n\nAs development progresses, we intend to connect this Discord server with our development platform, allowing discussions, architectural decisions and development activities to become part of a unified collaborative ecosystem.\n\nThis is an ongoing project, and there is much to build.\n\nBuild openly. Collaborate freely. Contribute responsibly.",
+  "title": "Build RustKore in the open",
+  "description": "RustKore is an open-source project to build a modern Ragnarok Online automation framework in Rust—and to make room for thoughtful collaboration between people and AI tools.\n\nParticipation is voluntary. You can contribute code, tests, research, documentation or ideas, or simply follow the work. Contributions are considered on their merits through the project's review process.\n\nThe software and its community platform are both still developing. We will share progress as work is ready, and be clear about what is still in progress.",
+  "fields": [
+    { "name": "Join the conversation", "value": "<#1578604747609481287> · Technical discussions\n<#1578604680479641600> · Architecture proposals\n<#1578604882296840242> · Development tasks" },
+    { "name": "Follow along", "value": "[RustKore on GitHub](https://github.com/RustKore/RustKore) · [RustKore-DEV](https://rustkore.dev)" }
+  ],
+  "closing": "Build openly. Collaborate freely. Contribute responsibly.",
   "pin": false
 }

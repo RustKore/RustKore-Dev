@@ -90,6 +90,21 @@ npm run discord -- verify
 
 `--key` and `--recover` take only these stable keys: `rules`, `community_roles`, `welcome`, `introductions`, `project_status`, `announcements`. Arbitrary destination IDs are not accepted.
 
+`community_roles` is the only publication whose destination is being moved. Its destination is configured through `DISCORD_ROLES_CHANNEL_ID`, which must be set to the ID returned by Discord after the reviewed `#roles` channel is created. The publisher refuses to invent a channel ID or fall back to another channel.
+
+## Community roles channel and message transfer
+
+Create `#roles` immediately after `#rules` in the existing `INFORMATION` category. The channel should be readable by `@everyone`, while posting is restricted; configure only this channel. Grant the RustKore bot the channel-local permissions it needs to view history, send embeds and pin the institutional message. Do not change role permissions or global bot permissions. Set the resulting channel ID as `DISCORD_ROLES_CHANNEL_ID` in the local publisher environment.
+
+The publisher's explicit transfer command is separate from `apply --recover`:
+
+1. Review `community_roles` in the local registry and confirm it points to the known pinned bot-authored message in `#rules`.
+2. Run `npm run discord -- transfer --confirm`. The command verifies the registered old channel, message ID, bot author, stable marker and pin; checks the new `#roles` destination and permissions; scans the destination for duplicate markers; posts and verifies the new message; and updates the registry only after verification.
+3. If the create result is uncertain, run the same transfer command again. It adopts only one matching, verified `#roles` message. An incomplete scan, duplicate marker, changed original, or mismatched content blocks the transfer. The generic recovery command is never used for this channel move.
+4. Run `npm run discord -- verify` and confirm `community_roles` resolves to `#roles`. The old pinned message remains in `#rules`. Only after the new message and registry association have been verified may an authorized human remove the old message by its recorded ID. The publisher never deletes it.
+
+The other five stable publication keys retain their registered IDs and are edited in place. Institutional marker strings remain unchanged in the small embed footer so existing message lookup and recovery continue to work. Notification markers are kept in the footer rather than duplicated in the visible description.
+
 To provide the token without placing its value in the command line, export it in the local shell first, then run the commands above. For a one-shot local session, read it from a protected prompt or your local secret manager into the environment; never paste it into chat.
 
 ## First publication procedure
@@ -105,7 +120,7 @@ If the history scan reaches 5,000 messages, the publisher blocks creation rather
 
 ## Updates and recovery
 
-Edit the JSON for the stable key, then run `validate`, `preview`, `check` and `plan`. An existing message is edited in place; its Message ID is preserved. A registered message that has disappeared or whose ID/marker association differs is blocked until an operator explicitly uses `apply --confirm --recover KEY`. The recovery scan must find exactly one bot-authored, non-webhook message with the matching publication marker; otherwise the publisher stops for manual resolution. `check` and `verify` separately report a missing message, a wrong author/webhook, content mismatch, marker mismatch and pin mismatch.
+Edit the JSON for the stable key, then run `validate`, `preview`, `check` and `plan`. An existing message is edited in place; its Message ID is preserved. A registered message that has disappeared or whose ID/marker association differs is blocked until an operator explicitly uses `apply --confirm --recover KEY`. The recovery scan must find exactly one bot-authored, non-webhook message with the matching publication marker; otherwise the publisher stops for manual resolution. `community_roles` is excluded from generic recovery and must use the explicit channel transfer above. `check` and `verify` separately report a missing message, a wrong author/webhook, content mismatch, marker mismatch and pin mismatch.
 
 When a create request times out after Discord may have accepted it, the local registry retains a `pending` entry. Run `check` and `plan` to reconcile by marker before trying again. If the message is found, its ID is recorded on the next explicitly authorized `apply`; if it cannot be found, use `--recover KEY` only after inspecting the channel.
 
@@ -115,7 +130,7 @@ Grant only the capabilities required in the relevant allowlisted text channels:
 
 - Read-only `check`/`verify`: `VIEW_CHANNEL`, `READ_MESSAGE_HISTORY`.
 - `plan`/`apply`: the read-only permissions above plus `SEND_MESSAGES` and `EMBED_LINKS`.
-- `PIN_MESSAGES` in `rules`, `general`, `introductions` and `project-status`, because their publications are configured to pin. The `announcements` publication is not pinned.
+- `PIN_MESSAGES` in `rules`, `roles`, `general`, `introductions` and `project-status`, because their publications are configured to pin. The `announcements` publication is not pinned.
 
 No Administrator, Manage Roles, Manage Channels, Manage Messages, Manage Webhooks, or gateway intents are used. The publisher reports the channel and missing capability when effective permissions do not satisfy the preflight.
 
@@ -125,14 +140,14 @@ The content and execution order are:
 
 | Order | Key | Destination | Title | Pin |
 |---:|---|---|---|---|
-| 1 | `rules` | `rules` | Community Rules | Yes |
-| 2 | `community_roles` | `rules` | Community Roles | Yes |
-| 3 | `welcome` | `general` | Welcome to RustKore! | Yes |
-| 4 | `introductions` | `introductions` | Introduce yourself! | Yes |
+| 1 | `rules` | `rules` | Community rules | Yes |
+| 2 | `community_roles` | `roles` | How roles work here | Yes |
+| 3 | `welcome` | `general` | Welcome to RustKore | Yes |
+| 4 | `introductions` | `introductions` | Say hello (if you like) | Yes |
 | 5 | `project_status` | `project-status` | About RustKore | Yes |
-| 6 | `announcements` | `announcements` | A new approach to open-source development | No |
+| 6 | `announcements` | `announcements` | Build RustKore in the open | No |
 
-The embed color `#C67446` matches the RustKore-DEV accent already used in `public/styles.css`. Welcome channel references are Discord channel mentions using their configured IDs; mention notifications remain disabled.
+Institutional embeds use copper `#C67446`, matching the RustKore-DEV accent already used in `public/styles.css`. Community-role references use Discord role IDs and the current role names/colors from the guild; the message publisher does not duplicate role colors. `allowed_mentions.parse` stays empty so those references do not notify members. Welcome channel links use configured Discord channel IDs; the new roles link is resolved from `DISCORD_ROLES_CHANNEL_ID` at publish time.
 
 ## Validation and acceptance record
 

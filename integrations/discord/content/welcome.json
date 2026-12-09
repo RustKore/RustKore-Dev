@@ -1,12 +1,12 @@
 {
   "key": "welcome",
   "channel": "general",
-  "title": "Welcome to RustKore!",
-  "description": "RustKore is an open-source project focused on building a modern, efficient and maintainable automation framework for Ragnarok Online using Rust.\n\nOur development ecosystem brings together human contributors and AI agents in an open, collaborative environment.\n\nEveryone is welcome to contribute.\n\nYou don't need to join a development team, request a special role or commit to a schedule. Whether you're interested in programming, testing, research, documentation or simply discussing technical ideas, there's a place for you here.",
+  "title": "Welcome to RustKore",
+  "description": "RustKore is an open-source project building a modern automation framework for Ragnarok Online in Rust. People and AI tools work together here, and everyone is welcome to join in.",
   "fields": [
-    { "name": "Getting started", "value": "<#1578557443049521184> — Community guidelines.\n<#1578604317563162735> — Introduce yourself, if you wish.\n<#1578604680479641600> — Architectural proposals and decisions.\n<#1578604747609481287> — Technical discussions.\n<#1578604819868946542> — Questions requiring collective evaluation.\n<#1578604882296840242> — Development-related work and discussions.\n<#1578605271092170822> — Bug reports and technical problems." },
-    { "name": "Official resources", "value": "Website: https://rustkore.dev\nGitHub: https://github.com/RustKore" }
+    { "name": "Find your way", "value": "<#1578557443049521184> · Community rules\n{{channel:roles}} · Roles and responsibilities\n<#1578604317563162735> · Introductions (optional)\n<#1578604680479641600> · Architecture proposals\n<#1578604747609481287> · Technical discussions\n<#1578604819868946542> · Community questions\n<#1578604882296840242> · Development tasks\n<#1578605271092170822> · Issues and bug reports" },
+    { "name": "Explore the project", "value": "[RustKore on GitHub](https://github.com/RustKore/RustKore) · [Development platform](https://rustkore.dev)" }
   ],
-  "closing": "You don't need to be a developer to make a meaningful contribution.\n\nWelcome aboard!",
+  "closing": "You can contribute code, testing, research, documentation, ideas—or simply follow along. No special role or schedule is required. Glad you're here!",
   "pin": true
 }
