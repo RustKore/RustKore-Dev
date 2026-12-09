@@ -29,7 +29,7 @@ type PublicRelease = {
 	assets: Array<{ name?: unknown; browser_download_url?: unknown }>;
 };
 type Snapshot = {
-	repository: string; repositoryId: string; remoteId: string; issueNumber?: number; title: string; body: string;
+	repository: string; repositoryId: string; remoteId: string; issueNumber?: number; tagName?: string; title: string; body: string;
 	state: string; labels: string[]; url: string; createdAt: string; updatedAt: string; publishedAt: string | null;
 	prerelease: boolean; downloads: Array<{ name: string; url: string }>;
 };
@@ -82,7 +82,7 @@ function safeRelease(release: PublicRelease, repository: Repository): Snapshot |
 		return [{ name: asset.name.slice(0, 120), url: url.toString() }];
 	}) : [];
 	return {
-		repository: repository.name, repositoryId: repository.id, remoteId: String(release.id),
+		repository: repository.name, repositoryId: repository.id, remoteId: String(release.id), tagName: release.tag_name,
 		title: boundedString(release.name?.trim() || release.tag_name, 500), body: boundedString(release.body, 20_000), state: "published",
 		labels: [], url: `https://github.com/${repository.name}/releases/tag/${encodeURIComponent(release.tag_name)}`,
 		createdAt: iso(createdAt), updatedAt: iso(updatedAt), publishedAt: iso(publishedAt), prerelease: release.prerelease, downloads,

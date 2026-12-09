@@ -1,7 +1,7 @@
 import { applyD1Migrations, env } from "cloudflare:test";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import worker from "../src/index";
-import { enqueueExpiredTaskEvents, processDiscordEventBatch, processOneDiscordEvent, taskEventOutboxStatement, taskEventsForReleasedLeaseStatement } from "../src/discord-events";
+import { buildDiscordCorrelationUrl, enqueueExpiredTaskEvents, processDiscordEventBatch, processOneDiscordEvent, taskEventOutboxStatement, taskEventsForReleasedLeaseStatement } from "../src/discord-events";
 import { discoverPublicGitHubEvents } from "../src/github-events";
 import { buildPrivacyInventory, inspectPrivacyQueryPlans, validatePrivacyCoverage } from "../src/privacy";
 import { applyPrivacyTreatment, buildPrivacyTreatmentPlan, validatePrivacyTreatmentCoverage, verifyPrivacyTreatment } from "../src/privacy-treatment";
@@ -38,6 +38,8 @@ import repairOrphanedDiscordEventsMigration from "../migrations/0029_repair_orph
 import discordArchitectureDecisionsMigration from "../migrations/0030_discord_architecture_decisions.sql?raw";
 import discordOutboxTypedIntegrityMigration from "../migrations/0031_discord_outbox_typed_integrity.sql?raw";
 import discordGitHubPublicEventsMigration from "../migrations/0032_discord_github_public_events.sql?raw";
+import discordTopicReconciliationNameMigration from "../migrations/0033_discord_topic_reconciliation_name.sql?raw";
+import discordOutboxLinkTooLongMigration from "../migrations/0034_discord_outbox_link_too_long.sql?raw";
 import { hasPublicTranslation, translatePublicContent } from "../public/content-i18n.js";
 import roadmapCatalogFixture from "./fixtures/feature-roadmap-import.json";
 import roadmapMigrationReference from "./fixtures/feature-roadmap-migration-reference.json";
@@ -375,6 +377,12 @@ beforeAll(async () => {
 	expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM discord_entity_links WHERE entity_type='task' AND entity_id=?").bind(migrationTask).first<any>()).count)).toBe(1);
 	expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM discord_event_outbox WHERE entity_type='decision' AND entity_id=?").bind(migrationDecision).first<any>()).count)).toBe(1);
 	expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM discord_entity_links WHERE entity_type='decision' AND entity_id=?").bind(migrationDecision).first<any>()).count)).toBe(1);
+	await applyD1Migrations(db,[{name:"0033_discord_topic_reconciliation_name.sql",queries:migrationQueries(discordTopicReconciliationNameMigration)}]);
+	expect(await db.prepare("SELECT attempted_topic_name AS attemptedTopicName,source_history_id AS sourceHistoryId,status FROM discord_event_outbox WHERE id=?").bind(migrationDecisionHistory).first<any>()).toEqual({attemptedTopicName:null,sourceHistoryId:migrationDecisionHistory,status:"pending"});
+	expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM discord_event_outbox WHERE entity_type='task' AND entity_id=?").bind(migrationTask).first<any>()).count)).toBe(3);
+	await applyD1Migrations(db,[{name:"0034_discord_outbox_link_too_long.sql",queries:migrationQueries(discordOutboxLinkTooLongMigration)}]);
+	expect(await db.prepare("SELECT source_history_id AS sourceHistoryId,entity_type AS entityType,entity_id AS entityId,status,last_error_code AS lastErrorCode FROM discord_event_outbox WHERE id=?").bind(migrationDecisionHistory).first<any>()).toEqual({sourceHistoryId:migrationDecisionHistory,entityType:"decision",entityId:migrationDecision,status:"pending",lastErrorCode:null});
+	expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM discord_entity_links WHERE entity_id IN (?,?)").bind(migrationTask,migrationDecision).first<any>()).count)).toBe(2);
 	await db.batch([
 		db.prepare("DELETE FROM discord_entity_links WHERE entity_id IN (?,?)").bind(migrationTask,migrationDecision),
 		db.prepare("DELETE FROM discord_event_outbox WHERE entity_id IN (?,?)").bind(migrationTask,migrationDecision),
@@ -439,6 +447,7 @@ describe("M3.4 GitHub event schema and discovery", () => {
 		const old = new Date("2020-01-01T00:00:00Z").toISOString(), current = new Date(Date.now() + 60_000).toISOString();
 		const apiResponse = (body: unknown, status = 200, headers?: HeadersInit) => new Response(JSON.stringify(body), { status, headers });
 		const issue = (number: number, state: "open" | "closed", createdAt: string, updatedAt: string, isPull = false) => ({ id: number + 900_000, number, title: `Issue ${number}`, body: "public body", state, html_url: `https://github.com/RustKore/RustKore/issues/${number}`, repository_url: "https://api.github.com/repos/RustKore/RustKore", created_at: createdAt, updated_at: updatedAt, labels: [{ name: "public" }], ...(isPull ? { pull_request: { url: "https://api.github.com/repos/RustKore/RustKore/pulls/10" } } : {}) });
+		const longReleaseTag = `release-${"x".repeat(205)}`;
 		let githubCalls = 0;
 		const api = { async fetch(request: Request) {
 			githubCalls++;
@@ -464,6 +473,7 @@ describe("M3.4 GitHub event schema and discovery", () => {
 				{ id: 77, name: "Old release", tag_name: "v0.1", body: releaseMode === "updated" ? "edited notes" : "notes", html_url: "https://github.com/RustKore/RustKore/releases/tag/v0.1", draft: false, prerelease: false, created_at: old, published_at: old, assets: [] },
 				{ id: 78, name: "Draft release", tag_name: "v0.2", body: "draft", html_url: "https://github.com/RustKore/RustKore/releases/tag/v0.2", draft: true, prerelease: false, created_at: old, published_at: null, assets: [] },
 				{ id: 79, name: "Slash-tag release", tag_name: "releases/v1.0", body: "notes", html_url: "https://github.com/RustKore/RustKore/releases/tag/releases/v1.0", draft: false, prerelease: true, created_at: old, published_at: old, assets: [] },
+				{ id: 80, name: "Long-tag release", tag_name: longReleaseTag, body: "notes", html_url: `https://github.com/RustKore/RustKore/releases/tag/${longReleaseTag}`, draft: false, prerelease: false, created_at: old, published_at: old, assets: [] },
 			]);
 			return apiResponse({}, 404);
 		} };
@@ -508,10 +518,11 @@ describe("M3.4 GitHub event schema and discovery", () => {
 		expect(reopen.reason).toBe("polled");
 		const rows = await db.prepare("SELECT e.entity_type AS type,o.destination_key AS destination,e.notification_required AS notify,e.operation FROM discord_event_outbox o JOIN discord_github_events e ON e.id=o.source_github_event_id ORDER BY e.entity_type,e.aggregate_revision").all<any>();
 		expect(rows.results.map((row) => [row.type,row.destination,row.notify,row.operation])).toEqual([["issue","issues",1,"closed"],["issue","issues",1,"reopened"],["release","releases",0,"edited"]]);
-		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM discord_github_entities WHERE entity_type='release'").first<any>()).count)).toBe(2);
+		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM discord_github_entities WHERE entity_type='release'").first<any>()).count)).toBe(3);
 		const publishedRelease = JSON.parse((await db.prepare("SELECT public_json FROM discord_github_entities WHERE entity_type='release' AND remote_id='77'").first<any>()).public_json);
 		expect(publishedRelease.updatedAt).toBe(publishedRelease.publishedAt);
 		expect((await db.prepare("SELECT public_json FROM discord_github_entities WHERE entity_type='release' AND remote_id='79'").first<any>()).public_json).toContain("releases%2Fv1.0");
+		expect(JSON.parse((await db.prepare("SELECT public_json FROM discord_github_entities WHERE entity_type='release' AND remote_id='80'").first<any>()).public_json).tagName).toBe(longReleaseTag);
 		await db.batch([db.prepare("DELETE FROM discord_event_outbox WHERE entity_type IN ('issue','release')"), db.prepare("DELETE FROM discord_github_events"), db.prepare("DELETE FROM discord_github_entities"), db.prepare("DELETE FROM discord_github_poll_sources")]);
 	});
 
@@ -4739,8 +4750,18 @@ describe("Discord transactional task outbox", () => {
 	const guildId = "1578496950393639105";
 	let nextThreadId = 157999999999900000n;
 	const nextId = () => String(++nextThreadId);
+	const correlationField=(url:string,field:"entity"|"revision"|"source"|"type")=>{const parsed=new URL(url),legacy:Record<string,string>={entity:"rk_entity",revision:"rk_revision",source:"rk_source",type:"rk_type"},indexes:Record<typeof field,number>={entity:3,revision:4,source:5,type:2},compact=parsed.searchParams.get("rk");return compact?decodeURIComponent(compact.split(".")[indexes[field]]??""):parsed.searchParams.get(legacy[field]);};
 	const permissions = String((1n << 10n) | (1n << 11n) | (1n << 14n) | (1n << 16n) | (1n << 38n));
 	const response = (body: unknown, status = 200, headers?: HeadersInit) => new Response(JSON.stringify(body), { status, headers });
+	it("keeps encoded GitHub release URLs intact while compacting correlation below Discord's 512-character button limit",()=>{
+		const tag=`release-${"a/".repeat(90)}`,base=`https://github.com/RustKore/RustKore/releases/tag/${encodeURIComponent(tag)}`,row={entityType:"release" as const,entityId:"1472554035:77",aggregateRevision:19,sourceActivityId:crypto.randomUUID()};
+		const legacy=new URL(base);legacy.searchParams.set("rk_ref","snapshot");legacy.searchParams.set("rk_type",row.entityType);legacy.searchParams.set("rk_entity",row.entityId);legacy.searchParams.set("rk_revision",String(row.aggregateRevision));legacy.searchParams.set("rk_source",row.sourceActivityId);
+		const compact=buildDiscordCorrelationUrl(base,row,"snapshot");
+		expect(legacy.toString().length).toBeGreaterThan(512);expect(compact.length).toBeLessThanOrEqual(512);expect(new URL(compact).pathname).toBe(new URL(base).pathname);
+		expect(correlationField(compact,"entity")).toBe(row.entityId);expect(correlationField(compact,"revision")).toBe(String(row.aggregateRevision));expect(correlationField(compact,"source")).toBe(row.sourceActivityId);
+		const tooLong=`https://github.com/RustKore/RustKore/releases/tag/${encodeURIComponent("漢".repeat(140))}`;
+		expect(()=>buildDiscordCorrelationUrl(tooLong,row,"snapshot")).toThrow("link_too_long");expect(tooLong).toContain(encodeURIComponent("漢"));
+	});
 	async function createTask(enabled: boolean, title: string, dependencies?: string[]) {
 		const token = await isolatedAdminCredential(`Discord outbox ${crypto.randomUUID()}`);
 		const response = await worker.fetch(new Request("https://rustkore.test/admin/tasks", {
@@ -4791,7 +4812,7 @@ describe("Discord transactional task outbox", () => {
 			if (path === `/api/v10/channels/${selectedForumId}/threads` && request.method === "POST" && entity && options.onCreate) return options.onCreate(request, entity);
 			if (path === `/api/v10/channels/${selectedForumId}/threads` && request.method === "POST" && entity) {
 				const body = await request.json<any>();
-				return response({ ...forumThread(entity.entityId, entity.sourceActivityId, createdThreadId, { name: body.name,entityType:entity.entityType,forumId:selectedForumId }), message: { id: createdThreadId, channel_id: createdThreadId, author: { id: botId }, embeds: body.message.embeds } });
+				return response({ ...forumThread(entity.entityId, entity.sourceActivityId, createdThreadId, { name: body.name,entityType:entity.entityType,forumId:selectedForumId }), message: { id: createdThreadId, channel_id: createdThreadId, author: { id: botId }, content:body.message.content, embeds: body.message.embeds, components:body.message.components } });
 			}
 			return response({ error: "unexpected" }, 500);
 		} };
@@ -4801,6 +4822,45 @@ describe("Discord transactional task outbox", () => {
 		const entity = entityId ? await eventFor(entityId) : undefined;
 		return processOneDiscordEvent(db, { ...runtimeEnv, DISCORD_EVENT_DELIVERY_ENABLED: "true", DISCORD_BOT_TOKEN: "synthetic-bot-secret", DISCORD_APPLICATION_ID: botId, DISCORD_TASKS_FORUM_CHANNEL_ID: forumId, ...envOverride, discord_api: envOverride.discord_api ?? baseDiscordApi({forumId:entity?.entityType==="decision"?String(envOverride.DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID??forumId):forumId}, entity) } as any);
 	}
+
+	it("blocks a release whose correlation link exceeds Discord's URL cap and does not retry it", async () => {
+		const releaseChannel = "1578496955555555557", remoteId = "990001", entityId = `1472554035:${remoteId}`;
+		const eventId = crypto.randomUUID(), ts = Math.floor(Date.now() / 1000), timestamp = new Date(ts * 1000).toISOString();
+		const tagName = "漢".repeat(140), url = `https://github.com/RustKore/RustKore/releases/tag/${encodeURIComponent(tagName)}`;
+		const snapshot = { repository: "RustKore/RustKore", repositoryId: "1472554035", remoteId, tagName, title: "Long URL release", body: "Release fixture for a bounded Link Button URL.", state: "published", labels: [], url, createdAt: timestamp, updatedAt: timestamp, publishedAt: timestamp, prerelease: false, downloads: [] };
+		await db.batch([
+			db.prepare("INSERT INTO discord_github_entities(entity_type,entity_id,repository_id,repository_name,remote_id,public_json,content_hash,state,published_at,created_at,updated_at,prerelease,active,revision,observed_at) VALUES('release',?,'1472554035','RustKore/RustKore',?,?,'long-url-fixture','published',?,?,?,0,1,1,?)")
+				.bind(entityId, remoteId, JSON.stringify(snapshot), timestamp, timestamp, timestamp, ts),
+			db.prepare("INSERT INTO discord_github_events(id,entity_type,entity_id,aggregate_revision,operation,notification_required,created_at) VALUES(?,'release',?,1,'published',0,?)").bind(eventId, entityId, ts),
+			db.prepare("INSERT INTO discord_event_outbox(id,source_github_event_id,entity_type,entity_id,github_entity_type,github_entity_id,destination_key,aggregate_revision,status,next_attempt_at,created_at,updated_at) VALUES(?,?,'release',?,'release',?,'releases',1,'pending',?,?,?)")
+				.bind(eventId, eventId, entityId, entityId, ts, ts, ts),
+		]);
+		let discordWrites = 0;
+		const discordApi = { async fetch(request: Request) {
+			const path = new URL(request.url).pathname;
+			if (path === "/api/v10/users/@me") return response({ id: botId, bot: true });
+			if (path === `/api/v10/guilds/${guildId}`) return response({ id: guildId });
+			if (path === `/api/v10/channels/${releaseChannel}`) return response({ id: releaseChannel, guild_id: guildId, type: 5 });
+			if (path === `/api/v10/channels/${releaseChannel}/permissions/member/${botId}`) return response({ permissions });
+			if (path === `/api/v10/channels/${releaseChannel}/messages` && request.method === "POST") discordWrites++;
+			return response({ error: "unexpected Discord request" }, 500);
+		} };
+		const githubApi = { async fetch(request: Request) {
+			const path = new URL(request.url).pathname;
+			if (path === "/repos/RustKore/RustKore") return response({ id: 1472554035, full_name: "RustKore/RustKore", private: false });
+			if (path === `/repos/RustKore/RustKore/releases/${remoteId}`) return response({ id: Number(remoteId), draft: false, prerelease: false, published_at: timestamp });
+			return response({}, 404);
+		} };
+		const env = { ...runtimeEnv, GITHUB_API_TOKEN: "fixture-read-token", github_api: githubApi, DISCORD_RELEASES_CHANNEL_ID: releaseChannel, discord_api: discordApi };
+		expect(new URL(url).toString().length).toBeGreaterThan(512);
+		expect(await run(env, entityId)).toEqual({ processed: true, reason: "link_too_long" });
+		expect(await db.prepare("SELECT status,attempts,last_error_code AS code,lease_token AS lease FROM discord_event_outbox WHERE id=?").bind(eventId).first<any>())
+			.toEqual({ status: "blocked", attempts: 1, code: "link_too_long", lease: null });
+		expect(discordWrites).toBe(0);
+		expect(await run(env, entityId)).toEqual({ processed: false, reason: "empty" });
+		expect(await db.prepare("SELECT status,attempts,last_error_code AS code FROM discord_event_outbox WHERE id=?").bind(eventId).first<any>())
+			.toEqual({ status: "blocked", attempts: 1, code: "link_too_long" });
+	});
 
 	it("atomically enqueues only committed task-created events and stays disabled by default", async () => {
 		const disabled = await createTask(false, `Outbox disabled ${crypto.randomUUID()}`);
@@ -4837,9 +4897,18 @@ describe("Discord transactional task outbox", () => {
 		expect(outcome).toMatchObject({ reason: "published" });
 		expect(creates).toBe(1); expect(threadPosts).toBe(0);
 		expect(publishedBody.message.allowed_mentions).toEqual({ parse: [] });
-		expect(publishedBody.name).toContain(marker(created.body.id));
-		expect(publishedBody.message.embeds[0].footer.text).toContain(marker(created.body.id));
-		expect(publishedBody.message.embeds[0].description).toContain(`https://rustkore.dev/#task/${created.body.id}`);
+		expect(publishedBody.message.content).toBe("-# 🧩 New task");
+		expect(publishedBody.message.embeds[0].color).toBe(0xc67446);
+		expect(publishedBody.message.embeds[0].title.replaceAll("\\", "")).toBe(title);
+		expect(publishedBody.message.embeds[0].fields).toBeUndefined();
+		expect(publishedBody.message.embeds[0].description).toContain("Normal priority · Unassessed");
+		expect(publishedBody.message.embeds[0].description).toContain("🟢 Available");
+		expect(publishedBody.name).toBe(title);
+		expect(publishedBody.message.embeds[0].footer.text).toBe("RustKore · Development Tasks");
+		expect(publishedBody.message.embeds[0].description).not.toContain(`https://rustkore.dev/#task/${created.body.id}`);
+		const taskCorrelation = new URL(publishedBody.message.components[0].components[0].url);
+		expect(correlationField(taskCorrelation.toString(),"entity")).toBe(created.body.id);
+		expect(correlationField(taskCorrelation.toString(),"revision")).toBe("1");
 		expect(publishedBody.message.embeds[0].title.replaceAll("\\", "")).toContain(title);
 		expect(JSON.stringify(publishedBody)).not.toContain("Synthetic criteria");
 		expect(publishedBody.nonce).toBeUndefined();
@@ -4866,14 +4935,15 @@ describe("Discord transactional task outbox", () => {
 		expect(await db.prepare("SELECT id FROM discord_event_outbox WHERE entity_id=?").bind(draft.id).first<any>()).toBeNull();
 		const created=await create("public"),forum="1578496956666666666";
 		await db.prepare("UPDATE discord_event_outbox SET status='blocked',last_error_code='upstream_uncertain' WHERE entity_type='decision' AND entity_id NOT IN (?,?) AND destination_key='discussions' AND status IN ('pending','uncertain')").bind(created.id,draft.id).run();
-		const deliver=async(id:string)=>{const event=await eventFor(id),threadId=nextId();let body:any;const api=baseDiscordApi({forumId:forum,onCreate:async(request)=>{body=await request.json<any>();return response({...forumThread(event.entityId,event.sourceActivityId,threadId,{entityType:"decision",forumId:forum,name:body.name}),message:{id:threadId,channel_id:threadId,author:{id:botId},embeds:body.message.embeds}});}},event);const result=await processOneDiscordEvent(db,{...deliveryEnv,DISCORD_BOT_TOKEN:"synthetic-bot-secret",DISCORD_APPLICATION_ID:botId,DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID:forum,discord_api:api} as any);return {result,body};};
-		const direct=await deliver(created.id);expect(direct.result).toEqual({processed:true,reason:"published"});expect(direct.body.name).toContain(`rk-decision:${created.id}`);
+		const deliver=async(id:string)=>{const event=await eventFor(id),threadId=nextId();let body:any;const api=baseDiscordApi({forumId:forum,onCreate:async(request)=>{body=await request.json<any>();return response({...forumThread(event.entityId,event.sourceActivityId,threadId,{entityType:"decision",forumId:forum,name:body.name}),message:{id:threadId,channel_id:threadId,author:{id:botId},content:body.message.content,embeds:body.message.embeds,components:body.message.components}});}},event);const result=await processOneDiscordEvent(db,{...deliveryEnv,DISCORD_BOT_TOKEN:"synthetic-bot-secret",DISCORD_APPLICATION_ID:botId,DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID:forum,discord_api:api} as any);return {result,body};};
+		const direct=await deliver(created.id);expect(direct.result).toEqual({processed:true,reason:"published"});expect(direct.body.name).toBe("Synthetic public architecture decision");expect(direct.body.message.content).toBe("-# 💡 Architectural proposal");expect(direct.body.message.embeds[0].color).toBe(0x8a63c7);
 		const payload=JSON.stringify(direct.body.message.embeds);expect(payload).toContain("A bounded public problem statement");expect(payload).toContain("Public advantage");expect(payload).not.toContain(privateMarker);
+		const decisionButton=direct.body.message.components[0].components[0],decisionCorrelation=new URL(decisionButton.url);expect(decisionButton.style).toBe(5);expect(decisionButton.custom_id).toBeUndefined();expect(correlationField(decisionCorrelation.toString(),"entity")).toBe(created.id);expect(correlationField(decisionCorrelation.toString(),"type")).toBe("d");
 		const links=await db.prepare("SELECT COUNT(*) AS count,source_history_id AS sourceHistoryId FROM discord_entity_links WHERE entity_type='decision' AND entity_id=? AND destination_key='discussions'").bind(created.id).first<any>();expect(Number(links.count)).toBe(1);
 		expect((await db.prepare("SELECT status FROM discord_event_outbox WHERE entity_id=?").bind(created.id).first<any>()).status).toBe("published");
 		const beforePublish=await json<any>(await webRequest(`/api/architecture/decisions/${draft.id}`,"GET",session,undefined,deliveryEnv));expect((await webRequest(`/api/architecture/decisions/${draft.id}`,"PATCH",session,{expectedRevision:beforePublish.decision.revision,status:"discussion"},deliveryEnv)).status).toBe(200);
 		await db.prepare("UPDATE discord_event_outbox SET status='blocked',last_error_code='upstream_uncertain' WHERE entity_type='decision' AND entity_id<>? AND destination_key='discussions' AND status IN ('pending','uncertain')").bind(draft.id).run();
-		const later=await deliver(draft.id);expect(later.result,JSON.stringify({event:await db.prepare("SELECT entity_type,entity_id,destination_key,status,source_history_id FROM discord_event_outbox WHERE entity_id=?").bind(draft.id).first<any>(),forum,deliveryEnv})).toEqual({processed:true,reason:"published"});expect(later.body.name).toContain(`rk-decision:${draft.id}`);expect(JSON.stringify(later.body.message.embeds)).not.toContain(privateMarker);
+		const later=await deliver(draft.id);expect(later.result,JSON.stringify({event:await db.prepare("SELECT entity_type,entity_id,destination_key,status,source_history_id FROM discord_event_outbox WHERE entity_id=?").bind(draft.id).first<any>(),forum,deliveryEnv})).toEqual({processed:true,reason:"published"});expect(later.body.name).toBe("Still private");expect(later.body.message.content).toBe("-# 💡 Architectural proposal");expect(JSON.stringify(later.body.message.embeds)).not.toContain(privateMarker);
 	});
 
 	it("rechecks decision visibility before each Discord request and stops after a concurrent privacy change", async () => {
@@ -4901,10 +4971,10 @@ describe("Discord transactional task outbox", () => {
 			if(path.endsWith(`/permissions/member/${botId}`))return response({permissions});
 			const createMatch=path.match(/^\/api\/v10\/channels\/(\d+)\/threads$/);
 			if(createMatch&&request.method==="POST"){
-				const body=await request.json<any>(),name=String(body.name),decisionId=name.match(/rk-decision:(decision-[\w-]+)/)?.[1],entityId=decisionId??name.match(/rk-task:([\w-]+)/)?.[1];
+				const body=await request.json<any>(),name=String(body.name),buttonUrl=body.message.components?.[0]?.components?.[0]?.url,entityId=typeof buttonUrl==="string"?correlationField(buttonUrl,"entity"):null;
 				expect(entityId).toBeTruthy();const event=await eventFor(entityId!);
 				const id=nextId(),topic=forumThread(entityId!,event.sourceActivityId,id,{entityType:event.entityType,forumId:createMatch[1],name});createdTopics.push(event.entityType);
-				return response({...topic,message:{id,channel_id:id,author:{id:botId},embeds:body.message.embeds}});
+				return response({...topic,message:{id,channel_id:id,author:{id:botId},content:body.message.content,embeds:body.message.embeds,components:body.message.components}});
 			}
 			return response({error:"unexpected"},500);
 		}};
@@ -4924,7 +4994,7 @@ describe("Discord transactional task outbox", () => {
 			if (rateLimitCreates) return response({ message: "rate limited", retry_after: 5, global: false }, 429, { "retry-after": "5" });
 			creates++;
 			const body = await request.json<any>(), threadId = nextId();
-			return response({ id: threadId, guild_id: guildId, parent_id: forumId, type: 11, name: body.name, owner_id: botId, thread_metadata: { archived: false, locked: false }, message: { id: threadId, channel_id: threadId, author: { id: botId }, embeds: body.message.embeds } });
+			return response({ id: threadId, guild_id: guildId, parent_id: forumId, type: 11, name: body.name, owner_id: botId, thread_metadata: { archived: false, locked: false }, message: { id: threadId, channel_id: threadId, author: { id: botId }, content:body.message.content, embeds: body.message.embeds, components:body.message.components } });
 		} });
 		const env = { ...runtimeEnv, DISCORD_EVENT_DELIVERY_ENABLED: "true", DISCORD_BOT_TOKEN: "synthetic-bot-secret", DISCORD_APPLICATION_ID: botId, DISCORD_TASKS_FORUM_CHANNEL_ID: forumId, discord_api: api } as any;
 		const statuses = async () => (await Promise.all(taskIds.map((id) => db.prepare("SELECT status FROM discord_event_outbox WHERE entity_id=?").bind(id).first<any>()))).map((row) => row.status);
@@ -5054,8 +5124,8 @@ describe("Discord transactional task outbox", () => {
 			.bind(eventId,eventId,taskId,taskId).run();
 		let creates=0, notices=0, threadId="", starter:any, currentThread:any;
 		const api=baseDiscordApi({
-			onCreate:async(request,row)=>{creates++; const body=await request.json<any>(); threadId=nextId(); currentThread=forumThread(row.entityId,row.sourceActivityId,threadId,{name:body.name}); starter=starterMessage(row.entityId,row.sourceActivityId,threadId); return response({...currentThread,message:starter});},
-			extra:async(request,url)=>{if(url.pathname===`/api/v10/channels/${threadId}`)return response(currentThread);if(url.pathname.endsWith("/messages")&&request.method==="POST"&&url.pathname!==`/api/v10/channels/${forumId}/threads`){notices++;return response({id:nextId(),channel_id:threadId,author:{id:botId},embeds:(await request.json<any>()).embeds});}return null;},
+			onCreate:async(request,row)=>{creates++; const body=await request.json<any>(); threadId=nextId(); currentThread=forumThread(row.entityId,row.sourceActivityId,threadId,{name:body.name}); starter={id:threadId,channel_id:threadId,author:{id:botId},content:body.message.content,embeds:body.message.embeds,components:body.message.components}; return response({...currentThread,message:starter});},
+			extra:async(request,url)=>{if(url.pathname===`/api/v10/channels/${threadId}`)return response(currentThread);if(url.pathname.endsWith("/messages")&&request.method==="POST"&&url.pathname!==`/api/v10/channels/${forumId}/threads`){notices++;const body=await request.json<any>();return response({id:nextId(),channel_id:threadId,author:{id:botId},content:body.content,embeds:body.embeds,components:body.components});}return null;},
 			onMessageRead:async()=>response(starter),
 		}, {entityId:taskId,sourceActivityId:eventId});
 		expect(await run({discord_api:api},taskId)).toMatchObject({reason:"published"});
@@ -5086,8 +5156,8 @@ describe("Discord transactional task outbox", () => {
 		},await eventFor(taskId));
 		expect((await run({discord_api:api},taskId)).reason).toBe("published");
 		expect(creates).toBe(0);
-		expect(thread.name).toContain(`rk-task:${taskId}`);expect(thread.name).not.toContain(legacyMarker);
-		expect(starter.content).toBe("");expect(starter.embeds[0].footer.text).toContain(`rk-snapshot:${taskId}:2`);
+		expect(thread.name).toContain("Legacy linked topic");expect(thread.name).not.toContain(legacyMarker);
+		expect(starter.content).toBe("-# 🧩 Development task");expect(starter.embeds[0].footer.text).toBe("RustKore · Development Tasks");expect(correlationField(starter.components[0].components[0].url,"entity")).toBe(taskId);
 		expect((await db.prepare("SELECT status FROM discord_event_outbox WHERE source_activity_id=?").bind(updateActivity).first<any>()).status).toBe("published");
 	});
 
@@ -5107,7 +5177,7 @@ describe("Discord transactional task outbox", () => {
 			},onMessageRead:async()=>response(starter),
 		},event);
 		expect((await run({discord_api:api},taskId)).reason).toBe("published");
-		expect(creates).toBe(0);expect(thread.name).toContain(`rk-task:${taskId}`);expect(starter.content).toBe("");
+		expect(creates).toBe(0);expect(thread.name).toContain("Legacy uncertain topic");expect(starter.content).toBe("-# 🧩 New task");expect(starter.embeds[0].footer.text).toBe("RustKore · Development Tasks");
 		expect((await db.prepare("SELECT thread_id AS threadId,source_activity_id AS sourceActivityId FROM discord_entity_links WHERE entity_id=?").bind(taskId).first<any>())).toEqual({threadId,sourceActivityId:event.sourceActivityId});
 	});
 
@@ -5138,8 +5208,8 @@ describe("Discord transactional task outbox", () => {
 		expect((await run({discord_api:api},taskId)).reason).toBe("published");
 		expect(writes).toEqual(["reopen","rename","starter"]);
 		expect(thread.thread_metadata.archived).toBe(false);
-		expect(thread.name).toContain(`rk-task:${taskId}`);
-		expect(starter.content).toBe("");
+		expect(thread.name).toContain("Archived legacy topic");
+		expect(starter.content).toBe("-# 🧩 New task");
 		expect((await db.prepare("SELECT thread_id AS threadId FROM discord_entity_links WHERE entity_id=?").bind(taskId).first<any>()).threadId).toBe(threadId);
 	});
 
@@ -5195,13 +5265,13 @@ describe("Discord transactional task outbox", () => {
 			if(path===`/api/v10/channels/${forumId}/permissions/member/${botId}`)return response({permissions});
 			if(path===`/api/v10/guilds/${guildId}/threads/active`)return response({threads:[]});
 			if(path===`/api/v10/channels/${forumId}/threads/archived/public`)return response({threads:[],has_more:false});
-			if(path===`/api/v10/channels/${forumId}/threads`&&request.method==="POST"){const body=await request.json<any>();threadId=nextId();thread=forumThread(taskId,"create",threadId,{name:body.name});starter={id:threadId,channel_id:threadId,author:{id:botId},embeds:body.message.embeds};return response({...thread,message:starter});}
+			if(path===`/api/v10/channels/${forumId}/threads`&&request.method==="POST"){const body=await request.json<any>();threadId=nextId();thread=forumThread(taskId,"create",threadId,{name:body.name});starter={id:threadId,channel_id:threadId,author:{id:botId},embeds:body.message.embeds,components:body.message.components};return response({...thread,message:starter});}
 			if(path===`/api/v10/channels/${threadId}`&&request.method==="GET")return response(thread);
 			if(path===`/api/v10/channels/${threadId}`&&request.method==="PATCH"){thread={...thread,...await request.json<any>()};return response(thread);}
 			if(path===`/api/v10/channels/${threadId}/messages/${threadId}`&&request.method==="GET")return response(starter);
 			if(path===`/api/v10/channels/${threadId}/messages/${threadId}`&&request.method==="PATCH"){starter={...starter,...await request.json<any>()};return response(starter);}
 			if(path===`/api/v10/channels/${threadId}/messages`&&request.method==="GET")return response(notices);
-			if(path===`/api/v10/channels/${threadId}/messages`&&request.method==="POST"){const body=await request.json<any>(),message={id:nextId(),channel_id:threadId,author:{id:botId},embeds:body.embeds};notices.push(message);return response(message);}
+			if(path===`/api/v10/channels/${threadId}/messages`&&request.method==="POST"){const body=await request.json<any>(),message={id:nextId(),channel_id:threadId,author:{id:botId},embeds:body.embeds,components:body.components};notices.push(message);return response(message);}
 			return response({},500);
 		}};
 		expect((await run({discord_api:api},taskId)).reason).toBe("published");
@@ -5224,7 +5294,7 @@ describe("Discord transactional task outbox", () => {
 		await taskEventOutboxStatement(db,taskId,editEvent).run();
 		let threadId="",thread:any,starter:any,creates=0;
 		const api=baseDiscordApi({
-			onCreate:async(request,row)=>{creates++;const body=await request.json<any>();threadId=nextId();thread=forumThread(row.entityId,row.sourceActivityId,threadId,{name:body.name});starter={id:threadId,channel_id:threadId,author:{id:botId},embeds:body.message.embeds};return response({...thread,message:starter});},
+			onCreate:async(request,row)=>{creates++;const body=await request.json<any>();threadId=nextId();thread=forumThread(row.entityId,row.sourceActivityId,threadId,{name:body.name});starter={id:threadId,channel_id:threadId,author:{id:botId},embeds:body.message.embeds,components:body.message.components};return response({...thread,message:starter});},
 			extra:async(request,url)=>{
 				if(url.pathname===`/api/v10/channels/${threadId}`&&request.method==="GET")return response(thread);
 				if(url.pathname===`/api/v10/channels/${threadId}`&&request.method==="PATCH"){thread={...thread,...await request.json<any>()};return response(thread);}
@@ -5251,10 +5321,10 @@ describe("Discord transactional task outbox", () => {
 				if(url.pathname===`/api/v10/channels/${threadId}`)return response(forumThread(taskId,"topic",threadId));
 				if(url.pathname===`/api/v10/channels/${threadId}/messages/${threadId}`&&request.method==="PATCH"){starter={...starter,...await request.json<any>()};return response(starter);}
 				if(url.pathname===`/api/v10/channels/${threadId}/messages`&&request.method==="GET")return response(notices);
-				if(url.pathname===`/api/v10/channels/${threadId}/messages`&&request.method==="POST"){const body=await request.json<any>(),message={id:nextId(),channel_id:threadId,author:{id:botId},embeds:body.embeds};notices.push(message);return response(message);}
+				if(url.pathname===`/api/v10/channels/${threadId}/messages`&&request.method==="POST"){const body=await request.json<any>(),message={id:nextId(),channel_id:threadId,author:{id:botId},embeds:body.embeds,components:body.components};notices.push(message);return response(message);}
 				return null;
 			},
-			onCreate:async(request,row)=>{const body=await request.json<any>();threadId=nextId();starter={id:threadId,channel_id:threadId,author:{id:botId},embeds:body.message.embeds};return response({...forumThread(row.entityId,row.sourceActivityId,threadId,{name:body.name}),message:starter});},
+			onCreate:async(request,row)=>{const body=await request.json<any>();threadId=nextId();starter={id:threadId,channel_id:threadId,author:{id:botId},embeds:body.message.embeds,components:body.message.components};return response({...forumThread(row.entityId,row.sourceActivityId,threadId,{name:body.name}),message:starter});},
 			onMessageRead:async()=>response(starter),
 		},topicEvent);
 		expect((await run({discord_api:api},taskId)).reason).toBe("published");
@@ -5273,7 +5343,7 @@ describe("Discord transactional task outbox", () => {
 		const created=await createTask(true,`Notification rate limit ${crypto.randomUUID()}`),taskId=created.body.id;
 		let threadId="",thread:any,starter:any,noticePosts=0,rateLimitNext=true,readReconcileCalls=0;
 		const api=baseDiscordApi({
-			onCreate:async(request,row)=>{const body=await request.json<any>();threadId=nextId();thread=forumThread(row.entityId,row.sourceActivityId,threadId,{name:body.name});starter={id:threadId,channel_id:threadId,author:{id:botId},embeds:body.message.embeds};return response({...thread,message:starter});},
+			onCreate:async(request,row)=>{const body=await request.json<any>();threadId=nextId();thread=forumThread(row.entityId,row.sourceActivityId,threadId,{name:body.name});starter={id:threadId,channel_id:threadId,author:{id:botId},embeds:body.message.embeds,components:body.message.components};return response({...thread,message:starter});},
 			extra:async(request,url)=>{
 				if(url.pathname===`/api/v10/channels/${threadId}`&&request.method==="GET")return response(thread);
 				if(url.pathname===`/api/v10/channels/${threadId}`&&request.method==="PATCH"){thread={...thread,...await request.json<any>()};return response(thread);}
@@ -5283,7 +5353,7 @@ describe("Discord transactional task outbox", () => {
 				if(url.pathname===`/api/v10/channels/${threadId}/messages`&&request.method==="POST"){
 					noticePosts++;
 					if(rateLimitNext){rateLimitNext=false;return response({message:"synthetic rate limit"},429,{"retry-after":"60"});}
-					const body=await request.json<any>();return response({id:nextId(),channel_id:threadId,author:{id:botId},embeds:body.embeds});
+					const body=await request.json<any>();return response({id:nextId(),channel_id:threadId,author:{id:botId},embeds:body.embeds,components:body.components});
 				}
 				return null;
 			},
@@ -5381,7 +5451,7 @@ describe("Discord transactional task outbox", () => {
 		const dependent = await createTask(true, `Discord dependency child ${crypto.randomUUID()}`, [taskId]), dependentId=dependent.body.id;
 		let dependentThreadId="", dependentStarter:any, dependentThread:any, dependentCreates=0;
 		const dependentApi=baseDiscordApi({
-			onCreate:async(request,row)=>{dependentCreates++;const body=await request.json<any>();dependentThreadId=nextId();dependentThread=forumThread(row.entityId,row.sourceActivityId,dependentThreadId,{name:body.name});dependentStarter={id:dependentThreadId,channel_id:dependentThreadId,author:{id:botId},embeds:body.message.embeds};return response({...dependentThread,message:dependentStarter});},
+			onCreate:async(request,row)=>{dependentCreates++;const body=await request.json<any>();dependentThreadId=nextId();dependentThread=forumThread(row.entityId,row.sourceActivityId,dependentThreadId,{name:body.name});dependentStarter={id:dependentThreadId,channel_id:dependentThreadId,author:{id:botId},embeds:body.message.embeds,components:body.message.components};return response({...dependentThread,message:dependentStarter});},
 			extra:async(request,url)=>{if(url.pathname===`/api/v10/channels/${dependentThreadId}`){if(request.method==="PATCH")dependentThread={...dependentThread,...await request.json<any>()};return response(dependentThread);}if(url.pathname===`/api/v10/channels/${dependentThreadId}/messages/${dependentThreadId}`&&request.method==="PATCH"){dependentStarter={...dependentStarter,...await request.json<any>()};return response(dependentStarter);}return null;},
 			onMessageRead:async()=>response(dependentStarter),
 		},await eventFor(dependentId));
@@ -5398,22 +5468,23 @@ describe("Discord transactional task outbox", () => {
 			if (path === `/api/v10/channels/${forumId}/threads` && request.method === "POST") {
 				creates++; const body = await request.json<any>(); threadId = nextId();
 				thread = forumThread(taskId, "create", threadId, { name: body.name });
-				starter = { id: threadId, channel_id: threadId, author: { id: botId }, embeds: body.message.embeds };
+				starter = { id: threadId, channel_id: threadId, author: { id: botId }, content: body.message.content, embeds: body.message.embeds, components:body.message.components };
 				return response({ ...thread, message: starter });
 			}
 			if (path === `/api/v10/channels/${threadId}` && request.method === "GET") return response(thread);
 			if (path === `/api/v10/channels/${threadId}` && request.method === "PATCH") { topicPatches++; thread = { ...thread, ...await request.json<any>() }; return response(thread); }
 			if (path === `/api/v10/channels/${threadId}/messages/${threadId}` && request.method === "GET") return response(starter);
-			if (path === `/api/v10/channels/${threadId}/messages/${threadId}` && request.method === "PATCH") { patches++; const body = await request.json<any>(); starter = { ...starter, embeds: body.embeds }; return response(starter); }
-			if (path === `/api/v10/channels/${threadId}/messages` && request.method === "POST") { const body = await request.json<any>(), message = { id: nextId(), channel_id: threadId, author: { id: botId }, embeds: body.embeds }; notifications.push(message); if (loseNextNotificationResponse) { loseNextNotificationResponse = false; throw new Error("synthetic response loss after Discord accepted notification"); } return response(message); }
+			if (path === `/api/v10/channels/${threadId}/messages/${threadId}` && request.method === "PATCH") { patches++; const body = await request.json<any>(); starter = { ...starter, content:body.content, embeds: body.embeds, components:body.components }; return response(starter); }
+			if (path === `/api/v10/channels/${threadId}/messages` && request.method === "POST") { const body = await request.json<any>(), message = { id: nextId(), channel_id: threadId, author: { id: botId }, content:body.content, embeds: body.embeds, components:body.components }; notifications.push(message); if (loseNextNotificationResponse) { loseNextNotificationResponse = false; throw new Error("synthetic response loss after Discord accepted notification"); } return response(message); }
 			if (path === `/api/v10/channels/${threadId}/messages` && request.method === "GET") return response(notifications);
 			return response({ error: "unexpected simulated Discord request" }, 500);
 		} };
 		const deliveryEnv = { discord_api: simulatedDiscord };
 		expect((await run(deliveryEnv, taskId)).reason).toBe("published"); expect(creates).toBe(1);
+		expect(starter.content).toBe("-# 🧩 New task");
 		await db.prepare("UPDATE discord_event_outbox SET status='pending',next_attempt_at=unixepoch()-1 WHERE entity_id=? AND status='blocked'").bind(dependentId).run();
 		expect((await run({discord_api:dependentApi},dependentId)).reason).toBe("published");expect(dependentCreates).toBe(1);
-		expect(dependentStarter.embeds[0].fields.find((field:any)=>field.name==="Status").value).toContain("blocked");
+		expect(dependentStarter.embeds[0].description).toContain("⚪ Blocked");
 		const update = await worker.fetch(new Request(`https://rustkore.test/admin/tasks/${taskId}`, { method: "PATCH", headers: { authorization: `Bearer ${created.token}`, "content-type": "application/json" }, body: JSON.stringify({ title: "Lifecycle summary after edit" }) }), { ...runtimeEnv, DISCORD_EVENT_DELIVERY_ENABLED: "true" } as any);
 		expect(update.status).toBe(200);
 		expect((await run(deliveryEnv, taskId)).reason).toBe("published");
@@ -5430,12 +5501,12 @@ describe("Discord transactional task outbox", () => {
 		expect(patches).toBe(3); // The task snapshot was updated before the notification attempt.
 		await db.prepare("UPDATE discord_event_outbox SET next_attempt_at=unixepoch()-1 WHERE entity_id=? AND source_activity_id IN (SELECT id FROM activity WHERE task_id=? AND action='task.submitted')").bind(taskId,taskId).run();
 		expect((await run(deliveryEnv, taskId)).reason).toBe("published");
-		expect(notifications).toHaveLength(1); expect(JSON.stringify(notifications[0])).toContain(agent.pullRequestUrl);
+		expect(notifications).toHaveLength(1); expect(notifications[0].content).toBe("-# 📥 Ready for review"); expect(notifications[0].embeds[0].title).toBe("Lifecycle summary after edit"); expect(JSON.stringify(notifications[0])).toContain(agent.pullRequestUrl);
 		const reviewer = await credential("Discord delivery reviewer", "reviewer");
 		const review = await tool(reviewer.token, "review_task", { submissionId: submitted.output.submissionId, decision: "accepted", comment: "must not be sent to Discord" }, 3, mcpEnv);
 		expect(review.output.decision).toBe("accepted");
 		expect((await run(deliveryEnv, taskId)).reason).toBe("published");
-		expect(notifications).toHaveLength(2); expect(JSON.stringify(notifications)).not.toContain("must not be sent to Discord");
+		expect(notifications).toHaveLength(2); expect(notifications[1].content).toBe("-# ✅ Submission approved"); expect(JSON.stringify(notifications)).not.toContain("must not be sent to Discord");
 		const adminGithubId = nextGithubId++, adminCollaboratorId = crypto.randomUUID(), adminLogin = `discord-lifecycle-admin-${crypto.randomUUID()}`;
 		orgMemberships.set(adminLogin, "admin"); userIdsByLogin.set(adminLogin, adminGithubId);
 		await db.prepare("INSERT INTO collaborators(id,name,created_at,github_user_id,github_login) VALUES(?,?,unixepoch(),?,?)").bind(adminCollaboratorId,"Discord lifecycle integration admin",adminGithubId,adminLogin).run();
@@ -5444,14 +5515,14 @@ describe("Discord transactional task outbox", () => {
 		const integrationResponse = await webRequest(`/api/admin/submissions/${submitted.output.submissionId}/integrate`, "POST", session, {}, { ...runtimeEnv, DISCORD_EVENT_DELIVERY_ENABLED: "true" });
 		expect(integrationResponse.status).toBe(200);
 		expect((await run(deliveryEnv, taskId)).reason).toBe("published");
-		expect(notifications).toHaveLength(3); expect(JSON.stringify(notifications[2])).toContain("Task integrated");
+		expect(notifications).toHaveLength(3); expect(notifications[2].content).toBe("-# 🎉 Work integrated");
 		expect((await db.prepare("SELECT COUNT(*) AS count FROM discord_entity_links WHERE entity_id=?").bind(taskId).first<any>()).count).toBe(1);
 		const dependencyEvent=await db.prepare("SELECT o.source_activity_id AS activityId,o.status,a.action FROM discord_event_outbox o JOIN activity a ON a.id=o.source_activity_id WHERE o.entity_id=? AND json_extract(a.details_json,'$.reason')='dependency_available'").bind(dependentId).first<any>();
 		expect(dependencyEvent).toMatchObject({action:"task.dependency_available"});
 		await db.prepare("UPDATE discord_event_outbox SET status='pending',next_attempt_at=unixepoch()-1 WHERE source_activity_id=? AND status='blocked'").bind(dependencyEvent.activityId).run();
 		const noticesBeforeDependencyRefresh=notifications.length;
 		expect((await run({discord_api:dependentApi},dependentId)).reason).toBe("published");
-		expect(dependentStarter.embeds[0].fields.find((field:any)=>field.name==="Status").value).toContain("available");
+		expect(dependentStarter.embeds[0].description).toContain("🟢 Available");
 		expect(notifications).toHaveLength(noticesBeforeDependencyRefresh);
 	});
 
@@ -5485,16 +5556,73 @@ describe("Discord transactional task outbox", () => {
 
 	it("recovers a topic accepted before a timeout from active forum threads, validating its starter author and marker", async () => {
 		const created = await createTask(true, `Uncertain create ${crypto.randomUUID()}`), event = await eventFor(created.body.id), threadId = nextId();
-		let creates = 0;
-		const lostResponse = baseDiscordApi({ onCreate: async () => { creates++; throw new Error("synthetic connection lost after Discord accepted forum creation"); } }, event);
+		let creates = 0, acceptedBody:any;
+		const lostResponse = baseDiscordApi({ onCreate: async (request) => { creates++; acceptedBody=await request.json<any>(); throw new Error("synthetic connection lost after Discord accepted forum creation"); } }, event);
 		await run({ discord_api: lostResponse }, created.body.id);
 		expect((await db.prepare("SELECT status,reconcile_required AS reconcileRequired FROM discord_event_outbox WHERE entity_id=?").bind(created.body.id).first<any>()).reconcileRequired).toBe(1);
 		await db.prepare("UPDATE discord_event_outbox SET next_attempt_at=unixepoch()-1 WHERE entity_id=?").bind(created.body.id).run();
-		const existing = forumThread(created.body.id, event.sourceActivityId, threadId);
-		const recoveredApi = baseDiscordApi({ activeThreads: [existing], onMessageRead: async (_request, id, row) => response(starterMessage(row.entityId, row.sourceActivityId, id)) }, event);
+		const existing = forumThread(created.body.id, event.sourceActivityId, threadId,{name:acceptedBody.name});
+		await db.prepare("UPDATE tasks SET title='Edited while Discord create response was lost' WHERE id=?").bind(created.body.id).run();
+		expect((await db.prepare("SELECT title FROM tasks WHERE id=?").bind(created.body.id).first<any>()).title).toBe("Edited while Discord create response was lost");
+		const editEvent=crypto.randomUUID(),taskAuthor=(await db.prepare("SELECT created_by AS id FROM tasks WHERE id=?").bind(created.body.id).first<any>()).id;await db.prepare("INSERT INTO activity(id,task_id,actor_id,action,details_json,created_at) VALUES(?,?,?, 'task.updated','{\"fields\":[\"title\"]}',unixepoch())").bind(editEvent,created.body.id,taskAuthor).run();
+		await taskEventOutboxStatement(db,created.body.id,editEvent).run();
+		let recoveredThread=existing,recoveredStarter:any={id:threadId,channel_id:threadId,author:{id:botId},content:acceptedBody.message.content,embeds:acceptedBody.message.embeds,components:acceptedBody.message.components},topicPatch:any;
+		const recoveredApi = baseDiscordApi({ activeThreads: [existing], extra: async(request,url)=>{
+			if(url.pathname===`/api/v10/channels/${threadId}`&&request.method==="GET")return response(recoveredThread);
+			if(url.pathname===`/api/v10/channels/${threadId}`&&request.method==="PATCH"){topicPatch=await request.json<any>();recoveredThread={...recoveredThread,...topicPatch};return response(recoveredThread);}
+			if(url.pathname===`/api/v10/channels/${threadId}/messages/${threadId}`&&request.method==="PATCH"){recoveredStarter={...recoveredStarter,...await request.json<any>()};return response(recoveredStarter);}
+			return null;
+		}, onMessageRead: async () => response(recoveredStarter) }, event);
 		const result = await run({ discord_api: recoveredApi }, created.body.id);
 		expect(result).toMatchObject({ reason: "published" }); expect(creates).toBe(1);
+		expect(topicPatch.name).toBe("Edited while Discord create response was lost");
+		expect((await db.prepare("SELECT COUNT(*) AS count FROM discord_entity_links WHERE entity_id=?").bind(created.body.id).first<any>()).count).toBe(1);
+		expect((await run({ discord_api: recoveredApi }, created.body.id)).reason).toBe("published");
+		expect(recoveredStarter.embeds[0].title).toBe("Edited while Discord create response was lost");
+		const recoveredButton=acceptedBody.message.components[0].components[0],correlation=new URL(recoveredButton.url);
+		expect(recoveredButton.style).toBe(5);expect(recoveredButton.custom_id).toBeUndefined();expect(correlationField(correlation.toString(),"entity")).toBe(created.body.id);expect(correlationField(correlation.toString(),"revision")).toBe("1");expect(correlationField(correlation.toString(),"source")).toBe(event.sourceActivityId);
 		expect((await db.prepare("SELECT thread_id AS threadId FROM discord_entity_links WHERE entity_id=?").bind(created.body.id).first<any>()).threadId).toBe(threadId);
+	});
+
+	it("recovers the exact attempted title when a task changes A to B before first delivery and C before retry", async () => {
+		const suffix=crypto.randomUUID(),created=await createTask(true,`Title A ${suffix}`),taskId=created.body.id;
+		const patchTitle=async(title:string)=>worker.fetch(new Request(`https://rustkore.test/admin/tasks/${taskId}`,{method:"PATCH",headers:{authorization:`Bearer ${created.token}`,"content-type":"application/json"},body:JSON.stringify({title})}),{...runtimeEnv,DISCORD_EVENT_DELIVERY_ENABLED:"true"} as any);
+		const titleB=`Title B ${suffix}`,titleC=`Title C ${suffix}`;
+		expect((await patchTitle(titleB)).status).toBe(200);
+		const event=await eventFor(taskId);let attempted:any,creates=0;
+		const lostResponse=baseDiscordApi({onCreate:async(request)=>{creates++;attempted=await request.json<any>();throw new Error("synthetic lost response after accepted forum create");}},event);
+		await run({discord_api:lostResponse},taskId);
+		expect(attempted.name).toBe(titleB);
+		expect((await db.prepare("SELECT attempted_topic_name AS attemptedTopicName,reconcile_required AS reconcileRequired FROM discord_event_outbox WHERE id=?").bind(event.id).first<any>())).toEqual({attemptedTopicName:titleB,reconcileRequired:1});
+		expect((await patchTitle(titleC)).status).toBe(200);
+		await db.prepare("UPDATE discord_event_outbox SET next_attempt_at=unixepoch()-1 WHERE id=?").bind(event.id).run();
+		const threadId=nextId(),existing=forumThread(taskId,event.sourceActivityId,threadId,{name:titleB});let thread=existing,starter:any={...starterMessage(taskId,event.sourceActivityId,threadId)};
+		const retry=baseDiscordApi({activeThreads:[existing],onMessageRead:async()=>response(starter),extra:async(request,url)=>{
+			if(url.pathname===`/api/v10/channels/${threadId}`&&request.method==="GET")return response(thread);
+			if(url.pathname===`/api/v10/channels/${threadId}`&&request.method==="PATCH"){thread={...thread,...await request.json<any>()};return response(thread);}
+			if(url.pathname===`/api/v10/channels/${threadId}/messages/${threadId}`&&request.method==="PATCH"){starter={...starter,...await request.json<any>()};return response(starter);}
+			return null;
+		}},event);
+		expect(await run({discord_api:retry},taskId)).toMatchObject({reason:"published"});
+		expect(creates).toBe(1);expect(thread.name).toBe(titleC);
+		expect(await db.prepare("SELECT thread_id AS threadId FROM discord_entity_links WHERE entity_type='task' AND entity_id=? AND destination_key='tasks'").bind(taskId).first<any>()).toEqual({threadId});
+		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM discord_entity_links WHERE entity_type='task' AND entity_id=? AND destination_key='tasks'").bind(taskId).first<any>()).count)).toBe(1);
+		expect((await db.prepare("SELECT attempted_topic_name AS attemptedTopicName,status FROM discord_event_outbox WHERE id=?").bind(event.id).first<any>())).toEqual({attemptedTopicName:null,status:"published"});
+	});
+
+	it("rejects malformed or ambiguous URL correlations while reconciling an uncertain topic create", async () => {
+		const created=await createTask(true,`Malformed correlation ${crypto.randomUUID()}`),event=await eventFor(created.body.id),threadId=nextId();
+		let acceptedBody:any,createAttempts=0;
+		const uncertainApi=baseDiscordApi({onCreate:async(request)=>{createAttempts++;acceptedBody=await request.json<any>();throw new Error("synthetic lost response after accepted create");}},event);
+		await run({discord_api:uncertainApi},created.body.id);
+		await db.prepare("UPDATE discord_event_outbox SET next_attempt_at=unixepoch()-1 WHERE entity_id=?").bind(created.body.id).run();
+		const button=acceptedBody.message.components[0].components[0],badUrl=new URL(button.url);badUrl.protocol="http:";badUrl.searchParams.append("rk_entity",created.body.id);
+		const malformed={id:threadId,channel_id:threadId,author:{id:botId},content:"-# 🧩 New task",embeds:[{title:acceptedBody.message.embeds[0].title,footer:{text:"RustKore · Development Tasks"}}],components:[{type:1,components:[{...button,url:badUrl.toString()},{type:2,style:5,label:"Extra link",url:"https://example.com"}]}]};
+		const candidate=forumThread(created.body.id,event.sourceActivityId,threadId,{name:acceptedBody.name});
+		const reconcileApi=baseDiscordApi({activeThreads:[candidate],onMessageRead:async()=>response(malformed),onCreate:async()=>{createAttempts++;return response({});}},event);
+		const result=await run({discord_api:reconcileApi},created.body.id);
+		expect(result.reason).toBe("forum_reconciliation_inconclusive");expect(createAttempts).toBe(1);
+		expect(await db.prepare("SELECT COUNT(*) AS count FROM discord_entity_links WHERE entity_id=?").bind(created.body.id).first<any>()).toEqual({count:0});
 	});
 
 	it("recovers archived forum topics and blocks incomplete or ambiguous reconciliation", async () => {
@@ -5510,14 +5638,14 @@ describe("Discord transactional task outbox", () => {
 		let createAttempts = 0;
 		const ambiguousApi = baseDiscordApi({ activeThreads: [one, two], onCreate: async () => { createAttempts++; return response({}); } }, ambiguousEvent);
 		const ambiguousResult = await run({ discord_api: ambiguousApi }, ambiguous.body.id);
-		expect(ambiguousResult.reason).toBe("forum_reconciliation_inconclusive"); expect(createAttempts).toBe(0);
-		expect((await db.prepare("SELECT status FROM discord_event_outbox WHERE entity_id=?").bind(ambiguous.body.id).first<any>()).status).toBe("blocked");
+		expect(ambiguousResult.reason).toBe("upstream_uncertain"); expect(createAttempts).toBe(0);
+		expect(await db.prepare("SELECT status,reconcile_required AS reconcile FROM discord_event_outbox WHERE entity_id=?").bind(ambiguous.body.id).first<any>()).toEqual({status:"uncertain",reconcile:1});
 
 		const incomplete = await createTask(true, `Incomplete scan ${crypto.randomUUID()}`);
 		await db.prepare("UPDATE discord_event_outbox SET status='uncertain',reconcile_required=1,next_attempt_at=unixepoch()-1 WHERE entity_id=?").bind(incomplete.body.id).run();
 		const pages = [0, 1, 2].map(i => ({ threads: [{ id: String(BigInt(nextId()) + BigInt(i)), thread_metadata: { archive_timestamp: new Date(Date.now() - (i + 1) * 60_000).toISOString() } }], has_more: true }));
 		const incompleteApi = baseDiscordApi({ archivedPages: pages }, await eventFor(incomplete.body.id));
-		expect((await run({ discord_api: incompleteApi }, incomplete.body.id)).reason).toBe("forum_reconciliation_inconclusive");
+		const incompleteResult=await run({ discord_api: incompleteApi }, incomplete.body.id);expect(incompleteResult.reason).toBe("forum_reconciliation_inconclusive");
 	});
 
 	it("keeps an uncertain publication in reconciliation after a rate limit", async () => {
@@ -5605,7 +5733,7 @@ describe("Discord transactional task outbox", () => {
 		let createBody: any;
 		const api = baseDiscordApi({ channel: { available_tags: [{ id: validTag, moderated: false }] }, onCreate: async (request, row) => {
 			createBody = await request.json<any>(); const threadId = nextId();
-			return response({ ...forumThread(row.entityId, row.sourceActivityId, threadId, { name: createBody.name }), message: { id: threadId, channel_id: threadId, author: { id: botId }, embeds: createBody.message.embeds } });
+			return response({ ...forumThread(row.entityId, row.sourceActivityId, threadId, { name: createBody.name }), message: { id: threadId, channel_id: threadId, author: { id: botId }, content:createBody.message.content, embeds: createBody.message.embeds, components:createBody.message.components } });
 		} }, await eventFor(created.body.id));
 		expect((await run({ discord_api: api, DISCORD_TASKS_TAG_IDS: JSON.stringify({ available: validTag }) }, created.body.id)).reason).toBe("published");
 		expect(createBody.applied_tags).toEqual([validTag]);
@@ -5662,7 +5790,7 @@ describe("Discord transactional task outbox", () => {
 		const discussionsForum = "1578496955555555558", issuesForum = "1578496955555555556", releaseChannel = "1578496955555555557", issueId = "1472554035:55", releaseId = "1472554035:77";
 		const issueEvent = crypto.randomUUID(), closeEvent = crypto.randomUUID(), releaseEvent = crypto.randomUUID(), ts = Math.floor(Date.now() / 1000), publishedAt = new Date(ts * 1000).toISOString();
 		const issueSnapshot = { repository: "RustKore/RustKore", repositoryId: "1472554035", remoteId: "900055", issueNumber: 55, title: "Safe @everyone issue", body: "A **public** summary", state: "closed", labels: ["bug"], url: "https://github.com/RustKore/RustKore/issues/55", createdAt: publishedAt, updatedAt: publishedAt, publishedAt: null, prerelease: false, downloads: [] };
-		const releaseSnapshot = { repository: "RustKore/RustKore", repositoryId: "1472554035", remoteId: "77", title: "v1.0", body: "Official release notes", state: "published", labels: [], url: "https://github.com/RustKore/RustKore/releases/tag/v1.0", createdAt: publishedAt, updatedAt: publishedAt, publishedAt, prerelease: true, downloads: [{ name: "Source archive", url: "https://github.com/RustKore/RustKore/releases/download/v1.0/source.zip" }] };
+		const longReleaseTag=`release-${"x".repeat(205)}`,releaseSnapshot = { repository: "RustKore/RustKore", repositoryId: "1472554035", remoteId: "77", tagName:longReleaseTag,title: "v1.0", body: "Official release notes", state: "published", labels: [], url: `https://github.com/RustKore/RustKore/releases/tag/${longReleaseTag}`, createdAt: publishedAt, updatedAt: publishedAt, publishedAt, prerelease: true, downloads: [{ name: "Source archive", url: `https://github.com/RustKore/RustKore/releases/download/${longReleaseTag}/source.zip` }] };
 		await db.batch([
 			db.prepare("INSERT INTO discord_github_entities(entity_type,entity_id,repository_id,repository_name,remote_id,issue_number,public_json,content_hash,state,created_at,updated_at,active,revision,observed_at) VALUES('issue',?,'1472554035','RustKore/RustKore','900055',55,?,'issue-hash','closed',?,?,1,2,?)")
 				.bind(issueId, JSON.stringify(issueSnapshot), publishedAt, publishedAt, ts),
@@ -5700,8 +5828,8 @@ describe("Discord transactional task outbox", () => {
 			const forumWrite = path.match(/^\/api\/v10\/channels\/(\d+)\/threads$/);
 			if (forumWrite && forumIds.has(forumWrite[1]) && request.method === "POST") {
 				forumCreates++; const body = await request.json<any>(), threadId = nextId(), parentId = forumWrite[1]; posted.push(body);
-				if (parentId === issuesForum) { issueThreadId = threadId; issueStarter = { id: threadId, channel_id: threadId, author: { id: botId }, embeds: body.message.embeds }; }
-				return response({ id: threadId, parent_id: parentId, guild_id: guildId, type: 11, owner_id: botId, name: body.name, thread_metadata: { archived: false, locked: false }, message: { id: threadId, channel_id: threadId, author: { id: botId }, embeds: body.message.embeds } });
+				if (parentId === issuesForum) { issueThreadId = threadId; issueStarter = { id: threadId, channel_id: threadId, author: { id: botId }, content:body.message.content, embeds: body.message.embeds, components:body.message.components }; }
+				return response({ id: threadId, parent_id: parentId, guild_id: guildId, type: 11, owner_id: botId, name: body.name, thread_metadata: { archived: false, locked: false }, message: { id: threadId, channel_id: threadId, author: { id: botId }, content:body.message.content, embeds: body.message.embeds, components:body.message.components } });
 			}
 			if (path === `/api/v10/channels/${releaseChannel}/messages` && request.method === "GET") {
 				releaseReconcileReads++;
@@ -5710,7 +5838,7 @@ describe("Discord transactional task outbox", () => {
 				return response([decoyReleaseMessage, ...filler]);
 			}
 			if (path === `/api/v10/channels/${releaseChannel}/messages` && request.method === "POST") {
-				releaseCreates++; const body = await request.json<any>(); posted.push(body); return response({ id: nextId(), channel_id: releaseChannel, author: { id: botId }, embeds: body.embeds });
+				releaseCreates++; const body = await request.json<any>(); posted.push(body); return response({ id: nextId(), channel_id: releaseChannel, author: { id: botId }, content:body.content, embeds: body.embeds, components:body.components });
 			}
 			if (issueThreadId && path === `/api/v10/channels/${issueThreadId}`) return response({ id: issueThreadId, guild_id: guildId, parent_id: issuesForum, type: 11, owner_id: botId, name: `Synthetic issue [rk-issue:${issueId}]`, thread_metadata: { archived: false, locked: false } });
 			if (issueThreadId && path === `/api/v10/channels/${issueThreadId}/messages/${issueThreadId}`) {
@@ -5738,6 +5866,11 @@ describe("Discord transactional task outbox", () => {
 		expect(deliveries.every((result) => result.reason === "published")).toBe(true);
 		expect(forumCreates).toBe(3); expect(releaseCreates).toBe(0); expect(releaseReconcileReads).toBe(2); expect(issueNotificationReads).toBe(1);
 		expect(posted.some((payload) => JSON.stringify(payload).includes("@everyone"))).toBe(false);
+		const buttonLabels = posted.flatMap((payload) => (payload.message?.components ?? payload.components ?? []).flatMap((row: any) => row.components ?? []).filter((button: any) => button.style === 5).map((button: any) => button.label));
+		expect(buttonLabels.length).toBeGreaterThanOrEqual(3);
+		expect(buttonLabels.every((label: string) => !label.includes("↗"))).toBe(true);
+		expect(posted.find((payload) => payload.message?.content === "-# 🐛 GitHub issue")?.message.embeds[0].description).toContain("⚪ Closed");
+		const issueButton=posted.find((payload)=>payload.message?.content==="-# 🐛 GitHub issue")?.message.components[0].components[0];expect(issueButton.style).toBe(5);expect(issueButton.custom_id).toBeUndefined();expect(correlationField(issueButton.url,"entity")).toBe(issueId);
 		expect(posted.every((payload) => payload.allowed_mentions?.parse?.length === 0 || payload.message?.allowed_mentions?.parse?.length === 0)).toBe(true);
 		expect(await db.prepare("SELECT target_kind AS kind,thread_id AS threadId,starter_message_id AS starterId,message_id AS messageId FROM discord_entity_links WHERE entity_id=?").bind(issueId).first<any>()).toMatchObject({ kind: "forum_thread", messageId: null });
 		expect(await db.prepare("SELECT target_kind AS kind,thread_id AS threadId,starter_message_id AS starterId,message_id AS messageId FROM discord_entity_links WHERE entity_id=?").bind(releaseId).first<any>()).toMatchObject({ kind: "channel_message", threadId: null, starterId: null, messageId: releaseMessageId });
