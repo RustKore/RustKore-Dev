@@ -82,7 +82,7 @@ function safeRelease(release: PublicRelease, repository: Repository): Snapshot |
 		return [{ name: asset.name.slice(0, 120), url: url.toString() }];
 	}) : [];
 	return {
-		repository: repository.name, repositoryId: repository.id, remoteId: String(release.id), tagName: boundedString(release.tag_name, 200),
+		repository: repository.name, repositoryId: repository.id, remoteId: String(release.id), tagName: release.tag_name,
 		title: boundedString(release.name?.trim() || release.tag_name, 500), body: boundedString(release.body, 20_000), state: "published",
 		labels: [], url: `https://github.com/${repository.name}/releases/tag/${encodeURIComponent(release.tag_name)}`,
 		createdAt: iso(createdAt), updatedAt: iso(updatedAt), publishedAt: iso(publishedAt), prerelease: release.prerelease, downloads,
