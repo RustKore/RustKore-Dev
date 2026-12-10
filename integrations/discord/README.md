@@ -29,6 +29,14 @@ Event Link Buttons use a compact, versioned `rk` query value to keep the origina
 - `DISCORD_APPLICATION_ID`: the expected application/bot ID as a string. Obtain it from the Discord Developer Portal; do not guess it. The authenticated bot ID must match.
 - Optional `RUSTKORE_DISCORD_REGISTRY`: local registry path. The default is `~/.rustkore/discord/publications.json` (under the current user's home directory on each OS). The file and lock are created with owner-only permissions. The registry contains no credentials.
 
+### Wrangler source of truth
+
+`wrangler.jsonc` is the source of truth for all non-secret Worker configuration. Keep the following six Discord delivery values versioned there: `DISCORD_APPLICATION_ID`, `DISCORD_TASKS_FORUM_CHANNEL_ID`, `DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID`, `DISCORD_ISSUES_FORUM_CHANNEL_ID`, `DISCORD_RELEASES_CHANNEL_ID` and `DISCORD_TASKS_TAG_IDS`. These are public Discord application, channel and forum-tag identifiers; they are not credentials. The current values match the configuration recorded on Worker version 44. `DISCORD_EVENT_DELIVERY_ENABLED` and `PRIVACY_TREATMENT_ENABLED` remain explicitly `false`.
+
+Secrets (`DISCORD_BOT_TOKEN`, `DISCORD_OAUTH_CLIENT_SECRET`, `GITHUB_API_TOKEN` and `GITHUB_OAUTH_CLIENT_SECRET`) stay in Cloudflare's encrypted secret store and must never be added to `vars`, source, local committed files, command arguments or logs. Dashboard-only non-secret values are not an alternate source of truth: Wrangler deploys reconcile variables from this checked-in configuration. Do not use global `keep_vars` or temporary deployment overlays to preserve application configuration.
+
+The branding deploys that briefly activated Worker versions 42 and 43 omitted these six dashboard-managed values. Version 42 was active from 2026-12-09 23:54:29 to 2026-12-10 00:05:28 UTC; version 43 was active from 00:06:00 to 00:07:02 UTC. The event-delivery flag remained `false`, so the scheduler did not send Discord events during either interval. Discord OAuth's separate client ID and callback were already in the tracked configuration. The admin outbox diagnostic would have reported the delivery destinations as unconfigured during those intervals; no historical request-level evidence is available to establish whether an administrator viewed that diagnostic. Health checks recorded for the deployment remained successful, and version 41 was restored between both attempts.
+
 Do not put the token in command arguments, shell history, source files, logs or a committed `.dev.vars` file. The publisher never prints request headers or API response bodies.
 
 ## Task event delivery (M3.1 + M3.2)
