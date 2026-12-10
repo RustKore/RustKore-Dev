@@ -199,3 +199,6 @@
  .alternative-compare td{border:0;padding:4px 12px}
  .alternative-compare td::before{display:block;color:var(--text);font-weight:600;content:attr(data-label)}
 }
+
+.comment-kind{margin-left:8px;color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.05em}
+.comment-resolved{display:block;margin-top:4px;color:var(--muted);font-size:12px}
