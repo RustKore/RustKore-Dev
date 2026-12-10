@@ -32,6 +32,12 @@ function moveCorrelationToChannel(message: any, guildId: string, channelId: stri
 	if(button?.url){const url=new URL(button.url);url.pathname=`/channels/${guildId}/${channelId}`;button.url=url.toString();}
 }
 
+function attachLegacyPublicationButton(message: any, guildId: string, channelId: string, key: string, revision: string) {
+	const url = new URL(`https://discord.com/channels/${guildId}/${channelId}`);
+	url.searchParams.set("rk_ref", "official"); url.searchParams.set("rk_publication", key); url.searchParams.set("rk_revision", revision);
+	message.components = [{ type: 1, components: [{ type: 2, style: 5, label: "Open in Discord", url: url.toString() }] }];
+}
+
 async function setup() {
 	const registryDir = await mkdtemp(join(tmpdir(), "rustkore-discord-test-"));
 	registryDirs.push(registryDir);
@@ -247,17 +253,18 @@ describe("Discord response normalization", () => {
 
 describe("publisher operations", () => {
 	it("binds institutional correlation to both message content and embed revision while accepting the legacy embed-only hash", async () => {
-		const env=await setup(),publications=await loadContent(),publication=publications.find((item)=>item.key==="community_roles")!,embed=renderEmbed(publication,env.config.channels);
+		const env=await setup(),publications=await loadContent(),publication=publications.find((item)=>item.key==="community_roles")!,embed=renderEmbed(publication,env.config.channels,env.config.channels.roles.id);
 		expect(publicationContentHash(publication.content??"",embed)).not.toBe(publicationContentHash(`${publication.content??""} `,embed));
 		await apply({confirm:true,fetcher:env.fetcher,registryPath:env.registryPath});
-		const registry=JSON.parse(await readFile(env.registryPath,"utf8")),message=env.messages.get(registry.entries.community_roles.messageId)!,button=message.components![0].components![0];
-		const expected=publicationContentHash(publication.content??"",embed),currentUrl=new URL(button.url!);
-		expect(currentUrl.searchParams.get("rk_revision")).toBe(expected);
-		currentUrl.searchParams.set("rk_revision","0");button.url=currentUrl.toString();
+		const registry=JSON.parse(await readFile(env.registryPath,"utf8")),message=env.messages.get(registry.entries.community_roles.messageId)!;
+		const expected=publicationContentHash(publication.content??"",embed),currentUrl=new URL((message.embeds![0].footer as any).icon_url);
+		expect(currentUrl.hash).toContain(expected);
+		currentUrl.hash=`rk1.publication.official.community_roles.0.${env.config.channels.roles.id}.published`;(message.embeds![0].footer as any).icon_url=currentUrl.toString();
 		expect((await runReadOnly("plan",{fetcher:env.fetcher,registryPath:env.registryPath})).find((row)=>row.key==="community_roles")).toMatchObject({action:"BLOCKED",detail:expect.stringContaining("correlation")});
-		const legacyHash=createHash("sha256").update(stableJson(embed)).digest("hex"),legacyUrl=new URL(button.url!);
-		legacyUrl.searchParams.set("rk_revision",legacyHash);button.url=legacyUrl.toString();
-		expect((await runReadOnly("plan",{fetcher:env.fetcher,registryPath:env.registryPath})).find((row)=>row.key==="community_roles")?.action).toBe("UNCHANGED");
+		(message.embeds![0].footer as any).icon_url=undefined;
+		const legacyHash=createHash("sha256").update(stableJson(renderEmbed(publication,env.config.channels))).digest("hex");
+		attachLegacyPublicationButton(message,env.config.guildId,env.config.channels.roles.id,"community_roles",legacyHash);
+		expect((await runReadOnly("plan",{fetcher:env.fetcher,registryPath:env.registryPath})).find((row)=>row.key==="community_roles")?.action).toBe("UPDATE");
 	});
 
 	it("creates, pins, verifies, registers, then leaves the second execution unchanged", async () => {
@@ -272,13 +279,10 @@ describe("publisher operations", () => {
 		expect(rolePost?.body?.content).toContain("<@&1578558167413952512>");
 		expect(rolePost?.body?.allowed_mentions).toEqual({ parse: [] });
 		const rulesPost = env.calls.find((entry) => entry.method === "POST" && entry.path.endsWith(`/channels/${env.config.channels.rules.id}/messages`));
-		const linkButton = (rulesPost?.body?.components as Array<{ components: Array<{ type: number; style: number; url?: string; custom_id?: string }> }>)[0]?.components[0];
-		expect(linkButton).toMatchObject({ type: 2, style: 5 });
-		expect(linkButton?.custom_id).toBeUndefined();
-		const correlation = new URL(linkButton!.url!);
-		expect(correlation.origin + correlation.pathname).toBe(`https://discord.com/channels/${env.config.guildId}/${env.config.channels.rules.id}`);
-		expect(correlation.searchParams.get("rk_publication")).toBe("rules");
-		expect(correlation.searchParams.get("rk_revision")).toMatch(/^[a-f0-9]{64}$/);
+		expect(rulesPost?.body?.components).toEqual([]);
+		const icon = new URL(((rulesPost?.body?.embeds as any[])[0].footer.icon_url));
+		expect(icon.origin + icon.pathname).toBe("https://rustkore.dev/brand/correlation/v1/rustkorefill-64.png");
+		expect(icon.hash).toContain("rk1.publication.official.rules.");
 		expect([...env.messages.values()].every((message) => message.embeds?.[0]?.footer && !String((message.embeds[0].footer as { text: string }).text).includes("rk:"))).toBe(true);
 		const registry = JSON.parse(await readFile(env.registryPath, "utf8"));
 		expect(Object.keys(registry.entries)).toHaveLength(6);
@@ -301,8 +305,8 @@ describe("publisher operations", () => {
 		rolesMessage.channel_id = env.config.channels.rules.id;
 		moveCorrelationToChannel(rolesMessage,env.config.guildId,env.config.channels.rules.id);
 		rolesMessage.content = ""; // The registered pre-transfer message is embed-only.
-		const oldButton=rolesMessage.components![0].components![0],oldUrl=new URL(oldButton.url!);
-		oldUrl.searchParams.set("rk_revision",legacyHash);oldButton.url=oldUrl.toString();
+		(rolesMessage.embeds![0].footer as any).icon_url=undefined;
+		attachLegacyPublicationButton(rolesMessage,env.config.guildId,env.config.channels.rules.id,"community_roles",legacyHash);
 		registry.entries.community_roles.channelId = env.config.channels.rules.id;
 		await writeFile(env.registryPath, `${JSON.stringify(registry)}\n`);
 		const blocked = await runReadOnly("plan", { fetcher: env.fetcher, registryPath: env.registryPath });
@@ -330,7 +334,8 @@ describe("publisher operations", () => {
 		oldMessage.channel_id = env.config.channels.rules.id;
 		moveCorrelationToChannel(oldMessage,env.config.guildId,env.config.channels.rules.id);
 		oldMessage.content = "";
-		const oldButton=oldMessage.components![0].components![0],oldUrl=new URL(oldButton.url!);oldUrl.searchParams.set("rk_revision",legacyHash);oldButton.url=oldUrl.toString();
+		(oldMessage.embeds![0].footer as any).icon_url=undefined;
+		attachLegacyPublicationButton(oldMessage,env.config.guildId,env.config.channels.rules.id,"community_roles",legacyHash);
 		registry.entries.community_roles.channelId = env.config.channels.rules.id;
 		await writeFile(env.registryPath, `${JSON.stringify(registry)}\n`);
 		let lostPostResponse = false;
@@ -456,6 +461,7 @@ describe("publisher operations", () => {
 		const message = env.messages.get(entry.messageId)!;
 		const responseMessage = message as { embeds: Array<Record<string, unknown>>; pinned: boolean };
 		responseMessage.embeds[0].content_scan_version = 0;
+		((responseMessage.embeds[0].footer as Record<string, unknown>)).proxy_icon_url = "https://cdn.discordapp.com/icons/normalized.png";
 		expect(responseMessage.pinned).toBe(true);
 		env.calls.length = 0;
 		const rows = await apply({ confirm: true, key: "rules", fetcher: env.fetcher, registryPath: env.registryPath });
@@ -494,7 +500,7 @@ describe("publisher operations", () => {
 		expect(row).toMatchObject({ action: "BLOCKED", detail: expect.stringContaining("different user or bot") });
 		message.author = { id: BOT_ID, bot: true };
 		message.embeds = [{ ...message.embeds![0], title: "Changed title" }];
-		const changedUrl=new URL(message.components![0].components![0].url!),changedRevision=publicationContentHash("",message.embeds[0] as any);changedUrl.searchParams.set("rk_revision",changedRevision);message.components![0].components![0].url=changedUrl.toString();
+		const changedUrl=new URL((message.embeds![0].footer as any).icon_url),changedRevision=publicationContentHash("",message.embeds[0] as any),changedParts=changedUrl.hash.slice(1).split(".");changedParts[4]=changedRevision;changedUrl.hash=changedParts.join(".");(message.embeds![0].footer as any).icon_url=changedUrl.toString();
 		row = (await runReadOnly("check", { fetcher: env.fetcher, registryPath: env.registryPath })).find((candidate) => candidate.key === "rules");
 		expect(row).toMatchObject({ action: "UPDATE", detail: expect.stringContaining("content differs") });
 		env.messages.delete(entry.messageId);
