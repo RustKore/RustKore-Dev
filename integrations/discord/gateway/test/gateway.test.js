@@ -145,8 +145,10 @@ test('REST scan pages are persisted with the cursor atomically and resume after 
 	state.close();
 	state = new GatewayState(path);
 	assert.equal(state.getReconciliation(ids.thread).beforeId, firstId);
+	assert.equal(state.stats().reconciliations, 1, 'an unfinished recovery scan stays visible after restart');
 	assert.deepEqual(state.enqueueReconciledPage(ids.thread, [eligibleMessage(message({ id: secondId }), topics)], boundary, secondId, true, 4), { inserted: 1, complete: true, expired: false });
 	assert.equal(state.getThreadCursor(ids.thread), secondId);
+	assert.equal(state.stats().reconciliations, 0, 'only a committed complete scan clears recovery-needed state');
 	assert.equal(state.stats().pending, 2);
 	state.close();
 }));

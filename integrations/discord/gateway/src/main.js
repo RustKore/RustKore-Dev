@@ -44,7 +44,7 @@ const metrics = {
 	lastGatewayEventAt: null,
 	lastReconcileAt: null,
 	reconciledMessages: 0,
-	reconcileIncomplete: false,
+	reconcileIncomplete: state.stats().reconciliations > 0,
 	resumeCount: 0,
 	resumeFailures: 0,
 	connectionState: enabled ? 'starting' : 'disabled',
@@ -187,6 +187,7 @@ async function reconcileAfterResumeFailure({ rest, topics, state }) {
 		if (requests >= MAX_RECONCILE_REQUESTS) { metrics.reconcileIncomplete = true; break; }
 	}
 	metrics.reconciledMessages += restored;
+	metrics.reconcileIncomplete ||= state.stats().reconciliations > 0;
 	log(metrics.reconcileIncomplete ? 'warn' : 'info', 'reconcile_finished', { topics: topics.size, requests, restoredMessages: restored, complete: !metrics.reconcileIncomplete });
 }
 
@@ -307,6 +308,7 @@ async function start() {
 		metrics.resumeCount++;
 		startingWithResume = true;
 		log('info', 'gateway_resumed', { replayed: true });
+		if (state.stats().reconciliations > 0) { metrics.reconcileIncomplete = true; void runReconciliation(); }
 	});
 	websocket.on('error', () => {
 		metrics.connectionState = 'reconnecting';
