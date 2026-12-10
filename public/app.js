@@ -768,6 +768,31 @@ $("#dashboard-data-retry").addEventListener("click", async (event) => {
  const button = event.currentTarget; button.disabled = true;
  try { await refreshDashboard(true); } finally { button.disabled = false; }
 });
+function syncCompactSections() {
+ const compact = window.matchMedia("(max-width: 760px)").matches;
+ document.querySelectorAll(".compact-collapsible").forEach(section => {
+  const button = section.querySelector(".compact-toggle"), body = section.querySelector(".compact-body");
+  if (!button || !body) return;
+  const open = !compact || section.dataset.open === "1";
+  body.hidden = !open;
+  button.setAttribute("aria-expanded", String(open));
+  button.textContent = t(open ? "common.hideSection" : "common.showSection");
+ });
+}
+function setupCompactSections() {
+ document.querySelectorAll(".compact-collapsible").forEach(section => {
+  const heading = section.querySelector(":scope > .section-heading");
+  if (!heading || section.querySelector(":scope > .compact-body")) return;
+  const body = document.createElement("div"); body.className = "compact-body";
+  [...section.children].forEach(child => { if (child !== heading) body.append(child); });
+  const button = document.createElement("button"); button.type = "button"; button.className = "button button-small button-quiet compact-toggle";
+  button.addEventListener("click", () => { section.dataset.open = section.dataset.open === "1" ? "" : "1"; syncCompactSections(); });
+  heading.append(button); section.append(body);
+ });
+ syncCompactSections();
+ window.matchMedia("(max-width: 760px)").addEventListener("change", syncCompactSections);
+ window.addEventListener("rustkore:languagechange", syncCompactSections);
+}
 async function boot() {
  const mcpEndpoint = ui.mcpEndpoint();
  $$('[data-mcp-endpoint]').forEach(node => { node.textContent = mcpEndpoint; });
@@ -776,7 +801,7 @@ async function boot() {
  try { const data = await api("/api/dashboard"); lastFingerprint = fingerprint(data); clearDashboardDataStatus(); renderDashboard(data); }
  catch (error) { markSectionsUnavailable(); $("#last-updated").textContent = t("admin.dynamic.dataUnavailable"); setDashboardDataStatus(false); }
  try { await loadSession(); } catch (error) { notice(error.message); }
- handleLocation(); scheduleRefresh(refreshDelay);
+ setupCompactSections(); handleLocation(); scheduleRefresh(refreshDelay);
 }
 boot();
 
