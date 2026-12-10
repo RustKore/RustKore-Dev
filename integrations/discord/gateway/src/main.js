@@ -210,6 +210,7 @@ async function start() {
 	let startingWithResume = false;
 	const websocket = new WebSocketManager({
 		token,
+		rest,
 		intents: gatewayIntents(GatewayIntentBits),
 		shardCount: 1,
 		shardIds: [0],
@@ -342,8 +343,7 @@ async function start() {
 	});
 
 	server.listen(port, '0.0.0.0', () => log('info', 'health_server_started', { port, gateway: 'connecting' }));
-	const gatewayInformation = await rest.get('/gateway/bot');
-	await websocket.connect({ gatewayInformation });
+	await websocket.connect();
 
 	let relaying = false;
 	const relayLoop = async () => {
