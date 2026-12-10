@@ -42,6 +42,16 @@ describe("Discord footer correlation", () => {
 		expect(parseCorrelationIconUrl(correlationIconUrl(decision))).toEqual({ state: "valid", value: decision });
 	});
 
+	it("accepts preserved seeded decision IDs while rejecting other short IDs", () => {
+		for (const entityId of ["D04", "D49", "D56"]) {
+			const decision = { ...base, entityType: "decision" as const, entityId };
+			expect(parseCorrelationIconUrl(correlationIconUrl(decision))).toEqual({ state: "valid", value: decision });
+		}
+		for (const entityId of ["D4", "D999", "DEC-49"]) {
+			expect(() => formatCorrelation({ ...base, entityType: "decision", entityId })).toThrow("Invalid Discord correlation identity");
+		}
+	});
+
 	it("accepts compact activity UUIDs and the platform's deterministic lease event IDs", () => {
 		for (const sourceId of ["71d56fc4e40306acc5ec55413a10edf5", "lease-expired:00112233-4455-4677-8899-aabbccddeeff", "reservation-release:released:00112233-4455-4677-8899-aabbccddeeff:11223344-5566-4788-99aa-bbccddeeff00", "task-dependency-updated:00112233-4455-4677-8899-aabbccddeeff:11223344-5566-4788-99aa-bbccddeeff00"]) {
 			const value = { ...base, sourceId };
