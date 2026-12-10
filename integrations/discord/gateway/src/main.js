@@ -44,7 +44,7 @@ const metrics = {
 	lastGatewayEventAt: null,
 	lastReconcileAt: null,
 	reconciledMessages: 0,
-	reconcileIncomplete: state.stats().reconciliations > 0,
+	reconcileIncomplete: state.stats().reconciliations > 0 || state.stats().reconciliationTopics > 0,
 	resumeCount: 0,
 	resumeFailures: 0,
 	connectionState: enabled ? 'starting' : 'disabled',
@@ -131,9 +131,12 @@ async function restGet(rest, path, query) {
 
 async function reconcileAfterResumeFailure({ rest, topics, state }) {
 	metrics.lastReconcileAt = Date.now();
-	metrics.reconcileIncomplete = false;
 	let requests = 0, restored = 0;
-	for (const [, topic] of rotateTopicEntries(topics, state.getReconciliationPosition())) {
+	const pendingTopics = new Map(state.pendingReconciliationTopics().map((threadId) => [threadId, { threadId }]));
+	const topicByThreadId = new Map([...topics.values()].map((topic) => [topic.threadId, topic]));
+	for (const [threadId] of rotateTopicEntries(pendingTopics, state.getReconciliationPosition())) {
+		const topic = topicByThreadId.get(threadId);
+		if (!topic) continue;
 		const cursor = state.setThreadBaseline(topic.threadId, topic.syncAfterMessageId);
 		let pages = 0;
 		let scan = state.getReconciliation(topic.threadId);
@@ -151,7 +154,7 @@ async function reconcileAfterResumeFailure({ rest, topics, state }) {
 				state.setReconciliationPosition(topic.threadId);
 				continue;
 			}
-			if (!latest || BigInt(latest) <= BigInt(cursor)) { state.setReconciliationPosition(topic.threadId); continue; }
+			if (!latest || BigInt(latest) <= BigInt(cursor)) { state.completeReconciliationTopic(topic.threadId); state.setReconciliationPosition(topic.threadId); continue; }
 			scan = state.beginReconciliation(topic.threadId, latest, (BigInt(latest) + 1n).toString());
 		}
 		while (pages < MAX_RECONCILE_PAGES_PER_THREAD) {
@@ -183,11 +186,13 @@ async function reconcileAfterResumeFailure({ rest, topics, state }) {
 			pages++;
 		}
 		if (pages >= MAX_RECONCILE_PAGES_PER_THREAD && state.getReconciliation(topic.threadId)) metrics.reconcileIncomplete = true;
+		if (!state.getReconciliation(topic.threadId)) state.completeReconciliationTopic(topic.threadId);
 		state.setReconciliationPosition(topic.threadId);
 		if (requests >= MAX_RECONCILE_REQUESTS) { metrics.reconcileIncomplete = true; break; }
 	}
 	metrics.reconciledMessages += restored;
-	metrics.reconcileIncomplete ||= state.stats().reconciliations > 0;
+	const recovery = state.stats();
+	metrics.reconcileIncomplete = recovery.reconciliationTopics > 0 || recovery.reconciliations > 0;
 	log(metrics.reconcileIncomplete ? 'warn' : 'info', 'reconcile_finished', { topics: topics.size, requests, restoredMessages: restored, complete: !metrics.reconcileIncomplete });
 }
 
@@ -263,7 +268,10 @@ async function start() {
 				}
 				topicSnapshot = null;
 			}
-			if (changed.length) onTopicsChanged();
+			if (changed.length) {
+				for (const topic of changed) state.requeueReconciliationTopic(topic.threadId);
+				onTopicsChanged();
+			}
 		} catch {
 			topicSnapshot = null;
 			log('warn', 'topic_refresh_failed');
@@ -301,14 +309,18 @@ async function start() {
 	client.on(GatewayDispatchEvents.Ready, () => {
 		metrics.connectionState = 'ready';
 		log('info', 'gateway_ready', { topics: topicMap.size, resumed: startingWithResume });
-		if (!startingWithResume) { metrics.reconcileIncomplete = true; void runReconciliation(); }
+		if (!startingWithResume) {
+			state.queueReconciliationTopics([...topicMap.values()].map((topic) => topic.threadId));
+			metrics.reconcileIncomplete = true;
+			void runReconciliation();
+		}
 	});
 	client.on(GatewayDispatchEvents.Resumed, () => {
 		metrics.connectionState = 'resumed';
 		metrics.resumeCount++;
 		startingWithResume = true;
 		log('info', 'gateway_resumed', { replayed: true });
-		if (state.stats().reconciliations > 0) { metrics.reconcileIncomplete = true; void runReconciliation(); }
+		if (state.stats().reconciliations > 0 || state.stats().reconciliationTopics > 0) { metrics.reconcileIncomplete = true; void runReconciliation(); }
 	});
 	websocket.on('error', () => {
 		metrics.connectionState = 'reconnecting';

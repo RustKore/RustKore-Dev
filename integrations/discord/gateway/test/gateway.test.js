@@ -59,6 +59,20 @@ test('reconciliation rotates across topics and stores its position across restar
 	state.close();
 }));
 
+test('bounded reconciliation passes retain only unvisited topics until the sweep is complete', () => withState((path) => {
+	const ids = Array.from({ length: 51 }, (_, index) => String(32345678901234567n + BigInt(index)));
+	let state = new GatewayState(path);
+	state.queueReconciliationTopics(ids, 1);
+	for (const threadId of ids.slice(0, 50)) assert.equal(state.completeReconciliationTopic(threadId), true);
+	assert.equal(state.stats().reconciliationTopics, 1);
+	state.close();
+	state = new GatewayState(path);
+	assert.deepEqual(state.pendingReconciliationTopics(), [ids[50]]);
+	assert.equal(state.completeReconciliationTopic(ids[50]), true);
+	assert.equal(state.stats().reconciliationTopics, 0);
+	state.close();
+}));
+
 test('checkpoint and queued payload survive restart and duplicate dispatch does not duplicate the delivery', () => withState((path) => {
 	const first = new GatewayState(path);
 	const info = { shardId: 0, sequence: 12, sessionId: 'session-a', resumeURL: 'wss://gateway.example', shardCount: 1 };
@@ -146,6 +160,7 @@ test('REST scan pages are persisted with the cursor atomically and resume after 
 	state = new GatewayState(path);
 	assert.equal(state.getReconciliation(ids.thread).beforeId, firstId);
 	assert.equal(state.stats().reconciliations, 1, 'an unfinished recovery scan stays visible after restart');
+	assert.throws(() => state.completeReconciliationTopic(ids.thread), /unfinished REST scan/);
 	assert.deepEqual(state.enqueueReconciledPage(ids.thread, [eligibleMessage(message({ id: secondId }), topics)], boundary, secondId, true, 4), { inserted: 1, complete: true, expired: false });
 	assert.equal(state.getThreadCursor(ids.thread), secondId);
 	assert.equal(state.stats().reconciliations, 0, 'only a committed complete scan clears recovery-needed state');

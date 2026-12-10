@@ -31,6 +31,10 @@ export class GatewayState {
 				id INTEGER PRIMARY KEY CHECK(id=1), thread_id TEXT NOT NULL CHECK(length(thread_id) BETWEEN 17 AND 20 AND thread_id NOT GLOB '*[^0-9]*'),
 				updated_at INTEGER NOT NULL
 			);
+			CREATE TABLE IF NOT EXISTS gateway_reconcile_pending (
+				thread_id TEXT PRIMARY KEY CHECK(length(thread_id) BETWEEN 17 AND 20 AND thread_id NOT GLOB '*[^0-9]*'),
+				created_at INTEGER NOT NULL
+			);
 		`);
 		this.#upgradeDeliveryTable();
 	}
@@ -86,8 +90,29 @@ export class GatewayState {
 			const removed = this.db.prepare("DELETE FROM gateway_delivery WHERE thread_id=? AND status='pending'").run(threadId).changes;
 			this.db.prepare('DELETE FROM gateway_thread_reconcile WHERE thread_id=?').run(threadId);
 			this.db.prepare('DELETE FROM gateway_thread_cursor WHERE thread_id=?').run(threadId);
+			this.db.prepare('DELETE FROM gateway_reconcile_pending WHERE thread_id=?').run(threadId);
 			return removed;
 		});
+	}
+
+	queueReconciliationTopics(threadIds, now = Date.now()) {
+		for (const threadId of threadIds) this.#validateId(threadId);
+		return this.#transaction(() => {
+			for (const threadId of threadIds) this.db.prepare('INSERT OR IGNORE INTO gateway_reconcile_pending(thread_id,created_at) VALUES(?,?)').run(threadId, now);
+		});
+	}
+
+	requeueReconciliationTopic(threadId, now = Date.now()) {
+		this.#validateId(threadId);
+		this.db.prepare('INSERT INTO gateway_reconcile_pending(thread_id,created_at) VALUES(?,?) ON CONFLICT(thread_id) DO UPDATE SET created_at=excluded.created_at').run(threadId, now);
+	}
+
+	pendingReconciliationTopics() { return this.db.prepare('SELECT thread_id AS threadId FROM gateway_reconcile_pending ORDER BY CAST(thread_id AS INTEGER)').all().map((row) => row.threadId); }
+
+	completeReconciliationTopic(threadId) {
+		this.#validateId(threadId);
+		if (this.getReconciliation(threadId)) throw new Error('Cannot complete a topic with an unfinished REST scan');
+		return this.db.prepare('DELETE FROM gateway_reconcile_pending WHERE thread_id=?').run(threadId).changes === 1;
 	}
 
 	getReconciliation(threadId) {
@@ -258,7 +283,8 @@ export class GatewayState {
 			SUM(CASE WHEN status='expired' THEN 1 ELSE 0 END) AS expired,MAX(updated_at) AS lastDeliveryAt FROM gateway_delivery`).get();
 		const session = this.db.prepare('SELECT sequence,updated_at AS sessionUpdatedAt FROM gateway_session WHERE shard_id=0').get() ?? null;
 		const reconciliations = this.db.prepare('SELECT COUNT(*) AS active FROM gateway_thread_reconcile').get().active;
-		return { pending: counts.pending ?? 0, pendingBytes: counts.pendingBytes, expired: counts.expired ?? 0, lastDeliveryAt: counts.lastDeliveryAt ?? null, session, reconciliations, now };
+		const reconciliationTopics = this.db.prepare('SELECT COUNT(*) AS pending FROM gateway_reconcile_pending').get().pending;
+		return { pending: counts.pending ?? 0, pendingBytes: counts.pendingBytes, expired: counts.expired ?? 0, lastDeliveryAt: counts.lastDeliveryAt ?? null, session, reconciliations, reconciliationTopics, now };
 	}
 
 	close() { this.db.close(); }
