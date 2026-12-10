@@ -119,7 +119,9 @@ export async function discordCommentSyncApi(request: Request, env: CommentSyncEn
 	const db = env.rustkore_db;
 
 	if (path === '/api/internal/discord/comments/topics') {
-		if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).length !== 0) return json({ error: 'Invalid topic request' }, 400);
+		if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).some((key) => key !== 'cursor')
+			|| ((body as any).cursor !== undefined && (body as any).cursor !== null && (typeof (body as any).cursor !== 'string' || !SNOWFLAKE.test((body as any).cursor)))) return json({ error: 'Invalid topic request' }, 400);
+		const cursor = (body as any).cursor ?? null;
 		if (!env.DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID) return json({ error: 'Discussion forum is not configured' }, 503);
 		const batch = await db.batch([
 			db.prepare('DELETE FROM discord_comment_request_nonces WHERE used_at<unixepoch()-600'),
@@ -140,14 +142,18 @@ export async function discordCommentSyncApi(request: Request, env: CommentSyncEn
 				JOIN discord_comment_sync_activation a ON a.singleton=1
 				WHERE l.entity_type='decision' AND l.destination_key='discussions' AND l.thread_id IS NOT NULL AND l.channel_id=?
 				AND d.visibility='public' AND d.status='discussion'` ).bind(env.DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID),
-			db.prepare(`SELECT l.guild_id AS guildId,l.channel_id AS forumChannelId,l.thread_id AS threadId,t.sync_after_message_id AS syncAfterMessageId FROM discord_entity_links l
-				JOIN architecture_decisions d ON d.id=l.decision_id
-				JOIN discord_comment_topic_sync t ON t.guild_id=l.guild_id AND t.forum_channel_id=l.channel_id AND t.thread_id=l.thread_id
-				WHERE l.entity_type='decision' AND l.destination_key='discussions' AND d.visibility='public' AND d.status='discussion' AND t.active=1
-				AND l.channel_id=? ORDER BY l.guild_id,l.thread_id LIMIT 500`).bind(env.DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID),
+			db.prepare(`SELECT t.guild_id AS guildId,t.forum_channel_id AS forumChannelId,t.thread_id AS threadId,t.sync_after_message_id AS syncAfterMessageId,
+				CASE WHEN t.active=1 AND d.visibility='public' AND d.status='discussion' AND l.thread_id IS NOT NULL THEN 1 ELSE 0 END AS authorized
+				FROM discord_comment_topic_sync t LEFT JOIN discord_entity_links l ON l.entity_type='decision' AND l.destination_key='discussions'
+				AND l.guild_id=t.guild_id AND l.channel_id=t.forum_channel_id AND l.thread_id=t.thread_id
+				LEFT JOIN architecture_decisions d ON d.id=l.decision_id
+				WHERE t.forum_channel_id=? AND (? IS NULL OR CAST(t.thread_id AS INTEGER)<CAST(? AS INTEGER))
+				ORDER BY CAST(t.thread_id AS INTEGER) DESC,t.thread_id DESC LIMIT 501`).bind(env.DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID,cursor,cursor),
 		]);
 		if ((batch[1]?.meta.changes ?? 0) !== 1) return json({ error: 'Request nonce has already been used' }, 409);
-		return json({ status: 'ok', topics: batch[6]?.results ?? [] });
+		const rows = (batch[6]?.results ?? []) as any[], page = rows.slice(0,500);
+		return json({ status: 'ok', topics: page.filter((row: any) => Number(row.authorized) === 1).map(({ guildId, forumChannelId, threadId, syncAfterMessageId }: any) => ({ guildId, forumChannelId, threadId, syncAfterMessageId })),
+			revokedThreadIds: page.filter((row: any) => Number(row.authorized) !== 1).map((row: any) => row.threadId), nextCursor: rows.length > 500 ? page.at(-1)?.threadId ?? null : null });
 	}
 
 	if (path !== '/api/internal/discord/comments/events') return json({ error: 'Not found' }, 404);
@@ -161,8 +167,9 @@ export async function discordCommentSyncApi(request: Request, env: CommentSyncEn
 	}
 	const decision = await db.prepare(`SELECT d.id,d.status,d.visibility,l.guild_id AS guildId,l.channel_id AS forumChannelId,l.thread_id AS threadId
 		FROM discord_entity_links l JOIN architecture_decisions d ON d.id=l.decision_id
+		JOIN discord_comment_topic_sync t ON t.guild_id=l.guild_id AND t.forum_channel_id=l.channel_id AND t.thread_id=l.thread_id AND t.active=1
 		WHERE l.entity_type='decision' AND l.destination_key='discussions' AND l.guild_id=? AND l.channel_id=? AND l.thread_id=? AND l.decision_id IS NOT NULL
-		AND l.channel_id=? LIMIT 1`).bind(event.guildId, event.forumChannelId, event.threadId, env.DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID).first<any>();
+		AND l.channel_id=? AND CAST(? AS INTEGER)>CAST(t.sync_after_message_id AS INTEGER) LIMIT 1`).bind(event.guildId, event.forumChannelId, event.threadId, env.DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID,event.messageId).first<any>();
 	if (!decision) {
 		const outcome = await recordReceipt(db, nonce, event, 'ignored_topic');
 		return json({ status: 'ignored', outcome });
@@ -203,9 +210,11 @@ export async function discordCommentSyncApi(request: Request, env: CommentSyncEn
 		db.prepare(`INSERT INTO architecture_comments(id,decision_id,author_id,body,visibility,created_at)
 			SELECT ?,d.id,?,?, 'public',? FROM architecture_decisions d JOIN discord_entity_links l ON l.decision_id=d.id
 			JOIN collaborators c ON c.id=? JOIN external_identities x ON x.collaborator_id=c.id AND x.provider='discord'
+			JOIN discord_comment_topic_sync t ON t.guild_id=l.guild_id AND t.forum_channel_id=l.channel_id AND t.thread_id=l.thread_id AND t.active=1
 			WHERE changes()=1 AND d.id=? AND d.visibility='public' AND d.status='discussion' AND l.entity_type='decision' AND l.destination_key='discussions'
-			AND l.guild_id=? AND l.channel_id=? AND l.thread_id=? AND x.external_user_id=? AND c.suspended_at IS NULL AND c.operationally_closed_at IS NULL`)
-			.bind(commentId, author.collaboratorId, event.content, event.createdAt, author.collaboratorId, decision.id, event.guildId, event.forumChannelId, event.threadId, event.authorDiscordId),
+			AND l.guild_id=? AND l.channel_id=? AND l.thread_id=? AND x.external_user_id=? AND c.suspended_at IS NULL AND c.operationally_closed_at IS NULL
+			AND CAST(? AS INTEGER)>CAST(t.sync_after_message_id AS INTEGER)`)
+			.bind(commentId, author.collaboratorId, event.content, event.createdAt, author.collaboratorId, decision.id, event.guildId, event.forumChannelId, event.threadId, event.authorDiscordId,event.messageId),
 		db.prepare(`INSERT INTO discord_comment_sync(comment_id,decision_id,guild_id,forum_channel_id,thread_id,message_id,reply_to_message_id,author_collaborator_id,origin,ordinal,revision,sync_state,created_at,updated_at)
 			SELECT ?,?,?,?,?,?,?,?,'discord',COALESCE((SELECT MAX(ordinal)+1 FROM discord_comment_sync WHERE decision_id=?),1),1,'synced',unixepoch(),unixepoch() WHERE changes()=1`).bind(commentId, decision.id, event.guildId, event.forumChannelId, event.threadId, event.messageId, event.replyToMessageId, author.collaboratorId, decision.id),
 		db.prepare(`INSERT INTO discord_comment_event_receipts(message_id,guild_id,forum_channel_id,thread_id,outcome,created_at)
@@ -221,7 +230,8 @@ export async function discordCommentSyncApi(request: Request, env: CommentSyncEn
 
 type OutboxEnv = CommentSyncEnv & { DISCORD_BOT_TOKEN?: string };
 type OutboundIdentity = { collaboratorId: string; githubUserId: number; githubLogin: string; name: string; avatarUrl: string | null; sessionHash: string };
-type OutboundAuthorization = (identity: OutboundIdentity, capability: 'collaborate', refresh: boolean) => Promise<unknown>;
+type OutboundAuthorizationBudget = { limit: number; used: number };
+type OutboundAuthorization = (identity: OutboundIdentity, capability: 'collaborate', refresh: boolean, budget: OutboundAuthorizationBudget) => Promise<unknown>;
 
 function commentCorrelation(decisionId: string, commentId: string) {
 	return correlationIconUrl({ kind: 'event', entityType: 'decision', entityId: decisionId, revision: '1', sourceId: commentId, event: 'comment_posted' });
@@ -286,10 +296,10 @@ async function processDiscordCommentOne(db: D1Database, env: OutboxEnv, authoriz
 		JOIN architecture_decisions d ON d.id=o.decision_id LEFT JOIN collaborators p ON p.id=c.author_id
 		LEFT JOIN discord_entity_links l ON l.entity_type='decision' AND l.entity_id=o.decision_id AND l.destination_key='discussions'
 		WHERE ((o.status='uncertain' AND o.next_attempt_at<=unixepoch()) OR (o.status='pending' AND o.next_attempt_at<=unixepoch()) OR (o.status='processing' AND o.lease_until<=unixepoch()) OR (o.status='awaiting_topic' AND l.thread_id IS NOT NULL AND d.visibility='public' AND d.status='discussion'))
-		AND (o.status<>'uncertain' OR ?>=2)
+		AND (o.status='awaiting_topic' OR (o.status='uncertain' AND ?>=9) OR (o.status<>'uncertain' AND o.status<>'awaiting_topic' AND ?>=8))
 		AND NOT EXISTS(SELECT 1 FROM discord_comment_outbox older JOIN discord_comment_sync older_sync ON older_sync.comment_id=older.comment_id
 			JOIN discord_comment_sync current_sync ON current_sync.comment_id=o.comment_id WHERE older.decision_id=o.decision_id AND older_sync.ordinal<current_sync.ordinal AND older.status<>'delivered')
-		ORDER BY o.created_at,o.id LIMIT 1`).bind(requestBudget).first<any>();
+		ORDER BY CASE WHEN o.status='uncertain' THEN 1 ELSE 0 END,o.created_at,o.id LIMIT 1`).bind(requestBudget,requestBudget).first<any>();
 	if (!row) return { processed: false, reason: 'empty', requests: 0 };
 	if (row.status === 'awaiting_topic' && !row.linkedThreadId) return { processed: false, reason: 'awaiting_topic', requests: 0 };
 	if (row.status === 'awaiting_topic' && row.linkedThreadId) {
@@ -310,42 +320,46 @@ async function processDiscordCommentOne(db: D1Database, env: OutboxEnv, authoriz
 		]);
 		return { processed: true, reason: 'blocked', requests: 0 };
 	}
+	const authorizationBudget = { limit: requestBudget, used: 0 };
 	try {
-		await authorize({ collaboratorId: row.authorId, githubUserId: Number(row.githubUserId), githubLogin: row.githubLogin, name: row.authorName, avatarUrl: row.avatarUrl, sessionHash: '' }, 'collaborate', true);
+		await authorize({ collaboratorId: row.authorId, githubUserId: Number(row.githubUserId), githubLogin: row.githubLogin, name: row.authorName, avatarUrl: row.avatarUrl, sessionHash: '' }, 'collaborate', true, authorizationBudget);
 	} catch (error) {
 		if (error instanceof Error && error.message.startsWith('Forbidden:')) {
 			await db.batch([
 				db.prepare(`UPDATE discord_comment_outbox SET status='blocked',last_error_code='authorization_revoked',updated_at=unixepoch(),lease_token=NULL,lease_until=NULL WHERE id=? AND status IN ('pending','processing','uncertain')`).bind(row.id),
 				db.prepare(`UPDATE discord_comment_sync SET sync_state='blocked',updated_at=unixepoch() WHERE comment_id=? AND message_id IS NULL`).bind(row.commentId),
 			]);
-			return { processed: true, reason: 'authorization_revoked', requests: 0 };
+			return { processed: true, reason: 'authorization_revoked', requests: authorizationBudget.used };
 		}
-		return { processed: false, reason: 'authorization_unavailable', requests: 0 };
+		await db.prepare(`UPDATE discord_comment_outbox SET next_attempt_at=unixepoch()+60,last_error_code='authorization_unavailable',updated_at=unixepoch() WHERE id=? AND status IN ('pending','uncertain')`).bind(row.id).run();
+		return { processed: false, reason: 'authorization_unavailable', requests: authorizationBudget.used };
 	}
+	const discordRequestBudget = requestBudget - authorizationBudget.used;
 	if (row.status === 'uncertain') {
-		if (requestBudget < 2) return { processed: false, reason: 'request_budget', requests: 0 };
+		if (discordRequestBudget < 2) return { processed: false, reason: 'request_budget', requests: authorizationBudget.used };
 		try {
-			const result = await reconcileUncertainComment(db, client, row, env.DISCORD_APPLICATION_ID, requestBudget - 1);
+			const result = await reconcileUncertainComment(db, client, row, env.DISCORD_APPLICATION_ID, discordRequestBudget - 1);
 			if (result.status === 'absent') {
 				await db.prepare(`UPDATE discord_comment_outbox SET next_attempt_at=unixepoch()+300,last_error_code='search_absent',reconcile_before_id=NULL,updated_at=unixepoch() WHERE id=? AND status='uncertain'`).bind(row.id).run();
-				return { processed: true, reason: 'absence_observed_no_republish', requests: result.requests };
+				return { processed: true, reason: 'absence_observed_no_republish', requests: authorizationBudget.used + result.requests };
 			}
 			if (result.status === 'incomplete') {
 				await db.prepare(`UPDATE discord_comment_outbox SET next_attempt_at=unixepoch()+60,last_error_code='search_incomplete',reconcile_before_id=?,updated_at=unixepoch() WHERE id=? AND status='uncertain'`)
 					.bind(result.nextBeforeId ?? null, row.id).run();
-				return { processed: true, reason: 'search_incomplete', requests: result.requests };
+				return { processed: true, reason: 'search_incomplete', requests: authorizationBudget.used + result.requests };
 			}
 			if (result.status === 'ambiguous' || result.status === 'invalid_context') {
 				await db.prepare(`UPDATE discord_comment_outbox SET next_attempt_at=unixepoch()+300,last_error_code=?,updated_at=unixepoch() WHERE id=? AND status='uncertain'`)
 					.bind(result.status === 'ambiguous' ? 'search_ambiguous' : 'destination_mismatch', row.id).run();
-				return { processed: true, reason: result.status, requests: result.requests };
+				return { processed: true, reason: result.status, requests: authorizationBudget.used + result.requests };
 			}
-			return { processed: true, reason: 'reconciled', requests: result.requests };
+			return { processed: true, reason: 'reconciled', requests: authorizationBudget.used + result.requests };
 		} catch (error) {
 			await db.prepare(`UPDATE discord_comment_outbox SET next_attempt_at=unixepoch()+60,last_error_code='search_incomplete',updated_at=unixepoch() WHERE id=? AND status='uncertain'`).bind(row.id).run();
 			return { processed: true, reason: error instanceof DiscordApiError && error.status === 404 ? 'topic_missing_uncertain' : 'reconcile_unavailable', requests: requestBudget };
 		}
 	}
+	if (discordRequestBudget < 1) return { processed: false, reason: 'request_budget', requests: authorizationBudget.used };
 	const lease = crypto.randomUUID();
 	const claimed = await db.prepare(`UPDATE discord_comment_outbox SET status='processing',lease_token=?,lease_until=unixepoch()+120,attempts=attempts+1,updated_at=unixepoch()
 		WHERE id=? AND ((status='pending' AND next_attempt_at<=unixepoch()) OR (status='processing' AND lease_until<=unixepoch()))`).bind(lease,row.id).run();
@@ -365,7 +379,7 @@ async function processDiscordCommentOne(db: D1Database, env: OutboxEnv, authoriz
 			db.prepare(`UPDATE discord_comment_outbox SET status='blocked',last_error_code='destination_changed',updated_at=unixepoch() WHERE id=? AND status='uncertain'`).bind(row.id),
 			db.prepare(`UPDATE discord_comment_sync SET sync_state='blocked',updated_at=unixepoch() WHERE comment_id=? AND message_id IS NULL`).bind(row.commentId),
 		]);
-		return { processed: true, reason: 'authorization_changed', requests: 0 };
+		return { processed: true, reason: 'authorization_changed', requests: authorizationBudget.used };
 	}
 	try {
 		const message = await client.post<any>(`/channels/${row.threadId}/messages`, {
@@ -384,26 +398,26 @@ async function processDiscordCommentOne(db: D1Database, env: OutboxEnv, authoriz
 		]);
 		if ((saved[0]?.meta.changes ?? 0) !== 1 || (saved[1]?.meta.changes ?? 0) !== 1) {
 			await db.prepare(`UPDATE discord_comment_outbox SET next_attempt_at=unixepoch()+60,last_error_code='storage',updated_at=unixepoch() WHERE id=? AND status='uncertain'`).bind(row.id).run();
-			return { processed: true, reason: 'storage_uncertain', requests: 1 };
+			return { processed: true, reason: 'storage_uncertain', requests: authorizationBudget.used + 1 };
 		}
-		return { processed: true, reason: 'published', requests: 1 };
+		return { processed: true, reason: 'published', requests: authorizationBudget.used + 1 };
 	} catch (error) {
 		if (error instanceof DiscordApiError && error.status === 429 && error.retryAfterMs !== undefined) {
 			await db.batch([
 				db.prepare(`UPDATE discord_comment_outbox SET status='pending',next_attempt_at=unixepoch()+?,last_error_code='rate_limited',updated_at=unixepoch() WHERE id=? AND status='uncertain'`).bind(Math.ceil(error.retryAfterMs/1000),row.id),
 				db.prepare(`UPDATE discord_comment_sync SET sync_state='pending',updated_at=unixepoch() WHERE comment_id=? AND message_id IS NULL`).bind(row.commentId),
 			]);
-			return { processed: true, reason: 'rate_limited', requests: 1 };
+			return { processed: true, reason: 'rate_limited', requests: authorizationBudget.used + 1 };
 		}
 		if (error instanceof DiscordApiError && error.status >= 400 && error.status < 500) {
 			await db.batch([
 				db.prepare(`UPDATE discord_comment_outbox SET status='blocked',last_error_code='upstream_rejected',updated_at=unixepoch() WHERE id=? AND status='uncertain'`).bind(row.id),
 				db.prepare(`UPDATE discord_comment_sync SET sync_state='blocked',updated_at=unixepoch() WHERE comment_id=? AND message_id IS NULL`).bind(row.commentId),
 			]);
-			return { processed: true, reason: 'rejected', requests: 1 };
+			return { processed: true, reason: 'rejected', requests: authorizationBudget.used + 1 };
 		}
 		await db.prepare(`UPDATE discord_comment_outbox SET next_attempt_at=unixepoch()+60,last_error_code='upstream_uncertain',updated_at=unixepoch() WHERE id=? AND status='uncertain'`).bind(row.id).run();
-		return { processed: true, reason: error instanceof DiscordRequestUncertainError ? 'uncertain' : 'send_uncertain', requests: 1 };
+		return { processed: true, reason: error instanceof DiscordRequestUncertainError ? 'uncertain' : 'send_uncertain', requests: authorizationBudget.used + 1 };
 	}
 }
 
@@ -413,7 +427,7 @@ export async function processDiscordCommentBatch(
 	authorize: OutboundAuthorization,
 	options: { maxRequests?: number; maxItems?: number; wallDeadline?: number } = {},
 ) {
-	const maxRequests = Math.max(0, Math.min(4, options.maxRequests ?? 4));
+	const maxRequests = Math.max(0, Math.min(36, options.maxRequests ?? 36));
 	const maxItems = Math.max(0, Math.min(4, options.maxItems ?? 4));
 	const outcomes: string[] = [];
 	let requests = 0;

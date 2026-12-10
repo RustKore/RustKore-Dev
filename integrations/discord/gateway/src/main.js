@@ -51,6 +51,7 @@ const metrics = {
 };
 let gateway = null;
 let topicMap = new Map();
+let topicSnapshot = null;
 let topicsUpdatedAt = null;
 let pendingSession = new Map();
 let onTopicsChanged = () => {};
@@ -117,6 +118,11 @@ function normalizeTopics(value) {
 		next.set(key, { guildId: topic.guildId, forumChannelId: topic.forumChannelId, threadId: topic.threadId, syncAfterMessageId: topic.syncAfterMessageId });
 	}
 	return next;
+}
+
+function snowflakeTopics(value) {
+	if (!Array.isArray(value) || !value.every((id) => snowflake.test(id))) throw new Error('Worker supplied an invalid revoked topic list');
+	return value;
 }
 
 async function restGet(rest, path, query) {
@@ -223,14 +229,40 @@ async function start() {
 
 	const refreshTopics = async () => {
 		try {
-			const previous = topicMap;
-			const next = normalizeTopics(await worker.listTopics());
-			for (const topic of previous.values()) if (!next.has(topicKey(topic.guildId, topic.threadId))) state.deauthorizeThread(topic.threadId);
-			const added = [...next.values()].filter((topic) => !previous.has(topicKey(topic.guildId, topic.threadId)));
-			topicMap = next;
+			if (!topicSnapshot) topicSnapshot = { cursor: null, topics: new Map(), revoked: new Set() };
+			const requestedCursor = topicSnapshot.cursor;
+			const page = await worker.listTopicPage(requestedCursor);
+			const topics = normalizeTopics(page.topics), revoked = snowflakeTopics(page.revokedThreadIds);
+			if (requestedCursor && ([...topics.values()].some((topic) => BigInt(topic.threadId) >= BigInt(requestedCursor)) || revoked.some((threadId) => BigInt(threadId) >= BigInt(requestedCursor))))
+				throw new Error('Worker topic page crossed its requested cursor');
+			for (const [key, topic] of topics) {
+				if (topicSnapshot.revoked.has(topic.threadId)) throw new Error('Worker topic snapshot contains conflicting authorization states');
+				if (topicSnapshot.topics.has(key)) throw new Error('Worker topic snapshot contains a duplicate topic');
+				topicSnapshot.topics.set(key, topic);
+			}
+			for (const threadId of revoked) {
+				if ([...topicSnapshot.topics.values()].some((topic) => topic.threadId === threadId)) throw new Error('Worker topic snapshot contains conflicting authorization states');
+				topicSnapshot.revoked.add(threadId);
+			}
+			const changed = [];
+			for (const [key, topic] of topics) {
+				const previous = topicMap.get(key);
+				if (!previous || previous.syncAfterMessageId !== topic.syncAfterMessageId) changed.push(topic);
+				topicMap.set(key, topic);
+			}
+			if (page.nextCursor !== null && (page.nextCursor === requestedCursor || requestedCursor && BigInt(page.nextCursor) >= BigInt(requestedCursor))) throw new Error('Worker topic pagination cursor did not advance in descending order');
+			topicSnapshot.cursor = page.nextCursor;
 			topicsUpdatedAt = Date.now();
-			if (added.length) onTopicsChanged();
+			if (page.nextCursor === null) {
+				for (const threadId of topicSnapshot.revoked) {
+					const entry = [...topicMap.entries()].find(([, topic]) => topic.threadId === threadId);
+					if (entry) { topicMap.delete(entry[0]); state.deauthorizeThread(threadId); }
+				}
+				topicSnapshot = null;
+			}
+			if (changed.length) onTopicsChanged();
 		} catch {
+			topicSnapshot = null;
 			log('warn', 'topic_refresh_failed');
 		}
 	};

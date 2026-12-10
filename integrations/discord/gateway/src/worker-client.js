@@ -45,10 +45,11 @@ export class WorkerClient {
 		return result;
 	}
 
-	async listTopics() {
-		const result = await this.request('/api/internal/discord/comments/topics', {});
-		if (result.status !== 'ok' || !Array.isArray(result.topics)) throw new Error('Worker returned an invalid topic allowlist');
-		return result.topics;
+	async listTopicPage(cursor = null) {
+		const result = await this.request('/api/internal/discord/comments/topics', { cursor });
+		if (result.status !== 'ok' || !Array.isArray(result.topics) || !Array.isArray(result.revokedThreadIds) || !(result.nextCursor === null || /^\d{17,20}$/.test(result.nextCursor))) throw new Error('Worker returned an invalid topic allowlist page');
+		if (!result.revokedThreadIds.every((threadId) => /^\d{17,20}$/.test(threadId))) throw new Error('Worker returned an invalid revoked topic list');
+		return result;
 	}
 
 	async ingest(envelope) {

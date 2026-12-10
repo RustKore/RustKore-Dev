@@ -12,7 +12,7 @@ export function eligibleMessage(data, topics, messageTypes = new Set([0, 19])) {
 	const topic = data.guild_id
 		? topics.get(topicKey(data.guild_id, data.channel_id))
 		: [...topics.values()].find((candidate) => candidate.threadId === data.channel_id);
-	if (!topic || !MESSAGE_ID.test(topic.guildId) || !MESSAGE_ID.test(topic.forumChannelId) || topic.threadId !== data.channel_id || (data.guild_id && topic.guildId !== data.guild_id)) return null;
+	if (!topic || !MESSAGE_ID.test(topic.guildId) || !MESSAGE_ID.test(topic.forumChannelId) || !MESSAGE_ID.test(topic.syncAfterMessageId ?? '') || topic.threadId !== data.channel_id || (data.guild_id && topic.guildId !== data.guild_id) || BigInt(data.id) <= BigInt(topic.syncAfterMessageId)) return null;
 	const content = typeof data.content === 'string' ? data.content.trim() : '';
 	if (!content || content.length > 4000 || (data.attachments?.length ?? 0) > 0 || (data.sticker_items?.length ?? 0) > 0 || data.poll) return null;
 	const replyToMessageId = MESSAGE_ID.test(data.message_reference?.message_id ?? '') ? data.message_reference.message_id : null;

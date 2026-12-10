@@ -661,6 +661,7 @@ describe("persistent architecture workspace", () => {
 		const history = await db.prepare("SELECT id FROM architecture_history WHERE entity_type='decision' AND entity_id=? ORDER BY revision DESC LIMIT 1").bind(created.id).first<any>();
 		await db.prepare(`INSERT INTO discord_entity_links(entity_type,entity_id,decision_id,destination_key,target_kind,guild_id,channel_id,thread_id,starter_message_id,source_history_id,processed_revision,created_at,updated_at)
 			VALUES('decision',?,?,'discussions','forum_thread',?,?,?,?,?,1,unixepoch(),unixepoch())`).bind(created.id, created.id, ids.guild, ids.forum, ids.thread, ids.thread, history.id).run();
+		await db.prepare("INSERT INTO discord_comment_topic_sync(guild_id,forum_channel_id,thread_id,sync_after_message_id,active,created_at) VALUES(?,?,?,'700000000000000000',1,unixepoch())").bind(ids.guild,ids.forum,ids.thread).run();
 		return created.id as string;
 	}
 	const testSnowflake = () => String(800_000_000_000_000_000n + BigInt(Math.floor(Math.random() * 100_000_000_000_000_000)));
@@ -679,6 +680,10 @@ describe("persistent architecture workspace", () => {
 		const event = { messageId: testSnowflake(), guildId: ids.guild, forumChannelId: ids.forum, threadId: ids.thread, authorDiscordId: discordAuthor, content: "A plain test comment", createdAt: new Date().toISOString(), kind: "message_create", textOnly: true, bot: false, webhook: false };
 		const path = "/api/internal/discord/comments/events";
 		const accepted = await signedCommentRequest(path, event, secret); expect(accepted.status).toBe(200); expect(await accepted.json()).toMatchObject({ status: "accepted" });
+		await db.prepare("UPDATE discord_comment_topic_sync SET sync_after_message_id=? WHERE thread_id=?").bind(event.messageId,ids.thread).run();
+		const preActivationReplay = { ...event, messageId: (BigInt(event.messageId)-1n).toString() };
+		expect(await (await signedCommentRequest(path,preActivationReplay,secret)).json()).toMatchObject({ status:"ignored",outcome:"ignored_topic" });
+		await db.prepare("UPDATE discord_comment_topic_sync SET sync_after_message_id='700000000000000000' WHERE thread_id=?").bind(ids.thread).run();
 		const repeated = await signedCommentRequest(path, event, secret); expect(await repeated.json()).toMatchObject({ status: "duplicate" });
 		const replayNonce = crypto.randomUUID();
 		expect((await signedCommentRequest(path, event, secret, replayNonce)).status).toBe(200);
@@ -705,11 +710,17 @@ describe("persistent architecture workspace", () => {
 		const privateHistory = await db.prepare("SELECT id FROM architecture_history WHERE entity_type='decision' AND entity_id=? ORDER BY revision DESC LIMIT 1").bind(privateDecision.id).first<any>(), privateTopic = { guild: testSnowflake(), forum: ids.forum, thread: testSnowflake() };
 		await db.prepare(`INSERT INTO discord_entity_links(entity_type,entity_id,decision_id,destination_key,target_kind,guild_id,channel_id,thread_id,starter_message_id,source_history_id,processed_revision,created_at,updated_at)
 			VALUES('decision',?,?,'discussions','forum_thread',?,?,?,?,?,1,unixepoch(),unixepoch())`).bind(privateDecision.id, privateDecision.id, privateTopic.guild, privateTopic.forum, privateTopic.thread, privateTopic.thread, privateHistory.id).run();
+		await db.prepare("INSERT INTO discord_comment_topic_sync(guild_id,forum_channel_id,thread_id,sync_after_message_id,active,created_at) VALUES(?,?,?,'700000000000000000',1,unixepoch())").bind(privateTopic.guild,privateTopic.forum,privateTopic.thread).run();
 		const privateEvent = { ...event, messageId: testSnowflake(), guildId: privateTopic.guild, threadId: privateTopic.thread };
 		expect(await (await signedCommentRequest(path, privateEvent, secret)).json()).toMatchObject({ status: "ignored", outcome: "ignored_private" });
-		const topicPath = "/api/internal/discord/comments/topics", topicNonce = crypto.randomUUID();
-		expect((await signedCommentRequest(topicPath, {}, secret, topicNonce)).status).toBe(200);
-		expect((await signedCommentRequest(topicPath, {}, secret, topicNonce)).status).toBe(409);
+		const extraTopicIds = Array.from({length:501},(_,index)=>(1_500_000_000_000_000_000n+BigInt(index)).toString());
+		for(let offset=0;offset<extraTopicIds.length;offset+=50) await db.batch(extraTopicIds.slice(offset,offset+50).map(threadId=>db.prepare("INSERT INTO discord_comment_topic_sync(guild_id,forum_channel_id,thread_id,sync_after_message_id,active,created_at) VALUES(?,?,?,'700000000000000000',0,unixepoch())").bind(ids.guild,ids.forum,threadId)));
+		const topicPath = "/api/internal/discord/comments/topics", topicNonce = crypto.randomUUID(), firstTopicPageResponse=await signedCommentRequest(topicPath,{cursor:null},secret,topicNonce), firstTopicPage=await firstTopicPageResponse.json<any>();
+		expect(firstTopicPageResponse.status).toBe(200); expect(firstTopicPage.revokedThreadIds).toHaveLength(500); expect(firstTopicPage.nextCursor).toBeTruthy();
+		expect((await signedCommentRequest(topicPath, {cursor:null}, secret, topicNonce)).status).toBe(409);
+		const finalTopicPage=await (await signedCommentRequest(topicPath,{cursor:firstTopicPage.nextCursor},secret)).json<any>();
+		expect(finalTopicPage.nextCursor).toBeNull(); expect(new Set([...firstTopicPage.revokedThreadIds,...finalTopicPage.revokedThreadIds]).size).toBeGreaterThanOrEqual(501);
+		for(let offset=0;offset<extraTopicIds.length;offset+=50) await db.prepare(`DELETE FROM discord_comment_topic_sync WHERE thread_id IN (${extraTopicIds.slice(offset,offset+50).map(()=>"?").join(",")})`).bind(...extraTopicIds.slice(offset,offset+50)).run();
 		const badSignature = new Request(`https://rustkore.test${path}`, { method: "POST", headers: { "content-type": "application/json", "x-rk-timestamp": String(Math.floor(Date.now() / 1000)), "x-rk-nonce": crypto.randomUUID(), "x-rk-signature": "0".repeat(64) }, body: JSON.stringify(event) });
 		expect((await worker.fetch(badSignature, { ...runtimeEnv, M4_COMMENT_SYNC_ENABLED: "true", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum, DISCORD_SYNC_HMAC_SECRET: secret } as any)).status).toBe(401);
 		const form = await webRequest(`/api/architecture/decisions/${decisionId}/comments`, "POST", author.session, { body: "A site-origin test comment" }, { ...runtimeEnv, M4_COMMENT_SYNC_ENABLED: "true", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum });
@@ -764,19 +775,20 @@ describe("persistent architecture workspace", () => {
 			return Response.json({});
 		} };
 		const paginatedEnv = { M4_COMMENT_SYNC_ENABLED: "true", DISCORD_BOT_TOKEN: "synthetic-bot-token", DISCORD_APPLICATION_ID: "1578814293993066649", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum, discord_api: paginatedApi } as any;
-		expect((await processDiscordCommentBatch(db, paginatedEnv, allowOutbound)).outcomes).toContain("uncertain");
+		const sevenRequestAuthorize=async(_identity:any,_capability:any,_refresh:any,budget:{limit:number;used:number})=>{budget.used=Math.min(7,budget.limit);};
+		expect((await processDiscordCommentBatch(db, paginatedEnv, sevenRequestAuthorize, {maxItems:1,maxRequests:9})).outcomes).toContain("uncertain");
 		const paginatedId = (await db.prepare("SELECT id FROM architecture_comments WHERE body=?").bind("A site comment recovered across REST history pages").first<any>()).id;
 		await db.batch([
 			db.prepare("UPDATE discord_comment_outbox SET status='blocked' WHERE status='uncertain' AND comment_id<>?").bind(paginatedId),
 			db.prepare("UPDATE discord_comment_outbox SET next_attempt_at=0 WHERE status='uncertain' AND comment_id=?").bind(paginatedId),
 		]);
-		const firstScan = await processDiscordCommentBatch(db, paginatedEnv, allowOutbound, { maxItems: 1, maxRequests: 2 });
+		const firstScan = await processDiscordCommentBatch(db, paginatedEnv, sevenRequestAuthorize, { maxItems: 1, maxRequests: 9 });
 		expect(firstScan.outcomes).toContain("search_incomplete");
 		const savedSearch = await db.prepare("SELECT reconcile_before_id AS beforeId,reconcile_candidate_message_id AS candidateId FROM discord_comment_outbox WHERE status='uncertain' AND comment_id=?").bind(paginatedId).first<any>();
 		expect(savedSearch.beforeId).toBe(recentHistory[99].id);
 		expect(savedSearch.candidateId).toBeNull();
 		await db.prepare("UPDATE discord_comment_outbox SET next_attempt_at=0 WHERE status='uncertain' AND comment_id=?").bind(paginatedId).run();
-		const secondScan = await processDiscordCommentBatch(db, paginatedEnv, allowOutbound, { maxItems: 1, maxRequests: 2 });
+		const secondScan = await processDiscordCommentBatch(db, paginatedEnv, sevenRequestAuthorize, { maxItems: 1, maxRequests: 9 });
 		expect(secondScan.outcomes).toContain("reconciled");
 		expect(historyPages).toBe(2); expect(paginatedPosts).toBe(1);
 		expect((await db.prepare("SELECT message_id AS messageId FROM discord_comment_sync WHERE comment_id=?").bind(paginatedId).first<any>()).messageId).toBe(candidateMessageId);
@@ -815,16 +827,23 @@ describe("persistent architecture workspace", () => {
 		const waitingApi = { async fetch(request: Request) { if (request.method === "POST") { waitingPosts++; return Response.json({ id: testSnowflake(), channel_id: waitingThread, author: { id: "1578814293993066649", bot: true } }); } return Response.json({}); } };
 		const resumedWaiting = await processDiscordCommentBatch(db, { M4_COMMENT_SYNC_ENABLED: "true", DISCORD_BOT_TOKEN: "synthetic-bot-token", DISCORD_APPLICATION_ID: "1578814293993066649", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum, discord_api: waitingApi } as any, allowOutbound);
 		expect(resumedWaiting.outcomes).toContain("published"); expect(waitingPosts).toBe(1);
+		const budgetIds={guild:testSnowflake(),forum:ids.forum,thread:testSnowflake()},budgetDecision=await linkedPublicDiscussion(author,`M4 authorization budget ${crypto.randomUUID()}`,budgetIds);
+		const budgetComment = await webRequest(`/api/architecture/decisions/${budgetDecision}/comments`, "POST", author.session, { body: "GitHub authorization consumes the shared request budget" }, { ...runtimeEnv, M4_COMMENT_SYNC_ENABLED: "true", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum });
+		expect(budgetComment.status).toBe(201);
+		let budgetPosts=0;
+		const exhaustedAuthorizationBudget=await processDiscordCommentBatch(db,{M4_COMMENT_SYNC_ENABLED:"true",DISCORD_BOT_TOKEN:"synthetic-bot-token",DISCORD_APPLICATION_ID:"1578814293993066649",DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID:ids.forum,discord_api:{async fetch(){budgetPosts++;return Response.json({});}}} as any,async(_identity,_capability,_refresh,budget)=>{budget.used=budget.limit;},{maxRequests:8});
+		expect(exhaustedAuthorizationBudget).toMatchObject({reason:"request_budget",requests:8}); expect(budgetPosts).toBe(0);
 		await db.prepare("UPDATE architecture_decisions SET status='deferred' WHERE id=?").bind(decisionId).run();
 		const closed = { ...event, messageId: testSnowflake() };
 		expect(await (await signedCommentRequest(path, closed, secret)).json()).toMatchObject({ status: "ignored", outcome: "ignored_closed" });
 		await db.batch([
-			db.prepare("DELETE FROM discord_comment_event_receipts WHERE thread_id IN (?,?,?)").bind(ids.thread, privateTopic.thread, wrongTopic.threadId),
-			db.prepare("DELETE FROM discord_comment_outbox WHERE decision_id IN (?,?,?)").bind(notLinkedDecision.id, decisionId, privateDecision.id),
-			db.prepare("DELETE FROM discord_comment_sync WHERE decision_id IN (?,?,?)").bind(notLinkedDecision.id, decisionId, privateDecision.id),
-			db.prepare("DELETE FROM discord_entity_links WHERE entity_id IN (?,?,?)").bind(notLinkedDecision.id, decisionId, privateDecision.id),
-			db.prepare("DELETE FROM discord_event_outbox WHERE entity_id IN (?,?,?)").bind(notLinkedDecision.id, decisionId, privateDecision.id),
-			db.prepare("DELETE FROM architecture_decisions WHERE id IN (?,?,?)").bind(notLinkedDecision.id, decisionId, privateDecision.id),
+			db.prepare("DELETE FROM discord_comment_event_receipts WHERE thread_id IN (?,?,?,?)").bind(ids.thread, privateTopic.thread, wrongTopic.threadId,budgetIds.thread),
+			db.prepare("DELETE FROM discord_comment_outbox WHERE decision_id IN (?,?,?,?)").bind(notLinkedDecision.id, decisionId, privateDecision.id,budgetDecision),
+			db.prepare("DELETE FROM discord_comment_sync WHERE decision_id IN (?,?,?,?)").bind(notLinkedDecision.id, decisionId, privateDecision.id,budgetDecision),
+			db.prepare("DELETE FROM discord_comment_topic_sync WHERE thread_id IN (?,?,?,?)").bind(ids.thread,privateTopic.thread,budgetIds.thread,waitingThread),
+			db.prepare("DELETE FROM discord_entity_links WHERE entity_id IN (?,?,?,?)").bind(notLinkedDecision.id, decisionId, privateDecision.id,budgetDecision),
+			db.prepare("DELETE FROM discord_event_outbox WHERE entity_id IN (?,?,?,?)").bind(notLinkedDecision.id, decisionId, privateDecision.id,budgetDecision),
+			db.prepare("DELETE FROM architecture_decisions WHERE id IN (?,?,?,?)").bind(notLinkedDecision.id, decisionId, privateDecision.id,budgetDecision),
 		]);
 	});
 

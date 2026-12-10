@@ -14,7 +14,7 @@ const message = (overrides = {}) => ({
 	timestamp: '2026-12-10T12:00:00.000Z', attachments: [], embeds: [], sticker_items: [],
 	...overrides,
 });
-const topics = new Map([[topicKey(ids.guild, ids.thread), { guildId: ids.guild, forumChannelId: ids.forum, threadId: ids.thread }]]);
+const topics = new Map([[topicKey(ids.guild, ids.thread), { guildId: ids.guild, forumChannelId: ids.forum, threadId: ids.thread, syncAfterMessageId: '32345678901234566' }]]);
 
 async function withState(run, limits) {
 	const directory = mkdtempSync(join(tmpdir(), 'rk-gateway-'));
@@ -40,6 +40,7 @@ test('official-shaped messages accept optional bot and REPLY with link embeds, b
 	assert.equal(eligibleMessage(message({ channel_id: '72345678901234567' }), topics), null);
 	assert.equal(eligibleMessage(message({ content: ' ' }), topics), null);
 	assert.equal(eligibleMessage(message({ attachments: [{ id: '1' }] }), topics), null);
+	assert.equal(eligibleMessage(message({ id: '32345678901234566' }), topics), null);
 });
 
 test('checkpoint and queued payload survive restart and duplicate dispatch does not duplicate the delivery', () => withState((path) => {
@@ -170,4 +171,13 @@ test('signed Worker requests reject replayed timestamps and non-local HTTP desti
 	} });
 	assert.equal((await client.ingest({ messageId: ids.thread })).status, 'accepted');
 	assert.throws(() => new WorkerClient({ baseUrl: 'http://worker.example', secret }), /HTTPS/);
+	let pageRequest;
+	const pagedClient = new WorkerClient({ baseUrl: 'http://127.0.0.1:8787', secret, fetcher: async (_url, request) => {
+		pageRequest = request;
+		return Response.json({ status: 'ok', topics: [], revokedThreadIds: [ids.thread], nextCursor: ids.thread });
+	} });
+	const page = await pagedClient.listTopicPage(null);
+	assert.deepEqual(JSON.parse(pageRequest.body), { cursor: null });
+	assert.deepEqual(page.revokedThreadIds, [ids.thread]);
+	assert.equal(page.nextCursor, ids.thread);
 });

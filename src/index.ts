@@ -239,8 +239,12 @@ const credentialCapabilities: Record<CredentialScope, Capability[]> = {
 	release: ["collaborate", "release"], admin: ["collaborate", "review", "maintain", "release", "admin"],
 };
 
-async function githubOrganizationRequest(path: string, env: Env): Promise<{ status: number; value: any }> {
+type AuthorizationRequestBudget = { limit: number; used: number };
+
+async function githubOrganizationRequest(path: string, env: Env, budget?: AuthorizationRequestBudget): Promise<{ status: number; value: any }> {
 	if (!env.GITHUB_API_TOKEN) throw new AuthorizationUnavailable("GITHUB_API_TOKEN is not configured; privileged access is temporarily unavailable");
+	if (budget && budget.used >= budget.limit) throw new AuthorizationUnavailable("Shared external request budget is exhausted; authorization was refused for this cycle");
+	if (budget) budget.used++;
 	let response: Response;
 	try { response = await githubFetch(new Request(`https://api.github.com${path}`, { headers: {
 		authorization: `Bearer ${env.GITHUB_API_TOKEN}`, accept: "application/vnd.github+json", "user-agent": "RustKore/0.1",
@@ -257,8 +261,8 @@ async function githubOrganizationRequest(path: string, env: Env): Promise<{ stat
 	catch { throw new AuthorizationUnavailable(); }
 }
 
-async function organizationTeams(env: Env) {
-	const result = await githubOrganizationRequest("/orgs/RustKore/teams?per_page=100", env);
+async function organizationTeams(env: Env, budget?: AuthorizationRequestBudget) {
+	const result = await githubOrganizationRequest("/orgs/RustKore/teams?per_page=100", env, budget);
 	if (result.status !== 200 || !Array.isArray(result.value)) throw new AuthorizationUnavailable();
 	const wanted = new Map<string, { id: number }>(), ambiguous = new Set<string>();
 	for (const team of result.value) {
@@ -272,9 +276,9 @@ async function organizationTeams(env: Env) {
 	return wanted;
 }
 
-async function isDirectTeamMember(teamId: number, githubUserId: number, githubLogin: string, env: Env) {
+async function isDirectTeamMember(teamId: number, githubUserId: number, githubLogin: string, env: Env, budget?: AuthorizationRequestBudget) {
 	for (let page = 1; page <= 100; page++) {
-		const result = await githubOrganizationRequest(`/organizations/${organizationId}/team/${teamId}/members?per_page=100&page=${page}`, env);
+		const result = await githubOrganizationRequest(`/organizations/${organizationId}/team/${teamId}/members?per_page=100&page=${page}`, env, budget);
 		if (result.status !== 200 || !Array.isArray(result.value)) throw new AuthorizationUnavailable();
 		const matches = result.value.filter((member: any) => Number(member?.id) === githubUserId);
 		if (matches.length) {
@@ -288,11 +292,11 @@ async function isDirectTeamMember(teamId: number, githubUserId: number, githubLo
 	throw new AuthorizationUnavailable();
 }
 
-async function loadOrganizationPermissions(githubUserId: number, githubLogin: string, env: Env): Promise<OrganizationPermissions> {
-	const org = await githubOrganizationRequest("/orgs/RustKore", env);
+async function loadOrganizationPermissions(githubUserId: number, githubLogin: string, env: Env, budget?: AuthorizationRequestBudget): Promise<OrganizationPermissions> {
+	const org = await githubOrganizationRequest("/orgs/RustKore", env, budget);
 	if (org.status !== 200 || String(org.value?.id) !== organizationId) throw new AuthorizationUnavailable();
 	const username = encodeURIComponent(githubLogin);
-	const membership = await githubOrganizationRequest(`/orgs/RustKore/memberships/${username}`, env);
+	const membership = await githubOrganizationRequest(`/orgs/RustKore/memberships/${username}`, env, budget);
 	const empty = { capabilities: [] as Capability[], teams: [] as string[], expiresAt: Date.now() + 60_000 };
 	if (membership.status === 404) return empty;
 	if (membership.status !== 200 || Number(membership.value?.user?.id) !== githubUserId) throw new AuthorizationUnavailable();
@@ -300,27 +304,27 @@ async function loadOrganizationPermissions(githubUserId: number, githubLogin: st
 	if (membership.value?.role === "admin") return { capabilities: ["collaborate", "review", "maintain", "release", "admin"], teams: ["Organization Owners"], expiresAt: Date.now() + 60_000 };
 	const verifiedLogin = String(membership.value?.user?.login ?? "");
 	if (!verifiedLogin) throw new AuthorizationUnavailable();
-	const teams = await organizationTeams(env);
+	const teams = await organizationTeams(env, budget);
 	const activeTeams: string[] = [];
 	const teamResults = await Promise.all([...teams.entries()].map(async ([name, team]) => {
-		const result = await githubOrganizationRequest(`/organizations/${organizationId}/team/${team.id}/memberships/${encodeURIComponent(verifiedLogin)}`, env);
+		const result = await githubOrganizationRequest(`/organizations/${organizationId}/team/${team.id}/memberships/${encodeURIComponent(verifiedLogin)}`, env, budget);
 		if (result.status === 404) return null;
 		if (result.status !== 200) throw new AuthorizationUnavailable();
 		if (!["member", "maintainer"].includes(result.value?.role)) throw new AuthorizationUnavailable();
 		if (result.value?.state !== "active") return null;
-		return await isDirectTeamMember(team.id, githubUserId, verifiedLogin, env) ? name : null;
+		return await isDirectTeamMember(team.id, githubUserId, verifiedLogin, env, budget) ? name : null;
 	}));
 	for (const name of teamResults) if (name) activeTeams.push(name);
 	const capabilities: Capability[] = ["collaborate", ...(activeTeams.includes("Maintainers") ? ["review", "maintain"] as Capability[] : []), ...(activeTeams.includes("Release Managers") ? ["release"] as Capability[] : [])];
 	return { capabilities, teams: activeTeams, expiresAt: Date.now() + 60_000 };
 }
 
-async function organizationPermissions(identity: Identity | WebIdentity, env: Env, refresh = false): Promise<OrganizationPermissions> {
+async function organizationPermissions(identity: Identity | WebIdentity, env: Env, refresh = false, budget?: AuthorizationRequestBudget): Promise<OrganizationPermissions> {
 	if (!refresh) {
 		const cached = organizationPermissionCache.get(identity.githubUserId);
 		if (cached && cached.expiresAt > Date.now()) return cached;
 	}
-	const permissions = await loadOrganizationPermissions(identity.githubUserId, identity.githubLogin, env);
+	const permissions = await loadOrganizationPermissions(identity.githubUserId, identity.githubLogin, env, budget);
 	organizationPermissionCache.set(identity.githubUserId, permissions);
 	if (organizationPermissionCache.size > 10_000) {
 		for (const [userId, entry] of organizationPermissionCache) if (entry.expiresAt <= Date.now()) organizationPermissionCache.delete(userId);
@@ -328,8 +332,8 @@ async function organizationPermissions(identity: Identity | WebIdentity, env: En
 	return permissions;
 }
 
-async function authorizeCapability(identity: Identity | WebIdentity, capability: Capability, env: Env, refresh = false) {
-	const permissions = await organizationPermissions(identity, env, refresh);
+async function authorizeCapability(identity: Identity | WebIdentity, capability: Capability, env: Env, refresh = false, budget?: AuthorizationRequestBudget) {
+	const permissions = await organizationPermissions(identity, env, refresh, budget);
 	const granted = permissions.capabilities.includes(capability);
 	const scoped = "credentialScope" in identity ? credentialCapabilities[identity.credentialScope]?.includes(capability) : true;
 	if (!granted || !scoped) throw new Error("Forbidden: this operation is not allowed for the current GitHub team and credential scope");
@@ -2451,8 +2455,8 @@ export default {
 		if (env.M4_COMMENT_SYNC_ENABLED === "true") {
 			try {
 				const remainingD1 = Math.max(0, 50 - usage.d1Queries);
-				const result = await processDiscordCommentBatch(env.rustkore_db, env, (identity, capability, refresh) => authorizeCapability(identity, capability, env, refresh), {
-					maxRequests: Math.min(4, Math.max(0, 48 - usage.restCalls)),
+				const result = await processDiscordCommentBatch(env.rustkore_db, env, (identity, capability, refresh, budget) => authorizeCapability(identity, capability, env, refresh, budget), {
+					maxRequests: Math.min(36, Math.max(0, 48 - usage.restCalls)),
 					maxItems: Math.min(4, Math.floor(remainingD1 / 12)),
 					wallDeadline: cronStarted + 55_000,
 				});

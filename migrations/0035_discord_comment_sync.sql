@@ -53,7 +53,7 @@ CREATE TABLE discord_comment_outbox (
   lease_until INTEGER,
   reconcile_before_id TEXT CHECK(reconcile_before_id IS NULL OR (length(reconcile_before_id) BETWEEN 17 AND 20 AND reconcile_before_id NOT GLOB '*[^0-9]*')),
   reconcile_candidate_message_id TEXT CHECK(reconcile_candidate_message_id IS NULL OR (length(reconcile_candidate_message_id) BETWEEN 17 AND 20 AND reconcile_candidate_message_id NOT GLOB '*[^0-9]*')),
-  last_error_code TEXT CHECK(last_error_code IS NULL OR last_error_code IN ('configuration','destination_mismatch','destination_changed','authorization_revoked','permissions','rate_limited','upstream_rejected','upstream_uncertain','invalid_response','storage','search_incomplete','search_ambiguous','search_absent')),
+  last_error_code TEXT CHECK(last_error_code IS NULL OR last_error_code IN ('configuration','destination_mismatch','destination_changed','authorization_revoked','authorization_unavailable','permissions','rate_limited','upstream_rejected','upstream_uncertain','invalid_response','storage','search_incomplete','search_ambiguous','search_absent')),
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL,
   delivered_at INTEGER,
