@@ -40,6 +40,7 @@ import discordOutboxTypedIntegrityMigration from "../migrations/0031_discord_out
 import discordGitHubPublicEventsMigration from "../migrations/0032_discord_github_public_events.sql?raw";
 import discordTopicReconciliationNameMigration from "../migrations/0033_discord_topic_reconciliation_name.sql?raw";
 import discordOutboxLinkTooLongMigration from "../migrations/0034_discord_outbox_link_too_long.sql?raw";
+import architectureCommentKindMigration from "../migrations/0035_architecture_comment_kind.sql?raw";
 import { hasPublicTranslation, translatePublicContent } from "../public/content-i18n.js";
 import roadmapCatalogFixture from "./fixtures/feature-roadmap-import.json";
 import roadmapMigrationReference from "./fixtures/feature-roadmap-migration-reference.json";
@@ -381,6 +382,7 @@ beforeAll(async () => {
 	expect(await db.prepare("SELECT attempted_topic_name AS attemptedTopicName,source_history_id AS sourceHistoryId,status FROM discord_event_outbox WHERE id=?").bind(migrationDecisionHistory).first<any>()).toEqual({attemptedTopicName:null,sourceHistoryId:migrationDecisionHistory,status:"pending"});
 	expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM discord_event_outbox WHERE entity_type='task' AND entity_id=?").bind(migrationTask).first<any>()).count)).toBe(3);
 	await applyD1Migrations(db,[{name:"0034_discord_outbox_link_too_long.sql",queries:migrationQueries(discordOutboxLinkTooLongMigration)}]);
+	await applyD1Migrations(db,[{name:"0035_architecture_comment_kind.sql",queries:migrationQueries(architectureCommentKindMigration)}]);
 	expect(await db.prepare("SELECT source_history_id AS sourceHistoryId,entity_type AS entityType,entity_id AS entityId,status,last_error_code AS lastErrorCode FROM discord_event_outbox WHERE id=?").bind(migrationDecisionHistory).first<any>()).toEqual({sourceHistoryId:migrationDecisionHistory,entityType:"decision",entityId:migrationDecision,status:"pending",lastErrorCode:null});
 	expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM discord_entity_links WHERE entity_id IN (?,?)").bind(migrationTask,migrationDecision).first<any>()).count)).toBe(2);
 	await db.batch([

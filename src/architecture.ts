@@ -192,7 +192,16 @@ export async function architectureApi(request: Request, env: { rustkore_db: D1Da
 		const decisions = rows.results.map((d: any) => ({ ...d, evidence: parse(d.evidence_json), alternatives: parse(d.alternativesJson), elementIds: parse(d.elementIdsJson), related: parse(d.relatedJson), commentCount: parse(d.commentsJson).length, state: d.state_note }));
 		return response({ decisions, permissions: { authenticated: !!identity, collaborate: !!identity && await hooks.authorize(identity, "collaborate").then(() => true, () => false), review: canReview, maintain: !!identity && await hooks.authorize(identity, "maintain").then(() => true, () => false) } });
 	}
-	const decisionMatch = path.match(/^\/api\/architecture\/decisions\/([^/]+)(?:\/(comments|alternatives|approve|apply|task|history|resolve))?$/);
+	const commentResolveMatch = path.match(/^\/api\/architecture\/decisions\/([^/]+)\/comments\/([^/]+)\/resolve$/);
+if (commentResolveMatch && request.method === "POST") {
+	const actor = await guard("review");
+	const body = (await request.json().catch(() => null)) as { resolved?: unknown } | null;
+	if (!body || typeof body.resolved !== "boolean") return response({ error: "resolved must be a boolean" }, 400);
+	const changed = await db.prepare(`UPDATE architecture_comments SET resolved_at=CASE WHEN ? THEN COALESCE(resolved_at, unixepoch()) ELSE NULL END WHERE id=? AND decision_id=? AND archived_at IS NULL AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL)`).bind(body.resolved ? 1 : 0, decodeURIComponent(commentResolveMatch[2]), decodeURIComponent(commentResolveMatch[1]), actor.sessionHash, actor.collaboratorId).run();
+	if (changed.meta.changes !== 1) return response({ error: "Comment not found" }, 404);
+	return response({ ok: true });
+}
+const decisionMatch = path.match(/^\/api\/architecture\/decisions\/([^/]+)(?:\/(comments|alternatives|approve|apply|task|history|resolve))?$/);
 	if (decisionMatch) {
 		const decisionId = decodeURIComponent(decisionMatch[1]), action = decisionMatch[2];
 		if (!action && request.method === "GET") {
@@ -201,7 +210,7 @@ export async function architectureApi(request: Request, env: { rustkore_db: D1Da
 				db.prepare(`SELECT id,title AS name,advantages_json,disadvantages_json,tradeoffs_json,position FROM architecture_alternatives WHERE decision_id=? ORDER BY position,id`).bind(decisionId).all<any>(),
 				db.prepare(`SELECT element_id AS id FROM architecture_decision_elements WHERE decision_id=?`).bind(decisionId).all<any>(),
 				db.prepare(`SELECT l.related_decision_id AS id,l.relation FROM architecture_decision_links l JOIN architecture_decisions related_decision ON related_decision.id=l.related_decision_id WHERE l.decision_id=? AND (related_decision.visibility='public' OR related_decision.author_id=? OR ?=1)`).bind(decisionId, identity?.collaboratorId ?? "", canReview ? 1 : 0).all<any>(),
-				db.prepare(`SELECT c.id,c.body,c.created_at AS createdAt,c.edited_at AS editedAt,COALESCE(p.github_login,'Collaborator') AS author FROM architecture_comments c JOIN architecture_decisions d ON d.id=c.decision_id LEFT JOIN collaborators p ON p.id=c.author_id WHERE c.decision_id=? AND c.archived_at IS NULL AND (c.visibility='public' OR d.author_id=? OR ?=1) ORDER BY c.created_at,c.id`).bind(decisionId, identity?.collaboratorId ?? "", canReview ? 1 : 0).all<any>(),
+				db.prepare(`SELECT c.id,c.body,c.created_at AS createdAt,c.edited_at AS editedAt,c.kind AS kind,c.resolved_at AS resolvedAt,COALESCE(p.github_login,'Collaborator') AS author FROM architecture_comments c JOIN architecture_decisions d ON d.id=c.decision_id LEFT JOIN collaborators p ON p.id=c.author_id WHERE c.decision_id=? AND c.archived_at IS NULL AND (c.visibility='public' OR d.author_id=? OR ?=1) ORDER BY c.created_at,c.id`).bind(decisionId, identity?.collaboratorId ?? "", canReview ? 1 : 0).all<any>(),
 				db.prepare(`SELECT changes_json,expected_model_revision,applied_at FROM architecture_changes WHERE decision_id=?`).bind(decisionId).first<any>(),
 				db.prepare(`SELECT id,task_id,element_id,feature_id,link_kind FROM architecture_work_links WHERE decision_id=? ORDER BY created_at DESC`).bind(decisionId).all<any>(),
 			]);
@@ -232,8 +241,8 @@ export async function architectureApi(request: Request, env: { rustkore_db: D1Da
 		if (action === "comments" && request.method === "POST") {
 			const actor = await guard("collaborate"), d = await visibleDecision(decisionId); if (!d || !["discussion", "draft"].includes(d.status)) return response({ error: "Decision is not open for discussion" }, 409);
 			if (d.visibility === "private" && d.author_id !== actor.collaboratorId && !canReview) return response({ error: "Decision not found" }, 404);
-			const body = await request.json<any>(), commentId = randomId(), content = validText(body.body, "body", 4000);
-			const result = await db.prepare(`INSERT INTO architecture_comments(id,decision_id,author_id,body,visibility) SELECT ?,?,?,?,d.visibility FROM architecture_decisions d WHERE d.id=? AND d.status IN ('draft','discussion') AND d.revision=? AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL)`).bind(commentId, decisionId, actor.collaboratorId, content, decisionId, d.revision, actor.sessionHash, actor.collaboratorId).run();
+			const body = await request.json<any>(), commentId = randomId(), content = validText(body.body, "body", 4000), kind = ["note", "question", "objection", "suggestion"].includes(body.kind) ? body.kind : "note";
+			const result = await db.prepare(`INSERT INTO architecture_comments(id,decision_id,author_id,body,visibility,kind) SELECT ?,?,?,?,d.visibility,? FROM architecture_decisions d WHERE d.id=? AND d.status IN ('draft','discussion') AND d.revision=? AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL)`).bind(commentId, decisionId, actor.collaboratorId, content, kind, decisionId, d.revision, actor.sessionHash, actor.collaboratorId).run();
 			if (result.meta.changes !== 1) return response({ error: "Decision changed while adding the comment" }, 409);
 			return response({ id: commentId, body: content }, 201);
 		}
