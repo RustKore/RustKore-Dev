@@ -1,0 +1,322 @@
+import { createServer } from 'node:http';
+import { mkdirSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { Client, GatewayDispatchEvents } from '@discordjs/core';
+import { REST } from '@discordjs/rest';
+import { WebSocketManager } from '@discordjs/ws';
+import { eligibleMessage, gatewayIntents, topicKey, deliverOne } from './relay.js';
+import { GatewayState } from './state.js';
+import { WorkerClient } from './worker-client.js';
+
+const snowflake = /^\d{17,20}$/;
+const MAX_RECONCILE_REQUESTS = 50;
+const MAX_RECONCILE_PAGES_PER_THREAD = 5;
+const log = (level, event, details = {}) => process.stdout.write(`${JSON.stringify({ at: new Date().toISOString(), level, event, ...details })}\n`);
+const numberEnv = (value, fallback, min, max) => {
+	if (value == null || value === '') return fallback;
+	const parsed = Number(value);
+	if (!Number.isSafeInteger(parsed) || parsed < min || parsed > max) throw new Error('Invalid numeric service configuration');
+	return parsed;
+};
+
+const enabled = process.env.M4_COMMENT_SYNC_ENABLED === 'true';
+const port = numberEnv(process.env.PORT, 8080, 1, 65535);
+const statePath = process.env.DISCORD_SYNC_STATE_PATH ?? './data/gateway-state.sqlite';
+mkdirSync(dirname(statePath), { recursive: true });
+const state = new GatewayState(statePath, {
+	maxPendingEvents: numberEnv(process.env.MAX_PENDING_EVENTS, 1000, 10, 100_000),
+	maxPendingBytes: numberEnv(process.env.MAX_PENDING_BYTES, 8 * 1024 * 1024, 64 * 1024, 256 * 1024 * 1024),
+	retentionHours: numberEnv(process.env.QUEUE_RETENTION_HOURS, 168, 1, 720),
+});
+const metrics = {
+	workerAccepted: 0,
+	workerFailures: 0,
+	workerFailureStreak: 0,
+	workerLatencyMs: null,
+	eventToWorkerMs: null,
+	cpuPercent: null,
+	cpuWindowMs: null,
+	rssBytes: process.memoryUsage().rss,
+	heapUsedBytes: process.memoryUsage().heapUsed,
+	lastFailureAt: null,
+	lastFailureCode: null,
+	lastGatewayEventAt: null,
+	lastReconcileAt: null,
+	reconciledMessages: 0,
+	reconcileIncomplete: false,
+	resumeCount: 0,
+	resumeFailures: 0,
+	connectionState: enabled ? 'starting' : 'disabled',
+};
+let gateway = null;
+let topicMap = new Map();
+let topicsUpdatedAt = null;
+let pendingSession = new Map();
+let cpuCheckpoint = process.cpuUsage();
+let cpuCheckpointAt = Date.now();
+
+const server = createServer((request, response) => {
+	if (request.method !== 'GET' || request.url !== '/healthz') {
+		response.writeHead(404, { 'content-type': 'application/json' });
+		response.end('{"error":"not found"}');
+		return;
+	}
+	const memory = process.memoryUsage();
+	metrics.rssBytes = memory.rss; metrics.heapUsedBytes = memory.heapUsed;
+	const stats = state.stats();
+	const degraded = stats.expired > 0 || metrics.reconcileIncomplete || (enabled && metrics.connectionState !== 'ready' && metrics.connectionState !== 'resumed') || metrics.workerFailureStreak > 0;
+	const body = {
+		service: 'rustkore-discord-gateway',
+		enabled,
+		status: enabled ? degraded ? 'degraded' : 'ok' : 'disabled',
+		gateway: metrics.connectionState,
+		allowedTopics: topicMap.size,
+		topicsUpdatedAt,
+		pendingEvents: stats.pending,
+		pendingBytes: stats.pendingBytes,
+		expiredEvents: stats.expired,
+		lastGatewayEventAt: metrics.lastGatewayEventAt,
+		lastWorkerLatencyMs: metrics.workerLatencyMs,
+		eventToWorkerMs: metrics.eventToWorkerMs,
+		workerAccepted: metrics.workerAccepted,
+		workerFailures: metrics.workerFailures,
+		workerFailureStreak: metrics.workerFailureStreak,
+		cpuPercent: metrics.cpuPercent,
+		cpuWindowMs: metrics.cpuWindowMs,
+		rssBytes: metrics.rssBytes,
+		heapUsedBytes: metrics.heapUsedBytes,
+		resumeCount: metrics.resumeCount,
+		resumeFailures: metrics.resumeFailures,
+		lastReconcileAt: metrics.lastReconcileAt,
+		reconciledMessages: metrics.reconciledMessages,
+		reconcileIncomplete: metrics.reconcileIncomplete,
+	};
+	response.writeHead(degraded ? 503 : 200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+	response.end(JSON.stringify(body));
+});
+
+setInterval(() => {
+	const at = Date.now(), elapsed = Math.max(1, at - cpuCheckpointAt), cpu = process.cpuUsage(cpuCheckpoint), memory = process.memoryUsage();
+	cpuCheckpoint = process.cpuUsage(); cpuCheckpointAt = at;
+	metrics.cpuPercent = Math.round(((cpu.user + cpu.system) / 1000 / elapsed) * 1000) / 10;
+	metrics.cpuWindowMs = elapsed;
+	metrics.rssBytes = memory.rss; metrics.heapUsedBytes = memory.heapUsed;
+	const stats = state.stats();
+	log('info', 'service_metrics', { gateway: metrics.connectionState, pending: stats.pending, pendingBytes: stats.pendingBytes, expired: stats.expired, workerAccepted: metrics.workerAccepted, workerFailures: metrics.workerFailures, workerFailureStreak: metrics.workerFailureStreak, workerLatencyMs: metrics.workerLatencyMs, eventToWorkerMs: metrics.eventToWorkerMs, cpuPercent: metrics.cpuPercent, rssBytes: metrics.rssBytes, heapUsedBytes: metrics.heapUsedBytes });
+}, 60_000).unref();
+
+function normalizeTopics(value) {
+	const next = new Map();
+	for (const topic of value) {
+		if (!topic || !snowflake.test(topic.guildId ?? '') || !snowflake.test(topic.forumChannelId ?? '') || !snowflake.test(topic.threadId ?? ''))
+			throw new Error('Worker supplied an invalid authorized topic');
+		const key = topicKey(topic.guildId, topic.threadId);
+		if (next.has(key)) throw new Error('Worker supplied a duplicate authorized topic');
+		next.set(key, { guildId: topic.guildId, forumChannelId: topic.forumChannelId, threadId: topic.threadId });
+	}
+	return next;
+}
+
+async function restGet(rest, path, query) {
+	return rest.get(path, { query });
+}
+
+function currentSnowflake(now = Date.now()) {
+	return String((BigInt(now) - 1_420_070_400_000n) << 22n);
+}
+
+async function reconcileAfterResumeFailure({ rest, topics, state }) {
+	metrics.lastReconcileAt = Date.now();
+	metrics.reconcileIncomplete = false;
+	let requests = 0, restored = 0;
+	for (const topic of topics.values()) {
+		let cursor = state.getThreadCursor(topic.threadId);
+		if (!cursor) {
+			if (requests >= MAX_RECONCILE_REQUESTS) { metrics.reconcileIncomplete = true; break; }
+			try {
+				const channel = await restGet(rest, `/channels/${topic.threadId}`);
+				requests++;
+				const latest = channel.last_message_id;
+				state.setThreadBaseline(topic.threadId, snowflake.test(latest ?? '') ? latest : currentSnowflake());
+			} catch {
+				requests++;
+				metrics.reconcileIncomplete = true;
+				log('warn', 'topic_baseline_failed', { threadId: topic.threadId });
+			}
+			cursor = state.getThreadCursor(topic.threadId);
+			if (!cursor) continue;
+		}
+		let pages = 0;
+		while (pages < MAX_RECONCILE_PAGES_PER_THREAD) {
+			if (requests >= MAX_RECONCILE_REQUESTS) { metrics.reconcileIncomplete = true; break; }
+			let messages;
+			try {
+				messages = await restGet(rest, `/channels/${topic.threadId}/messages`, new URLSearchParams({ after: cursor, limit: '100' }));
+				requests++;
+			} catch {
+				requests++;
+				metrics.reconcileIncomplete = true;
+				log('warn', 'topic_reconcile_failed', { threadId: topic.threadId, page: pages + 1 });
+				break;
+			}
+			if (!Array.isArray(messages)) {
+				metrics.reconcileIncomplete = true;
+				break;
+			}
+			messages.sort((a, b) => BigInt(a.id) < BigInt(b.id) ? -1 : BigInt(a.id) > BigInt(b.id) ? 1 : 0);
+			if (!messages.length) break;
+			const envelopes = messages.map((message) => eligibleMessage(message, topics)).filter(Boolean);
+			restored += state.enqueueReconciledPage(topic.threadId, envelopes, messages.at(-1).id);
+			cursor = messages.at(-1).id;
+			pages++;
+			if (messages.length < 100) break;
+		}
+		if (pages === MAX_RECONCILE_PAGES_PER_THREAD) metrics.reconcileIncomplete = true;
+		if (requests >= MAX_RECONCILE_REQUESTS) { metrics.reconcileIncomplete = true; break; }
+	}
+	metrics.reconciledMessages += restored;
+	log(metrics.reconcileIncomplete ? 'warn' : 'info', 'reconcile_finished', { topics: topics.size, requests, restoredMessages: restored, complete: !metrics.reconcileIncomplete });
+}
+
+async function start() {
+	if (!enabled) {
+		server.listen(port, '0.0.0.0', () => log('info', 'health_server_started', { port, gateway: 'disabled' }));
+		return;
+	}
+	const token = process.env.DISCORD_BOT_TOKEN;
+	const secret = process.env.DISCORD_SYNC_HMAC_SECRET;
+	const workerUrl = process.env.DISCORD_SYNC_WORKER_URL;
+	if (!token || !secret || !workerUrl) throw new Error('Gateway enabled but bot token, worker URL, or HMAC secret is missing');
+	const worker = new WorkerClient({ baseUrl: workerUrl, secret });
+	const rest = new REST({ version: '10' }).setToken(token);
+	let startingWithResume = false;
+	const websocket = new WebSocketManager({
+		token,
+		intents: gatewayIntents(),
+		shardCount: 1,
+		shardIds: [0],
+		encoding: 'json',
+		async retrieveSessionInfo(shardId) {
+			const stored = state.getSession(shardId);
+			startingWithResume = !!stored;
+			return stored;
+		},
+		updateSessionInfo(shardId, info) {
+			if (info === null) {
+				state.clearSession(shardId);
+				pendingSession.delete(shardId);
+				metrics.resumeFailures++;
+				startingWithResume = false;
+				metrics.connectionState = 'reconnecting';
+				return;
+			}
+			pendingSession.set(shardId, info);
+		},
+	});
+	const client = new Client({ rest, gateway: websocket });
+	gateway = websocket;
+	metrics.connectionState = 'connecting';
+
+	const refreshTopics = async () => {
+		try {
+			topicMap = normalizeTopics(await worker.listTopics());
+			topicsUpdatedAt = Date.now();
+		} catch {
+			log('warn', 'topic_refresh_failed');
+		}
+	};
+	await refreshTopics();
+	setInterval(refreshTopics, 60_000).unref();
+
+	client.on(GatewayDispatchEvents.MessageCreate, ({ data }) => {
+		void (async () => {
+			const sessionInfo = pendingSession.get(0);
+			if (!sessionInfo) throw new Error('Gateway has no session checkpoint for the received event');
+			metrics.lastGatewayEventAt = Date.now();
+			const envelope = eligibleMessage(data, topicMap);
+			if (!envelope) {
+				state.writeSession({ ...sessionInfo, sequence: Math.max(sessionInfo.sequence, pendingSession.get(0)?.sequence ?? 0) });
+				return;
+			}
+			state.enqueueMessage(envelope, sessionInfo);
+		})().catch((error) => {
+			log('error', 'event_persist_failed', { code: error.message.includes('queue is full') ? 'queue_full' : 'storage' });
+			process.exit(1);
+		});
+	});
+
+	let reconciliationRunning = false;
+	const runReconciliation = async () => {
+		if (reconciliationRunning) return;
+		reconciliationRunning = true;
+		try { await reconcileAfterResumeFailure({ rest, topics: topicMap, state }); }
+		catch (error) { metrics.reconcileIncomplete = true; log('error', 'reconcile_failed', { code: error.message.includes('queue is full') ? 'queue_full' : 'storage' }); }
+		finally { reconciliationRunning = false; }
+	};
+	client.on(GatewayDispatchEvents.Ready, () => {
+		metrics.connectionState = 'ready';
+		log('info', 'gateway_ready', { topics: topicMap.size, resumed: startingWithResume });
+		if (!startingWithResume) { metrics.reconcileIncomplete = true; void runReconciliation(); }
+	});
+	client.on(GatewayDispatchEvents.Resumed, () => {
+		metrics.connectionState = 'resumed';
+		metrics.resumeCount++;
+		startingWithResume = true;
+		log('info', 'gateway_resumed', { replayed: true });
+	});
+	websocket.on('error', () => {
+		metrics.connectionState = 'reconnecting';
+		metrics.lastFailureAt = Date.now();
+		metrics.lastFailureCode = 'gateway';
+		log('error', 'gateway_error');
+	});
+	websocket.on('close', () => {
+		metrics.connectionState = 'reconnecting';
+		log('warn', 'gateway_disconnected');
+	});
+
+	server.listen(port, '0.0.0.0', () => log('info', 'health_server_started', { port, gateway: 'connecting' }));
+	const gatewayInformation = await rest.get('/gateway/bot');
+	await websocket.connect({ gatewayInformation });
+
+	let relaying = false;
+	const relayLoop = async () => {
+		if (relaying) return;
+		relaying = true;
+		try {
+			const expired = state.expireOldPayloads();
+			if (expired) {
+				state.clearSession(0);
+				metrics.connectionState = 'reconciliation_required';
+				log('error', 'queue_retention_expired', { events: expired });
+				await websocket.destroy();
+				return;
+			}
+			await deliverOne({ state, worker, metrics });
+		} finally {
+			relaying = false;
+		}
+	};
+	setInterval(() => void relayLoop().catch(() => log('error', 'relay_loop_failed')), 250).unref();
+	setInterval(() => { if (metrics.reconcileIncomplete) void runReconciliation(); }, 60_000).unref();
+}
+
+server.on('error', (error) => {
+	log('error', 'health_server_failed', { code: error.code ?? 'unknown' });
+	process.exitCode = 1;
+});
+let shutdownStarted = false;
+async function shutdown() {
+	if (shutdownStarted) return;
+	shutdownStarted = true;
+	metrics.connectionState = 'stopping';
+	try { await gateway?.destroy(); } catch { log('warn', 'gateway_shutdown_failed'); }
+	server.close(() => state.close());
+}
+process.on('SIGTERM', () => { void shutdown(); });
+process.on('SIGINT', () => { void shutdown(); });
+
+start().catch((error) => {
+	log('error', 'startup_failed', { code: error.message });
+	process.exitCode = 1;
+});

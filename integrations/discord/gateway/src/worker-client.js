@@ -1,0 +1,55 @@
+import { createHmac, randomUUID } from 'node:crypto';
+
+export function signWorkerRequest(method, pathname, body, secret, nowMs = Date.now(), nonce = randomUUID()) {
+	const timestamp = Math.floor(nowMs / 1000).toString();
+	const bodyText = body === undefined ? '' : JSON.stringify(body);
+	const signed = `rk-m4-v1\n${method.toUpperCase()}\n${pathname}\n${timestamp}\n${nonce}\n${bodyText}`;
+	const signature = createHmac('sha256', secret).update(signed).digest('hex');
+	return {
+		bodyText,
+		headers: {
+			'x-rk-timestamp': timestamp,
+			'x-rk-nonce': nonce,
+			'x-rk-signature': signature,
+			...(body === undefined ? {} : { 'content-type': 'application/json' }),
+		},
+	};
+}
+
+export class WorkerClient {
+	constructor({ baseUrl, secret, fetcher = fetch, timeoutMs = 5000 }) {
+		this.baseUrl = new URL(baseUrl);
+		if (this.baseUrl.protocol !== 'https:' && !['localhost', '127.0.0.1', '[::1]'].includes(this.baseUrl.hostname))
+			throw new Error('Worker URL must use HTTPS outside localhost');
+		if (!secret || Buffer.byteLength(secret) < 32) throw new Error('DISCORD_SYNC_HMAC_SECRET must contain at least 32 bytes');
+		this.secret = secret;
+		this.fetcher = fetcher;
+		this.timeoutMs = timeoutMs;
+	}
+
+	async request(pathname, body) {
+		const { bodyText, headers } = signWorkerRequest('POST', pathname, body, this.secret);
+		const response = await this.fetcher(new URL(pathname, this.baseUrl), {
+			method: 'POST',
+			headers,
+			...(body === undefined ? {} : { body: bodyText }),
+			signal: AbortSignal.timeout(this.timeoutMs),
+		});
+		const result = await response.json().catch(() => null);
+		if (!response.ok || !result || typeof result.status !== 'string')
+			throw new Error(`Worker request failed with HTTP ${response.status}`);
+		return result;
+	}
+
+	async listTopics() {
+		const result = await this.request('/api/internal/discord/comments/topics', {});
+		if (result.status !== 'ok' || !Array.isArray(result.topics)) throw new Error('Worker returned an invalid topic allowlist');
+		return result.topics;
+	}
+
+	async ingest(envelope) {
+		const result = await this.request('/api/internal/discord/comments/events', envelope);
+		if (!['accepted', 'duplicate', 'ignored'].includes(result.status)) throw new Error('Worker did not return a terminal ingestion status');
+		return result;
+	}
+}

@@ -5,6 +5,7 @@ import { buildEntityNavigationUrl, enqueueExpiredTaskEvents, processDiscordEvent
 import { discoverPublicGitHubEvents } from "../src/github-events";
 import { buildPrivacyInventory, inspectPrivacyQueryPlans, validatePrivacyCoverage } from "../src/privacy";
 import { applyPrivacyTreatment, buildPrivacyTreatmentPlan, validatePrivacyTreatmentCoverage, verifyPrivacyTreatment } from "../src/privacy-treatment";
+import { processDiscordCommentBatch } from "../src/discord-comment-sync";
 import { PRIVACY_EXCLUDED_SOURCES } from "../src/privacy-coverage";
 import initialMigration from "../migrations/0001_initial.sql?raw";
 import submissionIntegrityMigration from "../migrations/0002_submission_integrity.sql?raw";
@@ -40,6 +41,7 @@ import discordOutboxTypedIntegrityMigration from "../migrations/0031_discord_out
 import discordGitHubPublicEventsMigration from "../migrations/0032_discord_github_public_events.sql?raw";
 import discordTopicReconciliationNameMigration from "../migrations/0033_discord_topic_reconciliation_name.sql?raw";
 import discordOutboxLinkTooLongMigration from "../migrations/0034_discord_outbox_link_too_long.sql?raw";
+import discordCommentSyncMigration from "../migrations/0035_discord_comment_sync.sql?raw";
 import { hasPublicTranslation, translatePublicContent } from "../public/content-i18n.js";
 import roadmapCatalogFixture from "./fixtures/feature-roadmap-import.json";
 import roadmapMigrationReference from "./fixtures/feature-roadmap-migration-reference.json";
@@ -208,10 +210,16 @@ function discordFlowSetCookie(response: Response) {
 }
 
 function expireSessionAtCommentWrite(database: D1Database, sessionHash: string): D1Database {
+	let commentWritePrepared = false;
 	return new Proxy(database, { get(target, property) {
+		if (property === "batch") return async (statements: D1PreparedStatement[]) => {
+			if (commentWritePrepared) { commentWritePrepared = false; await database.prepare("UPDATE web_sessions SET expires_at=0 WHERE session_hash=?").bind(sessionHash).run(); }
+			return target.batch(statements);
+		};
 		if (property === "prepare") return (sql: string) => {
 			const statement = target.prepare(sql);
 			if (!sql.includes("INSERT INTO architecture_comments")) return statement;
+			commentWritePrepared = true;
 			return new Proxy(statement, { get(boundStatement, method) {
 				if (method === "bind") return (...values: unknown[]) => {
 					const bound = boundStatement.bind(...values);
@@ -381,6 +389,7 @@ beforeAll(async () => {
 	expect(await db.prepare("SELECT attempted_topic_name AS attemptedTopicName,source_history_id AS sourceHistoryId,status FROM discord_event_outbox WHERE id=?").bind(migrationDecisionHistory).first<any>()).toEqual({attemptedTopicName:null,sourceHistoryId:migrationDecisionHistory,status:"pending"});
 	expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM discord_event_outbox WHERE entity_type='task' AND entity_id=?").bind(migrationTask).first<any>()).count)).toBe(3);
 	await applyD1Migrations(db,[{name:"0034_discord_outbox_link_too_long.sql",queries:migrationQueries(discordOutboxLinkTooLongMigration)}]);
+	await applyD1Migrations(db,[{name:"0035_discord_comment_sync.sql",queries:migrationQueries(discordCommentSyncMigration)}]);
 	expect(await db.prepare("SELECT source_history_id AS sourceHistoryId,entity_type AS entityType,entity_id AS entityId,status,last_error_code AS lastErrorCode FROM discord_event_outbox WHERE id=?").bind(migrationDecisionHistory).first<any>()).toEqual({sourceHistoryId:migrationDecisionHistory,entityType:"decision",entityId:migrationDecision,status:"pending",lastErrorCode:null});
 	expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM discord_entity_links WHERE entity_id IN (?,?)").bind(migrationTask,migrationDecision).first<any>()).count)).toBe(2);
 	await db.batch([
@@ -635,6 +644,121 @@ describe("persistent architecture workspace", () => {
 		return { ...member, session: await createWebSession(member.collaboratorId) };
 	}
 	async function responseJson<T>(response: Response): Promise<T> { return response.json() as Promise<T>; }
+	async function signedCommentRequest(path: string, body: unknown, secret: string, nonce = crypto.randomUUID()) {
+		const bodyText = JSON.stringify(body), timestamp = String(Math.floor(Date.now() / 1000));
+		const text = `rk-m4-v1\nPOST\n${path}\n${timestamp}\n${nonce}\n${bodyText}`;
+		const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+		const signature = [...new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(text)))].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+		return worker.fetch(new Request(`https://rustkore.test${path}`, { method: "POST", headers: { "content-type": "application/json", "x-rk-timestamp": timestamp, "x-rk-nonce": nonce, "x-rk-signature": signature }, body: bodyText }), { ...runtimeEnv, M4_COMMENT_SYNC_ENABLED: "true", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: "1578496956666666666", DISCORD_SYNC_HMAC_SECRET: secret } as any);
+	}
+	async function linkedPublicDiscussion(author: { collaboratorId: string; session: { cookie: string; csrf: string } }, title: string, ids: { guild: string; forum: string; thread: string }) {
+		const created = await responseJson<any>(await webRequest("/api/architecture/decisions", "POST", author.session, { title, problem: "A synthetic bidirectional comment test", visibility: "public", alternatives: [{ title: "Test option" }] }));
+		const detail = await responseJson<any>(await webRequest(`/api/architecture/decisions/${created.id}`, "GET", author.session));
+		if (detail.decision.status === "draft") {
+			const published = await webRequest(`/api/architecture/decisions/${created.id}`, "PATCH", author.session, { expectedRevision: detail.decision.revision, status: "discussion" });
+			expect(published.status).toBe(200);
+		}
+		const history = await db.prepare("SELECT id FROM architecture_history WHERE entity_type='decision' AND entity_id=? ORDER BY revision DESC LIMIT 1").bind(created.id).first<any>();
+		await db.prepare(`INSERT INTO discord_entity_links(entity_type,entity_id,decision_id,destination_key,target_kind,guild_id,channel_id,thread_id,starter_message_id,source_history_id,processed_revision,created_at,updated_at)
+			VALUES('decision',?,?,'discussions','forum_thread',?,?,?,?,?,1,unixepoch(),unixepoch())`).bind(created.id, created.id, ids.guild, ids.forum, ids.thread, ids.thread, history.id).run();
+		return created.id as string;
+	}
+	const testSnowflake = () => String(800_000_000_000_000_000n + BigInt(Math.floor(Math.random() * 100_000_000_000_000_000)));
+
+	it("imports linked Discord text once, rejects unauthorized sources, and keeps site comments canonical", async () => {
+		const login = `m4-comment-${crypto.randomUUID().slice(0, 8)}`, author = await webMember(login), secret = "synthetic-m4-hmac-secret-0123456789abcdef";
+		const ids = { guild: testSnowflake(), forum: "1578496956666666666", thread: testSnowflake() }, discordAuthor = testSnowflake();
+		const notLinkedDecision = await responseJson<any>(await webRequest("/api/architecture/decisions", "POST", author.session, { title: `No topic yet ${crypto.randomUUID()}`, problem: "A public decision with no validated Discord topic", visibility: "public", alternatives: [{ title: "Test option" }] }));
+		const beforeTopic = await webRequest(`/api/architecture/decisions/${notLinkedDecision.id}/comments`, "POST", author.session, { body: "Must not be saved ahead of topic validation" }, { ...runtimeEnv, M4_COMMENT_SYNC_ENABLED: "true", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum });
+		expect(beforeTopic.status).toBe(409);
+		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_comments WHERE decision_id=?").bind(notLinkedDecision.id).first<any>()).count)).toBe(0);
+		const decisionId = await linkedPublicDiscussion(author, `M4 ingress ${crypto.randomUUID()}`, ids);
+		await db.prepare("INSERT INTO external_identities(collaborator_id,provider,external_user_id,username,display_name,linked_at,updated_at) VALUES(?,'discord',?,'ignored-name','Ignored display name',unixepoch(),unixepoch())").bind(author.collaboratorId, discordAuthor).run();
+		const event = { messageId: testSnowflake(), guildId: ids.guild, forumChannelId: ids.forum, threadId: ids.thread, authorDiscordId: discordAuthor, content: "A plain test comment", createdAt: new Date().toISOString(), kind: "message_create", textOnly: true, bot: false, webhook: false };
+		const path = "/api/internal/discord/comments/events";
+		const accepted = await signedCommentRequest(path, event, secret); expect(accepted.status).toBe(200); expect(await accepted.json()).toMatchObject({ status: "accepted" });
+		const repeated = await signedCommentRequest(path, event, secret); expect(await repeated.json()).toMatchObject({ status: "duplicate" });
+		const replayNonce = crypto.randomUUID();
+		expect((await signedCommentRequest(path, event, secret, replayNonce)).status).toBe(200);
+		expect((await signedCommentRequest(path, event, secret, replayNonce)).status).toBe(409);
+		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_comments WHERE decision_id=?").bind(decisionId).first<any>()).count)).toBe(1);
+		const mapping = await db.prepare("SELECT origin,author_collaborator_id AS authorId,message_id AS messageId,ordinal FROM discord_comment_sync WHERE decision_id=?").bind(decisionId).first<any>();
+		expect(mapping).toMatchObject({ origin: "discord", authorId: author.collaboratorId, messageId: event.messageId, ordinal: 1 });
+		const unlinked = { ...event, messageId: testSnowflake(), authorDiscordId: testSnowflake() };
+		expect(await (await signedCommentRequest(path, unlinked, secret)).json()).toMatchObject({ status: "ignored", outcome: "ignored_unlinked" });
+		orgMemberships.delete(login);
+		const unauthorized = { ...event, messageId: testSnowflake() };
+		expect(await (await signedCommentRequest(path, unauthorized, secret)).json()).toMatchObject({ status: "ignored", outcome: "ignored_unauthorized" });
+		orgMemberships.set(login, "member");
+		await db.prepare("UPDATE collaborators SET suspended_at=unixepoch() WHERE id=?").bind(author.collaboratorId).run();
+		const suspended = { ...event, messageId: testSnowflake() };
+		expect(await (await signedCommentRequest(path, suspended, secret)).json()).toMatchObject({ status: "ignored", outcome: "ignored_inactive" });
+		await db.prepare("UPDATE collaborators SET suspended_at=NULL WHERE id=?").bind(author.collaboratorId).run();
+		await db.prepare("DELETE FROM external_identities WHERE collaborator_id=? AND provider='discord'").bind(author.collaboratorId).run();
+		const revoked = { ...event, messageId: testSnowflake() };
+		expect(await (await signedCommentRequest(path, revoked, secret)).json()).toMatchObject({ status: "ignored", outcome: "ignored_unlinked" });
+		const wrongTopic = { ...event, messageId: testSnowflake(), threadId: testSnowflake() };
+		expect(await (await signedCommentRequest(path, wrongTopic, secret)).json()).toMatchObject({ status: "ignored", outcome: "ignored_topic" });
+		const privateDecision = await responseJson<any>(await webRequest("/api/architecture/decisions", "POST", author.session, { title: `Private isolation ${crypto.randomUUID()}`, problem: "Must never accept a Discord public comment", visibility: "private", alternatives: [{ title: "Test option" }] }));
+		const privateHistory = await db.prepare("SELECT id FROM architecture_history WHERE entity_type='decision' AND entity_id=? ORDER BY revision DESC LIMIT 1").bind(privateDecision.id).first<any>(), privateTopic = { guild: testSnowflake(), forum: ids.forum, thread: testSnowflake() };
+		await db.prepare(`INSERT INTO discord_entity_links(entity_type,entity_id,decision_id,destination_key,target_kind,guild_id,channel_id,thread_id,starter_message_id,source_history_id,processed_revision,created_at,updated_at)
+			VALUES('decision',?,?,'discussions','forum_thread',?,?,?,?,?,1,unixepoch(),unixepoch())`).bind(privateDecision.id, privateDecision.id, privateTopic.guild, privateTopic.forum, privateTopic.thread, privateTopic.thread, privateHistory.id).run();
+		const privateEvent = { ...event, messageId: testSnowflake(), guildId: privateTopic.guild, threadId: privateTopic.thread };
+		expect(await (await signedCommentRequest(path, privateEvent, secret)).json()).toMatchObject({ status: "ignored", outcome: "ignored_private" });
+		const topicPath = "/api/internal/discord/comments/topics", topicNonce = crypto.randomUUID();
+		expect((await signedCommentRequest(topicPath, {}, secret, topicNonce)).status).toBe(200);
+		expect((await signedCommentRequest(topicPath, {}, secret, topicNonce)).status).toBe(409);
+		const badSignature = new Request(`https://rustkore.test${path}`, { method: "POST", headers: { "content-type": "application/json", "x-rk-timestamp": String(Math.floor(Date.now() / 1000)), "x-rk-nonce": crypto.randomUUID(), "x-rk-signature": "0".repeat(64) }, body: JSON.stringify(event) });
+		expect((await worker.fetch(badSignature, { ...runtimeEnv, M4_COMMENT_SYNC_ENABLED: "true", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum, DISCORD_SYNC_HMAC_SECRET: secret } as any)).status).toBe(401);
+		const form = await webRequest(`/api/architecture/decisions/${decisionId}/comments`, "POST", author.session, { body: "A site-origin test comment" }, { ...runtimeEnv, M4_COMMENT_SYNC_ENABLED: "true", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum });
+		expect(form.status, await form.clone().text()).toBe(201);
+		const siteMapping = await db.prepare("SELECT origin,sync_state,message_id AS messageId,ordinal FROM discord_comment_sync WHERE decision_id=? AND origin='site'").bind(decisionId).first<any>();
+		expect(siteMapping).toMatchObject({ origin: "site", sync_state: "pending", messageId: null, ordinal: 2 });
+		let posts = 0, sentBody: any = null;
+		const discord_api = { async fetch(request: Request) {
+			const url = new URL(request.url);
+			if (request.method === "POST" && url.pathname === `/api/v10/channels/${ids.thread}/messages`) {
+				posts++; sentBody = await request.json();
+				return Response.json({ id: testSnowflake(), author: { id: testSnowflake(), bot: true } });
+			}
+			return Response.json([]);
+		} };
+		const allowOutbound = async () => undefined;
+		const delivered = await processDiscordCommentBatch(db, { M4_COMMENT_SYNC_ENABLED: "true", DISCORD_BOT_TOKEN: "synthetic-bot-token", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum, discord_api } as any, allowOutbound);
+		expect(delivered.reason).toBe("published"); expect(posts).toBe(1);
+		expect(sentBody.allowed_mentions.parse).toEqual([]);
+		expect(sentBody.embeds[0].author.name).toContain("m4-comment-");
+		const publishedMapping = await db.prepare("SELECT sync_state,message_id AS messageId FROM discord_comment_sync WHERE comment_id IN (SELECT comment_id FROM discord_comment_outbox WHERE status='delivered') AND decision_id=?").bind(decisionId).first<any>();
+		expect(publishedMapping.sync_state).toBe("synced"); expect(publishedMapping.messageId).toBeTruthy();
+		expect((await processDiscordCommentBatch(db, { M4_COMMENT_SYNC_ENABLED: "true", DISCORD_BOT_TOKEN: "synthetic-bot-token", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum, discord_api } as any, allowOutbound)).reason).toBe("empty");
+		const lostResponseComment = await webRequest(`/api/architecture/decisions/${decisionId}/comments`, "POST", author.session, { body: "A site comment whose HTTP response is lost" }, { ...runtimeEnv, M4_COMMENT_SYNC_ENABLED: "true", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum });
+		expect(lostResponseComment.status).toBe(201);
+		expect(Number((await db.prepare("SELECT ordinal FROM discord_comment_sync WHERE decision_id=? AND origin='site' ORDER BY ordinal DESC LIMIT 1").bind(decisionId).first<any>()).ordinal)).toBe(3);
+		let uncertainPosts = 0, uncertainBody: any = null;
+		const uncertainApi = { async fetch(request: Request) {
+			if (request.method === "POST") { uncertainPosts++; uncertainBody = await request.json(); throw new Error("synthetic lost response after remote delivery"); }
+			return Response.json([{ id: testSnowflake(), author: { id: testSnowflake(), bot: true }, embeds: uncertainBody.embeds }]);
+		} };
+		expect((await processDiscordCommentBatch(db, { M4_COMMENT_SYNC_ENABLED: "true", DISCORD_BOT_TOKEN: "synthetic-bot-token", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum, discord_api: uncertainApi } as any, allowOutbound)).reason).toBe("uncertain");
+		expect((await processDiscordCommentBatch(db, { M4_COMMENT_SYNC_ENABLED: "true", DISCORD_BOT_TOKEN: "synthetic-bot-token", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum, discord_api: uncertainApi } as any, allowOutbound)).reason).toBe("reconciled");
+		expect(uncertainPosts).toBe(1);
+		const noLongerAuthorized = await webRequest(`/api/architecture/decisions/${decisionId}/comments`, "POST", author.session, { body: "Must not publish after capability revocation" }, { ...runtimeEnv, M4_COMMENT_SYNC_ENABLED: "true", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum });
+		expect(noLongerAuthorized.status).toBe(201);
+		let unauthorizedPosts = 0;
+		const authorizationRevoked = await processDiscordCommentBatch(db, { M4_COMMENT_SYNC_ENABLED: "true", DISCORD_BOT_TOKEN: "synthetic-bot-token", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum, discord_api: { async fetch() { unauthorizedPosts++; return Response.json({}); } } } as any, async () => { throw new Error("Forbidden: capability revoked"); });
+		expect(authorizationRevoked.reason).toBe("authorization_revoked"); expect(unauthorizedPosts).toBe(0);
+		await db.prepare("UPDATE architecture_decisions SET status='deferred' WHERE id=?").bind(decisionId).run();
+		const closed = { ...event, messageId: testSnowflake() };
+		expect(await (await signedCommentRequest(path, closed, secret)).json()).toMatchObject({ status: "ignored", outcome: "ignored_closed" });
+		await db.batch([
+			db.prepare("DELETE FROM discord_comment_event_receipts WHERE thread_id IN (?,?,?)").bind(ids.thread, privateTopic.thread, wrongTopic.threadId),
+			db.prepare("DELETE FROM discord_comment_outbox WHERE decision_id IN (?,?,?)").bind(notLinkedDecision.id, decisionId, privateDecision.id),
+			db.prepare("DELETE FROM discord_comment_sync WHERE decision_id IN (?,?,?)").bind(notLinkedDecision.id, decisionId, privateDecision.id),
+			db.prepare("DELETE FROM discord_entity_links WHERE entity_id IN (?,?,?)").bind(notLinkedDecision.id, decisionId, privateDecision.id),
+			db.prepare("DELETE FROM discord_event_outbox WHERE entity_id IN (?,?,?)").bind(notLinkedDecision.id, decisionId, privateDecision.id),
+			db.prepare("DELETE FROM architecture_decisions WHERE id IN (?,?,?)").bind(notLinkedDecision.id, decisionId, privateDecision.id),
+		]);
+	});
 
 	it("rolls back decision creation and history if the session expires inside the batch", async () => {
 		const author=await webMember("architecture-create-session-expiry");

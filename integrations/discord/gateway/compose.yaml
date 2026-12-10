@@ -1,0 +1,18 @@
+services:
+  discord-gateway:
+    build: .
+    ports:
+      - "8080:8080"
+    volumes:
+      - gateway-data:/data
+    environment:
+      M4_COMMENT_SYNC_ENABLED: ${M4_COMMENT_SYNC_ENABLED:-false}
+      DISCORD_BOT_TOKEN: ${DISCORD_BOT_TOKEN:-}
+      DISCORD_SYNC_HMAC_SECRET: ${DISCORD_SYNC_HMAC_SECRET:-}
+      DISCORD_SYNC_WORKER_URL: ${DISCORD_SYNC_WORKER_URL:-}
+      DISCORD_SYNC_STATE_PATH: /data/gateway-state.sqlite
+      PORT: "8080"
+    restart: unless-stopped
+
+volumes:
+  gateway-data:

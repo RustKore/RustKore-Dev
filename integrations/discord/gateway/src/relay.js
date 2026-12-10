@@ -1,0 +1,59 @@
+import { GatewayIntentBits, MessageType } from '@discordjs/core';
+
+const MESSAGE_ID = /^\d{17,20}$/;
+
+export function topicKey(guildId, threadId) {
+	return `${guildId}:${threadId}`;
+}
+
+export function eligibleMessage(data, topics) {
+	if (!data || data.type !== MessageType.Default || !MESSAGE_ID.test(data.id ?? '') || !MESSAGE_ID.test(data.channel_id ?? '')) return null;
+	if (!data.author || data.author.bot !== false || data.webhook_id) return null;
+	// REST message history omits guild_id; bind recovery by the unique thread ID
+	// in the Worker supplied guild/forum/thread allowlist before forwarding.
+	const topic = data.guild_id
+		? topics.get(topicKey(data.guild_id, data.channel_id))
+		: [...topics.values()].find((candidate) => candidate.threadId === data.channel_id);
+	if (!topic || !MESSAGE_ID.test(topic.guildId) || !MESSAGE_ID.test(topic.forumChannelId) || topic.threadId !== data.channel_id || (data.guild_id && topic.guildId !== data.guild_id)) return null;
+	const content = typeof data.content === 'string' ? data.content.trim() : '';
+	if (!content || content.length > 4000 || (data.attachments?.length ?? 0) > 0 || (data.embeds?.length ?? 0) > 0 || (data.sticker_items?.length ?? 0) > 0 || data.poll) return null;
+	return {
+		messageId: data.id,
+		guildId: topic.guildId,
+		forumChannelId: topic.forumChannelId,
+		threadId: data.channel_id,
+		authorDiscordId: data.author.id,
+		content,
+		createdAt: data.timestamp,
+		kind: 'message_create',
+		textOnly: true,
+		bot: false,
+		webhook: false,
+	};
+}
+
+export function gatewayIntents() {
+	return GatewayIntentBits.Guilds | GatewayIntentBits.GuildMessages | GatewayIntentBits.MessageContent;
+}
+
+export async function deliverOne({ state, worker, metrics, now = Date.now() }) {
+	const row = state.nextDelivery(now);
+	if (!row) return false;
+	const envelope = JSON.parse(row.payload);
+	const started = Date.now();
+	try {
+		await worker.ingest(envelope);
+		metrics.workerLatencyMs = Date.now() - started;
+		metrics.eventToWorkerMs = Math.max(0, Date.now() - Date.parse(envelope.createdAt));
+		metrics.workerAccepted++;
+		metrics.workerFailureStreak = 0;
+		state.ackDelivery(row.messageId, now);
+	} catch (error) {
+		metrics.workerFailures++;
+		metrics.workerFailureStreak = (metrics.workerFailureStreak ?? 0) + 1;
+		state.retryDelivery(row.messageId, row.attempts, error.message, now);
+		metrics.lastFailureAt = now;
+		metrics.lastFailureCode = 'worker_unavailable';
+	}
+	return true;
+}
