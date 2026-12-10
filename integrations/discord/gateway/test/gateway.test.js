@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { eligibleMessage, topicKey, deliverOne, rotateTopicEntries } from '../src/relay.js';
+import { eligibleMessage, topicKey, deliverOne, rotateTopicEntries, topicRefreshDelayMs } from '../src/relay.js';
 import { GatewayState } from '../src/state.js';
 import { signWorkerRequest, WorkerClient } from '../src/worker-client.js';
 
@@ -41,6 +41,12 @@ test('official-shaped messages accept optional bot and REPLY with link embeds, b
 	assert.equal(eligibleMessage(message({ content: ' ' }), topics), null);
 	assert.equal(eligibleMessage(message({ attachments: [{ id: '1' }] }), topics), null);
 	assert.equal(eligibleMessage(message({ id: '32345678901234566' }), topics), null);
+});
+
+test('topic allowlist refresh is fast during pagination, slower when idle, and retries failures', () => {
+	assert.equal(topicRefreshDelayMs({ hasNextPage: true }), 1_000);
+	assert.equal(topicRefreshDelayMs(), 60_000);
+	assert.equal(topicRefreshDelayMs({ failed: true }), 5_000);
 });
 
 test('reconciliation rotates across topics and stores its position across restart', () => withState((path) => {

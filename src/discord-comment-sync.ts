@@ -207,8 +207,8 @@ export async function discordCommentSyncApi(request: Request, env: CommentSyncEn
 	const results = await db.batch([
 		db.prepare('DELETE FROM discord_comment_request_nonces WHERE used_at<unixepoch()-600'),
 		db.prepare('INSERT INTO discord_comment_request_nonces(nonce,used_at) VALUES(?,unixepoch()) ON CONFLICT(nonce) DO NOTHING').bind(nonce),
-		db.prepare(`INSERT INTO architecture_comments(id,decision_id,author_id,body,visibility,created_at)
-			SELECT ?,d.id,?,?, 'public',? FROM architecture_decisions d JOIN discord_entity_links l ON l.decision_id=d.id
+		db.prepare(`INSERT INTO architecture_comments(id,decision_id,author_id,body,visibility,created_at,kind)
+			SELECT ?,d.id,?,?, 'public',?,'note' FROM architecture_decisions d JOIN discord_entity_links l ON l.decision_id=d.id
 			JOIN collaborators c ON c.id=? JOIN external_identities x ON x.collaborator_id=c.id AND x.provider='discord'
 			JOIN discord_comment_topic_sync t ON t.guild_id=l.guild_id AND t.forum_channel_id=l.channel_id AND t.thread_id=l.thread_id AND t.active=1
 			WHERE changes()=1 AND d.id=? AND d.visibility='public' AND d.status='discussion' AND l.entity_type='decision' AND l.destination_key='discussions'
@@ -431,12 +431,14 @@ export async function processDiscordCommentBatch(
 	const maxItems = Math.max(0, Math.min(4, options.maxItems ?? 4));
 	const outcomes: string[] = [];
 	let requests = 0;
+	let itemsChecked = 0;
 	for (let item = 0; item < maxItems && requests < maxRequests; item++) {
 		if (options.wallDeadline !== undefined && performance.now() >= options.wallDeadline) break;
+		itemsChecked++;
 		const result = await processDiscordCommentOne(db, env, authorize, maxRequests - requests);
 		requests += result.requests;
 		if (result.reason !== 'empty') outcomes.push(result.reason);
 		if (!result.processed) break;
 	}
-	return { processed: outcomes.length > 0, reason: outcomes.at(-1) ?? 'empty', outcomes, requests };
+	return { processed: outcomes.length > 0, reason: outcomes.at(-1) ?? 'empty', outcomes, requests, itemsChecked };
 }

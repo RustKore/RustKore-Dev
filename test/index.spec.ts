@@ -41,7 +41,8 @@ import discordOutboxTypedIntegrityMigration from "../migrations/0031_discord_out
 import discordGitHubPublicEventsMigration from "../migrations/0032_discord_github_public_events.sql?raw";
 import discordTopicReconciliationNameMigration from "../migrations/0033_discord_topic_reconciliation_name.sql?raw";
 import discordOutboxLinkTooLongMigration from "../migrations/0034_discord_outbox_link_too_long.sql?raw";
-import discordCommentSyncMigration from "../migrations/0035_discord_comment_sync.sql?raw";
+import architectureCommentKindMigration from "../migrations/0035_architecture_comment_kind.sql?raw";
+import discordCommentSyncMigration from "../migrations/0036_discord_comment_sync.sql?raw";
 import { hasPublicTranslation, translatePublicContent } from "../public/content-i18n.js";
 import roadmapCatalogFixture from "./fixtures/feature-roadmap-import.json";
 import roadmapMigrationReference from "./fixtures/feature-roadmap-migration-reference.json";
@@ -389,7 +390,8 @@ beforeAll(async () => {
 	expect(await db.prepare("SELECT attempted_topic_name AS attemptedTopicName,source_history_id AS sourceHistoryId,status FROM discord_event_outbox WHERE id=?").bind(migrationDecisionHistory).first<any>()).toEqual({attemptedTopicName:null,sourceHistoryId:migrationDecisionHistory,status:"pending"});
 	expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM discord_event_outbox WHERE entity_type='task' AND entity_id=?").bind(migrationTask).first<any>()).count)).toBe(3);
 	await applyD1Migrations(db,[{name:"0034_discord_outbox_link_too_long.sql",queries:migrationQueries(discordOutboxLinkTooLongMigration)}]);
-	await applyD1Migrations(db,[{name:"0035_discord_comment_sync.sql",queries:migrationQueries(discordCommentSyncMigration)}]);
+	await applyD1Migrations(db,[{name:"0035_architecture_comment_kind.sql",queries:migrationQueries(architectureCommentKindMigration)}]);
+	await applyD1Migrations(db,[{name:"0036_discord_comment_sync.sql",queries:migrationQueries(discordCommentSyncMigration)}]);
 	expect(await db.prepare("SELECT source_history_id AS sourceHistoryId,entity_type AS entityType,entity_id AS entityId,status,last_error_code AS lastErrorCode FROM discord_event_outbox WHERE id=?").bind(migrationDecisionHistory).first<any>()).toEqual({sourceHistoryId:migrationDecisionHistory,entityType:"decision",entityId:migrationDecision,status:"pending",lastErrorCode:null});
 	expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM discord_entity_links WHERE entity_id IN (?,?)").bind(migrationTask,migrationDecision).first<any>()).count)).toBe(2);
 	await db.batch([
@@ -689,6 +691,7 @@ describe("persistent architecture workspace", () => {
 		expect((await signedCommentRequest(path, event, secret, replayNonce)).status).toBe(200);
 		expect((await signedCommentRequest(path, event, secret, replayNonce)).status).toBe(409);
 		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_comments WHERE decision_id=?").bind(decisionId).first<any>()).count)).toBe(1);
+		expect(await db.prepare("SELECT kind,resolved_at AS resolvedAt FROM architecture_comments WHERE decision_id=?").bind(decisionId).first<any>()).toMatchObject({ kind: "note", resolvedAt: null });
 		const mapping = await db.prepare("SELECT origin,author_collaborator_id AS authorId,message_id AS messageId,ordinal FROM discord_comment_sync WHERE decision_id=?").bind(decisionId).first<any>();
 		expect(mapping).toMatchObject({ origin: "discord", authorId: author.collaboratorId, messageId: event.messageId, ordinal: 1 });
 		const unlinked = { ...event, messageId: testSnowflake(), authorDiscordId: testSnowflake() };
@@ -743,7 +746,8 @@ describe("persistent architecture workspace", () => {
 		expect(sentBody.embeds[0].author.name).toContain("m4-comment-");
 		const publishedMapping = await db.prepare("SELECT sync_state,message_id AS messageId FROM discord_comment_sync WHERE comment_id IN (SELECT comment_id FROM discord_comment_outbox WHERE status='delivered') AND decision_id=?").bind(decisionId).first<any>();
 		expect(publishedMapping.sync_state).toBe("synced"); expect(publishedMapping.messageId).toBeTruthy();
-		expect((await processDiscordCommentBatch(db, { M4_COMMENT_SYNC_ENABLED: "true", DISCORD_BOT_TOKEN: "synthetic-bot-token", DISCORD_APPLICATION_ID: "1578814293993066649", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum, discord_api } as any, allowOutbound)).reason).toBe("empty");
+		const emptyBatch = await processDiscordCommentBatch(db, { M4_COMMENT_SYNC_ENABLED: "true", DISCORD_BOT_TOKEN: "synthetic-bot-token", DISCORD_APPLICATION_ID: "1578814293993066649", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum, discord_api } as any, allowOutbound);
+		expect(emptyBatch.reason).toBe("empty"); expect(emptyBatch.itemsChecked).toBe(1);
 		const blockedComment = await webRequest(`/api/architecture/decisions/${decisionId}/comments`, "POST", author.session, { body: "A revoked comment must not block later discussion" }, { ...runtimeEnv, M4_COMMENT_SYNC_ENABLED: "true", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum });
 		expect(blockedComment.status).toBe(201);
 		await db.prepare("UPDATE discord_comment_outbox SET status='blocked',last_error_code='authorization_revoked' WHERE comment_id=(SELECT id FROM architecture_comments WHERE body='A revoked comment must not block later discussion')").run();

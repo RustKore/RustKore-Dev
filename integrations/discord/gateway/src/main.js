@@ -4,7 +4,7 @@ import { dirname } from 'node:path';
 import { Client, GatewayDispatchEvents, GatewayIntentBits, MessageType } from '@discordjs/core';
 import { REST } from '@discordjs/rest';
 import { WebSocketManager } from '@discordjs/ws';
-import { eligibleMessage, gatewayIntents, topicKey, deliverOne, rotateTopicEntries } from './relay.js';
+import { eligibleMessage, gatewayIntents, topicKey, deliverOne, rotateTopicEntries, topicRefreshDelayMs } from './relay.js';
 import { GatewayState } from './state.js';
 import { WorkerClient } from './worker-client.js';
 
@@ -235,6 +235,12 @@ async function start() {
 	gateway = websocket;
 	metrics.connectionState = 'connecting';
 
+	let topicRefreshTimer;
+	const scheduleTopicRefresh = (delayMs) => {
+		clearTimeout(topicRefreshTimer);
+		topicRefreshTimer = setTimeout(() => { void refreshTopics(); }, delayMs);
+		topicRefreshTimer.unref();
+	};
 	const refreshTopics = async () => {
 		try {
 			if (!topicSnapshot) topicSnapshot = { cursor: null, topics: new Map(), revoked: new Set() };
@@ -273,13 +279,14 @@ async function start() {
 				for (const topic of changed) state.requeueReconciliationTopic(topic.threadId);
 				onTopicsChanged();
 			}
+			scheduleTopicRefresh(topicRefreshDelayMs({ hasNextPage: page.nextCursor !== null }));
 		} catch {
 			topicSnapshot = null;
 			log('warn', 'topic_refresh_failed');
+			scheduleTopicRefresh(topicRefreshDelayMs({ failed: true }));
 		}
 	};
 	await refreshTopics();
-	setInterval(refreshTopics, 5_000).unref();
 
 	client.on(GatewayDispatchEvents.MessageCreate, ({ data }) => {
 		void (async () => {

@@ -2455,14 +2455,17 @@ export default {
 		if (env.M4_COMMENT_SYNC_ENABLED === "true") {
 			try {
 				const remainingD1 = Math.max(0, 50 - usage.d1Queries);
+				// Candidate SELECT + lease UPDATE + uncertain batch (2) + destination SELECT + terminal batch (2).
+				// Authorization uses the shared GitHub REST budget and does not issue D1 queries.
+				const maxCommentD1Statements = 7;
 				const result = await processDiscordCommentBatch(env.rustkore_db, env, (identity, capability, refresh, budget) => authorizeCapability(identity, capability, env, refresh, budget), {
 					maxRequests: Math.min(36, Math.max(0, 48 - usage.restCalls)),
-					maxItems: Math.min(4, Math.floor(remainingD1 / 12)),
+					maxItems: Math.min(4, Math.floor(remainingD1 / maxCommentD1Statements)),
 					wallDeadline: cronStarted + 55_000,
 				});
 				usage.restCalls += result.requests;
-				usage.d1Queries += result.outcomes.length * 12;
-				if (result.processed) console.log(JSON.stringify({ event: "discord.comment_sync", outcomes: result.outcomes, requests: result.requests, estimatedD1Queries: result.outcomes.length * 12 }));
+				usage.d1Queries += result.itemsChecked * maxCommentD1Statements;
+				if (result.itemsChecked > 0) console.log(JSON.stringify({ event: "discord.comment_sync", outcomes: result.outcomes, requests: result.requests, reservedD1Statements: result.itemsChecked * maxCommentD1Statements }));
 			} catch (error) {
 				console.error(JSON.stringify({ event: "discord.comment_sync", outcome: isStorageError(error) ? "storage" : "internal" }));
 			}

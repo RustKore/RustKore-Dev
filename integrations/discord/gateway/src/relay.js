@@ -4,6 +4,11 @@ export function topicKey(guildId, threadId) {
 	return `${guildId}:${threadId}`;
 }
 
+export function topicRefreshDelayMs({ hasNextPage = false, failed = false } = {}) {
+	if (failed) return 5_000;
+	return hasNextPage ? 1_000 : 60_000;
+}
+
 export function rotateTopicEntries(topics, lastThreadId) {
 	const entries = [...topics.entries()].sort((a, b) => BigInt(a[1].threadId) < BigInt(b[1].threadId) ? -1 : BigInt(a[1].threadId) > BigInt(b[1].threadId) ? 1 : 0);
 	if (!lastThreadId) return entries;
