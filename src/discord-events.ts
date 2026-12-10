@@ -167,7 +167,7 @@ function hasCorrelation(message: ForumMessage, row: Pick<ClaimedEvent, "entityTy
 function hasEntityCorrelation(message:ForumMessage,row:Pick<ClaimedEvent,"entityType"|"entityId">) {
 	const icon = readEmbedCorrelation(message.embeds);
 	if (icon.state === "invalid") return false;
-	if (icon.state === "valid") return icon.value.kind === "snapshot" && icon.value.entityType === row.entityType && icon.value.entityId === row.entityId;
+	if (icon.state === "valid") return icon.value.kind === "snapshot" && icon.value.event === "snapshot" && /^\d+$/.test(icon.value.revision) && icon.value.entityType === row.entityType && icon.value.entityId === row.entityId;
 	const urls=messageCorrelationUrls(message);
 	return urls.length===1&&urls.some((raw)=>{try{const url=new URL(raw),p=url.searchParams;if(url.protocol!=="https:"||url.username||url.password||!isAllowedEntityUrl(url,row))return false;if(p.size===1&&p.getAll("rk").length===1){const[version,ref,type,rawEntity,revision,rawSource,actionCode,...extra]=p.get("rk")!.split(".");const types:Record<string,string>={t:"task",d:"decision",i:"issue",r:"release"};return extra.length===0&&!actionCode&&version==="1"&&ref==="s"&&types[type]===row.entityType&&decodeURIComponent(rawEntity??"")===row.entityId&&/^\d+$/.test(revision??"")&&Boolean(decodeURIComponent(rawSource??""));}return p.size===5&&["rk_ref","rk_type","rk_entity","rk_revision","rk_source"].every((key)=>p.getAll(key).length===1)&&[...p.keys()].every((key)=>["rk_ref","rk_type","rk_entity","rk_revision","rk_source"].includes(key))&&p.get("rk_ref")==="snapshot"&&p.get("rk_type")==row.entityType&&p.get("rk_entity")==row.entityId&&/^\d+$/.test(p.get("rk_revision")??"")&&Boolean(p.get("rk_source"));}catch{return false;}});
 }
@@ -184,7 +184,7 @@ function topicHasTaskMarker(thread: ForumThread, row: Pick<ClaimedEvent,"entityI
 }
 function starterHasTaskMarker(message: ForumMessage, row: Pick<ClaimedEvent,"entityId" | "entityType" | "aggregateRevision">, sourceActivityId: string) {
 	const icon = readEmbedCorrelation(message.embeds);
-	if (icon.state !== "absent") return icon.state === "valid" && icon.value.kind === "snapshot" && icon.value.entityId === row.entityId && icon.value.entityType === row.entityType;
+	if (icon.state !== "absent") return icon.state === "valid" && icon.value.kind === "snapshot" && icon.value.event === "snapshot" && /^\d+$/.test(icon.value.revision) && icon.value.entityId === row.entityId && icon.value.entityType === row.entityType;
 	if (hasEntityCorrelation(message,row) || message.embeds?.some((embed) => {
 		const footer=embed.footer?.text, marker=markerFor(row);
 		return footer === marker || footer?.startsWith(`${marker} · `) === true;

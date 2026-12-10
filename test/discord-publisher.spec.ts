@@ -261,6 +261,8 @@ describe("publisher operations", () => {
 		expect(currentUrl.hash).toContain(expected);
 		currentUrl.hash=`rk1.publication.official.community_roles.0.${env.config.channels.roles.id}.published`;(message.embeds![0].footer as any).icon_url=currentUrl.toString();
 		expect((await runReadOnly("plan",{fetcher:env.fetcher,registryPath:env.registryPath})).find((row)=>row.key==="community_roles")).toMatchObject({action:"BLOCKED",detail:expect.stringContaining("correlation")});
+		const wrongEventUrl=new URL((message.embeds![0].footer as any).icon_url),wrongEventParts=wrongEventUrl.hash.slice(1).split(".");wrongEventParts[4]=expected;wrongEventParts[6]="edited";wrongEventUrl.hash=wrongEventParts.join(".");(message.embeds![0].footer as any).icon_url=wrongEventUrl.toString();
+		expect((await runReadOnly("plan",{fetcher:env.fetcher,registryPath:env.registryPath})).find((row)=>row.key==="community_roles")).toMatchObject({action:"BLOCKED",detail:expect.stringContaining("correlation")});
 		(message.embeds![0].footer as any).icon_url=undefined;
 		const legacyHash=createHash("sha256").update(stableJson(renderEmbed(publication,env.config.channels))).digest("hex");
 		attachLegacyPublicationButton(message,env.config.guildId,env.config.channels.roles.id,"community_roles",legacyHash);

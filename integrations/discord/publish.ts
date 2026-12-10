@@ -72,7 +72,7 @@ function publicationCorrelation(message: Message): { key: string; revision: stri
 	const icon = readEmbedCorrelation(message.embeds as Array<{ footer?: { icon_url?: unknown } }> | undefined);
 	if (icon.state === "valid") {
 		const [guildId,channelId,extra]=icon.value.sourceId.split(":");
-		return icon.value.kind === "publication" && icon.value.entityType === "official" && extra === undefined && /^\d{17,20}$/.test(guildId??"") && /^\d{17,20}$/.test(channelId??"") ? { key: icon.value.entityId, revision: icon.value.revision, guildId, channelId } : null;
+		return icon.value.kind === "publication" && icon.value.entityType === "official" && icon.value.event === "published" && extra === undefined && /^\d{17,20}$/.test(guildId??"") && /^\d{17,20}$/.test(channelId??"") ? { key: icon.value.entityId, revision: icon.value.revision, guildId, channelId } : null;
 	}
 	if (icon.state === "invalid") return null;
 	const buttons=(message.components??[]).flatMap((row)=>row.components??[]).filter((component)=>component.type===2&&component.style===5&&typeof component.url==="string");
