@@ -195,7 +195,9 @@ export async function architectureApi(request: Request, env: { rustkore_db: D1Da
 	const commentResolveMatch = path.match(/^\/api\/architecture\/decisions\/([^/]+)\/comments\/([^/]+)\/resolve$/);
 if (commentResolveMatch && request.method === "POST") {
 	const actor = await guard("review");
-	const changed = await db.prepare(`UPDATE architecture_comments SET resolved_at=CASE WHEN resolved_at IS NULL THEN unixepoch() ELSE NULL END WHERE id=? AND decision_id=? AND archived_at IS NULL AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL)`).bind(decodeURIComponent(commentResolveMatch[2]), decodeURIComponent(commentResolveMatch[1]), actor.sessionHash, actor.collaboratorId).run();
+	const body = (await request.json().catch(() => null)) as { resolved?: unknown } | null;
+	if (!body || typeof body.resolved !== "boolean") return response({ error: "resolved must be a boolean" }, 400);
+	const changed = await db.prepare(`UPDATE architecture_comments SET resolved_at=CASE WHEN ? THEN COALESCE(resolved_at, unixepoch()) ELSE NULL END WHERE id=? AND decision_id=? AND archived_at IS NULL AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL)`).bind(body.resolved ? 1 : 0, decodeURIComponent(commentResolveMatch[2]), decodeURIComponent(commentResolveMatch[1]), actor.sessionHash, actor.collaboratorId).run();
 	if (changed.meta.changes !== 1) return response({ error: "Comment not found" }, 404);
 	return response({ ok: true });
 }
