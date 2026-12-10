@@ -27,6 +27,10 @@ export class GatewayState {
 				before_id TEXT NOT NULL CHECK(length(before_id) BETWEEN 17 AND 20 AND before_id NOT GLOB '*[^0-9]*'),
 				updated_at INTEGER NOT NULL
 			);
+			CREATE TABLE IF NOT EXISTS gateway_reconcile_position (
+				id INTEGER PRIMARY KEY CHECK(id=1), thread_id TEXT NOT NULL CHECK(length(thread_id) BETWEEN 17 AND 20 AND thread_id NOT GLOB '*[^0-9]*'),
+				updated_at INTEGER NOT NULL
+			);
 		`);
 		this.#upgradeDeliveryTable();
 	}
@@ -89,6 +93,13 @@ export class GatewayState {
 	getReconciliation(threadId) {
 		this.#validateId(threadId);
 		return this.db.prepare('SELECT thread_id AS threadId,high_water_id AS highWaterId,before_id AS beforeId FROM gateway_thread_reconcile WHERE thread_id=?').get(threadId) ?? null;
+	}
+
+	getReconciliationPosition() { return this.db.prepare('SELECT thread_id AS threadId FROM gateway_reconcile_position WHERE id=1').get()?.threadId ?? null; }
+
+	setReconciliationPosition(threadId, now = Date.now()) {
+		this.#validateId(threadId);
+		this.db.prepare('INSERT INTO gateway_reconcile_position(id,thread_id,updated_at) VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET thread_id=excluded.thread_id,updated_at=excluded.updated_at').run(threadId, now);
 	}
 
 	beginReconciliation(threadId, highWaterId, beforeId, now = Date.now()) {

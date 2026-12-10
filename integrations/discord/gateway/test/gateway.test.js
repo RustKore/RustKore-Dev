@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { eligibleMessage, topicKey, deliverOne } from '../src/relay.js';
+import { eligibleMessage, topicKey, deliverOne, rotateTopicEntries } from '../src/relay.js';
 import { GatewayState } from '../src/state.js';
 import { signWorkerRequest, WorkerClient } from '../src/worker-client.js';
 
@@ -42,6 +42,22 @@ test('official-shaped messages accept optional bot and REPLY with link embeds, b
 	assert.equal(eligibleMessage(message({ attachments: [{ id: '1' }] }), topics), null);
 	assert.equal(eligibleMessage(message({ id: '32345678901234566' }), topics), null);
 });
+
+test('reconciliation rotates across topics and stores its position across restart', () => withState((path) => {
+	const entries = new Map([
+		[topicKey('12345678901234567', '92345678901234567'), { threadId: '92345678901234567' }],
+		[topicKey('12345678901234567', '32345678901234567'), { threadId: '32345678901234567' }],
+		[topicKey('12345678901234567', '62345678901234567'), { threadId: '62345678901234567' }],
+	]);
+	let state = new GatewayState(path);
+	assert.deepEqual(rotateTopicEntries(entries, null).map(([, topic]) => topic.threadId), ['32345678901234567', '62345678901234567', '92345678901234567']);
+	state.setReconciliationPosition('62345678901234567', 10);
+	assert.deepEqual(rotateTopicEntries(entries, state.getReconciliationPosition()).map(([, topic]) => topic.threadId), ['92345678901234567', '32345678901234567', '62345678901234567']);
+	state.close();
+	state = new GatewayState(path);
+	assert.equal(state.getReconciliationPosition(), '62345678901234567');
+	state.close();
+}));
 
 test('checkpoint and queued payload survive restart and duplicate dispatch does not duplicate the delivery', () => withState((path) => {
 	const first = new GatewayState(path);

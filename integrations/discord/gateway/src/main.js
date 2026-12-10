@@ -4,7 +4,7 @@ import { dirname } from 'node:path';
 import { Client, GatewayDispatchEvents, GatewayIntentBits, MessageType } from '@discordjs/core';
 import { REST } from '@discordjs/rest';
 import { WebSocketManager } from '@discordjs/ws';
-import { eligibleMessage, gatewayIntents, topicKey, deliverOne } from './relay.js';
+import { eligibleMessage, gatewayIntents, topicKey, deliverOne, rotateTopicEntries } from './relay.js';
 import { GatewayState } from './state.js';
 import { WorkerClient } from './worker-client.js';
 
@@ -133,7 +133,7 @@ async function reconcileAfterResumeFailure({ rest, topics, state }) {
 	metrics.lastReconcileAt = Date.now();
 	metrics.reconcileIncomplete = false;
 	let requests = 0, restored = 0;
-	for (const topic of topics.values()) {
+	for (const [, topic] of rotateTopicEntries(topics, state.getReconciliationPosition())) {
 		const cursor = state.setThreadBaseline(topic.threadId, topic.syncAfterMessageId);
 		let pages = 0;
 		let scan = state.getReconciliation(topic.threadId);
@@ -148,9 +148,10 @@ async function reconcileAfterResumeFailure({ rest, topics, state }) {
 			} catch {
 				requests++; metrics.reconcileIncomplete = true;
 				log('warn', 'topic_high_water_failed', { threadId: topic.threadId });
+				state.setReconciliationPosition(topic.threadId);
 				continue;
 			}
-			if (!latest || BigInt(latest) <= BigInt(cursor)) continue;
+			if (!latest || BigInt(latest) <= BigInt(cursor)) { state.setReconciliationPosition(topic.threadId); continue; }
 			scan = state.beginReconciliation(topic.threadId, latest, (BigInt(latest) + 1n).toString());
 		}
 		while (pages < MAX_RECONCILE_PAGES_PER_THREAD) {
@@ -182,6 +183,7 @@ async function reconcileAfterResumeFailure({ rest, topics, state }) {
 			pages++;
 		}
 		if (pages >= MAX_RECONCILE_PAGES_PER_THREAD && state.getReconciliation(topic.threadId)) metrics.reconcileIncomplete = true;
+		state.setReconciliationPosition(topic.threadId);
 		if (requests >= MAX_RECONCILE_REQUESTS) { metrics.reconcileIncomplete = true; break; }
 	}
 	metrics.reconciledMessages += restored;

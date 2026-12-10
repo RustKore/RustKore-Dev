@@ -298,7 +298,7 @@ async function processDiscordCommentOne(db: D1Database, env: OutboxEnv, authoriz
 		WHERE ((o.status='uncertain' AND o.next_attempt_at<=unixepoch()) OR (o.status='pending' AND o.next_attempt_at<=unixepoch()) OR (o.status='processing' AND o.lease_until<=unixepoch()) OR (o.status='awaiting_topic' AND l.thread_id IS NOT NULL AND d.visibility='public' AND d.status='discussion'))
 		AND (o.status='awaiting_topic' OR (o.status='uncertain' AND ?>=9) OR (o.status<>'uncertain' AND o.status<>'awaiting_topic' AND ?>=8))
 		AND NOT EXISTS(SELECT 1 FROM discord_comment_outbox older JOIN discord_comment_sync older_sync ON older_sync.comment_id=older.comment_id
-			JOIN discord_comment_sync current_sync ON current_sync.comment_id=o.comment_id WHERE older.decision_id=o.decision_id AND older_sync.ordinal<current_sync.ordinal AND older.status<>'delivered')
+			JOIN discord_comment_sync current_sync ON current_sync.comment_id=o.comment_id WHERE older.decision_id=o.decision_id AND older_sync.ordinal<current_sync.ordinal AND older.status NOT IN ('delivered','blocked'))
 		ORDER BY CASE WHEN o.status='uncertain' THEN 1 ELSE 0 END,o.created_at,o.id LIMIT 1`).bind(requestBudget,requestBudget).first<any>();
 	if (!row) return { processed: false, reason: 'empty', requests: 0 };
 	if (row.status === 'awaiting_topic' && !row.linkedThreadId) return { processed: false, reason: 'awaiting_topic', requests: 0 };

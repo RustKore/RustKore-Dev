@@ -4,6 +4,13 @@ export function topicKey(guildId, threadId) {
 	return `${guildId}:${threadId}`;
 }
 
+export function rotateTopicEntries(topics, lastThreadId) {
+	const entries = [...topics.entries()].sort((a, b) => BigInt(a[1].threadId) < BigInt(b[1].threadId) ? -1 : BigInt(a[1].threadId) > BigInt(b[1].threadId) ? 1 : 0);
+	if (!lastThreadId) return entries;
+	const next = entries.findIndex(([, topic]) => BigInt(topic.threadId) > BigInt(lastThreadId));
+	return next < 0 ? entries : [...entries.slice(next), ...entries.slice(0, next)];
+}
+
 export function eligibleMessage(data, topics, messageTypes = new Set([0, 19])) {
 	if (!data || !messageTypes.has(data.type) || !MESSAGE_ID.test(data.id ?? '') || !MESSAGE_ID.test(data.channel_id ?? '')) return null;
 	if (!data.author || data.author.bot === true || data.author.system === true || data.webhook_id || !MESSAGE_ID.test(data.author.id ?? '')) return null;
