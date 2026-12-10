@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync, openSync, closeSync, unlinkSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { resolve } from 'node:path';
+import { readEnv, syncWorkerBotToken } from './discord-lab-config.mjs';
 
 const root = resolve(import.meta.dirname, '..');
 const lab = resolve(root, 'integrations/discord/lab');
@@ -10,15 +11,6 @@ const stateDir = resolve(root, '.discord-lab');
 const varsPath = resolve(lab, '.dev.vars');
 const gatewayEnvPath = resolve(lab, '.env');
 const officialIds = new Set(['1578814293993066649', '1578604747609481287', '1578604882296840242', '1578605271092170822', '1578604606991372357']);
-
-function readEnv(path) {
-	if (!existsSync(path)) return {};
-	return Object.fromEntries(readFileSync(path, 'utf8').split(/\r?\n/).filter((line) => line && !line.startsWith('#')).map((line) => {
-		const index = line.indexOf('=');
-		if (index < 1) throw new Error(`Invalid environment line in ${path}`);
-		return [line.slice(0, index).trim(), line.slice(index + 1).trim()];
-	}));
-}
 
 function writeSecure(path, value) {
 	writeFileSync(path, value, { mode: 0o600, flag: 'wx' });
@@ -38,13 +30,13 @@ function setup() {
 		template.DISCORD_SYNC_HMAC_SECRET = vars.DISCORD_SYNC_HMAC_SECRET ?? '';
 		writeSecure(gatewayEnvPath, Object.entries(template).map(([key, value]) => `${key}=${value}`).join('\n') + '\n');
 	}
-	console.log(`Created local-only config under ${lab}; fill OAuth IDs/secrets, bot token, guild, forum and application IDs.`);
+	console.log(`Created local-only config under ${lab}; fill the bot token in .env and Discord server/forum/application IDs in .dev.vars.`);
 }
 
 function validate() {
+	syncWorkerBotToken(varsPath, gatewayEnvPath);
 	const vars = readEnv(varsPath), env = readEnv(gatewayEnvPath);
 	if (!vars.DISCORD_SYNC_HMAC_SECRET || vars.DISCORD_SYNC_HMAC_SECRET !== env.DISCORD_SYNC_HMAC_SECRET || Buffer.byteLength(vars.DISCORD_SYNC_HMAC_SECRET) < 32) throw new Error('Worker and Gateway need the same independent HMAC secret of at least 32 bytes.');
-	if (!env.DISCORD_BOT_TOKEN) throw new Error('Set the development bot token in integrations/discord/lab/.env.');
 	if (env.M4_COMMENT_SYNC_ENABLED !== 'true' || vars.M4_COMMENT_SYNC_ENABLED !== 'true' || vars.PRIVACY_TREATMENT_ENABLED !== 'false') throw new Error('Lab flags must enable only local M4 and keep privacy treatment disabled.');
 	if (vars.DISCORD_EVENT_DELIVERY_ENABLED !== 'false') throw new Error('M3 delivery must stay disabled unless a separately reviewed local M3 sandbox mode is added.');
 	if (env.DISCORD_SYNC_WORKER_URL !== 'http://127.0.0.1:8787') throw new Error('Gateway may connect only to the loopback lab Worker.');
@@ -52,7 +44,6 @@ function validate() {
 	for (const key of ['DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID', 'DISCORD_APPLICATION_ID']) {
 		if (!/^\d{17,20}$/.test(vars[key] ?? '') || officialIds.has(vars[key])) throw new Error(`${key} must be a development Discord ID, not an official ID.`);
 	}
-	if (!vars.DISCORD_OAUTH_CLIENT_ID || !vars.DISCORD_OAUTH_CLIENT_SECRET || !vars.GITHUB_OAUTH_CLIENT_ID || !vars.GITHUB_OAUTH_CLIENT_SECRET) throw new Error('Use separate development OAuth applications for Discord and GitHub.');
 	return { vars, env };
 }
 
