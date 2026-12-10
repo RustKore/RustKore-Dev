@@ -294,46 +294,12 @@ function setDashboardDataStatus(stale = false) {
  panel.hidden = false;
  panel.dataset.state = stale ? "stale" : "unavailable";
 }
-function askDialog(options) {
- return new Promise(resolve => {
-  const dialog = document.createElement("dialog"); dialog.className = "app-dialog"; dialog.setAttribute("aria-labelledby", "app-dialog-title");
-  const form = document.createElement("form"); form.method = "dialog";
-  const heading = document.createElement("h2"); heading.id = "app-dialog-title"; heading.textContent = options.title; form.append(heading);
-  if (options.body) { const body = document.createElement("p"); body.className = "field-help"; body.textContent = options.body; form.append(body); }
-  const inputs = {};
-  (options.fields || []).forEach(field => {
-   const label = document.createElement("label"); label.className = "app-dialog-field"; const text = document.createElement("span"); text.textContent = field.label;
-   const input = document.createElement("input"); input.type = field.type || "text"; input.name = field.name; if (field.value !== undefined) input.value = field.value;
-   if (field.min !== undefined) input.min = field.min; if (field.max !== undefined) input.max = field.max; if (field.maxLength) input.maxLength = field.maxLength; if (field.required) input.required = true;
-   label.append(text, input); form.append(label); inputs[field.name] = { input, field };
-  });
-  const error = document.createElement("p"); error.className = "app-dialog-error"; error.setAttribute("role", "alert"); error.hidden = true; form.append(error);
-  const actions = document.createElement("div"); actions.className = "app-dialog-actions";
-  const cancel = document.createElement("button"); cancel.type = "button"; cancel.className = "button button-quiet"; cancel.textContent = t("common.cancel");
-  const ok = document.createElement("button"); ok.type = "submit"; ok.className = options.danger ? "button button-danger" : "button"; ok.textContent = options.confirmLabel || t("common.confirm");
-  actions.append(cancel, ok); form.append(actions); dialog.append(form); document.body.append(dialog);
-  let settled = false;
-  const finish = value => { if (settled) return; settled = true; dialog.close(); dialog.remove(); resolve(value); };
-  cancel.addEventListener("click", () => finish(null));
-  dialog.addEventListener("cancel", event => { event.preventDefault(); finish(null); });
-  form.addEventListener("submit", event => {
-   event.preventDefault(); const values = {};
-   for (const [name, { input, field }] of Object.entries(inputs)) {
-    const value = input.value.trim();
-    if (field.required && !value) { error.textContent = t("common.requiredField"); error.hidden = false; input.focus(); return; }
-    if (field.type === "number") { const number = Number(value); if (!Number.isInteger(number) || number < (field.min ?? -Infinity) || number > (field.max ?? Infinity)) { error.textContent = t("common.invalidNumber"); error.hidden = false; input.focus(); return; } values[name] = number; }
-    else values[name] = value;
-   }
-   finish(values);
-  });
-  dialog.showModal();
-  const first = Object.values(inputs)[0];
-  (first ? first.input : ok).focus();
- });
-}
-function confirmDialog(options) { return askDialog({ ...options, fields: [] }).then(values => values !== null); }
+function askDialog(options) { return ui.askDialog(options); }
+function confirmDialog(options) { return ui.confirmDialog(options); }
 function markSectionsUnavailable() {
  const message = t("common.sectionUnavailable");
+ document.querySelectorAll("[data-i18n]").forEach(node => { if (!/loading/i.test(node.dataset.i18n || "") || node.children.length) return; node.dataset.i18n = "common.sectionUnavailable"; node.textContent = message; });
+ const progress = document.querySelector(".progress-line"); if (progress) progress.style.display = "none";
  const build = () => { const box = el("div", "section-error"); box.setAttribute("role", "status"); const retry = el("button", "button button-small button-quiet", t("overview.retryDashboard")); retry.type = "button"; retry.addEventListener("click", () => refreshDashboard(true)); box.append(el("p", "", message), retry); return box; };
  ["#project-map-groups", "#task-map-view"].forEach(selector => { const node = $(selector); if (node) node.replaceChildren(build()); });
  ["#contributors-list", "#active-agents", "#activity-list", "#history-list", "#pipeline-stages"].forEach(selector => { const node = $(selector); if (node) { const item = el("li", "section-error-item"); item.append(build()); node.replaceChildren(item); } });

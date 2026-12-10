@@ -256,3 +256,9 @@
  .milestone-details{grid-template-columns:minmax(100px,1fr) auto;gap:2px 8px}
 }
 @media(prefers-reduced-motion:reduce){.roadmap-page *{scroll-behavior:auto!important;transition:none!important}}
+
+.category-toggle{border:0;padding:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
+.category-toggle:focus-visible{outline:2px solid var(--accent-soft);outline-offset:3px}
+.category-count{color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
+.coverage-table tr.is-collapsed>td{display:none}
+.coverage-table tr.is-collapsed>th{border-bottom:1px solid var(--line)}
