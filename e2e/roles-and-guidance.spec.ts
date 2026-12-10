@@ -293,10 +293,19 @@ test("Architecture proposal moves from private draft through independent approva
 	expect((await editResponse).ok()).toBeTruthy();
 	const publishAction = page.locator("#decision-detail details.decision-action").filter({ hasText: "Edit private draft" });
 	await publishAction.locator("summary").click();
+	await page.route(`**/api/architecture/decisions/${decisionId}`, async route => {
+		if (route.request().method() !== "GET") return route.continue();
+		const response = await route.fetch();
+		const payload = await response.json();
+		payload.commentSyncEnabled = true;
+		await route.fulfill({ response, body: JSON.stringify(payload) });
+	});
 	page.once("dialog", dialog => dialog.accept());
 	const publishResponse = page.waitForResponse(response => response.url().endsWith(`/api/architecture/decisions/${decisionId}`) && response.request().method() === "PATCH");
 	await publishAction.getByRole("button", { name: "Publish proposal" }).click();
 	expect((await publishResponse).ok()).toBeTruthy();
+	await expect(page.locator("#decision-detail .field-help")).toContainText("Link your Discord identity in Account");
+	await page.unroute(`**/api/architecture/decisions/${decisionId}`);
 	const alternativeAction = page.locator("#decision-detail details.decision-action").filter({ has: page.locator('form input[name="title"]') });
 	await alternativeAction.locator("summary").click();
 	await alternativeAction.locator('input[name="title"]').fill("Reviewer requested bounded alternative");

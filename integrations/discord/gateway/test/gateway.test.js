@@ -1,0 +1,301 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { eligibleMessage, topicKey, deliverOne, rotateTopicEntries, topicRefreshDelayMs, shutdownForRetentionExpiry, waitForQueueCapacity } from '../src/relay.js';
+import { GatewayState } from '../src/state.js';
+import { signWorkerRequest, WorkerClient } from '../src/worker-client.js';
+
+const ids = { guild: '12345678901234567', forum: '22345678901234567', thread: '32345678901234567' };
+const message = (overrides = {}) => ({
+	id: '42345678901234567', channel_id: ids.thread, guild_id: ids.guild, type: 0,
+	author: { id: '52345678901234567', bot: false }, content: 'A normal architectural comment',
+	timestamp: '2026-12-10T12:00:00.000Z', attachments: [], embeds: [], sticker_items: [],
+	...overrides,
+});
+const topics = new Map([[topicKey(ids.guild, ids.thread), { guildId: ids.guild, forumChannelId: ids.forum, threadId: ids.thread, syncAfterMessageId: '32345678901234566' }]]);
+
+async function withState(run, limits) {
+	const directory = mkdtempSync(join(tmpdir(), 'rk-gateway-'));
+	const path = join(directory, 'state.sqlite');
+	try { return await run(path); } finally { rmSync(directory, { recursive: true, force: true }); }
+}
+
+test('official-shaped messages accept optional bot and REPLY with link embeds, but exclude bots, system and webhooks', () => {
+	const officialMessageFixture = JSON.parse(readFileSync(new URL('./fixtures/message-create-default.json', import.meta.url), 'utf8'));
+	assert.equal(eligibleMessage(officialMessageFixture, topics).authorDiscordId, '52345678901234567');
+	const event = eligibleMessage(message(), topics);
+	assert.equal(event.guildId, ids.guild);
+	assert.equal(event.forumChannelId, ids.forum);
+	assert.equal(eligibleMessage(message({ guild_id: undefined }), topics).guildId, ids.guild);
+	assert.equal(eligibleMessage(message({ author: { id: '52345678901234567' } }), topics).authorDiscordId, '52345678901234567');
+	const reply = eligibleMessage(message({ type: 19, message_reference: { message_id: '62345678901234567', channel_id: ids.thread, guild_id: ids.guild }, embeds: [{ type: 'rich', url: 'https://example.test/' }] }), topics);
+	assert.equal(reply.replyToMessageId, '62345678901234567');
+	assert.ok(eligibleMessage(message({ embeds: [{ type: 'rich', url: 'https://example.test/' }] }), topics));
+	assert.equal(eligibleMessage(message({ author: { id: '52345678901234567', bot: true } }), topics), null);
+	assert.equal(eligibleMessage(message({ author: { id: '52345678901234567', system: true } }), topics), null);
+	assert.equal(eligibleMessage(message({ webhook_id: '62345678901234567' }), topics), null);
+	assert.equal(eligibleMessage(message({ type: 7 }), topics), null);
+	assert.equal(eligibleMessage(message({ channel_id: '72345678901234567' }), topics), null);
+	assert.equal(eligibleMessage(message({ content: ' ' }), topics), null);
+	assert.equal(eligibleMessage(message({ attachments: [{ id: '1' }] }), topics), null);
+	assert.equal(eligibleMessage(message({ id: '32345678901234566' }), topics), null);
+});
+
+test('topic allowlist refresh is fast during pagination, slower when idle, and retries failures', () => {
+	assert.equal(topicRefreshDelayMs({ hasNextPage: true }), 1_000);
+	assert.equal(topicRefreshDelayMs(), 60_000);
+	assert.equal(topicRefreshDelayMs({ failed: true }), 5_000);
+});
+
+test('reconciliation rotates across topics and stores its position across restart', () => withState((path) => {
+	const entries = new Map([
+		[topicKey('12345678901234567', '92345678901234567'), { threadId: '92345678901234567' }],
+		[topicKey('12345678901234567', '32345678901234567'), { threadId: '32345678901234567' }],
+		[topicKey('12345678901234567', '62345678901234567'), { threadId: '62345678901234567' }],
+	]);
+	let state = new GatewayState(path);
+	assert.deepEqual(rotateTopicEntries(entries, null).map(([, topic]) => topic.threadId), ['32345678901234567', '62345678901234567', '92345678901234567']);
+	state.setReconciliationPosition('62345678901234567', 10);
+	assert.deepEqual(rotateTopicEntries(entries, state.getReconciliationPosition()).map(([, topic]) => topic.threadId), ['92345678901234567', '32345678901234567', '62345678901234567']);
+	state.close();
+	state = new GatewayState(path);
+	assert.equal(state.getReconciliationPosition(), '62345678901234567');
+	state.close();
+}));
+
+test('bounded reconciliation passes retain only unvisited topics until the sweep is complete', () => withState((path) => {
+	const ids = Array.from({ length: 51 }, (_, index) => String(32345678901234567n + BigInt(index)));
+	let state = new GatewayState(path);
+	state.queueReconciliationTopics(ids, 1);
+	for (const threadId of ids.slice(0, 50)) assert.equal(state.completeReconciliationTopic(threadId), true);
+	assert.equal(state.stats().reconciliationTopics, 1);
+	state.close();
+	state = new GatewayState(path);
+	assert.deepEqual(state.pendingReconciliationTopics(), [ids[50]]);
+	assert.equal(state.completeReconciliationTopic(ids[50]), true);
+	assert.equal(state.stats().reconciliationTopics, 0);
+	state.close();
+}));
+
+test('checkpoint and queued payload survive restart and duplicate dispatch does not duplicate the delivery', () => withState((path) => {
+	const first = new GatewayState(path);
+	const info = { shardId: 0, sequence: 12, sessionId: 'session-a', resumeURL: 'wss://gateway.example', shardCount: 1 };
+	assert.equal(first.enqueueMessage(eligibleMessage(message(), topics), info, 100), true);
+	assert.equal(first.enqueueMessage(eligibleMessage(message(), topics), { ...info, sequence: 13 }, 101), false);
+	first.close();
+	const restarted = new GatewayState(path);
+	assert.equal(restarted.getSession(0).sequence, 13);
+	assert.equal(restarted.stats().pending, 1);
+	const pending = restarted.nextDelivery(101);
+	assert.equal(JSON.parse(pending.payload).messageId, message().id);
+	assert.equal(restarted.stats().pendingBytes, Buffer.byteLength(pending.payload, 'utf8'));
+	restarted.close();
+}));
+
+test('full local queue does not advance the Gateway session checkpoint', () => withState((path) => {
+	const state = new GatewayState(path, { maxPendingEvents: 1, maxPendingBytes: 16_384 });
+	const info = { shardId: 0, sequence: 1, sessionId: 'session-a', resumeURL: 'wss://gateway.example', shardCount: 1 };
+	state.enqueueMessage(eligibleMessage(message(), topics), info, 100);
+	assert.throws(() => state.enqueueMessage(eligibleMessage(message({ id: '82345678901234567' }), topics), { ...info, sequence: 2 }, 101), /queue is full/);
+	assert.equal(state.getSession(0).sequence, 1);
+	state.close();
+}));
+
+test('Gateway resume waits for persisted deliveries to drain when the local queue is full', async () => {
+	let capacity = 0, relayAttempts = 0, delayCalls = 0;
+	const ready = await waitForQueueCapacity({
+		state: { reconciliationPageLimit: () => capacity },
+		async relay() { relayAttempts++; if (relayAttempts === 2) capacity = 1; },
+		delay: async (ms) => { assert.equal(ms, 250); delayCalls++; },
+	});
+	assert.equal(ready, true);
+	assert.equal(relayAttempts, 2, 'the persisted queue is relayed before Gateway connect can resume intake');
+	assert.equal(delayCalls, 1);
+	let stopped = true;
+	assert.equal(await waitForQueueCapacity({ state: { reconciliationPageLimit: () => 0 }, relay: async () => {}, shouldStop: () => stopped, delay: async () => {} }), false);
+});
+
+test('fresh Identify after failed Resume reconciles only after the persisted cursor and repeats safely', () => withState((path) => {
+	const state = new GatewayState(path);
+	const old = '32345678901234566', first = eligibleMessage(message({ id: '42345678901234568', guild_id: undefined }), topics);
+	state.setThreadBaseline(ids.thread, old, 100);
+	state.writeSession({ shardId: 0, sequence: 42, sessionId: 'expired-session', resumeURL: 'wss://gateway.example', shardCount: 1 }, 100);
+	state.clearSession(0); // simulated Invalid Session / Resume failure before a fresh Identify
+	assert.equal(state.getSession(0), null);
+	state.beginReconciliation(ids.thread, first.messageId, (BigInt(first.messageId) + 1n).toString(), 101);
+	assert.deepEqual(state.enqueueReconciledPage(ids.thread, [first], first.messageId, first.messageId, true, 101), { inserted: 1, complete: true, expired: false });
+	assert.equal(state.getThreadCursor(ids.thread), first.messageId);
+	assert.equal(state.stats().pending, 1);
+	state.beginReconciliation(ids.thread, first.messageId, (BigInt(first.messageId) + 1n).toString(), 102);
+	assert.equal(state.enqueueReconciledPage(ids.thread, [first], first.messageId, first.messageId, true, 102).inserted, 0);
+	state.close();
+	const restarted = new GatewayState(path);
+	assert.equal(restarted.stats().pending, 1);
+	assert.equal(restarted.getThreadCursor(ids.thread), first.messageId);
+	restarted.close();
+}));
+
+test('Worker outage retries durable delivery; repeat is acknowledged as terminal without reinserting', async () => withState(async (path) => {
+	const state = new GatewayState(path);
+	const event = eligibleMessage(message(), topics);
+	state.enqueueMessage(event, { shardId: 0, sequence: 30, sessionId: 'session-a', resumeURL: 'wss://gateway.example', shardCount: 1 }, 100);
+	const metrics = { workerLatencyMs: null, workerAccepted: 0, workerFailures: 0, lastFailureAt: null, lastFailureCode: null };
+	await deliverOne({ state, metrics, worker: { ingest: async () => { throw new Error('temporary outage'); } }, now: 100 });
+	assert.equal(state.stats().pending, 1);
+	assert.equal(state.nextDelivery(1100).attempts, 1);
+	const accepted = [];
+	await deliverOne({ state, metrics, worker: { ingest: async (value) => { accepted.push(value.messageId); return { status: 'duplicate' }; } }, now: 3100 });
+	assert.deepEqual(accepted, [event.messageId]);
+	assert.equal(state.stats().pending, 0);
+	assert.equal(state.getThreadCursor(ids.thread), null, 'HTTP delivery acknowledgement cannot jump the REST recovery cursor');
+	state.close();
+}));
+
+test('a failed older delivery blocks later messages in that thread but not independent topics', () => withState((path) => {
+	const state = new GatewayState(path);
+	const info = { shardId: 0, sequence: 1, sessionId: 'session-a', resumeURL: 'wss://gateway.example', shardCount: 1 };
+	const older = eligibleMessage(message({ id: '42345678901234567' }), topics);
+	const later = eligibleMessage(message({ id: '42345678901234568' }), topics);
+	const other = { ...eligibleMessage(message({ id: '42345678901234569' }), topics), threadId: '92345678901234567' };
+	state.enqueueMessage(older, info, 100);
+	state.enqueueMessage(later, { ...info, sequence: 2 }, 101);
+	state.enqueueMessage(other, { ...info, sequence: 3 }, 102);
+	state.retryDelivery(older.messageId, 1, 'temporary', 103);
+	assert.equal(state.nextDelivery(2000).messageId, other.messageId);
+	assert.equal(state.nextDelivery(5000).messageId, older.messageId);
+	state.close();
+}));
+
+test('REST scan pages are persisted with the cursor atomically and resume after restart', () => withState((path) => {
+	let state = new GatewayState(path);
+	const boundary = '32345678901234566';
+	const firstId = '42345678901234567', secondId = '42345678901234568';
+	state.setThreadBaseline(ids.thread, boundary, 1);
+	state.beginReconciliation(ids.thread, secondId, (BigInt(secondId) + 1n).toString(), 2);
+	assert.deepEqual(state.enqueueReconciledPage(ids.thread, [eligibleMessage(message({ id: firstId }), topics)], firstId, secondId, false, 3), { inserted: 1, complete: false, expired: false });
+	assert.equal(state.getThreadCursor(ids.thread), boundary, 'partial scan cannot advance the safe cursor');
+	state.close();
+	state = new GatewayState(path);
+	assert.equal(state.getReconciliation(ids.thread).beforeId, firstId);
+	assert.equal(state.stats().reconciliations, 1, 'an unfinished recovery scan stays visible after restart');
+	assert.throws(() => state.completeReconciliationTopic(ids.thread), /unfinished REST scan/);
+	assert.deepEqual(state.enqueueReconciledPage(ids.thread, [eligibleMessage(message({ id: secondId }), topics)], boundary, secondId, true, 4), { inserted: 1, complete: true, expired: false });
+	assert.equal(state.getThreadCursor(ids.thread), secondId);
+	assert.equal(state.stats().reconciliations, 0, 'only a committed complete scan clears recovery-needed state');
+	assert.equal(state.stats().pending, 2);
+	state.close();
+}));
+
+test('reconciliation pages fit the remaining queue and resume after it drains', () => withState((path) => {
+	const state = new GatewayState(path, { maxPendingEvents: 10, maxPendingBytes: 1024 * 1024 });
+	const firstId = 50000000000000001n, highWaterId = (firstId + 10n).toString(), baseline = (firstId - 1n).toString();
+	const events = Array.from({ length: 11 }, (_, index) => eligibleMessage(message({ id: (firstId + BigInt(index)).toString() }), topics));
+	state.setThreadBaseline(ids.thread, baseline, 1);
+	state.beginReconciliation(ids.thread, highWaterId, (BigInt(highWaterId) + 1n).toString(), 2);
+	const firstPageLimit = state.reconciliationPageLimit();
+	assert.equal(firstPageLimit, 10);
+	const firstPage = events.slice(1);
+	const oldestFirstPageId = firstPage[0].messageId;
+	assert.deepEqual(state.enqueueReconciledPage(ids.thread, firstPage, oldestFirstPageId, highWaterId, false, 3), { inserted: 10, complete: false, expired: false });
+	assert.equal(state.getReconciliation(ids.thread).beforeId, oldestFirstPageId);
+	assert.equal(state.reconciliationPageLimit(), 0, 'a full queue does not request a page it cannot persist');
+	let due;
+	while ((due = state.nextDelivery(3))) state.ackDelivery(due.messageId, 4);
+	assert.equal(state.reconciliationPageLimit(), 10);
+	assert.deepEqual(state.enqueueReconciledPage(ids.thread, [events[0]], baseline, highWaterId, true, 5), { inserted: 1, complete: true, expired: false });
+	assert.equal(state.getThreadCursor(ids.thread), highWaterId);
+	assert.equal(state.getReconciliation(ids.thread), null);
+	assert.equal(state.nextDelivery(5).messageId, firstId.toString());
+	const byteLimited = new GatewayState(`${path}.bytes`, { maxPendingEvents: 100, maxPendingBytes: 32_767 });
+	assert.equal(byteLimited.reconciliationPageLimit(), 1, 'the byte budget bounds REST page size too');
+	byteLimited.close();
+	state.close();
+}));
+
+test('an expired pending payload retreats the safe cursor and forces reconciliation instead of loss', () => withState((path) => {
+	const state = new GatewayState(path, { retentionHours: 1 });
+	const high = '42345678901234567';
+	state.setThreadBaseline(ids.thread, '32345678901234566', 1);
+	state.beginReconciliation(ids.thread, high, (BigInt(high) + 1n).toString(), 2);
+	state.enqueueReconciledPage(ids.thread, [eligibleMessage(message({ id: high }), topics)], high, high, true, 3);
+	assert.equal(state.expireOldPayloads(3 + 2 * 60 * 60 * 1000), 1);
+	assert.equal(state.getThreadCursor(ids.thread), (BigInt(high) - 1n).toString());
+	assert.equal(state.stats().expired, 1);
+	state.close();
+}));
+
+test('queue retention expiry clears the resume checkpoint and exits for supervisor recovery', async () => {
+	let clearedShard = null, shutdownCalls = 0;
+	const metrics = { connectionState: 'ready' }, runtime = { exitCode: 0 };
+	await shutdownForRetentionExpiry({
+		state: { clearSession(shardId) { clearedShard = shardId; } },
+		metrics,
+		async shutdown() { shutdownCalls++; },
+		runtime,
+	});
+	assert.equal(clearedShard, 0);
+	assert.equal(shutdownCalls, 1);
+	assert.equal(metrics.connectionState, 'reconciliation_required');
+	assert.equal(runtime.exitCode, 1);
+});
+
+test('recovered expired payloads renew retention without changing event ordering', () => withState((path) => {
+	const state = new GatewayState(path, { retentionHours: 1 });
+	const high = '42345678901234567', firstSeenAt = 3, recoveredAt = firstSeenAt + 2 * 60 * 60 * 1000 + 1;
+	const event = eligibleMessage(message({ id: high }), topics);
+	state.setThreadBaseline(ids.thread, '32345678901234566', 1);
+	state.beginReconciliation(ids.thread, high, (BigInt(high) + 1n).toString(), 2);
+	state.enqueueReconciledPage(ids.thread, [event], high, high, true, firstSeenAt);
+	assert.equal(state.expireOldPayloads(recoveredAt - 1), 1);
+	state.beginReconciliation(ids.thread, high, (BigInt(high) + 1n).toString(), recoveredAt);
+	assert.deepEqual(state.enqueueReconciledPage(ids.thread, [event], high, high, true, recoveredAt), { inserted: 1, complete: true, expired: false });
+	assert.equal(state.expireOldPayloads(recoveredAt + 60 * 60 * 1000 - 1), 0, 'the recovered payload receives a fresh retention window');
+	const recovered = state.nextDelivery(recoveredAt);
+	assert.equal(recovered.payload, JSON.stringify(event));
+	assert.equal(recovered.createdAt, firstSeenAt, 'event ordering still uses its original creation time');
+	state.close();
+}));
+
+test('revoking an allowlisted topic drops only its undelivered payloads and resets recovery state', () => withState((path) => {
+	const state = new GatewayState(path, { retentionHours: 1 });
+	const event = eligibleMessage(message(), topics);
+	state.setThreadBaseline(ids.thread, '32345678901234566', 1);
+	state.beginReconciliation(ids.thread, event.messageId, (BigInt(event.messageId) + 1n).toString(), 1);
+	state.queueReconciliationTopics([ids.thread], 1);
+	state.enqueueMessage(event, { shardId: 0, sequence: 1, sessionId: 'session-a', resumeURL: 'wss://gateway.example', shardCount: 1 }, 2);
+	assert.equal(state.expireOldPayloads(60 * 60 * 1000 + 3), 1);
+	assert.equal(state.stats().expired, 1);
+	assert.equal(state.deauthorizeThread(ids.thread), 1);
+	assert.equal(state.getThreadCursor(ids.thread), null);
+	assert.equal(state.getReconciliation(ids.thread), null);
+	assert.equal(state.stats().reconciliationTopics, 0);
+	assert.equal(state.stats().pending, 0);
+	assert.equal(state.stats().expired, 0, 'an expired delivery from a revoked topic cannot keep Gateway health degraded');
+	state.close();
+}));
+
+test('signed Worker requests reject replayed timestamps and non-local HTTP destinations', async () => {
+	const secret = '0123456789abcdef0123456789abcdef';
+	const now = Date.now();
+	const signed = signWorkerRequest('POST', '/api/internal/discord/comments/events', { messageId: ids.thread }, secret, now, '92345678-1234-4234-8234-123456789012');
+	assert.match(signed.headers['x-rk-signature'], /^[a-f0-9]{64}$/);
+	const client = new WorkerClient({ baseUrl: 'http://127.0.0.1:8787', secret, fetcher: async (_url, request) => {
+		assert.match(request.headers['x-rk-nonce'], /^[0-9a-f-]{36}$/i);
+		assert.match(request.headers['x-rk-timestamp'], /^\d{10}$/);
+		assert.match(request.headers['x-rk-signature'], /^[a-f0-9]{64}$/);
+		return Response.json({ status: 'accepted' });
+	} });
+	assert.equal((await client.ingest({ messageId: ids.thread })).status, 'accepted');
+	assert.throws(() => new WorkerClient({ baseUrl: 'http://worker.example', secret }), /HTTPS/);
+	let pageRequest;
+	const pagedClient = new WorkerClient({ baseUrl: 'http://127.0.0.1:8787', secret, fetcher: async (_url, request) => {
+		pageRequest = request;
+		return Response.json({ status: 'ok', topics: [], revokedThreadIds: [ids.thread], nextCursor: ids.thread });
+	} });
+	const page = await pagedClient.listTopicPage(null);
+	assert.deepEqual(JSON.parse(pageRequest.body), { cursor: null });
+	assert.deepEqual(page.revokedThreadIds, [ids.thread]);
+	assert.equal(page.nextCursor, ids.thread);
+});

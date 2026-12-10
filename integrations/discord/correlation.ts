@@ -25,7 +25,7 @@ const SNOWFLAKE_PAIR = /^\d{17,20}:\d{17,20}$/;
 const GITHUB_ENTITY_ID = /^\d{1,20}:\d{1,20}$/;
 const EVENT_CODES: Record<Exclude<Correlation["entityType"], "official">, ReadonlySet<string>> = {
 	task: new Set(["task_submitted", "submission_accepted", "submission_rejected", "task_integrated"]),
-	decision: new Set(["approved", "rejected", "superseded", "applied_decision"]),
+	decision: new Set(["approved", "rejected", "superseded", "applied_decision", "comment_posted"]),
 	issue: new Set(["closed", "reopened"]),
 	release: new Set(),
 };

@@ -1,0 +1,28 @@
+{
+  "id": "42345678901234567",
+  "channel_id": "32345678901234567",
+  "guild_id": "12345678901234567",
+  "type": 0,
+  "author": {
+    "id": "52345678901234567",
+    "username": "architecture-contributor",
+    "global_name": "Architecture Contributor"
+  },
+  "content": "A normal architectural comment containing https://example.test/design",
+  "timestamp": "2026-12-10T12:00:00.000Z",
+  "attachments": [],
+  "embeds": [
+    {
+      "type": "rich",
+      "url": "https://example.test/design",
+      "title": "Design reference"
+    }
+  ],
+  "pinned": false,
+  "mention_everyone": false,
+  "tts": false,
+  "mention_roles": [],
+  "mentions": [],
+  "components": [],
+  "sticker_items": []
+}
