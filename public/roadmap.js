@@ -8,6 +8,9 @@ const ui = window.RustKoreUI, i18n = window.RustKoreI18n, t = (key, values) => i
 const publicText = (kind, item, field) => translatePublicContent(kind, item.id, field, item[field], i18n.locale);
 const stateName = (state) => state === "complete" || state === "current" ? t(state === "complete" ? "roadmap.complete" : "roadmap.inProgress") : i18n.status(state);
 const stateOrder = ["planned", "developing", "testing", "verified"];
+const compactRoadmap = window.matchMedia("(max-width: 760px)"), userCategoryOpen = new Map();
+const categoryCollapsed = (id) => userCategoryOpen.has(id) ? !userCategoryOpen.get(id) : compactRoadmap.matches;
+compactRoadmap.addEventListener("change", () => { if (roadmap) renderTable(); });
 let roadmap = null, categories = [], featureCursor = null, expandedCell = null, expandedFeatures = [], canMaintain = false, canRelease = false, csrf = "", historyCursor = null, activeAcceptanceCriterion = null, acceptanceBaseline = null, searchCursor = null, searchTimer = null, searchGeneration = 0, roadmapReady = false, pendingSearch = false;
 const query = new URLSearchParams(location.search), localHost = ["localhost", "127.0.0.1", "::1"].includes(location.hostname);
 let scenario = localHost && query.get("scenario") === "demo" ? "demo" : "actual";
@@ -110,8 +113,8 @@ function renderMilestones() {
 		details.append(node("span", "milestone-name", publicText("milestone", milestone, "name")), node("span", "milestone-version", milestone.targetVersion || "—"), node("span", "milestone-readiness", t("roadmap.requiredCount", { verified: fmt(milestone.readiness.verified), total: fmt(milestone.readiness.total) })), node("span", "milestone-state", stateName(state)));
 		const legend = node("span", "milestone-legend", milestone.id === "alpha" ? t("roadmap.firstUsableRelease") : milestone.id === "stable" ? t("roadmap.stableRelease") : "");
 		details.append(legend); button.append(marker, details);
-		button.addEventListener("click", () => {
-			if (index !== (window.selectedMilestoneIndex || 0) && activeAcceptanceCriterion && acceptanceEditorChanged() && !window.confirm(t("roadmap.discardChanges"))) return;
+		button.addEventListener("click", async () => {
+			if (index !== (window.selectedMilestoneIndex || 0) && activeAcceptanceCriterion && acceptanceEditorChanged() && !(await ui.confirmDialog({ title: t("roadmap.discardChanges"), danger: true, confirmLabel: t("roadmap.discardAction") }))) return;
 			if (index !== (window.selectedMilestoneIndex || 0)) closeAcceptanceEditor();
 			window.selectedMilestoneIndex = index;
 			renderMilestones(); renderAcceptance(); renderTable();
@@ -222,9 +225,9 @@ function closeAcceptanceEditor() {
 	$("#acceptance-editor-form").reset(); $("#acceptance-editor-error").hidden = true; $("#acceptance-editor-error").textContent = "";
 }
 
-function openAcceptanceEditor(criterion) {
+async function openAcceptanceEditor(criterion) {
 	if (activeAcceptanceCriterion?.id === criterion.id) { $("#acceptance-editor-state").focus({ preventScroll: true }); return; }
-	if (activeAcceptanceCriterion && acceptanceEditorChanged() && !window.confirm(t("roadmap.discardChanges"))) return;
+	if (activeAcceptanceCriterion && acceptanceEditorChanged() && !(await ui.confirmDialog({ title: t("roadmap.discardChanges"), danger: true, confirmLabel: t("roadmap.discardAction") }))) return;
 	activeAcceptanceCriterion = criterion;
 	$("#acceptance-editor-description").textContent = criterion.description;
 	$("#acceptance-editor-state").value = criterion.state || "planned";
@@ -246,8 +249,14 @@ function renderTable() {
 	tbody.replaceChildren();
 	const visibleCats = categories.filter((category) => !selectedCategory || category.id === selectedCategory);
 	visibleCats.forEach((category) => {
+		const collapsed = categoryCollapsed(category.id);
 		const row = node("tr", "category-row"), label = node("th", "category-name"); label.scope = "row";
-		const categoryLabel = node("span", "category-label"); categoryLabel.append(iconSvg(CATEGORY_ICONS[category.id] ?? "activity", "category-icon", 16), node("span", "", publicText("category", category, "name"))); label.append(categoryLabel); row.append(label);
+		if (collapsed) row.classList.add("is-collapsed");
+		const totals = roadmap.milestones.reduce((sum, milestone) => { const cell = cells.get(`${category.id}|${milestone.id}`); if (cell) { sum.verified += Number(cell.verified || 0); sum.total += Number(cell.total || 0); } return sum; }, { verified: 0, total: 0 });
+		const categoryLabel = node("button", "category-label category-toggle"); categoryLabel.type = "button"; categoryLabel.setAttribute("aria-expanded", String(!collapsed));
+		categoryLabel.append(iconSvg(CATEGORY_ICONS[category.id] ?? "activity", "category-icon", 16), node("span", "", publicText("category", category, "name")), node("span", "category-count", `${fmt(totals.verified)}/${fmt(totals.total)}`));
+		categoryLabel.addEventListener("click", () => { userCategoryOpen.set(category.id, collapsed); renderTable(); });
+		label.append(categoryLabel); row.append(label);
 		roadmap.milestones.forEach((milestone) => {
 			const td = node("td"); td.dataset.milestoneColumn = milestone.id; if (milestone.id === selectedId) td.dataset.selectedColumn = "true"; row.append(td);
 			const cell = cells.get(`${category.id}|${milestone.id}`);
@@ -263,7 +272,7 @@ function renderTable() {
 			button.addEventListener("click", () => toggleCell(category.id, milestone.id)); td.append(button);
 		});
 		tbody.append(row);
-		if (expandedCell?.categoryId === category.id) {
+		if (!collapsed && expandedCell?.categoryId === category.id) {
 			const expanded = node("tr", "coverage-expand-row"), td = node("td"); td.colSpan = 7; td.dataset.milestoneColumn = expandedCell.milestoneId; td.dataset.selectedColumn = String(expandedCell.milestoneId === selectedId); td.append(renderFeatureExpansion()); expanded.append(td); tbody.append(expanded);
 		}
 	});

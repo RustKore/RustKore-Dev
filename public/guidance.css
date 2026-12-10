@@ -215,3 +215,5 @@ details.guidance-hint > .guidance-hint-trigger::before { display: none; }
 	.onboarding-steps > li > details > summary > span { grid-column: 1 / -1; }
 	.onboarding-steps > li > details > summary::after { grid-column: 2; grid-row: 1; }
 }
+
+.guidance-field--unlabelled{position:relative}

@@ -126,3 +126,5 @@ details:not(.account-menu)[open] > summary::before {
   .has-nav-toggle .site-header nav.is-open { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0; order: 3; width: 100%; overflow: visible; margin: 0; padding: 6px 0 10px; border-top: 1px solid var(--line); }
   .has-nav-toggle .site-header nav.is-open a { min-height: 44px; }
 }
+
+#account-label{min-width:0;overflow-wrap:anywhere;white-space:normal}
