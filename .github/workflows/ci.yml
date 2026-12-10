@@ -55,16 +55,17 @@ jobs:
       - name: Build and smoke test the disabled Gateway container
         run: |
           docker build -t rustkore-discord-gateway:ci integrations/discord/gateway
-          docker run -d --rm --name rustkore-discord-gateway-ci -p 127.0.0.1:18080:8080 rustkore-discord-gateway:ci
+          docker run -d --name rustkore-discord-gateway-ci -p 127.0.0.1:18080:8080 rustkore-discord-gateway:ci
           for attempt in $(seq 1 30); do
-            if curl --fail --silent http://127.0.0.1:18080/healthz | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const h=JSON.parse(s);process.exit(h.status==="disabled" && h.enabled===false ? 0 : 1)})'; then
+            if curl --fail --silent http://127.0.0.1:18080/healthz | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const h=JSON.parse(s);process.exit(h.status==="disabled" && h.enabled===false ? 0 : 1)}catch{process.exit(1)}})'; then
               docker stop rustkore-discord-gateway-ci
+              docker rm rustkore-discord-gateway-ci
               exit 0
             fi
             sleep 1
           done
           docker logs rustkore-discord-gateway-ci
-          docker stop rustkore-discord-gateway-ci || true
+          docker rm -f rustkore-discord-gateway-ci || true
           exit 1
       - run: node --check public/app.js
       - run: node --check public/roadmap.js
