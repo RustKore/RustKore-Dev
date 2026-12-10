@@ -186,6 +186,23 @@ test('an expired pending payload retreats the safe cursor and forces reconciliat
 	state.close();
 }));
 
+test('recovered expired payloads renew retention without changing event ordering', () => withState((path) => {
+	const state = new GatewayState(path, { retentionHours: 1 });
+	const high = '42345678901234567', firstSeenAt = 3, recoveredAt = firstSeenAt + 2 * 60 * 60 * 1000 + 1;
+	const event = eligibleMessage(message({ id: high }), topics);
+	state.setThreadBaseline(ids.thread, '32345678901234566', 1);
+	state.beginReconciliation(ids.thread, high, (BigInt(high) + 1n).toString(), 2);
+	state.enqueueReconciledPage(ids.thread, [event], high, high, true, firstSeenAt);
+	assert.equal(state.expireOldPayloads(recoveredAt - 1), 1);
+	state.beginReconciliation(ids.thread, high, (BigInt(high) + 1n).toString(), recoveredAt);
+	assert.deepEqual(state.enqueueReconciledPage(ids.thread, [event], high, high, true, recoveredAt), { inserted: 1, complete: true, expired: false });
+	assert.equal(state.expireOldPayloads(recoveredAt + 60 * 60 * 1000 - 1), 0, 'the recovered payload receives a fresh retention window');
+	const recovered = state.nextDelivery(recoveredAt);
+	assert.equal(recovered.payload, JSON.stringify(event));
+	assert.equal(recovered.createdAt, firstSeenAt, 'event ordering still uses its original creation time');
+	state.close();
+}));
+
 test('revoking an allowlisted topic drops only its undelivered payloads and resets recovery state', () => withState((path) => {
 	const state = new GatewayState(path);
 	const event = eligibleMessage(message(), topics);
