@@ -99,12 +99,20 @@ else if (action === 'start') {
 	const migration = spawn('npx', wrangler, { cwd: root, stdio: 'inherit' });
 	const migrationExit = await new Promise((resolveExit) => migration.on('exit', resolveExit));
 	if (migrationExit !== 0) throw new Error('Local-only D1 migrations failed.');
-	const workerPid = launch('worker', 'npx', ['wrangler', 'dev', '--local', '--ip', '127.0.0.1', '--port', '8787', '--config', 'integrations/discord/lab/wrangler.jsonc'], root);
+	const workerPid = launch('worker', 'npx', ['wrangler', 'dev', '--local', '--test-scheduled', '--ip', '127.0.0.1', '--port', '8787', '--config', 'integrations/discord/lab/wrangler.jsonc'], root);
 	try { await waitForWorker(); }
 	catch (error) { stop('worker'); throw error; }
 	const gatewayPid = launch('gateway', process.execPath, ['--env-file=../lab/.env', 'src/main.js'], gateway, { DISCORD_SYNC_WORKER_URL: 'http://127.0.0.1:8787', DISCORD_SYNC_STATE_PATH: `${stateDir}/gateway.sqlite` });
 	console.log(`Local Worker PID ${workerPid}, Gateway PID ${gatewayPid}. Logs: ${stateDir}`);
+	console.log('Run `npm run discord:lab -- scheduled` to invoke one local scheduled delivery cycle.');
 }
 else if (action === 'stop') { stop('gateway'); stop('worker'); console.log('Stopped local Discord lab processes.'); }
 else if (action === 'status') { console.log(JSON.stringify({ workerPid: processId('worker'), gatewayPid: processId('gateway'), stateDir }, null, 2)); }
-else { console.error('Usage: npm run discord:lab -- setup|start|stop|status'); process.exitCode = 2; }
+else if (action === 'scheduled') {
+	if (!processId('worker')) throw new Error('Start the local lab first.');
+	const response = await fetch('http://127.0.0.1:8787/cdn-cgi/local/scheduled?format=json');
+	const result = await response.text();
+	console.log(result);
+	if (!response.ok) throw new Error(`Local scheduled invocation failed (${response.status}).`);
+}
+else { console.error('Usage: npm run discord:lab -- setup|start|scheduled|stop|status'); process.exitCode = 2; }
