@@ -249,7 +249,7 @@ function renderTable() {
 	tbody.replaceChildren();
 	const visibleCats = categories.filter((category) => !selectedCategory || category.id === selectedCategory);
 	visibleCats.forEach((category) => {
-		const collapsed = !selectedCategory && categoryCollapsed(category.id);
+		const collapsed = categoryCollapsed(category.id);
 		const row = node("tr", "category-row"), label = node("th", "category-name"); label.scope = "row";
 		if (collapsed) row.classList.add("is-collapsed");
 		const totals = roadmap.milestones.reduce((sum, milestone) => { const cell = cells.get(`${category.id}|${milestone.id}`); if (cell) { sum.verified += Number(cell.verified || 0); sum.total += Number(cell.total || 0); } return sum; }, { verified: 0, total: 0 });
