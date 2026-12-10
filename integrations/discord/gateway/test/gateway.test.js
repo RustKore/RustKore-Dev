@@ -259,17 +259,20 @@ test('recovered expired payloads renew retention without changing event ordering
 }));
 
 test('revoking an allowlisted topic drops only its undelivered payloads and resets recovery state', () => withState((path) => {
-	const state = new GatewayState(path);
+	const state = new GatewayState(path, { retentionHours: 1 });
 	const event = eligibleMessage(message(), topics);
 	state.setThreadBaseline(ids.thread, '32345678901234566', 1);
 	state.beginReconciliation(ids.thread, event.messageId, (BigInt(event.messageId) + 1n).toString(), 1);
 	state.queueReconciliationTopics([ids.thread], 1);
 	state.enqueueMessage(event, { shardId: 0, sequence: 1, sessionId: 'session-a', resumeURL: 'wss://gateway.example', shardCount: 1 }, 2);
+	assert.equal(state.expireOldPayloads(60 * 60 * 1000 + 3), 1);
+	assert.equal(state.stats().expired, 1);
 	assert.equal(state.deauthorizeThread(ids.thread), 1);
 	assert.equal(state.getThreadCursor(ids.thread), null);
 	assert.equal(state.getReconciliation(ids.thread), null);
 	assert.equal(state.stats().reconciliationTopics, 0);
 	assert.equal(state.stats().pending, 0);
+	assert.equal(state.stats().expired, 0, 'an expired delivery from a revoked topic cannot keep Gateway health degraded');
 	state.close();
 }));
 

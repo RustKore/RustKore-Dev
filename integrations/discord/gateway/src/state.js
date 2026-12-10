@@ -92,7 +92,7 @@ export class GatewayState {
 	deauthorizeThread(threadId) {
 		this.#validateId(threadId);
 		return this.#transaction(() => {
-			const removed = this.db.prepare("DELETE FROM gateway_delivery WHERE thread_id=? AND status='pending'").run(threadId).changes;
+			const removed = this.db.prepare("DELETE FROM gateway_delivery WHERE thread_id=? AND status IN ('pending','expired')").run(threadId).changes;
 			this.db.prepare('DELETE FROM gateway_thread_reconcile WHERE thread_id=?').run(threadId);
 			this.db.prepare('DELETE FROM gateway_thread_cursor WHERE thread_id=?').run(threadId);
 			this.db.prepare('DELETE FROM gateway_reconcile_pending WHERE thread_id=?').run(threadId);
