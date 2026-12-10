@@ -1,13 +1,11 @@
-import { GatewayIntentBits, MessageType } from '@discordjs/core';
-
 const MESSAGE_ID = /^\d{17,20}$/;
 
 export function topicKey(guildId, threadId) {
 	return `${guildId}:${threadId}`;
 }
 
-export function eligibleMessage(data, topics) {
-	if (!data || data.type !== MessageType.Default || !MESSAGE_ID.test(data.id ?? '') || !MESSAGE_ID.test(data.channel_id ?? '')) return null;
+export function eligibleMessage(data, topics, defaultMessageType = 0) {
+	if (!data || data.type !== defaultMessageType || !MESSAGE_ID.test(data.id ?? '') || !MESSAGE_ID.test(data.channel_id ?? '')) return null;
 	if (!data.author || data.author.bot !== false || data.webhook_id) return null;
 	// REST message history omits guild_id; bind recovery by the unique thread ID
 	// in the Worker supplied guild/forum/thread allowlist before forwarding.
@@ -32,8 +30,8 @@ export function eligibleMessage(data, topics) {
 	};
 }
 
-export function gatewayIntents() {
-	return GatewayIntentBits.Guilds | GatewayIntentBits.GuildMessages | GatewayIntentBits.MessageContent;
+export function gatewayIntents(intents) {
+	return intents.Guilds | intents.GuildMessages | intents.MessageContent;
 }
 
 export async function deliverOne({ state, worker, metrics, now = Date.now() }) {

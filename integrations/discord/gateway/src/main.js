@@ -1,7 +1,7 @@
 import { createServer } from 'node:http';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { Client, GatewayDispatchEvents } from '@discordjs/core';
+import { Client, GatewayDispatchEvents, GatewayIntentBits, MessageType } from '@discordjs/core';
 import { REST } from '@discordjs/rest';
 import { WebSocketManager } from '@discordjs/ws';
 import { eligibleMessage, gatewayIntents, topicKey, deliverOne } from './relay.js';
@@ -165,7 +165,7 @@ async function reconcileAfterResumeFailure({ rest, topics, state }) {
 			}
 			messages.sort((a, b) => BigInt(a.id) < BigInt(b.id) ? -1 : BigInt(a.id) > BigInt(b.id) ? 1 : 0);
 			if (!messages.length) break;
-			const envelopes = messages.map((message) => eligibleMessage(message, topics)).filter(Boolean);
+		const envelopes = messages.map((message) => eligibleMessage(message, topics, MessageType.Default)).filter(Boolean);
 			restored += state.enqueueReconciledPage(topic.threadId, envelopes, messages.at(-1).id);
 			cursor = messages.at(-1).id;
 			pages++;
@@ -192,7 +192,7 @@ async function start() {
 	let startingWithResume = false;
 	const websocket = new WebSocketManager({
 		token,
-		intents: gatewayIntents(),
+		intents: gatewayIntents(GatewayIntentBits),
 		shardCount: 1,
 		shardIds: [0],
 		encoding: 'json',
@@ -233,7 +233,7 @@ async function start() {
 			const sessionInfo = pendingSession.get(0);
 			if (!sessionInfo) throw new Error('Gateway has no session checkpoint for the received event');
 			metrics.lastGatewayEventAt = Date.now();
-			const envelope = eligibleMessage(data, topicMap);
+			const envelope = eligibleMessage(data, topicMap, MessageType.Default);
 			if (!envelope) {
 				state.writeSession({ ...sessionInfo, sequence: Math.max(sessionInfo.sequence, pendingSession.get(0)?.sequence ?? 0) });
 				return;
