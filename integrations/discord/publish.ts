@@ -312,12 +312,16 @@ type PublicationHistoryScan =
 	| { state: "unique"; candidates: [Message] }
 	| { state: "ambiguous"; candidates: Message[] };
 
-function publicationHistoryCandidate(message: Message, botId: string, channelId: string, publication: Publication, expectedEmbed: Embed): boolean {
+function publicationHistoryCandidate(message: Message, botId: string, guildId: string, channelId: string, publication: Publication, expectedEmbed: Embed): boolean {
 	if (message.channel_id !== channelId) return false;
 	const footer = markerFromMessage(message);
 	if (footer === markerFor(publication.key) || footer === friendlyFooter(publication.key)) return true;
 	const icon = readEmbedCorrelation(message.embeds as Array<{ footer?: { icon_url?: unknown } }> | undefined);
 	if (icon.state === "valid" && icon.value.entityId === publication.key) return true;
+	if (icon.state === "absent") {
+		const legacy = publicationCorrelation(message);
+		if (legacy?.key === publication.key && legacy.guildId === guildId && legacy.channelId === channelId) return true;
+	}
 	if (icon.state === "invalid" && message.embeds?.some((embed) => {
 		const raw = (embed.footer as { icon_url?: unknown } | undefined)?.icon_url;
 		if (typeof raw !== "string") return false;
@@ -341,7 +345,7 @@ function classifyPublicationHistory(candidates: Message[], complete: boolean, de
 	return { state: "ambiguous", candidates };
 }
 
-async function scanForPublication(client: DiscordClient, channelId: string, botId: string, publication: Publication, expectedEmbed: Embed): Promise<PublicationHistoryScan> {
+async function scanForPublication(client: DiscordClient, guildId: string, channelId: string, botId: string, publication: Publication, expectedEmbed: Embed): Promise<PublicationHistoryScan> {
 	const candidates: Message[] = [];
 	let before: string | undefined;
 	let count = 0;
@@ -357,7 +361,7 @@ async function scanForPublication(client: DiscordClient, channelId: string, botI
 		}
 		if (!Array.isArray(page)) return classifyPublicationHistory(candidates, false, "History response was invalid; absence cannot be established");
 		for (const message of page) {
-			if (publicationHistoryCandidate(message, botId, channelId, publication, expectedEmbed)) candidates.push(message);
+			if (publicationHistoryCandidate(message, botId, guildId, channelId, publication, expectedEmbed)) candidates.push(message);
 		}
 		count += page.length;
 		if (page.length < limit) return classifyPublicationHistory(candidates, true, "");
@@ -387,7 +391,7 @@ async function inspectPublication(client: DiscordClient, config: ChannelConfig, 
 		if (!validRegistryEntry(entry, config, inspection.botId, publication.key, publication.channel)) return { row: { key: publication.key, channel: publication.channel, action: "BLOCKED", detail: "Registry identity or destination differs from configuration" }, embed, hash };
 		const existing = entry.messageId ? await getMessage(client, channel.id, entry.messageId) : null;
 		if (!existing) {
-			const scan = await scanForPublication(client,channel.id,inspection.botId,publication,embed);
+			const scan = await scanForPublication(client,config.guildId,channel.id,inspection.botId,publication,embed);
 			if (scan.state === "incomplete") return { row: { key: publication.key, channel: publication.channel, action: "BLOCKED", detail: scan.detail }, embed, hash };
 			if (scan.state === "ambiguous") return { row: { key: publication.key, channel: publication.channel, action: "BLOCKED", detail: "Multiple potential publication messages were found; inspect history manually" }, embed, hash };
 			if (scan.state === "unique") {
@@ -403,7 +407,7 @@ async function inspectPublication(client: DiscordClient, config: ChannelConfig, 
 		const row = planFromMessage(existing, entry.messageId, channel.id, inspection.botId, config, publication);
 		if (row.action === "BLOCKED" && row.detail?.includes("marker")) {
 			if (recover) {
-				const scan = await scanForPublication(client,channel.id,inspection.botId,publication,embed);
+				const scan = await scanForPublication(client,config.guildId,channel.id,inspection.botId,publication,embed);
 				if (scan.state !== "unique") return { row: { ...row, detail: scan.state === "incomplete" ? scan.detail : scan.state === "ambiguous" ? "Multiple potential publication messages were found; inspect history manually" : "Registered marker mismatch; recovery requires one unique matching message" }, embed, hash };
 				const candidate = scan.candidates[0];
 				const candidateRow = planFromMessage(candidate, candidate.id, channel.id, inspection.botId, config, publication);
@@ -414,7 +418,7 @@ async function inspectPublication(client: DiscordClient, config: ChannelConfig, 
 		}
 		return { row, ...(row.action === "BLOCKED" ? {} : { message: existing }), embed, hash };
 	}
-	const scan = await scanForPublication(client,channel.id,inspection.botId,publication,embed);
+	const scan = await scanForPublication(client,config.guildId,channel.id,inspection.botId,publication,embed);
 	if (scan.state === "incomplete") return { row: { key: publication.key, channel: publication.channel, action: "BLOCKED", detail: scan.detail }, embed, hash };
 	if (scan.state === "ambiguous") return { row: { key: publication.key, channel: publication.channel, action: "BLOCKED", detail: "Multiple potential publication messages were found; inspect history manually" }, embed, hash };
 	if (scan.state === "unique") {
@@ -570,7 +574,7 @@ export async function transferCommunityRoles(options: { confirm: boolean; fetche
 			|| oldMessage.webhook_id || !["",publication.content??""].includes(oldMessage.content??"") || !oldPublicationIdentity || !oldMessage.pinned || !registeredMessageHashes(oldMessage)?.has(entry.contentHash)) {
 			throw new Error("The original pinned #rules message failed identity/marker validation; no changes were made");
 		}
-		const scan = await scanForPublication(client,newChannel.id,inspection.botId,publication,embed);
+		const scan = await scanForPublication(client,config.guildId,newChannel.id,inspection.botId,publication,embed);
 		if (scan.state === "incomplete" || scan.state === "ambiguous") throw new Error("The #roles history scan was incomplete or found ambiguous publication candidates; no changes were made");
 		let newMessage: Message | undefined;
 		if (scan.state === "unique") {
