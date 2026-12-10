@@ -25,15 +25,15 @@ for (const publication of publications) {
 	const labels={rules:"Community Rules",community_roles:"Community Roles",welcome:"Welcome",introductions:"Introductions",project_status:"About RustKore",announcements:"Community Updates"};
 	const embed = {title:publication.title,...(description?{description}:{}),color:0xc67446,...(publication.fields?.length?{fields:publication.fields.map((field)=>({name:resolve(field.name),value:resolve(field.value),inline:false}))}:{}),footer:{text:`RustKore · ${labels[publication.key]}`}};
 	const stableJson = (value) => Array.isArray(value) ? `[${value.map(stableJson).join(",")}]` : value && typeof value === "object" ? `{${Object.entries(value).sort(([a],[b]) => a.localeCompare(b)).map(([key, child]) => `${JSON.stringify(key)}:${stableJson(child)}`).join(",")}}` : JSON.stringify(value);
-	const revision=createHash("sha256").update(stableJson(embed)).digest("hex"),correlation=new URL(`https://discord.com/channels/${config.guildId}/${entry.channelId}`);
-	correlation.searchParams.set("rk_ref","official");correlation.searchParams.set("rk_publication",publication.key);correlation.searchParams.set("rk_revision",revision);
+	const content=resolve(publication.content ?? ""),revision=createHash("sha256").update(stableJson({content,embed})).digest("hex");
+	embed.footer.icon_url=`https://rustkore.dev/brand/correlation/v1/rustkorefill-64.png#rk1.publication.official.${publication.key}.${revision}.${config.guildId}%3A${entry.channelId}.published`;
 	const message = {
 		id: entry.messageId,
 		channel_id: entry.channelId,
 		author: { id: botId, username: "RustKore", bot: true },
-		content: resolve(publication.content ?? ""),
+		content,
 		embeds: [embed],
-		components:[{type:1,components:[{type:2,style:5,label:"Open in Discord",url:correlation.toString()}]}],
+		components:[],
 		pinned: publication.pin,
 	};
 	messages.set(entry.messageId, message);
