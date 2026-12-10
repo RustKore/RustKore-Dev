@@ -2325,8 +2325,9 @@ async function handleFetch(request: Request, env: Env, ctx?: ExecutionContext): 
 		if (url.pathname.startsWith("/admin/") && !await requestAdmission(request, env, "credential-probe")) return json({ error: "Rate limit exceeded; retry after 60 seconds" }, 429, { "retry-after": "60" });
 		if (url.pathname.startsWith("/api/")) {
 			if (!["GET", "POST", "PUT", "PATCH", "DELETE"].includes(request.method)) return json({ error: "Method not allowed" }, 405, { allow: "GET, POST, PUT, PATCH, DELETE" });
+			const internalDiscordComment = url.pathname.startsWith("/api/internal/discord/comments/");
 			const publicApi = new Set(["/api/dashboard", "/api/roadmap", "/api/activity", "/api/contributions", "/api/reservations", "/api/ranking", "/api/tasks"]), isPublic = publicApi.has(url.pathname) || /^\/api\/(tasks|contributors)\/[^/]+$/.test(url.pathname) || url.pathname === "/api/roadmap/features" || (request.method === "GET" && url.pathname.startsWith("/api/architecture/"));
-			if (!await requestAdmission(request, env, isPublic ? "public-api" : "web-session-probe")) return json({ error: "Rate limit exceeded; retry after 60 seconds" }, 429, { "retry-after": "60" });
+			if (!internalDiscordComment && !await requestAdmission(request, env, isPublic ? "public-api" : "web-session-probe")) return json({ error: "Rate limit exceeded; retry after 60 seconds" }, 429, { "retry-after": "60" });
 			if (url.pathname.startsWith("/api/internal/discord/comments/")) {
 				const internalResponse = await discordCommentSyncApi(request, env, (identity, capability, refresh) => authorizeCapability(identity as WebIdentity, capability, env, refresh));
 				if (internalResponse) return internalResponse;
@@ -2444,13 +2445,20 @@ export default {
 			const { results, restCalls, d1Queries } = await processDiscordEventBatch(env.rustkore_db, env, { d1QueriesAlreadyUsed: 2, restCallBudget: 40, d1QueryBudget: 50, wallBudgetMs: 40_000 });
 			usage.restCalls = restCalls; usage.d1Queries = d1Queries;
 			for (const result of results) if (result.processed && result.reason !== "published") console.log(JSON.stringify({ event: "discord.outbox", outcome: result.reason }));
-			const github = await discoverPublicGitHubEvents(env.rustkore_db, env, usage, { restCallBudget: 48, d1QueryBudget: 50, wallDeadline: cronStarted + 55_000 });
+			const github = await discoverPublicGitHubEvents(env.rustkore_db, env, usage, { restCallBudget: 44, d1QueryBudget: 50, wallDeadline: cronStarted + 55_000 });
 			if (github.processed && github.reason !== "polled") console.log(JSON.stringify({ event: "github.discovery", outcome: github.reason }));
 		}
 		if (env.M4_COMMENT_SYNC_ENABLED === "true") {
 			try {
-				const result = await processDiscordCommentBatch(env.rustkore_db, env, (identity, capability, refresh) => authorizeCapability(identity, capability, env, refresh));
-				if (result.processed && result.reason !== "published" && result.reason !== "reconciled") console.log(JSON.stringify({ event: "discord.comment_sync", outcome: result.reason }));
+				const remainingD1 = Math.max(0, 50 - usage.d1Queries);
+				const result = await processDiscordCommentBatch(env.rustkore_db, env, (identity, capability, refresh) => authorizeCapability(identity, capability, env, refresh), {
+					maxRequests: Math.min(4, Math.max(0, 48 - usage.restCalls)),
+					maxItems: Math.min(4, Math.floor(remainingD1 / 12)),
+					wallDeadline: cronStarted + 55_000,
+				});
+				usage.restCalls += result.requests;
+				usage.d1Queries += result.outcomes.length * 12;
+				if (result.processed) console.log(JSON.stringify({ event: "discord.comment_sync", outcomes: result.outcomes, requests: result.requests, estimatedD1Queries: result.outcomes.length * 12 }));
 			} catch (error) {
 				console.error(JSON.stringify({ event: "discord.comment_sync", outcome: isStorageError(error) ? "storage" : "internal" }));
 			}

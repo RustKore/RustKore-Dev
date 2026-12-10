@@ -19,6 +19,8 @@ export function signWorkerRequest(method, pathname, body, secret, nowMs = Date.n
 export class WorkerClient {
 	constructor({ baseUrl, secret, fetcher = fetch, timeoutMs = 5000 }) {
 		this.baseUrl = new URL(baseUrl);
+		if (this.baseUrl.username || this.baseUrl.password || this.baseUrl.search || this.baseUrl.hash || this.baseUrl.pathname !== '/')
+			throw new Error('Worker URL must be an HTTPS origin without embedded credentials or path');
 		if (this.baseUrl.protocol !== 'https:' && !['localhost', '127.0.0.1', '[::1]'].includes(this.baseUrl.hostname))
 			throw new Error('Worker URL must use HTTPS outside localhost');
 		if (!secret || Buffer.byteLength(secret) < 32) throw new Error('DISCORD_SYNC_HMAC_SECRET must contain at least 32 bytes');
@@ -31,10 +33,12 @@ export class WorkerClient {
 		const { bodyText, headers } = signWorkerRequest('POST', pathname, body, this.secret);
 		const response = await this.fetcher(new URL(pathname, this.baseUrl), {
 			method: 'POST',
+			redirect: 'manual',
 			headers,
 			...(body === undefined ? {} : { body: bodyText }),
 			signal: AbortSignal.timeout(this.timeoutMs),
 		});
+		if (response.status >= 300 && response.status < 400) throw new Error('Worker redirects are not followed');
 		const result = await response.json().catch(() => null);
 		if (!response.ok || !result || typeof result.status !== 'string')
 			throw new Error(`Worker request failed with HTTP ${response.status}`);

@@ -235,27 +235,23 @@ export async function architectureApi(request: Request, env: { rustkore_db: D1Da
 			if (d.visibility === "private" && d.author_id !== actor.collaboratorId && !canReview) return response({ error: "Decision not found" }, 404);
 			const body = await request.json<any>(), commentId = randomId(), content = validText(body.body, "body", 4000);
 			const forumId = env.DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID ?? "";
-			if (commentSyncEnabled && d.visibility === "public") {
-				const link = await db.prepare(`SELECT 1 FROM discord_entity_links WHERE entity_type='decision' AND entity_id=? AND destination_key='discussions' AND channel_id=? LIMIT 1`).bind(decisionId, forumId).first();
-				if (!link) return response({ error: "This public discussion has no validated Discord topic yet" }, 409);
-			}
 			const statements = [db.prepare(`INSERT INTO architecture_comments(id,decision_id,author_id,body,visibility) SELECT ?,?,?,?,d.visibility FROM architecture_decisions d WHERE d.id=? AND d.status IN ('draft','discussion') AND d.revision=?
-				AND (?=0 OR d.visibility='private' OR EXISTS(SELECT 1 FROM discord_entity_links l WHERE l.entity_type='decision' AND l.entity_id=d.id AND l.destination_key='discussions' AND l.channel_id=?))
 				AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL)`)
-				.bind(commentId, decisionId, actor.collaboratorId, content, decisionId, d.revision, commentSyncEnabled ? 1 : 0, forumId, actor.sessionHash, actor.collaboratorId)];
+				.bind(commentId, decisionId, actor.collaboratorId, content, decisionId, d.revision, actor.sessionHash, actor.collaboratorId)];
 			if (commentSyncEnabled && d.visibility === "public") {
 				statements.push(db.prepare(`INSERT INTO discord_comment_sync(comment_id,decision_id,guild_id,forum_channel_id,thread_id,author_collaborator_id,origin,ordinal,revision,sync_state,created_at,updated_at)
-					SELECT c.id,c.decision_id,l.guild_id,l.channel_id,l.thread_id,c.author_id,'site',COALESCE((SELECT MAX(s.ordinal)+1 FROM discord_comment_sync s WHERE s.decision_id=c.decision_id),1),1,'pending',c.created_at,unixepoch() FROM architecture_comments c
-					JOIN discord_entity_links l ON l.entity_type='decision' AND l.entity_id=c.decision_id AND l.destination_key='discussions' AND l.channel_id=?
-					JOIN architecture_decisions d ON d.id=c.decision_id WHERE changes()=1 AND c.id=? AND c.visibility='public' AND d.visibility='public' AND d.status='discussion'`)
+					SELECT c.id,c.decision_id,l.guild_id,l.channel_id,l.thread_id,c.author_id,'site',COALESCE((SELECT MAX(s.ordinal)+1 FROM discord_comment_sync s WHERE s.decision_id=c.decision_id),1),1,CASE WHEN l.thread_id IS NULL THEN 'awaiting_topic' ELSE 'pending' END,c.created_at,unixepoch() FROM architecture_comments c
+					LEFT JOIN discord_entity_links l ON l.entity_type='decision' AND l.entity_id=c.decision_id AND l.destination_key='discussions' AND l.channel_id=?
+					JOIN architecture_decisions d ON d.id=c.decision_id WHERE changes()=1 AND c.id=? AND c.visibility='public' AND d.visibility='public'`)
 					.bind(forumId, commentId));
 				statements.push(db.prepare(`INSERT INTO discord_comment_outbox(id,comment_id,decision_id,guild_id,forum_channel_id,thread_id,status,attempts,next_attempt_at,created_at,updated_at)
-					SELECT ?,s.comment_id,s.decision_id,s.guild_id,s.forum_channel_id,s.thread_id,'pending',0,unixepoch(),unixepoch(),unixepoch() FROM discord_comment_sync s WHERE changes()=1 AND s.comment_id=? AND s.origin='site' AND s.sync_state='pending'
+					SELECT ?,s.comment_id,s.decision_id,s.guild_id,s.forum_channel_id,s.thread_id,s.sync_state,0,unixepoch(),unixepoch(),unixepoch() FROM discord_comment_sync s WHERE changes()=1 AND s.comment_id=? AND s.origin='site' AND s.sync_state IN ('pending','awaiting_topic')
 					ON CONFLICT(comment_id) DO NOTHING`).bind(randomId(), commentId));
+				statements.push(db.prepare(`DELETE FROM architecture_comments WHERE id=? AND (NOT EXISTS(SELECT 1 FROM discord_comment_sync WHERE comment_id=?) OR NOT EXISTS(SELECT 1 FROM discord_comment_outbox WHERE comment_id=?))`).bind(commentId, commentId, commentId));
 			}
 			const result = await db.batch(statements);
 			if (result[0]?.meta.changes !== 1) return response({ error: "Decision changed or topic authorization expired while adding the comment" }, 409);
-			if (commentSyncEnabled && d.visibility === "public" && (result[1]?.meta.changes !== 1 || result[2]?.meta.changes !== 1)) return response({ error: "Comment synchronization could not be persisted" }, 503);
+			if (commentSyncEnabled && d.visibility === "public" && (result[1]?.meta.changes !== 1 || result[2]?.meta.changes !== 1 || result[3]?.meta.changes !== 0)) return response({ error: "Comment synchronization could not be persisted" }, 503);
 			return response({ id: commentId, body: content }, 201);
 		}
 		if (action === "approve" && request.method === "POST") {

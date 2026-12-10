@@ -11,6 +11,7 @@ import { WorkerClient } from './worker-client.js';
 const snowflake = /^\d{17,20}$/;
 const MAX_RECONCILE_REQUESTS = 50;
 const MAX_RECONCILE_PAGES_PER_THREAD = 5;
+const ELIGIBLE_MESSAGE_TYPES = new Set([MessageType.Default, MessageType.Reply]);
 const log = (level, event, details = {}) => process.stdout.write(`${JSON.stringify({ at: new Date().toISOString(), level, event, ...details })}\n`);
 const numberEnv = (value, fallback, min, max) => {
 	if (value == null || value === '') return fallback;
@@ -52,6 +53,7 @@ let gateway = null;
 let topicMap = new Map();
 let topicsUpdatedAt = null;
 let pendingSession = new Map();
+let onTopicsChanged = () => {};
 let cpuCheckpoint = process.cpuUsage();
 let cpuCheckpointAt = Date.now();
 
@@ -108,11 +110,11 @@ setInterval(() => {
 function normalizeTopics(value) {
 	const next = new Map();
 	for (const topic of value) {
-		if (!topic || !snowflake.test(topic.guildId ?? '') || !snowflake.test(topic.forumChannelId ?? '') || !snowflake.test(topic.threadId ?? ''))
+		if (!topic || !snowflake.test(topic.guildId ?? '') || !snowflake.test(topic.forumChannelId ?? '') || !snowflake.test(topic.threadId ?? '') || !snowflake.test(topic.syncAfterMessageId ?? ''))
 			throw new Error('Worker supplied an invalid authorized topic');
 		const key = topicKey(topic.guildId, topic.threadId);
 		if (next.has(key)) throw new Error('Worker supplied a duplicate authorized topic');
-		next.set(key, { guildId: topic.guildId, forumChannelId: topic.forumChannelId, threadId: topic.threadId });
+		next.set(key, { guildId: topic.guildId, forumChannelId: topic.forumChannelId, threadId: topic.threadId, syncAfterMessageId: topic.syncAfterMessageId });
 	}
 	return next;
 }
@@ -121,37 +123,35 @@ async function restGet(rest, path, query) {
 	return rest.get(path, { query });
 }
 
-function currentSnowflake(now = Date.now()) {
-	return String((BigInt(now) - 1_420_070_400_000n) << 22n);
-}
-
 async function reconcileAfterResumeFailure({ rest, topics, state }) {
 	metrics.lastReconcileAt = Date.now();
 	metrics.reconcileIncomplete = false;
 	let requests = 0, restored = 0;
 	for (const topic of topics.values()) {
-		let cursor = state.getThreadCursor(topic.threadId);
-		if (!cursor) {
-			if (requests >= MAX_RECONCILE_REQUESTS) { metrics.reconcileIncomplete = true; break; }
-			try {
-				const channel = await restGet(rest, `/channels/${topic.threadId}`);
-				requests++;
-				const latest = channel.last_message_id;
-				state.setThreadBaseline(topic.threadId, snowflake.test(latest ?? '') ? latest : currentSnowflake());
-			} catch {
-				requests++;
-				metrics.reconcileIncomplete = true;
-				log('warn', 'topic_baseline_failed', { threadId: topic.threadId });
-			}
-			cursor = state.getThreadCursor(topic.threadId);
-			if (!cursor) continue;
-		}
+		const cursor = state.setThreadBaseline(topic.threadId, topic.syncAfterMessageId);
 		let pages = 0;
+		let scan = state.getReconciliation(topic.threadId);
+		if (!scan) {
+			if (requests >= MAX_RECONCILE_REQUESTS) { metrics.reconcileIncomplete = true; break; }
+			let latest = null;
+			try {
+				const messages = await restGet(rest, `/channels/${topic.threadId}/messages`, new URLSearchParams({ limit: '1' }));
+				requests++;
+				if (!Array.isArray(messages)) throw new Error('Invalid Discord message page');
+				latest = messages[0]?.id ?? null;
+			} catch {
+				requests++; metrics.reconcileIncomplete = true;
+				log('warn', 'topic_high_water_failed', { threadId: topic.threadId });
+				continue;
+			}
+			if (!latest || BigInt(latest) <= BigInt(cursor)) continue;
+			scan = state.beginReconciliation(topic.threadId, latest, (BigInt(latest) + 1n).toString());
+		}
 		while (pages < MAX_RECONCILE_PAGES_PER_THREAD) {
 			if (requests >= MAX_RECONCILE_REQUESTS) { metrics.reconcileIncomplete = true; break; }
 			let messages;
 			try {
-				messages = await restGet(rest, `/channels/${topic.threadId}/messages`, new URLSearchParams({ after: cursor, limit: '100' }));
+				messages = await restGet(rest, `/channels/${topic.threadId}/messages`, new URLSearchParams({ before: scan.beforeId, limit: '100' }));
 				requests++;
 			} catch {
 				requests++;
@@ -163,15 +163,19 @@ async function reconcileAfterResumeFailure({ rest, topics, state }) {
 				metrics.reconcileIncomplete = true;
 				break;
 			}
+			if (!messages.every((message) => snowflake.test(message.id ?? '') && message.channel_id === topic.threadId)) throw new Error('Discord returned a message outside the requested thread');
 			messages.sort((a, b) => BigInt(a.id) < BigInt(b.id) ? -1 : BigInt(a.id) > BigInt(b.id) ? 1 : 0);
-			if (!messages.length) break;
-		const envelopes = messages.map((message) => eligibleMessage(message, topics, MessageType.Default)).filter(Boolean);
-			restored += state.enqueueReconciledPage(topic.threadId, envelopes, messages.at(-1).id);
-			cursor = messages.at(-1).id;
+			const inRange = messages.filter((message) => BigInt(message.id) > BigInt(cursor) && BigInt(message.id) <= BigInt(scan.highWaterId));
+			const envelopes = inRange.map((message) => eligibleMessage(message, topics, ELIGIBLE_MESSAGE_TYPES)).filter(Boolean);
+			const oldest = messages[0]?.id ?? null;
+			const complete = !oldest || BigInt(oldest) <= BigInt(cursor) || messages.length < 100;
+			const result = state.enqueueReconciledPage(topic.threadId, envelopes, oldest ?? scan.beforeId, scan.highWaterId, complete);
+			restored += result.inserted;
+			if (result.complete) break;
+			scan = state.getReconciliation(topic.threadId);
 			pages++;
-			if (messages.length < 100) break;
 		}
-		if (pages === MAX_RECONCILE_PAGES_PER_THREAD) metrics.reconcileIncomplete = true;
+		if (pages >= MAX_RECONCILE_PAGES_PER_THREAD && state.getReconciliation(topic.threadId)) metrics.reconcileIncomplete = true;
 		if (requests >= MAX_RECONCILE_REQUESTS) { metrics.reconcileIncomplete = true; break; }
 	}
 	metrics.reconciledMessages += restored;
@@ -219,21 +223,26 @@ async function start() {
 
 	const refreshTopics = async () => {
 		try {
-			topicMap = normalizeTopics(await worker.listTopics());
+			const previous = topicMap;
+			const next = normalizeTopics(await worker.listTopics());
+			for (const topic of previous.values()) if (!next.has(topicKey(topic.guildId, topic.threadId))) state.deauthorizeThread(topic.threadId);
+			const added = [...next.values()].filter((topic) => !previous.has(topicKey(topic.guildId, topic.threadId)));
+			topicMap = next;
 			topicsUpdatedAt = Date.now();
+			if (added.length) onTopicsChanged();
 		} catch {
 			log('warn', 'topic_refresh_failed');
 		}
 	};
 	await refreshTopics();
-	setInterval(refreshTopics, 60_000).unref();
+	setInterval(refreshTopics, 5_000).unref();
 
 	client.on(GatewayDispatchEvents.MessageCreate, ({ data }) => {
 		void (async () => {
 			const sessionInfo = pendingSession.get(0);
 			if (!sessionInfo) throw new Error('Gateway has no session checkpoint for the received event');
 			metrics.lastGatewayEventAt = Date.now();
-			const envelope = eligibleMessage(data, topicMap, MessageType.Default);
+			const envelope = eligibleMessage(data, topicMap, ELIGIBLE_MESSAGE_TYPES);
 			if (!envelope) {
 				state.writeSession({ ...sessionInfo, sequence: Math.max(sessionInfo.sequence, pendingSession.get(0)?.sequence ?? 0) });
 				return;
@@ -253,6 +262,7 @@ async function start() {
 		catch (error) { metrics.reconcileIncomplete = true; log('error', 'reconcile_failed', { code: error.message.includes('queue is full') ? 'queue_full' : 'storage' }); }
 		finally { reconciliationRunning = false; }
 	};
+	onTopicsChanged = () => { if (metrics.connectionState === 'ready' || metrics.connectionState === 'resumed') void runReconciliation(); };
 	client.on(GatewayDispatchEvents.Ready, () => {
 		metrics.connectionState = 'ready';
 		log('info', 'gateway_ready', { topics: topicMap.size, resumed: startingWithResume });

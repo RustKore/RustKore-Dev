@@ -13,178 +13,157 @@ export class GatewayState {
 			PRAGMA synchronous=FULL;
 			PRAGMA busy_timeout=5000;
 			CREATE TABLE IF NOT EXISTS gateway_session (
-				shard_id INTEGER PRIMARY KEY,
-				session_id TEXT NOT NULL,
-				sequence INTEGER NOT NULL CHECK(sequence >= 0),
-				resume_url TEXT NOT NULL,
-				shard_count INTEGER NOT NULL CHECK(shard_count > 0),
-				updated_at INTEGER NOT NULL
+				shard_id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, sequence INTEGER NOT NULL CHECK(sequence >= 0),
+				resume_url TEXT NOT NULL, shard_count INTEGER NOT NULL CHECK(shard_count > 0), updated_at INTEGER NOT NULL
 			);
-			CREATE TABLE IF NOT EXISTS gateway_delivery (
-				message_id TEXT PRIMARY KEY CHECK(length(message_id) BETWEEN 17 AND 20 AND message_id NOT GLOB '*[^0-9]*'),
-				thread_id TEXT NOT NULL CHECK(length(thread_id) BETWEEN 17 AND 20 AND thread_id NOT GLOB '*[^0-9]*'),
-				payload_json TEXT,
-				gateway_sequence INTEGER NOT NULL CHECK(gateway_sequence >= 0),
-				status TEXT NOT NULL CHECK(status IN ('pending','expired')) DEFAULT 'pending',
-				attempts INTEGER NOT NULL DEFAULT 0 CHECK(attempts >= 0),
-				next_attempt_at INTEGER NOT NULL,
-				last_error TEXT,
-				created_at INTEGER NOT NULL,
-				updated_at INTEGER NOT NULL
-			);
-			CREATE INDEX IF NOT EXISTS gateway_delivery_due ON gateway_delivery(status,next_attempt_at,created_at,message_id);
 			CREATE TABLE IF NOT EXISTS gateway_thread_cursor (
 				thread_id TEXT PRIMARY KEY CHECK(length(thread_id) BETWEEN 17 AND 20 AND thread_id NOT GLOB '*[^0-9]*'),
 				message_id TEXT NOT NULL CHECK(length(message_id) BETWEEN 17 AND 20 AND message_id NOT GLOB '*[^0-9]*'),
 				updated_at INTEGER NOT NULL
 			);
+			CREATE TABLE IF NOT EXISTS gateway_thread_reconcile (
+				thread_id TEXT PRIMARY KEY CHECK(length(thread_id) BETWEEN 17 AND 20 AND thread_id NOT GLOB '*[^0-9]*'),
+				high_water_id TEXT NOT NULL CHECK(length(high_water_id) BETWEEN 17 AND 20 AND high_water_id NOT GLOB '*[^0-9]*'),
+				before_id TEXT NOT NULL CHECK(length(before_id) BETWEEN 17 AND 20 AND before_id NOT GLOB '*[^0-9]*'),
+				updated_at INTEGER NOT NULL
+			);
 		`);
+		this.#upgradeDeliveryTable();
+	}
+
+	#upgradeDeliveryTable() {
+		const definition = this.db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='gateway_delivery'").get()?.sql ?? '';
+		const columns = this.db.prepare('PRAGMA table_info(gateway_delivery)').all().map((column) => column.name);
+		if (definition.includes("'delivered'") && columns.includes('payload_bytes')) return;
+		if (definition) this.db.exec('ALTER TABLE gateway_delivery RENAME TO gateway_delivery_legacy; DROP INDEX IF EXISTS gateway_delivery_due;');
+		this.db.exec(`
+			CREATE TABLE gateway_delivery (
+				message_id TEXT PRIMARY KEY CHECK(length(message_id) BETWEEN 17 AND 20 AND message_id NOT GLOB '*[^0-9]*'),
+				thread_id TEXT NOT NULL CHECK(length(thread_id) BETWEEN 17 AND 20 AND thread_id NOT GLOB '*[^0-9]*'),
+				payload_json TEXT, payload_bytes INTEGER NOT NULL DEFAULT 0 CHECK(payload_bytes >= 0), gateway_sequence INTEGER NOT NULL CHECK(gateway_sequence >= 0),
+				status TEXT NOT NULL CHECK(status IN ('pending','expired','delivered')) DEFAULT 'pending',
+				attempts INTEGER NOT NULL DEFAULT 0 CHECK(attempts >= 0), next_attempt_at INTEGER NOT NULL,
+				last_error TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+			);
+			CREATE INDEX gateway_delivery_due ON gateway_delivery(status,next_attempt_at,created_at,message_id);
+		`);
+		if (definition) {
+			this.db.exec(`INSERT INTO gateway_delivery(message_id,thread_id,payload_json,payload_bytes,gateway_sequence,status,attempts,next_attempt_at,last_error,created_at,updated_at)
+				SELECT message_id,thread_id,payload_json,length(CAST(payload_json AS BLOB)),gateway_sequence,status,attempts,next_attempt_at,last_error,created_at,updated_at FROM gateway_delivery_legacy;
+				DROP TABLE gateway_delivery_legacy;`);
+		}
 	}
 
 	getSession(shardId) {
-		return this.db.prepare(`SELECT session_id AS sessionId,sequence,resume_url AS resumeURL,shard_count AS shardCount,shard_id AS shardId FROM gateway_session WHERE shard_id=?`).get(shardId) ?? null;
+		return this.db.prepare('SELECT session_id AS sessionId,sequence,resume_url AS resumeURL,shard_count AS shardCount,shard_id AS shardId FROM gateway_session WHERE shard_id=?').get(shardId) ?? null;
 	}
 
 	writeSession(info, now = Date.now()) {
-		if (!info || !Number.isInteger(info.shardId) || !Number.isSafeInteger(info.sequence) || info.sequence < 0 || !info.sessionId || !info.resumeURL || !Number.isInteger(info.shardCount) || info.shardCount < 1)
-			throw new TypeError('Invalid Gateway session checkpoint');
-		this.db.prepare(`INSERT INTO gateway_session(shard_id,session_id,sequence,resume_url,shard_count,updated_at) VALUES(?,?,?,?,?,?)
-			ON CONFLICT(shard_id) DO UPDATE SET session_id=excluded.session_id,sequence=excluded.sequence,resume_url=excluded.resume_url,shard_count=excluded.shard_count,updated_at=excluded.updated_at`)
-			.run(info.shardId, info.sessionId, info.sequence, info.resumeURL, info.shardCount, now);
+		this.#validateSession(info);
+		this.#writeSession(info, now);
 	}
 
-	clearSession(shardId) {
-		this.db.prepare('DELETE FROM gateway_session WHERE shard_id=?').run(shardId);
-	}
+	clearSession(shardId) { this.db.prepare('DELETE FROM gateway_session WHERE shard_id=?').run(shardId); }
 
 	getThreadCursor(threadId) {
-		if (!MAX_SNOWFLAKE.test(threadId)) throw new TypeError('Invalid Discord thread ID');
+		this.#validateId(threadId);
 		return this.db.prepare('SELECT message_id AS messageId FROM gateway_thread_cursor WHERE thread_id=?').get(threadId)?.messageId ?? null;
 	}
 
 	setThreadBaseline(threadId, messageId, now = Date.now()) {
-		if (!MAX_SNOWFLAKE.test(threadId) || !MAX_SNOWFLAKE.test(messageId)) throw new TypeError('Invalid Discord cursor');
-		this.db.prepare(`INSERT INTO gateway_thread_cursor(thread_id,message_id,updated_at) VALUES(?,?,?) ON CONFLICT(thread_id) DO NOTHING`).run(threadId, messageId, now);
+		this.#validateId(threadId); this.#validateId(messageId);
+		this.db.prepare('INSERT INTO gateway_thread_cursor(thread_id,message_id,updated_at) VALUES(?,?,?) ON CONFLICT(thread_id) DO NOTHING').run(threadId, messageId, now);
+		return this.getThreadCursor(threadId);
 	}
 
-	commitIgnoredMessage(threadId, messageId, sessionInfo, now = Date.now()) {
-		this.#validateMessageIds(threadId, messageId, sessionInfo);
+	deauthorizeThread(threadId) {
+		this.#validateId(threadId);
 		return this.#transaction(() => {
-			this.#advanceCursor(threadId, messageId, now);
-			this.#writeSession(sessionInfo, now);
+			const removed = this.db.prepare("DELETE FROM gateway_delivery WHERE thread_id=? AND status='pending'").run(threadId).changes;
+			this.db.prepare('DELETE FROM gateway_thread_reconcile WHERE thread_id=?').run(threadId);
+			this.db.prepare('DELETE FROM gateway_thread_cursor WHERE thread_id=?').run(threadId);
+			return removed;
 		});
 	}
 
+	getReconciliation(threadId) {
+		this.#validateId(threadId);
+		return this.db.prepare('SELECT thread_id AS threadId,high_water_id AS highWaterId,before_id AS beforeId FROM gateway_thread_reconcile WHERE thread_id=?').get(threadId) ?? null;
+	}
+
+	beginReconciliation(threadId, highWaterId, beforeId, now = Date.now()) {
+		this.#validateId(threadId); this.#validateId(highWaterId); this.#validateId(beforeId);
+		this.db.prepare('INSERT INTO gateway_thread_reconcile(thread_id,high_water_id,before_id,updated_at) VALUES(?,?,?,?) ON CONFLICT(thread_id) DO NOTHING')
+			.run(threadId, highWaterId, beforeId, now);
+		return this.getReconciliation(threadId);
+	}
+
+	commitIgnoredMessage(threadId, messageId, sessionInfo, now = Date.now()) {
+		this.#validateId(threadId); this.#validateId(messageId); this.#validateSession(sessionInfo);
+		return this.#transaction(() => this.#writeSession(sessionInfo, now));
+	}
+
 	enqueueMessage(envelope, sessionInfo, now = Date.now()) {
-		this.#validateMessageIds(envelope.threadId, envelope.messageId, sessionInfo);
+		this.#validateEvent(envelope, sessionInfo);
 		const payload = JSON.stringify(envelope);
-		if (Buffer.byteLength(payload, 'utf8') > 16_384) throw new RangeError('Gateway event envelope exceeds the local size limit');
 		return this.#transaction(() => {
-			const existing = this.db.prepare('SELECT 1 FROM gateway_delivery WHERE message_id=?').get(envelope.messageId);
-			if (existing) {
-				this.#writeSession(sessionInfo, now);
-				return false;
-			}
-			const size = this.db.prepare(`SELECT COUNT(*) AS count,COALESCE(SUM(length(payload_json)),0) AS bytes FROM gateway_delivery WHERE status='pending'`).get();
-			if (size.count >= this.maxPendingEvents || size.bytes + Buffer.byteLength(payload, 'utf8') > this.maxPendingBytes)
+			const existing = this.db.prepare('SELECT status FROM gateway_delivery WHERE message_id=?').get(envelope.messageId);
+			if (existing && existing.status !== 'expired') { this.#writeSession(sessionInfo, now); return false; }
+			const size = this.#pendingSize();
+			const bytes = Buffer.byteLength(payload, 'utf8');
+			if ((!existing && size.count >= this.maxPendingEvents) || size.bytes + bytes > this.maxPendingBytes)
 				throw new Error('Gateway durable delivery queue is full; intake is paused');
-			this.db.prepare(`INSERT INTO gateway_delivery(message_id,thread_id,payload_json,gateway_sequence,status,attempts,next_attempt_at,created_at,updated_at) VALUES(?,?,?,?,'pending',0,?,?,?)`)
-				.run(envelope.messageId, envelope.threadId, payload, sessionInfo.sequence, now, now, now);
+			if (existing) {
+				this.db.prepare(`UPDATE gateway_delivery SET payload_json=?,payload_bytes=?,gateway_sequence=?,status='pending',attempts=0,next_attempt_at=?,last_error=NULL,created_at=?,updated_at=? WHERE message_id=? AND status='expired'`)
+					.run(payload, bytes, sessionInfo.sequence, now, now, now, envelope.messageId);
+			} else {
+				this.db.prepare(`INSERT INTO gateway_delivery(message_id,thread_id,payload_json,payload_bytes,gateway_sequence,status,attempts,next_attempt_at,created_at,updated_at) VALUES(?,?,?,?,?,'pending',0,?,?,?)`)
+					.run(envelope.messageId, envelope.threadId, payload, bytes, sessionInfo.sequence, now, now, now);
+			}
 			this.#writeSession(sessionInfo, now);
 			return true;
 		});
 	}
 
-	#validateMessageIds(threadId, messageId, sessionInfo) {
-		if (!MAX_SNOWFLAKE.test(threadId) || !MAX_SNOWFLAKE.test(messageId)) throw new TypeError('Invalid Discord message or thread ID');
-		if (!sessionInfo || !Number.isSafeInteger(sessionInfo.sequence) || sessionInfo.sequence < 0) throw new TypeError('Missing Gateway sequence checkpoint');
+	#validateSession(info) {
+		if (!info || !Number.isInteger(info.shardId) || !Number.isSafeInteger(info.sequence) || info.sequence < 0 || !info.sessionId || !info.resumeURL || !Number.isInteger(info.shardCount) || info.shardCount < 1)
+			throw new TypeError('Invalid Gateway session checkpoint');
+	}
+
+	#validateId(id) { if (typeof id !== 'string' || !MAX_SNOWFLAKE.test(id)) throw new TypeError('Invalid Discord snowflake'); }
+
+	#validateEvent(envelope, sessionInfo) {
+		this.#validateSession(sessionInfo); this.#validateId(envelope.threadId); this.#validateId(envelope.messageId);
+		if (envelope.replyToMessageId) this.#validateId(envelope.replyToMessageId);
+		if (sessionInfo.sequence < 0) throw new TypeError('Invalid Gateway sequence');
 	}
 
 	#writeSession(info, now) {
-		if (!info || !Number.isInteger(info.shardId) || !Number.isSafeInteger(info.sequence) || info.sequence < 0 || !info.sessionId || !info.resumeURL || !Number.isInteger(info.shardCount) || info.shardCount < 1)
-			throw new TypeError('Invalid Gateway session checkpoint');
 		this.db.prepare(`INSERT INTO gateway_session(shard_id,session_id,sequence,resume_url,shard_count,updated_at) VALUES(?,?,?,?,?,?)
 			ON CONFLICT(shard_id) DO UPDATE SET session_id=excluded.session_id,sequence=excluded.sequence,resume_url=excluded.resume_url,shard_count=excluded.shard_count,updated_at=excluded.updated_at`)
 			.run(info.shardId, info.sessionId, info.sequence, info.resumeURL, info.shardCount, now);
 	}
 
-	#advanceCursor(threadId, messageId, now) {
-		const current = this.db.prepare('SELECT message_id AS messageId FROM gateway_thread_cursor WHERE thread_id=?').get(threadId)?.messageId;
-		if (!current || BigInt(messageId) > BigInt(current)) {
-			this.db.prepare(`INSERT INTO gateway_thread_cursor(thread_id,message_id,updated_at) VALUES(?,?,?) ON CONFLICT(thread_id) DO UPDATE SET message_id=excluded.message_id,updated_at=excluded.updated_at`).run(threadId, messageId, now);
-		}
-	}
-
 	#transaction(operation) {
 		this.db.exec('BEGIN IMMEDIATE');
-		try {
-			const result = operation();
-			this.db.exec('COMMIT');
-			return result;
-		} catch (error) {
-			this.db.exec('ROLLBACK');
-			throw error;
-		}
+		try { const result = operation(); this.db.exec('COMMIT'); return result; }
+		catch (error) { this.db.exec('ROLLBACK'); throw error; }
+	}
+
+	#pendingSize() {
+		return this.db.prepare("SELECT COUNT(*) AS count,COALESCE(SUM(payload_bytes),0) AS bytes FROM gateway_delivery WHERE status='pending'").get();
 	}
 
 	nextDelivery(now = Date.now()) {
-		return this.db.prepare(`SELECT message_id AS messageId,thread_id AS threadId,payload_json AS payload,attempts,created_at AS createdAt FROM gateway_delivery
-			WHERE status='pending' AND next_attempt_at<=? ORDER BY created_at,message_id LIMIT 1`).get(now) ?? null;
+		return this.db.prepare(`SELECT current.message_id AS messageId,current.thread_id AS threadId,current.payload_json AS payload,current.attempts,current.created_at AS createdAt
+			FROM gateway_delivery current WHERE current.status='pending' AND current.next_attempt_at<=?
+			AND NOT EXISTS(SELECT 1 FROM gateway_delivery older WHERE older.thread_id=current.thread_id AND older.status='pending' AND CAST(older.message_id AS INTEGER)<CAST(current.message_id AS INTEGER))
+			ORDER BY current.created_at,current.message_id LIMIT 1`).get(now) ?? null;
 	}
 
 	ackDelivery(messageId, now = Date.now()) {
-		return this.#transaction(() => {
-			const row = this.db.prepare('SELECT thread_id AS threadId FROM gateway_delivery WHERE message_id=? AND status=\'pending\'').get(messageId);
-			if (!row) return false;
-			this.db.prepare('DELETE FROM gateway_delivery WHERE message_id=?').run(messageId);
-			this.#advanceCursor(row.threadId, messageId, now);
-			return true;
-		});
-	}
-
-	enqueueReconciledMessage(envelope, now = Date.now()) {
-		this.#validateMessageIds(envelope.threadId, envelope.messageId, { sequence: 0 });
-		const payload = JSON.stringify(envelope);
-		if (Buffer.byteLength(payload, 'utf8') > 16_384) throw new RangeError('Gateway recovery envelope exceeds the local size limit');
-		const tx = this.#transaction(() => {
-			if (this.db.prepare('SELECT 1 FROM gateway_delivery WHERE message_id=?').get(envelope.messageId)) return false;
-			const size = this.db.prepare(`SELECT COUNT(*) AS count,COALESCE(SUM(length(payload_json)),0) AS bytes FROM gateway_delivery WHERE status='pending'`).get();
-			if (size.count >= this.maxPendingEvents || size.bytes + Buffer.byteLength(payload, 'utf8') > this.maxPendingBytes)
-				throw new Error('Gateway durable delivery queue is full; intake is paused');
-			this.db.prepare(`INSERT INTO gateway_delivery(message_id,thread_id,payload_json,gateway_sequence,status,attempts,next_attempt_at,created_at,updated_at) VALUES(?,?,?,0,'pending',0,?,?,?)`)
-				.run(envelope.messageId, envelope.threadId, payload, now, now, now);
-			return true;
-		});
-		return tx();
-	}
-
-	enqueueReconciledPage(threadId, envelopes, lastMessageId, now = Date.now()) {
-		if (!MAX_SNOWFLAKE.test(threadId) || !MAX_SNOWFLAKE.test(lastMessageId)) throw new TypeError('Invalid REST recovery cursor');
-		const payloads = envelopes.map((envelope) => {
-			this.#validateMessageIds(envelope.threadId, envelope.messageId, { sequence: 0 });
-			if (envelope.threadId !== threadId) throw new TypeError('REST recovery page crosses thread boundaries');
-			const payload = JSON.stringify(envelope);
-			if (Buffer.byteLength(payload, 'utf8') > 16_384) throw new RangeError('Gateway recovery envelope exceeds the local size limit');
-			return { envelope, payload };
-		});
-		return this.#transaction(() => {
-			const size = this.db.prepare(`SELECT COUNT(*) AS count,COALESCE(SUM(length(payload_json)),0) AS bytes FROM gateway_delivery WHERE status='pending'`).get();
-			let addedBytes = 0, addedCount = 0;
-			for (const { envelope, payload } of payloads) {
-				if (this.db.prepare('SELECT 1 FROM gateway_delivery WHERE message_id=?').get(envelope.messageId)) continue;
-				addedBytes += Buffer.byteLength(payload, 'utf8');
-				addedCount++;
-			}
-			if (size.count + addedCount > this.maxPendingEvents || size.bytes + addedBytes > this.maxPendingBytes)
-				throw new Error('Gateway durable delivery queue is full; intake is paused');
-			for (const { envelope, payload } of payloads) {
-				if (this.db.prepare('SELECT 1 FROM gateway_delivery WHERE message_id=?').get(envelope.messageId)) continue;
-				this.db.prepare(`INSERT INTO gateway_delivery(message_id,thread_id,payload_json,gateway_sequence,status,attempts,next_attempt_at,created_at,updated_at) VALUES(?,?,?,0,'pending',0,?,?,?)`)
-					.run(envelope.messageId, threadId, payload, now, now, now);
-			}
-			this.#advanceCursor(threadId, lastMessageId, now);
-			return addedCount;
-		});
+		this.#validateId(messageId);
+		return this.#transaction(() => this.db.prepare(`UPDATE gateway_delivery SET payload_json=NULL,payload_bytes=0,status='delivered',last_error=NULL,updated_at=? WHERE message_id=? AND status='pending'`).run(now, messageId).changes === 1);
 	}
 
 	retryDelivery(messageId, attempts, error, now = Date.now()) {
@@ -193,19 +172,85 @@ export class GatewayState {
 			.run(now + delay, String(error).slice(0, 120), now, messageId);
 	}
 
+	/** Persist an entire REST page and its pagination checkpoint atomically. */
+	enqueueReconciledPage(threadId, envelopes, nextBeforeId, highWaterId, complete, now = Date.now()) {
+		this.#validateId(threadId); this.#validateId(nextBeforeId); this.#validateId(highWaterId);
+		const payloads = envelopes.map((envelope) => {
+			this.#validateId(envelope.threadId); this.#validateId(envelope.messageId);
+			if (envelope.replyToMessageId) this.#validateId(envelope.replyToMessageId);
+			if (envelope.threadId !== threadId) throw new TypeError('REST recovery page crosses thread boundaries');
+			const payload = JSON.stringify(envelope);
+			if (Buffer.byteLength(payload, 'utf8') > 16_384) throw new RangeError('Gateway recovery envelope exceeds the local size limit');
+			return { envelope, payload, bytes: Buffer.byteLength(payload, 'utf8') };
+		});
+		return this.#transaction(() => {
+			const scan = this.db.prepare('SELECT high_water_id AS highWaterId FROM gateway_thread_reconcile WHERE thread_id=?').get(threadId);
+			if (!scan || scan.highWaterId !== highWaterId) throw new Error('REST reconciliation checkpoint changed');
+			const size = this.#pendingSize();
+			let addedBytes = 0, addedCount = 0;
+			for (const { envelope, bytes } of payloads) {
+				const row = this.db.prepare('SELECT status FROM gateway_delivery WHERE message_id=?').get(envelope.messageId);
+				if (!row || row.status === 'expired') { addedBytes += bytes; addedCount++; }
+			}
+			if (size.count + addedCount > this.maxPendingEvents || size.bytes + addedBytes > this.maxPendingBytes)
+				throw new Error('Gateway durable delivery queue is full; intake is paused');
+			for (const { envelope, payload } of payloads) {
+				const row = this.db.prepare('SELECT status FROM gateway_delivery WHERE message_id=?').get(envelope.messageId);
+				if (row?.status === 'pending' || row?.status === 'delivered') continue;
+				if (row?.status === 'expired') {
+					this.db.prepare(`UPDATE gateway_delivery SET thread_id=?,payload_json=?,payload_bytes=?,status='pending',attempts=0,next_attempt_at=?,last_error=NULL,updated_at=? WHERE message_id=? AND status='expired'`)
+						.run(threadId, payload, Buffer.byteLength(payload, 'utf8'), now, now, envelope.messageId);
+				} else {
+					this.db.prepare(`INSERT INTO gateway_delivery(message_id,thread_id,payload_json,payload_bytes,gateway_sequence,status,attempts,next_attempt_at,created_at,updated_at) VALUES(?,?,?,?,0,'pending',0,?,?,?)`)
+						.run(envelope.messageId, threadId, payload, Buffer.byteLength(payload, 'utf8'), now, now, now);
+				}
+			}
+			if (complete) {
+				const earliestExpired = this.db.prepare(`SELECT message_id AS messageId FROM gateway_delivery WHERE thread_id=? AND status='expired' AND CAST(message_id AS INTEGER)<=CAST(? AS INTEGER) ORDER BY CAST(message_id AS INTEGER) LIMIT 1`).get(threadId, highWaterId);
+				if (earliestExpired) {
+					this.#retreatCursor(threadId, previousSnowflake(earliestExpired.messageId), now);
+					this.db.prepare('DELETE FROM gateway_thread_reconcile WHERE thread_id=?').run(threadId);
+					return { inserted: addedCount, complete: false, expired: true };
+				}
+				this.db.prepare(`UPDATE gateway_thread_cursor SET message_id=CASE WHEN CAST(message_id AS INTEGER)<CAST(? AS INTEGER) THEN ? ELSE message_id END,updated_at=? WHERE thread_id=?`)
+					.run(highWaterId, highWaterId, now, threadId);
+				this.db.prepare('DELETE FROM gateway_thread_reconcile WHERE thread_id=?').run(threadId);
+				this.db.prepare(`DELETE FROM gateway_delivery WHERE thread_id=? AND status='delivered' AND CAST(message_id AS INTEGER)<=CAST(? AS INTEGER)`).run(threadId, highWaterId);
+			} else {
+				this.db.prepare('UPDATE gateway_thread_reconcile SET before_id=?,updated_at=? WHERE thread_id=?').run(nextBeforeId, now, threadId);
+			}
+			return { inserted: addedCount, complete, expired: false };
+		});
+	}
+
+	#retreatCursor(threadId, candidate, now) {
+		const cursor = this.db.prepare('SELECT message_id AS messageId FROM gateway_thread_cursor WHERE thread_id=?').get(threadId)?.messageId;
+		if (cursor && BigInt(candidate) < BigInt(cursor)) this.db.prepare('UPDATE gateway_thread_cursor SET message_id=?,updated_at=? WHERE thread_id=?').run(candidate, now, threadId);
+	}
+
 	expireOldPayloads(now = Date.now()) {
 		const cutoff = now - this.retentionHours * 60 * 60 * 1000;
-		return this.db.prepare(`UPDATE gateway_delivery SET payload_json=NULL,status='expired',last_error='retention_expired',updated_at=? WHERE status='pending' AND created_at<?`).run(now, cutoff).changes;
+		return this.#transaction(() => {
+			const expired = this.db.prepare(`SELECT thread_id AS threadId,message_id AS messageId FROM gateway_delivery WHERE status='pending' AND created_at<? ORDER BY thread_id,CAST(message_id AS INTEGER)`).all(cutoff);
+			this.db.prepare(`UPDATE gateway_delivery SET payload_json=NULL,payload_bytes=0,status='expired',last_error='retention_expired',updated_at=? WHERE status='pending' AND created_at<?`).run(now, cutoff);
+			for (const row of expired) {
+				this.#retreatCursor(row.threadId, previousSnowflake(row.messageId), now);
+				this.db.prepare('DELETE FROM gateway_thread_reconcile WHERE thread_id=?').run(row.threadId);
+			}
+			return expired.length;
+		});
 	}
 
 	stats(now = Date.now()) {
-		const counts = this.db.prepare(`SELECT COUNT(*) AS pending,COALESCE(SUM(length(payload_json)),0) AS pendingBytes,
+		const counts = this.db.prepare(`SELECT SUM(CASE WHEN status='pending' THEN 1 ELSE 0 END) AS pending,
+			COALESCE(SUM(CASE WHEN status='pending' THEN length(payload_json) ELSE 0 END),0) AS pendingBytes,
 			SUM(CASE WHEN status='expired' THEN 1 ELSE 0 END) AS expired,MAX(updated_at) AS lastDeliveryAt FROM gateway_delivery`).get();
 		const session = this.db.prepare('SELECT sequence,updated_at AS sessionUpdatedAt FROM gateway_session WHERE shard_id=0').get() ?? null;
-		return { pending: counts.pending, pendingBytes: counts.pendingBytes, expired: counts.expired ?? 0, lastDeliveryAt: counts.lastDeliveryAt ?? null, session };
+		const reconciliations = this.db.prepare('SELECT COUNT(*) AS active FROM gateway_thread_reconcile').get().active;
+		return { pending: counts.pending ?? 0, pendingBytes: counts.pendingBytes, expired: counts.expired ?? 0, lastDeliveryAt: counts.lastDeliveryAt ?? null, session, reconciliations, now };
 	}
 
-	close() {
-		this.db.close();
-	}
+	close() { this.db.close(); }
 }
+
+function previousSnowflake(value) { return (BigInt(value) > 0n ? BigInt(value) - 1n : 0n).toString(); }

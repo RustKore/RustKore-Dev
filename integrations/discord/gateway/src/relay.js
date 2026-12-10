@@ -4,9 +4,9 @@ export function topicKey(guildId, threadId) {
 	return `${guildId}:${threadId}`;
 }
 
-export function eligibleMessage(data, topics, defaultMessageType = 0) {
-	if (!data || data.type !== defaultMessageType || !MESSAGE_ID.test(data.id ?? '') || !MESSAGE_ID.test(data.channel_id ?? '')) return null;
-	if (!data.author || data.author.bot !== false || data.webhook_id) return null;
+export function eligibleMessage(data, topics, messageTypes = new Set([0, 19])) {
+	if (!data || !messageTypes.has(data.type) || !MESSAGE_ID.test(data.id ?? '') || !MESSAGE_ID.test(data.channel_id ?? '')) return null;
+	if (!data.author || data.author.bot === true || data.author.system === true || data.webhook_id || !MESSAGE_ID.test(data.author.id ?? '')) return null;
 	// REST message history omits guild_id; bind recovery by the unique thread ID
 	// in the Worker supplied guild/forum/thread allowlist before forwarding.
 	const topic = data.guild_id
@@ -14,13 +14,15 @@ export function eligibleMessage(data, topics, defaultMessageType = 0) {
 		: [...topics.values()].find((candidate) => candidate.threadId === data.channel_id);
 	if (!topic || !MESSAGE_ID.test(topic.guildId) || !MESSAGE_ID.test(topic.forumChannelId) || topic.threadId !== data.channel_id || (data.guild_id && topic.guildId !== data.guild_id)) return null;
 	const content = typeof data.content === 'string' ? data.content.trim() : '';
-	if (!content || content.length > 4000 || (data.attachments?.length ?? 0) > 0 || (data.embeds?.length ?? 0) > 0 || (data.sticker_items?.length ?? 0) > 0 || data.poll) return null;
+	if (!content || content.length > 4000 || (data.attachments?.length ?? 0) > 0 || (data.sticker_items?.length ?? 0) > 0 || data.poll) return null;
+	const replyToMessageId = MESSAGE_ID.test(data.message_reference?.message_id ?? '') ? data.message_reference.message_id : null;
 	return {
 		messageId: data.id,
 		guildId: topic.guildId,
 		forumChannelId: topic.forumChannelId,
 		threadId: data.channel_id,
 		authorDiscordId: data.author.id,
+		replyToMessageId,
 		content,
 		createdAt: data.timestamp,
 		kind: 'message_create',
