@@ -174,6 +174,32 @@ test('REST scan pages are persisted with the cursor atomically and resume after 
 	state.close();
 }));
 
+test('reconciliation pages fit the remaining queue and resume after it drains', () => withState((path) => {
+	const state = new GatewayState(path, { maxPendingEvents: 10, maxPendingBytes: 1024 * 1024 });
+	const firstId = 50000000000000001n, highWaterId = (firstId + 10n).toString(), baseline = (firstId - 1n).toString();
+	const events = Array.from({ length: 11 }, (_, index) => eligibleMessage(message({ id: (firstId + BigInt(index)).toString() }), topics));
+	state.setThreadBaseline(ids.thread, baseline, 1);
+	state.beginReconciliation(ids.thread, highWaterId, (BigInt(highWaterId) + 1n).toString(), 2);
+	const firstPageLimit = state.reconciliationPageLimit();
+	assert.equal(firstPageLimit, 10);
+	const firstPage = events.slice(1);
+	const oldestFirstPageId = firstPage[0].messageId;
+	assert.deepEqual(state.enqueueReconciledPage(ids.thread, firstPage, oldestFirstPageId, highWaterId, false, 3), { inserted: 10, complete: false, expired: false });
+	assert.equal(state.getReconciliation(ids.thread).beforeId, oldestFirstPageId);
+	assert.equal(state.reconciliationPageLimit(), 0, 'a full queue does not request a page it cannot persist');
+	let due;
+	while ((due = state.nextDelivery(3))) state.ackDelivery(due.messageId, 4);
+	assert.equal(state.reconciliationPageLimit(), 10);
+	assert.deepEqual(state.enqueueReconciledPage(ids.thread, [events[0]], baseline, highWaterId, true, 5), { inserted: 1, complete: true, expired: false });
+	assert.equal(state.getThreadCursor(ids.thread), highWaterId);
+	assert.equal(state.getReconciliation(ids.thread), null);
+	assert.equal(state.nextDelivery(5).messageId, firstId.toString());
+	const byteLimited = new GatewayState(`${path}.bytes`, { maxPendingEvents: 100, maxPendingBytes: 32_767 });
+	assert.equal(byteLimited.reconciliationPageLimit(), 1, 'the byte budget bounds REST page size too');
+	byteLimited.close();
+	state.close();
+}));
+
 test('an expired pending payload retreats the safe cursor and forces reconciliation instead of loss', () => withState((path) => {
 	const state = new GatewayState(path, { retentionHours: 1 });
 	const high = '42345678901234567';

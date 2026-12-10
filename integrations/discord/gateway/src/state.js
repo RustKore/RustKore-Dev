@@ -1,6 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 
 const MAX_SNOWFLAKE = /^\d{17,20}$/;
+const MAX_RECOVERY_ENVELOPE_BYTES = 16_384;
 
 export class GatewayState {
 	constructor(path, limits = {}) {
@@ -192,6 +193,13 @@ export class GatewayState {
 
 	#pendingSize() {
 		return this.db.prepare("SELECT COUNT(*) AS count,COALESCE(SUM(payload_bytes),0) AS bytes FROM gateway_delivery WHERE status='pending'").get();
+	}
+
+	reconciliationPageLimit() {
+		const pending = this.#pendingSize();
+		const availableEvents = Math.max(0, this.maxPendingEvents - pending.count);
+		const availableBytes = Math.max(0, this.maxPendingBytes - pending.bytes);
+		return Math.min(availableEvents, Math.floor(availableBytes / MAX_RECOVERY_ENVELOPE_BYTES));
 	}
 
 	nextDelivery(now = Date.now()) {

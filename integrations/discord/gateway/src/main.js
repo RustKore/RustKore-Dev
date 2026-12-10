@@ -159,9 +159,11 @@ async function reconcileAfterResumeFailure({ rest, topics, state }) {
 		}
 		while (pages < MAX_RECONCILE_PAGES_PER_THREAD) {
 			if (requests >= MAX_RECONCILE_REQUESTS) { metrics.reconcileIncomplete = true; break; }
+			const pageLimit = Math.min(100, state.reconciliationPageLimit());
+			if (pageLimit < 1) { metrics.reconcileIncomplete = true; break; }
 			let messages;
 			try {
-				messages = await restGet(rest, `/channels/${topic.threadId}/messages`, new URLSearchParams({ before: scan.beforeId, limit: '100' }));
+				messages = await restGet(rest, `/channels/${topic.threadId}/messages`, new URLSearchParams({ before: scan.beforeId, limit: String(pageLimit) }));
 				requests++;
 			} catch {
 				requests++;
@@ -178,7 +180,7 @@ async function reconcileAfterResumeFailure({ rest, topics, state }) {
 			const inRange = messages.filter((message) => BigInt(message.id) > BigInt(cursor) && BigInt(message.id) <= BigInt(scan.highWaterId));
 			const envelopes = inRange.map((message) => eligibleMessage(message, topics, ELIGIBLE_MESSAGE_TYPES)).filter(Boolean);
 			const oldest = messages[0]?.id ?? null;
-			const complete = !oldest || BigInt(oldest) <= BigInt(cursor) || messages.length < 100;
+			const complete = !oldest || BigInt(oldest) <= BigInt(cursor) || messages.length < pageLimit;
 			const result = state.enqueueReconciledPage(topic.threadId, envelopes, oldest ?? scan.beforeId, scan.highWaterId, complete);
 			restored += result.inserted;
 			if (result.complete) break;
