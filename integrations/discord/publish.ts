@@ -4,6 +4,7 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { DiscordApiError, DiscordClient, DiscordRequestUncertainError } from "./client.ts";
+import { correlationIconUrl, readEmbedCorrelation } from "./correlation.ts";
 import channelConfigFile from "./channels.json" with { type: "json" };
 import rules from "./content/rules.json" with { type: "json" };
 import communityRoles from "./content/community-roles.json" with { type: "json" };
@@ -18,7 +19,7 @@ export type Publication = {
 };
 type ChannelDefinition = { id: string; idEnv?: string; type: number };
 type ChannelConfig = { guildId: string; applicationIdEnv: string; channels: Record<string, ChannelDefinition> };
-type Embed = { title: string; description?: string; color: number; fields?: Field[]; footer: { text: string } };
+type Embed = { title: string; description?: string; color: number; fields?: Field[]; footer: { text: string; icon_url?: string } };
 type Message = { id: string; channel_id: string; author: { id: string; bot?: boolean }; webhook_id?: string; content?: string; embeds?: Array<Record<string, unknown>>; components?: Array<{ components?: Array<{ type?: number; style?: number; url?: string }> }>; pinned: boolean };
 type RegistryEntry = { key: string; guildId: string; channelId: string; messageId: string; botId: string; contentHash: string; marker: string; status: "published" | "pending" };
 type Registry = { version: 1; entries: Record<string, RegistryEntry> };
@@ -50,35 +51,30 @@ function friendlyFooter(key: string): string {
 	return `RustKore · ${labels[key] ?? "Community"}`;
 }
 
-export function renderEmbed(publication: Publication, channels: Record<string, ChannelDefinition> = {}): Embed {
+export function renderEmbed(publication: Publication, channels: Record<string, ChannelDefinition> = {}, channelId?: string, guildId = "1578496950393639105"): Embed {
 	const resolveChannelLinks = (value: string) => value.replace(/\{\{channel:([a-z-]+)\}\}/g, (_match, name: string) => {
 		const id = channels[name]?.id;
 		return id ? `<#${id}>` : `#${name}`;
 	});
 	const description = [publication.description, publication.closing].filter(Boolean).map(resolveChannelLinks).join("\n\n");
-	return {
+	const embed: Embed = {
 		title: publication.title,
 		...(description ? { description } : {}),
 		color: BRAND_COLOR,
 		...(publication.fields?.length ? { fields: publication.fields.map((field) => ({ ...field, name: resolveChannelLinks(field.name), value: resolveChannelLinks(field.value) })) } : {}),
 		footer: { text: friendlyFooter(publication.key) },
 	};
-}
-
-function publicationCorrelationUrl(config: ChannelConfig, publication: Publication, channelId: string, revision: string): string {
-	if (!/^\d{17,20}$/.test(config.guildId) || !/^\d{17,20}$/.test(channelId) || !/^[a-f0-9]{64}$/.test(revision)) throw new Error("Publication correlation identity is invalid");
-	const url=new URL(`https://discord.com/channels/${config.guildId}/${channelId}`);
-	url.searchParams.set("rk_ref","official"); url.searchParams.set("rk_publication",publication.key); url.searchParams.set("rk_revision",revision);
-	if(url.toString().length>512)throw new Error("Publication correlation URL exceeds the Discord Link Button limit");
-	return url.toString();
-}
-
-function publicationComponents(config: ChannelConfig, publication: Publication, channelId: string, embed: Embed) {
-	const revision=publicationContentHash(publication.content ?? "",embed), url=publicationCorrelationUrl(config,publication,channelId,revision);
-	return [{type:1,components:[{type:2,style:5,label:"Open in Discord",url}]}];
+	if (channelId) embed.footer.icon_url = correlationIconUrl({ kind: "publication", entityType: "official", entityId: publication.key, revision: publicationContentHash(publication.content ?? "", embed), sourceId: `${guildId}:${channelId}`, event: "published" });
+	return embed;
 }
 
 function publicationCorrelation(message: Message): { key: string; revision: string; guildId: string; channelId: string } | null {
+	const icon = readEmbedCorrelation(message.embeds as Array<{ footer?: { icon_url?: unknown } }> | undefined);
+	if (icon.state === "valid") {
+		const [guildId,channelId,extra]=icon.value.sourceId.split(":");
+		return icon.value.kind === "publication" && icon.value.entityType === "official" && icon.value.event === "published" && extra === undefined && /^\d{17,20}$/.test(guildId??"") && /^\d{17,20}$/.test(channelId??"") ? { key: icon.value.entityId, revision: icon.value.revision, guildId, channelId } : null;
+	}
+	if (icon.state === "invalid") return null;
 	const buttons=(message.components??[]).flatMap((row)=>row.components??[]).filter((component)=>component.type===2&&component.style===5&&typeof component.url==="string");
 	if(buttons.length!==1)return null;
 	try{
@@ -106,9 +102,7 @@ export function validateContent(publications: Publication[], config: ChannelConf
 		if (seen.has(publication.key)) problems.push(`${publication.key}: duplicate publication key`);
 		seen.add(publication.key);
 		if (!config.channels[publication.channel]) problems.push(`${publication.key}: destination is not allowlisted`);
-		const embed = renderEmbed(publication, config.channels);
-		try { publicationComponents(config,publication,config.channels[publication.channel]?.id ?? "",embed); }
-		catch (error) { problems.push(`${publication.key}: ${error instanceof Error ? error.message : "invalid correlation URL"}`); }
+		const embed = renderEmbed(publication, config.channels, config.channels[publication.channel]?.id, config.guildId);
 		const description = embed.description ?? "";
 		if ((publication.content?.length ?? 0) > 2000) problems.push(`${publication.key}: message content exceeds 2000 characters`);
 		if (!publication.title.trim() || publication.title.length > 256) problems.push(`${publication.key}: title must contain 1–256 characters`);
@@ -215,7 +209,20 @@ async function inspectEnvironment(client: DiscordClient, config: ChannelConfig, 
 }
 
 export function publicationContentHash(content: string, embed: Embed): string {
-	return createHash("sha256").update(stableJson({ content, embed: projectEmbed(embed) })).digest("hex");
+	const projected = projectEmbed(embed) as Record<string, unknown>;
+	const footer = projected.footer as Record<string, unknown> | undefined;
+	if (footer?.icon_url) {
+		const normalizedFooter = { ...footer };
+		delete normalizedFooter.icon_url;
+		projected.footer = normalizedFooter;
+	}
+	return createHash("sha256").update(stableJson({ content, embed: projected })).digest("hex");
+}
+
+function publicationBodyFingerprint(content: string, embed: Embed): string {
+	const projected = projectEmbed(embed) as Record<string, unknown>;
+	delete projected.footer;
+	return createHash("sha256").update(stableJson({ content, embed: projected })).digest("hex");
 }
 
 const RESPONSE_ONLY_EMBED_KEYS = new Set(["type", "proxy_url", "proxy_icon_url", "height", "width", "content_scan_version"]);
@@ -278,9 +285,10 @@ function assessMessage(message: Message, expectedId: string, expectedChannelId: 
 	if (message.channel_id !== expectedChannelId) return { ok: false, issue: "channel_id", detail: "Message is in a different channel than the configured destination" };
 	if (message.webhook_id) return { ok: false, issue: "webhook", detail: "Message was authored by a webhook" };
 	if (message.author?.id !== botId) return { ok: false, issue: "author", detail: "Message was authored by a different user or bot" };
-	const footer=markerFromMessage(message),legacy=footer===markerFor(publication.key);
+	const footer=markerFromMessage(message),icon=readEmbedCorrelation(message.embeds as Array<{footer?:{icon_url?:unknown}}>|undefined),legacy=icon.state==="absent"&&footer===markerFor(publication.key);
 	const correlation=publicationCorrelation(message);
 	const correlated=correlation?.key===publication.key&&correlation.guildId===config.guildId&&correlation.channelId===expectedChannelId&&correlationRevisionMatches(correlation,message);
+	if (icon.state === "invalid" || icon.state === "valid" && !correlated) return { ok: false, issue: "marker", detail: "Discord footer correlation is invalid or conflicts with this publication" };
 	if (!legacy && footer!==friendlyFooter(publication.key) && !correlated) return { ok: false, issue: "marker", detail: `Institutional marker does not match ${publication.key}` };
 	if (footer===friendlyFooter(publication.key) && !correlated) return { ok: false, issue: "marker", detail: `Institutional correlation does not match ${publication.key}` };
 	if (checkPin && !publication.pin && message.pinned) return { ok: false, issue: "pin", detail: "Message is pinned but this publication is configured not to pin; unpin manually if desired" };
@@ -298,31 +306,75 @@ async function getMessage(client: DiscordClient, channelId: string, messageId: s
 	catch (error) { if (error instanceof DiscordApiError && error.status === 404) return null; throw error; }
 }
 
-async function scanForPublication(client: DiscordClient, config: ChannelConfig, channelId: string, publication: Publication): Promise<{ messages: Message[]; complete: boolean }> {
-	const matches: Message[] = [];
+type PublicationHistoryScan =
+	| { state: "incomplete"; candidates: Message[]; detail: string }
+	| { state: "absent"; candidates: [] }
+	| { state: "unique"; candidates: [Message] }
+	| { state: "ambiguous"; candidates: Message[] };
+
+function publicationHistoryCandidate(message: Message, botId: string, guildId: string, channelId: string, publication: Publication, expectedEmbed: Embed): boolean {
+	if (message.channel_id !== channelId) return false;
+	const footer = markerFromMessage(message);
+	if (footer === markerFor(publication.key) || footer === friendlyFooter(publication.key)) return true;
+	const icon = readEmbedCorrelation(message.embeds as Array<{ footer?: { icon_url?: unknown } }> | undefined);
+	if (icon.state === "valid" && icon.value.entityId === publication.key) return true;
+	if (icon.state === "absent") {
+		const legacy = publicationCorrelation(message);
+		if (legacy?.key === publication.key && legacy.guildId === guildId && legacy.channelId === channelId) return true;
+	}
+	if (icon.state === "invalid" && message.embeds?.some((embed) => {
+		const raw = (embed.footer as { icon_url?: unknown } | undefined)?.icon_url;
+		if (typeof raw !== "string") return false;
+		try {
+			const url = new URL(raw);
+			if (url.origin !== "https://rustkore.dev" || url.pathname !== "/brand/correlation/v1/rustkorefill-64.png") return false;
+			const [version, , , rawEntity] = url.hash.slice(1).split(".");
+			return version === "rk1" && decodeURIComponent(rawEntity ?? "") === publication.key;
+		} catch { return false; }
+	})) return true;
+	// A matching bot-authored payload is a recovery candidate even when its footer is damaged.
+	// Ignore footer metadata only for candidate discovery; final adoption still checks the full content and correlation.
+	return message.author?.id === botId && !message.webhook_id && message.content === (publication.content ?? "")
+		&& message.embeds?.length === 1 && publicationBodyFingerprint(message.content ?? "", message.embeds[0] as Embed) === publicationBodyFingerprint(publication.content ?? "", expectedEmbed);
+}
+
+function classifyPublicationHistory(candidates: Message[], complete: boolean, detail: string): PublicationHistoryScan {
+	if (!complete) return { state: "incomplete", candidates, detail };
+	if (candidates.length === 0) return { state: "absent", candidates: [] };
+	if (candidates.length === 1) return { state: "unique", candidates: [candidates[0]] };
+	return { state: "ambiguous", candidates };
+}
+
+async function scanForPublication(client: DiscordClient, guildId: string, channelId: string, botId: string, publication: Publication, expectedEmbed: Embed): Promise<PublicationHistoryScan> {
+	const candidates: Message[] = [];
 	let before: string | undefined;
 	let count = 0;
 	while (count < MAX_HISTORY_SCAN) {
 		const limit = Math.min(100, MAX_HISTORY_SCAN - count);
 		const query = new URLSearchParams({ limit: String(limit), ...(before ? { before } : {}) });
-		const page = await client.get<Message[]>(`/channels/${channelId}/messages?${query}`);
-		if (!Array.isArray(page)) throw new Error(`Invalid history response for channel ${channelId}`);
+		let page: Message[];
+		try {
+			page = await client.get<Message[]>(`/channels/${channelId}/messages?${query}`);
+		} catch (error) {
+			const status = error instanceof DiscordApiError ? ` (HTTP ${error.status})` : "";
+			return classifyPublicationHistory(candidates, false, `History request failed${status}; absence cannot be established`);
+		}
+		if (!Array.isArray(page)) return classifyPublicationHistory(candidates, false, "History response was invalid; absence cannot be established");
 		for (const message of page) {
-			const footer=markerFromMessage(message),correlation=publicationCorrelation(message);
-			if (footer===markerFor(publication.key)||correlation?.key===publication.key&&correlation.guildId===config.guildId&&correlation.channelId===channelId) matches.push(message);
+			if (publicationHistoryCandidate(message, botId, guildId, channelId, publication, expectedEmbed)) candidates.push(message);
 		}
 		count += page.length;
-		if (page.length < limit) return { messages: matches, complete: true };
+		if (page.length < limit) return classifyPublicationHistory(candidates, true, "");
 		before = page.at(-1)?.id;
-		if (!before) throw new Error(`Invalid history pagination for channel ${channelId}`);
+		if (!before || !/^\d{17,20}$/.test(before)) return classifyPublicationHistory(candidates, false, "History pagination was invalid; absence cannot be established");
 	}
-	return { messages: matches, complete: false };
+	return classifyPublicationHistory(candidates, false, "History scan limit reached; absence cannot be established");
 }
 
 export type PlanRow = { key: string; channel: string; action: "CREATE" | "UPDATE" | "UNCHANGED" | "PIN" | "UNPUBLISHED" | "BLOCKED"; detail?: string };
 
 function planFromMessage(message: Message, expectedId: string, channelId: string, botId: string, config: ChannelConfig, publication: Publication): PlanRow {
-	const assessment = assessMessage(message, expectedId, channelId, botId, config, publication, renderEmbed(publication, config.channels));
+	const assessment = assessMessage(message, expectedId, channelId, botId, config, publication, renderEmbed(publication, config.channels, channelId, config.guildId));
 	if (assessment.ok) return { key: publication.key, channel: publication.channel, action: "UNCHANGED" };
 	if (assessment.issue === "content") return { key: publication.key, channel: publication.channel, action: "UPDATE", detail: assessment.detail };
 	if (assessment.issue === "pin" && publication.pin) return { key: publication.key, channel: publication.channel, action: "PIN", detail: assessment.detail };
@@ -331,7 +383,7 @@ function planFromMessage(message: Message, expectedId: string, channelId: string
 
 async function inspectPublication(client: DiscordClient, config: ChannelConfig, inspection: Inspection, registry: Registry, publication: Publication, recover: boolean): Promise<{ row: PlanRow; message?: Message; embed: Embed; hash: string }> {
 	const channel = config.channels[publication.channel];
-	const embed = renderEmbed(publication, config.channels);
+	const embed = renderEmbed(publication, config.channels, channel.id, config.guildId);
 	const hash = publicationContentHash(publication.content ?? "",embed);
 	const entry = registry.entries[publication.key];
 	if (entry) {
@@ -339,14 +391,14 @@ async function inspectPublication(client: DiscordClient, config: ChannelConfig, 
 		if (!validRegistryEntry(entry, config, inspection.botId, publication.key, publication.channel)) return { row: { key: publication.key, channel: publication.channel, action: "BLOCKED", detail: "Registry identity or destination differs from configuration" }, embed, hash };
 		const existing = entry.messageId ? await getMessage(client, channel.id, entry.messageId) : null;
 		if (!existing) {
-			if (!recover && entry.status !== "pending") return { row: { key: publication.key, channel: publication.channel, action: "BLOCKED", detail: "Registered message is missing; explicit --recover is required" }, embed, hash };
-			const scan = await scanForPublication(client,config,channel.id,publication);
-			if (!scan.complete) return { row: { key: publication.key, channel: publication.channel, action: "BLOCKED", detail: "History scan limit reached; cannot safely recover" }, embed, hash };
-			if (scan.messages.length > 1) return { row: { key: publication.key, channel: publication.channel, action: "BLOCKED", detail: "Multiple messages carry this publication marker" }, embed, hash };
-			if (scan.messages.length === 1) {
-				const candidate = scan.messages[0];
+			const scan = await scanForPublication(client,config.guildId,channel.id,inspection.botId,publication,embed);
+			if (scan.state === "incomplete") return { row: { key: publication.key, channel: publication.channel, action: "BLOCKED", detail: scan.detail }, embed, hash };
+			if (scan.state === "ambiguous") return { row: { key: publication.key, channel: publication.channel, action: "BLOCKED", detail: "Multiple potential publication messages were found; inspect history manually" }, embed, hash };
+			if (scan.state === "unique") {
+				const candidate = scan.candidates[0];
 				const row = planFromMessage(candidate, candidate.id, channel.id, inspection.botId, config, publication);
 				if (row.action === "BLOCKED") return { row: { ...row, detail: `Recovery candidate: ${row.detail}` }, message: candidate, embed, hash };
+				if (!recover && entry.status !== "pending") return { row: { key: publication.key, channel: publication.channel, action: "BLOCKED", detail: "Registered message is missing; explicit --recover is required" }, embed, hash };
 				return { row: { ...row, detail: "Unique recovery candidate found" }, message: candidate, embed, hash };
 			}
 			if (!recover) return { row: { key: publication.key, channel: publication.channel, action: "BLOCKED", detail: "Registered message is missing; explicit --recover is required" }, embed, hash };
@@ -355,9 +407,9 @@ async function inspectPublication(client: DiscordClient, config: ChannelConfig, 
 		const row = planFromMessage(existing, entry.messageId, channel.id, inspection.botId, config, publication);
 		if (row.action === "BLOCKED" && row.detail?.includes("marker")) {
 			if (recover) {
-				const scan = await scanForPublication(client,config,channel.id,publication);
-				if (!scan.complete || scan.messages.length !== 1) return { row: { ...row, detail: scan.messages.length > 1 ? "Multiple messages carry this publication marker" : "Registered marker mismatch; recovery requires one unique matching message" }, embed, hash };
-				const candidate = scan.messages[0];
+				const scan = await scanForPublication(client,config.guildId,channel.id,inspection.botId,publication,embed);
+				if (scan.state !== "unique") return { row: { ...row, detail: scan.state === "incomplete" ? scan.detail : scan.state === "ambiguous" ? "Multiple potential publication messages were found; inspect history manually" : "Registered marker mismatch; recovery requires one unique matching message" }, embed, hash };
+				const candidate = scan.candidates[0];
 				const candidateRow = planFromMessage(candidate, candidate.id, channel.id, inspection.botId, config, publication);
 				if (candidateRow.action === "BLOCKED") return { row: { ...candidateRow, detail: `Recovery candidate: ${candidateRow.detail}` }, message: candidate, embed, hash };
 				return { row: { ...candidateRow, detail: "Explicit recovery adopted the unique matching candidate" }, message: candidate, embed, hash };
@@ -366,14 +418,14 @@ async function inspectPublication(client: DiscordClient, config: ChannelConfig, 
 		}
 		return { row, ...(row.action === "BLOCKED" ? {} : { message: existing }), embed, hash };
 	}
-	const scan = await scanForPublication(client,config,channel.id,publication);
-	if (!scan.complete) return { row: { key: publication.key, channel: publication.channel, action: "BLOCKED", detail: "History scan reached 5000 messages; absence is not established" }, embed, hash };
-	if (scan.messages.length > 1) return { row: { key: publication.key, channel: publication.channel, action: "BLOCKED", detail: "Multiple messages carry this publication marker" }, embed, hash };
-	if (scan.messages.length === 1) {
-		if (!recover) return { row: { key: publication.key, channel: publication.channel, action: "BLOCKED", detail: "Unregistered message already uses this publication marker; inspect and use --recover explicitly" }, message: scan.messages[0], embed, hash };
-		const candidate = scan.messages[0];
+	const scan = await scanForPublication(client,config.guildId,channel.id,inspection.botId,publication,embed);
+	if (scan.state === "incomplete") return { row: { key: publication.key, channel: publication.channel, action: "BLOCKED", detail: scan.detail }, embed, hash };
+	if (scan.state === "ambiguous") return { row: { key: publication.key, channel: publication.channel, action: "BLOCKED", detail: "Multiple potential publication messages were found; inspect history manually" }, embed, hash };
+	if (scan.state === "unique") {
+		const candidate = scan.candidates[0];
 		const row = planFromMessage(candidate, candidate.id, channel.id, inspection.botId, config, publication);
 		if (row.action === "BLOCKED") return { row: { ...row, detail: `Recovery candidate: ${row.detail}` }, message: candidate, embed, hash };
+		if (!recover) return { row: { key: publication.key, channel: publication.channel, action: "BLOCKED", detail: "An unregistered potential publication message exists; inspect it and use --recover explicitly" }, message: candidate, embed, hash };
 		return { row: { ...row, detail: "Explicit recovery adopted the unique candidate" }, message: candidate, embed, hash };
 	}
 	return { row: { key: publication.key, channel: publication.channel, action: "CREATE" }, embed, hash };
@@ -383,8 +435,8 @@ export async function preview(): Promise<void> {
 	const publications = await loadContent();
 	const config = await loadChannelConfig();
 	for (const publication of publications) {
-		const embed=renderEmbed(publication,config.channels),channel=config.channels[publication.channel];
-		console.log(JSON.stringify({ key: publication.key, destination: publication.channel, content: publication.content, embed, components:channel?publicationComponents(config,publication,channel.id,embed):[], pin: publication.pin }, null, 2));
+		const channel=config.channels[publication.channel],embed=renderEmbed(publication,config.channels,channel?.id,config.guildId);
+		console.log(JSON.stringify({ key: publication.key, destination: publication.channel, content: publication.content, embed, components: [], pin: publication.pin }, null, 2));
 	}
 }
 
@@ -468,7 +520,7 @@ export async function apply(options: { key?: string; recover?: string; confirm: 
 				registry.entries[publication.key] = { key: publication.key, guildId: config.guildId, channelId: channel.id, messageId: "", botId: inspection.botId, contentHash: item.hash, marker: markerFor(publication.key), status: "pending" };
 				await saveRegistry(registryPath, registry);
 				try {
-					message = await client.post<Message>(`/channels/${channel.id}/messages`, { content: publication.content ?? "", embeds: [item.embed], components:publicationComponents(config,publication,channel.id,item.embed), allowed_mentions: { parse: [] }, nonce, enforce_nonce: true });
+				message = await client.post<Message>(`/channels/${channel.id}/messages`, { content: publication.content ?? "", embeds: [item.embed], components: [], allowed_mentions: { parse: [] }, nonce, enforce_nonce: true });
 				} catch (error) {
 					if (error instanceof DiscordRequestUncertainError) throw new Error(`${publication.key}: POST outcome is uncertain; run check/plan to reconcile before retrying`);
 					if (error instanceof DiscordApiError && error.status >= 400 && error.status < 500) {
@@ -483,7 +535,7 @@ export async function apply(options: { key?: string; recover?: string; confirm: 
 				await saveRegistry(registryPath, registry);
 			} else if (item.row.action === "UPDATE") {
 				if (!message || message.author.id !== inspection.botId || message.webhook_id) throw new Error(`${publication.key}: refusing to edit a message not owned by this bot`);
-				await client.patch<Message>(`/channels/${channel.id}/messages/${message.id}`, { content: publication.content ?? "", embeds: [item.embed], components:publicationComponents(config,publication,channel.id,item.embed), allowed_mentions: { parse: [] } });
+				await client.patch<Message>(`/channels/${channel.id}/messages/${message.id}`, { content: publication.content ?? "", embeds: [item.embed], components: [], allowed_mentions: { parse: [] } });
 				registry.entries[publication.key] = { key: publication.key, guildId: config.guildId, channelId: channel.id, messageId: message.id, botId: inspection.botId, contentHash: item.hash, marker: markerFor(publication.key), status: "published" };
 				await saveRegistry(registryPath, registry);
 			}
@@ -504,7 +556,7 @@ export async function transferCommunityRoles(options: { confirm: boolean; fetche
 	if (problems.length) throw new Error(problems.join("\n"));
 	const publication = publications.find((candidate) => candidate.key === "community_roles")!;
 	const oldChannel = config.channels.rules, newChannel = config.channels.roles;
-	const embed = renderEmbed(publication, config.channels), hash = publicationContentHash(publication.content ?? "",embed);
+	const embed = renderEmbed(publication, config.channels, newChannel.id, config.guildId), hash = publicationContentHash(publication.content ?? "",embed);
 	const token = process.env.DISCORD_BOT_TOKEN;
 	if (!token) throw new TypeError("DISCORD_BOT_TOKEN is required for this operation");
 	const client = new DiscordClient({ token, ...(options.fetcher ? { fetcher: options.fetcher } : {}) });
@@ -522,15 +574,15 @@ export async function transferCommunityRoles(options: { confirm: boolean; fetche
 			|| oldMessage.webhook_id || !["",publication.content??""].includes(oldMessage.content??"") || !oldPublicationIdentity || !oldMessage.pinned || !registeredMessageHashes(oldMessage)?.has(entry.contentHash)) {
 			throw new Error("The original pinned #rules message failed identity/marker validation; no changes were made");
 		}
-		const scan = await scanForPublication(client,config,newChannel.id,publication);
-		if (!scan.complete || scan.messages.length > 1) throw new Error("The #roles history scan was incomplete or found duplicate markers; no changes were made");
+		const scan = await scanForPublication(client,config.guildId,newChannel.id,inspection.botId,publication,embed);
+		if (scan.state === "incomplete" || scan.state === "ambiguous") throw new Error("The #roles history scan was incomplete or found ambiguous publication candidates; no changes were made");
 		let newMessage: Message | undefined;
-		if (scan.messages.length === 1) {
-			newMessage = scan.messages[0];
+		if (scan.state === "unique") {
+			newMessage = scan.candidates[0];
 			if (!assessMessage(newMessage, newMessage.id, newChannel.id, inspection.botId, config, publication, embed, false).ok) throw new Error("A #roles message with this correlation exists but does not match the approved content; no changes were made");
 		} else {
 			const nonce = createHash("sha256").update(`transfer:${publication.key}:${hash}`).digest("hex").slice(0, 25);
-			newMessage = await client.post<Message>(`/channels/${newChannel.id}/messages`, { content: publication.content ?? "", embeds: [embed], components:publicationComponents(config,publication,newChannel.id,embed), allowed_mentions: { parse: [] }, nonce, enforce_nonce: true });
+			newMessage = await client.post<Message>(`/channels/${newChannel.id}/messages`, { content: publication.content ?? "", embeds: [embed], components: [], allowed_mentions: { parse: [] }, nonce, enforce_nonce: true });
 			if (!newMessage?.id || newMessage.channel_id !== newChannel.id || newMessage.author?.id !== inspection.botId || newMessage.webhook_id) throw new Error("New #roles message failed identity validation; registry still points to #rules");
 		}
 		if (publication.pin && !newMessage!.pinned) await client.put(`/channels/${newChannel.id}/messages/pins/${newMessage!.id}`);
