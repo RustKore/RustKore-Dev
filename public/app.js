@@ -306,6 +306,7 @@ function markSectionsUnavailable() {
  ["#filter-note", "#map-count", "#progress-caption", "#active-agent-summary", "#contributor-summary", "#integration-chart .chart-empty"].forEach(selector => { const node = document.querySelector(selector); if (!node) return; node.dataset.i18n = "common.sectionUnavailable"; node.textContent = message; });
 }
 function clearDashboardDataStatus() {
+ const progress = document.querySelector(".progress-line"); if (progress) progress.style.display = "";
  const panel = $("#dashboard-data-status");
  if (!panel) return;
  panel.hidden = true;
