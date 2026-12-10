@@ -227,12 +227,13 @@ import { bindClickWithoutEvent, bindFormSubmission } from "./architecture-form-a
     const table=el("table",{class:"alternative-compare"});
     const names=alternatives.map(alternative=>{const sourceName=typeof alternative==="string"?alternative:alternative.name||alternative.title;return alternative.id?translatePublicContent("alternative",alternative.id,"name",sourceName,i18n.locale):sourceName||t("architecture.alternative");});
     const head=el("tr");head.append(el("th",{scope:"col"},""));
-    alternatives.forEach((alternative,index)=>{const heading=el("th",{scope:"col"},names[index]);if(alternative.id&&alternative.id===item.approvedAlternativeId)heading.append(el("small",{class:"approved-alternative"},` · ${t("architecture.approvedAlternative")}`));head.append(heading);});
+    const approvedLabel=alternative=>alternative.id&&alternative.id===item.approvedAlternativeId?` · ${t("architecture.approvedAlternative")}`:"";
+    alternatives.forEach((alternative,index)=>{const heading=el("th",{scope:"col"},names[index]);if(approvedLabel(alternative))heading.append(el("small",{class:"approved-alternative"},approvedLabel(alternative)));head.append(heading);});
     table.append(el("thead",{},head));
     const body=el("tbody");
     for(const[key,label]of[["advantages",t("architecture.advantages")],["disadvantages",t("architecture.disadvantages")],["tradeoffs",t("architecture.tradeoffs")]]){
       const row=el("tr");row.append(el("th",{scope:"row"},label));
-      alternatives.forEach((alternative,index)=>{const values=typeof alternative==="object"?alternative[key]:null;const localized=alternative.id&&values?.length?translatePublicContent("alternative",alternative.id,key,values,i18n.locale):values;row.append(el("td",{"data-label":names[index]},listItems(localized)));});
+      alternatives.forEach((alternative,index)=>{const values=typeof alternative==="object"?alternative[key]:null;const localized=alternative.id&&values?.length?translatePublicContent("alternative",alternative.id,key,values,i18n.locale):values;row.append(el("td",{"data-label":`${names[index]}${approvedLabel(alternative)}`},listItems(localized)));});
       body.append(row);
     }
     table.append(body);
