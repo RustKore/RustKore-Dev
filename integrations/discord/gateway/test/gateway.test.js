@@ -184,9 +184,13 @@ test('revoking an allowlisted topic drops only its undelivered payloads and rese
 	const state = new GatewayState(path);
 	const event = eligibleMessage(message(), topics);
 	state.setThreadBaseline(ids.thread, '32345678901234566', 1);
+	state.beginReconciliation(ids.thread, event.messageId, (BigInt(event.messageId) + 1n).toString(), 1);
+	state.queueReconciliationTopics([ids.thread], 1);
 	state.enqueueMessage(event, { shardId: 0, sequence: 1, sessionId: 'session-a', resumeURL: 'wss://gateway.example', shardCount: 1 }, 2);
 	assert.equal(state.deauthorizeThread(ids.thread), 1);
 	assert.equal(state.getThreadCursor(ids.thread), null);
+	assert.equal(state.getReconciliation(ids.thread), null);
+	assert.equal(state.stats().reconciliationTopics, 0);
 	assert.equal(state.stats().pending, 0);
 	state.close();
 }));

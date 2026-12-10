@@ -264,7 +264,8 @@ async function start() {
 			if (page.nextCursor === null) {
 				for (const threadId of topicSnapshot.revoked) {
 					const entry = [...topicMap.entries()].find(([, topic]) => topic.threadId === threadId);
-					if (entry) { topicMap.delete(entry[0]); state.deauthorizeThread(threadId); }
+					if (entry) topicMap.delete(entry[0]);
+					state.deauthorizeThread(threadId);
 				}
 				topicSnapshot = null;
 			}
@@ -369,12 +370,14 @@ async function shutdown() {
 	shutdownStarted = true;
 	metrics.connectionState = 'stopping';
 	try { await gateway?.destroy(); } catch { log('warn', 'gateway_shutdown_failed'); }
-	server.close(() => state.close());
+	if (server.listening) await new Promise((resolve) => server.close(resolve));
+	state.close();
 }
 process.on('SIGTERM', () => { void shutdown(); });
 process.on('SIGINT', () => { void shutdown(); });
 
-start().catch((error) => {
+start().catch(async (error) => {
 	log('error', 'startup_failed', { code: error.message });
+	try { await shutdown(); } catch { log('error', 'startup_cleanup_failed'); }
 	process.exitCode = 1;
 });
