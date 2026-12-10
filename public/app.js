@@ -784,7 +784,7 @@ function setupCompactSections() {
   const heading = section.querySelector(":scope > .section-heading");
   if (!heading || section.querySelector(":scope > .compact-body")) return;
   const body = document.createElement("div"); body.className = "compact-body";
-  [...section.children].forEach(child => { if (child !== heading) body.append(child); });
+  [...section.children].forEach(child => { if (child !== heading && !child.querySelector("#task-search")) body.append(child); });
   const button = document.createElement("button"); button.type = "button"; button.className = "button button-small button-quiet compact-toggle";
   button.addEventListener("click", () => { section.dataset.open = section.dataset.open === "1" ? "" : "1"; syncCompactSections(); });
   heading.append(button); section.append(body);
