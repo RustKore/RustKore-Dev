@@ -63,7 +63,10 @@ async function setup() {
 		if (method === "GET" && path.includes("/permissions/member/")) return response({ permissions: REQUIRED_PERMISSIONS });
 		const historyMatch = path.match(/^\/channels\/(\d+)\/messages$/);
 		if (method === "GET" && historyMatch) {
-			const rows = [...messages.values()].filter((message) => message.channel_id === historyMatch[1]).reverse();
+			const before = url.searchParams.get("before");
+			const limit = Number(url.searchParams.get("limit") ?? "50");
+			const rows = [...messages.values()].filter((message) => message.channel_id === historyMatch[1] && (!before || BigInt(String(message.id)) < BigInt(before)))
+				.sort((left, right) => BigInt(String(left.id)) > BigInt(String(right.id)) ? -1 : 1).slice(0, limit);
 			return response(rows);
 		}
 		const singleMatch = path.match(/^\/channels\/(\d+)\/messages\/(\d+)$/);
@@ -252,6 +255,111 @@ describe("Discord response normalization", () => {
 });
 
 describe("publisher operations", () => {
+	it("blocks a corrupt-correlation publication found with no local registry entry", async () => {
+		const env = await setup();
+		await apply({ confirm: true, key: "rules", fetcher: env.fetcher, registryPath: env.registryPath });
+		const registry = JSON.parse(await readFile(env.registryPath, "utf8"));
+		const message = env.messages.get(registry.entries.rules.messageId)!;
+		await rm(env.registryPath, { force: true });
+		(message.embeds![0].footer as any).text = "Corrupted footer identity";
+		(message.embeds![0].footer as any).icon_url = "https://rustkore.dev/brand/correlation/v1/rustkorefill-64.png#rk1.broken";
+		const plan = await runReadOnly("plan", { fetcher: env.fetcher, registryPath: env.registryPath });
+		expect(plan.find((row) => row.key === "rules")).toMatchObject({ action: "BLOCKED", detail: expect.stringContaining("correlation") });
+	});
+
+	it("blocks a missing registry target when history contains multiple possible recoveries", async () => {
+		const env = await setup();
+		await apply({ confirm: true, key: "rules", fetcher: env.fetcher, registryPath: env.registryPath });
+		const registry = JSON.parse(await readFile(env.registryPath, "utf8")), originalId = registry.entries.rules.messageId;
+		const original = env.messages.get(originalId)!;
+		env.messages.delete(originalId);
+		const duplicate = (id: string) => ({ ...structuredClone(original), id });
+		env.messages.set("1571111111111111111", duplicate("1571111111111111111"));
+		env.messages.set("1571111111111111112", duplicate("1571111111111111112"));
+		registry.entries.rules.messageId = "1571111111111111113";
+		await writeFile(env.registryPath, JSON.stringify(registry), { mode: 0o600 });
+		const row = (await runReadOnly("plan", { fetcher: env.fetcher, registryPath: env.registryPath })).find((candidate) => candidate.key === "rules");
+		expect(row).toMatchObject({ action: "BLOCKED", detail: expect.stringContaining("Multiple potential") });
+	});
+
+	it("does not let a conflicting new correlation override a matching legacy marker", async () => {
+		const env = await setup();
+		await apply({ confirm: true, key: "rules", fetcher: env.fetcher, registryPath: env.registryPath });
+		const registry = JSON.parse(await readFile(env.registryPath, "utf8")), message = env.messages.get(registry.entries.rules.messageId)!;
+		await rm(env.registryPath, { force: true });
+		(message.embeds![0].footer as any).text = markerFor("rules");
+		const url = new URL((message.embeds![0].footer as any).icon_url);
+		url.hash = "rk1.publication.official.welcome." + "a".repeat(64) + ".1578496950393639105%3A1578496950393639105.published";
+		(message.embeds![0].footer as any).icon_url = url.toString();
+		const row = (await runReadOnly("plan", { fetcher: env.fetcher, registryPath: env.registryPath })).find((candidate) => candidate.key === "rules");
+		expect(row).toMatchObject({ action: "BLOCKED", detail: expect.stringContaining("correlation") });
+	});
+
+	it("blocks duplicate publication candidates instead of creating another message", async () => {
+		const env = await setup();
+		await apply({ confirm: true, key: "rules", fetcher: env.fetcher, registryPath: env.registryPath });
+		const registry = JSON.parse(await readFile(env.registryPath, "utf8")), original = env.messages.get(registry.entries.rules.messageId)!;
+		await rm(env.registryPath, { force: true });
+		const duplicate = { ...structuredClone(original), id: "1571111111111111114" };
+		env.messages.set(duplicate.id, duplicate);
+		const row = (await runReadOnly("plan", { fetcher: env.fetcher, registryPath: env.registryPath })).find((candidate) => candidate.key === "rules");
+		expect(row).toMatchObject({ action: "BLOCKED", detail: expect.stringContaining("Multiple potential") });
+	});
+
+	it("blocks a valid-looking correlation whose revision does not match the fetched message", async () => {
+		const env = await setup();
+		await apply({ confirm: true, key: "rules", fetcher: env.fetcher, registryPath: env.registryPath });
+		const registry = JSON.parse(await readFile(env.registryPath, "utf8")), message = env.messages.get(registry.entries.rules.messageId)!;
+		await rm(env.registryPath, { force: true });
+		const url = new URL((message.embeds![0].footer as any).icon_url);
+		const fields = url.hash.slice(1).split("."); fields[4] = "a".repeat(64); url.hash = fields.join(".");
+		(message.embeds![0].footer as any).icon_url = url.toString();
+		const row = (await runReadOnly("plan", { fetcher: env.fetcher, registryPath: env.registryPath })).find((candidate) => candidate.key === "rules");
+		expect(row).toMatchObject({ action: "BLOCKED", detail: expect.stringContaining("correlation") });
+	});
+
+	it("ignores unrelated third-party embeds with arbitrary footer icons", async () => {
+		const env = await setup();
+		env.messages.set("1571111111111111115", { id: "1571111111111111115", channel_id: env.config.channels.rules.id, author: { id: "1571111111111111116" }, content: "Unrelated", embeds: [{ title: "Unrelated", footer: { text: "A third-party footer", icon_url: "https://example.org/icon.png#unrelated" } }], components: [], pinned: false });
+		const row = (await runReadOnly("plan", { fetcher: env.fetcher, registryPath: env.registryPath })).find((candidate) => candidate.key === "rules");
+		expect(row).toMatchObject({ action: "CREATE" });
+	});
+
+	it("recovers a unique legacy marker in place after local registry loss", async () => {
+		const env = await setup();
+		await apply({ confirm: true, key: "rules", fetcher: env.fetcher, registryPath: env.registryPath });
+		const registry = JSON.parse(await readFile(env.registryPath, "utf8")), id = registry.entries.rules.messageId, message = env.messages.get(id)!;
+		const legacyEmbed = { title: "🤝 Community rules", description: "Previously published rules.", color: BRAND_COLOR, footer: { text: markerFor("rules") } };
+		message.embeds = [legacyEmbed]; message.components = [];
+		await rm(env.registryPath, { force: true });
+		const readOnly = (await runReadOnly("plan", { fetcher: env.fetcher, registryPath: env.registryPath })).find((row) => row.key === "rules");
+		expect(readOnly).toMatchObject({ action: "BLOCKED", detail: expect.stringContaining("unregistered") });
+		const recovered = await apply({ confirm: true, recover: "rules", fetcher: env.fetcher, registryPath: env.registryPath });
+		expect(recovered.find((row) => row.key === "rules")?.action).toBe("UPDATE");
+		expect(env.messages.size).toBe(1);
+		expect(JSON.parse(await readFile(env.registryPath, "utf8")).entries.rules.messageId).toBe(id);
+		expect(env.messages.get(id)?.embeds?.[0]?.footer).toMatchObject({ text: "RustKore · Community Rules" });
+	});
+
+	it("blocks when the bounded history scan reaches its limit without proving absence", async () => {
+		const env = await setup();
+		for (let index = 0; index < 5_000; index++) {
+			const id = String(1_571_000_000_000_000_000n + BigInt(index));
+			env.messages.set(id, { id, channel_id: env.config.channels.rules.id, author: { id: "1571111111111111116" }, content: "Unrelated history item", embeds: [], components: [], pinned: false });
+		}
+		const row = (await runReadOnly("plan", { fetcher: env.fetcher, registryPath: env.registryPath })).find((candidate) => candidate.key === "rules");
+		expect(row).toMatchObject({ action: "BLOCKED", detail: expect.stringContaining("History scan limit reached") });
+	});
+
+	it("blocks a history service failure instead of treating it as proof of absence", async () => {
+		const env = await setup();
+		const failingHistory: typeof fetch = async (input, init) => new URL(String(input)).pathname.endsWith("/messages") && !new URL(String(input)).pathname.match(/\/messages\/\d+$/)
+			? response({ message: "history unavailable" }, 503)
+			: env.fetcher(input, init);
+		const row = (await runReadOnly("plan", { fetcher: failingHistory, registryPath: env.registryPath })).find((candidate) => candidate.key === "rules");
+		expect(row).toMatchObject({ action: "BLOCKED", detail: expect.stringContaining("HTTP 503") });
+	});
+
 	it("binds institutional correlation to both message content and embed revision while accepting the legacy embed-only hash", async () => {
 		const env=await setup(),publications=await loadContent(),publication=publications.find((item)=>item.key==="community_roles")!,embed=renderEmbed(publication,env.config.channels,env.config.channels.roles.id);
 		expect(publicationContentHash(publication.content??"",embed)).not.toBe(publicationContentHash(`${publication.content??""} `,embed));

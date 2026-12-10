@@ -16,7 +16,36 @@ export type CorrelationRead = { state: "absent" } | { state: "invalid" } | { sta
 const TYPES = new Set<Correlation["entityType"]>(["official", "task", "decision", "issue", "release"]);
 const KINDS = new Set<Correlation["kind"]>(["publication", "snapshot", "event"]);
 const ID = /^[A-Za-z0-9:_-]{1,160}$/;
-const REVISION = /^(?:[a-f0-9]{64}|[1-9][0-9]{0,14})$/;
+const PUBLICATION_KEYS = new Set(["rules", "community_roles", "welcome", "introductions", "project_status", "announcements"]);
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const DECISION_ID = /^decision-[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const UUID_COMPACT = /^[0-9a-f]{32}$/i;
+const UUID_TOKEN = `(?:${UUID.source.slice(1,-1)}|${UUID_COMPACT.source.slice(1,-1)})`;
+const SNOWFLAKE_PAIR = /^\d{17,20}:\d{17,20}$/;
+const GITHUB_ENTITY_ID = /^\d{1,20}:\d{1,20}$/;
+const EVENT_CODES: Record<Exclude<Correlation["entityType"], "official">, ReadonlySet<string>> = {
+	task: new Set(["task_submitted", "submission_accepted", "submission_rejected", "task_integrated"]),
+	decision: new Set(["approved", "rejected", "superseded", "applied_decision"]),
+	issue: new Set(["closed", "reopened"]),
+	release: new Set(),
+};
+
+function validSourceId(entityType: Correlation["entityType"], sourceId: string): boolean {
+	if (UUID.test(sourceId) || UUID_COMPACT.test(sourceId)) return true;
+	return entityType === "task" && new RegExp(`^(?:lease-expired:${UUID_TOKEN}|reservation-release:released:${UUID_TOKEN}:${UUID_TOKEN}|task-dependency-updated:${UUID_TOKEN}:${UUID_TOKEN})$`, "i").test(sourceId);
+}
+
+function validIdentity(value: Correlation): boolean {
+	if (value.kind === "publication") return value.entityType === "official" && PUBLICATION_KEYS.has(value.entityId)
+		&& /^[a-f0-9]{64}$/.test(value.revision) && SNOWFLAKE_PAIR.test(value.sourceId) && value.event === "published";
+	if (value.entityType === "official" || !validSourceId(value.entityType, value.sourceId)) return false;
+	if (value.entityType === "task" || value.entityType === "decision") {
+		if (value.entityType === "task" ? !UUID.test(value.entityId) : !DECISION_ID.test(value.entityId)) return false;
+	} else if (!GITHUB_ENTITY_ID.test(value.entityId)) return false;
+	if (!/^[1-9][0-9]{0,14}$/.test(value.revision)) return false;
+	if (value.kind === "snapshot") return value.event === "snapshot";
+	return EVENT_CODES[value.entityType].has(value.event);
+}
 
 function encode(value: string) { return encodeURIComponent(value).replaceAll(".", "%2E"); }
 function decode(value: string): string | null {
@@ -24,8 +53,7 @@ function decode(value: string): string | null {
 }
 
 export function formatCorrelation(value: Correlation): string {
-	if (!KINDS.has(value.kind) || !TYPES.has(value.entityType) || !ID.test(value.entityId) || !REVISION.test(value.revision) || !ID.test(value.sourceId) || !/^[a-z][a-z0-9_-]{0,31}$/.test(value.event)) throw new Error("Invalid Discord correlation identity");
-	if (value.kind === "publication" && value.entityType !== "official" || value.kind !== "publication" && value.entityType === "official") throw new Error("Correlation kind and entity type disagree");
+	if (!KINDS.has(value.kind) || !TYPES.has(value.entityType) || !ID.test(value.entityId) || !ID.test(value.sourceId) || !/^[a-z][a-z0-9_-]{0,31}$/.test(value.event) || !validIdentity(value)) throw new Error("Invalid Discord correlation identity");
 	return `rk1.${value.kind}.${value.entityType}.${encode(value.entityId)}.${value.revision}.${encode(value.sourceId)}.${value.event}`;
 }
 
@@ -41,9 +69,9 @@ export function parseCorrelationIconUrl(raw: unknown): CorrelationRead {
 		if (url.origin !== "https://rustkore.dev" || url.pathname !== "/brand/correlation/v1/rustkorefill-64.png" || url.search || url.username || url.password || !url.hash) return { state: "invalid" };
 		const [version, kind, entityType, entityIdRaw, revision, sourceIdRaw, event, ...extra] = url.hash.slice(1).split(".");
 		const entityId = decode(entityIdRaw ?? ""), sourceId = decode(sourceIdRaw ?? "");
-		if (extra.length || version !== "rk1" || !KINDS.has(kind as Correlation["kind"]) || !TYPES.has(entityType as Correlation["entityType"]) || !entityId || !sourceId || !REVISION.test(revision ?? "") || !/^[a-z][a-z0-9_-]{0,31}$/.test(event ?? "")) return { state: "invalid" };
+		if (extra.length || version !== "rk1" || !KINDS.has(kind as Correlation["kind"]) || !TYPES.has(entityType as Correlation["entityType"]) || !entityId || !sourceId || !/^(?:[a-f0-9]{64}|[1-9][0-9]{0,14})$/.test(revision ?? "") || !/^[a-z][a-z0-9_-]{0,31}$/.test(event ?? "")) return { state: "invalid" };
 		const value = { kind: kind as Correlation["kind"], entityType: entityType as Correlation["entityType"], entityId, revision: revision!, sourceId, event: event! };
-		if (!ID.test(entityId) || !ID.test(sourceId) || value.kind === "publication" && value.entityType !== "official" || value.kind !== "publication" && value.entityType === "official") return { state: "invalid" };
+		if (!ID.test(entityId) || !ID.test(sourceId) || !validIdentity(value)) return { state: "invalid" };
 		return { state: "valid", value };
 	} catch { return { state: "invalid" }; }
 }

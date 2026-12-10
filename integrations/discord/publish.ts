@@ -88,8 +88,6 @@ function publicationCorrelation(message: Message): { key: string; revision: stri
 	}catch{return null;}
 }
 
-function publicationComponents(..._args: unknown[]) { return []; }
-
 export function validateContent(publications: Publication[], config: ChannelConfig): string[] {
 	const problems: string[] = [];
 	if (!/^\d{17,20}$/.test(config.guildId)) problems.push("Configured guild ID must be a snowflake string");
@@ -221,6 +219,12 @@ export function publicationContentHash(content: string, embed: Embed): string {
 	return createHash("sha256").update(stableJson({ content, embed: projected })).digest("hex");
 }
 
+function publicationBodyFingerprint(content: string, embed: Embed): string {
+	const projected = projectEmbed(embed) as Record<string, unknown>;
+	delete projected.footer;
+	return createHash("sha256").update(stableJson({ content, embed: projected })).digest("hex");
+}
+
 const RESPONSE_ONLY_EMBED_KEYS = new Set(["type", "proxy_url", "proxy_icon_url", "height", "width", "content_scan_version"]);
 
 function normalizeEmbedValue(value: unknown, field = false): unknown {
@@ -302,25 +306,65 @@ async function getMessage(client: DiscordClient, channelId: string, messageId: s
 	catch (error) { if (error instanceof DiscordApiError && error.status === 404) return null; throw error; }
 }
 
-async function scanForPublication(client: DiscordClient, config: ChannelConfig, channelId: string, publication: Publication): Promise<{ messages: Message[]; complete: boolean }> {
-	const matches: Message[] = [];
+type PublicationHistoryScan =
+	| { state: "incomplete"; candidates: Message[]; detail: string }
+	| { state: "absent"; candidates: [] }
+	| { state: "unique"; candidates: [Message] }
+	| { state: "ambiguous"; candidates: Message[] };
+
+function publicationHistoryCandidate(message: Message, botId: string, channelId: string, publication: Publication, expectedEmbed: Embed): boolean {
+	if (message.channel_id !== channelId) return false;
+	const footer = markerFromMessage(message);
+	if (footer === markerFor(publication.key) || footer === friendlyFooter(publication.key)) return true;
+	const icon = readEmbedCorrelation(message.embeds as Array<{ footer?: { icon_url?: unknown } }> | undefined);
+	if (icon.state === "valid" && icon.value.entityId === publication.key) return true;
+	if (icon.state === "invalid" && message.embeds?.some((embed) => {
+		const raw = (embed.footer as { icon_url?: unknown } | undefined)?.icon_url;
+		if (typeof raw !== "string") return false;
+		try {
+			const url = new URL(raw);
+			if (url.origin !== "https://rustkore.dev" || url.pathname !== "/brand/correlation/v1/rustkorefill-64.png") return false;
+			const [version, , , rawEntity] = url.hash.slice(1).split(".");
+			return version === "rk1" && decodeURIComponent(rawEntity ?? "") === publication.key;
+		} catch { return false; }
+	})) return true;
+	// A matching bot-authored payload is a recovery candidate even when its footer is damaged.
+	// Ignore footer metadata only for candidate discovery; final adoption still checks the full content and correlation.
+	return message.author?.id === botId && !message.webhook_id && message.content === (publication.content ?? "")
+		&& message.embeds?.length === 1 && publicationBodyFingerprint(message.content ?? "", message.embeds[0] as Embed) === publicationBodyFingerprint(publication.content ?? "", expectedEmbed);
+}
+
+function classifyPublicationHistory(candidates: Message[], complete: boolean, detail: string): PublicationHistoryScan {
+	if (!complete) return { state: "incomplete", candidates, detail };
+	if (candidates.length === 0) return { state: "absent", candidates: [] };
+	if (candidates.length === 1) return { state: "unique", candidates: [candidates[0]] };
+	return { state: "ambiguous", candidates };
+}
+
+async function scanForPublication(client: DiscordClient, channelId: string, botId: string, publication: Publication, expectedEmbed: Embed): Promise<PublicationHistoryScan> {
+	const candidates: Message[] = [];
 	let before: string | undefined;
 	let count = 0;
 	while (count < MAX_HISTORY_SCAN) {
 		const limit = Math.min(100, MAX_HISTORY_SCAN - count);
 		const query = new URLSearchParams({ limit: String(limit), ...(before ? { before } : {}) });
-		const page = await client.get<Message[]>(`/channels/${channelId}/messages?${query}`);
-		if (!Array.isArray(page)) throw new Error(`Invalid history response for channel ${channelId}`);
+		let page: Message[];
+		try {
+			page = await client.get<Message[]>(`/channels/${channelId}/messages?${query}`);
+		} catch (error) {
+			const status = error instanceof DiscordApiError ? ` (HTTP ${error.status})` : "";
+			return classifyPublicationHistory(candidates, false, `History request failed${status}; absence cannot be established`);
+		}
+		if (!Array.isArray(page)) return classifyPublicationHistory(candidates, false, "History response was invalid; absence cannot be established");
 		for (const message of page) {
-			const footer=markerFromMessage(message),correlation=publicationCorrelation(message),icon=readEmbedCorrelation(message.embeds as Array<{footer?:{icon_url?:unknown}}>|undefined);
-			if (icon.state === "absent" && (footer===markerFor(publication.key)||correlation?.key===publication.key&&correlation.guildId===config.guildId&&correlation.channelId===channelId)||icon.state === "valid" && correlation?.key===publication.key&&correlation.guildId===config.guildId&&correlation.channelId===channelId) matches.push(message);
+			if (publicationHistoryCandidate(message, botId, channelId, publication, expectedEmbed)) candidates.push(message);
 		}
 		count += page.length;
-		if (page.length < limit) return { messages: matches, complete: true };
+		if (page.length < limit) return classifyPublicationHistory(candidates, true, "");
 		before = page.at(-1)?.id;
-		if (!before) throw new Error(`Invalid history pagination for channel ${channelId}`);
+		if (!before || !/^\d{17,20}$/.test(before)) return classifyPublicationHistory(candidates, false, "History pagination was invalid; absence cannot be established");
 	}
-	return { messages: matches, complete: false };
+	return classifyPublicationHistory(candidates, false, "History scan limit reached; absence cannot be established");
 }
 
 export type PlanRow = { key: string; channel: string; action: "CREATE" | "UPDATE" | "UNCHANGED" | "PIN" | "UNPUBLISHED" | "BLOCKED"; detail?: string };
@@ -343,14 +387,14 @@ async function inspectPublication(client: DiscordClient, config: ChannelConfig, 
 		if (!validRegistryEntry(entry, config, inspection.botId, publication.key, publication.channel)) return { row: { key: publication.key, channel: publication.channel, action: "BLOCKED", detail: "Registry identity or destination differs from configuration" }, embed, hash };
 		const existing = entry.messageId ? await getMessage(client, channel.id, entry.messageId) : null;
 		if (!existing) {
-			if (!recover && entry.status !== "pending") return { row: { key: publication.key, channel: publication.channel, action: "BLOCKED", detail: "Registered message is missing; explicit --recover is required" }, embed, hash };
-			const scan = await scanForPublication(client,config,channel.id,publication);
-			if (!scan.complete) return { row: { key: publication.key, channel: publication.channel, action: "BLOCKED", detail: "History scan limit reached; cannot safely recover" }, embed, hash };
-			if (scan.messages.length > 1) return { row: { key: publication.key, channel: publication.channel, action: "BLOCKED", detail: "Multiple messages carry this publication marker" }, embed, hash };
-			if (scan.messages.length === 1) {
-				const candidate = scan.messages[0];
+			const scan = await scanForPublication(client,channel.id,inspection.botId,publication,embed);
+			if (scan.state === "incomplete") return { row: { key: publication.key, channel: publication.channel, action: "BLOCKED", detail: scan.detail }, embed, hash };
+			if (scan.state === "ambiguous") return { row: { key: publication.key, channel: publication.channel, action: "BLOCKED", detail: "Multiple potential publication messages were found; inspect history manually" }, embed, hash };
+			if (scan.state === "unique") {
+				const candidate = scan.candidates[0];
 				const row = planFromMessage(candidate, candidate.id, channel.id, inspection.botId, config, publication);
 				if (row.action === "BLOCKED") return { row: { ...row, detail: `Recovery candidate: ${row.detail}` }, message: candidate, embed, hash };
+				if (!recover && entry.status !== "pending") return { row: { key: publication.key, channel: publication.channel, action: "BLOCKED", detail: "Registered message is missing; explicit --recover is required" }, embed, hash };
 				return { row: { ...row, detail: "Unique recovery candidate found" }, message: candidate, embed, hash };
 			}
 			if (!recover) return { row: { key: publication.key, channel: publication.channel, action: "BLOCKED", detail: "Registered message is missing; explicit --recover is required" }, embed, hash };
@@ -359,9 +403,9 @@ async function inspectPublication(client: DiscordClient, config: ChannelConfig, 
 		const row = planFromMessage(existing, entry.messageId, channel.id, inspection.botId, config, publication);
 		if (row.action === "BLOCKED" && row.detail?.includes("marker")) {
 			if (recover) {
-				const scan = await scanForPublication(client,config,channel.id,publication);
-				if (!scan.complete || scan.messages.length !== 1) return { row: { ...row, detail: scan.messages.length > 1 ? "Multiple messages carry this publication marker" : "Registered marker mismatch; recovery requires one unique matching message" }, embed, hash };
-				const candidate = scan.messages[0];
+				const scan = await scanForPublication(client,channel.id,inspection.botId,publication,embed);
+				if (scan.state !== "unique") return { row: { ...row, detail: scan.state === "incomplete" ? scan.detail : scan.state === "ambiguous" ? "Multiple potential publication messages were found; inspect history manually" : "Registered marker mismatch; recovery requires one unique matching message" }, embed, hash };
+				const candidate = scan.candidates[0];
 				const candidateRow = planFromMessage(candidate, candidate.id, channel.id, inspection.botId, config, publication);
 				if (candidateRow.action === "BLOCKED") return { row: { ...candidateRow, detail: `Recovery candidate: ${candidateRow.detail}` }, message: candidate, embed, hash };
 				return { row: { ...candidateRow, detail: "Explicit recovery adopted the unique matching candidate" }, message: candidate, embed, hash };
@@ -370,14 +414,14 @@ async function inspectPublication(client: DiscordClient, config: ChannelConfig, 
 		}
 		return { row, ...(row.action === "BLOCKED" ? {} : { message: existing }), embed, hash };
 	}
-	const scan = await scanForPublication(client,config,channel.id,publication);
-	if (!scan.complete) return { row: { key: publication.key, channel: publication.channel, action: "BLOCKED", detail: "History scan reached 5000 messages; absence is not established" }, embed, hash };
-	if (scan.messages.length > 1) return { row: { key: publication.key, channel: publication.channel, action: "BLOCKED", detail: "Multiple messages carry this publication marker" }, embed, hash };
-	if (scan.messages.length === 1) {
-		if (!recover) return { row: { key: publication.key, channel: publication.channel, action: "BLOCKED", detail: "Unregistered message already uses this publication marker; inspect and use --recover explicitly" }, message: scan.messages[0], embed, hash };
-		const candidate = scan.messages[0];
+	const scan = await scanForPublication(client,channel.id,inspection.botId,publication,embed);
+	if (scan.state === "incomplete") return { row: { key: publication.key, channel: publication.channel, action: "BLOCKED", detail: scan.detail }, embed, hash };
+	if (scan.state === "ambiguous") return { row: { key: publication.key, channel: publication.channel, action: "BLOCKED", detail: "Multiple potential publication messages were found; inspect history manually" }, embed, hash };
+	if (scan.state === "unique") {
+		const candidate = scan.candidates[0];
 		const row = planFromMessage(candidate, candidate.id, channel.id, inspection.botId, config, publication);
 		if (row.action === "BLOCKED") return { row: { ...row, detail: `Recovery candidate: ${row.detail}` }, message: candidate, embed, hash };
+		if (!recover) return { row: { key: publication.key, channel: publication.channel, action: "BLOCKED", detail: "An unregistered potential publication message exists; inspect it and use --recover explicitly" }, message: candidate, embed, hash };
 		return { row: { ...row, detail: "Explicit recovery adopted the unique candidate" }, message: candidate, embed, hash };
 	}
 	return { row: { key: publication.key, channel: publication.channel, action: "CREATE" }, embed, hash };
@@ -388,7 +432,7 @@ export async function preview(): Promise<void> {
 	const config = await loadChannelConfig();
 	for (const publication of publications) {
 		const channel=config.channels[publication.channel],embed=renderEmbed(publication,config.channels,channel?.id,config.guildId);
-		console.log(JSON.stringify({ key: publication.key, destination: publication.channel, content: publication.content, embed, components:channel?publicationComponents(config,publication,channel.id,embed):[], pin: publication.pin }, null, 2));
+		console.log(JSON.stringify({ key: publication.key, destination: publication.channel, content: publication.content, embed, components: [], pin: publication.pin }, null, 2));
 	}
 }
 
@@ -472,7 +516,7 @@ export async function apply(options: { key?: string; recover?: string; confirm: 
 				registry.entries[publication.key] = { key: publication.key, guildId: config.guildId, channelId: channel.id, messageId: "", botId: inspection.botId, contentHash: item.hash, marker: markerFor(publication.key), status: "pending" };
 				await saveRegistry(registryPath, registry);
 				try {
-					message = await client.post<Message>(`/channels/${channel.id}/messages`, { content: publication.content ?? "", embeds: [item.embed], components:publicationComponents(config,publication,channel.id,item.embed), allowed_mentions: { parse: [] }, nonce, enforce_nonce: true });
+				message = await client.post<Message>(`/channels/${channel.id}/messages`, { content: publication.content ?? "", embeds: [item.embed], components: [], allowed_mentions: { parse: [] }, nonce, enforce_nonce: true });
 				} catch (error) {
 					if (error instanceof DiscordRequestUncertainError) throw new Error(`${publication.key}: POST outcome is uncertain; run check/plan to reconcile before retrying`);
 					if (error instanceof DiscordApiError && error.status >= 400 && error.status < 500) {
@@ -487,7 +531,7 @@ export async function apply(options: { key?: string; recover?: string; confirm: 
 				await saveRegistry(registryPath, registry);
 			} else if (item.row.action === "UPDATE") {
 				if (!message || message.author.id !== inspection.botId || message.webhook_id) throw new Error(`${publication.key}: refusing to edit a message not owned by this bot`);
-				await client.patch<Message>(`/channels/${channel.id}/messages/${message.id}`, { content: publication.content ?? "", embeds: [item.embed], components:publicationComponents(config,publication,channel.id,item.embed), allowed_mentions: { parse: [] } });
+				await client.patch<Message>(`/channels/${channel.id}/messages/${message.id}`, { content: publication.content ?? "", embeds: [item.embed], components: [], allowed_mentions: { parse: [] } });
 				registry.entries[publication.key] = { key: publication.key, guildId: config.guildId, channelId: channel.id, messageId: message.id, botId: inspection.botId, contentHash: item.hash, marker: markerFor(publication.key), status: "published" };
 				await saveRegistry(registryPath, registry);
 			}
@@ -526,15 +570,15 @@ export async function transferCommunityRoles(options: { confirm: boolean; fetche
 			|| oldMessage.webhook_id || !["",publication.content??""].includes(oldMessage.content??"") || !oldPublicationIdentity || !oldMessage.pinned || !registeredMessageHashes(oldMessage)?.has(entry.contentHash)) {
 			throw new Error("The original pinned #rules message failed identity/marker validation; no changes were made");
 		}
-		const scan = await scanForPublication(client,config,newChannel.id,publication);
-		if (!scan.complete || scan.messages.length > 1) throw new Error("The #roles history scan was incomplete or found duplicate markers; no changes were made");
+		const scan = await scanForPublication(client,newChannel.id,inspection.botId,publication,embed);
+		if (scan.state === "incomplete" || scan.state === "ambiguous") throw new Error("The #roles history scan was incomplete or found ambiguous publication candidates; no changes were made");
 		let newMessage: Message | undefined;
-		if (scan.messages.length === 1) {
-			newMessage = scan.messages[0];
+		if (scan.state === "unique") {
+			newMessage = scan.candidates[0];
 			if (!assessMessage(newMessage, newMessage.id, newChannel.id, inspection.botId, config, publication, embed, false).ok) throw new Error("A #roles message with this correlation exists but does not match the approved content; no changes were made");
 		} else {
 			const nonce = createHash("sha256").update(`transfer:${publication.key}:${hash}`).digest("hex").slice(0, 25);
-			newMessage = await client.post<Message>(`/channels/${newChannel.id}/messages`, { content: publication.content ?? "", embeds: [embed], components:publicationComponents(config,publication,newChannel.id,embed), allowed_mentions: { parse: [] }, nonce, enforce_nonce: true });
+			newMessage = await client.post<Message>(`/channels/${newChannel.id}/messages`, { content: publication.content ?? "", embeds: [embed], components: [], allowed_mentions: { parse: [] }, nonce, enforce_nonce: true });
 			if (!newMessage?.id || newMessage.channel_id !== newChannel.id || newMessage.author?.id !== inspection.botId || newMessage.webhook_id) throw new Error("New #roles message failed identity validation; registry still points to #rules");
 		}
 		if (publication.pin && !newMessage!.pinned) await client.put(`/channels/${newChannel.id}/messages/pins/${newMessage!.id}`);
