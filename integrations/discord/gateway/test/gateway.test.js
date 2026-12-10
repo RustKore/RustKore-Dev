@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { eligibleMessage, topicKey, deliverOne, rotateTopicEntries, topicRefreshDelayMs } from '../src/relay.js';
+import { eligibleMessage, topicKey, deliverOne, rotateTopicEntries, topicRefreshDelayMs, shutdownForRetentionExpiry } from '../src/relay.js';
 import { GatewayState } from '../src/state.js';
 import { signWorkerRequest, WorkerClient } from '../src/worker-client.js';
 
@@ -185,6 +185,21 @@ test('an expired pending payload retreats the safe cursor and forces reconciliat
 	assert.equal(state.stats().expired, 1);
 	state.close();
 }));
+
+test('queue retention expiry clears the resume checkpoint and exits for supervisor recovery', async () => {
+	let clearedShard = null, shutdownCalls = 0;
+	const metrics = { connectionState: 'ready' }, runtime = { exitCode: 0 };
+	await shutdownForRetentionExpiry({
+		state: { clearSession(shardId) { clearedShard = shardId; } },
+		metrics,
+		async shutdown() { shutdownCalls++; },
+		runtime,
+	});
+	assert.equal(clearedShard, 0);
+	assert.equal(shutdownCalls, 1);
+	assert.equal(metrics.connectionState, 'reconciliation_required');
+	assert.equal(runtime.exitCode, 1);
+});
 
 test('recovered expired payloads renew retention without changing event ordering', () => withState((path) => {
 	const state = new GatewayState(path, { retentionHours: 1 });

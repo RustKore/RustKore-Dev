@@ -4,7 +4,7 @@ import { dirname } from 'node:path';
 import { Client, GatewayDispatchEvents, GatewayIntentBits, MessageType } from '@discordjs/core';
 import { REST } from '@discordjs/rest';
 import { WebSocketManager } from '@discordjs/ws';
-import { eligibleMessage, gatewayIntents, topicKey, deliverOne, rotateTopicEntries, topicRefreshDelayMs } from './relay.js';
+import { eligibleMessage, gatewayIntents, topicKey, deliverOne, rotateTopicEntries, topicRefreshDelayMs, shutdownForRetentionExpiry } from './relay.js';
 import { GatewayState } from './state.js';
 import { WorkerClient } from './worker-client.js';
 
@@ -352,10 +352,8 @@ async function start() {
 		try {
 			const expired = state.expireOldPayloads();
 			if (expired) {
-				state.clearSession(0);
-				metrics.connectionState = 'reconciliation_required';
 				log('error', 'queue_retention_expired', { events: expired });
-				await websocket.destroy();
+				await shutdownForRetentionExpiry({ state, metrics, shutdown });
 				return;
 			}
 			await deliverOne({ state, worker, metrics });

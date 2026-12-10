@@ -9,6 +9,13 @@ export function topicRefreshDelayMs({ hasNextPage = false, failed = false } = {}
 	return hasNextPage ? 1_000 : 60_000;
 }
 
+export async function shutdownForRetentionExpiry({ state, metrics, shutdown, runtime = process }) {
+	state.clearSession(0);
+	metrics.connectionState = 'reconciliation_required';
+	try { await shutdown(); }
+	finally { runtime.exitCode = 1; }
+}
+
 export function rotateTopicEntries(topics, lastThreadId) {
 	const entries = [...topics.entries()].sort((a, b) => BigInt(a[1].threadId) < BigInt(b[1].threadId) ? -1 : BigInt(a[1].threadId) > BigInt(b[1].threadId) ? 1 : 0);
 	if (!lastThreadId) return entries;
