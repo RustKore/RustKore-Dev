@@ -9,6 +9,17 @@ export function topicRefreshDelayMs({ hasNextPage = false, failed = false } = {}
 	return hasNextPage ? 1_000 : 60_000;
 }
 
+export async function waitForQueueCapacity({ state, relay, shouldStop = () => false, delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms)) }) {
+	while (true) {
+		if (shouldStop()) return false;
+		if (state.reconciliationPageLimit() >= 1) return true;
+		await relay();
+		if (shouldStop()) return false;
+		if (state.reconciliationPageLimit() >= 1) return true;
+		await delay(250);
+	}
+}
+
 export async function shutdownForRetentionExpiry({ state, metrics, shutdown, runtime = process }) {
 	state.clearSession(0);
 	metrics.connectionState = 'reconciliation_required';

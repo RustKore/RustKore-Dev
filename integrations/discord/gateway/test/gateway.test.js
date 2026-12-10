@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { eligibleMessage, topicKey, deliverOne, rotateTopicEntries, topicRefreshDelayMs, shutdownForRetentionExpiry } from '../src/relay.js';
+import { eligibleMessage, topicKey, deliverOne, rotateTopicEntries, topicRefreshDelayMs, shutdownForRetentionExpiry, waitForQueueCapacity } from '../src/relay.js';
 import { GatewayState } from '../src/state.js';
 import { signWorkerRequest, WorkerClient } from '../src/worker-client.js';
 
@@ -102,6 +102,20 @@ test('full local queue does not advance the Gateway session checkpoint', () => w
 	assert.equal(state.getSession(0).sequence, 1);
 	state.close();
 }));
+
+test('Gateway resume waits for persisted deliveries to drain when the local queue is full', async () => {
+	let capacity = 0, relayAttempts = 0, delayCalls = 0;
+	const ready = await waitForQueueCapacity({
+		state: { reconciliationPageLimit: () => capacity },
+		async relay() { relayAttempts++; if (relayAttempts === 2) capacity = 1; },
+		delay: async (ms) => { assert.equal(ms, 250); delayCalls++; },
+	});
+	assert.equal(ready, true);
+	assert.equal(relayAttempts, 2, 'the persisted queue is relayed before Gateway connect can resume intake');
+	assert.equal(delayCalls, 1);
+	let stopped = true;
+	assert.equal(await waitForQueueCapacity({ state: { reconciliationPageLimit: () => 0 }, relay: async () => {}, shouldStop: () => stopped, delay: async () => {} }), false);
+});
 
 test('fresh Identify after failed Resume reconciles only after the persisted cursor and repeats safely', () => withState((path) => {
 	const state = new GatewayState(path);

@@ -4,7 +4,7 @@ import { dirname } from 'node:path';
 import { Client, GatewayDispatchEvents, GatewayIntentBits, MessageType } from '@discordjs/core';
 import { REST } from '@discordjs/rest';
 import { WebSocketManager } from '@discordjs/ws';
-import { eligibleMessage, gatewayIntents, topicKey, deliverOne, rotateTopicEntries, topicRefreshDelayMs, shutdownForRetentionExpiry } from './relay.js';
+import { eligibleMessage, gatewayIntents, topicKey, deliverOne, rotateTopicEntries, topicRefreshDelayMs, shutdownForRetentionExpiry, waitForQueueCapacity } from './relay.js';
 import { GatewayState } from './state.js';
 import { WorkerClient } from './worker-client.js';
 
@@ -345,7 +345,6 @@ async function start() {
 	});
 
 	server.listen(port, '0.0.0.0', () => log('info', 'health_server_started', { port, gateway: 'connecting' }));
-	await websocket.connect();
 
 	let relaying = false;
 	const relayLoop = async () => {
@@ -364,6 +363,8 @@ async function start() {
 		}
 	};
 	setInterval(() => void relayLoop().catch(() => log('error', 'relay_loop_failed')), 250).unref();
+	if (!await waitForQueueCapacity({ state, relay: relayLoop, shouldStop: () => shutdownStarted })) return;
+	await websocket.connect();
 	setInterval(() => { if (metrics.reconcileIncomplete) void runReconciliation(); }, 60_000).unref();
 }
 
