@@ -894,6 +894,108 @@ describe("persistent architecture workspace", () => {
 		]);
 	});
 
+	it("keeps comment deletion available after closure and preserves it across delivery races", async () => {
+		const author = await webMember(`m4-lifecycle-races-${crypto.randomUUID().slice(0, 8)}`), ids = { guild: testSnowflake(), forum: "1578496956666666666", thread: testSnowflake() };
+		const decisionId = await linkedPublicDiscussion(author, `M4 lifecycle publication race ${crypto.randomUUID()}`, ids), envForComments = { ...runtimeEnv, M4_COMMENT_SYNC_ENABLED: "true", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum };
+		const allowOutbound = async () => undefined;
+		const inFlight = await webRequest(`/api/architecture/decisions/${decisionId}/comments`, "POST", author.session, { body: "Delete while the initial Discord message is being created" }, envForComments);
+		expect(inFlight.status).toBe(201);
+		const inFlightId = (await inFlight.json<any>()).id, messageId = testSnowflake(); let initialPosts = 0, remoteDeletes = 0;
+		const publishingApi = { async fetch(request: Request) {
+			if (request.method === "POST") {
+				initialPosts++;
+				const deleted = await webRequest(`/api/architecture/decisions/${decisionId}/comments/${inFlightId}`, "DELETE", author.session, { expectedRevision: 1 }, envForComments);
+				expect(deleted.status, await deleted.clone().text()).toBe(200);
+				await db.prepare("UPDATE discord_comment_lifecycle_outbox SET updated_at=0 WHERE comment_id=?").bind(inFlightId).run();
+				return Response.json({ id: messageId, channel_id: ids.thread, author: { id: "1578814293993066649", bot: true } });
+			}
+			if (request.method === "DELETE") { remoteDeletes++; return new Response(null, { status: 204 }); }
+			return Response.json({});
+		} };
+		const publish = await processDiscordCommentBatch(db, { M4_COMMENT_SYNC_ENABLED: "true", DISCORD_BOT_TOKEN: "synthetic-bot-token", DISCORD_APPLICATION_ID: "1578814293993066649", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum, discord_api: publishingApi } as any, allowOutbound, { maxItems: 1 });
+		expect(publish.outcomes).toContain("published"); expect(initialPosts).toBe(1);
+		expect(await db.prepare("SELECT operation,status FROM discord_comment_lifecycle_outbox WHERE comment_id=?").bind(inFlightId).first<any>()).toMatchObject({ operation: "delete", status: "pending" });
+		const deleteDelivery = await processDiscordCommentLifecycleOne(db, { M4_COMMENT_SYNC_ENABLED: "true", DISCORD_BOT_TOKEN: "synthetic-bot-token", DISCORD_APPLICATION_ID: "1578814293993066649", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum, discord_api: publishingApi } as any, allowOutbound, 8);
+		expect(deleteDelivery.reason).toBe("deleted"); expect(remoteDeletes).toBe(1);
+
+		const uncertainCreate = await webRequest(`/api/architecture/decisions/${decisionId}/comments`, "POST", author.session, { body: "Delete after Discord accepts a POST whose response is lost" }, envForComments);
+		expect(uncertainCreate.status).toBe(201);
+		const uncertainId = (await uncertainCreate.json<any>()).id, uncertainMessageId = testSnowflake(); let uncertainBody: any, uncertainDeletes = 0;
+		const uncertainApi = { async fetch(request: Request) {
+			const url = new URL(request.url);
+			if (request.method === "POST") {
+				uncertainBody = await request.json();
+				const deleted = await webRequest(`/api/architecture/decisions/${decisionId}/comments/${uncertainId}`, "DELETE", author.session, { expectedRevision: 1 }, envForComments);
+				expect(deleted.status).toBe(200);
+				await db.prepare("UPDATE discord_comment_lifecycle_outbox SET updated_at=0 WHERE comment_id=?").bind(uncertainId).run();
+				throw new Error("synthetic response lost after Discord accepted the POST");
+			}
+			if (url.pathname === `/api/v10/channels/${ids.thread}`) return Response.json({ id: ids.thread, guild_id: ids.guild, parent_id: ids.forum, type: 11 });
+			if (url.pathname === `/api/v10/channels/${ids.thread}/messages` && url.searchParams.get("limit") === "100") return Response.json([{ id: uncertainMessageId, channel_id: ids.thread, author: { id: "1578814293993066649", bot: true }, embeds: uncertainBody.embeds }]);
+			if (request.method === "DELETE") { uncertainDeletes++; return new Response(null, { status: 204 }); }
+			return Response.json({});
+		} };
+		const uncertainEnv = { M4_COMMENT_SYNC_ENABLED: "true", DISCORD_BOT_TOKEN: "synthetic-bot-token", DISCORD_APPLICATION_ID: "1578814293993066649", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum, discord_api: uncertainApi } as any;
+		expect((await processDiscordCommentBatch(db, uncertainEnv, allowOutbound, { maxItems: 1 })).outcomes).toContain("uncertain");
+		expect(await db.prepare("SELECT status FROM discord_comment_lifecycle_outbox WHERE comment_id=?").bind(uncertainId).first<any>()).toMatchObject({ status: "pending" });
+		await db.prepare("UPDATE discord_comment_outbox SET next_attempt_at=0 WHERE comment_id=?").bind(uncertainId).run();
+		expect((await processDiscordCommentBatch(db, uncertainEnv, allowOutbound, { maxItems: 1 })).outcomes).toContain("reconciled");
+		expect((await db.prepare("SELECT message_id AS messageId FROM discord_comment_sync WHERE comment_id=?").bind(uncertainId).first<any>()).messageId).toBe(uncertainMessageId);
+		expect((await processDiscordCommentLifecycleOne(db, uncertainEnv, allowOutbound, 8)).reason).toBe("deleted");
+		expect(uncertainDeletes).toBe(1);
+
+		const closeIds = { ...ids, guild: testSnowflake(), thread: testSnowflake() }, closeDecisionId = await linkedPublicDiscussion(author, `M4 closed decision deletion ${crypto.randomUUID()}`, closeIds), closedComment = await webRequest(`/api/architecture/decisions/${closeDecisionId}/comments`, "POST", author.session, { body: "Still removable after the discussion closes" }, envForComments);
+		expect(closedComment.status).toBe(201);
+		const closedCommentId = (await closedComment.json<any>()).id;
+		await db.prepare("UPDATE architecture_decisions SET status='deferred' WHERE id=?").bind(closeDecisionId).run();
+		const closedDelete = await webRequest(`/api/architecture/decisions/${closeDecisionId}/comments/${closedCommentId}`, "DELETE", author.session, { expectedRevision: 1 }, envForComments);
+		expect(closedDelete.status, await closedDelete.clone().text()).toBe(200);
+
+		const raceIds = { ...ids, guild: testSnowflake(), thread: testSnowflake() }, raceDecisionId = await linkedPublicDiscussion(author, `M4 lifecycle claim race ${crypto.randomUUID()}`, raceIds), raceComment = await webRequest(`/api/architecture/decisions/${raceDecisionId}/comments`, "POST", author.session, { body: "Edit selected while another request deletes" }, envForComments);
+		expect(raceComment.status).toBe(201);
+		const raceCommentId = (await raceComment.json<any>()).id, raceMessageId = testSnowflake();
+		await db.batch([
+			db.prepare("UPDATE discord_comment_sync SET message_id=?,sync_state='synced' WHERE comment_id=?").bind(raceMessageId,raceCommentId),
+			db.prepare("UPDATE discord_comment_outbox SET status='delivered' WHERE comment_id=?").bind(raceCommentId),
+		]);
+		const raceEdit = await webRequest(`/api/architecture/decisions/${raceDecisionId}/comments/${raceCommentId}`, "PATCH", author.session, { body: "The selected edit", expectedRevision: 1 }, envForComments);
+		expect(raceEdit.status).toBe(200);
+		await db.prepare("UPDATE discord_comment_lifecycle_outbox SET updated_at=0 WHERE comment_id=?").bind(raceCommentId).run();
+		let staleWrites = 0;
+		const racingAuthorization = async () => {
+			const deletion = await webRequest(`/api/architecture/decisions/${raceDecisionId}/comments/${raceCommentId}`, "DELETE", author.session, { expectedRevision: 2 }, envForComments);
+			expect(deletion.status, await deletion.clone().text()).toBe(200);
+		};
+		const race = await processDiscordCommentLifecycleOne(db, { M4_COMMENT_SYNC_ENABLED: "true", DISCORD_BOT_TOKEN: "synthetic-bot-token", DISCORD_APPLICATION_ID: "1578814293993066649", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum, discord_api: { async fetch() { staleWrites++; return Response.json({}); } } } as any, racingAuthorization, 8);
+		expect(race.reason).toBe("claim_race"); expect(staleWrites).toBe(0);
+		expect(await db.prepare("SELECT operation,revision,status FROM discord_comment_lifecycle_outbox WHERE comment_id=?").bind(raceCommentId).first<any>()).toMatchObject({ operation: "delete", revision: 3, status: "pending" });
+
+		const staleIds = { ...ids, guild: testSnowflake(), thread: testSnowflake() }, staleDecisionId = await linkedPublicDiscussion(author, `M4 stale comment revision ${crypto.randomUUID()}`, staleIds), staleComment = await webRequest(`/api/architecture/decisions/${staleDecisionId}/comments`, "POST", author.session, { body: "Original canonical body" }, envForComments);
+		expect(staleComment.status).toBe(201);
+		const staleCommentId = (await staleComment.json<any>()).id;
+		let injected = false;
+		const racingDb = new Proxy(db, { get(target, property) {
+			if (property === "batch") return async (statements: D1PreparedStatement[]) => {
+				if (!injected) { injected = true; await db.prepare("INSERT INTO discord_comment_lifecycle(comment_id,revision,state,updated_at) VALUES(?,2,'synced',unixepoch())").bind(staleCommentId).run(); }
+				return target.batch(statements);
+			};
+			const value = Reflect.get(target, property);
+			return typeof value === "function" ? value.bind(target) : value;
+		} });
+		const staleWrite = await webRequest(`/api/architecture/decisions/${staleDecisionId}/comments/${staleCommentId}`, "PATCH", author.session, { body: "Must not overwrite a concurrent revision", expectedRevision: 1 }, { ...envForComments, rustkore_db: racingDb });
+		expect(staleWrite.status).toBe(409);
+		expect(await db.prepare("SELECT body FROM architecture_comments WHERE id=?").bind(staleCommentId).first<any>()).toMatchObject({ body: "Original canonical body" });
+		expect(await db.prepare("SELECT COUNT(*) AS count FROM architecture_comment_history WHERE comment_id=?").bind(staleCommentId).first<any>()).toMatchObject({ count: 0 });
+
+		await db.batch([
+			db.prepare("DELETE FROM discord_entity_links WHERE entity_id IN (?,?,?,?)").bind(decisionId,closeDecisionId,raceDecisionId,staleDecisionId),
+			db.prepare("DELETE FROM discord_comment_topic_sync WHERE thread_id IN (?,?,?,?)").bind(ids.thread,closeIds.thread,raceIds.thread,staleIds.thread),
+			db.prepare("DELETE FROM discord_event_outbox WHERE entity_id IN (?,?,?,?)").bind(decisionId,closeDecisionId,raceDecisionId,staleDecisionId),
+			db.prepare("DELETE FROM architecture_history WHERE entity_id IN (?,?,?,?) AND entity_type='decision'").bind(decisionId,closeDecisionId,raceDecisionId,staleDecisionId),
+			db.prepare("DELETE FROM architecture_decisions WHERE id IN (?,?,?,?)").bind(decisionId,closeDecisionId,raceDecisionId,staleDecisionId),
+		]);
+	});
+
 	it("rolls back decision creation and history if the session expires inside the batch", async () => {
 		const author=await webMember("architecture-create-session-expiry");
 		for(const visibility of ["private","public"] as const){
