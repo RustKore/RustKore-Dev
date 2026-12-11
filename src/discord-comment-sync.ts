@@ -490,6 +490,10 @@ async function reconcileUncertainComment(db: D1Database, client: DiscordClient, 
 				WHERE c.id=? AND (c.archived_at IS NOT NULL OR COALESCE(cl.revision,1)>?)
 				AND EXISTS(SELECT 1 FROM discord_comment_sync s WHERE s.comment_id=c.id AND s.message_id=? AND s.sync_state='synced')
 				ON CONFLICT(comment_id) DO NOTHING`).bind(row.commentId,Number(row.commentRevision ?? 1),messageId),
+			db.prepare(`UPDATE discord_comment_lifecycle SET state='synced',updated_at=unixepoch()
+				WHERE comment_id=? AND revision=? AND state='pending'
+				AND EXISTS(SELECT 1 FROM discord_comment_sync s WHERE s.comment_id=? AND s.message_id=? AND s.sync_state='synced')`)
+				.bind(row.commentId,Number(row.commentRevision ?? 1),row.commentId,messageId),
 		]);
 		return (saved[0]?.meta.changes ?? 0) === 1 && (saved[1]?.meta.changes ?? 0) === 1;
 	};
@@ -650,6 +654,10 @@ async function processDiscordCommentOne(db: D1Database, env: OutboxEnv, authoriz
 				WHERE c.id=? AND (c.archived_at IS NOT NULL OR COALESCE(cl.revision,1)>?)
 				AND EXISTS(SELECT 1 FROM discord_comment_sync s WHERE s.comment_id=c.id AND s.message_id=? AND s.sync_state='synced')
 				ON CONFLICT(comment_id) DO NOTHING`).bind(row.commentId,Number(row.commentRevision ?? 1),message.id),
+			db.prepare(`UPDATE discord_comment_lifecycle SET state='synced',updated_at=unixepoch()
+				WHERE comment_id=? AND revision=? AND state='pending'
+				AND EXISTS(SELECT 1 FROM discord_comment_sync s WHERE s.comment_id=? AND s.message_id=? AND s.sync_state='synced')`)
+				.bind(row.commentId,Number(row.commentRevision ?? 1),row.commentId,message.id),
 		]);
 		if ((saved[0]?.meta.changes ?? 0) !== 1 || (saved[1]?.meta.changes ?? 0) !== 1) {
 			await db.prepare(`UPDATE discord_comment_outbox SET next_attempt_at=unixepoch()+60,last_error_code='storage',updated_at=unixepoch() WHERE id=? AND status='uncertain'`).bind(row.id).run();

@@ -825,6 +825,7 @@ describe("persistent architecture workspace", () => {
 		expect(afterBlocked.outcomes).toContain("published");
 		const lostResponseComment = await webRequest(`/api/architecture/decisions/${decisionId}/comments`, "POST", author.session, { body: "A site comment whose HTTP response is lost" }, { ...runtimeEnv, M4_COMMENT_SYNC_ENABLED: "true", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum });
 		expect(lostResponseComment.status).toBe(201);
+		await db.prepare("INSERT INTO discord_comment_lifecycle(comment_id,revision,site_edited_at,state,updated_at) SELECT id,1,0,'pending',unixepoch() FROM architecture_comments WHERE body=?").bind("A site comment whose HTTP response is lost").run();
 		expect(Number((await db.prepare("SELECT ordinal FROM discord_comment_sync WHERE decision_id=? AND origin='site' ORDER BY ordinal DESC LIMIT 1").bind(decisionId).first<any>()).ordinal)).toBe(6);
 		let uncertainPosts = 0, uncertainBody: any = null;
 		const uncertainApi = { async fetch(request: Request) {
@@ -837,6 +838,8 @@ describe("persistent architecture workspace", () => {
 		await db.prepare("UPDATE discord_comment_outbox SET next_attempt_at=0 WHERE status='uncertain'").run();
 		expect((await processDiscordCommentBatch(db, { M4_COMMENT_SYNC_ENABLED: "true", DISCORD_BOT_TOKEN: "synthetic-bot-token", DISCORD_APPLICATION_ID: "1578814293993066649", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum, discord_api: uncertainApi } as any, allowOutbound)).outcomes).toContain("reconciled");
 		expect(uncertainPosts).toBe(1);
+		const uncertainCommentId = (await db.prepare("SELECT id FROM architecture_comments WHERE body=?").bind("A site comment whose HTTP response is lost").first<any>()).id;
+		expect(await db.prepare("SELECT state FROM discord_comment_lifecycle WHERE comment_id=?").bind(uncertainCommentId).first<any>()).toMatchObject({state:"synced"});
 		const paginatedComment = await webRequest(`/api/architecture/decisions/${decisionId}/comments`, "POST", author.session, { body: "A site comment recovered across REST history pages" }, { ...runtimeEnv, M4_COMMENT_SYNC_ENABLED: "true", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum });
 		expect(paginatedComment.status).toBe(201);
 		let paginatedBody: any = null, paginatedPosts = 0, historyPages = 0;
@@ -902,10 +905,26 @@ describe("persistent architecture workspace", () => {
 		const waitingThread = testSnowflake();
 		await db.prepare(`INSERT INTO discord_entity_links(entity_type,entity_id,decision_id,destination_key,target_kind,guild_id,channel_id,thread_id,starter_message_id,source_history_id,processed_revision,created_at,updated_at)
 			VALUES('decision',?,?,'discussions','forum_thread',?,?,?,?,?,1,unixepoch(),unixepoch())`).bind(notLinkedDecision.id, notLinkedDecision.id, ids.guild, ids.forum, waitingThread, waitingThread, waitingHistory.id).run();
-		let waitingPosts = 0;
-		const waitingApi = { async fetch(request: Request) { if (request.method === "POST") { waitingPosts++; return Response.json({ id: testSnowflake(), channel_id: waitingThread, author: { id: "1578814293993066649", bot: true } }); } return Response.json({}); } };
+		let waitingPosts = 0, waitingBody: any = null;
+		const waitingApi = { async fetch(request: Request) { if (request.method === "POST") { waitingPosts++; waitingBody = await request.json(); return Response.json({ id: testSnowflake(), channel_id: waitingThread, author: { id: "1578814293993066649", bot: true } }); } return Response.json({}); } };
 		const resumedWaiting = await processDiscordCommentBatch(db, { M4_COMMENT_SYNC_ENABLED: "true", DISCORD_BOT_TOKEN: "synthetic-bot-token", DISCORD_APPLICATION_ID: "1578814293993066649", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum, discord_api: waitingApi } as any, allowOutbound);
 		expect(resumedWaiting.outcomes).toContain("published"); expect(waitingPosts).toBe(1);
+		const editedBeforePublication = await webRequest(`/api/architecture/decisions/${notLinkedDecision.id}/comments`, "POST", author.session, { body: "Comment edited while publication awaited a topic" }, { ...runtimeEnv, M4_COMMENT_SYNC_ENABLED: "true", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum });
+		expect(editedBeforePublication.status).toBe(201);
+		const prepublication = await editedBeforePublication.json<any>();
+		await db.batch([
+			db.prepare("UPDATE discord_comment_sync SET thread_id=NULL,sync_state='awaiting_topic' WHERE comment_id=?").bind(prepublication.id),
+			db.prepare("UPDATE discord_comment_outbox SET thread_id=NULL,status='awaiting_topic' WHERE comment_id=?").bind(prepublication.id),
+		]);
+		const prepublicationEdit = await webRequest(`/api/architecture/decisions/${notLinkedDecision.id}/comments/${prepublication.id}`, "PATCH", author.session, { body: "Current body published after topic activation", expectedRevision: 1 }, { ...runtimeEnv, M4_COMMENT_SYNC_ENABLED: "true", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum });
+		expect(prepublicationEdit.status).toBe(200);
+		expect((await db.prepare("SELECT COUNT(*) AS count FROM discord_comment_lifecycle_outbox WHERE comment_id=?").bind(prepublication.id).first<any>()).count).toBe(0);
+		const activatedPrepublication = await processDiscordCommentBatch(db, { M4_COMMENT_SYNC_ENABLED: "true", DISCORD_BOT_TOKEN: "synthetic-bot-token", DISCORD_APPLICATION_ID: "1578814293993066649", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum, discord_api: waitingApi } as any, allowOutbound);
+		expect(activatedPrepublication.outcomes).toContain("topic_activated");
+		expect(activatedPrepublication.outcomes).toContain("published");
+		expect(waitingPosts).toBe(2);
+		expect(waitingBody.embeds[0].description).toBe("Current body published after topic activation");
+		expect(await db.prepare("SELECT revision,state FROM discord_comment_lifecycle WHERE comment_id=?").bind(prepublication.id).first<any>()).toMatchObject({revision:2,state:"synced"});
 		const budgetIds={guild:testSnowflake(),forum:ids.forum,thread:testSnowflake()},budgetDecision=await linkedPublicDiscussion(author,`M4 authorization budget ${crypto.randomUUID()}`,budgetIds);
 		const budgetComment = await webRequest(`/api/architecture/decisions/${budgetDecision}/comments`, "POST", author.session, { body: "GitHub authorization consumes the shared request budget" }, { ...runtimeEnv, M4_COMMENT_SYNC_ENABLED: "true", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum });
 		expect(budgetComment.status).toBe(201);
