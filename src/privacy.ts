@@ -25,6 +25,7 @@ const JSON_LIKE = /^[\[{]/;
 const queryCatalog: QueryDefinition[] = [
 	{ category:"profile",source:"collaborators",purpose:"GitHub identity, sign-in and account display",relationship:"direct",visibility:"restricted account; selected fields may be public",treatment:"RETENTION REVIEW",dependencies:["authorization","all authored history"],sql:"SELECT id AS recordId,name,github_user_id AS githubUserId,github_login AS githubLogin,avatar_url AS avatarUrl,reviewer_enabled AS reviewerEnabled,suspended_at AS suspendedAt,operationally_closed_at AS operationallyClosedAt,created_at AS createdAt FROM collaborators WHERE id=? LIMIT 1" },
 	{ category:"external-identities",source:"external_identities",purpose:"Optional linked provider identity",relationship:"direct",visibility:"restricted account",treatment:"DELETE CANDIDATE",dependencies:["provider unlink","account_identity_audit"],sql:"SELECT provider,external_user_id AS externalUserId,username,display_name AS displayName,avatar_hash AS avatarHash,linked_at AS linkedAt,updated_at AS updatedAt FROM external_identities WHERE collaborator_id=? ORDER BY provider LIMIT ?" },
+	{ category:"discord-architecture-interactions",source:"discord_architecture_interaction_receipts",purpose:"Idempotency receipts for native Discord architecture commands",relationship:"direct collaborator and Discord identity",visibility:"restricted operational metadata",treatment:"RETENTION REVIEW",dependencies:["external identity link","architecture decision result"],humanReason:"Discord snowflakes and operation metadata identify the linked collaborator; result JSON contains only mutation identifiers and status, not form text or interaction tokens.",sql:"SELECT interaction_id AS interactionId,discord_user_id AS discordUserId,guild_id AS guildId,channel_id AS channelId,decision_id AS decisionId,operation,status,response_status AS responseStatus,substr(response_json,1,1025) AS responseJson,created_at AS createdAt,completed_at AS completedAt FROM discord_architecture_interaction_receipts WHERE collaborator_id=? ORDER BY created_at,interaction_id LIMIT ?" },
 	{ category:"external-identity-audit",source:"account_identity_audit",purpose:"Record provider link/unlink events",relationship:"direct",visibility:"administrative",treatment:"RETENTION REVIEW",dependencies:["external-identities"],sql:"SELECT id AS recordId,provider,action,created_at AS createdAt FROM account_identity_audit WHERE collaborator_id=? ORDER BY created_at,id LIMIT ?" },
 	{ category:"external-oauth-flows",source:"discord_link_flows",purpose:"Temporary account-link flow",relationship:"direct",visibility:"restricted operational",treatment:"DELETE CANDIDATE",dependencies:["session","external identity callback"],humanReason:"Check flow stage and callback races before any future operation.",sql:"SELECT flow_id AS recordId,stage,external_user_id AS externalUserId,username,display_name AS displayName,avatar_hash AS avatarHash,expires_at AS expiresAt,created_at AS createdAt FROM discord_link_flows WHERE collaborator_id=? ORDER BY created_at,flow_id LIMIT ?" },
 	{ category:"sessions",source:"web_sessions",purpose:"Authenticated web access and CSRF protection",relationship:"direct",visibility:"restricted authentication metadata",treatment:"DELETE CANDIDATE",dependencies:["collaborator","Discord flows"],sql:"SELECT created_at AS createdAt,expires_at AS expiresAt,expires_at<=unixepoch() AS expired FROM web_sessions WHERE collaborator_id=? ORDER BY created_at,expires_at LIMIT ?" },
@@ -59,7 +60,7 @@ const querySourceTables: Record<string, string[]> = {
 	"submissions":["submissions","agents"], "reviews-authored":["reviews"], "reviews-on-submissions":["reviews","submissions","agents"],
 	"integrations":["integrations","submissions","agents"], "activity-authored":["activity","tasks","agents"], "project-context":["project_context"],
 	"recognition-received":["collaborator_recognitions"], "recognition-authored":["collaborator_recognitions"], "discord-publications":["discord_event_outbox","discord_entity_links","tasks","agents","architecture_decisions","architecture_history"],
-	"external-identities":["external_identities"], "external-oauth-flows":["discord_link_flows"], "external-identity-audit":["account_identity_audit"],
+	"external-identities":["external_identities"], "external-oauth-flows":["discord_link_flows"], "external-identity-audit":["account_identity_audit"], "discord-architecture-interactions":["discord_architecture_interaction_receipts"],
 	"roadmap-authorship":["roadmap_feature_status","roadmap_feature_evidence","roadmap_change_history"],
 	"roadmap-linked-records":["roadmap_catalog_imports","roadmap_feature_tasks","roadmap_features","tasks","agents"],
 	"release-authorship":["release_acceptance_criteria","release_acceptance_history"],
@@ -74,7 +75,7 @@ function paramsFor(query: QueryDefinition, subject: string, limit: number, offse
 	switch (query.category) {
 		case "profile": return [subject];
 		case "architecture-comments-authored": return [subject,subject,...page];
-		case "external-identities": case "external-identity-audit": case "external-oauth-flows": case "sessions": case "agents": case "reservations": case "reviews-authored": case "recognition-received": case "recognition-authored": case "project-context": return [subject, ...page];
+		case "external-identities": case "external-identity-audit": case "external-oauth-flows": case "discord-architecture-interactions": case "sessions": case "agents": case "reservations": case "reviews-authored": case "recognition-received": case "recognition-authored": case "project-context": return [subject, ...page];
 		case "credential-metadata": return [subject,subject,...page];
 		case "tasks": case "integrations": return [subject,subject,...page];
 		case "submissions": return [subject,...page];
@@ -199,6 +200,7 @@ function requiredRelationsForContract() { return [...new Set(requiredRelations)]
 function originFor(category:string): string {
 	if(category==="profile")return "GitHub OAuth and RustKore account settings";
 	if(category.startsWith("external-"))return category==="external-identities"||category==="external-oauth-flows"?"Discord OAuth and RustKore linking flow":"RustKore account-linking audit";
+	if(category==="discord-architecture-interactions")return "RustKore Discord architecture command metadata";
 	if(["sessions","credential-metadata","agents"].includes(category))return "RustKore authentication and agent operations";
 	if(category.includes("architecture"))return "RustKore users, operators and shared architecture records";
 	if(category.includes("roadmap"))return "RustKore users, operators and shared roadmap records";

@@ -16,34 +16,48 @@ function writeSecure(path, value) {
 	writeFileSync(path, value, { mode: 0o600, flag: 'wx' });
 }
 
-function setup() {
+function persistConfig(path, config) {
+	writeFileSync(path, Object.entries(config).map(([key, value]) => `${key}=${value}`).join('\n') + '\n', { mode: 0o600 });
+}
+
+async function setup() {
 	mkdirSync(stateDir, { recursive: true, mode: 0o700 });
-	if (!existsSync(varsPath)) {
-		const template = readEnv(resolve(lab, '.dev.vars.example'));
-		const secret = randomBytes(32).toString('hex');
-		template.DISCORD_SYNC_HMAC_SECRET = secret;
-		writeSecure(varsPath, Object.entries(template).map(([key, value]) => `${key}=${value}`).join('\n') + '\n');
+	const vars = existsSync(varsPath) ? readEnv(varsPath) : {};
+	for (const [key,value] of Object.entries(readEnv(resolve(lab,'.dev.vars.example')))) if (!(key in vars)) vars[key]=value;
+	if (!vars.DISCORD_SYNC_HMAC_SECRET) vars.DISCORD_SYNC_HMAC_SECRET=randomBytes(32).toString('hex');
+	vars.M4_ARCHITECTURE_COMMANDS_ENABLED='true';
+	vars.DISCORD_EVENT_DELIVERY_ENABLED='true';
+	const gatewayVars = existsSync(gatewayEnvPath) ? readEnv(gatewayEnvPath) : {};
+	for (const [key,value] of Object.entries(readEnv(resolve(lab,'.env.example')))) if (!(key in gatewayVars)) gatewayVars[key]=value;
+	gatewayVars.M4_ARCHITECTURE_COMMANDS_ENABLED='true';
+	gatewayVars.DISCORD_SYNC_HMAC_SECRET=vars.DISCORD_SYNC_HMAC_SECRET;
+	if (vars.DISCORD_APPLICATION_ID) gatewayVars.DISCORD_APPLICATION_ID=vars.DISCORD_APPLICATION_ID;
+	if (vars.DISCORD_BOT_TOKEN) gatewayVars.DISCORD_BOT_TOKEN=vars.DISCORD_BOT_TOKEN;
+	if (vars.DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID && gatewayVars.DISCORD_BOT_TOKEN) {
+		const response=await fetch(`https://discord.com/api/v10/channels/${vars.DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID}`,{headers:{authorization:`Bot ${gatewayVars.DISCORD_BOT_TOKEN}`,accept:'application/json'}});
+		if (!response.ok) throw new Error('Could not verify the configured private test forum with the existing bot.');
+		const channel=await response.json();
+		if (channel.id!==vars.DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID || !/^\d{17,20}$/.test(channel.guild_id??'')) throw new Error('The configured test destination is not a Discord channel in a guild.');
+		for (const key of ['DISCORD_GUILD_ID','M4_ARCHITECTURE_GUILD_ID']) if (vars[key] && vars[key]!==channel.guild_id) throw new Error(`Configured ${key} does not match the private test forum.`);
+		vars.DISCORD_GUILD_ID=channel.guild_id; vars.M4_ARCHITECTURE_GUILD_ID=channel.guild_id; gatewayVars.M4_ARCHITECTURE_GUILD_ID=channel.guild_id;
 	}
-	if (!existsSync(gatewayEnvPath)) {
-		const vars = readEnv(varsPath);
-		const template = readEnv(resolve(lab, '.env.example'));
-		template.DISCORD_SYNC_HMAC_SECRET = vars.DISCORD_SYNC_HMAC_SECRET ?? '';
-		writeSecure(gatewayEnvPath, Object.entries(template).map(([key, value]) => `${key}=${value}`).join('\n') + '\n');
-	}
-	console.log(`Created local-only config under ${lab}; fill the bot token in .env and Discord server/forum/application IDs in .dev.vars.`);
+	persistConfig(varsPath,vars); persistConfig(gatewayEnvPath,gatewayVars);
+	console.log(`Updated local-only lab configuration under ${lab}; the existing bot, HMAC key, application ID, and guild were reused without printing values.`);
 }
 
 function validate() {
 	syncWorkerBotToken(varsPath, gatewayEnvPath);
 	const vars = readEnv(varsPath), env = readEnv(gatewayEnvPath);
 	if (!vars.DISCORD_SYNC_HMAC_SECRET || vars.DISCORD_SYNC_HMAC_SECRET !== env.DISCORD_SYNC_HMAC_SECRET || Buffer.byteLength(vars.DISCORD_SYNC_HMAC_SECRET) < 32) throw new Error('Worker and Gateway need the same independent HMAC secret of at least 32 bytes.');
-	if (env.M4_COMMENT_SYNC_ENABLED !== 'true' || vars.M4_COMMENT_SYNC_ENABLED !== 'true' || vars.PRIVACY_TREATMENT_ENABLED !== 'false') throw new Error('Lab flags must enable only local M4 and keep privacy treatment disabled.');
-	if (vars.DISCORD_EVENT_DELIVERY_ENABLED !== 'false') throw new Error('M3 delivery must stay disabled unless a separately reviewed local M3 sandbox mode is added.');
+	if (env.M4_COMMENT_SYNC_ENABLED !== 'true' || vars.M4_COMMENT_SYNC_ENABLED !== 'true' || env.M4_ARCHITECTURE_COMMANDS_ENABLED !== 'true' || vars.M4_ARCHITECTURE_COMMANDS_ENABLED !== 'true' || vars.PRIVACY_TREATMENT_ENABLED !== 'false') throw new Error('The local lab must enable M4 only, while privacy treatment remains disabled.');
+	if (vars.DISCORD_EVENT_DELIVERY_ENABLED !== 'true') throw new Error('The isolated local lab must enable M3 so public proposals create topics through the normal outbox.');
 	if (env.DISCORD_SYNC_WORKER_URL !== 'http://127.0.0.1:8787') throw new Error('Gateway may connect only to the loopback lab Worker.');
 	if (vars.DISCORD_OAUTH_CALLBACK_URL !== 'http://127.0.0.1:8787/auth/discord/callback' || vars.GITHUB_OAUTH_CALLBACK_URL !== 'http://127.0.0.1:8787/auth/callback') throw new Error('OAuth callbacks must be the lab loopback URLs.');
 	if (!/^\d{17,20}$/.test(vars.DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID ?? '') || officialIds.has(vars.DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID))
 		throw new Error('DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID must identify a non-production test destination.');
 	if (!/^\d{17,20}$/.test(vars.DISCORD_APPLICATION_ID ?? '')) throw new Error('DISCORD_APPLICATION_ID must identify the configured bot application.');
+	if (!/^\d{17,20}$/.test(vars.M4_ARCHITECTURE_GUILD_ID ?? '') || vars.M4_ARCHITECTURE_GUILD_ID !== vars.DISCORD_GUILD_ID || env.M4_ARCHITECTURE_GUILD_ID !== vars.M4_ARCHITECTURE_GUILD_ID) throw new Error('The Worker and Gateway must use the guild verified from the configured private forum.');
+	for (const key of ['DISCORD_TASKS_FORUM_CHANNEL_ID','DISCORD_ISSUES_FORUM_CHANNEL_ID','DISCORD_RELEASES_CHANNEL_ID']) if (vars[key]) throw new Error(`${key} is outside the M4.3 test scope; the lab accepts only the private discussions forum.`);
 	return { vars, env };
 }
 
@@ -82,7 +96,7 @@ async function waitForWorker() {
 }
 
 const action = process.argv[2];
-if (action === 'setup') { setup(); }
+if (action === 'setup') { await setup(); }
 else if (action === 'start') {
 	const { env } = validate();
 	mkdirSync(stateDir, { recursive: true, mode: 0o700 });

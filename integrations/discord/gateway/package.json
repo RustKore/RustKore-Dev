@@ -9,7 +9,7 @@
 	"scripts": {
 		"start": "node --env-file-if-exists=.env src/main.js",
 		"test": "node --test test/*.test.js",
-		"check": "node --check src/main.js && node --check src/state.js && node --check src/relay.js && node --check src/worker-client.js"
+		"check": "node --check src/main.js && node --check src/state.js && node --check src/relay.js && node --check src/worker-client.js && node --check scripts/register-architecture-commands.js"
 	},
 	"dependencies": {
 		"@discordjs/core": "2.7.0",

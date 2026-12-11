@@ -1,21 +1,27 @@
-type ArchitectureSession = { collaboratorId: string; githubLogin: string; sessionHash: string };
+type ArchitectureSession = { collaboratorId: string; githubLogin: string; sessionHash?: string; discordActionId?: string; discordTargetDecisionId?: string | null };
 type ArchitectureHooks = {
 	getIdentity(request: Request): Promise<ArchitectureSession | null>;
 	requireWrite(request: Request, identity: ArchitectureSession): Promise<void>;
 	authorize(identity: ArchitectureSession, capability: "collaborate" | "review" | "maintain"): Promise<unknown>;
+	writeAuthorization?(identity: ArchitectureSession): { sql: string; bindings: unknown[] };
+	completeDiscordAction?(identity: ArchitectureSession, status: number, payload: unknown): D1PreparedStatement | null;
 	createTask(input: any, identity: ArchitectureSession, decisionId: string): Promise<any>;
 };
+
+export class ArchitectureValidationError extends Error {
+	constructor(message: string) { super(message); this.name = "ArchitectureValidationError"; }
+}
 
 const randomId = () => crypto.randomUUID();
 const epoch = () => Math.floor(Date.now() / 1000);
 const validText = (v: unknown, label: string, max: number, optional = false) => {
 	if (optional && (v == null || v === "")) return "";
-	if (typeof v !== "string" || !v.trim() || v.length > max) throw new Error(`${label} must be a non-empty string (max ${max} characters)`);
+	if (typeof v !== "string" || !v.trim() || v.length > max) throw new ArchitectureValidationError(`${label} must be a non-empty string (max ${max} characters)`);
 	return v.trim();
 };
 const list = (value: unknown, label: string, limit = 30): string[] => {
 	if (value == null) return [];
-	if (!Array.isArray(value) || value.length > limit || value.some((item) => typeof item !== "string" || !item.trim() || item.length > 1000)) throw new Error(`${label} must be a list of up to ${limit} strings`);
+	if (!Array.isArray(value) || value.length > limit || value.some((item) => typeof item !== "string" || !item.trim() || item.length > 1000)) throw new ArchitectureValidationError(`${label} must be a list of up to ${limit} strings`);
 	return [...new Set(value.map((item) => item.trim()))];
 };
 const parse = (value: unknown, fallback: unknown = []) => { try { return JSON.parse(String(value ?? "")); } catch { return fallback; } };
@@ -155,10 +161,17 @@ export async function architectureApi(request: Request, env: { rustkore_db: D1Da
 		const id = randomId();
 		return { id, statement: db.prepare(`INSERT INTO architecture_history(id,entity_type,entity_id,revision,actor_id,operation,reason,snapshot_json,created_at,visibility) VALUES(?,?,?,CASE WHEN changes()=1 AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL) THEN ? ELSE NULL END,?,?,?,?,?, 'public')`).bind(id, entityType, entityId, actor.sessionHash, actor.collaboratorId, revision, actor.collaboratorId, operation, reason.slice(0, 1000), JSON.stringify(snapshot), epoch()) };
 	};
-	const decisionCreationHistory = (historyId: string, decisionId: string, actor: ArchitectureSession, operation: string, snapshot: unknown, createdAt: number) => db.prepare(`INSERT INTO architecture_history(id,entity_type,entity_id,revision,actor_id,operation,reason,snapshot_json,created_at,visibility)
-		SELECT ?, 'decision', d.id, CASE WHEN EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL) THEN d.revision ELSE NULL END,
-		?, ?, '', ?, ?, d.visibility FROM architecture_decisions d WHERE d.id=? AND d.author_id=?`)
-		.bind(historyId, actor.sessionHash, actor.collaboratorId, actor.collaboratorId, operation, JSON.stringify(snapshot), createdAt, decisionId, actor.collaboratorId);
+	const writeAuthorization = (actor: ArchitectureSession) => hooks.writeAuthorization?.(actor) ?? {
+		sql: `EXISTS (SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL AND c.operationally_closed_at IS NULL)`,
+		bindings: [actor.sessionHash ?? "", actor.collaboratorId],
+	};
+	const decisionCreationHistory = (historyId: string, decisionId: string, actor: ArchitectureSession, operation: string, snapshot: unknown, createdAt: number) => {
+		const authorization = writeAuthorization(actor);
+		return db.prepare(`INSERT INTO architecture_history(id,entity_type,entity_id,revision,actor_id,operation,reason,snapshot_json,created_at,visibility)
+			SELECT ?, 'decision', d.id, CASE WHEN ${authorization.sql} THEN d.revision ELSE NULL END, ?, ?, '', ?, ?, d.visibility
+			FROM architecture_decisions d WHERE d.id=? AND d.author_id=?`)
+			.bind(historyId, ...authorization.bindings, actor.collaboratorId, operation, JSON.stringify(snapshot), createdAt, decisionId, actor.collaboratorId);
+	};
 	const architectureEventOutbox = (historyId: string, decisionId: string) => db.prepare(`INSERT INTO discord_event_outbox(id,source_history_id,entity_type,entity_id,decision_id,destination_key,aggregate_revision,notification_required,snapshot_completed,notification_completed,status,next_attempt_at,created_at,updated_at)
 		SELECT h.id,h.id,'decision',d.id,d.id,'discussions',COALESCE((SELECT MAX(q.aggregate_revision)+1 FROM discord_event_outbox q WHERE q.entity_type='decision' AND q.entity_id=d.id AND q.destination_key='discussions'),1),
 		CASE WHEN h.operation IN ('approved','rejected','superseded','applied_decision') THEN 1 ELSE 0 END,0,
@@ -284,14 +297,19 @@ const decisionMatch = path.match(/^\/api\/architecture\/decisions\/([^/]+)(?:\/(
 			if (Number(body.expectedRevision) !== d.revision) return response({ error: "Decision changed; reload before adding an alternative" }, 409);
 			const title = validText(body.title, "title", 160), advantages = list(body.advantages, "advantages", 20), disadvantages = list(body.disadvantages, "disadvantages", 20), tradeoffs = list(body.tradeoffs, "tradeoffs", 20);
 			const alternativeId = randomId(), eventId = randomId(), ts = epoch(), nextRevision = d.revision + 1;
+			const authorization = writeAuthorization(actor);
 			const statements = [
-				db.prepare(`UPDATE architecture_decisions SET revision=revision+1,updated_at=? WHERE id=? AND status='discussion' AND visibility='public' AND revision=? AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL)`).bind(ts, decisionId, d.revision, actor.sessionHash, actor.collaboratorId),
-				db.prepare(`INSERT INTO architecture_alternatives(id,decision_id,title,advantages_json,disadvantages_json,tradeoffs_json,position,created_by) SELECT ?,?,?,?,?,?,COALESCE((SELECT MAX(position)+1 FROM architecture_alternatives WHERE decision_id=?),0),? WHERE changes()=1 AND EXISTS(SELECT 1 FROM architecture_decisions WHERE id=? AND status='discussion' AND visibility='public' AND revision=?) AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL)`).bind(alternativeId, decisionId, title, JSON.stringify(advantages), JSON.stringify(disadvantages), JSON.stringify(tradeoffs), decisionId, actor.collaboratorId, decisionId, nextRevision, actor.sessionHash, actor.collaboratorId),
-				db.prepare(`INSERT INTO architecture_history(id,entity_type,entity_id,revision,actor_id,operation,snapshot_json,created_at,visibility) VALUES(?,'decision',?,CASE WHEN changes()=1 AND EXISTS(SELECT 1 FROM architecture_alternatives WHERE id=? AND decision_id=?) AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL) THEN ? ELSE NULL END,?,'alternative_added',?,?, 'public')`).bind(eventId, decisionId, alternativeId, decisionId, actor.sessionHash, actor.collaboratorId, nextRevision, actor.collaboratorId, JSON.stringify({ title, advantages, disadvantages, tradeoffs }), ts),
+				db.prepare(`UPDATE architecture_decisions SET revision=revision+1,updated_at=? WHERE id=? AND status='discussion' AND visibility='public' AND revision=? AND ${authorization.sql}`).bind(ts, decisionId, d.revision, ...authorization.bindings),
+				db.prepare(`INSERT INTO architecture_alternatives(id,decision_id,title,advantages_json,disadvantages_json,tradeoffs_json,position,created_by) SELECT ?,?,?,?,?,?,COALESCE((SELECT MAX(position)+1 FROM architecture_alternatives WHERE decision_id=?),0),? WHERE changes()=1 AND EXISTS(SELECT 1 FROM architecture_decisions WHERE id=? AND status='discussion' AND visibility='public' AND revision=?) AND ${authorization.sql}`).bind(alternativeId, decisionId, title, JSON.stringify(advantages), JSON.stringify(disadvantages), JSON.stringify(tradeoffs), decisionId, actor.collaboratorId, decisionId, nextRevision, ...authorization.bindings),
+				db.prepare(`INSERT INTO architecture_history(id,entity_type,entity_id,revision,actor_id,operation,snapshot_json,created_at,visibility) VALUES(?,'decision',?,CASE WHEN changes()=1 AND EXISTS(SELECT 1 FROM architecture_alternatives WHERE id=? AND decision_id=?) AND ${authorization.sql} THEN ? ELSE NULL END,?,'alternative_added',?,?, 'public')`).bind(eventId, decisionId, alternativeId, decisionId, ...authorization.bindings, nextRevision, actor.collaboratorId, JSON.stringify({ title, advantages, disadvantages, tradeoffs }), ts),
 				...(discordDeliveryEnabled ? [architectureEventOutbox(eventId,decisionId)] : []),
 			];
-			try { await db.batch(statements); }
+			const completion = hooks.completeDiscordAction?.(actor, 201, { id: alternativeId, revision: nextRevision });
+			if (completion) statements.push(completion);
+			let result: D1Result[];
+			try { result = await db.batch(statements); }
 			catch (error) { if (isMutationConflict(error)) return response({ error: "Decision changed or write authorization expired" }, 409); throw error; }
+			if (result[0]?.meta.changes !== 1 || result[1]?.meta.changes !== 1 || result[2]?.meta.changes !== 1 || (completion && result.at(-1)?.meta.changes !== 1)) return response({ error: "Decision changed or write authorization expired" }, 409);
 			return response({ id: alternativeId, revision: nextRevision }, 201);
 		}
 		if (action === "comments" && request.method === "POST") {
@@ -515,17 +533,20 @@ const decisionMatch = path.match(/^\/api\/architecture\/decisions\/([^/]+)(?:\/(
 			if (publishing) { updates.push("status='discussion'", "visibility='public'", "published_at=?"); values.push(epoch()); }
 			if (!updates.length) return response({ error: "Provide proposal changes or explicitly publish the draft" }, 400);
 			updates.push("revision=revision+1", "updated_at=?");
-			values.push(epoch(), decisionId, d.revision, actor.collaboratorId, canReview ? 1 : 0, actor.sessionHash, actor.collaboratorId);
+			const authorization = writeAuthorization(actor);
+			values.push(epoch(), decisionId, d.revision, actor.collaboratorId, canReview ? 1 : 0, ...authorization.bindings);
 			const nextRevision = d.revision + 1, operation = publishing ? "published" : "edited", reason = validText(body.reason ?? "", "reason", 1000, true), eventId = randomId(), snapshot = JSON.stringify(body), eventAt = epoch();
 			const statements = [
-				db.prepare(`UPDATE architecture_decisions SET ${updates.join(",")} WHERE id=? AND revision=? AND status IN ('draft','discussion') AND (author_id=? OR ?=1) AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL)`).bind(...values),
-				db.prepare(`INSERT INTO architecture_history(id,entity_type,entity_id,revision,actor_id,operation,reason,snapshot_json,created_at,visibility) SELECT ?, 'decision', d.id, CASE WHEN changes()=1 AND d.revision=? AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL) THEN d.revision ELSE NULL END, ?, ?, ?, ?, ?, d.visibility FROM architecture_decisions d WHERE d.id=?`).bind(eventId, nextRevision, actor.sessionHash, actor.collaboratorId, actor.collaboratorId, operation, reason, snapshot, eventAt, decisionId),
+				db.prepare(`UPDATE architecture_decisions SET ${updates.join(",")} WHERE id=? AND revision=? AND status IN ('draft','discussion') AND (author_id=? OR ?=1) AND ${authorization.sql}`).bind(...values),
+				db.prepare(`INSERT INTO architecture_history(id,entity_type,entity_id,revision,actor_id,operation,reason,snapshot_json,created_at,visibility) SELECT ?, 'decision', d.id, CASE WHEN changes()=1 AND d.revision=? AND ${authorization.sql} THEN d.revision ELSE NULL END, ?, ?, ?, ?, ?, d.visibility FROM architecture_decisions d WHERE d.id=?`).bind(eventId, nextRevision, ...authorization.bindings, actor.collaboratorId, operation, reason, snapshot, eventAt, decisionId),
 				...(discordDeliveryEnabled && (publishing || d.visibility === "public") ? [architectureEventOutbox(eventId,decisionId)] : []),
 			];
+			const completion = hooks.completeDiscordAction?.(actor, 200, { updated: true, revision: nextRevision, visibility: publishing ? "public" : d.visibility });
+			if (completion) statements.push(completion);
 			let result: D1Result[];
 			try { result = await db.batch(statements); }
 			catch (error) { if (isMutationConflict(error)) return response({ error: "Decision changed or edit authorization expired" }, 409); throw error; }
-			if (result[0].meta.changes !== 1 || result[1].meta.changes !== 1) return response({ error: "Decision changed or edit history could not be recorded" }, 409);
+			if (result[0].meta.changes !== 1 || result[1].meta.changes !== 1 || (completion && result.at(-1)?.meta.changes !== 1)) return response({ error: "Decision changed or edit history could not be recorded" }, 409);
 			return response({ updated: true, revision: nextRevision, visibility: publishing ? "public" : d.visibility });
 		}
 		return response({ error: "Not found" }, 404);
@@ -536,11 +557,17 @@ const decisionMatch = path.match(/^\/api\/architecture\/decisions\/([^/]+)(?:\/(
 		const title=validText(body.title,"title",200),problem=validText(body.problem,"problem",4000),motivation=validText(body.motivation??"","motivation",4000,true),recommendation=validText(body.recommendation??"","recommendation",4000,true),evidence=list(body.evidence,"evidence",40),status=visibility==="private"?"draft":"discussion",alternatives=Array.isArray(body.alternatives)?body.alternatives:[];
 		if(alternatives.length>20) return response({error:"A decision can have up to 20 alternatives"},400);
 		if(!/^(?:[A-D](?:\/[A-D])*)$/.test(body.class??"C"))return response({error:"class must use A, B, C, D or a combined class"},400);
-		const decisionId=`decision-${randomId()}`,ts=epoch(), statements:D1PreparedStatement[]=[];
-		statements.push(db.prepare(`INSERT INTO architecture_decisions(id,title,decision_class,problem,motivation,recommendation,evidence_json,status,visibility,author_id,owner_id,created_at,updated_at,published_at) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,CASE WHEN ?='public' THEN ? ELSE NULL END WHERE EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL)`).bind(decisionId,title,body.class??"C",problem,motivation,recommendation,JSON.stringify(evidence),status,visibility,actor.collaboratorId,actor.collaboratorId,ts,ts,visibility,ts,actor.sessionHash,actor.collaboratorId));
-		const ids=list(body.elementIds,"elementIds",50);for(const elementId of ids)statements.push(db.prepare(`INSERT INTO architecture_decision_elements(decision_id,element_id) SELECT ?,? WHERE EXISTS(SELECT 1 FROM architecture_decisions WHERE id=?) AND EXISTS(SELECT 1 FROM architecture_elements WHERE id=? AND archived_at IS NULL)`).bind(decisionId,elementId,decisionId,elementId));
+		const decisionId=`decision-${randomId()}`,ts=epoch(), statements:D1PreparedStatement[]=[], ids=list(body.elementIds,"elementIds",50);
+		const authorization = writeAuthorization(actor);
+		const elementGuard=ids.length?` AND (SELECT COUNT(*) FROM architecture_elements WHERE archived_at IS NULL AND id IN (${ids.map(()=>"?").join(",")}))=?`:"";
+		statements.push(db.prepare(`INSERT INTO architecture_decisions(id,title,decision_class,problem,motivation,recommendation,evidence_json,status,visibility,author_id,owner_id,created_at,updated_at,published_at) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,CASE WHEN ?='public' THEN ? ELSE NULL END WHERE ${authorization.sql}${elementGuard}`).bind(decisionId,title,body.class??"C",problem,motivation,recommendation,JSON.stringify(evidence),status,visibility,actor.collaboratorId,actor.collaboratorId,ts,ts,visibility,ts,...authorization.bindings,...ids,...(ids.length?[ids.length]:[])));
+		for(const elementId of ids)statements.push(db.prepare(`INSERT INTO architecture_decision_elements(decision_id,element_id) SELECT ?,? WHERE EXISTS(SELECT 1 FROM architecture_decisions WHERE id=?) AND EXISTS(SELECT 1 FROM architecture_elements WHERE id=? AND archived_at IS NULL)`).bind(decisionId,elementId,decisionId,elementId));
 		for(const [position,a] of alternatives.entries()){const altTitle=validText(a.title??a.name,"alternative title",160);statements.push(db.prepare(`INSERT INTO architecture_alternatives(id,decision_id,title,advantages_json,disadvantages_json,tradeoffs_json,position,created_by) SELECT ?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM architecture_decisions WHERE id=?)`).bind(randomId(),decisionId,altTitle,JSON.stringify(list(a.advantages,"advantages",20)),JSON.stringify(list(a.disadvantages,"disadvantages",20)),JSON.stringify(list(a.tradeoffs,"tradeoffs",20)),position,actor.collaboratorId,decisionId));}
-		const historyId=randomId();statements.push(decisionCreationHistory(historyId,decisionId,actor,status==="draft"?"created_private_draft":"proposed",{title,problem,visibility,alternatives},ts));if(visibility==="public"&&discordDeliveryEnabled)statements.push(architectureEventOutbox(historyId,decisionId));let result:D1Result[];try{result=await db.batch(statements);}catch(error){if(isMutationConflict(error))return response({error:"Decision changed or write authorization expired"},409);throw error;}if(result[0].meta.changes!==1||result.at(-1)?.meta.changes!==1)return response({error:"Decision changed or write authorization expired"},409);return response({id:decisionId,status,visibility},201);
+		const historyIndex=statements.length,historyId=randomId();statements.push(decisionCreationHistory(historyId,decisionId,actor,status==="draft"?"created_private_draft":"proposed",{title,problem,visibility,alternatives},ts));if(visibility==="public"&&discordDeliveryEnabled)statements.push(architectureEventOutbox(historyId,decisionId));
+		const payload = { id: decisionId, status, visibility }, completion = hooks.completeDiscordAction?.(actor, 201, payload);if(completion)statements.push(completion);
+		let result:D1Result[];try{result=await db.batch(statements);}catch(error){if(isMutationConflict(error))return response({error:"Decision changed or write authorization expired"},409);throw error;}
+		const elementLinksPersisted=ids.every((_,index)=>result[index+1]?.meta.changes===1);
+		if(result[0].meta.changes!==1||!elementLinksPersisted||result[historyIndex]?.meta.changes!==1||(completion&&result.at(-1)?.meta.changes!==1))return response({error:"Decision changed or write authorization expired"},409);return response(payload,201);
 	}
 	if (path === "/api/architecture/elements" && request.method === "POST") {
 		const actor=await guard("maintain"),b=await request.json<any>(),elementId=validText(b.id??randomId(),"id",100),name=validText(b.name,"name",160),kind=validText(b.type,"type",30);if(!["softwareSystem","person","externalSystem","container","component","dataStore"].includes(kind))return response({error:"Unsupported element type"},400);const parentId=b.parentId==null?null:validText(b.parentId,"parentId",100),parentKind=kind==="container"||kind==="dataStore"?"softwareSystem":kind==="component"?"container":null;if(parentKind&&!parentId)return response({error:"This C4 type requires a parent"},400);if(!parentKind&&parentId)return response({error:"This C4 type must be a top-level element"},400);

@@ -58,6 +58,19 @@ export class WorkerClient {
 		return result;
 	}
 
+	async architectureAction(envelope) {
+		const path = '/api/internal/discord/architecture/actions';
+		const { bodyText, headers } = signWorkerRequest('POST', path, envelope, this.secret);
+		const response = await this.fetcher(new URL(path, this.baseUrl), {
+			method: 'POST', redirect: 'manual', headers, body: bodyText,
+			signal: AbortSignal.timeout(this.timeoutMs),
+		});
+		if (response.status >= 300 && response.status < 400) throw new Error('Worker redirects are not followed');
+		const result = await response.json().catch(() => null);
+		if (!result || typeof result !== 'object' || Array.isArray(result)) throw new Error(`Worker returned an invalid architecture response (HTTP ${response.status})`);
+		return { httpStatus: response.status, body: result };
+	}
+
 	async ingestLifecycle(envelope) {
 		const result = await this.request('/api/internal/discord/comments/lifecycle', envelope);
 		if (!['updated', 'deleted', 'duplicate', 'ignored', 'conflict'].includes(result.status)) throw new Error('Worker did not return a terminal lifecycle status');

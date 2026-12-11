@@ -44,6 +44,8 @@ import discordOutboxLinkTooLongMigration from "../migrations/0034_discord_outbox
 import architectureCommentKindMigration from "../migrations/0035_architecture_comment_kind.sql?raw";
 import discordCommentSyncMigration from "../migrations/0036_discord_comment_sync.sql?raw";
 import discordCommentLifecycleMigration from "../migrations/0037_discord_comment_lifecycle.sql?raw";
+import discordArchitectureInteractionsMigration from "../migrations/0038_discord_architecture_interactions.sql?raw";
+import discordArchitectureReceiptDecisionMigration from "../migrations/0039_discord_architecture_receipt_decision.sql?raw";
 import { hasPublicTranslation, translatePublicContent } from "../public/content-i18n.js";
 import roadmapCatalogFixture from "./fixtures/feature-roadmap-import.json";
 import roadmapMigrationReference from "./fixtures/feature-roadmap-migration-reference.json";
@@ -394,6 +396,8 @@ beforeAll(async () => {
 	await applyD1Migrations(db,[{name:"0035_architecture_comment_kind.sql",queries:migrationQueries(architectureCommentKindMigration)}]);
 	await applyD1Migrations(db,[{name:"0036_discord_comment_sync.sql",queries:migrationQueries(discordCommentSyncMigration)}]);
 	await applyD1Migrations(db,[{name:"0037_discord_comment_lifecycle.sql",queries:migrationQueries(discordCommentLifecycleMigration)}]);
+	await applyD1Migrations(db,[{name:"0038_discord_architecture_interactions.sql",queries:migrationQueries(discordArchitectureInteractionsMigration)}]);
+	await applyD1Migrations(db,[{name:"0039_discord_architecture_receipt_decision.sql",queries:migrationQueries(discordArchitectureReceiptDecisionMigration)}]);
 	expect(await db.prepare("SELECT source_history_id AS sourceHistoryId,entity_type AS entityType,entity_id AS entityId,status,last_error_code AS lastErrorCode FROM discord_event_outbox WHERE id=?").bind(migrationDecisionHistory).first<any>()).toEqual({sourceHistoryId:migrationDecisionHistory,entityType:"decision",entityId:migrationDecision,status:"pending",lastErrorCode:null});
 	expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM discord_entity_links WHERE entity_id IN (?,?)").bind(migrationTask,migrationDecision).first<any>()).count)).toBe(2);
 	await db.batch([
@@ -589,6 +593,56 @@ describe("M3.4 GitHub event schema and discovery", () => {
 			if (clockAdvanced) vi.useRealTimers();
 			await db.batch([db.prepare("DELETE FROM discord_event_outbox WHERE entity_type IN ('issue','release')"), db.prepare("DELETE FROM discord_github_events"), db.prepare("DELETE FROM discord_github_entities"), db.prepare("DELETE FROM discord_github_poll_sources")]);
 		}
+	});
+
+	it("routes Discord architecture interactions through canonical mutations with linked identity and durable idempotency", async () => {
+		const githubLogin = `discord-architecture-${crypto.randomUUID()}`, member = await credential(githubLogin,"collaborator",`${githubLogin}-agent`), discordUserId = "700000000000000991", guildId = "700000000000000992", forumId = "700000000000000993", threadId = "700000000000000994", starterId = "700000000000000995";
+		orgMemberships.set(githubLogin,"member"); organizationTeams.set(githubLogin,new Set(["Developers"]));
+		await db.prepare("UPDATE collaborators SET github_login=? WHERE id=?").bind(githubLogin,member.collaboratorId).run();
+		await db.prepare("INSERT INTO external_identities(collaborator_id,provider,external_user_id,username,display_name,linked_at,updated_at) VALUES(?,'discord',?,?,?,unixepoch(),unixepoch())").bind(member.collaboratorId,discordUserId,githubLogin,githubLogin).run();
+		const secret = `local-architecture-secret-${crypto.randomUUID()}`.padEnd(48,"x"), localEnv = { ...runtimeEnv, M4_ARCHITECTURE_COMMANDS_ENABLED:"true", M4_ARCHITECTURE_GUILD_ID:guildId, DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID:forumId, DISCORD_SYNC_HMAC_SECRET:secret, DISCORD_EVENT_DELIVERY_ENABLED:"true" };
+		const signed = async (body: unknown, nonce = crypto.randomUUID()) => {
+			const path="/api/internal/discord/architecture/actions", bodyText=JSON.stringify(body), timestamp=String(Math.floor(Date.now()/1000)), canonical=`rk-m4-v1\nPOST\n${path}\n${timestamp}\n${nonce}\n${bodyText}`;
+			const key=await crypto.subtle.importKey("raw",new TextEncoder().encode(secret),{name:"HMAC",hash:"SHA-256"},false,["sign"]),signature=[...new Uint8Array(await crypto.subtle.sign("HMAC",key,new TextEncoder().encode(canonical)))].map((byte)=>byte.toString(16).padStart(2,"0")).join("");
+			return worker.fetch(new Request(`https://rustkore.test${path}`,{method:"POST",headers:{"content-type":"application/json","x-rk-timestamp":timestamp,"x-rk-nonce":nonce,"x-rk-signature":signature},body:bodyText}),localEnv as any);
+		};
+		const base = { discordUserId,guildId,channelId:forumId };
+		const unlinked = await signed({ ...base,discordUserId:"700000000000000996",interactionId:"700000000000000996",operation:"create",data:{title:"Rejected",problem:"Unlinked identity"} });
+		expect(unlinked.status).toBe(403);
+		const invalidInteractionId="700000000000001001",invalidData={title:"Invalid evidence fixture",class:"C",problem:"Canonical evidence limit",visibility:"private",evidence:Array.from({length:41},(_,index)=>`evidence ${index}`)};
+		const invalidSubmission=await signed({ ...base,interactionId:invalidInteractionId,operation:"create",data:invalidData }),invalidPayload=await invalidSubmission.clone().json<any>();
+		expect(invalidSubmission.status).toBe(400); expect(invalidPayload.error).toMatch(/evidence must be a list/);
+		const invalidReplay=await signed({ ...base,interactionId:invalidInteractionId,operation:"create",data:invalidData });
+		expect(invalidReplay.status).toBe(400); expect(await invalidReplay.json()).toEqual(invalidPayload);
+		expect(await db.prepare("SELECT status,response_status AS responseStatus FROM discord_architecture_interaction_receipts WHERE interaction_id=?").bind(invalidInteractionId).first<any>()).toMatchObject({status:"completed",responseStatus:400});
+		const createInteractionId = "700000000000000997", createData = { title:"Discord authored proposal",class:"C",problem:"Exercise native command canonical write",motivation:"Test the M4.3 route",recommendation:"Use the same architecture API",evidence:["https://example.invalid/evidence"],visibility:"public" };
+		const createdResponse = await signed({ ...base,interactionId:createInteractionId,operation:"create",data:createData });
+		expect(createdResponse.status).toBe(201);
+		const created = await createdResponse.json<any>();
+		expect(created).toMatchObject({ status:"discussion",visibility:"public" });
+		const replay = await signed({ ...base,interactionId:createInteractionId,operation:"create",data:createData });
+		expect(replay.status).toBe(201); expect(await replay.json()).toEqual(created);
+		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_decisions WHERE id=?").bind(created.id).first<any>()).count)).toBe(1);
+		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM discord_event_outbox WHERE entity_type='decision' AND entity_id=?").bind(created.id).first<any>()).count)).toBe(1);
+		const sourceHistory = await db.prepare("SELECT id FROM architecture_history WHERE entity_type='decision' AND entity_id=? AND operation='proposed'").bind(created.id).first<any>();
+		expect((await db.prepare("SELECT decision_id AS decisionId FROM discord_architecture_interaction_receipts WHERE interaction_id=?").bind(createInteractionId).first<any>())?.decisionId).toBe(created.id);
+		await db.prepare(`INSERT INTO discord_entity_links(entity_type,entity_id,decision_id,destination_key,target_kind,guild_id,channel_id,thread_id,starter_message_id,source_history_id,processed_revision,created_at,updated_at) VALUES('decision',?,?,'discussions','forum_thread',?,?,?,?,?,1,unixepoch(),unixepoch())`).bind(created.id,created.id,guildId,forumId,threadId,starterId,sourceHistory.id).run();
+		const linked = { ...base,channelId:threadId };
+		const alt = await signed({ ...linked,interactionId:"700000000000000998",operation:"alternative",expectedRevision:1,data:{title:"Gateway-native alternative",advantages:["Canonical history"],disadvantages:["Form interaction"],tradeoffs:["Simple first release"]} });
+		expect(alt.status).toBe(201); expect(await alt.json()).toMatchObject({ revision:2 });
+		const stale = await signed({ ...linked,interactionId:"700000000000000999",operation:"edit",expectedRevision:1,data:{title:"Must not overwrite newer revision"} });
+		expect(stale.status).toBe(409);
+		const edit = await signed({ ...linked,interactionId:"700000000000001000",operation:"edit",expectedRevision:2,data:{title:"Discord edited proposal"} });
+		expect(edit.status).toBe(200); expect(await edit.json()).toMatchObject({ updated:true,revision:3 });
+		expect(await db.prepare("SELECT title,revision FROM architecture_decisions WHERE id=?").bind(created.id).first<any>()).toEqual({ title:"Discord edited proposal",revision:3 });
+		const receiptCount = Number((await db.prepare("SELECT COUNT(*) AS count FROM discord_architecture_interaction_receipts WHERE collaborator_id=?").bind(member.collaboratorId).first<any>()).count);
+		expect(receiptCount).toBe(5);
+		await db.prepare("DELETE FROM discord_entity_links WHERE entity_id=?").bind(created.id).run();
+		await db.prepare("DELETE FROM discord_event_outbox WHERE entity_id=?").bind(created.id).run();
+		await db.prepare("DELETE FROM architecture_history WHERE entity_id=? AND entity_type='decision'").bind(created.id).run();
+		await db.prepare("DELETE FROM architecture_decisions WHERE id=?").bind(created.id).run();
+		await db.prepare("DELETE FROM external_identities WHERE collaborator_id=? AND provider='discord'").bind(member.collaboratorId).run();
+		await db.prepare("DELETE FROM discord_architecture_interaction_receipts WHERE collaborator_id=?").bind(member.collaboratorId).run();
 	});
 });
 
@@ -1211,6 +1265,18 @@ describe("persistent architecture workspace", () => {
 		expect(await db.prepare("SELECT id FROM architecture_decisions WHERE id=?").bind(attempted.id).first<any>()).toBeNull();
 		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_history WHERE entity_type='decision' AND entity_id=?").bind(attempted.id).first<any>()).count)).toBe(0);
 		await db.prepare("DROP TABLE architecture_rejected_create_capture").run();
+	});
+
+	it("rejects archived proposal elements without committing a decision or history", async () => {
+		const author=await webMember(`architecture-stale-element-${crypto.randomUUID().slice(0,8)}`),elementId=`stale-element-${crypto.randomUUID()}`;
+		await db.prepare("INSERT INTO architecture_elements(id,name,kind,archived_at) VALUES(?, 'Stale proposal element', 'component', unixepoch())").bind(elementId).run();
+		const title=`Proposal rejected for archived element ${crypto.randomUUID()}`;
+		const rejected=await webRequest("/api/architecture/decisions","POST",author.session,{title,problem:"The element was archived before this request",visibility:"private",elementIds:[elementId]});
+		expect(rejected.status).toBe(409);
+		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_decisions WHERE title=?").bind(title).first<any>()).count)).toBe(0);
+		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_history WHERE actor_id=? AND operation='created_private_draft'").bind(author.collaboratorId).first<any>()).count)).toBe(0);
+		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM discord_event_outbox WHERE entity_type='decision' AND entity_id IN (SELECT id FROM architecture_decisions WHERE title=?)").bind(title).first<any>()).count)).toBe(0);
+		await db.prepare("DELETE FROM architecture_elements WHERE id=?").bind(elementId).run();
 	});
 
 	it("rechecks the active session at the comment write", async () => {

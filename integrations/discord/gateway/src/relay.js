@@ -102,8 +102,8 @@ export function isUnknownDiscordMessage(error) {
 	return error?.status === 404 && Number(error?.code ?? error?.rawError?.code) === 10008;
 }
 
-export function gatewayIntents(intents) {
-	return intents.Guilds | intents.GuildMessages | intents.MessageContent;
+export function gatewayIntents(intents, includeMessageContent = true) {
+	return intents.Guilds | (includeMessageContent ? intents.GuildMessages | intents.MessageContent : 0);
 }
 
 export async function deliverOne({ state, worker, metrics, now = Date.now() }) {
