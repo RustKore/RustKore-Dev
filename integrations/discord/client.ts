@@ -26,7 +26,12 @@ export class DiscordRequestUncertainError extends Error {
 	public readonly status?: number;
 	public readonly failure: 'network' | 'http_server' | 'invalid_json' | 'unknown';
 	public readonly transportCode?: string;
-	constructor(route: string, status?: number, failure: 'network' | 'http_server' | 'invalid_json' | 'unknown' = 'unknown', transportCode?: string) {
+	constructor(
+		route: string,
+		status?: number,
+		failure: 'network' | 'http_server' | 'invalid_json' | 'unknown' = 'unknown',
+		transportCode?: string,
+	) {
 		super(`The result of ${route} is uncertain; reconcile before retrying`);
 		this.route = route;
 		this.status = status;
@@ -97,7 +102,16 @@ export class DiscordClient {
 					await this.sleep(250 * 2 ** attempt++);
 					continue;
 				}
-				const code = error && typeof error === 'object' && 'cause' in error && error.cause && typeof error.cause === 'object' && 'code' in error.cause && typeof error.cause.code === 'string' ? error.cause.code : undefined;
+				const code =
+					error &&
+					typeof error === 'object' &&
+					'cause' in error &&
+					error.cause &&
+					typeof error.cause === 'object' &&
+					'code' in error.cause &&
+					typeof error.cause.code === 'string'
+						? error.cause.code
+						: undefined;
 				if (!retryable) throw new DiscordRequestUncertainError(safeRoute, undefined, 'network', code);
 				throw new Error(`Network request to ${safeRoute} failed`, { cause: error });
 			}
