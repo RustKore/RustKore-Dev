@@ -140,7 +140,7 @@ describe("REST client safety", () => {
 		let attempts = 0;
 		const fetcher: typeof fetch = async () => { attempts++; throw new Error("socket closed"); };
 		const client = new DiscordClient({ token: "private-token", fetcher, maxRetries: 2, sleep: async () => undefined });
-		await expect(client.post("/channels/1/messages", { content: "x" })).rejects.toBeInstanceOf(DiscordRequestUncertainError);
+		await expect(client.post("/channels/1/messages", { content: "x" })).rejects.toMatchObject({ failure: "network" });
 		expect(attempts).toBe(1);
 		const invalid = new DiscordClient({ token: "private-token", fetcher: async () => response({}, 401) });
 		const result = await invalid.get("/users/@me").catch((error: Error) => error.message);
@@ -184,7 +184,9 @@ describe("REST client safety", () => {
 				let attempts = 0;
 				const client = new DiscordClient({ token: "x", maxRetries: 3, sleep: async () => undefined, fetcher: async () => { attempts++; return failure.clone(); } });
 				const request = method === "POST" ? client.post("/channels/1/messages", {}) : method === "PATCH" ? client.patch("/channels/1/messages/2", {}) : client.put("/channels/1/messages/pins/2");
-				await expect(request).rejects.toBeInstanceOf(DiscordRequestUncertainError);
+				const error = await request.catch((value: unknown) => value);
+				expect(error).toBeInstanceOf(DiscordRequestUncertainError);
+				expect(error).toMatchObject(failure.status === 500 ? { status: 500, failure: "http_server" } : { failure: "invalid_json" });
 				expect(attempts).toBe(1);
 			}
 		}

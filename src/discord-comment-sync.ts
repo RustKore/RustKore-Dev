@@ -454,7 +454,8 @@ export async function processDiscordCommentLifecycleOne(db: D1Database, env: Out
 	} catch (error) {
 		if (error instanceof DiscordApiError && error.status === 429) { await finish('pending','rate_limited',Math.ceil((error.retryAfterMs ?? 60_000)/1000)); return { processed: true, reason: 'rate_limited', requests: budget.used + discordRequests }; }
 		if (error instanceof DiscordApiError && error.status >= 400 && error.status < 500) { await finish('blocked','upstream_rejected'); return { processed: true, reason: 'upstream_rejected', requests: budget.used + discordRequests }; }
-		const errorCategory = error instanceof DiscordRequestUncertainError ? 'discord_write_uncertain'
+		const errorCategory = error instanceof DiscordRequestUncertainError
+			? error.status ? `discord_http_uncertain_${error.status}` : error.failure === 'network' ? `discord_network_uncertain${error.transportCode ? `_${error.transportCode}` : ''}` : error.failure === 'invalid_json' ? 'discord_invalid_response' : 'discord_write_uncertain'
 			: error instanceof DiscordApiError ? `discord_http_${error.status}`
 			: error instanceof Error && error.message.startsWith('Network request to ') ? 'discord_network'
 			: error instanceof Error ? 'internal_error' : 'unknown_error';

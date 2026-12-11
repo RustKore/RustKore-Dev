@@ -23,9 +23,15 @@ export class DiscordApiError extends Error {
 
 export class DiscordRequestUncertainError extends Error {
 	public readonly route: string;
-	constructor(route: string) {
+	public readonly status?: number;
+	public readonly failure: 'network' | 'http_server' | 'invalid_json' | 'unknown';
+	public readonly transportCode?: string;
+	constructor(route: string, status?: number, failure: 'network' | 'http_server' | 'invalid_json' | 'unknown' = 'unknown', transportCode?: string) {
 		super(`The result of ${route} is uncertain; reconcile before retrying`);
 		this.route = route;
+		this.status = status;
+		this.failure = failure;
+		this.transportCode = transportCode && /^[A-Z0-9_]{1,40}$/.test(transportCode) ? transportCode : undefined;
 		this.name = 'DiscordRequestUncertainError';
 	}
 }
@@ -91,7 +97,8 @@ export class DiscordClient {
 					await this.sleep(250 * 2 ** attempt++);
 					continue;
 				}
-				if (!retryable) throw new DiscordRequestUncertainError(safeRoute);
+				const code = error && typeof error === 'object' && 'cause' in error && error.cause && typeof error.cause === 'object' && 'code' in error.cause && typeof error.cause.code === 'string' ? error.cause.code : undefined;
+				if (!retryable) throw new DiscordRequestUncertainError(safeRoute, undefined, 'network', code);
 				throw new Error(`Network request to ${safeRoute} failed`, { cause: error });
 			}
 
@@ -113,13 +120,13 @@ export class DiscordClient {
 				await this.sleep(250 * 2 ** attempt++);
 				continue;
 			}
-			if (response.status >= 500 && !retryable) throw new DiscordRequestUncertainError(safeRoute);
+			if (response.status >= 500 && !retryable) throw new DiscordRequestUncertainError(safeRoute, response.status, 'http_server');
 			if (!response.ok) throw new DiscordApiError(response.status, safeRoute);
 			if (response.status === 204) return undefined as T;
 			try {
 				return (await response.json()) as T;
 			} catch {
-				if (!retryable) throw new DiscordRequestUncertainError(safeRoute);
+				if (!retryable) throw new DiscordRequestUncertainError(safeRoute, undefined, 'invalid_json');
 				throw new Error(`Discord returned invalid JSON for ${safeRoute}`);
 			}
 		}
