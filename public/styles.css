@@ -816,3 +816,16 @@ input::placeholder, textarea::placeholder { color: #7c828a; opacity: 1; }
 .glossary-panel dt{color:var(--text);font-weight:600}
 .glossary-panel dd{margin:0;color:var(--muted);font-size:14px;line-height:1.45}
 @media (max-width:560px){.glossary-panel dl{grid-template-columns:minmax(0,1fr)}}
+
+.community-paths { scroll-margin-top: 82px; }
+.community-paths .section-heading { align-items: center; }
+.community-discord-link { flex: none; padding: 10px 14px; border: 1px solid var(--line-strong); color: var(--accent-soft); font-weight: 650; }
+.community-path-grid { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 12px; }
+.community-path { display: flex; min-width: 0; flex-direction: column; gap: 9px; padding: 18px; border: 1px solid var(--line); background: var(--surface); }
+.community-path h3, .community-path p { margin: 0; }
+.community-path h3 { font-size: 16px; }
+.community-path p { flex: 1; color: var(--muted); font-size: 13px; line-height: 1.55; }
+.community-path a { color: var(--accent-soft); font-size: 13px; }
+@media (max-width: 900px) { .community-path-grid { grid-template-columns: repeat(2,minmax(0,1fr)); } }
+@media (max-width: 560px) { .community-path-grid { grid-template-columns: 1fr; } .community-paths .section-heading { align-items: flex-start; flex-direction: column; } }
+.community-invite-note { max-width: 230px; margin: 6px 0 0; color: var(--dim); font-size: 11px; line-height: 1.4; }

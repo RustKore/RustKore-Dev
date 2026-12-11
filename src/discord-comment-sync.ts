@@ -5,6 +5,7 @@ type CommentSyncEnv = {
 	rustkore_db: D1Database;
 	API_RATE_LIMITER?: { limit(input: { key: string; delta?: number }): Promise<{ success: boolean }> };
 	M4_COMMENT_SYNC_ENABLED?: string;
+	ARCHITECTURE_DELIBERATION_ENABLED?: string;
 	DISCORD_SYNC_HMAC_SECRET?: string;
 	DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID?: string;
 	DISCORD_BOT_TOKEN?: string;
@@ -121,7 +122,7 @@ export async function discordCommentSyncApi(request: Request, env: CommentSyncEn
 	const path = new URL(request.url).pathname;
 	if (!path.startsWith('/api/internal/discord/comments/')) return null;
 	if (request.method !== 'POST') return json({ error: 'Method not allowed' }, 405, { allow: 'POST' });
-	if (env.M4_COMMENT_SYNC_ENABLED !== 'true') return json({ error: 'Not found' }, 404);
+	if ((env.M4_COMMENT_SYNC_ENABLED !== 'true' || env.ARCHITECTURE_DELIBERATION_ENABLED !== 'true')) return json({ error: 'Not found' }, 404);
 	if (!env.DISCORD_SYNC_HMAC_SECRET || new TextEncoder().encode(env.DISCORD_SYNC_HMAC_SECRET).length < 32) return json({ error: 'Comment synchronization is not configured' }, 503);
 	if ((request.headers.get('content-type') ?? '').split(';', 1)[0].trim().toLowerCase() !== 'application/json') return json({ error: 'Content-Type: application/json is required' }, 415);
 	const rawBody = await readBodyLimited(request, 16_384);
@@ -377,7 +378,8 @@ function commentRevisionCorrelation(decisionId: string, commentId: string, revis
 }
 
 export async function processDiscordCommentLifecycleOne(db: D1Database, env: OutboxEnv, authorize: OutboundAuthorization, requestBudget: number) {
-	if (env.M4_COMMENT_SYNC_ENABLED !== 'true' || requestBudget < 3) return { processed: false, reason: 'request_budget', requests: 0 };
+	if (env.M4_COMMENT_SYNC_ENABLED !== 'true' || env.ARCHITECTURE_DELIBERATION_ENABLED !== 'true') return { processed: false, reason: 'disabled', requests: 0 };
+	if (requestBudget < 3) return { processed: false, reason: 'request_budget', requests: 0 };
 	if (!env.DISCORD_BOT_TOKEN || !env.DISCORD_APPLICATION_ID || !env.DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID) return { processed: false, reason: 'configuration', requests: 0 };
 	const row = await db.prepare(`SELECT o.comment_id AS commentId,o.operation,o.revision,o.status,s.message_id AS messageId,s.decision_id AS decisionId,s.guild_id AS guildId,
 		s.forum_channel_id AS forumChannelId,s.thread_id AS threadId,s.origin,c.body,c.visibility,c.author_id AS authorId,p.github_user_id AS githubUserId,p.github_login AS githubLogin,
@@ -531,7 +533,7 @@ async function reconcileUncertainComment(db: D1Database, client: DiscordClient, 
 }
 
 async function processDiscordCommentOne(db: D1Database, env: OutboxEnv, authorize: OutboundAuthorization, requestBudget: number) {
-	if (env.M4_COMMENT_SYNC_ENABLED !== 'true') return { processed: false, reason: 'disabled', requests: 0 };
+	if ((env.M4_COMMENT_SYNC_ENABLED !== 'true' || env.ARCHITECTURE_DELIBERATION_ENABLED !== 'true')) return { processed: false, reason: 'disabled', requests: 0 };
 	if (!env.DISCORD_BOT_TOKEN || !env.DISCORD_APPLICATION_ID || !env.DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID) return { processed: false, reason: 'configuration', requests: 0 };
 	const fetcher: typeof fetch = (input, init) => env.discord_api ? env.discord_api.fetch(new Request(input, init)) : fetch(input, init);
 	const client = new DiscordClient({ token: env.DISCORD_BOT_TOKEN, fetcher, maxRetries: 0 });

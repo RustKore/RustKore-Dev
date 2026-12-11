@@ -7,6 +7,7 @@ import { GITHUB_PUBLIC_REPOSITORIES, validatePublicGitHubEntity } from "./github
 type Database = D1Database;
 type EventEnv = {
 	DISCORD_EVENT_DELIVERY_ENABLED?: string;
+	ARCHITECTURE_DELIBERATION_ENABLED?: string;
 	DISCORD_BOT_TOKEN?: string;
 	DISCORD_APPLICATION_ID?: string;
 	DISCORD_TASKS_FORUM_CHANNEL_ID?: string;
@@ -495,6 +496,7 @@ async function claim(db: Database, env: EventEnv): Promise<ClaimedEvent | null> 
 	return db.prepare(`UPDATE discord_event_outbox SET status='processing',lease_token=?,lease_until=unixepoch()+?,attempts=attempts+1,updated_at=unixepoch()
 		WHERE id=(SELECT q.id FROM discord_event_outbox q
 			WHERE ((q.status IN ('pending','uncertain') AND q.attempts<? AND q.next_attempt_at<=unixepoch()) OR (q.status='processing' AND q.lease_until<=unixepoch() AND q.attempts<?))
+			AND (q.entity_type<>'decision' OR ?=1)
 			AND ((q.destination_key='tasks' AND ?=1) OR (q.destination_key='discussions' AND ?=1) OR (q.destination_key='issues' AND ?=1) OR (q.destination_key='releases' AND ?=1))
 			AND NOT EXISTS (SELECT 1 FROM discord_event_outbox active WHERE active.entity_type=q.entity_type AND active.entity_id=q.entity_id AND active.destination_key=q.destination_key AND active.status='processing' AND active.id<>q.id AND active.lease_until>unixepoch())
 			AND NOT EXISTS (SELECT 1 FROM discord_event_outbox earlier WHERE earlier.entity_type=q.entity_type AND earlier.entity_id=q.entity_id AND earlier.destination_key=q.destination_key
@@ -507,7 +509,7 @@ async function claim(db: Database, env: EventEnv): Promise<ClaimedEvent | null> 
 		AND ((status IN ('pending','uncertain') AND attempts<? AND next_attempt_at<=unixepoch()) OR (status='processing' AND lease_until<=unixepoch() AND attempts<?))
 		RETURNING id,COALESCE(source_activity_id,source_history_id,source_github_event_id) AS sourceActivityId,entity_type AS entityType,entity_id AS entityId,destination_key AS destinationKey,aggregate_revision AS aggregateRevision,status,attempts,reconcile_required AS reconcileRequired,attempted_topic_name AS attemptedTopicName,lease_token AS leaseToken,
 			notification_required AS notificationRequired,snapshot_completed AS snapshotCompleted,notification_completed AS notificationCompleted,notification_reconcile_required AS notificationReconcileRequired`)
-		.bind(leaseToken, LEASE_SECONDS, MAX_ATTEMPTS, MAX_ATTEMPTS, validSnowflake(env.DISCORD_TASKS_FORUM_CHANNEL_ID)?1:0, validSnowflake(env.DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID)?1:0, validSnowflake(env.DISCORD_ISSUES_FORUM_CHANNEL_ID)?1:0, validSnowflake(env.DISCORD_RELEASES_CHANNEL_ID)?1:0, MAX_ATTEMPTS, MAX_ATTEMPTS).first<ClaimedEvent>();
+		.bind(leaseToken, LEASE_SECONDS, MAX_ATTEMPTS, MAX_ATTEMPTS, env.ARCHITECTURE_DELIBERATION_ENABLED === "true" ? 1 : 0, validSnowflake(env.DISCORD_TASKS_FORUM_CHANNEL_ID)?1:0, validSnowflake(env.DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID)?1:0, validSnowflake(env.DISCORD_ISSUES_FORUM_CHANNEL_ID)?1:0, validSnowflake(env.DISCORD_RELEASES_CHANNEL_ID)?1:0, MAX_ATTEMPTS, MAX_ATTEMPTS).first<ClaimedEvent>();
 }
 
 async function finishFailure(db: Database, row: ClaimedEvent, state: "pending" | "uncertain" | "blocked", code: string, options: { retryAfterMs?: number; reconcileRequired?: boolean } = {}) {

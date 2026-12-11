@@ -15,8 +15,8 @@ const routeTargets = new Set([
 
 describe("guidance catalog", () => {
 	it("searches both locales, aliases, and accent-insensitive text", () => {
-		expect(searchArticles("decision classes").map(item => item.id)).toContain("architecture.classes");
-		expect(searchArticles("decisao").map(item => item.id)).toContain("architecture.classes");
+		expect(searchArticles("architecture question").map(item => item.id)).toContain("architecture.decisions");
+		expect(searchArticles("questão arquitetural").map(item => item.id)).toContain("architecture.decisions");
 		expect(searchArticles("pré-requisito").map(item => item.id)).toContain("tasks.dependencies");
 		expect(searchArticles("prerequisite").map(item => item.id)).toContain("tasks.dependencies");
 	});
@@ -61,20 +61,22 @@ describe("guidance catalog", () => {
 			"guidance.context.pipeline": "Understand the task states",
 			"guidance.context.roadmap": "How to read the Roadmap",
 			"guidance.context.c4": "Understand the C4 levels",
-			"guidance.context.decisions": "Participate in a decision",
+			"guidance.context.decisions": "How architecture questions work",
 			"guidance.context.credentials": "Credential safety and scopes",
 			"guidance.context.admin": "Preconditions and effects",
 		})) expect(i18nSource).toContain(`"${key}": "${value}"`);
 		expect(guidanceSource).toContain("data-guidance-inline");
 	});
 
-	it("explains MCP and architecture classes in both locales", async () => {
+	it("explains MCP and the Discord architecture question index in both locales", async () => {
 		const credentials = (await domainLoaders.account()).topics["account.credentials"];
 		expect(credentials.explanation.en).toContain("Model Context Protocol");
 		expect(credentials.explanation["pt-BR"]).toContain("Model Context Protocol");
 		const decision = (await domainLoaders.architecture()).topics["architecture.decisions"];
-		for (const phrase of ["product direction", "reversible, testable contract", "experiment or data", "non-blocking question"]) expect(decision.explanation.en).toContain(phrase);
-		for (const phrase of ["direção e princípios", "contrato reversível", "experimento ou dados", "não bloqueia o trabalho"]) expect(decision.explanation["pt-BR"]).toContain(phrase);
+		expect(decision.explanation.en).toContain("linked Discord topic");
+		expect(decision.explanation.en).toContain("not required");
+		expect(decision.explanation["pt-BR"]).toContain("tópico vinculado no Discord");
+		expect(decision.explanation["pt-BR"]).toContain("não é necessário");
 	});
 
 	it("keeps task dependency guidance aligned with the coordinator eligibility rule", async () => {

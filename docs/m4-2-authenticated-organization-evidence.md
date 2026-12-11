@@ -1,3 +1,5 @@
+> **Current status:** This historical M4 implementation and its evidence are preserved for possible future reuse. Formal architecture deliberation and comment synchronization are inactive; M4.3 remains in Draft PR #71 and has not been accepted, merged, or deployed. See [the operating model](platform-simplification.md).
+
 # M4.2 authenticated organization verification
 
 **Recorded:** 2026-11-29  
