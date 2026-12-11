@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { eligibleMessage, eligibleLifecycleEvent, isCompleteRestMessage, topicKey, deliverOne, rotateTopicEntries, pendingLifecycleTopicEntries, topicRefreshDelayMs, shutdownForRetentionExpiry, waitForQueueCapacity } from '../src/relay.js';
+import { eligibleMessage, eligibleLifecycleEvent, isCompleteRestMessage, topicKey, deliverOne, rotateTopicEntries, pendingLifecycleTopicEntries, queueLifecycleReconciliation, topicRefreshDelayMs, shutdownForRetentionExpiry, waitForQueueCapacity } from '../src/relay.js';
 import { GatewayState } from '../src/state.js';
 import { signWorkerRequest, WorkerClient } from '../src/worker-client.js';
 
@@ -102,6 +102,20 @@ test('lifecycle recovery resumes unfinished topics without restarting completed 
 	assert.deepEqual(pendingLifecycleTopicEntries(authorized,state).map(([,topic]) => topic.threadId),[ids.thread,second.threadId]);
 	state.advanceLifecycleReconciliation(ids.thread,null,true);
 	assert.deepEqual(pendingLifecycleTopicEntries(authorized,state).map(([,topic]) => topic.threadId),[second.threadId]);
+	state.close();
+}));
+
+test('resume failure persists lifecycle sweep before creation recovery can exhaust its budget', () => withState((path) => {
+	let state = new GatewayState(path);
+	const manyTopics = new Map(Array.from({ length: 50 }, (_, index) => {
+		const threadId = (80000000000000000n + BigInt(index)).toString();
+		return [topicKey(ids.guild, threadId), { ...topics.values().next().value, threadId }];
+	}));
+	queueLifecycleReconciliation(manyTopics, state);
+	assert.equal(state.stats().lifecycleReconciliationTopics, 50);
+	state.close();
+	state = new GatewayState(path);
+	assert.equal(state.stats().lifecycleReconciliationTopics, 50, 'the sweep remains retryable after restart when earlier recovery used the request budget');
 	state.close();
 }));
 

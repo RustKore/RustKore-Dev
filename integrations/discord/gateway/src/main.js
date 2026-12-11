@@ -4,7 +4,7 @@ import { dirname } from 'node:path';
 import { Client, GatewayDispatchEvents, GatewayIntentBits, MessageType } from '@discordjs/core';
 import { REST } from '@discordjs/rest';
 import { WebSocketManager } from '@discordjs/ws';
-import { eligibleMessage, eligibleLifecycleEvent, isCompleteRestMessage, gatewayIntents, topicKey, deliverOne, rotateTopicEntries, pendingLifecycleTopicEntries, topicRefreshDelayMs, shutdownForRetentionExpiry, waitForQueueCapacity } from './relay.js';
+import { eligibleMessage, eligibleLifecycleEvent, isCompleteRestMessage, gatewayIntents, topicKey, deliverOne, rotateTopicEntries, pendingLifecycleTopicEntries, queueLifecycleReconciliation, topicRefreshDelayMs, shutdownForRetentionExpiry, waitForQueueCapacity } from './relay.js';
 import { GatewayState } from './state.js';
 import { WorkerClient } from './worker-client.js';
 
@@ -173,6 +173,8 @@ async function reconcileLifecycleMessages({ rest, worker, topics, state, request
 async function reconcileAfterResumeFailure({ rest, topics, state, worker }) {
 	metrics.lastReconcileAt = Date.now();
 	let requests = 0, restored = 0;
+	// Persist the lifecycle obligation before creation recovery can consume the request budget.
+	queueLifecycleReconciliation(topics,state);
 	const pendingTopics = new Map(state.pendingReconciliationTopics().map((threadId) => [threadId, { threadId }]));
 	const topicByThreadId = new Map([...topics.values()].map((topic) => [topic.threadId, topic]));
 	for (const [threadId] of rotateTopicEntries(pendingTopics, state.getReconciliationPosition())) {

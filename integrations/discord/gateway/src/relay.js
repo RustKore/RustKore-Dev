@@ -50,6 +50,10 @@ export function pendingLifecycleTopicEntries(topics, state) {
 	return pending.map((threadId) => [topicKey(byThreadId.get(threadId)?.guildId ?? '', threadId), byThreadId.get(threadId)]).filter(([, topic]) => topic);
 }
 
+export function queueLifecycleReconciliation(topics, state) {
+	state.queueLifecycleReconciliationTopics([...topics.values()].map((topic) => topic.threadId));
+}
+
 export function eligibleMessage(data, topics, messageTypes = new Set([0, 19])) {
 	if (!data || !messageTypes.has(data.type) || !MESSAGE_ID.test(data.id ?? '') || !MESSAGE_ID.test(data.channel_id ?? '')) return null;
 	if (!data.author || data.author.bot === true || data.author.system === true || data.webhook_id || !MESSAGE_ID.test(data.author.id ?? '')) return null;
