@@ -1,6 +1,8 @@
 # RustKore Architecture Workspace
 
-The Architecture Workspace presents a partial, evolving proposal for the RustKore foundation and early Prototype deliveries. It is not the complete architecture of the future product. The workspace uses one persistent C4 model and a collaborative decision catalog, backed by the existing RustKore-Dev Worker, D1 database, GitHub sign-in, capability checks, task catalog, and roadmap catalog.
+The Architecture page now presents the C4 model (C1/C2/C3) and a public index of open/closed questions linked to Discord topics. Community discussion is in Discord; authorized maintainers manually update the index and architecture model. Participation does not require platform sign-in. See [the current operating model and reactivation conditions](platform-simplification.md).
+
+The rest of this document describes the retained proposal, alternative, comment, review, approval and synchronization implementation for maintainers who need to audit or deliberately reactivate it. It is not a description of the current user workflow. Existing private/public records and migrations remain preserved; the simplified index reuses the existing model and does not surface private drafts.
 
 ## Run locally
 

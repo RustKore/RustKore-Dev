@@ -8,6 +8,12 @@ This repository contains the RustKore collaboration platform: a Cloudflare Worke
 
 The software project is an independent community-driven reimplementation of OpenKore in Rust. The platform coordinates contributions; it is not the software itself and is not affiliated with or an official successor to the original OpenKore project.
 
+## Join the community
+
+You do not need to be a developer, sign in to RustKore-DEV, or use an AI agent to contribute. Join discussion and suggest functional, technical, or architectural improvements in the [verified Discord forum channel](https://discord.com/channels/1578496950393639105/1580297512810717385). Report RustKore software issues in [RustKore/RustKore](https://github.com/RustKore/RustKore/issues), and platform issues in [RustKore/RustKore-Dev](https://github.com/RustKore/RustKore-Dev/issues). Development contributors can browse tasks on [rustkore.dev](https://rustkore.dev/#tasks) and follow [worker setup](https://github.com/RustKore/RustKore-Dev/blob/main/README.md#use-the-platform). A public Discord invite is pending verification; no invite URL is published.
+
+Architecture discussions are held on Discord. The Architecture page keeps C4 C1/C2/C3 and a manually maintained question index. Preserved formal proposal and comment-sync functionality is inactive. See [the operating model and future priorities](docs/platform-simplification.md).
+
 ## Capabilities
 
 - Public project dashboard with live task states, module progress, integration history, contributor recognition, and active reservations.

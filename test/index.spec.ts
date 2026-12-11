@@ -44,6 +44,7 @@ import discordOutboxLinkTooLongMigration from "../migrations/0034_discord_outbox
 import architectureCommentKindMigration from "../migrations/0035_architecture_comment_kind.sql?raw";
 import discordCommentSyncMigration from "../migrations/0036_discord_comment_sync.sql?raw";
 import discordCommentLifecycleMigration from "../migrations/0037_discord_comment_lifecycle.sql?raw";
+import architectureQuestionIndexMigration from "../migrations/0040_architecture_question_index.sql?raw";
 import { hasPublicTranslation, translatePublicContent } from "../public/content-i18n.js";
 import roadmapCatalogFixture from "./fixtures/feature-roadmap-import.json";
 import roadmapMigrationReference from "./fixtures/feature-roadmap-migration-reference.json";
@@ -82,7 +83,7 @@ let teamParentOverrides: Record<string, unknown> = {};
 const omittedTeamMetadata = new Set<string>();
 const userIdsByLogin = new Map<string, number>([["test-admin", 99999], ["external-collaborator", 75000]]);
 let organizationRequestCount = 0;
-const runtimeEnv = { ...(env as any), API_RATE_LIMITER: undefined, GITHUB_REPOSITORY: "RustKore/RustKore", GITHUB_REPOSITORY_ID: "1472554035", GITHUB_API_TOKEN: "read-only-test-token", github_api: { async fetch(request: Request) {
+const runtimeEnv = { ...(env as any), ARCHITECTURE_DELIBERATION_ENABLED: "true", API_RATE_LIMITER: undefined, GITHUB_REPOSITORY: "RustKore/RustKore", GITHUB_REPOSITORY_ID: "1472554035", GITHUB_API_TOKEN: "read-only-test-token", github_api: { async fetch(request: Request) {
  const url = new URL(request.url), parts = url.pathname.split("/"), value = parts.at(-1)!;
  if (githubValidationOverride && url.pathname.startsWith("/repos/")) return new Response(githubValidationOverride.body, { status: githubValidationOverride.status, headers: githubValidationOverride.headers });
  if (url.pathname.startsWith("/orgs/RustKore")) organizationRequestCount++;
@@ -394,6 +395,20 @@ beforeAll(async () => {
 	await applyD1Migrations(db,[{name:"0035_architecture_comment_kind.sql",queries:migrationQueries(architectureCommentKindMigration)}]);
 	await applyD1Migrations(db,[{name:"0036_discord_comment_sync.sql",queries:migrationQueries(discordCommentSyncMigration)}]);
 	await applyD1Migrations(db,[{name:"0037_discord_comment_lifecycle.sql",queries:migrationQueries(discordCommentLifecycleMigration)}]);
+	const questionOpenId="migration-question-open",questionClosedId="migration-question-closed",questionPrivateId="migration-question-private",questionUnlinkedId="migration-question-unlinked";
+	const questionIds=[questionOpenId,questionClosedId,questionPrivateId,questionUnlinkedId],questionHistories=questionIds.map(id=>`history-${id}`);
+	await db.batch([
+		db.prepare("INSERT INTO architecture_decisions(id,title,problem,status,visibility,created_at,updated_at,published_at) VALUES(?,?,'Migration summary','discussion','public',20,20,20)").bind(questionOpenId,"Migration open question"),
+		db.prepare("INSERT INTO architecture_decisions(id,title,problem,status,visibility,created_at,updated_at,published_at) VALUES(?,?,'Migration summary','deferred','public',20,20,20)").bind(questionClosedId,"Migration closed question"),
+		db.prepare("INSERT INTO architecture_decisions(id,title,problem,status,visibility,created_at,updated_at) VALUES(?,?,'Private migration summary','draft','private',20,20)").bind(questionPrivateId,"Migration private draft"),
+		db.prepare("INSERT INTO architecture_decisions(id,title,problem,status,visibility,created_at,updated_at,published_at) VALUES(?,?,'Unlinked migration summary','discussion','public',20,20,20)").bind(questionUnlinkedId,"Migration unlinked question"),
+		...questionIds.map((id,index)=>db.prepare("INSERT INTO architecture_history(id,entity_type,entity_id,revision,operation,snapshot_json,created_at,visibility) VALUES(?,'decision',?,1,'published','{}',20,?)").bind(questionHistories[index],id,id===questionPrivateId?"private":"public")),
+		...[[questionOpenId,"1578496950393639105","1578604747609481287","1578604747609481288"],[questionClosedId,"1578496950393639105","1578604747609481287","1578604747609481289"],[questionPrivateId,"1578496950393639105","1578604747609481287","1578604747609490001"]].map(([id,guild,channel,thread]:string[])=>db.prepare("INSERT INTO discord_entity_links(entity_type,entity_id,decision_id,destination_key,target_kind,guild_id,channel_id,thread_id,starter_message_id,source_history_id,processed_revision,created_at,updated_at) VALUES('decision',?,?,'discussions','forum_thread',?,?,?,?,?,1,20,20)").bind(id,id,guild,channel,thread,thread,`history-${id}`)),
+	]);
+	await applyD1Migrations(db,[{name:"0040_architecture_question_index.sql",queries:migrationQueries(architectureQuestionIndexMigration)}]);
+	const migratedQuestions=await db.prepare("SELECT id,question_state AS state,discord_topic_url AS topic FROM architecture_decisions WHERE id IN (?,?,?,?) ORDER BY id").bind(...questionIds).all<any>();
+	expect(migratedQuestions.results).toEqual([{id:questionClosedId,state:"closed",topic:"https://discord.com/channels/1578496950393639105/1578604747609481289"},{id:questionOpenId,state:"open",topic:"https://discord.com/channels/1578496950393639105/1578604747609481288"},{id:questionPrivateId,state:null,topic:null},{id:questionUnlinkedId,state:null,topic:null}]);
+	await db.batch([db.prepare("DELETE FROM discord_entity_links WHERE entity_id IN (?,?,?,?)").bind(...questionIds),db.prepare("DELETE FROM architecture_history WHERE entity_id IN (?,?,?,?)").bind(...questionIds),db.prepare("DELETE FROM architecture_decisions WHERE id IN (?,?,?,?)").bind(...questionIds)]);
 	expect(await db.prepare("SELECT source_history_id AS sourceHistoryId,entity_type AS entityType,entity_id AS entityId,status,last_error_code AS lastErrorCode FROM discord_event_outbox WHERE id=?").bind(migrationDecisionHistory).first<any>()).toEqual({sourceHistoryId:migrationDecisionHistory,entityType:"decision",entityId:migrationDecision,status:"pending",lastErrorCode:null});
 	expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM discord_entity_links WHERE entity_id IN (?,?)").bind(migrationTask,migrationDecision).first<any>()).count)).toBe(2);
 	await db.batch([
@@ -648,12 +663,31 @@ describe("persistent architecture workspace", () => {
 		return { ...member, session: await createWebSession(member.collaboratorId) };
 	}
 	async function responseJson<T>(response: Response): Promise<T> { return response.json() as Promise<T>; }
+	it("keeps formal deliberation dormant and serves an admin-maintained public question index", async () => {
+		const staleQuestions = await db.prepare("SELECT id FROM architecture_decisions WHERE title='Question index test'").all<any>();
+		for (const row of staleQuestions.results) await db.batch([db.prepare("DELETE FROM architecture_history WHERE entity_id=?").bind(row.id),db.prepare("DELETE FROM architecture_work_links WHERE decision_id=?").bind(row.id),db.prepare("DELETE FROM architecture_decision_elements WHERE decision_id=?").bind(row.id),db.prepare("DELETE FROM architecture_decisions WHERE id=?").bind(row.id)]);
+		const disabled = { ...runtimeEnv, ARCHITECTURE_DELIBERATION_ENABLED: "false" };
+		expect((await worker.fetch(new Request("https://rustkore.test/api/architecture/decisions"), disabled as any)).status).toBe(410);
+		expect((await worker.fetch(new Request("https://rustkore.test/api/architecture/decisions/D04/comments", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ body: "disabled" }) }), disabled as any)).status).toBe(410);
+		const stranger = await webMember("architecture-question-stranger");
+		expect((await webRequest("/api/architecture/questions", "POST", stranger.session, { title: "No", description: "No", discordTopicUrl: "https://discord.com/channels/1578496950393639105/1580297512810717385" })).status).toBe(403);
+		const maintainer = await webMember("architecture-question-maintainer", "Maintainers");
+		const created = await webRequest("/api/architecture/questions", "POST", maintainer.session, { title: "Question index test", description: "A short public question summary.", discordTopicUrl: "https://discord.com/channels/1578496950393639105/1580297512810717385", componentIds: ["scheduler"], taskIds: [], state: "open" });
+		expect(created.status).toBe(201);
+		const record = await responseJson<any>(created), publicList = await responseJson<any>(await worker.fetch(new Request("https://rustkore.test/api/architecture/questions"), runtimeEnv as any));
+		expect(publicList.questions).toContainEqual(expect.objectContaining({ id: record.id, state: "open", components: [{ id: "scheduler", name: "Scheduler" }] }));
+		expect(JSON.stringify(publicList)).not.toContain("alternatives");
+		const closed = await webRequest(`/api/architecture/questions/${record.id}`, "PATCH", maintainer.session, { expectedRevision: record.revision, title: "Question index test", description: "A short public question summary.", discordTopicUrl: "https://discord.com/channels/1578496950393639105/1580297512810717385", componentIds: ["scheduler"], taskIds: [], state: "closed", conclusion: "Recorded manually after Discord discussion." });
+		expect(closed.status).toBe(200);
+		expect((await responseJson<any>(await worker.fetch(new Request("https://rustkore.test/api/architecture/questions"), runtimeEnv as any))).questions).toContainEqual(expect.objectContaining({ id: record.id, state: "closed", conclusion: "Recorded manually after Discord discussion." }));
+		await db.batch([db.prepare("DELETE FROM architecture_history WHERE entity_id=?").bind(record.id),db.prepare("DELETE FROM architecture_work_links WHERE decision_id=?").bind(record.id),db.prepare("DELETE FROM architecture_decision_elements WHERE decision_id=?").bind(record.id),db.prepare("DELETE FROM architecture_decisions WHERE id=?").bind(record.id)]);
+	});
 	async function signedCommentRequest(path: string, body: unknown, secret: string, nonce = crypto.randomUUID(), requestEnv: any = runtimeEnv) {
 		const bodyText = JSON.stringify(body), timestamp = String(Math.floor(Date.now() / 1000));
 		const text = `rk-m4-v1\nPOST\n${path}\n${timestamp}\n${nonce}\n${bodyText}`;
 		const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
 		const signature = [...new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(text)))].map((byte) => byte.toString(16).padStart(2, "0")).join("");
-		return worker.fetch(new Request(`https://rustkore.test${path}`, { method: "POST", headers: { "content-type": "application/json", "x-rk-timestamp": timestamp, "x-rk-nonce": nonce, "x-rk-signature": signature }, body: bodyText }), { ...requestEnv, M4_COMMENT_SYNC_ENABLED: "true", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: "1578496956666666666", DISCORD_SYNC_HMAC_SECRET: secret } as any);
+		return worker.fetch(new Request(`https://rustkore.test${path}`, { method: "POST", headers: { "content-type": "application/json", "x-rk-timestamp": timestamp, "x-rk-nonce": nonce, "x-rk-signature": signature }, body: bodyText }), { ...requestEnv, M4_COMMENT_SYNC_ENABLED: "true", ARCHITECTURE_DELIBERATION_ENABLED: "true", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: "1578496956666666666", DISCORD_SYNC_HMAC_SECRET: secret } as any);
 	}
 	async function linkedPublicDiscussion(author: { collaboratorId: string; session: { cookie: string; csrf: string } }, title: string, ids: { guild: string; forum: string; thread: string }) {
 		const created = await responseJson<any>(await webRequest("/api/architecture/decisions", "POST", author.session, { title, problem: "A synthetic bidirectional comment test", visibility: "public", alternatives: [{ title: "Test option" }] }));
@@ -676,7 +710,7 @@ describe("persistent architecture workspace", () => {
 		const notLinkedDecision = await responseJson<any>(await webRequest("/api/architecture/decisions", "POST", author.session, { title: `No topic yet ${crypto.randomUUID()}`, problem: "A public decision with no validated Discord topic", visibility: "public", alternatives: [{ title: "Test option" }] }));
 		const noTopicDetail = await responseJson<any>(await webRequest(`/api/architecture/decisions/${notLinkedDecision.id}`, "GET", author.session));
 		await webRequest(`/api/architecture/decisions/${notLinkedDecision.id}`, "PATCH", author.session, { expectedRevision: noTopicDetail.decision.revision, status: "discussion" });
-		const beforeTopic = await webRequest(`/api/architecture/decisions/${notLinkedDecision.id}/comments`, "POST", author.session, { body: "Stored while the M3 topic is pending" }, { ...runtimeEnv, M4_COMMENT_SYNC_ENABLED: "true", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum });
+		const beforeTopic = await webRequest(`/api/architecture/decisions/${notLinkedDecision.id}/comments`, "POST", author.session, { body: "Stored while the M3 topic is pending" }, { ...runtimeEnv, M4_COMMENT_SYNC_ENABLED: "true", ARCHITECTURE_DELIBERATION_ENABLED: "true", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum });
 		expect(beforeTopic.status).toBe(201);
 		expect(await db.prepare("SELECT sync_state AS state FROM discord_comment_sync WHERE decision_id=?").bind(notLinkedDecision.id).first<any>()).toMatchObject({ state: "awaiting_topic" });
 		const decisionId = await linkedPublicDiscussion(author, `M4 ingress ${crypto.randomUUID()}`, ids);
@@ -701,7 +735,7 @@ describe("persistent architecture workspace", () => {
 		expect(await (await signedCommentRequest(lifecyclePath,discordEdit,secret)).json()).toMatchObject({ status: "updated", outcome: "updated" });
 		expect(await (await signedCommentRequest(lifecyclePath,discordEdit,secret)).json()).toMatchObject({ status: "duplicate" });
 		const siteSavedAtMs = Date.parse(editedAt) + 900, restoreNow = vi.spyOn(Date, "now").mockReturnValue(siteSavedAtMs);
-		const sameSecondSiteEdit = await webRequest(`/api/architecture/decisions/${decisionId}/comments/${mapping.commentId}`, "PATCH", author.session, { body: "Workspace save at 900 milliseconds", expectedRevision: 2 }, { ...runtimeEnv, M4_COMMENT_SYNC_ENABLED: "true", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum });
+		const sameSecondSiteEdit = await webRequest(`/api/architecture/decisions/${decisionId}/comments/${mapping.commentId}`, "PATCH", author.session, { body: "Workspace save at 900 milliseconds", expectedRevision: 2 }, { ...runtimeEnv, M4_COMMENT_SYNC_ENABLED: "true", ARCHITECTURE_DELIBERATION_ENABLED: "true", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum });
 		restoreNow.mockRestore();
 		expect(sameSecondSiteEdit.status, await sameSecondSiteEdit.clone().text()).toBe(200);
 		const delayedDiscordAt = new Date(siteSavedAtMs - 800).toISOString(), delayedDiscordEdit = { ...discordEdit, eventId: `message_update:${event.messageId}:${Date.parse(delayedDiscordAt)}`, editedAt: delayedDiscordAt, content: "Delayed older Discord edit in same second" };
@@ -713,7 +747,7 @@ describe("persistent architecture workspace", () => {
 				if (!injectedSiteEdit) {
 					injectedSiteEdit = true;
 					const canonical = await db.prepare("SELECT comment_id AS id FROM discord_comment_sync WHERE message_id=?").bind(event.messageId).first<any>();
-					const siteEdit = await webRequest(`/api/architecture/decisions/${decisionId}/comments/${canonical.id}`, "PATCH", author.session, { body: "Concurrent canonical Workspace edit", expectedRevision: 3 }, { ...runtimeEnv, M4_COMMENT_SYNC_ENABLED: "true", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum });
+					const siteEdit = await webRequest(`/api/architecture/decisions/${decisionId}/comments/${canonical.id}`, "PATCH", author.session, { body: "Concurrent canonical Workspace edit", expectedRevision: 3 }, { ...runtimeEnv, M4_COMMENT_SYNC_ENABLED: "true", ARCHITECTURE_DELIBERATION_ENABLED: "true", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum });
 					expect(siteEdit.status, await siteEdit.clone().text()).toBe(200);
 				}
 				return target.batch(statements);
@@ -765,8 +799,8 @@ describe("persistent architecture workspace", () => {
 		expect(finalTopicPage.nextCursor).toBeNull(); expect(new Set([...firstTopicPage.revokedThreadIds,...finalTopicPage.revokedThreadIds]).size).toBeGreaterThanOrEqual(501);
 		for(let offset=0;offset<extraTopicIds.length;offset+=50) await db.prepare(`DELETE FROM discord_comment_topic_sync WHERE thread_id IN (${extraTopicIds.slice(offset,offset+50).map(()=>"?").join(",")})`).bind(...extraTopicIds.slice(offset,offset+50)).run();
 		const badSignature = new Request(`https://rustkore.test${path}`, { method: "POST", headers: { "content-type": "application/json", "x-rk-timestamp": String(Math.floor(Date.now() / 1000)), "x-rk-nonce": crypto.randomUUID(), "x-rk-signature": "0".repeat(64) }, body: JSON.stringify(event) });
-		expect((await worker.fetch(badSignature, { ...runtimeEnv, M4_COMMENT_SYNC_ENABLED: "true", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum, DISCORD_SYNC_HMAC_SECRET: secret } as any)).status).toBe(401);
-		const form = await webRequest(`/api/architecture/decisions/${decisionId}/comments`, "POST", author.session, { body: "A site-origin test comment" }, { ...runtimeEnv, M4_COMMENT_SYNC_ENABLED: "true", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum });
+		expect((await worker.fetch(badSignature, { ...runtimeEnv, M4_COMMENT_SYNC_ENABLED: "true", ARCHITECTURE_DELIBERATION_ENABLED: "true", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum, DISCORD_SYNC_HMAC_SECRET: secret } as any)).status).toBe(401);
+		const form = await webRequest(`/api/architecture/decisions/${decisionId}/comments`, "POST", author.session, { body: "A site-origin test comment" }, { ...runtimeEnv, M4_COMMENT_SYNC_ENABLED: "true", ARCHITECTURE_DELIBERATION_ENABLED: "true", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum });
 		expect(form.status, await form.clone().text()).toBe(201);
 		const siteMapping = await db.prepare("SELECT origin,sync_state,message_id AS messageId,ordinal FROM discord_comment_sync WHERE decision_id=? AND origin='site'").bind(decisionId).first<any>();
 		expect(siteMapping).toMatchObject({ origin: "site", sync_state: "pending", messageId: null, ordinal: 2 });
@@ -783,47 +817,47 @@ describe("persistent architecture workspace", () => {
 			return Response.json([]);
 		} };
 		const allowOutbound = async () => undefined;
-		const delivered = await processDiscordCommentBatch(db, { M4_COMMENT_SYNC_ENABLED: "true", DISCORD_BOT_TOKEN: "synthetic-bot-token", DISCORD_APPLICATION_ID: "1578814293993066649", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum, discord_api } as any, allowOutbound);
+		const delivered = await processDiscordCommentBatch(db, { M4_COMMENT_SYNC_ENABLED: "true", ARCHITECTURE_DELIBERATION_ENABLED: "true", DISCORD_BOT_TOKEN: "synthetic-bot-token", DISCORD_APPLICATION_ID: "1578814293993066649", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum, discord_api } as any, allowOutbound);
 		expect(delivered.reason).toBe("published"); expect(posts).toBe(1);
 		expect(sentBody.allowed_mentions.parse).toEqual([]);
 		expect(sentBody.embeds[0].author.name).toContain("m4-comment-");
 		const publishedMapping = await db.prepare("SELECT sync_state,message_id AS messageId FROM discord_comment_sync WHERE comment_id IN (SELECT comment_id FROM discord_comment_outbox WHERE status='delivered') AND decision_id=?").bind(decisionId).first<any>();
 		expect(publishedMapping.sync_state).toBe("synced"); expect(publishedMapping.messageId).toBeTruthy();
 		const formData = await form.json<any>();
-		const editResponse = await webRequest(`/api/architecture/decisions/${decisionId}/comments/${formData.id}`, "PATCH", author.session, { body: "A site-origin test comment, edited in Workspace", expectedRevision: 1 }, { ...runtimeEnv, M4_COMMENT_SYNC_ENABLED: "true", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum });
+		const editResponse = await webRequest(`/api/architecture/decisions/${decisionId}/comments/${formData.id}`, "PATCH", author.session, { body: "A site-origin test comment, edited in Workspace", expectedRevision: 1 }, { ...runtimeEnv, M4_COMMENT_SYNC_ENABLED: "true", ARCHITECTURE_DELIBERATION_ENABLED: "true", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum });
 		expect(editResponse.status, await editResponse.clone().text()).toBe(200);
 		expect(await (await editResponse.json()).syncState).toBe("pending");
-		expect((await webRequest(`/api/architecture/decisions/${decisionId}/comments/${formData.id}`, "PATCH", author.session, { body: "Stale revision", expectedRevision: 1 }, { ...runtimeEnv, M4_COMMENT_SYNC_ENABLED: "true", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum })).status).toBe(409);
-		const editDelivery = await processDiscordCommentLifecycleOne(db, { M4_COMMENT_SYNC_ENABLED: "true", DISCORD_BOT_TOKEN: "synthetic-bot-token", DISCORD_APPLICATION_ID: "1578814293993066649", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum, discord_api } as any, allowOutbound, 8);
+		expect((await webRequest(`/api/architecture/decisions/${decisionId}/comments/${formData.id}`, "PATCH", author.session, { body: "Stale revision", expectedRevision: 1 }, { ...runtimeEnv, M4_COMMENT_SYNC_ENABLED: "true", ARCHITECTURE_DELIBERATION_ENABLED: "true", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum })).status).toBe(409);
+		const editDelivery = await processDiscordCommentLifecycleOne(db, { M4_COMMENT_SYNC_ENABLED: "true", ARCHITECTURE_DELIBERATION_ENABLED: "true", DISCORD_BOT_TOKEN: "synthetic-bot-token", DISCORD_APPLICATION_ID: "1578814293993066649", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum, discord_api } as any, allowOutbound, 8);
 		expect(editDelivery.reason).toBe("uncertain"); expect(edits).toBe(1); expect(remoteComment.embeds[0].description).toBe("A site-origin test comment, edited in Workspace");
 		await db.prepare("UPDATE discord_comment_lifecycle_outbox SET next_attempt_at=0 WHERE comment_id=?").bind(formData.id).run();
-		const reconciledEdit = await processDiscordCommentLifecycleOne(db, { M4_COMMENT_SYNC_ENABLED: "true", DISCORD_BOT_TOKEN: "synthetic-bot-token", DISCORD_APPLICATION_ID: "1578814293993066649", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum, discord_api } as any, allowOutbound, 8);
+		const reconciledEdit = await processDiscordCommentLifecycleOne(db, { M4_COMMENT_SYNC_ENABLED: "true", ARCHITECTURE_DELIBERATION_ENABLED: "true", DISCORD_BOT_TOKEN: "synthetic-bot-token", DISCORD_APPLICATION_ID: "1578814293993066649", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum, discord_api } as any, allowOutbound, 8);
 		expect(reconciledEdit.reason).toBe("edited"); expect(edits).toBe(2); expect(posts).toBe(1);
-		const deleteResponse = await webRequest(`/api/architecture/decisions/${decisionId}/comments/${formData.id}`, "DELETE", author.session, { expectedRevision: 2 }, { ...runtimeEnv, M4_COMMENT_SYNC_ENABLED: "true", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum });
+		const deleteResponse = await webRequest(`/api/architecture/decisions/${decisionId}/comments/${formData.id}`, "DELETE", author.session, { expectedRevision: 2 }, { ...runtimeEnv, M4_COMMENT_SYNC_ENABLED: "true", ARCHITECTURE_DELIBERATION_ENABLED: "true", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum });
 		expect(deleteResponse.status, await deleteResponse.clone().text()).toBe(200);
-		const deleteDelivery = await processDiscordCommentLifecycleOne(db, { M4_COMMENT_SYNC_ENABLED: "true", DISCORD_BOT_TOKEN: "synthetic-bot-token", DISCORD_APPLICATION_ID: "1578814293993066649", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum, discord_api } as any, allowOutbound, 8);
+		const deleteDelivery = await processDiscordCommentLifecycleOne(db, { M4_COMMENT_SYNC_ENABLED: "true", ARCHITECTURE_DELIBERATION_ENABLED: "true", DISCORD_BOT_TOKEN: "synthetic-bot-token", DISCORD_APPLICATION_ID: "1578814293993066649", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum, discord_api } as any, allowOutbound, 8);
 		expect(deleteDelivery.reason).toBe("uncertain"); expect(remoteDeleted).toBe(true); expect(deletes).toBe(1);
 		await db.prepare("UPDATE discord_comment_lifecycle_outbox SET next_attempt_at=0 WHERE comment_id=?").bind(formData.id).run();
-		const reconciledDelete = await processDiscordCommentLifecycleOne(db, { M4_COMMENT_SYNC_ENABLED: "true", DISCORD_BOT_TOKEN: "synthetic-bot-token", DISCORD_APPLICATION_ID: "1578814293993066649", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum, discord_api } as any, allowOutbound, 8);
+		const reconciledDelete = await processDiscordCommentLifecycleOne(db, { M4_COMMENT_SYNC_ENABLED: "true", ARCHITECTURE_DELIBERATION_ENABLED: "true", DISCORD_BOT_TOKEN: "synthetic-bot-token", DISCORD_APPLICATION_ID: "1578814293993066649", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum, discord_api } as any, allowOutbound, 8);
 		expect(reconciledDelete.reason).toBe("already_deleted"); expect(deletes).toBe(1); expect(deleteRequests).toBe(2);
 		expect(await db.prepare("SELECT body,archived_at IS NOT NULL AS deleted FROM architecture_comments WHERE id=?").bind(formData.id).first<any>()).toMatchObject({ body: "[deleted]", deleted: 1 });
-		const emptyBatch = await processDiscordCommentBatch(db, { M4_COMMENT_SYNC_ENABLED: "true", DISCORD_BOT_TOKEN: "synthetic-bot-token", DISCORD_APPLICATION_ID: "1578814293993066649", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum, discord_api } as any, allowOutbound);
+		const emptyBatch = await processDiscordCommentBatch(db, { M4_COMMENT_SYNC_ENABLED: "true", ARCHITECTURE_DELIBERATION_ENABLED: "true", DISCORD_BOT_TOKEN: "synthetic-bot-token", DISCORD_APPLICATION_ID: "1578814293993066649", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum, discord_api } as any, allowOutbound);
 		expect(emptyBatch.reason).toBe("empty"); expect(emptyBatch.itemsChecked).toBe(1);
-		const channelErrorComment = await webRequest(`/api/architecture/decisions/${decisionId}/comments`, "POST", author.session, { body: "A channel 404 must not complete message deletion" }, { ...runtimeEnv, M4_COMMENT_SYNC_ENABLED: "true", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum });
+		const channelErrorComment = await webRequest(`/api/architecture/decisions/${decisionId}/comments`, "POST", author.session, { body: "A channel 404 must not complete message deletion" }, { ...runtimeEnv, M4_COMMENT_SYNC_ENABLED: "true", ARCHITECTURE_DELIBERATION_ENABLED: "true", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum });
 		const channelErrorData = await channelErrorComment.json<any>();
-		expect((await processDiscordCommentBatch(db, { M4_COMMENT_SYNC_ENABLED: "true", DISCORD_BOT_TOKEN: "synthetic-bot-token", DISCORD_APPLICATION_ID: "1578814293993066649", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum, discord_api } as any, allowOutbound)).reason).toBe("published");
-		const channelErrorDelete = await webRequest(`/api/architecture/decisions/${decisionId}/comments/${channelErrorData.id}`, "DELETE", author.session, { expectedRevision: 1 }, { ...runtimeEnv, M4_COMMENT_SYNC_ENABLED: "true", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum });
+		expect((await processDiscordCommentBatch(db, { M4_COMMENT_SYNC_ENABLED: "true", ARCHITECTURE_DELIBERATION_ENABLED: "true", DISCORD_BOT_TOKEN: "synthetic-bot-token", DISCORD_APPLICATION_ID: "1578814293993066649", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum, discord_api } as any, allowOutbound)).reason).toBe("published");
+		const channelErrorDelete = await webRequest(`/api/architecture/decisions/${decisionId}/comments/${channelErrorData.id}`, "DELETE", author.session, { expectedRevision: 1 }, { ...runtimeEnv, M4_COMMENT_SYNC_ENABLED: "true", ARCHITECTURE_DELIBERATION_ENABLED: "true", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum });
 		expect(channelErrorDelete.status).toBe(200); unknownChannelOnDelete = true;
-		expect((await processDiscordCommentLifecycleOne(db, { M4_COMMENT_SYNC_ENABLED: "true", DISCORD_BOT_TOKEN: "synthetic-bot-token", DISCORD_APPLICATION_ID: "1578814293993066649", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum, discord_api } as any, allowOutbound, 8)).reason).toBe("upstream_rejected");
+		expect((await processDiscordCommentLifecycleOne(db, { M4_COMMENT_SYNC_ENABLED: "true", ARCHITECTURE_DELIBERATION_ENABLED: "true", DISCORD_BOT_TOKEN: "synthetic-bot-token", DISCORD_APPLICATION_ID: "1578814293993066649", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum, discord_api } as any, allowOutbound, 8)).reason).toBe("upstream_rejected");
 		expect(await db.prepare("SELECT status FROM discord_comment_lifecycle_outbox WHERE comment_id=?").bind(channelErrorData.id).first<any>()).toMatchObject({ status: "blocked" });
-		const blockedComment = await webRequest(`/api/architecture/decisions/${decisionId}/comments`, "POST", author.session, { body: "A revoked comment must not block later discussion" }, { ...runtimeEnv, M4_COMMENT_SYNC_ENABLED: "true", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum });
+		const blockedComment = await webRequest(`/api/architecture/decisions/${decisionId}/comments`, "POST", author.session, { body: "A revoked comment must not block later discussion" }, { ...runtimeEnv, M4_COMMENT_SYNC_ENABLED: "true", ARCHITECTURE_DELIBERATION_ENABLED: "true", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum });
 		expect(blockedComment.status).toBe(201);
 		await db.prepare("UPDATE discord_comment_outbox SET status='blocked',last_error_code='authorization_revoked' WHERE comment_id=(SELECT id FROM architecture_comments WHERE body='A revoked comment must not block later discussion')").run();
-		const laterComment = await webRequest(`/api/architecture/decisions/${decisionId}/comments`, "POST", author.session, { body: "A later authorized comment can proceed" }, { ...runtimeEnv, M4_COMMENT_SYNC_ENABLED: "true", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum });
+		const laterComment = await webRequest(`/api/architecture/decisions/${decisionId}/comments`, "POST", author.session, { body: "A later authorized comment can proceed" }, { ...runtimeEnv, M4_COMMENT_SYNC_ENABLED: "true", ARCHITECTURE_DELIBERATION_ENABLED: "true", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum });
 		expect(laterComment.status).toBe(201);
-		const afterBlocked = await processDiscordCommentBatch(db, { M4_COMMENT_SYNC_ENABLED: "true", DISCORD_BOT_TOKEN: "synthetic-bot-token", DISCORD_APPLICATION_ID: "1578814293993066649", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum, discord_api } as any, allowOutbound);
+		const afterBlocked = await processDiscordCommentBatch(db, { M4_COMMENT_SYNC_ENABLED: "true", ARCHITECTURE_DELIBERATION_ENABLED: "true", DISCORD_BOT_TOKEN: "synthetic-bot-token", DISCORD_APPLICATION_ID: "1578814293993066649", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum, discord_api } as any, allowOutbound);
 		expect(afterBlocked.outcomes).toContain("published");
-		const lostResponseComment = await webRequest(`/api/architecture/decisions/${decisionId}/comments`, "POST", author.session, { body: "A site comment whose HTTP response is lost" }, { ...runtimeEnv, M4_COMMENT_SYNC_ENABLED: "true", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum });
+		const lostResponseComment = await webRequest(`/api/architecture/decisions/${decisionId}/comments`, "POST", author.session, { body: "A site comment whose HTTP response is lost" }, { ...runtimeEnv, M4_COMMENT_SYNC_ENABLED: "true", ARCHITECTURE_DELIBERATION_ENABLED: "true", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum });
 		expect(lostResponseComment.status).toBe(201);
 		await db.prepare("INSERT INTO discord_comment_lifecycle(comment_id,revision,site_edited_at,state,updated_at) SELECT id,1,0,'pending',unixepoch() FROM architecture_comments WHERE body=?").bind("A site comment whose HTTP response is lost").run();
 		expect(Number((await db.prepare("SELECT ordinal FROM discord_comment_sync WHERE decision_id=? AND origin='site' ORDER BY ordinal DESC LIMIT 1").bind(decisionId).first<any>()).ordinal)).toBe(6);
@@ -834,13 +868,13 @@ describe("persistent architecture workspace", () => {
 			if (url.pathname === `/api/v10/channels/${ids.thread}`) return Response.json({ id: ids.thread, guild_id: ids.guild, parent_id: ids.forum, type: 11 });
 			return Response.json([{ id: testSnowflake(), channel_id: ids.thread, author: { id: "1578814293993066649", bot: true }, embeds: uncertainBody.embeds }]);
 		} };
-		expect((await processDiscordCommentBatch(db, { M4_COMMENT_SYNC_ENABLED: "true", DISCORD_BOT_TOKEN: "synthetic-bot-token", DISCORD_APPLICATION_ID: "1578814293993066649", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum, discord_api: uncertainApi } as any, allowOutbound)).outcomes).toContain("uncertain");
+		expect((await processDiscordCommentBatch(db, { M4_COMMENT_SYNC_ENABLED: "true", ARCHITECTURE_DELIBERATION_ENABLED: "true", DISCORD_BOT_TOKEN: "synthetic-bot-token", DISCORD_APPLICATION_ID: "1578814293993066649", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum, discord_api: uncertainApi } as any, allowOutbound)).outcomes).toContain("uncertain");
 		await db.prepare("UPDATE discord_comment_outbox SET next_attempt_at=0 WHERE status='uncertain'").run();
-		expect((await processDiscordCommentBatch(db, { M4_COMMENT_SYNC_ENABLED: "true", DISCORD_BOT_TOKEN: "synthetic-bot-token", DISCORD_APPLICATION_ID: "1578814293993066649", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum, discord_api: uncertainApi } as any, allowOutbound)).outcomes).toContain("reconciled");
+		expect((await processDiscordCommentBatch(db, { M4_COMMENT_SYNC_ENABLED: "true", ARCHITECTURE_DELIBERATION_ENABLED: "true", DISCORD_BOT_TOKEN: "synthetic-bot-token", DISCORD_APPLICATION_ID: "1578814293993066649", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum, discord_api: uncertainApi } as any, allowOutbound)).outcomes).toContain("reconciled");
 		expect(uncertainPosts).toBe(1);
 		const uncertainCommentId = (await db.prepare("SELECT id FROM architecture_comments WHERE body=?").bind("A site comment whose HTTP response is lost").first<any>()).id;
 		expect(await db.prepare("SELECT state FROM discord_comment_lifecycle WHERE comment_id=?").bind(uncertainCommentId).first<any>()).toMatchObject({state:"synced"});
-		const paginatedComment = await webRequest(`/api/architecture/decisions/${decisionId}/comments`, "POST", author.session, { body: "A site comment recovered across REST history pages" }, { ...runtimeEnv, M4_COMMENT_SYNC_ENABLED: "true", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum });
+		const paginatedComment = await webRequest(`/api/architecture/decisions/${decisionId}/comments`, "POST", author.session, { body: "A site comment recovered across REST history pages" }, { ...runtimeEnv, M4_COMMENT_SYNC_ENABLED: "true", ARCHITECTURE_DELIBERATION_ENABLED: "true", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum });
 		expect(paginatedComment.status).toBe(201);
 		let paginatedBody: any = null, paginatedPosts = 0, historyPages = 0;
 		const candidateMessageId = "800000000000000001";
@@ -856,7 +890,7 @@ describe("persistent architecture workspace", () => {
 			}
 			return Response.json({});
 		} };
-		const paginatedEnv = { M4_COMMENT_SYNC_ENABLED: "true", DISCORD_BOT_TOKEN: "synthetic-bot-token", DISCORD_APPLICATION_ID: "1578814293993066649", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum, discord_api: paginatedApi } as any;
+		const paginatedEnv = { M4_COMMENT_SYNC_ENABLED: "true", ARCHITECTURE_DELIBERATION_ENABLED: "true", DISCORD_BOT_TOKEN: "synthetic-bot-token", DISCORD_APPLICATION_ID: "1578814293993066649", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum, discord_api: paginatedApi } as any;
 		const sevenRequestAuthorize=async(_identity:any,_capability:any,_refresh:any,budget:{limit:number;used:number})=>{budget.used=Math.min(7,budget.limit);};
 		expect((await processDiscordCommentBatch(db, paginatedEnv, sevenRequestAuthorize, {maxItems:1,maxRequests:9})).outcomes).toContain("uncertain");
 		const paginatedId = (await db.prepare("SELECT id FROM architecture_comments WHERE body=?").bind("A site comment recovered across REST history pages").first<any>()).id;
@@ -874,7 +908,7 @@ describe("persistent architecture workspace", () => {
 		expect(secondScan.outcomes).toContain("reconciled");
 		expect(historyPages).toBe(2); expect(paginatedPosts).toBe(1);
 		expect((await db.prepare("SELECT message_id AS messageId FROM discord_comment_sync WHERE comment_id=?").bind(paginatedId).first<any>()).messageId).toBe(candidateMessageId);
-		const duplicateComment = await webRequest(`/api/architecture/decisions/${decisionId}/comments`, "POST", author.session, { body: "A correlation duplicated across history pages remains uncertain" }, { ...runtimeEnv, M4_COMMENT_SYNC_ENABLED: "true", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum });
+		const duplicateComment = await webRequest(`/api/architecture/decisions/${decisionId}/comments`, "POST", author.session, { body: "A correlation duplicated across history pages remains uncertain" }, { ...runtimeEnv, M4_COMMENT_SYNC_ENABLED: "true", ARCHITECTURE_DELIBERATION_ENABLED: "true", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum });
 		expect(duplicateComment.status).toBe(201);
 		let duplicateBody: any = null, duplicatePosts = 0;
 		const duplicateApi = { async fetch(request: Request) {
@@ -896,10 +930,10 @@ describe("persistent architecture workspace", () => {
 		expect(await db.prepare("SELECT status,last_error_code AS code FROM discord_comment_outbox WHERE comment_id=?").bind(duplicateId).first<any>()).toMatchObject({ status: "uncertain", code: "search_ambiguous" });
 		expect((await db.prepare("SELECT message_id AS messageId FROM discord_comment_sync WHERE comment_id=?").bind(duplicateId).first<any>()).messageId).toBeNull();
 		await db.prepare("UPDATE discord_comment_outbox SET status='delivered' WHERE comment_id=?").bind(duplicateId).run();
-		const noLongerAuthorized = await webRequest(`/api/architecture/decisions/${decisionId}/comments`, "POST", author.session, { body: "Must not publish after capability revocation" }, { ...runtimeEnv, M4_COMMENT_SYNC_ENABLED: "true", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum });
+		const noLongerAuthorized = await webRequest(`/api/architecture/decisions/${decisionId}/comments`, "POST", author.session, { body: "Must not publish after capability revocation" }, { ...runtimeEnv, M4_COMMENT_SYNC_ENABLED: "true", ARCHITECTURE_DELIBERATION_ENABLED: "true", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum });
 		expect(noLongerAuthorized.status).toBe(201);
 		let unauthorizedPosts = 0;
-		const authorizationRevoked = await processDiscordCommentBatch(db, { M4_COMMENT_SYNC_ENABLED: "true", DISCORD_BOT_TOKEN: "synthetic-bot-token", DISCORD_APPLICATION_ID: "1578814293993066649", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum, discord_api: { async fetch() { unauthorizedPosts++; return Response.json({}); } } } as any, async () => { throw new Error("Forbidden: capability revoked"); });
+		const authorizationRevoked = await processDiscordCommentBatch(db, { M4_COMMENT_SYNC_ENABLED: "true", ARCHITECTURE_DELIBERATION_ENABLED: "true", DISCORD_BOT_TOKEN: "synthetic-bot-token", DISCORD_APPLICATION_ID: "1578814293993066649", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum, discord_api: { async fetch() { unauthorizedPosts++; return Response.json({}); } } } as any, async () => { throw new Error("Forbidden: capability revoked"); });
 		expect(authorizationRevoked.reason).toBe("authorization_revoked"); expect(unauthorizedPosts).toBe(0);
 		const waitingHistory = await db.prepare("SELECT id FROM architecture_history WHERE entity_type='decision' AND entity_id=? ORDER BY revision DESC LIMIT 1").bind(notLinkedDecision.id).first<any>();
 		const waitingThread = testSnowflake();
@@ -907,29 +941,29 @@ describe("persistent architecture workspace", () => {
 			VALUES('decision',?,?,'discussions','forum_thread',?,?,?,?,?,1,unixepoch(),unixepoch())`).bind(notLinkedDecision.id, notLinkedDecision.id, ids.guild, ids.forum, waitingThread, waitingThread, waitingHistory.id).run();
 		let waitingPosts = 0, waitingBody: any = null;
 		const waitingApi = { async fetch(request: Request) { if (request.method === "POST") { waitingPosts++; waitingBody = await request.json(); return Response.json({ id: testSnowflake(), channel_id: waitingThread, author: { id: "1578814293993066649", bot: true } }); } return Response.json({}); } };
-		const resumedWaiting = await processDiscordCommentBatch(db, { M4_COMMENT_SYNC_ENABLED: "true", DISCORD_BOT_TOKEN: "synthetic-bot-token", DISCORD_APPLICATION_ID: "1578814293993066649", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum, discord_api: waitingApi } as any, allowOutbound);
+		const resumedWaiting = await processDiscordCommentBatch(db, { M4_COMMENT_SYNC_ENABLED: "true", ARCHITECTURE_DELIBERATION_ENABLED: "true", DISCORD_BOT_TOKEN: "synthetic-bot-token", DISCORD_APPLICATION_ID: "1578814293993066649", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum, discord_api: waitingApi } as any, allowOutbound);
 		expect(resumedWaiting.outcomes).toContain("published"); expect(waitingPosts).toBe(1);
-		const editedBeforePublication = await webRequest(`/api/architecture/decisions/${notLinkedDecision.id}/comments`, "POST", author.session, { body: "Comment edited while publication awaited a topic" }, { ...runtimeEnv, M4_COMMENT_SYNC_ENABLED: "true", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum });
+		const editedBeforePublication = await webRequest(`/api/architecture/decisions/${notLinkedDecision.id}/comments`, "POST", author.session, { body: "Comment edited while publication awaited a topic" }, { ...runtimeEnv, M4_COMMENT_SYNC_ENABLED: "true", ARCHITECTURE_DELIBERATION_ENABLED: "true", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum });
 		expect(editedBeforePublication.status).toBe(201);
 		const prepublication = await editedBeforePublication.json<any>();
 		await db.batch([
 			db.prepare("UPDATE discord_comment_sync SET thread_id=NULL,sync_state='awaiting_topic' WHERE comment_id=?").bind(prepublication.id),
 			db.prepare("UPDATE discord_comment_outbox SET thread_id=NULL,status='awaiting_topic' WHERE comment_id=?").bind(prepublication.id),
 		]);
-		const prepublicationEdit = await webRequest(`/api/architecture/decisions/${notLinkedDecision.id}/comments/${prepublication.id}`, "PATCH", author.session, { body: "Current body published after topic activation", expectedRevision: 1 }, { ...runtimeEnv, M4_COMMENT_SYNC_ENABLED: "true", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum });
+		const prepublicationEdit = await webRequest(`/api/architecture/decisions/${notLinkedDecision.id}/comments/${prepublication.id}`, "PATCH", author.session, { body: "Current body published after topic activation", expectedRevision: 1 }, { ...runtimeEnv, M4_COMMENT_SYNC_ENABLED: "true", ARCHITECTURE_DELIBERATION_ENABLED: "true", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum });
 		expect(prepublicationEdit.status).toBe(200);
 		expect((await db.prepare("SELECT COUNT(*) AS count FROM discord_comment_lifecycle_outbox WHERE comment_id=?").bind(prepublication.id).first<any>()).count).toBe(0);
-		const activatedPrepublication = await processDiscordCommentBatch(db, { M4_COMMENT_SYNC_ENABLED: "true", DISCORD_BOT_TOKEN: "synthetic-bot-token", DISCORD_APPLICATION_ID: "1578814293993066649", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum, discord_api: waitingApi } as any, allowOutbound);
+		const activatedPrepublication = await processDiscordCommentBatch(db, { M4_COMMENT_SYNC_ENABLED: "true", ARCHITECTURE_DELIBERATION_ENABLED: "true", DISCORD_BOT_TOKEN: "synthetic-bot-token", DISCORD_APPLICATION_ID: "1578814293993066649", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum, discord_api: waitingApi } as any, allowOutbound);
 		expect(activatedPrepublication.outcomes).toContain("topic_activated");
 		expect(activatedPrepublication.outcomes).toContain("published");
 		expect(waitingPosts).toBe(2);
 		expect(waitingBody.embeds[0].description).toBe("Current body published after topic activation");
 		expect(await db.prepare("SELECT revision,state FROM discord_comment_lifecycle WHERE comment_id=?").bind(prepublication.id).first<any>()).toMatchObject({revision:2,state:"synced"});
 		const budgetIds={guild:testSnowflake(),forum:ids.forum,thread:testSnowflake()},budgetDecision=await linkedPublicDiscussion(author,`M4 authorization budget ${crypto.randomUUID()}`,budgetIds);
-		const budgetComment = await webRequest(`/api/architecture/decisions/${budgetDecision}/comments`, "POST", author.session, { body: "GitHub authorization consumes the shared request budget" }, { ...runtimeEnv, M4_COMMENT_SYNC_ENABLED: "true", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum });
+		const budgetComment = await webRequest(`/api/architecture/decisions/${budgetDecision}/comments`, "POST", author.session, { body: "GitHub authorization consumes the shared request budget" }, { ...runtimeEnv, M4_COMMENT_SYNC_ENABLED: "true", ARCHITECTURE_DELIBERATION_ENABLED: "true", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum });
 		expect(budgetComment.status).toBe(201);
 		let budgetPosts=0;
-		const exhaustedAuthorizationBudget=await processDiscordCommentBatch(db,{M4_COMMENT_SYNC_ENABLED:"true",DISCORD_BOT_TOKEN:"synthetic-bot-token",DISCORD_APPLICATION_ID:"1578814293993066649",DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID:ids.forum,discord_api:{async fetch(){budgetPosts++;return Response.json({});}}} as any,async(_identity,_capability,_refresh,budget)=>{budget.used=budget.limit;},{maxRequests:8});
+		const exhaustedAuthorizationBudget=await processDiscordCommentBatch(db,{M4_COMMENT_SYNC_ENABLED:"true",ARCHITECTURE_DELIBERATION_ENABLED:"true",DISCORD_BOT_TOKEN:"synthetic-bot-token",DISCORD_APPLICATION_ID:"1578814293993066649",DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID:ids.forum,discord_api:{async fetch(){budgetPosts++;return Response.json({});}}} as any,async(_identity,_capability,_refresh,budget)=>{budget.used=budget.limit;},{maxRequests:8});
 		expect(exhaustedAuthorizationBudget).toMatchObject({reason:"request_budget",requests:8}); expect(budgetPosts).toBe(0);
 		await db.prepare("UPDATE architecture_decisions SET status='deferred' WHERE id=?").bind(decisionId).run();
 		const closed = { ...event, messageId: testSnowflake() };
@@ -947,7 +981,7 @@ describe("persistent architecture workspace", () => {
 
 	it("keeps comment deletion available after closure and preserves it across delivery races", async () => {
 		const author = await webMember(`m4-lifecycle-races-${crypto.randomUUID().slice(0, 8)}`), ids = { guild: testSnowflake(), forum: "1578496956666666666", thread: testSnowflake() };
-		const decisionId = await linkedPublicDiscussion(author, `M4 lifecycle publication race ${crypto.randomUUID()}`, ids), envForComments = { ...runtimeEnv, M4_COMMENT_SYNC_ENABLED: "true", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum };
+		const decisionId = await linkedPublicDiscussion(author, `M4 lifecycle publication race ${crypto.randomUUID()}`, ids), envForComments = { ...runtimeEnv, M4_COMMENT_SYNC_ENABLED: "true", ARCHITECTURE_DELIBERATION_ENABLED: "true", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum };
 		const allowOutbound = async () => undefined;
 		const inFlight = await webRequest(`/api/architecture/decisions/${decisionId}/comments`, "POST", author.session, { body: "Delete while the initial Discord message is being created" }, envForComments);
 		expect(inFlight.status).toBe(201);
@@ -963,17 +997,17 @@ describe("persistent architecture workspace", () => {
 			if (request.method === "DELETE") { remoteDeletes++; return new Response(null, { status: 204 }); }
 			return Response.json({});
 		} };
-		const publish = await processDiscordCommentBatch(db, { M4_COMMENT_SYNC_ENABLED: "true", DISCORD_BOT_TOKEN: "synthetic-bot-token", DISCORD_APPLICATION_ID: "1578814293993066649", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum, discord_api: publishingApi } as any, allowOutbound, { maxItems: 1 });
+		const publish = await processDiscordCommentBatch(db, { M4_COMMENT_SYNC_ENABLED: "true", ARCHITECTURE_DELIBERATION_ENABLED: "true", DISCORD_BOT_TOKEN: "synthetic-bot-token", DISCORD_APPLICATION_ID: "1578814293993066649", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum, discord_api: publishingApi } as any, allowOutbound, { maxItems: 1 });
 		expect(publish.outcomes).toContain("published"); expect(initialPosts).toBe(1);
 		expect(await db.prepare("SELECT operation,status FROM discord_comment_lifecycle_outbox WHERE comment_id=?").bind(inFlightId).first<any>()).toMatchObject({ operation: "delete", status: "pending" });
-		const deleteDelivery = await processDiscordCommentLifecycleOne(db, { M4_COMMENT_SYNC_ENABLED: "true", DISCORD_BOT_TOKEN: "synthetic-bot-token", DISCORD_APPLICATION_ID: "1578814293993066649", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum, discord_api: publishingApi } as any, allowOutbound, 8);
+		const deleteDelivery = await processDiscordCommentLifecycleOne(db, { M4_COMMENT_SYNC_ENABLED: "true", ARCHITECTURE_DELIBERATION_ENABLED: "true", DISCORD_BOT_TOKEN: "synthetic-bot-token", DISCORD_APPLICATION_ID: "1578814293993066649", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum, discord_api: publishingApi } as any, allowOutbound, 8);
 		expect(deleteDelivery.reason).toBe("deleted"); expect(remoteDeletes).toBe(1);
 		const waiting = await webRequest(`/api/architecture/decisions/${decisionId}/comments`, "POST", author.session, { body: "Delete before the initial Discord delivery starts" }, envForComments);
 		const waitingId = (await waiting.json<any>()).id;
 		await webRequest(`/api/architecture/decisions/${decisionId}/comments/${waitingId}`, "DELETE", author.session, { expectedRevision: 1 }, envForComments);
-		expect((await processDiscordCommentLifecycleOne(db, { M4_COMMENT_SYNC_ENABLED: "true", DISCORD_BOT_TOKEN: "synthetic-bot-token", DISCORD_APPLICATION_ID: "1578814293993066649", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum } as any, allowOutbound, 8)).reason).toBe("empty");
+		expect((await processDiscordCommentLifecycleOne(db, { M4_COMMENT_SYNC_ENABLED: "true", ARCHITECTURE_DELIBERATION_ENABLED: "true", DISCORD_BOT_TOKEN: "synthetic-bot-token", DISCORD_APPLICATION_ID: "1578814293993066649", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum } as any, allowOutbound, 8)).reason).toBe("empty");
 		expect(await db.prepare("SELECT status FROM discord_comment_lifecycle_outbox WHERE comment_id=?").bind(waitingId).first<any>()).toMatchObject({ status: "pending" });
-		const blockedBeforePost = await processDiscordCommentBatch(db, { M4_COMMENT_SYNC_ENABLED: "true", DISCORD_BOT_TOKEN: "synthetic-bot-token", DISCORD_APPLICATION_ID: "1578814293993066649", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum } as any, allowOutbound, { maxItems: 1 });
+		const blockedBeforePost = await processDiscordCommentBatch(db, { M4_COMMENT_SYNC_ENABLED: "true", ARCHITECTURE_DELIBERATION_ENABLED: "true", DISCORD_BOT_TOKEN: "synthetic-bot-token", DISCORD_APPLICATION_ID: "1578814293993066649", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum } as any, allowOutbound, { maxItems: 1 });
 		expect(blockedBeforePost.outcomes).toContain("blocked");
 
 		const editRace = await webRequest(`/api/architecture/decisions/${decisionId}/comments`, "POST", author.session, { body: "Initial content before in-flight edit" }, envForComments);
@@ -991,8 +1025,8 @@ describe("persistent architecture workspace", () => {
 			const edited = await webRequest(`/api/architecture/decisions/${decisionId}/comments/${editRaceId}`, "PATCH", author.session, { body: "Canonical content edited during publication", expectedRevision: 1 }, envForComments);
 			expect(edited.status, await edited.clone().text()).toBe(200);
 		};
-		expect((await processDiscordCommentBatch(db, { M4_COMMENT_SYNC_ENABLED: "true", DISCORD_BOT_TOKEN: "synthetic-bot-token", DISCORD_APPLICATION_ID: "1578814293993066649", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum, discord_api: editRaceApi } as any, editAuthorization, { maxItems: 1 })).outcomes).toContain("published");
-		const editRaceLifecycle = await processDiscordCommentLifecycleOne(db, { M4_COMMENT_SYNC_ENABLED: "true", DISCORD_BOT_TOKEN: "synthetic-bot-token", DISCORD_APPLICATION_ID: "1578814293993066649", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum, discord_api: editRaceApi } as any, allowOutbound, 8);
+		expect((await processDiscordCommentBatch(db, { M4_COMMENT_SYNC_ENABLED: "true", ARCHITECTURE_DELIBERATION_ENABLED: "true", DISCORD_BOT_TOKEN: "synthetic-bot-token", DISCORD_APPLICATION_ID: "1578814293993066649", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum, discord_api: editRaceApi } as any, editAuthorization, { maxItems: 1 })).outcomes).toContain("published");
+		const editRaceLifecycle = await processDiscordCommentLifecycleOne(db, { M4_COMMENT_SYNC_ENABLED: "true", ARCHITECTURE_DELIBERATION_ENABLED: "true", DISCORD_BOT_TOKEN: "synthetic-bot-token", DISCORD_APPLICATION_ID: "1578814293993066649", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum, discord_api: editRaceApi } as any, allowOutbound, 8);
 		expect(editRaceLifecycle.reason).toBe("edited"); expect(siteEditedBody).toBe("Canonical content edited during publication");
 
 		const serializedEdit = await webRequest(`/api/architecture/decisions/${decisionId}/comments`, "POST", author.session, { body: "Initial serialized edit body" }, envForComments);
@@ -1013,7 +1047,7 @@ describe("persistent architecture workspace", () => {
 			}
 			return Response.json({ id: serializedMessageId, channel_id: ids.thread, author: { id: "1578814293993066649", bot: true } });
 		} };
-		const serializedEnv = { M4_COMMENT_SYNC_ENABLED: "true", DISCORD_BOT_TOKEN: "synthetic-bot-token", DISCORD_APPLICATION_ID: "1578814293993066649", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum, discord_api: serializedApi } as any;
+		const serializedEnv = { M4_COMMENT_SYNC_ENABLED: "true", ARCHITECTURE_DELIBERATION_ENABLED: "true", DISCORD_BOT_TOKEN: "synthetic-bot-token", DISCORD_APPLICATION_ID: "1578814293993066649", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum, discord_api: serializedApi } as any;
 		expect((await processDiscordCommentLifecycleOne(db, serializedEnv, allowOutbound, 8)).reason).toBe("edited");
 		expect(await db.prepare("SELECT operation,revision,status,lease_token AS leaseToken FROM discord_comment_lifecycle_outbox WHERE comment_id=?").bind(serializedId).first<any>()).toMatchObject({ operation: "edit", revision: 3, status: "pending", leaseToken: null });
 		expect((await processDiscordCommentLifecycleOne(db, serializedEnv, allowOutbound, 8)).reason).toBe("edited");
@@ -1036,7 +1070,7 @@ describe("persistent architecture workspace", () => {
 			if (request.method === "DELETE") { uncertainDeletes++; return new Response(null, { status: 204 }); }
 			return Response.json({});
 		} };
-		const uncertainEnv = { M4_COMMENT_SYNC_ENABLED: "true", DISCORD_BOT_TOKEN: "synthetic-bot-token", DISCORD_APPLICATION_ID: "1578814293993066649", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum, discord_api: uncertainApi } as any;
+		const uncertainEnv = { M4_COMMENT_SYNC_ENABLED: "true", ARCHITECTURE_DELIBERATION_ENABLED: "true", DISCORD_BOT_TOKEN: "synthetic-bot-token", DISCORD_APPLICATION_ID: "1578814293993066649", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum, discord_api: uncertainApi } as any;
 		expect((await processDiscordCommentBatch(db, uncertainEnv, allowOutbound, { maxItems: 1 })).outcomes).toContain("uncertain");
 		expect(await db.prepare("SELECT status FROM discord_comment_lifecycle_outbox WHERE comment_id=?").bind(uncertainId).first<any>()).toMatchObject({ status: "pending" });
 		await db.prepare("UPDATE discord_comment_outbox SET next_attempt_at=0 WHERE comment_id=?").bind(uncertainId).run();
@@ -1067,7 +1101,7 @@ describe("persistent architecture workspace", () => {
 			const deletion = await webRequest(`/api/architecture/decisions/${raceDecisionId}/comments/${raceCommentId}`, "DELETE", author.session, { expectedRevision: 2 }, envForComments);
 			expect(deletion.status, await deletion.clone().text()).toBe(200);
 		};
-		const race = await processDiscordCommentLifecycleOne(db, { M4_COMMENT_SYNC_ENABLED: "true", DISCORD_BOT_TOKEN: "synthetic-bot-token", DISCORD_APPLICATION_ID: "1578814293993066649", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum, discord_api: { async fetch() { staleWrites++; return Response.json({}); } } } as any, racingAuthorization, 8);
+		const race = await processDiscordCommentLifecycleOne(db, { M4_COMMENT_SYNC_ENABLED: "true", ARCHITECTURE_DELIBERATION_ENABLED: "true", DISCORD_BOT_TOKEN: "synthetic-bot-token", DISCORD_APPLICATION_ID: "1578814293993066649", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum, discord_api: { async fetch() { staleWrites++; return Response.json({}); } } } as any, racingAuthorization, 8);
 		expect(race.reason).toBe("claim_race"); expect(staleWrites).toBe(0);
 		expect(await db.prepare("SELECT operation,revision,status FROM discord_comment_lifecycle_outbox WHERE comment_id=?").bind(raceCommentId).first<any>()).toMatchObject({ operation: "delete", revision: 3, status: "pending" });
 
@@ -1118,7 +1152,9 @@ describe("persistent architecture workspace", () => {
 		expect(model.elements).toHaveLength(20); expect(model.relationships).toHaveLength(30);
 		for (const element of model.elements) for (const field of ["name", "description", "responsibilities", "excludes", "contracts"]) expectSourceMatchedPublicTranslation("element", element.id, field, element[field]);
 		for (const relationship of model.relationships) for (const field of ["label", "meaning"]) expectSourceMatchedPublicTranslation("relationship", relationship.id, field, relationship[field]);
-		for (const decision of decisions.decisions) {
+		const baselineDecisions = decisions.decisions.filter((decision: any) => /^D\d+$/.test(decision.id));
+		expect(baselineDecisions.map((decision: any) => decision.id).sort()).toEqual(["D04", "D06", "D07", "D14", "D49", "D50", "D51", "D52", "D53", "D54", "D55", "D56"].sort());
+		for (const decision of baselineDecisions) {
 			for (const field of ["title", "question", "motivation", "recommendation", "conclusion", "evidence"]) expectSourceMatchedPublicTranslation("decision", decision.id, field, decision[field]);
 			for (const alternative of decision.alternatives || []) for (const field of ["name", "advantages", "disadvantages", "tradeoffs"]) expectSourceMatchedPublicTranslation("alternative", alternative.id, field, alternative[field]);
 		}
@@ -1147,7 +1183,7 @@ describe("persistent architecture workspace", () => {
 		const author = await webMember("architecture-private-author"), reviewer = await webMember("architecture-private-reviewer", "Maintainers"), other = await webMember("architecture-private-other");
 		const marker = "synthetic-private-proposal-sentinel-7f4c";
 		const publicBefore = await responseJson<any>(await request("/api/architecture/decisions", "GET"));
-		expect(publicBefore.decisions).toHaveLength(12);
+		const publicBaseline = publicBefore.decisions.filter((decision: any) => /^D\d+$/.test(decision.id)); expect(publicBaseline).toHaveLength(12);
 		const firstBody = { title: `Synthetic proposal ${marker}`, class: "C", problem: `Synthetic question ${marker}`, motivation: "Synthetic test content", recommendation: `Synthetic recommendation ${marker}`, evidence: [`Synthetic evidence ${marker}`], visibility: "private", elementIds: ["protocol"], alternatives: [{ title: "Synthetic alternative", advantages: ["Synthetic advantage"], disadvantages: ["Synthetic disadvantage"], tradeoffs: ["Synthetic trade-off"] }] };
 		const noSession = await request("/api/architecture/decisions", "POST", undefined, firstBody); expect(noSession.status).toBe(403);
 		const invalidVisibility = await requestWithDiscord("/api/architecture/decisions", "POST", author.session, { title: "Invalid visibility", problem: "Must not become public", visibility: "secret" }); expect(invalidVisibility.status).toBe(400);
@@ -1193,7 +1229,7 @@ describe("persistent architecture workspace", () => {
 		expect(unauthorizedEdit.status).toBe(403);
 		const publicAfter = await responseJson<any>(await request("/api/architecture/decisions", "GET"));
 		const publicModelAfter = await responseJson<any>(await request("/api/architecture/model", "GET"));
-		expect(JSON.stringify(publicAfter)).not.toContain(marker); expect(JSON.stringify(publicModelAfter)).not.toContain(marker); expect(publicAfter.decisions).toHaveLength(13); expect(publicAfter.decisions.find((decision: any) => decision.id === first.id).commentCount).toBe(0);
+		expect(JSON.stringify(publicAfter)).not.toContain(marker); expect(JSON.stringify(publicModelAfter)).not.toContain(marker); expect(publicAfter.decisions).toHaveLength(publicBefore.decisions.length + 1); expect(publicAfter.decisions.find((decision: any) => decision.id === first.id).commentCount).toBe(0);
 		expect(publicAfter.decisions.some((decision: any) => decision.id === second.id)).toBe(false);
 		const stillPrivate = await responseJson<any>(await requestWithDiscord(`/api/architecture/decisions/${second.id}`, "GET", author.session));
 		expect(stillPrivate.decision.visibility).toBe("private"); expect(stillPrivate.decision.status).toBe("draft");

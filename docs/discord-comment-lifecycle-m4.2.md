@@ -1,3 +1,5 @@
+> **Current status:** This historical M4 implementation and its evidence are preserved for possible future reuse. Formal architecture deliberation and comment synchronization are inactive; M4.3 remains in Draft PR #71 and has not been accepted, merged, or deployed. See [the operating model](platform-simplification.md).
+
 # Contrato de edição e exclusão de comentários Discord — M4.2
 
 O Worker/D1 continua sendo a fonte canônica. O Gateway é um transporte durável e filtrado. A fila local pode reter conteúdo de revisão até a entrega, mas nunca se torna um segundo histórico de domínio.

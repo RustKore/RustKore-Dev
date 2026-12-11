@@ -9,3 +9,6 @@ GITHUB_OAUTH_CALLBACK_URL=http://localhost:8787/auth/callback
 DISCORD_OAUTH_CLIENT_ID=replace-with-discord-oauth-client-id
 DISCORD_OAUTH_CLIENT_SECRET=replace-with-discord-oauth-client-secret
 DISCORD_OAUTH_CALLBACK_URL=http://localhost:8787/auth/discord/callback
+
+# Formal Architecture Workspace proposal and comment sync APIs stay disabled by default.
+ARCHITECTURE_DELIBERATION_ENABLED=false

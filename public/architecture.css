@@ -202,3 +202,21 @@
 
 .comment-kind{margin-left:8px;color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.05em}
 .comment-resolved{display:block;margin-top:4px;color:var(--muted);font-size:12px}
+
+/* Formal deliberation remains stored but is deliberately absent from the active workspace. */
+#decisions-panel, #show-decisions, #new-decision, #decision-dialog { display: none !important; }
+.architecture-questions { margin: 0 0 26px; padding: 22px; border: 1px solid var(--line); background: var(--surface); }
+.questions-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 16px; }
+.questions-heading h2 { margin: 3px 0 6px; font-size: 22px; }
+.questions-heading p { margin: 0; color: var(--muted); font-size: 13px; }
+.questions-list { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px; }
+.question-card { min-width: 0; padding: 16px; border: 1px solid var(--line); background: var(--bg); }
+.question-card-heading, .question-card-actions { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.question-card h3 { margin: 0; font-size: 16px; }
+.question-description, .question-conclusion { color: var(--muted); font-size: 13px; line-height: 1.55; white-space: pre-wrap; }
+.question-related { display: flex; flex-wrap: wrap; gap: 8px; font-size: 12px; }
+.question-related a, .question-card-actions a { color: var(--accent-soft); }
+.question-state { flex: none; padding: 3px 8px; border: 1px solid var(--line-strong); color: var(--muted); font-size: 11px; }
+.question-state-open { color: var(--accent-soft); }
+.question-card-actions { margin-top: 10px; justify-content: flex-start; }
+@media (max-width: 680px) { .questions-list { grid-template-columns: 1fr; } .questions-heading { align-items: flex-start; flex-direction: column; } .architecture-questions { padding: 16px; } }
