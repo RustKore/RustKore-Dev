@@ -244,7 +244,7 @@ export class GatewayState {
 				AND (older.gateway_sequence<current.gateway_sequence OR (older.gateway_sequence=current.gateway_sequence AND older.created_at<current.created_at))
 				AND NOT (older.gateway_sequence=0 AND current.gateway_sequence>0)
 				AND NOT (json_extract(current.payload_json,'$.kind')='message_create' AND older.message_id=current.message_id AND json_extract(older.payload_json,'$.kind')='message_update'))
-			AND NOT (json_extract(current.payload_json,'$.kind')='message_update' AND EXISTS(
+			AND NOT (json_extract(current.payload_json,'$.kind') IN ('message_update','message_delete') AND EXISTS(
 				SELECT 1 FROM gateway_delivery creation WHERE creation.message_id=current.message_id AND creation.thread_id=current.thread_id
 				AND creation.status='pending' AND json_extract(creation.payload_json,'$.kind')='message_create'))
 			ORDER BY current.created_at,current.delivery_key LIMIT 1`).get(now) ?? null;

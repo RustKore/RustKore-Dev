@@ -97,6 +97,25 @@ test('pending Gateway creation is delivered before its recovered edit despite un
 	state.close();
 }));
 
+test('live deletion waits for a backoff creation recovered at sequence zero', () => withState((path) => {
+	const state = new GatewayState(path), id = message().id;
+	const create = eligibleMessage(message({ id }), topics);
+	const deletion = eligibleLifecycleEvent({ id, channel_id: ids.thread, guild_id: ids.guild }, 'message_delete', topics, 10);
+	const recoveredSession = { shardId: 0, sequence: 0, sessionId: 'session-a', resumeURL: 'wss://gateway.example', shardCount: 1 };
+	const liveSession = { ...recoveredSession, sequence: 10 };
+	state.enqueueMessage(create, recoveredSession, 100);
+	state.enqueueMessage(deletion, liveSession, 101);
+	const creation = state.nextDelivery(101);
+	assert.equal(JSON.parse(creation.payload).kind, 'message_create');
+	state.retryDelivery(creation.deliveryKey, 1, 'temporary Worker failure', 101);
+	assert.equal(state.nextDelivery(102), null, 'the deletion remains blocked while creation is in backoff');
+	const retriedCreation = state.nextDelivery(2_102);
+	assert.equal(retriedCreation.deliveryKey, creation.deliveryKey);
+	state.ackDelivery(retriedCreation.deliveryKey, 2_103);
+	assert.equal(JSON.parse(state.nextDelivery(2_103).payload).kind, 'message_delete');
+	state.close();
+}));
+
 test('recovered edit cannot form a delivery cycle across other pending creations', () => withState((path) => {
 	const state = new GatewayState(path), firstId = '42345678901234567', secondId = '52345678901234567';
 	const first = eligibleMessage(message({ id: firstId }), topics), second = eligibleMessage(message({ id: secondId }), topics);
