@@ -1,6 +1,6 @@
 /** Independent privacy coverage contract derived from the complete migration history. */
 export const PRIVACY_REQUIRED_CATEGORIES = [
-	"profile", "external-identities", "external-identity-audit", "external-oauth-flows", "sessions", "agents", "credential-metadata",
+	"profile", "external-identities", "external-identity-audit", "external-oauth-flows", "discord-architecture-interactions", "sessions", "agents", "credential-metadata",
 	"tasks", "task-dependencies", "reservations", "submissions", "reviews-authored", "reviews-on-submissions", "integrations", "activity-authored",
 	"recognition-received", "recognition-authored", "discord-publications", "roadmap-authorship", "release-authorship", "architecture-decisions", "architecture-comments-authored",
 	"architecture-elements-and-links", "architecture-supporting-records", "architecture-history", "project-context", "roadmap-linked-records",
@@ -33,6 +33,7 @@ export const PRIVACY_REQUIRED_SOURCES: PrivacyCoverageSource[] = [
 	{ table:"project_context", personalFields:["content","updated_at"], directReferences:["updated_by"], indirectReferences:[], queries:["project-context"], manualReview:true },
 	{ table:"collaborator_recognitions", personalFields:["rationale","awarded_at"], directReferences:["collaborator_id","awarded_by"], indirectReferences:[], queries:["recognition-received","recognition-authored"], manualReview:true },
 	{ table:"external_identities", personalFields:["external_user_id","username","display_name","avatar_hash","linked_at","updated_at"], directReferences:["collaborator_id"], indirectReferences:[], queries:["external-identities"], manualReview:true },
+	{ table:"discord_architecture_interaction_receipts", personalFields:["interaction_id","discord_user_id","guild_id","channel_id","decision_id","operation","response_status","response_json","created_at","completed_at"], directReferences:["collaborator_id"], indirectReferences:["decision_id → architecture_decisions"], queries:["discord-architecture-interactions"], manualReview:true },
 	{ table:"discord_link_flows", personalFields:["stage","external_user_id","username","display_name","avatar_hash","expires_at","created_at"], directReferences:["collaborator_id"], indirectReferences:[], queries:["external-oauth-flows"], manualReview:true },
 	{ table:"account_identity_audit", personalFields:["provider","action","created_at"], directReferences:["collaborator_id"], indirectReferences:[], queries:["external-identity-audit"], manualReview:true },
 	{ table:"roadmap_catalog_imports", personalFields:["source_revision","imported_at"], directReferences:["imported_by"], indirectReferences:[], queries:["roadmap-linked-records"], manualReview:true },

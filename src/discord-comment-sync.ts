@@ -25,7 +25,7 @@ function bytesEqual(left: Uint8Array, right: Uint8Array) {
 	return diff === 0;
 }
 
-async function verifyRequest(request: Request, rawBody: string, secret: string) {
+export async function verifyDiscordInternalRequest(request: Request, rawBody: string, secret: string) {
 	const timestampText = request.headers.get('x-rk-timestamp') ?? '';
 	const nonce = request.headers.get('x-rk-nonce') ?? '';
 	const signatureText = request.headers.get('x-rk-signature') ?? '';
@@ -86,7 +86,7 @@ async function recordReceipt(db: D1Database, nonce: string, event: ReturnType<ty
 	return receipt?.outcome ?? outcome;
 }
 
-async function consumeReplayNonce(db: D1Database, nonce: string) {
+export async function consumeDiscordReplayNonce(db: D1Database, nonce: string) {
 	const result = await db.batch([
 		db.prepare('DELETE FROM discord_comment_request_nonces WHERE used_at<unixepoch()-600'),
 		db.prepare('INSERT INTO discord_comment_request_nonces(nonce,used_at) VALUES(?,unixepoch()) ON CONFLICT(nonce) DO NOTHING').bind(nonce),
@@ -94,7 +94,7 @@ async function consumeReplayNonce(db: D1Database, nonce: string) {
 	return (result[1]?.meta.changes ?? 0) === 1;
 }
 
-async function readBodyLimited(request: Request, maxBytes: number): Promise<string | null> {
+export async function readDiscordInternalBody(request: Request, maxBytes: number): Promise<string | null> {
 	const declared = request.headers.get('content-length');
 	if (declared !== null && (!/^\d+$/.test(declared) || Number(declared) > maxBytes)) return null;
 	if (!request.body) return '';
@@ -124,9 +124,9 @@ export async function discordCommentSyncApi(request: Request, env: CommentSyncEn
 	if (env.M4_COMMENT_SYNC_ENABLED !== 'true') return json({ error: 'Not found' }, 404);
 	if (!env.DISCORD_SYNC_HMAC_SECRET || new TextEncoder().encode(env.DISCORD_SYNC_HMAC_SECRET).length < 32) return json({ error: 'Comment synchronization is not configured' }, 503);
 	if ((request.headers.get('content-type') ?? '').split(';', 1)[0].trim().toLowerCase() !== 'application/json') return json({ error: 'Content-Type: application/json is required' }, 415);
-	const rawBody = await readBodyLimited(request, 16_384);
+	const rawBody = await readDiscordInternalBody(request, 16_384);
 	if (rawBody === null) return json({ error: 'Request body exceeds the size limit or is not valid UTF-8' }, 413);
-	if (!(await verifyRequest(request, rawBody, env.DISCORD_SYNC_HMAC_SECRET))) return json({ error: 'Invalid signed request' }, 401);
+	if (!(await verifyDiscordInternalRequest(request, rawBody, env.DISCORD_SYNC_HMAC_SECRET))) return json({ error: 'Invalid signed request' }, 401);
 	if (env.API_RATE_LIMITER && !(await env.API_RATE_LIMITER.limit({ key: `discord-comment-sync:${path}` })).success) return json({ error: 'Rate limit exceeded' }, 429, { 'retry-after': '60' });
 	let body: unknown;
 	try { body = JSON.parse(rawBody); } catch { return json({ error: 'Malformed JSON body' }, 400); }
@@ -198,7 +198,7 @@ export async function discordCommentSyncApi(request: Request, env: CommentSyncEn
 		try { event = parseLifecycleEvent(body); } catch (error) { return json({ error: error instanceof Error ? error.message : 'Invalid lifecycle event' }, 400); }
 		const existing = await db.prepare('SELECT outcome FROM discord_comment_lifecycle_receipts WHERE event_id=?').bind(event.eventId).first<{ outcome: string }>();
 		if (existing) {
-			if (!(await consumeReplayNonce(db, nonce))) return json({ error: 'Request nonce has already been used' }, 409);
+			if (!(await consumeDiscordReplayNonce(db, nonce))) return json({ error: 'Request nonce has already been used' }, 409);
 			return json({ status: 'duplicate', outcome: existing.outcome });
 		}
 		const row = await db.prepare(`SELECT s.comment_id AS commentId,s.decision_id AS decisionId,s.origin,s.author_collaborator_id AS authorId,s.guild_id AS guildId,
@@ -297,7 +297,7 @@ export async function discordCommentSyncApi(request: Request, env: CommentSyncEn
 	try { event = parseEvent(body); } catch (error) { return json({ error: error instanceof Error ? error.message : 'Invalid event' }, 400); }
 	const existing = await db.prepare('SELECT outcome FROM discord_comment_event_receipts WHERE message_id=?').bind(event.messageId).first<{ outcome: string }>();
 	if (existing) {
-		if (!(await consumeReplayNonce(db, nonce))) return json({ error: 'Request nonce has already been used' }, 409);
+		if (!(await consumeDiscordReplayNonce(db, nonce))) return json({ error: 'Request nonce has already been used' }, 409);
 		return json({ status: existing.outcome === 'accepted' ? 'duplicate' : 'ignored', outcome: existing.outcome });
 	}
 	const decision = await db.prepare(`SELECT d.id,d.status,d.visibility,l.guild_id AS guildId,l.channel_id AS forumChannelId,l.thread_id AS threadId

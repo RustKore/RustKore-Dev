@@ -21,7 +21,8 @@
     "demo:roadmap:reset": "wrangler d1 execute rustkore-db --local --file=scripts/reset-local-roadmap-demo.sql",
     "privacy:local": "node scripts/privacy-local.mjs",
     "discord": "node integrations/discord/publish.ts",
-    "discord:lab": "node scripts/discord-lab.mjs"
+		"discord:lab": "node scripts/discord-lab.mjs",
+		"discord:architecture:register": "node --env-file-if-exists=integrations/discord/lab/.env integrations/discord/gateway/scripts/register-architecture-commands.js"
   },
   "devDependencies": {
     "@cloudflare/vitest-plugin": "^1.10.3",

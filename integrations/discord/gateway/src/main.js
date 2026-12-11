@@ -21,6 +21,8 @@ const numberEnv = (value, fallback, min, max) => {
 };
 
 const enabled = process.env.M4_COMMENT_SYNC_ENABLED === 'true';
+const architectureCommandsEnabled = process.env.M4_ARCHITECTURE_COMMANDS_ENABLED === 'true';
+const gatewayEnabled = enabled || architectureCommandsEnabled;
 const port = numberEnv(process.env.PORT, 8080, 1, 65535);
 const statePath = process.env.DISCORD_SYNC_STATE_PATH ?? './data/gateway-state.sqlite';
 mkdirSync(dirname(statePath), { recursive: true });
@@ -47,7 +49,7 @@ const metrics = {
 	reconcileIncomplete: state.stats().reconciliations > 0 || state.stats().reconciliationTopics > 0 || state.stats().lifecycleReconciliationTopics > 0,
 	resumeCount: 0,
 	resumeFailures: 0,
-	connectionState: enabled ? 'starting' : 'disabled',
+	connectionState: gatewayEnabled ? 'starting' : 'disabled',
 };
 let gateway = null;
 let topicMap = new Map();
@@ -67,11 +69,12 @@ const server = createServer((request, response) => {
 	const memory = process.memoryUsage();
 	metrics.rssBytes = memory.rss; metrics.heapUsedBytes = memory.heapUsed;
 	const stats = state.stats();
-	const degraded = stats.expired > 0 || metrics.reconcileIncomplete || (enabled && metrics.connectionState !== 'ready' && metrics.connectionState !== 'resumed') || metrics.workerFailureStreak > 0;
+	const degraded = stats.expired > 0 || metrics.reconcileIncomplete || (gatewayEnabled && metrics.connectionState !== 'ready' && metrics.connectionState !== 'resumed') || metrics.workerFailureStreak > 0;
 	const body = {
 		service: 'rustkore-discord-gateway',
-		enabled,
-		status: enabled ? degraded ? 'degraded' : 'ok' : 'disabled',
+		enabled: gatewayEnabled,
+		architectureCommandsEnabled,
+		status: gatewayEnabled ? degraded ? 'degraded' : 'ok' : 'disabled',
 		gateway: metrics.connectionState,
 		allowedTopics: topicMap.size,
 		topicsUpdatedAt,
@@ -252,11 +255,11 @@ async function reconcileAfterResumeFailure({ rest, topics, state, worker }) {
 }
 
 async function start() {
-	if (!enabled) {
+	if (!gatewayEnabled) {
 		server.listen(port, '0.0.0.0', () => log('info', 'health_server_started', { port, gateway: 'disabled' }));
 		return;
 	}
-	const token = process.env.DISCORD_BOT_TOKEN;
+		const token = process.env.DISCORD_BOT_TOKEN;
 	const secret = process.env.DISCORD_SYNC_HMAC_SECRET;
 	const workerUrl = process.env.DISCORD_SYNC_WORKER_URL;
 	if (!token || !secret || !workerUrl) throw new Error('Gateway enabled but bot token, worker URL, or HMAC secret is missing');
@@ -266,7 +269,7 @@ async function start() {
 	const websocket = new WebSocketManager({
 		token,
 		rest,
-		intents: gatewayIntents(GatewayIntentBits),
+		intents: gatewayIntents(GatewayIntentBits, enabled),
 		shardCount: 1,
 		shardIds: [0],
 		encoding: 'json',
@@ -342,9 +345,10 @@ async function start() {
 			scheduleTopicRefresh(topicRefreshDelayMs({ failed: true }));
 		}
 	};
-	await refreshTopics();
+	if (enabled) await refreshTopics();
 
 	client.on(GatewayDispatchEvents.MessageCreate, ({ data }) => {
+		if (!enabled) return;
 		void (async () => {
 			const sessionInfo = pendingSession.get(0);
 			if (!sessionInfo) throw new Error('Gateway has no session checkpoint for the received event');
@@ -361,7 +365,118 @@ async function start() {
 		});
 	});
 
+	if (architectureCommandsEnabled) {
+		const applicationId = process.env.DISCORD_APPLICATION_ID;
+		const pendingArchitectureForms = new Map();
+		const rememberForm = (interactionId, value) => {
+			const now = Date.now();
+			for (const [key, entry] of pendingArchitectureForms) if (entry.expiresAt <= now) pendingArchitectureForms.delete(key);
+			while (pendingArchitectureForms.size >= 256) pendingArchitectureForms.delete(pendingArchitectureForms.keys().next().value);
+			pendingArchitectureForms.set(interactionId, { ...value, expiresAt: now + 15 * 60_000 });
+		};
+		const formFor = (interactionId, interaction) => {
+			const form = pendingArchitectureForms.get(interactionId);
+			if (!form || form.expiresAt <= Date.now() || form.userId !== (interaction.member?.user?.id ?? interaction.user?.id) || form.channelId !== interaction.channel_id || form.guildId !== interaction.guild_id) return null;
+			return form;
+		};
+		if (!applicationId) throw new Error('Architecture commands require DISCORD_APPLICATION_ID');
+		const ephemeral = 1 << 6;
+		const field = (id, label, style = 2, required = false, maxLength = 4000) => ({
+			type: 1,
+			components: [{ type: 4, custom_id: id, label, style, required, max_length: maxLength }],
+		});
+		const callback = (interaction, data) => rest.post(`/interactions/${interaction.id}/${interaction.token}/callback`, { body: data });
+		const editOriginal = (interaction, content) => rest.patch(`/webhooks/${applicationId}/${interaction.token}/messages/@original`, {
+			body: { content: String(content).slice(0, 1900), allowed_mentions: { parse: [] } },
+		});
+		const option = (options, name) => options?.find((item) => item.name === name)?.value;
+		const modalValues = (components) => Object.fromEntries((components ?? []).flatMap((row) => row.components ?? []).map((item) => [item.custom_id, item.value ?? '']));
+		const outputText = (body, status) => {
+			if (status === 409) return 'The proposal changed while you were editing. Run `/architecture view` to load the current revision, then retry.';
+			if (status === 403) return body?.error ?? 'This linked account is not authorized for that operation.';
+			if (status >= 400) return body?.error ?? 'The architecture operation could not be completed.';
+			if (body?.id && body?.visibility) return `Proposal ${body.id} created as ${body.visibility}. ${body.visibility === 'public' ? 'The Workspace outbox will publish its discussion topic.' : 'It remains private in the Workspace.'}`;
+			if (body?.updated) return `Proposal updated to revision ${body.revision}. The Workspace outbox will refresh its linked topic.`;
+			if (body?.results) return body.results.length ? body.results.map((row) => `• ${row.title} — ${row.id} (${row.status}, r${row.revision})`).join('\n') : 'No visible proposals matched that search.';
+			if (body?.decision) { const d = body.decision; return `**${d.title}** (${d.id})\n${d.class} · ${d.workflowStatus} · revision ${d.revision}\n${d.problem}`; }
+			if (body?.revision) return `Alternative added. Proposal is now revision ${body.revision}; the Workspace outbox will update the topic.`;
+			return 'Architecture request completed.';
+		};
+		const sendAction = async (interaction, operation, data = {}, decisionId, expectedRevision, actionId) => {
+			const started = Date.now();
+			try {
+				const result = await worker.architectureAction({
+					interactionId: actionId ?? interaction.id, discordUserId: interaction.member?.user?.id ?? interaction.user?.id,
+					guildId: interaction.guild_id, channelId: interaction.channel_id, operation, data,
+					...(decisionId ? { decisionId } : {}), ...(expectedRevision ? { expectedRevision } : {}),
+				});
+				if (actionId) pendingArchitectureForms.delete(actionId);
+				await editOriginal(interaction, outputText(result.body, result.httpStatus));
+				log('info', 'architecture_interaction_completed', { operation, status: result.httpStatus, durationMs: Date.now() - started });
+			} catch {
+				try { await editOriginal(interaction, 'RustKore could not reach the Architecture Workspace. Your request was not confirmed; check the proposal before retrying.'); } catch {}
+				log('error', 'architecture_interaction_failed', { operation, durationMs: Date.now() - started });
+			}
+		};
+		client.on(GatewayDispatchEvents.InteractionCreate, ({ data: interaction }) => {
+			void (async () => {
+				if (!interaction || interaction.application_id !== applicationId || !interaction.guild_id || interaction.user?.bot) return;
+				if (interaction.type === 2 && interaction.data?.name === 'architecture') {
+					const subcommand = interaction.data.options?.[0];
+					if (!subcommand) return;
+					const options = subcommand.options ?? [];
+					if (subcommand.name === 'propose') {
+						const decisionClass = option(options, 'class') ?? 'C', visibility = option(options, 'visibility') ?? 'private';
+						const relatedElements = option(options,'related_elements') ?? '';
+						rememberForm(interaction.id,{action:'propose',userId:interaction.member?.user?.id ?? interaction.user?.id,channelId:interaction.channel_id,guildId:interaction.guild_id,decisionClass,visibility,relatedElements});
+						await callback(interaction, { type: 9, data: { custom_id: `rk:architecture:${interaction.id}`, title: 'Propose architecture', components: [field('title','Title',1,true,200), field('problem','Problem',2,true,4000), field('motivation','Motivation'), field('recommendation','Recommendation'), field('evidence','Evidence (one item per line)',2,false,4000)] } });
+						return;
+					}
+					await callback(interaction, { type: 5, data: { flags: ephemeral } });
+					if (subcommand.name === 'search') return sendAction(interaction,'search',{ query: option(options,'query') ?? '' });
+					if (subcommand.name === 'view') return sendAction(interaction,'view',{},option(options,'decision_id'));
+					if (subcommand.name === 'edit' || subcommand.name === 'alternative') {
+						const customId = `rk:architecture:${subcommand.name}`;
+						const modalFields = subcommand.name === 'edit'
+							? [field('title','Title',1,false,200), field('problem','Problem',2,false,4000), field('motivation','Motivation',2,false,4000), field('recommendation','Recommendation',2,false,4000), field('evidence','Evidence (one item per line)',2,false,4000)]
+							: [field('title','Alternative title',1,true,160), field('advantages','Advantages (one per line)'), field('disadvantages','Disadvantages (one per line)'), field('tradeoffs','Tradeoffs (one per line)')];
+						const requestedDecisionId = subcommand.name === 'edit' ? option(options,'decision_id') : undefined;
+						const current = await worker.architectureAction({ interactionId: interaction.id, discordUserId:interaction.member?.user?.id ?? interaction.user?.id, guildId:interaction.guild_id, channelId:interaction.channel_id, operation:'view', ...(requestedDecisionId?{decisionId:requestedDecisionId}:{}) });
+						if (current.httpStatus >= 400 || !current.body?.decision || !Number.isSafeInteger(current.body.decision.revision)) return editOriginal(interaction,'This command must be used inside a linked public proposal topic.');
+						await editOriginal(interaction, `Use the button below to open the ${subcommand.name} form.`);
+						await rest.patch(`/webhooks/${applicationId}/${interaction.token}/messages/@original`, { body: { content: `Open ${subcommand.name} form`, components: [{ type: 1, components: [{ type: 2, style: 1, label: `Open ${subcommand.name} form`, custom_id: `rk-open:${subcommand.name}:${interaction.id}` }] }], allowed_mentions: { parse: [] } } });
+						rememberForm(interaction.id, { action:subcommand.name, title: subcommand.name === 'edit' ? 'Edit proposal' : 'Add alternative', components: modalFields, userId: interaction.member?.user?.id ?? interaction.user?.id, channelId: interaction.channel_id, guildId:interaction.guild_id, decisionId:current.body.decision.id, expectedRevision:current.body.decision.revision, publish:option(options,'publish') === true });
+						return;
+					}
+				}
+				if (interaction.type === 3 && interaction.data?.custom_id?.startsWith('rk-open:')) {
+					const [, action, commandId] = interaction.data.custom_id.split(':');
+					const form = formFor(commandId,interaction);
+					if (!form || form.action !== action) return callback(interaction,{type:4,data:{content:'This form expired or belongs to another collaborator.',flags:ephemeral,allowed_mentions:{parse:[]}}});
+					await callback(interaction,{type:9,data:{custom_id:`rk:architecture:${commandId}`,title:form.title,components:form.components}});
+					return;
+				}
+				if (interaction.type === 5 && interaction.data?.custom_id?.startsWith('rk:architecture:')) {
+					const commandId=interaction.data.custom_id.split(':')[2], form=formFor(commandId,interaction), operation=form?.action;
+					await callback(interaction,{type:5,data:{flags:ephemeral}});
+					if (!form) return editOriginal(interaction,'This form expired or belongs to another collaborator.');
+					const values = modalValues(interaction.data.components);
+					if (operation === 'propose') {
+						return sendAction(interaction,'create',{ title:values.title, problem:values.problem, motivation:values.motivation, recommendation:values.recommendation, evidence:values.evidence.split('\n').map((x)=>x.trim()).filter(Boolean), class:form.decisionClass, visibility:form.visibility, relatedElements:form.relatedElements },undefined,undefined,commandId);
+					}
+					if (operation === 'edit') {
+						const data = Object.fromEntries(Object.entries({title:values.title,problem:values.problem,motivation:values.motivation,recommendation:values.recommendation,evidence:values.evidence.split('\n').map((x)=>x.trim()).filter(Boolean),...(form.publish?{status:'discussion',visibility:'public'}:{})}).filter(([,v])=>Array.isArray(v)?v.length>0:Boolean(v)));
+						return sendAction(interaction,'edit',data,form.decisionId,form.expectedRevision,commandId);
+					}
+					const lines=(value)=>value.split('\n').map((x)=>x.trim()).filter(Boolean);
+					return sendAction(interaction,'alternative',{title:values.title,advantages:lines(values.advantages),disadvantages:lines(values.disadvantages),tradeoffs:lines(values.tradeoffs)},form.decisionId,form.expectedRevision,commandId);
+				}
+			})().catch(() => log('error','architecture_interaction_handler_failed'));
+		});
+	}
+
 	const persistLifecycle = (data, kind) => {
+		if (!enabled) return;
 		void (async () => {
 			const sessionInfo = pendingSession.get(0);
 			if (!sessionInfo) throw new Error('Gateway has no session checkpoint for the received event');
@@ -392,11 +507,11 @@ async function start() {
 		catch (error) { metrics.reconcileIncomplete = true; log('error', 'reconcile_failed', { code: error.message.includes('queue is full') ? 'queue_full' : 'storage' }); }
 		finally { reconciliationRunning = false; }
 	};
-	onTopicsChanged = () => { if (metrics.connectionState === 'ready' || metrics.connectionState === 'resumed') void runReconciliation(); };
+	onTopicsChanged = () => { if (enabled && (metrics.connectionState === 'ready' || metrics.connectionState === 'resumed')) void runReconciliation(); };
 	client.on(GatewayDispatchEvents.Ready, () => {
 		metrics.connectionState = 'ready';
 		log('info', 'gateway_ready', { topics: topicMap.size, resumed: startingWithResume });
-		if (!startingWithResume) {
+		if (enabled && !startingWithResume) {
 			state.queueReconciliationTopics([...topicMap.values()].map((topic) => topic.threadId));
 			metrics.reconcileIncomplete = true;
 			void runReconciliation();
@@ -407,9 +522,11 @@ async function start() {
 		metrics.resumeCount++;
 		startingWithResume = true;
 		log('info', 'gateway_resumed', { replayed: true });
-		metrics.reconcileIncomplete = true;
-		state.queueReconciliationTopics([...topicMap.values()].map((topic) => topic.threadId));
-		void runReconciliation();
+		if (enabled) {
+			metrics.reconcileIncomplete = true;
+			state.queueReconciliationTopics([...topicMap.values()].map((topic) => topic.threadId));
+			void runReconciliation();
+		}
 	});
 	websocket.on('error', () => {
 		metrics.connectionState = 'reconnecting';

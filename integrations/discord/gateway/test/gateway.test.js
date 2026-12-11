@@ -450,6 +450,15 @@ test('signed Worker requests reject replayed timestamps and non-local HTTP desti
 	} });
 	assert.equal((await client.ingest({ messageId: ids.thread })).status, 'accepted');
 	assert.throws(() => new WorkerClient({ baseUrl: 'http://worker.example', secret }), /HTTPS/);
+	let architectureRequest;
+	const architectureClient = new WorkerClient({ baseUrl: 'http://127.0.0.1:8787', secret, fetcher: async (url, request) => {
+		architectureRequest = { url: url.toString(), request };
+		return Response.json({ id: 'decision-test', visibility: 'public' }, { status: 201 });
+	} });
+	assert.deepEqual(await architectureClient.architectureAction({ interactionId: ids.thread, operation: 'create' }), { httpStatus: 201, body: { id: 'decision-test', visibility: 'public' } });
+	assert.equal(architectureRequest.url, 'http://127.0.0.1:8787/api/internal/discord/architecture/actions');
+	assert.equal(architectureRequest.request.method, 'POST');
+	assert.deepEqual(JSON.parse(architectureRequest.request.body), { interactionId: ids.thread, operation: 'create' });
 	let pageRequest;
 	const pagedClient = new WorkerClient({ baseUrl: 'http://127.0.0.1:8787', secret, fetcher: async (_url, request) => {
 		pageRequest = request;
