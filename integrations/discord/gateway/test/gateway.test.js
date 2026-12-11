@@ -74,6 +74,20 @@ test('complete REST messages with ineligible attachment-only edits do not stall 
 	assert.equal(isCompleteRestMessage({ ...attachmentOnly, author: undefined }), false);
 });
 
+test('recovered creation is delivered before its edit when both share a message ID', () => withState((path) => {
+	const state = new GatewayState(path);
+	const id = message().id, create = eligibleMessage(message(), topics);
+	const update = eligibleLifecycleEvent({ ...message(), edited_timestamp: '2026-12-10T12:05:00.000Z' }, 'message_update', topics, 0);
+	state.setThreadBaseline(ids.thread, '32345678901234566', 1);
+	state.beginReconciliation(ids.thread, id, (BigInt(id) + 1n).toString(), 2);
+	state.enqueueReconciledPage(ids.thread, [update, create], id, id, true, 3);
+	const first = state.nextDelivery(3);
+	assert.equal(JSON.parse(first.payload).kind, 'message_create');
+	state.ackDelivery(first.deliveryKey, 4);
+	assert.equal(JSON.parse(state.nextDelivery(4).payload).kind, 'message_update');
+	state.close();
+}));
+
 test('topic allowlist refresh is fast during pagination, slower when idle, and retries failures', () => {
 	assert.equal(topicRefreshDelayMs({ hasNextPage: true }), 1_000);
 	assert.equal(topicRefreshDelayMs(), 60_000);
@@ -251,6 +265,7 @@ test('reconciliation pages fit the remaining queue and resume after it drains', 
 	state.beginReconciliation(ids.thread, highWaterId, (BigInt(highWaterId) + 1n).toString(), 2);
 	const firstPageLimit = state.reconciliationPageLimit();
 	assert.equal(firstPageLimit, 10);
+	assert.equal(state.reconciliationPageLimit(2), 5, 'a recovery page reserves space for both creation and lifecycle envelopes');
 	const firstPage = events.slice(1);
 	const oldestFirstPageId = firstPage[0].messageId;
 	assert.deepEqual(state.enqueueReconciledPage(ids.thread, firstPage, oldestFirstPageId, highWaterId, false, 3), { inserted: 10, complete: false, expired: false });
@@ -259,13 +274,25 @@ test('reconciliation pages fit the remaining queue and resume after it drains', 
 	let due;
 	while ((due = state.nextDelivery(3))) state.ackDelivery(due.messageId, 4);
 	assert.equal(state.reconciliationPageLimit(), 10);
+	assert.equal(state.reconciliationPageLimit(2), 5);
 	assert.deepEqual(state.enqueueReconciledPage(ids.thread, [events[0]], baseline, highWaterId, true, 5), { inserted: 1, complete: true, expired: false });
 	assert.equal(state.getThreadCursor(ids.thread), highWaterId);
 	assert.equal(state.getReconciliation(ids.thread), null);
 	assert.equal(state.nextDelivery(5).messageId, firstId.toString());
 	const byteLimited = new GatewayState(`${path}.bytes`, { maxPendingEvents: 100, maxPendingBytes: 32_767 });
 	assert.equal(byteLimited.reconciliationPageLimit(), 1, 'the byte budget bounds REST page size too');
+	assert.equal(byteLimited.reconciliationPageLimit(2), 0, 'recovery cannot fetch a page whose two-envelope maximum would exceed its byte budget');
 	byteLimited.close();
+	const paired = new GatewayState(`${path}.paired`, { maxPendingEvents: 10, maxPendingBytes: 1024 * 1024 });
+	const firstPairId = 70000000000000000n, lastPairId = firstPairId + 4n;
+	const pairMessages = Array.from({ length: 5 }, (_, index) => message({ id: (firstPairId + BigInt(index)).toString(), edited_timestamp: '2026-12-10T12:05:00.000Z' }));
+	const pairEnvelopes = pairMessages.flatMap((entry) => [eligibleMessage(entry, topics), eligibleLifecycleEvent(entry, 'message_update', topics, 0)]);
+	paired.setThreadBaseline(ids.thread, (firstPairId - 1n).toString(), 1);
+	paired.beginReconciliation(ids.thread, lastPairId.toString(), (lastPairId + 1n).toString(), 2);
+	assert.equal(paired.reconciliationPageLimit(2), 5);
+	assert.equal(paired.enqueueReconciledPage(ids.thread, pairEnvelopes, lastPairId.toString(), lastPairId.toString(), true, 3).inserted, 10);
+	assert.equal(paired.stats().pending, 10);
+	paired.close();
 	state.close();
 }));
 

@@ -200,7 +200,8 @@ async function reconcileAfterResumeFailure({ rest, topics, state, worker }) {
 		}
 		while (pages < MAX_RECONCILE_PAGES_PER_THREAD) {
 			if (requests >= MAX_RECONCILE_REQUESTS) { metrics.reconcileIncomplete = true; break; }
-			const pageLimit = Math.min(100, state.reconciliationPageLimit());
+			// Each REST message can yield both a creation and an edited-body envelope.
+			const pageLimit = Math.min(100, state.reconciliationPageLimit(2));
 			if (pageLimit < 1) { metrics.reconcileIncomplete = true; break; }
 			let messages;
 			try {
