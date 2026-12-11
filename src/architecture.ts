@@ -8,16 +8,20 @@ type ArchitectureHooks = {
 	createTask(input: any, identity: ArchitectureSession, decisionId: string): Promise<any>;
 };
 
+export class ArchitectureValidationError extends Error {
+	constructor(message: string) { super(message); this.name = "ArchitectureValidationError"; }
+}
+
 const randomId = () => crypto.randomUUID();
 const epoch = () => Math.floor(Date.now() / 1000);
 const validText = (v: unknown, label: string, max: number, optional = false) => {
 	if (optional && (v == null || v === "")) return "";
-	if (typeof v !== "string" || !v.trim() || v.length > max) throw new Error(`${label} must be a non-empty string (max ${max} characters)`);
+	if (typeof v !== "string" || !v.trim() || v.length > max) throw new ArchitectureValidationError(`${label} must be a non-empty string (max ${max} characters)`);
 	return v.trim();
 };
 const list = (value: unknown, label: string, limit = 30): string[] => {
 	if (value == null) return [];
-	if (!Array.isArray(value) || value.length > limit || value.some((item) => typeof item !== "string" || !item.trim() || item.length > 1000)) throw new Error(`${label} must be a list of up to ${limit} strings`);
+	if (!Array.isArray(value) || value.length > limit || value.some((item) => typeof item !== "string" || !item.trim() || item.length > 1000)) throw new ArchitectureValidationError(`${label} must be a list of up to ${limit} strings`);
 	return [...new Set(value.map((item) => item.trim()))];
 };
 const parse = (value: unknown, fallback: unknown = []) => { try { return JSON.parse(String(value ?? "")); } catch { return fallback; } };

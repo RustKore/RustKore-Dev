@@ -609,6 +609,12 @@ describe("M3.4 GitHub event schema and discovery", () => {
 		const base = { discordUserId,guildId,channelId:forumId };
 		const unlinked = await signed({ ...base,discordUserId:"700000000000000996",interactionId:"700000000000000996",operation:"create",data:{title:"Rejected",problem:"Unlinked identity"} });
 		expect(unlinked.status).toBe(403);
+		const invalidInteractionId="700000000000001001",invalidData={title:"Invalid evidence fixture",class:"C",problem:"Canonical evidence limit",visibility:"private",evidence:Array.from({length:41},(_,index)=>`evidence ${index}`)};
+		const invalidSubmission=await signed({ ...base,interactionId:invalidInteractionId,operation:"create",data:invalidData }),invalidPayload=await invalidSubmission.clone().json<any>();
+		expect(invalidSubmission.status).toBe(400); expect(invalidPayload.error).toMatch(/evidence must be a list/);
+		const invalidReplay=await signed({ ...base,interactionId:invalidInteractionId,operation:"create",data:invalidData });
+		expect(invalidReplay.status).toBe(400); expect(await invalidReplay.json()).toEqual(invalidPayload);
+		expect(await db.prepare("SELECT status,response_status AS responseStatus FROM discord_architecture_interaction_receipts WHERE interaction_id=?").bind(invalidInteractionId).first<any>()).toMatchObject({status:"completed",responseStatus:400});
 		const createInteractionId = "700000000000000997", createData = { title:"Discord authored proposal",class:"C",problem:"Exercise native command canonical write",motivation:"Test the M4.3 route",recommendation:"Use the same architecture API",evidence:["https://example.invalid/evidence"],visibility:"public" };
 		const createdResponse = await signed({ ...base,interactionId:createInteractionId,operation:"create",data:createData });
 		expect(createdResponse.status).toBe(201);
@@ -630,7 +636,7 @@ describe("M3.4 GitHub event schema and discovery", () => {
 		expect(edit.status).toBe(200); expect(await edit.json()).toMatchObject({ updated:true,revision:3 });
 		expect(await db.prepare("SELECT title,revision FROM architecture_decisions WHERE id=?").bind(created.id).first<any>()).toEqual({ title:"Discord edited proposal",revision:3 });
 		const receiptCount = Number((await db.prepare("SELECT COUNT(*) AS count FROM discord_architecture_interaction_receipts WHERE collaborator_id=?").bind(member.collaboratorId).first<any>()).count);
-		expect(receiptCount).toBe(4);
+		expect(receiptCount).toBe(5);
 		await db.prepare("DELETE FROM discord_entity_links WHERE entity_id=?").bind(created.id).run();
 		await db.prepare("DELETE FROM discord_event_outbox WHERE entity_id=?").bind(created.id).run();
 		await db.prepare("DELETE FROM architecture_history WHERE entity_id=? AND entity_type='decision'").bind(created.id).run();

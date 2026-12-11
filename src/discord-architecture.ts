@@ -1,4 +1,4 @@
-import { architectureApi } from './architecture.js';
+import { ArchitectureValidationError, architectureApi } from './architecture.js';
 import { consumeDiscordReplayNonce, readDiscordInternalBody, verifyDiscordInternalRequest } from './discord-comment-sync.js';
 
 type Env = {
@@ -201,7 +201,8 @@ export async function discordArchitectureApi(request: Request, env: Env, authori
 			body = { ...(input.data ?? {}), expectedRevision: input.expectedRevision };
 		}
 		targetRequest = writeRequest(method, pathname, body);
-		response = await architectureApi(targetRequest, env as any, {
+		try {
+			response = await architectureApi(targetRequest, env as any, {
 			getIdentity: async () => identity,
 			requireWrite: async () => undefined,
 			authorize: async (_actor, capability) => authorize(identity, capability, true),
@@ -231,10 +232,16 @@ export async function discordArchitectureApi(request: Request, env: Env, authori
 							)
 							.bind(JSON.stringify(payload), status, JSON.stringify(payload), actor.discordActionId, actor.collaboratorId)
 					: null,
-			createTask: async () => {
-				throw new Error('Task creation is not available from Discord architecture commands');
-			},
-		});
+				createTask: async () => {
+					throw new Error('Task creation is not available from Discord architecture commands');
+				},
+			});
+		} catch (error) {
+			const prior = await db.prepare('SELECT status,response_status AS responseStatus,response_json AS responseJson FROM discord_architecture_interaction_receipts WHERE interaction_id=? AND collaborator_id=?').bind(input.interactionId,identity.collaboratorId).first<any>();
+			if (prior?.status === 'completed') return json(JSON.parse(prior.responseJson),Number(prior.responseStatus));
+			const status = error instanceof ArchitectureValidationError ? 400 : 503;
+			response = json({ error: error instanceof ArchitectureValidationError ? error.message : 'The architecture service could not confirm this action. Check the decision before retrying.' },status);
+		}
 	}
 	const payload = await response
 		.clone()
