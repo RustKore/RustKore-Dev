@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { eligibleMessage, eligibleLifecycleEvent, topicKey, deliverOne, rotateTopicEntries, topicRefreshDelayMs, shutdownForRetentionExpiry, waitForQueueCapacity } from '../src/relay.js';
+import { eligibleMessage, eligibleLifecycleEvent, topicKey, deliverOne, rotateTopicEntries, pendingLifecycleTopicEntries, topicRefreshDelayMs, shutdownForRetentionExpiry, waitForQueueCapacity } from '../src/relay.js';
 import { GatewayState } from '../src/state.js';
 import { signWorkerRequest, WorkerClient } from '../src/worker-client.js';
 
@@ -72,6 +72,16 @@ test('topic allowlist refresh is fast during pagination, slower when idle, and r
 	assert.equal(topicRefreshDelayMs(), 60_000);
 	assert.equal(topicRefreshDelayMs({ failed: true }), 5_000);
 });
+
+test('lifecycle recovery resumes unfinished topics without restarting completed topics', () => withState((path) => {
+	const state = new GatewayState(path);
+	const second = { ...topics.values().next().value, threadId: '92345678901234567' };
+	const authorized = new Map([[topicKey(ids.guild, ids.thread), topics.values().next().value], [topicKey(ids.guild, second.threadId), second]]);
+	assert.deepEqual(pendingLifecycleTopicEntries(authorized,state).map(([,topic]) => topic.threadId),[ids.thread,second.threadId]);
+	state.advanceLifecycleReconciliation(ids.thread,null,true);
+	assert.deepEqual(pendingLifecycleTopicEntries(authorized,state).map(([,topic]) => topic.threadId),[second.threadId]);
+	state.close();
+}));
 
 test('reconciliation rotates across topics and stores its position across restart', () => withState((path) => {
 	const entries = new Map([

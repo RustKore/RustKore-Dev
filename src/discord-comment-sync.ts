@@ -246,9 +246,10 @@ export async function discordCommentSyncApi(request: Request, env: CommentSyncEn
 				db.prepare('DELETE FROM discord_comment_request_nonces WHERE used_at<unixepoch()-600'),
 				db.prepare('INSERT INTO discord_comment_request_nonces(nonce,used_at) VALUES(?,unixepoch()) ON CONFLICT(nonce) DO NOTHING').bind(nonce),
 				db.prepare(`UPDATE architecture_comments SET body=?,edited_at=? WHERE id=? AND body=? AND archived_at IS NULL AND visibility='public'
+					AND COALESCE((SELECT revision FROM discord_comment_lifecycle WHERE comment_id=?),1)=?
 					AND EXISTS(SELECT 1 FROM architecture_decisions WHERE id=? AND visibility='public' AND status='discussion')
 					AND EXISTS(SELECT 1 FROM collaborators c JOIN external_identities x ON x.collaborator_id=c.id WHERE c.id=? AND c.suspended_at IS NULL AND c.operationally_closed_at IS NULL AND x.provider='discord' AND x.external_user_id=?)`)
-					.bind(event.content!.trim(),editTime,row.commentId,row.body,row.decisionId,row.authorId,row.authorDiscordId),
+					.bind(event.content!.trim(),editTime,row.commentId,row.body,row.commentId,Number(row.lifecycleRevision ?? 1),row.decisionId,row.authorId,row.authorDiscordId),
 				db.prepare(`INSERT INTO discord_comment_lifecycle(comment_id,revision,discord_edited_at,state,updated_at) SELECT ?,2,?,'synced',unixepoch() WHERE changes()=1
 					ON CONFLICT(comment_id) DO UPDATE SET revision=discord_comment_lifecycle.revision+1,discord_edited_at=excluded.discord_edited_at,state='synced',updated_at=unixepoch()
 					WHERE discord_comment_lifecycle.state<>'deleted' AND (discord_comment_lifecycle.discord_edited_at IS NULL OR discord_comment_lifecycle.discord_edited_at<excluded.discord_edited_at)`)
@@ -385,7 +386,7 @@ export async function processDiscordCommentLifecycleOne(db: D1Database, env: Out
 		FROM discord_comment_lifecycle_outbox o JOIN discord_comment_sync s ON s.comment_id=o.comment_id JOIN architecture_comments c ON c.id=o.comment_id
 		JOIN architecture_decisions d ON d.id=s.decision_id JOIN collaborators p ON p.id=c.author_id LEFT JOIN discord_comment_lifecycle cl ON cl.comment_id=c.id
 		LEFT JOIN discord_entity_links l ON l.entity_type='decision' AND l.entity_id=s.decision_id AND l.destination_key='discussions'
-		WHERE (o.status IN ('pending','uncertain') AND o.next_attempt_at<=unixepoch()) OR (o.status='processing' AND o.lease_until<=unixepoch()) ORDER BY o.updated_at,o.comment_id LIMIT 1`).first<any>();
+		WHERE s.message_id IS NOT NULL AND ((o.status IN ('pending','uncertain') AND o.next_attempt_at<=unixepoch()) OR (o.status='processing' AND o.lease_until<=unixepoch())) ORDER BY o.updated_at,o.comment_id LIMIT 1`).first<any>();
 	if (!row) return { processed: false, reason: 'empty', requests: 0 };
 	if (row.operation === 'delete' && !row.messageId) return { processed: false, reason: 'awaiting_message_id', requests: 0 };
 	if (row.origin !== 'site' || !row.messageId || row.guildId !== row.linkedGuildId || row.forumChannelId !== row.linkedForumId || row.threadId !== row.linkedThreadId
@@ -471,6 +472,12 @@ async function reconcileUncertainComment(db: D1Database, client: DiscordClient, 
 			db.prepare(`UPDATE discord_comment_sync SET message_id=?,sync_state='synced',updated_at=unixepoch() WHERE comment_id=? AND origin='site' AND message_id IS NULL AND sync_state='uncertain'`).bind(messageId, row.commentId),
 			db.prepare(`UPDATE discord_comment_outbox SET status='delivered',delivered_at=unixepoch(),updated_at=unixepoch(),lease_token=NULL,lease_until=NULL,reconcile_before_id=NULL,reconcile_candidate_message_id=NULL WHERE id=? AND status='uncertain'
 				AND EXISTS(SELECT 1 FROM discord_comment_sync s WHERE s.comment_id=? AND s.message_id=? AND s.sync_state='synced')`).bind(row.id,row.commentId,messageId),
+			db.prepare(`INSERT INTO discord_comment_lifecycle_outbox(comment_id,operation,revision,status,next_attempt_at,updated_at)
+				SELECT c.id,CASE WHEN c.archived_at IS NOT NULL THEN 'delete' ELSE 'edit' END,COALESCE(cl.revision,1),'pending',unixepoch(),unixepoch()
+				FROM architecture_comments c LEFT JOIN discord_comment_lifecycle cl ON cl.comment_id=c.id
+				WHERE c.id=? AND (c.archived_at IS NOT NULL OR COALESCE(cl.revision,1)>?)
+				AND EXISTS(SELECT 1 FROM discord_comment_sync s WHERE s.comment_id=c.id AND s.message_id=? AND s.sync_state='synced')
+				ON CONFLICT(comment_id) DO NOTHING`).bind(row.commentId,Number(row.commentRevision ?? 1),messageId),
 		]);
 		return (saved[0]?.meta.changes ?? 0) === 1 && (saved[1]?.meta.changes ?? 0) === 1;
 	};
@@ -515,10 +522,11 @@ async function processDiscordCommentOne(db: D1Database, env: OutboxEnv, authoriz
 	const row = await db.prepare(`SELECT o.id,o.comment_id AS commentId,o.decision_id AS decisionId,o.guild_id AS guildId,o.forum_channel_id AS forumChannelId,o.thread_id AS threadId,o.status,
 		o.reconcile_before_id AS reconcileBeforeId,o.reconcile_candidate_message_id AS reconcileCandidateMessageId,
 		c.body,c.visibility,c.archived_at AS archivedAt,c.author_id AS authorId,p.github_user_id AS githubUserId,p.github_login AS githubLogin,p.name AS authorName,p.avatar_url AS avatarUrl,p.suspended_at AS authorSuspendedAt,p.operationally_closed_at AS authorClosedAt,d.status AS decisionStatus,d.visibility AS decisionVisibility,
-		l.guild_id AS linkedGuildId,l.channel_id AS linkedForumId,l.thread_id AS linkedThreadId,
+		l.guild_id AS linkedGuildId,l.channel_id AS linkedForumId,l.thread_id AS linkedThreadId,COALESCE(cl.revision,1) AS commentRevision,
 		EXISTS(SELECT 1 FROM discord_comment_lifecycle_outbox lo WHERE lo.comment_id=c.id AND lo.operation='delete' AND lo.status IN ('pending','processing','uncertain')) AS deletePending
 		FROM discord_comment_outbox o JOIN architecture_comments c ON c.id=o.comment_id
 		JOIN architecture_decisions d ON d.id=o.decision_id LEFT JOIN collaborators p ON p.id=c.author_id
+		LEFT JOIN discord_comment_lifecycle cl ON cl.comment_id=c.id
 		LEFT JOIN discord_entity_links l ON l.entity_type='decision' AND l.entity_id=o.decision_id AND l.destination_key='discussions'
 		WHERE ((o.status='uncertain' AND o.next_attempt_at<=unixepoch()) OR (o.status='pending' AND o.next_attempt_at<=unixepoch()) OR (o.status='processing' AND o.lease_until<=unixepoch()) OR (o.status='awaiting_topic' AND l.thread_id IS NOT NULL AND d.visibility='public' AND d.status='discussion'))
 		AND (o.status='awaiting_topic' OR (o.status='uncertain' AND ?>=9) OR (o.status<>'uncertain' AND o.status<>'awaiting_topic' AND ?>=8))
@@ -620,10 +628,16 @@ async function processDiscordCommentOne(db: D1Database, env: OutboxEnv, authoriz
 			allowed_mentions: { parse: [], users: [], roles: [], replied_user: false },
 		});
 		if (!message || !SNOWFLAKE.test(message.id ?? '') || message.channel_id !== row.threadId || message.author?.id !== env.DISCORD_APPLICATION_ID || message.author?.bot !== true || message.webhook_id) throw new DiscordRequestUncertainError(`/channels/${row.threadId}/messages`);
-		const saved = await db.batch([
+	const saved = await db.batch([
 			db.prepare(`UPDATE discord_comment_sync SET message_id=?,sync_state='synced',updated_at=unixepoch() WHERE comment_id=? AND origin='site' AND message_id IS NULL AND sync_state='uncertain'`).bind(message.id,row.commentId),
 			db.prepare(`UPDATE discord_comment_outbox SET status='delivered',delivered_at=unixepoch(),updated_at=unixepoch(),last_error_code=NULL WHERE id=? AND status='uncertain'
 				AND EXISTS(SELECT 1 FROM discord_comment_sync s WHERE s.comment_id=? AND s.message_id=? AND s.sync_state='synced')`).bind(row.id,row.commentId,message.id),
+			db.prepare(`INSERT INTO discord_comment_lifecycle_outbox(comment_id,operation,revision,status,next_attempt_at,updated_at)
+				SELECT c.id,CASE WHEN c.archived_at IS NOT NULL THEN 'delete' ELSE 'edit' END,COALESCE(cl.revision,1),'pending',unixepoch(),unixepoch()
+				FROM architecture_comments c LEFT JOIN discord_comment_lifecycle cl ON cl.comment_id=c.id
+				WHERE c.id=? AND (c.archived_at IS NOT NULL OR COALESCE(cl.revision,1)>?)
+				AND EXISTS(SELECT 1 FROM discord_comment_sync s WHERE s.comment_id=c.id AND s.message_id=? AND s.sync_state='synced')
+				ON CONFLICT(comment_id) DO NOTHING`).bind(row.commentId,Number(row.commentRevision ?? 1),message.id),
 		]);
 		if ((saved[0]?.meta.changes ?? 0) !== 1 || (saved[1]?.meta.changes ?? 0) !== 1) {
 			await db.prepare(`UPDATE discord_comment_outbox SET next_attempt_at=unixepoch()+60,last_error_code='storage',updated_at=unixepoch() WHERE id=? AND status='uncertain'`).bind(row.id).run();

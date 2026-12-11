@@ -34,6 +34,16 @@ export function rotateTopicEntries(topics, lastThreadId) {
 	return next < 0 ? entries : [...entries.slice(next), ...entries.slice(0, next)];
 }
 
+export function pendingLifecycleTopicEntries(topics, state) {
+	let pending = state.lifecycleReconciliationTopics();
+	if (pending.length === 0) {
+		state.queueLifecycleReconciliationTopics([...topics.values()].map((topic) => topic.threadId));
+		pending = state.lifecycleReconciliationTopics();
+	}
+	const byThreadId = new Map([...topics.values()].map((topic) => [topic.threadId, topic]));
+	return pending.map((threadId) => [topicKey(byThreadId.get(threadId)?.guildId ?? '', threadId), byThreadId.get(threadId)]).filter(([, topic]) => topic);
+}
+
 export function eligibleMessage(data, topics, messageTypes = new Set([0, 19])) {
 	if (!data || !messageTypes.has(data.type) || !MESSAGE_ID.test(data.id ?? '') || !MESSAGE_ID.test(data.channel_id ?? '')) return null;
 	if (!data.author || data.author.bot === true || data.author.system === true || data.webhook_id || !MESSAGE_ID.test(data.author.id ?? '')) return null;

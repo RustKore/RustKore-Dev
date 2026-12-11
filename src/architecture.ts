@@ -199,9 +199,10 @@ if (commentLifecycleMatch && (request.method === "PATCH" || request.method === "
 	const decisionId = decodeURIComponent(commentLifecycleMatch[1]), commentId = decodeURIComponent(commentLifecycleMatch[2]);
 	const deleting = request.method === "DELETE";
 	const current = await db.prepare(`SELECT c.body,c.author_id AS authorId,c.visibility,c.archived_at AS archivedAt,d.status AS decisionStatus,d.visibility AS decisionVisibility,
-		COALESCE(l.revision,1) AS lifecycleRevision,s.origin,s.message_id AS messageId
+		COALESCE(l.revision,1) AS lifecycleRevision,s.origin,s.message_id AS messageId,o.status AS deliveryStatus
 		FROM architecture_comments c JOIN architecture_decisions d ON d.id=c.decision_id
 		LEFT JOIN discord_comment_lifecycle l ON l.comment_id=c.id LEFT JOIN discord_comment_sync s ON s.comment_id=c.id
+		LEFT JOIN discord_comment_outbox o ON o.comment_id=c.id
 		WHERE c.id=? AND c.decision_id=?`).bind(commentId, decisionId).first<any>();
 	if (!current || current.archivedAt !== null) return response({ error: "Comment not found" }, 404);
 	if (!deleting && current.decisionStatus !== "discussion" && current.decisionStatus !== "draft") return response({ error: "Decision is closed" }, 409);
@@ -229,7 +230,8 @@ if (commentLifecycleMatch && (request.method === "PATCH" || request.method === "
 		db.prepare(`INSERT INTO architecture_comment_history(id,comment_id,revision,operation,actor_id,source,created_at)
 			SELECT ?,?,?,?,?,'site',? WHERE changes()=1`).bind(historyId,commentId,nextRevision,deleting ? "deleted" : "edited",actor.collaboratorId,timestamp),
 	];
-	const canQueueDiscord = commentSyncEnabled && current.visibility === "public" && current.origin === "site" && (current.messageId || deleting);
+	const publicationInFlight = current.deliveryStatus === "processing" || current.deliveryStatus === "uncertain";
+	const canQueueDiscord = commentSyncEnabled && current.visibility === "public" && current.origin === "site" && (current.messageId || deleting || publicationInFlight);
 	if (canQueueDiscord) statements.push(db.prepare(`INSERT INTO discord_comment_lifecycle_outbox(comment_id,operation,revision,status,next_attempt_at,updated_at)
 		SELECT ?,?,?, 'pending',unixepoch(),unixepoch() WHERE changes()=1
 		ON CONFLICT(comment_id) DO UPDATE SET operation=excluded.operation,revision=excluded.revision,status='pending',attempts=0,next_attempt_at=unixepoch(),lease_token=NULL,lease_until=NULL,last_error=NULL,updated_at=unixepoch()

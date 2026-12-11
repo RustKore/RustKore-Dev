@@ -4,7 +4,7 @@ import { dirname } from 'node:path';
 import { Client, GatewayDispatchEvents, GatewayIntentBits, MessageType } from '@discordjs/core';
 import { REST } from '@discordjs/rest';
 import { WebSocketManager } from '@discordjs/ws';
-import { eligibleMessage, eligibleLifecycleEvent, gatewayIntents, topicKey, deliverOne, rotateTopicEntries, topicRefreshDelayMs, shutdownForRetentionExpiry, waitForQueueCapacity } from './relay.js';
+import { eligibleMessage, eligibleLifecycleEvent, gatewayIntents, topicKey, deliverOne, rotateTopicEntries, pendingLifecycleTopicEntries, topicRefreshDelayMs, shutdownForRetentionExpiry, waitForQueueCapacity } from './relay.js';
 import { GatewayState } from './state.js';
 import { WorkerClient } from './worker-client.js';
 
@@ -133,8 +133,7 @@ async function reconcileLifecycleMessages({ rest, worker, topics, state, request
 	let requests = 0, inspected = 0, complete = true;
 	const sessionInfo = state.getSession(0) ?? pendingSession.get(0);
 	if (!sessionInfo) return { requests, inspected, complete: false };
-	for (const topic of topics.values()) {
-		state.beginLifecycleReconciliation(topic.threadId);
+	for (const [, topic] of pendingLifecycleTopicEntries(topics,state)) {
 		let cursor = state.getLifecycleReconciliationCursor(topic.threadId);
 		while (requests < requestBudget) {
 			let page;

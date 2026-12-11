@@ -126,6 +126,13 @@ export class GatewayState {
 		this.db.prepare('INSERT OR IGNORE INTO gateway_lifecycle_reconcile(thread_id,cursor_message_id,updated_at) VALUES(?,NULL,?)').run(threadId,now);
 	}
 
+	queueLifecycleReconciliationTopics(threadIds, now = Date.now()) {
+		for (const threadId of threadIds) this.#validateId(threadId);
+		return this.#transaction(() => {
+			for (const threadId of threadIds) this.db.prepare('INSERT OR IGNORE INTO gateway_lifecycle_reconcile(thread_id,cursor_message_id,updated_at) VALUES(?,NULL,?)').run(threadId,now);
+		});
+	}
+
 	getLifecycleReconciliationCursor(threadId) {
 		this.#validateId(threadId);
 		return this.db.prepare('SELECT cursor_message_id AS cursor FROM gateway_lifecycle_reconcile WHERE thread_id=?').get(threadId)?.cursor ?? null;
