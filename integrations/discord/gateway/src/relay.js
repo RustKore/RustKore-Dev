@@ -98,6 +98,10 @@ export function eligibleLifecycleEvent(data, kind, topics, gatewaySequence) {
 		bot: data.author?.bot === true, webhook: Boolean(data.webhook_id), gatewaySequence };
 }
 
+export function isUnknownDiscordMessage(error) {
+	return error?.status === 404 && Number(error?.code ?? error?.rawError?.code) === 10008;
+}
+
 export function gatewayIntents(intents) {
 	return intents.Guilds | intents.GuildMessages | intents.MessageContent;
 }

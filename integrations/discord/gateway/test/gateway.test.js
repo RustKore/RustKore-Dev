@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { eligibleMessage, eligibleLifecycleEvent, isCompleteRestMessage, topicKey, deliverOne, rotateTopicEntries, pendingLifecycleTopicEntries, queueLifecycleReconciliation, topicRefreshDelayMs, shutdownForRetentionExpiry, waitForQueueCapacity } from '../src/relay.js';
+import { eligibleMessage, eligibleLifecycleEvent, isCompleteRestMessage, isUnknownDiscordMessage, topicKey, deliverOne, rotateTopicEntries, pendingLifecycleTopicEntries, queueLifecycleReconciliation, topicRefreshDelayMs, shutdownForRetentionExpiry, waitForQueueCapacity } from '../src/relay.js';
 import { GatewayState } from '../src/state.js';
 import { signWorkerRequest, WorkerClient } from '../src/worker-client.js';
 
@@ -66,6 +66,14 @@ test('lifecycle relay accepts only authorized textual updates and keys multiple 
 	assert.equal(JSON.parse(state.nextDelivery(103).payload).gatewaySequence, 52);
 	state.close();
 }));
+
+test('only Discord Unknown Message 404s become deletion lifecycle events', () => {
+	assert.equal(isUnknownDiscordMessage({ status: 404, code: 10008 }), true);
+	assert.equal(isUnknownDiscordMessage({ status: 404, rawError: { code: 10008 } }), true);
+	assert.equal(isUnknownDiscordMessage({ status: 404, code: 10003 }), false);
+	assert.equal(isUnknownDiscordMessage({ status: 404 }), false);
+	assert.equal(isUnknownDiscordMessage({ status: 10008 }), false);
+});
 
 test('complete REST messages with ineligible attachment-only edits do not stall recovery', () => {
 	const attachmentOnly = message({ content: '', attachments: [{ id: '72345678901234567' }], edited_timestamp: '2026-12-10T12:05:00.000Z' });
@@ -371,6 +379,24 @@ test('recovered expired payloads renew retention without changing event ordering
 	const recovered = state.nextDelivery(recoveredAt);
 	assert.equal(recovered.payload, JSON.stringify(event));
 	assert.equal(recovered.createdAt, firstSeenAt, 'event ordering still uses its original creation time');
+	state.close();
+}));
+
+test('a newer recovered message revision retires only older expired lifecycle revisions', () => withState((path) => {
+	const state = new GatewayState(path, { retentionHours: 1 }), id = message().id, firstSeenAt = 3, recoveredAt = firstSeenAt + 2 * 60 * 60 * 1000 + 1;
+	const older = eligibleLifecycleEvent({ ...message({ id }), edited_timestamp: '2026-12-10T12:05:00.000Z' }, 'message_update', topics, 51);
+	const newer = eligibleLifecycleEvent({ ...message({ id }), edited_timestamp: '2026-12-10T12:06:00.000Z', content: 'The latest recovered revision' }, 'message_update', topics, 0);
+	const session = { shardId: 0, sequence: 51, sessionId: 'session-a', resumeURL: 'wss://gateway.example', shardCount: 1 };
+	state.setThreadBaseline(ids.thread, '32345678901234566', 1);
+	state.enqueueMessage(older, session, firstSeenAt);
+	assert.equal(state.expireOldPayloads(recoveredAt - 1), 1);
+	assert.equal(state.stats().expired, 1);
+	state.beginReconciliation(ids.thread, id, (BigInt(id) + 1n).toString(), recoveredAt);
+	assert.deepEqual(state.enqueueReconciledPage(ids.thread, [newer], id, id, true, recoveredAt), { inserted: 1, complete: true, expired: false });
+	assert.equal(state.stats().expired, 0);
+	assert.equal(state.stats().pending, 1);
+	assert.equal(state.getThreadCursor(ids.thread), id);
+	assert.equal(JSON.parse(state.nextDelivery(recoveredAt).payload).eventId, newer.eventId);
 	state.close();
 }));
 

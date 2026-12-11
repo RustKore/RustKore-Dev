@@ -294,6 +294,12 @@ export class GatewayState {
 						.run(deliveryKey,envelope.messageId, threadId, now, payload, Buffer.byteLength(payload, 'utf8'), now, now, now);
 				}
 			}
+			for (const { envelope, deliveryKey } of payloads) {
+				if (!['message_update', 'message_delete'].includes(envelope.kind)) continue;
+				this.db.prepare(`DELETE FROM gateway_delivery WHERE thread_id=? AND message_id=? AND status='expired'
+					AND (delivery_key LIKE 'message_update:%' OR delivery_key LIKE 'message_delete:%') AND delivery_key<>?`)
+					.run(threadId, envelope.messageId, deliveryKey);
+			}
 			if (complete) {
 				const earliestExpired = this.db.prepare(`SELECT message_id AS messageId FROM gateway_delivery WHERE thread_id=? AND status='expired' AND CAST(message_id AS INTEGER)<=CAST(? AS INTEGER) ORDER BY CAST(message_id AS INTEGER) LIMIT 1`).get(threadId, highWaterId);
 				if (earliestExpired) {

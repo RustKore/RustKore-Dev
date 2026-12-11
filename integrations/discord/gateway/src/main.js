@@ -4,7 +4,7 @@ import { dirname } from 'node:path';
 import { Client, GatewayDispatchEvents, GatewayIntentBits, MessageType } from '@discordjs/core';
 import { REST } from '@discordjs/rest';
 import { WebSocketManager } from '@discordjs/ws';
-import { eligibleMessage, eligibleLifecycleEvent, isCompleteRestMessage, gatewayIntents, topicKey, deliverOne, rotateTopicEntries, pendingLifecycleTopicEntries, queueLifecycleReconciliation, topicRefreshDelayMs, shutdownForRetentionExpiry, waitForQueueCapacity } from './relay.js';
+import { eligibleMessage, eligibleLifecycleEvent, isCompleteRestMessage, isUnknownDiscordMessage, gatewayIntents, topicKey, deliverOne, rotateTopicEntries, pendingLifecycleTopicEntries, queueLifecycleReconciliation, topicRefreshDelayMs, shutdownForRetentionExpiry, waitForQueueCapacity } from './relay.js';
 import { GatewayState } from './state.js';
 import { WorkerClient } from './worker-client.js';
 
@@ -152,7 +152,7 @@ async function reconcileLifecycleMessages({ rest, worker, topics, state, request
 					}
 				} catch (error) {
 					requests++; inspected++;
-					if (error?.status === 404 || error?.status === 10008) envelope = eligibleLifecycleEvent({ id: messageId, channel_id: topic.threadId, guild_id: topic.guildId },'message_delete',topics,0);
+					if (isUnknownDiscordMessage(error)) envelope = eligibleLifecycleEvent({ id: messageId, channel_id: topic.threadId, guild_id: topic.guildId },'message_delete',topics,0);
 					else { complete = false; break; }
 				}
 				if (envelope) state.enqueueMessage(envelope,sessionInfo);
