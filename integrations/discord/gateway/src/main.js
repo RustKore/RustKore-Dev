@@ -4,7 +4,7 @@ import { dirname } from 'node:path';
 import { Client, GatewayDispatchEvents, GatewayIntentBits, MessageType } from '@discordjs/core';
 import { REST } from '@discordjs/rest';
 import { WebSocketManager } from '@discordjs/ws';
-import { eligibleMessage, eligibleLifecycleEvent, gatewayIntents, topicKey, deliverOne, rotateTopicEntries, pendingLifecycleTopicEntries, topicRefreshDelayMs, shutdownForRetentionExpiry, waitForQueueCapacity } from './relay.js';
+import { eligibleMessage, eligibleLifecycleEvent, isCompleteRestMessage, gatewayIntents, topicKey, deliverOne, rotateTopicEntries, pendingLifecycleTopicEntries, topicRefreshDelayMs, shutdownForRetentionExpiry, waitForQueueCapacity } from './relay.js';
 import { GatewayState } from './state.js';
 import { WorkerClient } from './worker-client.js';
 
@@ -146,9 +146,9 @@ async function reconcileLifecycleMessages({ rest, worker, topics, state, request
 				try {
 					const message = await rest.get(`/channels/${topic.threadId}/messages/${messageId}`); requests++; inspected++;
 					if (!message || message.id !== messageId || message.channel_id !== topic.threadId || (message.guild_id && message.guild_id !== topic.guildId)) { complete = false; break; }
+					if (!isCompleteRestMessage(message)) { complete = false; break; }
 					if (message.edited_timestamp) {
 						envelope = eligibleLifecycleEvent(message,'message_update',topics,0);
-						if (!envelope && message.author?.bot !== true && !message.webhook_id && BigInt(message.id) > BigInt(topic.syncAfterMessageId)) { complete = false; break; }
 					}
 				} catch (error) {
 					requests++; inspected++;

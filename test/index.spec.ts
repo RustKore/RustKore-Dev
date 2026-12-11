@@ -962,6 +962,30 @@ describe("persistent architecture workspace", () => {
 		const editRaceLifecycle = await processDiscordCommentLifecycleOne(db, { M4_COMMENT_SYNC_ENABLED: "true", DISCORD_BOT_TOKEN: "synthetic-bot-token", DISCORD_APPLICATION_ID: "1578814293993066649", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum, discord_api: editRaceApi } as any, allowOutbound, 8);
 		expect(editRaceLifecycle.reason).toBe("edited"); expect(siteEditedBody).toBe("Canonical content edited during publication");
 
+		const serializedEdit = await webRequest(`/api/architecture/decisions/${decisionId}/comments`, "POST", author.session, { body: "Initial serialized edit body" }, envForComments);
+		const serializedId = (await serializedEdit.json<any>()).id, serializedMessageId = testSnowflake();
+		await db.batch([
+			db.prepare("UPDATE discord_comment_sync SET message_id=?,sync_state='synced' WHERE comment_id=?").bind(serializedMessageId,serializedId),
+			db.prepare("UPDATE discord_comment_outbox SET status='delivered' WHERE comment_id=?").bind(serializedId),
+		]);
+		await webRequest(`/api/architecture/decisions/${decisionId}/comments/${serializedId}`, "PATCH", author.session, { body: "Revision two in flight", expectedRevision: 1 }, envForComments);
+		let serializedWrites: string[] = [], coalesced = false;
+		const serializedApi = { async fetch(request: Request) {
+			const postedBody = (await request.json<any>()).embeds[0].description as string;
+			serializedWrites.push(postedBody);
+			if (!coalesced) {
+				coalesced = true;
+				const changed = await webRequest(`/api/architecture/decisions/${decisionId}/comments/${serializedId}`, "PATCH", author.session, { body: "Revision three after in-flight request", expectedRevision: 2 }, envForComments);
+				expect(changed.status, await changed.clone().text()).toBe(200);
+			}
+			return Response.json({ id: serializedMessageId, channel_id: ids.thread, author: { id: "1578814293993066649", bot: true } });
+		} };
+		const serializedEnv = { M4_COMMENT_SYNC_ENABLED: "true", DISCORD_BOT_TOKEN: "synthetic-bot-token", DISCORD_APPLICATION_ID: "1578814293993066649", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum, discord_api: serializedApi } as any;
+		expect((await processDiscordCommentLifecycleOne(db, serializedEnv, allowOutbound, 8)).reason).toBe("edited");
+		expect(await db.prepare("SELECT operation,revision,status,lease_token AS leaseToken FROM discord_comment_lifecycle_outbox WHERE comment_id=?").bind(serializedId).first<any>()).toMatchObject({ operation: "edit", revision: 3, status: "pending", leaseToken: null });
+		expect((await processDiscordCommentLifecycleOne(db, serializedEnv, allowOutbound, 8)).reason).toBe("edited");
+		expect(serializedWrites).toEqual(["Revision two in flight", "Revision three after in-flight request"]);
+
 		const uncertainCreate = await webRequest(`/api/architecture/decisions/${decisionId}/comments`, "POST", author.session, { body: "Delete after Discord accepts a POST whose response is lost" }, envForComments);
 		expect(uncertainCreate.status).toBe(201);
 		const uncertainId = (await uncertainCreate.json<any>()).id, uncertainMessageId = testSnowflake(); let uncertainBody: any, uncertainDeletes = 0;

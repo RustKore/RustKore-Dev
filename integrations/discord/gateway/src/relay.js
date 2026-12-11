@@ -4,6 +4,12 @@ export function topicKey(guildId, threadId) {
 	return `${guildId}:${threadId}`;
 }
 
+export function isCompleteRestMessage(message) {
+	return Boolean(message && MESSAGE_ID.test(message.id ?? '') && MESSAGE_ID.test(message.channel_id ?? '')
+		&& typeof message.content === 'string' && typeof message.timestamp === 'string' && Number.isFinite(Date.parse(message.timestamp))
+		&& message.author && MESSAGE_ID.test(message.author.id ?? ''));
+}
+
 export function topicRefreshDelayMs({ hasNextPage = false, failed = false } = {}) {
 	if (failed) return 5_000;
 	return hasNextPage ? 1_000 : 60_000;

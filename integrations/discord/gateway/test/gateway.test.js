@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { eligibleMessage, eligibleLifecycleEvent, topicKey, deliverOne, rotateTopicEntries, pendingLifecycleTopicEntries, topicRefreshDelayMs, shutdownForRetentionExpiry, waitForQueueCapacity } from '../src/relay.js';
+import { eligibleMessage, eligibleLifecycleEvent, isCompleteRestMessage, topicKey, deliverOne, rotateTopicEntries, pendingLifecycleTopicEntries, topicRefreshDelayMs, shutdownForRetentionExpiry, waitForQueueCapacity } from '../src/relay.js';
 import { GatewayState } from '../src/state.js';
 import { signWorkerRequest, WorkerClient } from '../src/worker-client.js';
 
@@ -66,6 +66,13 @@ test('lifecycle relay accepts only authorized textual updates and keys multiple 
 	assert.equal(JSON.parse(state.nextDelivery(103).payload).gatewaySequence, 52);
 	state.close();
 }));
+
+test('complete REST messages with ineligible attachment-only edits do not stall recovery', () => {
+	const attachmentOnly = message({ content: '', attachments: [{ id: '72345678901234567' }], edited_timestamp: '2026-12-10T12:05:00.000Z' });
+	assert.equal(isCompleteRestMessage(attachmentOnly), true);
+	assert.equal(eligibleLifecycleEvent(attachmentOnly, 'message_update', topics, 0), null);
+	assert.equal(isCompleteRestMessage({ ...attachmentOnly, author: undefined }), false);
+});
 
 test('topic allowlist refresh is fast during pagination, slower when idle, and retries failures', () => {
 	assert.equal(topicRefreshDelayMs({ hasNextPage: true }), 1_000);

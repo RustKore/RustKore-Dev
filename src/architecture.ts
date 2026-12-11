@@ -234,7 +234,12 @@ if (commentLifecycleMatch && (request.method === "PATCH" || request.method === "
 	const canQueueDiscord = commentSyncEnabled && current.visibility === "public" && current.origin === "site" && (current.messageId || deleting || publicationInFlight);
 	if (canQueueDiscord) statements.push(db.prepare(`INSERT INTO discord_comment_lifecycle_outbox(comment_id,operation,revision,status,next_attempt_at,updated_at)
 		SELECT ?,?,?, 'pending',unixepoch(),unixepoch() WHERE changes()=1
-		ON CONFLICT(comment_id) DO UPDATE SET operation=excluded.operation,revision=excluded.revision,status='pending',attempts=0,next_attempt_at=unixepoch(),lease_token=NULL,lease_until=NULL,last_error=NULL,updated_at=unixepoch()
+		ON CONFLICT(comment_id) DO UPDATE SET operation=excluded.operation,revision=excluded.revision,
+			status=CASE WHEN discord_comment_lifecycle_outbox.status='processing' AND discord_comment_lifecycle_outbox.lease_until>unixepoch() THEN 'processing' ELSE 'pending' END,
+			attempts=CASE WHEN discord_comment_lifecycle_outbox.status='processing' AND discord_comment_lifecycle_outbox.lease_until>unixepoch() THEN discord_comment_lifecycle_outbox.attempts ELSE 0 END,
+			next_attempt_at=unixepoch(),lease_token=CASE WHEN discord_comment_lifecycle_outbox.status='processing' AND discord_comment_lifecycle_outbox.lease_until>unixepoch() THEN discord_comment_lifecycle_outbox.lease_token ELSE NULL END,
+			lease_until=CASE WHEN discord_comment_lifecycle_outbox.status='processing' AND discord_comment_lifecycle_outbox.lease_until>unixepoch() THEN discord_comment_lifecycle_outbox.lease_until ELSE NULL END,
+			last_error=NULL,updated_at=unixepoch()
 		`).bind(commentId,deleting ? "delete" : "edit",nextRevision));
 	const result = await db.batch(statements);
 	if ((result[0]?.meta.changes ?? 0) !== 1 || (result[1]?.meta.changes ?? 0) !== 1 || (result[2]?.meta.changes ?? 0) !== 1) return response({ error: "Comment changed or write authorization expired" }, 409);

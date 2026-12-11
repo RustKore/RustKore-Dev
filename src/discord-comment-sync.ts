@@ -423,8 +423,13 @@ export async function processDiscordCommentLifecycleOne(db: D1Database, env: Out
 		db.prepare(`UPDATE discord_comment_lifecycle SET state=? WHERE comment_id=? AND revision=? AND state<>'deleted' AND ?='edit'
 			AND EXISTS(SELECT 1 FROM discord_comment_lifecycle_outbox WHERE comment_id=? AND status='processing' AND lease_token=?)`)
 			.bind(status === 'delivered' ? 'synced' : status,row.commentId,row.revision,row.operation,row.commentId,lease),
-		db.prepare(`UPDATE discord_comment_lifecycle_outbox SET status=?,last_error=?,next_attempt_at=unixepoch()+?,lease_token=NULL,lease_until=NULL,updated_at=unixepoch() WHERE comment_id=? AND status='processing' AND lease_token=?`)
-			.bind(status,lastError,delaySeconds,row.commentId,lease),
+		db.prepare(`UPDATE discord_comment_lifecycle_outbox SET
+			status=CASE WHEN revision>? THEN 'pending' ELSE ? END,
+			last_error=CASE WHEN revision>? THEN NULL ELSE ? END,
+			next_attempt_at=unixepoch()+CASE WHEN revision>? THEN 0 ELSE ? END,
+			lease_token=NULL,lease_until=NULL,updated_at=unixepoch()
+			WHERE comment_id=? AND status='processing' AND lease_token=?`)
+			.bind(row.revision,status,row.revision,lastError,row.revision,delaySeconds,row.commentId,lease),
 	]);
 	let discordRequests = 0, discordOperation = row.operation === 'delete' ? 'delete_message' : 'edit_message';
 	try {
