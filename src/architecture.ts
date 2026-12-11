@@ -214,7 +214,7 @@ if (commentLifecycleMatch && (request.method === "PATCH" || request.method === "
 	}
 	const body = await request.json<any>().catch(() => null);
 	if (!body || !Number.isSafeInteger(Number(body.expectedRevision)) || Number(body.expectedRevision) !== Number(current.lifecycleRevision)) return response({ error: "Comment changed; reload before editing" }, 409);
-	const nextRevision = Number(current.lifecycleRevision) + 1, timestamp = epoch(), historyId = randomId();
+	const nextRevision = Number(current.lifecycleRevision) + 1, timestamp = epoch(), siteEditTime = Date.now(), historyId = randomId();
 	const nextBody = deleting ? "[deleted]" : validText(body.body, "body", 4000);
 	const statements = [
 		db.prepare(`UPDATE architecture_comments SET body=?,edited_at=?,archived_at=CASE WHEN ?=1 THEN ? ELSE archived_at END
@@ -226,7 +226,7 @@ if (commentLifecycleMatch && (request.method === "PATCH" || request.method === "
 			SELECT ?,? ,?, ?,? WHERE changes()=1
 			ON CONFLICT(comment_id) DO UPDATE SET revision=excluded.revision,site_edited_at=excluded.site_edited_at,state=excluded.state,updated_at=excluded.updated_at
 			WHERE discord_comment_lifecycle.revision=?`)
-			.bind(commentId,nextRevision,timestamp,deleting ? "deleted" : current.origin === "discord" ? "site_edit_not_reflected" : current.origin === "site" && commentSyncEnabled ? "pending" : "synced",timestamp,Number(current.lifecycleRevision)),
+			.bind(commentId,nextRevision,siteEditTime,deleting ? "deleted" : current.origin === "discord" ? "site_edit_not_reflected" : current.origin === "site" && commentSyncEnabled ? "pending" : "synced",timestamp,Number(current.lifecycleRevision)),
 		db.prepare(`INSERT INTO architecture_comment_history(id,comment_id,revision,operation,actor_id,source,created_at)
 			SELECT ?,?,?,?,?,'site',? WHERE changes()=1`).bind(historyId,commentId,nextRevision,deleting ? "deleted" : "edited",actor.collaboratorId,timestamp),
 	];

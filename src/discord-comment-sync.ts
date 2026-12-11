@@ -232,7 +232,8 @@ export async function discordCommentSyncApi(request: Request, env: CommentSyncEn
 		} else if (event.kind === 'message_delete' && row.archivedAt === null) outcome = 'deleted';
 		if (event.kind === 'message_update' && row.origin === 'discord' && outcome === 'updated') {
 			const editTime = Math.floor(Date.parse(event.editedAt!) / 1000);
-			if (row.lifecycleState === 'deleted' || (row.discordEditedAt && Date.parse(row.discordEditedAt) >= Date.parse(event.editedAt!)) || (row.siteEditedAt !== null && Number(row.siteEditedAt) * 1000 >= Date.parse(event.editedAt!))) outcome = 'conflict';
+			const siteEditedAtMs = row.siteEditedAt === null ? null : Number(row.siteEditedAt) * (Number(row.siteEditedAt) < 100_000_000_000 ? 1000 : 1);
+			if (row.lifecycleState === 'deleted' || (row.discordEditedAt && Date.parse(row.discordEditedAt) >= Date.parse(event.editedAt!)) || (siteEditedAtMs !== null && siteEditedAtMs >= Date.parse(event.editedAt!))) outcome = 'conflict';
 			if (outcome !== 'updated') {
 				const receiptResult = await db.batch([
 					db.prepare('DELETE FROM discord_comment_request_nonces WHERE used_at<unixepoch()-600'),

@@ -89,6 +89,25 @@ test('pending Gateway creation is delivered before its recovered edit despite un
 	state.close();
 }));
 
+test('recovered edit cannot form a delivery cycle across other pending creations', () => withState((path) => {
+	const state = new GatewayState(path), firstId = '42345678901234567', secondId = '52345678901234567';
+	const first = eligibleMessage(message({ id: firstId }), topics), second = eligibleMessage(message({ id: secondId }), topics);
+	const update = eligibleLifecycleEvent({ ...message({ id: secondId }), edited_timestamp: '2026-12-10T12:05:00.000Z' }, 'message_update', topics, 0);
+	state.setThreadBaseline(ids.thread, '32345678901234566', 1);
+	state.beginReconciliation(ids.thread, secondId, (BigInt(secondId) + 1n).toString(), 2);
+	state.enqueueMessage(first, { shardId: 0, sequence: 10, sessionId: 'session-a', resumeURL: 'wss://gateway.example', shardCount: 1 }, 3);
+	state.enqueueMessage(second, { shardId: 0, sequence: 11, sessionId: 'session-a', resumeURL: 'wss://gateway.example', shardCount: 1 }, 4);
+	state.enqueueReconciledPage(ids.thread, [update], secondId, secondId, true, 5);
+	for (const expected of ['42345678901234567', '52345678901234567']) {
+		const row = state.nextDelivery(5);
+		assert.equal(row.messageId, expected);
+		assert.equal(JSON.parse(row.payload).kind, 'message_create');
+		state.ackDelivery(row.deliveryKey, 6);
+	}
+	assert.equal(JSON.parse(state.nextDelivery(6).payload).kind, 'message_update');
+	state.close();
+}));
+
 test('topic allowlist refresh is fast during pagination, slower when idle, and retries failures', () => {
 	assert.equal(topicRefreshDelayMs({ hasNextPage: true }), 1_000);
 	assert.equal(topicRefreshDelayMs(), 60_000);

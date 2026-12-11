@@ -242,6 +242,7 @@ export class GatewayState {
 			FROM gateway_delivery current WHERE current.status='pending' AND current.next_attempt_at<=?
 			AND NOT EXISTS(SELECT 1 FROM gateway_delivery older WHERE older.thread_id=current.thread_id AND older.status='pending'
 				AND (older.gateway_sequence<current.gateway_sequence OR (older.gateway_sequence=current.gateway_sequence AND older.created_at<current.created_at))
+				AND NOT (older.gateway_sequence=0 AND current.gateway_sequence>0)
 				AND NOT (json_extract(current.payload_json,'$.kind')='message_create' AND older.message_id=current.message_id AND json_extract(older.payload_json,'$.kind')='message_update'))
 			AND NOT (json_extract(current.payload_json,'$.kind')='message_update' AND EXISTS(
 				SELECT 1 FROM gateway_delivery creation WHERE creation.message_id=current.message_id AND creation.thread_id=current.thread_id

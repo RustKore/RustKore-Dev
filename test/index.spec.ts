@@ -694,19 +694,26 @@ describe("persistent architecture workspace", () => {
 		expect((await signedCommentRequest(path, event, secret, replayNonce)).status).toBe(409);
 		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_comments WHERE decision_id=?").bind(decisionId).first<any>()).count)).toBe(1);
 		expect(await db.prepare("SELECT kind,resolved_at AS resolvedAt FROM architecture_comments WHERE decision_id=?").bind(decisionId).first<any>()).toMatchObject({ kind: "note", resolvedAt: null });
-		const mapping = await db.prepare("SELECT origin,author_collaborator_id AS authorId,message_id AS messageId,ordinal FROM discord_comment_sync WHERE decision_id=?").bind(decisionId).first<any>();
+		const mapping = await db.prepare("SELECT comment_id AS commentId,origin,author_collaborator_id AS authorId,message_id AS messageId,ordinal FROM discord_comment_sync WHERE decision_id=?").bind(decisionId).first<any>();
 		expect(mapping).toMatchObject({ origin: "discord", authorId: author.collaboratorId, messageId: event.messageId, ordinal: 1 });
 		const lifecyclePath = "/api/internal/discord/comments/lifecycle", editedAt = new Date(Date.now() + 1000).toISOString();
 		const discordEdit = { eventId: `message_update:${event.messageId}:80`, kind: "message_update", messageId: event.messageId, guildId: ids.guild, forumChannelId: ids.forum, threadId: ids.thread, authorDiscordId: discordAuthor, bot: false, webhook: false, gatewaySequence: 80, editedAt, content: "A plain test comment, edited in Discord" };
 		expect(await (await signedCommentRequest(lifecyclePath,discordEdit,secret)).json()).toMatchObject({ status: "updated", outcome: "updated" });
 		expect(await (await signedCommentRequest(lifecyclePath,discordEdit,secret)).json()).toMatchObject({ status: "duplicate" });
+		const siteSavedAtMs = Date.parse(editedAt) + 900, restoreNow = vi.spyOn(Date, "now").mockReturnValue(siteSavedAtMs);
+		const sameSecondSiteEdit = await webRequest(`/api/architecture/decisions/${decisionId}/comments/${mapping.commentId}`, "PATCH", author.session, { body: "Workspace save at 900 milliseconds", expectedRevision: 2 }, { ...runtimeEnv, M4_COMMENT_SYNC_ENABLED: "true", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum });
+		restoreNow.mockRestore();
+		expect(sameSecondSiteEdit.status, await sameSecondSiteEdit.clone().text()).toBe(200);
+		const delayedDiscordAt = new Date(siteSavedAtMs - 800).toISOString(), delayedDiscordEdit = { ...discordEdit, eventId: `message_update:${event.messageId}:${Date.parse(delayedDiscordAt)}`, editedAt: delayedDiscordAt, content: "Delayed older Discord edit in same second" };
+		expect(await (await signedCommentRequest(lifecyclePath,delayedDiscordEdit,secret)).json()).toMatchObject({ status: "conflict", outcome: "conflict" });
+		expect(await db.prepare("SELECT body FROM architecture_comments WHERE id=(SELECT comment_id FROM discord_comment_sync WHERE message_id=?)").bind(event.messageId).first<any>()).toMatchObject({ body: "Workspace save at 900 milliseconds" });
 		let injectedSiteEdit = false;
 		const racingDb = new Proxy(db, { get(target, property) {
 			if (property === "batch") return async (statements: D1PreparedStatement[]) => {
 				if (!injectedSiteEdit) {
 					injectedSiteEdit = true;
 					const canonical = await db.prepare("SELECT comment_id AS id FROM discord_comment_sync WHERE message_id=?").bind(event.messageId).first<any>();
-					const siteEdit = await webRequest(`/api/architecture/decisions/${decisionId}/comments/${canonical.id}`, "PATCH", author.session, { body: "Concurrent canonical Workspace edit", expectedRevision: 2 }, { ...runtimeEnv, M4_COMMENT_SYNC_ENABLED: "true", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum });
+					const siteEdit = await webRequest(`/api/architecture/decisions/${decisionId}/comments/${canonical.id}`, "PATCH", author.session, { body: "Concurrent canonical Workspace edit", expectedRevision: 3 }, { ...runtimeEnv, M4_COMMENT_SYNC_ENABLED: "true", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum });
 					expect(siteEdit.status, await siteEdit.clone().text()).toBe(200);
 				}
 				return target.batch(statements);
