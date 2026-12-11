@@ -1,6 +1,3 @@
-Warning: truncated output (original token count: 168432)
-Total output lines: 6416
-
 import { applyD1Migrations, env } from "cloudflare:test";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import worker from "../src/index";
@@ -907,7 +904,4600 @@ describe("persistent architecture workspace", () => {
 			}
 			return Response.json({});
 		} };
-		const paginat…118432 tokens truncated…='upstream_uncertain' WHERE status IN ('pending','uncertain')").run();
+		const paginatedEnv = { M4_COMMENT_SYNC_ENABLED: "true", DISCORD_BOT_TOKEN: "synthetic-bot-token", DISCORD_APPLICATION_ID: "1578814293993066649", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum, discord_api: paginatedApi } as any;
+		const sevenRequestAuthorize=async(_identity:any,_capability:any,_refresh:any,budget:{limit:number;used:number})=>{budget.used=Math.min(7,budget.limit);};
+		expect((await processDiscordCommentBatch(db, paginatedEnv, sevenRequestAuthorize, {maxItems:1,maxRequests:9})).outcomes).toContain("uncertain");
+		const paginatedId = (await db.prepare("SELECT id FROM architecture_comments WHERE body=?").bind("A site comment recovered across REST history pages").first<any>()).id;
+		await db.batch([
+			db.prepare("UPDATE discord_comment_outbox SET status='blocked' WHERE status='uncertain' AND comment_id<>?").bind(paginatedId),
+			db.prepare("UPDATE discord_comment_outbox SET next_attempt_at=0 WHERE status='uncertain' AND comment_id=?").bind(paginatedId),
+		]);
+		const firstScan = await processDiscordCommentBatch(db, paginatedEnv, sevenRequestAuthorize, { maxItems: 1, maxRequests: 9 });
+		expect(firstScan.outcomes).toContain("search_incomplete");
+		const savedSearch = await db.prepare("SELECT reconcile_before_id AS beforeId,reconcile_candidate_message_id AS candidateId FROM discord_comment_outbox WHERE status='uncertain' AND comment_id=?").bind(paginatedId).first<any>();
+		expect(savedSearch.beforeId).toBe(recentHistory[99].id);
+		expect(savedSearch.candidateId).toBeNull();
+		await db.prepare("UPDATE discord_comment_outbox SET next_attempt_at=0 WHERE status='uncertain' AND comment_id=?").bind(paginatedId).run();
+		const secondScan = await processDiscordCommentBatch(db, paginatedEnv, sevenRequestAuthorize, { maxItems: 1, maxRequests: 9 });
+		expect(secondScan.outcomes).toContain("reconciled");
+		expect(historyPages).toBe(2); expect(paginatedPosts).toBe(1);
+		expect((await db.prepare("SELECT message_id AS messageId FROM discord_comment_sync WHERE comment_id=?").bind(paginatedId).first<any>()).messageId).toBe(candidateMessageId);
+		const duplicateComment = await webRequest(`/api/architecture/decisions/${decisionId}/comments`, "POST", author.session, { body: "A correlation duplicated across history pages remains uncertain" }, { ...runtimeEnv, M4_COMMENT_SYNC_ENABLED: "true", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum });
+		expect(duplicateComment.status).toBe(201);
+		let duplicateBody: any = null, duplicatePosts = 0;
+		const duplicateApi = { async fetch(request: Request) {
+			const url = new URL(request.url);
+			if (request.method === "POST") { duplicatePosts++; duplicateBody = await request.json(); throw new Error("synthetic lost response after accepted create"); }
+			if (url.pathname === `/api/v10/channels/${ids.thread}`) return Response.json({ id: ids.thread, guild_id: ids.guild, parent_id: ids.forum, type: 11 });
+			if (url.pathname.endsWith("/messages")) {
+				if (!url.searchParams.has("before")) return Response.json([{ id: "800000000000000250", channel_id: ids.thread, author: { id: "1578814293993066649", bot: true }, embeds: duplicateBody.embeds }, ...Array.from({ length: 99 }, (_, index) => ({ id: String(800000000000000200n - BigInt(index)), channel_id: ids.thread, author: { id: "1578814293993066649", bot: true }, embeds: [] }))]);
+				return Response.json([{ id: "800000000000000101", channel_id: ids.thread, author: { id: "1578814293993066649", bot: true }, embeds: duplicateBody.embeds }]);
+			}
+			return Response.json({});
+		} };
+		const duplicateEnv = { ...paginatedEnv, discord_api: duplicateApi };
+		expect((await processDiscordCommentBatch(db, duplicateEnv, allowOutbound)).outcomes).toContain("uncertain");
+		const duplicateId = (await db.prepare("SELECT id FROM architecture_comments WHERE body=?").bind("A correlation duplicated across history pages remains uncertain").first<any>()).id;
+		await db.prepare("UPDATE discord_comment_outbox SET next_attempt_at=0 WHERE status='uncertain' AND comment_id=?").bind(duplicateId).run();
+		const duplicateScan = await processDiscordCommentBatch(db, duplicateEnv, allowOutbound, { maxItems: 1 });
+		expect(duplicateScan.outcomes).toContain("ambiguous"); expect(duplicatePosts).toBe(1);
+		expect(await db.prepare("SELECT status,last_error_code AS code FROM discord_comment_outbox WHERE comment_id=?").bind(duplicateId).first<any>()).toMatchObject({ status: "uncertain", code: "search_ambiguous" });
+		expect((await db.prepare("SELECT message_id AS messageId FROM discord_comment_sync WHERE comment_id=?").bind(duplicateId).first<any>()).messageId).toBeNull();
+		await db.prepare("UPDATE discord_comment_outbox SET status='delivered' WHERE comment_id=?").bind(duplicateId).run();
+		const noLongerAuthorized = await webRequest(`/api/architecture/decisions/${decisionId}/comments`, "POST", author.session, { body: "Must not publish after capability revocation" }, { ...runtimeEnv, M4_COMMENT_SYNC_ENABLED: "true", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum });
+		expect(noLongerAuthorized.status).toBe(201);
+		let unauthorizedPosts = 0;
+		const authorizationRevoked = await processDiscordCommentBatch(db, { M4_COMMENT_SYNC_ENABLED: "true", DISCORD_BOT_TOKEN: "synthetic-bot-token", DISCORD_APPLICATION_ID: "1578814293993066649", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum, discord_api: { async fetch() { unauthorizedPosts++; return Response.json({}); } } } as any, async () => { throw new Error("Forbidden: capability revoked"); });
+		expect(authorizationRevoked.reason).toBe("authorization_revoked"); expect(unauthorizedPosts).toBe(0);
+		const waitingHistory = await db.prepare("SELECT id FROM architecture_history WHERE entity_type='decision' AND entity_id=? ORDER BY revision DESC LIMIT 1").bind(notLinkedDecision.id).first<any>();
+		const waitingThread = testSnowflake();
+		await db.prepare(`INSERT INTO discord_entity_links(entity_type,entity_id,decision_id,destination_key,target_kind,guild_id,channel_id,thread_id,starter_message_id,source_history_id,processed_revision,created_at,updated_at)
+			VALUES('decision',?,?,'discussions','forum_thread',?,?,?,?,?,1,unixepoch(),unixepoch())`).bind(notLinkedDecision.id, notLinkedDecision.id, ids.guild, ids.forum, waitingThread, waitingThread, waitingHistory.id).run();
+		let waitingPosts = 0, waitingBody: any = null;
+		const waitingApi = { async fetch(request: Request) { if (request.method === "POST") { waitingPosts++; waitingBody = await request.json(); return Response.json({ id: testSnowflake(), channel_id: waitingThread, author: { id: "1578814293993066649", bot: true } }); } return Response.json({}); } };
+		const resumedWaiting = await processDiscordCommentBatch(db, { M4_COMMENT_SYNC_ENABLED: "true", DISCORD_BOT_TOKEN: "synthetic-bot-token", DISCORD_APPLICATION_ID: "1578814293993066649", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum, discord_api: waitingApi } as any, allowOutbound);
+		expect(resumedWaiting.outcomes).toContain("published"); expect(waitingPosts).toBe(1);
+		const editedBeforePublication = await webRequest(`/api/architecture/decisions/${notLinkedDecision.id}/comments`, "POST", author.session, { body: "Comment edited while publication awaited a topic" }, { ...runtimeEnv, M4_COMMENT_SYNC_ENABLED: "true", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum });
+		expect(editedBeforePublication.status).toBe(201);
+		const prepublication = await editedBeforePublication.json<any>();
+		await db.batch([
+			db.prepare("UPDATE discord_comment_sync SET thread_id=NULL,sync_state='awaiting_topic' WHERE comment_id=?").bind(prepublication.id),
+			db.prepare("UPDATE discord_comment_outbox SET thread_id=NULL,status='awaiting_topic' WHERE comment_id=?").bind(prepublication.id),
+		]);
+		const prepublicationEdit = await webRequest(`/api/architecture/decisions/${notLinkedDecision.id}/comments/${prepublication.id}`, "PATCH", author.session, { body: "Current body published after topic activation", expectedRevision: 1 }, { ...runtimeEnv, M4_COMMENT_SYNC_ENABLED: "true", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum });
+		expect(prepublicationEdit.status).toBe(200);
+		expect((await db.prepare("SELECT COUNT(*) AS count FROM discord_comment_lifecycle_outbox WHERE comment_id=?").bind(prepublication.id).first<any>()).count).toBe(0);
+		const activatedPrepublication = await processDiscordCommentBatch(db, { M4_COMMENT_SYNC_ENABLED: "true", DISCORD_BOT_TOKEN: "synthetic-bot-token", DISCORD_APPLICATION_ID: "1578814293993066649", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum, discord_api: waitingApi } as any, allowOutbound);
+		expect(activatedPrepublication.outcomes).toContain("topic_activated");
+		expect(activatedPrepublication.outcomes).toContain("published");
+		expect(waitingPosts).toBe(2);
+		expect(waitingBody.embeds[0].description).toBe("Current body published after topic activation");
+		expect(await db.prepare("SELECT revision,state FROM discord_comment_lifecycle WHERE comment_id=?").bind(prepublication.id).first<any>()).toMatchObject({revision:2,state:"synced"});
+		const budgetIds={guild:testSnowflake(),forum:ids.forum,thread:testSnowflake()},budgetDecision=await linkedPublicDiscussion(author,`M4 authorization budget ${crypto.randomUUID()}`,budgetIds);
+		const budgetComment = await webRequest(`/api/architecture/decisions/${budgetDecision}/comments`, "POST", author.session, { body: "GitHub authorization consumes the shared request budget" }, { ...runtimeEnv, M4_COMMENT_SYNC_ENABLED: "true", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum });
+		expect(budgetComment.status).toBe(201);
+		let budgetPosts=0;
+		const exhaustedAuthorizationBudget=await processDiscordCommentBatch(db,{M4_COMMENT_SYNC_ENABLED:"true",DISCORD_BOT_TOKEN:"synthetic-bot-token",DISCORD_APPLICATION_ID:"1578814293993066649",DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID:ids.forum,discord_api:{async fetch(){budgetPosts++;return Response.json({});}}} as any,async(_identity,_capability,_refresh,budget)=>{budget.used=budget.limit;},{maxRequests:8});
+		expect(exhaustedAuthorizationBudget).toMatchObject({reason:"request_budget",requests:8}); expect(budgetPosts).toBe(0);
+		await db.prepare("UPDATE architecture_decisions SET status='deferred' WHERE id=?").bind(decisionId).run();
+		const closed = { ...event, messageId: testSnowflake() };
+		expect(await (await signedCommentRequest(path, closed, secret)).json()).toMatchObject({ status: "ignored", outcome: "ignored_closed" });
+		await db.batch([
+			db.prepare("DELETE FROM discord_comment_event_receipts WHERE thread_id IN (?,?,?,?)").bind(ids.thread, privateTopic.thread, wrongTopic.threadId,budgetIds.thread),
+			db.prepare("DELETE FROM discord_comment_outbox WHERE decision_id IN (?,?,?,?)").bind(notLinkedDecision.id, decisionId, privateDecision.id,budgetDecision),
+			db.prepare("DELETE FROM discord_comment_sync WHERE decision_id IN (?,?,?,?)").bind(notLinkedDecision.id, decisionId, privateDecision.id,budgetDecision),
+			db.prepare("DELETE FROM discord_comment_topic_sync WHERE thread_id IN (?,?,?,?)").bind(ids.thread,privateTopic.thread,budgetIds.thread,waitingThread),
+			db.prepare("DELETE FROM discord_entity_links WHERE entity_id IN (?,?,?,?)").bind(notLinkedDecision.id, decisionId, privateDecision.id,budgetDecision),
+			db.prepare("DELETE FROM discord_event_outbox WHERE entity_id IN (?,?,?,?)").bind(notLinkedDecision.id, decisionId, privateDecision.id,budgetDecision),
+			db.prepare("DELETE FROM architecture_decisions WHERE id IN (?,?,?,?)").bind(notLinkedDecision.id, decisionId, privateDecision.id,budgetDecision),
+		]);
+	});
+
+	it("keeps comment deletion available after closure and preserves it across delivery races", async () => {
+		const author = await webMember(`m4-lifecycle-races-${crypto.randomUUID().slice(0, 8)}`), ids = { guild: testSnowflake(), forum: "1578496956666666666", thread: testSnowflake() };
+		const decisionId = await linkedPublicDiscussion(author, `M4 lifecycle publication race ${crypto.randomUUID()}`, ids), envForComments = { ...runtimeEnv, M4_COMMENT_SYNC_ENABLED: "true", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum };
+		const allowOutbound = async () => undefined;
+		const inFlight = await webRequest(`/api/architecture/decisions/${decisionId}/comments`, "POST", author.session, { body: "Delete while the initial Discord message is being created" }, envForComments);
+		expect(inFlight.status).toBe(201);
+		const inFlightId = (await inFlight.json<any>()).id, messageId = testSnowflake(); let initialPosts = 0, remoteDeletes = 0;
+		const publishingApi = { async fetch(request: Request) {
+			if (request.method === "POST") {
+				initialPosts++;
+				const deleted = await webRequest(`/api/architecture/decisions/${decisionId}/comments/${inFlightId}`, "DELETE", author.session, { expectedRevision: 1 }, envForComments);
+				expect(deleted.status, await deleted.clone().text()).toBe(200);
+				await db.prepare("UPDATE discord_comment_lifecycle_outbox SET updated_at=0 WHERE comment_id=?").bind(inFlightId).run();
+				return Response.json({ id: messageId, channel_id: ids.thread, author: { id: "1578814293993066649", bot: true } });
+			}
+			if (request.method === "DELETE") { remoteDeletes++; return new Response(null, { status: 204 }); }
+			return Response.json({});
+		} };
+		const publish = await processDiscordCommentBatch(db, { M4_COMMENT_SYNC_ENABLED: "true", DISCORD_BOT_TOKEN: "synthetic-bot-token", DISCORD_APPLICATION_ID: "1578814293993066649", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum, discord_api: publishingApi } as any, allowOutbound, { maxItems: 1 });
+		expect(publish.outcomes).toContain("published"); expect(initialPosts).toBe(1);
+		expect(await db.prepare("SELECT operation,status FROM discord_comment_lifecycle_outbox WHERE comment_id=?").bind(inFlightId).first<any>()).toMatchObject({ operation: "delete", status: "pending" });
+		const deleteDelivery = await processDiscordCommentLifecycleOne(db, { M4_COMMENT_SYNC_ENABLED: "true", DISCORD_BOT_TOKEN: "synthetic-bot-token", DISCORD_APPLICATION_ID: "1578814293993066649", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum, discord_api: publishingApi } as any, allowOutbound, 8);
+		expect(deleteDelivery.reason).toBe("deleted"); expect(remoteDeletes).toBe(1);
+		const waiting = await webRequest(`/api/architecture/decisions/${decisionId}/comments`, "POST", author.session, { body: "Delete before the initial Discord delivery starts" }, envForComments);
+		const waitingId = (await waiting.json<any>()).id;
+		await webRequest(`/api/architecture/decisions/${decisionId}/comments/${waitingId}`, "DELETE", author.session, { expectedRevision: 1 }, envForComments);
+		expect((await processDiscordCommentLifecycleOne(db, { M4_COMMENT_SYNC_ENABLED: "true", DISCORD_BOT_TOKEN: "synthetic-bot-token", DISCORD_APPLICATION_ID: "1578814293993066649", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum } as any, allowOutbound, 8)).reason).toBe("empty");
+		expect(await db.prepare("SELECT status FROM discord_comment_lifecycle_outbox WHERE comment_id=?").bind(waitingId).first<any>()).toMatchObject({ status: "pending" });
+		const blockedBeforePost = await processDiscordCommentBatch(db, { M4_COMMENT_SYNC_ENABLED: "true", DISCORD_BOT_TOKEN: "synthetic-bot-token", DISCORD_APPLICATION_ID: "1578814293993066649", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum } as any, allowOutbound, { maxItems: 1 });
+		expect(blockedBeforePost.outcomes).toContain("blocked");
+
+		const editRace = await webRequest(`/api/architecture/decisions/${decisionId}/comments`, "POST", author.session, { body: "Initial content before in-flight edit" }, envForComments);
+		expect(editRace.status).toBe(201);
+		const editRaceId = (await editRace.json<any>()).id, editRaceMessageId = testSnowflake(); let siteEditedBody = "";
+		const editRaceApi = { async fetch(request: Request) {
+			if (request.method === "POST") return Response.json({ id: editRaceMessageId, channel_id: ids.thread, author: { id: "1578814293993066649", bot: true } });
+			if (request.method === "PATCH") { siteEditedBody = (await request.json<any>()).embeds[0].description; return Response.json({ id: editRaceMessageId, channel_id: ids.thread, author: { id: "1578814293993066649", bot: true } }); }
+			return Response.json({});
+		} };
+		let racedEdit = false;
+		const editAuthorization = async () => {
+			if (racedEdit) return;
+			racedEdit = true;
+			const edited = await webRequest(`/api/architecture/decisions/${decisionId}/comments/${editRaceId}`, "PATCH", author.session, { body: "Canonical content edited during publication", expectedRevision: 1 }, envForComments);
+			expect(edited.status, await edited.clone().text()).toBe(200);
+		};
+		expect((await processDiscordCommentBatch(db, { M4_COMMENT_SYNC_ENABLED: "true", DISCORD_BOT_TOKEN: "synthetic-bot-token", DISCORD_APPLICATION_ID: "1578814293993066649", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum, discord_api: editRaceApi } as any, editAuthorization, { maxItems: 1 })).outcomes).toContain("published");
+		const editRaceLifecycle = await processDiscordCommentLifecycleOne(db, { M4_COMMENT_SYNC_ENABLED: "true", DISCORD_BOT_TOKEN: "synthetic-bot-token", DISCORD_APPLICATION_ID: "1578814293993066649", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum, discord_api: editRaceApi } as any, allowOutbound, 8);
+		expect(editRaceLifecycle.reason).toBe("edited"); expect(siteEditedBody).toBe("Canonical content edited during publication");
+
+		const serializedEdit = await webRequest(`/api/architecture/decisions/${decisionId}/comments`, "POST", author.session, { body: "Initial serialized edit body" }, envForComments);
+		const serializedId = (await serializedEdit.json<any>()).id, serializedMessageId = testSnowflake();
+		await db.batch([
+			db.prepare("UPDATE discord_comment_sync SET message_id=?,sync_state='synced' WHERE comment_id=?").bind(serializedMessageId,serializedId),
+			db.prepare("UPDATE discord_comment_outbox SET status='delivered' WHERE comment_id=?").bind(serializedId),
+		]);
+		await webRequest(`/api/architecture/decisions/${decisionId}/comments/${serializedId}`, "PATCH", author.session, { body: "Revision two in flight", expectedRevision: 1 }, envForComments);
+		let serializedWrites: string[] = [], coalesced = false;
+		const serializedApi = { async fetch(request: Request) {
+			const postedBody = (await request.json<any>()).embeds[0].description as string;
+			serializedWrites.push(postedBody);
+			if (!coalesced) {
+				coalesced = true;
+				const changed = await webRequest(`/api/architecture/decisions/${decisionId}/comments/${serializedId}`, "PATCH", author.session, { body: "Revision three after in-flight request", expectedRevision: 2 }, envForComments);
+				expect(changed.status, await changed.clone().text()).toBe(200);
+			}
+			return Response.json({ id: serializedMessageId, channel_id: ids.thread, author: { id: "1578814293993066649", bot: true } });
+		} };
+		const serializedEnv = { M4_COMMENT_SYNC_ENABLED: "true", DISCORD_BOT_TOKEN: "synthetic-bot-token", DISCORD_APPLICATION_ID: "1578814293993066649", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum, discord_api: serializedApi } as any;
+		expect((await processDiscordCommentLifecycleOne(db, serializedEnv, allowOutbound, 8)).reason).toBe("edited");
+		expect(await db.prepare("SELECT operation,revision,status,lease_token AS leaseToken FROM discord_comment_lifecycle_outbox WHERE comment_id=?").bind(serializedId).first<any>()).toMatchObject({ operation: "edit", revision: 3, status: "pending", leaseToken: null });
+		expect((await processDiscordCommentLifecycleOne(db, serializedEnv, allowOutbound, 8)).reason).toBe("edited");
+		expect(serializedWrites).toEqual(["Revision two in flight", "Revision three after in-flight request"]);
+
+		const uncertainCreate = await webRequest(`/api/architecture/decisions/${decisionId}/comments`, "POST", author.session, { body: "Delete after Discord accepts a POST whose response is lost" }, envForComments);
+		expect(uncertainCreate.status).toBe(201);
+		const uncertainId = (await uncertainCreate.json<any>()).id, uncertainMessageId = testSnowflake(); let uncertainBody: any, uncertainDeletes = 0;
+		const uncertainApi = { async fetch(request: Request) {
+			const url = new URL(request.url);
+			if (request.method === "POST") {
+				uncertainBody = await request.json();
+				const deleted = await webRequest(`/api/architecture/decisions/${decisionId}/comments/${uncertainId}`, "DELETE", author.session, { expectedRevision: 1 }, envForComments);
+				expect(deleted.status).toBe(200);
+				await db.prepare("UPDATE discord_comment_lifecycle_outbox SET updated_at=0 WHERE comment_id=?").bind(uncertainId).run();
+				throw new Error("synthetic response lost after Discord accepted the POST");
+			}
+			if (url.pathname === `/api/v10/channels/${ids.thread}`) return Response.json({ id: ids.thread, guild_id: ids.guild, parent_id: ids.forum, type: 11 });
+			if (url.pathname === `/api/v10/channels/${ids.thread}/messages` && url.searchParams.get("limit") === "100") return Response.json([{ id: uncertainMessageId, channel_id: ids.thread, author: { id: "1578814293993066649", bot: true }, embeds: uncertainBody.embeds }]);
+			if (request.method === "DELETE") { uncertainDeletes++; return new Response(null, { status: 204 }); }
+			return Response.json({});
+		} };
+		const uncertainEnv = { M4_COMMENT_SYNC_ENABLED: "true", DISCORD_BOT_TOKEN: "synthetic-bot-token", DISCORD_APPLICATION_ID: "1578814293993066649", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum, discord_api: uncertainApi } as any;
+		expect((await processDiscordCommentBatch(db, uncertainEnv, allowOutbound, { maxItems: 1 })).outcomes).toContain("uncertain");
+		expect(await db.prepare("SELECT status FROM discord_comment_lifecycle_outbox WHERE comment_id=?").bind(uncertainId).first<any>()).toMatchObject({ status: "pending" });
+		await db.prepare("UPDATE discord_comment_outbox SET next_attempt_at=0 WHERE comment_id=?").bind(uncertainId).run();
+		expect((await processDiscordCommentBatch(db, uncertainEnv, allowOutbound, { maxItems: 1 })).outcomes).toContain("reconciled");
+		expect((await db.prepare("SELECT message_id AS messageId FROM discord_comment_sync WHERE comment_id=?").bind(uncertainId).first<any>()).messageId).toBe(uncertainMessageId);
+		expect((await processDiscordCommentLifecycleOne(db, uncertainEnv, allowOutbound, 8)).reason).toBe("deleted");
+		expect(uncertainDeletes).toBe(1);
+
+		const closeIds = { ...ids, guild: testSnowflake(), thread: testSnowflake() }, closeDecisionId = await linkedPublicDiscussion(author, `M4 closed decision deletion ${crypto.randomUUID()}`, closeIds), closedComment = await webRequest(`/api/architecture/decisions/${closeDecisionId}/comments`, "POST", author.session, { body: "Still removable after the discussion closes" }, envForComments);
+		expect(closedComment.status).toBe(201);
+		const closedCommentId = (await closedComment.json<any>()).id;
+		await db.prepare("UPDATE architecture_decisions SET status='deferred' WHERE id=?").bind(closeDecisionId).run();
+		const closedDelete = await webRequest(`/api/architecture/decisions/${closeDecisionId}/comments/${closedCommentId}`, "DELETE", author.session, { expectedRevision: 1 }, envForComments);
+		expect(closedDelete.status, await closedDelete.clone().text()).toBe(200);
+
+		const raceIds = { ...ids, guild: testSnowflake(), thread: testSnowflake() }, raceDecisionId = await linkedPublicDiscussion(author, `M4 lifecycle claim race ${crypto.randomUUID()}`, raceIds), raceComment = await webRequest(`/api/architecture/decisions/${raceDecisionId}/comments`, "POST", author.session, { body: "Edit selected while another request deletes" }, envForComments);
+		expect(raceComment.status).toBe(201);
+		const raceCommentId = (await raceComment.json<any>()).id, raceMessageId = testSnowflake();
+		await db.batch([
+			db.prepare("UPDATE discord_comment_sync SET message_id=?,sync_state='synced' WHERE comment_id=?").bind(raceMessageId,raceCommentId),
+			db.prepare("UPDATE discord_comment_outbox SET status='delivered' WHERE comment_id=?").bind(raceCommentId),
+		]);
+		const raceEdit = await webRequest(`/api/architecture/decisions/${raceDecisionId}/comments/${raceCommentId}`, "PATCH", author.session, { body: "The selected edit", expectedRevision: 1 }, envForComments);
+		expect(raceEdit.status).toBe(200);
+		await db.prepare("UPDATE discord_comment_lifecycle_outbox SET updated_at=0 WHERE comment_id=?").bind(raceCommentId).run();
+		let staleWrites = 0;
+		const racingAuthorization = async () => {
+			const deletion = await webRequest(`/api/architecture/decisions/${raceDecisionId}/comments/${raceCommentId}`, "DELETE", author.session, { expectedRevision: 2 }, envForComments);
+			expect(deletion.status, await deletion.clone().text()).toBe(200);
+		};
+		const race = await processDiscordCommentLifecycleOne(db, { M4_COMMENT_SYNC_ENABLED: "true", DISCORD_BOT_TOKEN: "synthetic-bot-token", DISCORD_APPLICATION_ID: "1578814293993066649", DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: ids.forum, discord_api: { async fetch() { staleWrites++; return Response.json({}); } } } as any, racingAuthorization, 8);
+		expect(race.reason).toBe("claim_race"); expect(staleWrites).toBe(0);
+		expect(await db.prepare("SELECT operation,revision,status FROM discord_comment_lifecycle_outbox WHERE comment_id=?").bind(raceCommentId).first<any>()).toMatchObject({ operation: "delete", revision: 3, status: "pending" });
+
+		const staleIds = { ...ids, guild: testSnowflake(), thread: testSnowflake() }, staleDecisionId = await linkedPublicDiscussion(author, `M4 stale comment revision ${crypto.randomUUID()}`, staleIds), staleComment = await webRequest(`/api/architecture/decisions/${staleDecisionId}/comments`, "POST", author.session, { body: "Original canonical body" }, envForComments);
+		expect(staleComment.status).toBe(201);
+		const staleCommentId = (await staleComment.json<any>()).id;
+		let injected = false;
+		const racingDb = new Proxy(db, { get(target, property) {
+			if (property === "batch") return async (statements: D1PreparedStatement[]) => {
+				if (!injected) { injected = true; await db.prepare("INSERT INTO discord_comment_lifecycle(comment_id,revision,state,updated_at) VALUES(?,2,'synced',unixepoch())").bind(staleCommentId).run(); }
+				return target.batch(statements);
+			};
+			const value = Reflect.get(target, property);
+			return typeof value === "function" ? value.bind(target) : value;
+		} });
+		const staleWrite = await webRequest(`/api/architecture/decisions/${staleDecisionId}/comments/${staleCommentId}`, "PATCH", author.session, { body: "Must not overwrite a concurrent revision", expectedRevision: 1 }, { ...envForComments, rustkore_db: racingDb });
+		expect(staleWrite.status).toBe(409);
+		expect(await db.prepare("SELECT body FROM architecture_comments WHERE id=?").bind(staleCommentId).first<any>()).toMatchObject({ body: "Original canonical body" });
+		expect(await db.prepare("SELECT COUNT(*) AS count FROM architecture_comment_history WHERE comment_id=?").bind(staleCommentId).first<any>()).toMatchObject({ count: 0 });
+
+		await db.batch([
+			db.prepare("DELETE FROM discord_entity_links WHERE entity_id IN (?,?,?,?)").bind(decisionId,closeDecisionId,raceDecisionId,staleDecisionId),
+			db.prepare("DELETE FROM discord_comment_topic_sync WHERE thread_id IN (?,?,?,?)").bind(ids.thread,closeIds.thread,raceIds.thread,staleIds.thread),
+			db.prepare("DELETE FROM discord_event_outbox WHERE entity_id IN (?,?,?,?)").bind(decisionId,closeDecisionId,raceDecisionId,staleDecisionId),
+			db.prepare("DELETE FROM architecture_history WHERE entity_id IN (?,?,?,?) AND entity_type='decision'").bind(decisionId,closeDecisionId,raceDecisionId,staleDecisionId),
+			db.prepare("DELETE FROM architecture_decisions WHERE id IN (?,?,?,?)").bind(decisionId,closeDecisionId,raceDecisionId,staleDecisionId),
+		]);
+	});
+
+	it("rolls back decision creation and history if the session expires inside the batch", async () => {
+		const author=await webMember("architecture-create-session-expiry");
+		for(const visibility of ["private","public"] as const){
+			const session=await createWebSession(author.collaboratorId),title=`Session expires during ${visibility} decision ${crypto.randomUUID()}`;
+			const triggerName=`expire_${visibility}_decision_session`;
+			await db.prepare(`CREATE TRIGGER ${triggerName} AFTER INSERT ON architecture_decisions WHEN NEW.title='${title.replaceAll("'","''")}' BEGIN UPDATE web_sessions SET expires_at=0 WHERE collaborator_id='${author.collaboratorId}'; END`).run();
+			let failed:Response;
+			try { failed=await webRequest("/api/architecture/decisions","POST",session,{title,problem:"The session expires before history insertion",visibility,alternatives:[{title:"Option"}]},{...runtimeEnv,DISCORD_EVENT_DELIVERY_ENABLED:"true"}); }
+			finally { await db.prepare(`DROP TRIGGER ${triggerName}`).run(); }
+			expect(failed!.status).toBe(409);
+			expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_decisions WHERE title=?").bind(title).first<any>()).count)).toBe(0);
+			expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_history WHERE json_extract(snapshot_json,'$.title')=?").bind(title).first<any>()).count)).toBe(0);
+		}
+	});
+
+	it("serves the selected C4 baseline from D1 with the original public decision identifiers", async () => {
+		const model = await responseJson<any>(await request("/api/architecture/model", "GET"));
+		const decisions = await responseJson<any>(await request("/api/architecture/decisions", "GET"));
+		expect(model.elements).toHaveLength(20); expect(model.relationships).toHaveLength(30);
+		for (const element of model.elements) for (const field of ["name", "description", "responsibilities", "excludes", "contracts"]) expectSourceMatchedPublicTranslation("element", element.id, field, element[field]);
+		for (const relationship of model.relationships) for (const field of ["label", "meaning"]) expectSourceMatchedPublicTranslation("relationship", relationship.id, field, relationship[field]);
+		for (const decision of decisions.decisions) {
+			for (const field of ["title", "question", "motivation", "recommendation", "conclusion", "evidence"]) expectSourceMatchedPublicTranslation("decision", decision.id, field, decision[field]);
+			for (const alternative of decision.alternatives || []) for (const field of ["name", "advantages", "disadvantages", "tradeoffs"]) expectSourceMatchedPublicTranslation("alternative", alternative.id, field, alternative[field]);
+		}
+		expect(model.elements.find((element: any) => element.id === "cli-container")).toMatchObject({ name: "RustKore Headless Application", type: "container", definitionState: "proposed", implementationState: "not implemented" });
+		expect(model.elements.find((element: any) => element.id === "cli-presentation")).toMatchObject({ name: "CLI / Presentation", parentId: "cli-container", level: "C3" });
+		expect(model.elements.find((element: any) => element.id === "transport-protocol")).toMatchObject({ name: "Transport", parentId: "cli-container" });
+		expect(model.elements.find((element: any) => element.id === "protocol")).toMatchObject({ name: "Protocol", parentId: "cli-container", definitionState: "proposed", implementationState: "not implemented" });
+		expect(model.elements.some((element: any) => ["runtime-container", "resource-store", "observability-output"].includes(element.id))).toBe(false);
+		const communicationOrder = model.elements.filter((element: any) => ["session-gateway", "transport-protocol", "protocol", "world-state"].includes(element.id)).sort((a: any, b: any) => a.displayOrder - b.displayOrder).map((element: any) => element.id);
+		expect(communicationOrder).toEqual(["session-gateway", "transport-protocol", "protocol", "world-state"]);
+		expect(model.elements.filter((element: any) => element.level === "C3")).toHaveLength(15);
+		expect(model.relationships.find((relationship: any) => relationship.id === "runtime-transport")).toMatchObject({ fromId: "session-runtime", toId: "transport-protocol", kind: "contract" });
+		expect(model.relationships.find((relationship: any) => relationship.id === "runtime-protocol")).toMatchObject({ fromId: "session-runtime", toId: "protocol", kind: "contract" });
+		expect(model.relationships.find((relationship: any) => relationship.id === "transport-state")).toMatchObject({ fromId: "protocol", toId: "world-state", kind: "operational" });
+		expect(model.relationships.find((relationship: any) => relationship.id === "transport-protocol-inbound")).toMatchObject({ fromId: "transport-protocol", toId: "protocol" });
+		expect(model.relationships.find((relationship: any) => relationship.id === "protocol-transport-outbound")).toMatchObject({ fromId: "protocol", toId: "transport-protocol" });
+		expect(model.relationships.find((relationship: any) => relationship.id === "navigation-execution")).toMatchObject({ fromId: "scheduler", toId: "navigation" });
+		expect(model.relationships.find((relationship: any) => relationship.id === "navigation-progress")).toMatchObject({ fromId: "navigation", toId: "scheduler" });
+		for (const relationship of model.relationships) { expect(model.elements.some((element: any) => element.id === relationship.fromId)).toBe(true); expect(model.elements.some((element: any) => element.id === relationship.toId)).toBe(true); }
+		expect(decisions.decisions.map((decision: any) => decision.id)).toEqual(["D04","D06","D07","D14","D49","D50","D51","D52","D53","D54","D55","D56"]);
+		expect(decisions.decisions.find((decision: any) => decision.id === "D04").alternatives.map((alternative: any) => alternative.name)).toEqual(["Fixed tick","Pure events","Hybrid"]);
+	});
+
+	it("creates and preserves private proposals without exposing their content or links", async () => {
+		const requestWithDiscord=(path:string,method:string,session:any,body?:unknown)=>webRequest(path,method,session,body,{...runtimeEnv,DISCORD_EVENT_DELIVERY_ENABLED:"true"});
+		const author = await webMember("architecture-private-author"), reviewer = await webMember("architecture-private-reviewer", "Maintainers"), other = await webMember("architecture-private-other");
+		const marker = "synthetic-private-proposal-sentinel-7f4c";
+		const publicBefore = await responseJson<any>(await request("/api/architecture/decisions", "GET"));
+		expect(publicBefore.decisions).toHaveLength(12);
+		const firstBody = { title: `Synthetic proposal ${marker}`, class: "C", problem: `Synthetic question ${marker}`, motivation: "Synthetic test content", recommendation: `Synthetic recommendation ${marker}`, evidence: [`Synthetic evidence ${marker}`], visibility: "private", elementIds: ["protocol"], alternatives: [{ title: "Synthetic alternative", advantages: ["Synthetic advantage"], disadvantages: ["Synthetic disadvantage"], tradeoffs: ["Synthetic trade-off"] }] };
+		const noSession = await request("/api/architecture/decisions", "POST", undefined, firstBody); expect(noSession.status).toBe(403);
+		const invalidVisibility = await requestWithDiscord("/api/architecture/decisions", "POST", author.session, { title: "Invalid visibility", problem: "Must not become public", visibility: "secret" }); expect(invalidVisibility.status).toBe(400);
+		const firstResponse = await requestWithDiscord("/api/architecture/decisions", "POST", author.session, firstBody); expect(firstResponse.status).toBe(201);
+		const first = await responseJson<any>(firstResponse);
+		expect(await db.prepare("SELECT id FROM discord_event_outbox WHERE entity_id=?").bind(first.id).first<any>()).toBeNull();
+		const secondResponse = await requestWithDiscord("/api/architecture/decisions", "POST", author.session, { title: "Second synthetic private proposal", problem: "Synthetic linked question" }); expect(secondResponse.status).toBe(201);
+		const second = await responseJson<any>(secondResponse);
+		await db.prepare("INSERT INTO architecture_decision_links(decision_id,related_decision_id,relation) VALUES(?,?,'related')").bind(first.id, second.id).run();
+		const detailBefore = await responseJson<any>(await requestWithDiscord(`/api/architecture/decisions/${first.id}`, "GET", author.session));
+		expect(detailBefore.decision.visibility).toBe("private"); expect(detailBefore.decision.status).toBe("draft");
+		expect(detailBefore.decision.elementIds).toContain("protocol"); expect(detailBefore.decision.related.map((link: any) => link.id)).toContain(second.id);
+		expect(detailBefore.decision.evidence).toContain(`Synthetic evidence ${marker}`);
+		const privateComment = `Synthetic private comment ${marker}`;
+		expect((await requestWithDiscord(`/api/architecture/decisions/${first.id}/comments`, "POST", author.session, { body: privateComment })).status).toBe(201);
+		const reviewerView = await responseJson<any>(await requestWithDiscord(`/api/architecture/decisions/${first.id}`, "GET", reviewer.session));
+		expect(reviewerView.decision.comments.map((comment: any) => comment.body)).toContain(privateComment);
+		const privateHistory = await responseJson<any>(await requestWithDiscord(`/api/architecture/decisions/${first.id}/history`, "GET", author.session));
+		expect(JSON.stringify(privateHistory)).toContain(marker);
+		expect((await requestWithDiscord(`/api/architecture/decisions/${first.id}`, "GET", other.session)).status).toBe(404);
+		const publicList = await responseJson<any>(await request("/api/architecture/decisions", "GET"));
+		const publicModel = await responseJson<any>(await request("/api/architecture/model", "GET"));
+		expect(publicList.decisions).toHaveLength(12); expect(JSON.stringify(publicList)).not.toContain(marker); expect(JSON.stringify(publicList)).not.toContain(first.id); expect(JSON.stringify(publicList)).not.toContain(second.id);
+		expect(JSON.stringify(publicModel)).not.toContain(marker); expect(JSON.stringify(publicModel)).not.toContain(first.id); expect(JSON.stringify(publicModel)).not.toContain(second.id);
+		expect((await request(`/api/architecture/decisions/${first.id}`, "GET")).status).toBe(404);
+		expect((await request(`/api/architecture/decisions/${first.id}/history`, "GET")).status).toBe(404);
+
+		const redacted = await requestWithDiscord(`/api/architecture/decisions/${first.id}`, "PATCH", author.session, { expectedRevision: reviewerView.decision.revision, title: "Synthetic proposal after review", problem: "Synthetic question without private marker", recommendation: "Synthetic recommendation without private marker", evidence: ["Synthetic evidence without private marker"] }); expect(redacted.status).toBe(200);
+		const beforePublish = await responseJson<any>(await requestWithDiscord(`/api/architecture/decisions/${first.id}`, "GET", author.session));
+		const published = await requestWithDiscord(`/api/architecture/decisions/${first.id}`, "PATCH", author.session, { expectedRevision: beforePublish.decision.revision, status: "discussion" }); expect(published.status).toBe(200);
+		const publishEvent=await db.prepare("SELECT source_history_id AS sourceHistoryId,notification_required AS notificationRequired FROM discord_event_outbox WHERE entity_id=?").bind(first.id).first<any>();expect(publishEvent).toMatchObject({notificationRequired:0});expect(publishEvent.sourceHistoryId).toBeTruthy();
+		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM discord_event_outbox WHERE entity_id=?").bind(first.id).first<any>()).count)).toBe(1);
+		const publicDetail = await responseJson<any>(await request(`/api/architecture/decisions/${first.id}`, "GET"));
+		expect(publicDetail.decision.visibility).toBe("public"); expect(publicDetail.decision.status).toBe("discussion");
+		expect(publicDetail.decision.related).toEqual([]); expect(publicDetail.decision.comments).toEqual([]);
+		expect(JSON.stringify(publicDetail)).not.toContain(privateComment); expect(JSON.stringify(publicDetail)).not.toContain(marker);
+		const publicHistory = await responseJson<any>(await request(`/api/architecture/decisions/${first.id}/history`, "GET"));
+		expect(JSON.stringify(publicHistory)).not.toContain(marker); expect(publicHistory.history.map((event: any) => event.operation)).toEqual(["published"]);
+		const authorHistoryAfterPublish = await responseJson<any>(await requestWithDiscord(`/api/architecture/decisions/${first.id}/history`, "GET", author.session));
+		const reviewerHistoryAfterPublish = await responseJson<any>(await requestWithDiscord(`/api/architecture/decisions/${first.id}/history`, "GET", reviewer.session));
+		expect(JSON.stringify(authorHistoryAfterPublish)).toContain(marker); expect(JSON.stringify(reviewerHistoryAfterPublish)).toContain(marker);
+		const unauthorizedEdit = await requestWithDiscord(`/api/architecture/decisions/${first.id}`, "PATCH", other.session, { expectedRevision: publicDetail.decision.revision, title: "Unauthorized replacement" });
+		expect(unauthorizedEdit.status).toBe(403);
+		const publicAfter = await responseJson<any>(await request("/api/architecture/decisions", "GET"));
+		const publicModelAfter = await responseJson<any>(await request("/api/architecture/model", "GET"));
+		expect(JSON.stringify(publicAfter)).not.toContain(marker); expect(JSON.stringify(publicModelAfter)).not.toContain(marker); expect(publicAfter.decisions).toHaveLength(13); expect(publicAfter.decisions.find((decision: any) => decision.id === first.id).commentCount).toBe(0);
+		expect(publicAfter.decisions.some((decision: any) => decision.id === second.id)).toBe(false);
+		const stillPrivate = await responseJson<any>(await requestWithDiscord(`/api/architecture/decisions/${second.id}`, "GET", author.session));
+		expect(stillPrivate.decision.visibility).toBe("private"); expect(stillPrivate.decision.status).toBe("draft");
+	});
+
+	it("does not leave history behind when proposal creation is rejected", async () => {
+		const author = await webMember("architecture-rejected-create-author");
+		await db.prepare("CREATE TABLE architecture_rejected_create_capture(id TEXT PRIMARY KEY)").run();
+		await db.prepare("CREATE TRIGGER reject_synthetic_architecture_creation BEFORE INSERT ON architecture_decisions WHEN NEW.title='Synthetic rejected creation' BEGIN INSERT INTO architecture_rejected_create_capture(id) VALUES(NEW.id); SELECT RAISE(IGNORE); END").run();
+		const rejected = await webRequest("/api/architecture/decisions", "POST", author.session, { title: "Synthetic rejected creation", problem: "Rejected before decision insertion", alternatives: [{ title: "Must not leave history" }] });
+		await db.prepare("DROP TRIGGER reject_synthetic_architecture_creation").run();
+		const attempted = await db.prepare("SELECT id FROM architecture_rejected_create_capture").first<any>();
+		expect(rejected.status).toBe(409);
+		expect(attempted?.id).toMatch(/^decision-/);
+		expect(await db.prepare("SELECT id FROM architecture_decisions WHERE id=?").bind(attempted.id).first<any>()).toBeNull();
+		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_history WHERE entity_type='decision' AND entity_id=?").bind(attempted.id).first<any>()).count)).toBe(0);
+		await db.prepare("DROP TABLE architecture_rejected_create_capture").run();
+	});
+
+	it("rechecks the active session at the comment write", async () => {
+		const author = await webMember("architecture-comment-expiry-author");
+		const created = await responseJson<any>(await webRequest("/api/architecture/decisions", "POST", author.session, { title: "Synthetic comment expiry", problem: "Check the session at insert time", visibility: "public" }));
+		const session = await db.prepare("SELECT session_hash AS sessionHash FROM web_sessions WHERE collaborator_id=? ORDER BY created_at DESC LIMIT 1").bind(author.collaboratorId).first<any>();
+		const expiringEnv = { ...runtimeEnv, rustkore_db: expireSessionAtCommentWrite(db, session.sessionHash) };
+		const rejected = await webRequest(`/api/architecture/decisions/${created.id}/comments`, "POST", author.session, { body: "This comment must not be written." }, expiringEnv);
+		expect(rejected.status).toBe(409);
+		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_comments WHERE decision_id=?").bind(created.id).first<any>()).count)).toBe(0);
+		expect(Number((await db.prepare("SELECT expires_at FROM web_sessions WHERE session_hash=?").bind(session.sessionHash).first<any>()).expires_at)).toBe(0);
+	});
+
+	it("returns conflicts when decision edits or review outcomes do not mutate or record history", async () => {
+		const author = await webMember("architecture-noop-author"), reviewer = await webMember("architecture-noop-reviewer", "Maintainers");
+		const created = await responseJson<any>(await webRequest("/api/architecture/decisions", "POST", author.session, { title: "Synthetic ignored mutation", problem: "A no-op must not look successful", visibility: "public", alternatives: [{ title: "Synthetic option" }] }));
+		const path = `/api/architecture/decisions/${created.id}`;
+		const initial = await responseJson<any>(await webRequest(path, "GET", author.session));
+		const historyCount = async () => Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_history WHERE entity_type='decision' AND entity_id=?").bind(created.id).first<any>()).count);
+		const initialHistory = await historyCount();
+		const escapedId = created.id.replaceAll("'", "''");
+		await db.prepare(`CREATE TRIGGER ignore_synthetic_architecture_edit BEFORE UPDATE ON architecture_decisions WHEN OLD.id='${escapedId}' AND NEW.title='Synthetic ignored edit' BEGIN SELECT RAISE(IGNORE); END`).run();
+		const edit = await webRequest(path, "PATCH", author.session, { expectedRevision: initial.decision.revision, title: "Synthetic ignored edit" });
+		await db.prepare("DROP TRIGGER ignore_synthetic_architecture_edit").run();
+		expect(edit.status).toBe(409);
+		const afterEdit = await responseJson<any>(await webRequest(path, "GET", author.session));
+		expect(afterEdit.decision.title).toBe(initial.decision.title);
+		expect(afterEdit.decision.revision).toBe(initial.decision.revision);
+		expect(await historyCount()).toBe(initialHistory);
+
+		await db.prepare(`CREATE TRIGGER ignore_synthetic_architecture_resolution BEFORE UPDATE ON architecture_decisions WHEN OLD.id='${escapedId}' AND NEW.status='deferred' BEGIN SELECT RAISE(IGNORE); END`).run();
+		const resolution = await webRequest(path + "/resolve", "POST", reviewer.session, { expectedRevision: initial.decision.revision, status: "deferred", conclusion: "Synthetic deferred outcome." });
+		await db.prepare("DROP TRIGGER ignore_synthetic_architecture_resolution").run();
+		expect(resolution.status).toBe(409);
+		const afterResolution = await responseJson<any>(await webRequest(path, "GET", author.session));
+		expect(afterResolution.decision.workflowStatus).toBe("discussion");
+		expect(afterResolution.decision.revision).toBe(initial.decision.revision);
+		expect(await historyCount()).toBe(initialHistory);
+	});
+
+	it("rolls back an alternative and its revision when authorization expires inside the atomic write", async () => {
+		const author = await webMember("architecture-alternative-expiry");
+		const created = await responseJson<any>(await webRequest("/api/architecture/decisions", "POST", author.session, { title: "Synthetic expiring proposal", problem: "Keep alternative writes atomic", visibility: "public", alternatives: [{ title: "Existing option" }] }));
+		const path = "/api/architecture/decisions/" + created.id;
+		const decision = await responseJson<any>(await webRequest(path, "GET", author.session));
+		const session = await db.prepare("SELECT session_hash AS sessionHash FROM web_sessions WHERE collaborator_id=? ORDER BY created_at DESC LIMIT 1").bind(author.collaboratorId).first<any>();
+		const countBefore = Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_alternatives WHERE decision_id=?").bind(created.id).first<any>()).count);
+		const historyBefore = Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_history WHERE entity_type='decision' AND entity_id=?").bind(created.id).first<any>()).count);
+		const triggerSql = "CREATE TRIGGER expire_architecture_alternative_session AFTER UPDATE OF revision ON architecture_decisions WHEN OLD.id='" + created.id + "' BEGIN UPDATE web_sessions SET expires_at=0 WHERE session_hash='" + session.sessionHash + "'; END";
+		await db.prepare(triggerSql).run();
+		const failed = await webRequest(path + "/alternatives", "POST", author.session, { expectedRevision: decision.decision.revision, title: "Must roll back" });
+		await db.prepare("DROP TRIGGER expire_architecture_alternative_session").run();
+		expect(failed.status).toBe(409);
+		const after = await responseJson<any>(await webRequest(path, "GET", author.session));
+		expect(after.decision.revision).toBe(decision.decision.revision);
+		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_alternatives WHERE decision_id=?").bind(created.id).first<any>()).count)).toBe(countBefore);
+		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_history WHERE entity_type='decision' AND entity_id=?").bind(created.id).first<any>()).count)).toBe(historyBefore);
+	});
+
+	it("discusses, approves a frozen change, applies it once, and creates an existing-catalog task atomically", async () => {
+		const requestWithDiscord=(path:string,method:string,session:any,body?:unknown)=>webRequest(path,method,session,body,{...runtimeEnv,DISCORD_EVENT_DELIVERY_ENABLED:"true"});
+		const contributor=await webMember("architecture-proposer"),discussant=await webMember("architecture-discussant"),maintainer=await webMember("architecture-reviewer","Maintainers");
+		const created=await responseJson<any>(await requestWithDiscord("/api/architecture/decisions","POST",contributor.session,{title:"Scheduler evaluation fixture",problem:"Choose an evaluation model",motivation:"Synthetic local validation",alternatives:[{title:"Hybrid",advantages:["Bounded work"],disadvantages:["More policy"],tradeoffs:["Timers plus events"]}],elementIds:["scheduler"]}));
+		expect(await db.prepare("SELECT id FROM discord_event_outbox WHERE entity_id=?").bind(created.id).first<any>()).toBeNull();
+		const detailBefore=await responseJson<any>(await requestWithDiscord(`/api/architecture/decisions/${created.id}`,"GET",contributor.session));
+		await requestWithDiscord(`/api/architecture/decisions/${created.id}/comments`,"POST",contributor.session,{body:"We need burst and idle measurements."});
+		const publication=await requestWithDiscord(`/api/architecture/decisions/${created.id}`,"PATCH",contributor.session,{expectedRevision:detailBefore.decision.revision,status:"discussion"});expect(publication.status).toBe(200);
+		const initialEvent=await db.prepare("SELECT source_history_id AS sourceHistoryId,notification_required AS notificationRequired FROM discord_event_outbox WHERE entity_id=?").bind(created.id).first<any>();expect(initialEvent).toMatchObject({notificationRequired:0});expect(initialEvent.sourceHistoryId).toBeTruthy();
+		const beforeAlternative=await responseJson<any>(await requestWithDiscord(`/api/architecture/decisions/${created.id}`,"GET",contributor.session));
+		const historyBeforeAlternative=await db.prepare("SELECT COUNT(*) AS count FROM architecture_history WHERE entity_type='decision' AND entity_id=?").bind(created.id).first<any>();
+		const addAlternative=await requestWithDiscord(`/api/architecture/decisions/${created.id}/alternatives`,"POST",discussant.session,{expectedRevision:beforeAlternative.decision.revision,title:"Fixed tick",advantages:["Predictable cadence"]});
+		expect(addAlternative.status).toBe(201);
+		const addedAlternative=await responseJson<any>(addAlternative);
+		expect(addedAlternative.revision).toBe(beforeAlternative.decision.revision+1);
+		const afterAlternative=await responseJson<any>(await requestWithDiscord(`/api/architecture/decisions/${created.id}`,"GET",contributor.session));
+		expect(afterAlternative.decision.revision).toBe(addedAlternative.revision);
+		expect(afterAlternative.decision.alternatives.some((entry:any)=>entry.id===addedAlternative.id&&entry.name==="Fixed tick")).toBe(true);
+		const historyAfterAlternative=await db.prepare("SELECT COUNT(*) AS count,MAX(actor_id) AS actorId FROM architecture_history WHERE entity_type='decision' AND entity_id=? AND operation='alternative_added'").bind(created.id).first<any>();
+		expect(Number(historyAfterAlternative.count)).toBe(1);expect(historyAfterAlternative.actorId).toBe(discussant.collaboratorId);
+		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_history WHERE entity_type='decision' AND entity_id=?").bind(created.id).first<any>()).count)).toBe(Number(historyBeforeAlternative.count)+1);
+		const silentEvent=await db.prepare("SELECT notification_required AS notificationRequired FROM discord_event_outbox WHERE entity_id=? ORDER BY aggregate_revision DESC LIMIT 1").bind(created.id).first<any>();expect(silentEvent.notificationRequired).toBe(0);
+		const detail=await responseJson<any>(await requestWithDiscord(`/api/architecture/decisions/${created.id}`,"GET",maintainer.session));
+		const alternative=detail.decision.alternatives.find((entry:any)=>entry.name==="Hybrid");
+		const denied=await requestWithDiscord(`/api/architecture/decisions/${created.id}/approve`,"POST",contributor.session,{expectedRevision:detail.decision.revision,alternativeId:alternative.id,conclusion:"Not authorized",changes:{elements:[],relationships:[]}});expect(denied.status).toBe(403);
+		const approval=await requestWithDiscord(`/api/architecture/decisions/${created.id}/approve`,"POST",maintainer.session,{expectedRevision:detail.decision.revision,alternativeId:alternative.id,conclusion:"Select the hybrid approach for this synthetic test.",changes:{elements:[{op:"add",element:{id:"architecture-test-component",name:"Architecture test component",type:"component",parentId:"cli-container",description:"Synthetic local test component",responsibilities:["Exercise the architecture change flow."],boundaries:["Not production architecture."]}}],relationships:[{op:"add",relationship:{id:"architecture-test-relation",sourceId:"scheduler",targetId:"architecture-test-component",kind:"structural",purpose:"Coordinates test behavior",meaning:"The scheduler delegates bounded work."}}]}});expect(approval.status, await approval.clone().text()).toBe(200);
+		const approvalEvent=await db.prepare("SELECT notification_required AS notificationRequired FROM discord_event_outbox WHERE entity_id=? ORDER BY aggregate_revision DESC LIMIT 1").bind(created.id).first<any>();expect(approvalEvent.notificationRequired).toBe(1);
+		const approved=await responseJson<any>(await requestWithDiscord(`/api/architecture/decisions/${created.id}`,"GET",maintainer.session));expect(approved.decision.workflowStatus).toBe("approved");expect(approved.decision.frozen_snapshot_json).toContain("Select the hybrid approach");
+		const applied=await requestWithDiscord(`/api/architecture/decisions/${created.id}/apply`,"POST",maintainer.session,{expectedModelRevision:approved.decision.expectedModelRevision});expect(applied.status).toBe(200);
+		const appliedEvent=await db.prepare("SELECT source_history_id AS sourceHistoryId,notification_required AS notificationRequired FROM discord_event_outbox WHERE entity_id=? ORDER BY aggregate_revision DESC LIMIT 1").bind(created.id).first<any>();expect(appliedEvent.notificationRequired).toBe(1);expect((await db.prepare("SELECT entity_type,operation FROM architecture_history WHERE id=?").bind(appliedEvent.sourceHistoryId).first<any>())).toEqual({entity_type:"model",operation:"applied_decision"});
+		expect((await requestWithDiscord(`/api/architecture/decisions/${created.id}/apply`,"POST",maintainer.session,{expectedModelRevision:approved.decision.expectedModelRevision})).status).toBe(409);
+		const model=await responseJson<any>(await request("/api/architecture/model","GET"));expect(model.elements.some((entry:any)=>entry.id==="architecture-test-component")).toBe(true);expect(model.relationships.some((entry:any)=>entry.id==="architecture-test-relation")).toBe(true);
+		const task=await requestWithDiscord(`/api/architecture/decisions/${created.id}/task`,"POST",maintainer.session,{title:"Implement the tested scheduler choice",description:"Synthetic local task",acceptanceCriteria:"Reviewed evidence is linked"});expect(task.status).toBe(201);
+		expect((await requestWithDiscord(`/api/architecture/decisions/${created.id}/task`,"POST",maintainer.session,{title:"Duplicate",description:"Should not create",acceptanceCriteria:"No duplicate"})).status).toBe(409);
+		const history=await responseJson<any>(await requestWithDiscord(`/api/architecture/decisions/${created.id}/history`,"GET",maintainer.session));expect(history.history.some((event:any)=>event.operation==="approved")).toBe(true);
+	});
+
+	it("validates approved change sets and rolls back when an operation affects zero rows", async () => {
+		const contributor = await webMember("architecture-change-set-author"), maintainer = await webMember("architecture-change-set-reviewer", "Maintainers");
+		const approveChanges = async (title: string, changes: any, expectedStatus = 200) => {
+			const created = await responseJson<any>(await webRequest("/api/architecture/decisions", "POST", contributor.session, { title, problem: "Validate a synthetic approved change set", visibility: "public", alternatives: [{ title: "Validated option" }] }));
+			const path = "/api/architecture/decisions/" + created.id, detail = await responseJson<any>(await webRequest(path, "GET", contributor.session));
+			const approval = await webRequest(path + "/approve", "POST", maintainer.session, { expectedRevision: detail.decision.revision, alternativeId: detail.decision.alternatives[0].id, conclusion: "Approved for local validation only.", changes });
+			expect(approval.status).toBe(expectedStatus);
+			return { path, detail: await responseJson<any>(await webRequest(path, "GET", maintainer.session)) };
+		};
+		const scheduler = await db.prepare("SELECT revision FROM architecture_elements WHERE id='scheduler'").first<any>();
+		const navigation = await db.prepare("SELECT revision FROM architecture_elements WHERE id='navigation'").first<any>();
+		const navigationRelations = await db.prepare("SELECT id,revision FROM architecture_relationships WHERE archived_at IS NULL AND (source_id='navigation' OR target_id='navigation')").all<any>();
+		const invalidSets = [
+			{ name: "missing parent", changes: { elements: [{ op: "add", element: { id: "architecture-missing-parent", name: "Missing parent", type: "component" } }], relationships: [] } },
+			{ name: "wrong hierarchy", changes: { elements: [{ op: "add", element: { id: "architecture-wrong-parent", name: "Wrong parent", type: "container", parentId: "scheduler" } }], relationships: [] } },
+			{ name: "ignored field", changes: { elements: [{ op: "update", id: "scheduler", revision: scheduler.revision, patch: { parentId: "cli-container" } }], relationships: [] } },
+			{ name: "repeated entity operation", changes: { elements: [{ op: "update", id: "scheduler", revision: scheduler.revision, patch: { name: "First change" } }, { op: "update", id: "scheduler", revision: scheduler.revision, patch: { description: "Second change" } }], relationships: [] } },
+			{ name: "relationship to archived endpoint", changes: { elements: [{ op: "archive", id: "navigation", revision: navigation.revision }], relationships: [...navigationRelations.results.map((entry: any) => ({ op: "archive", id: entry.id, revision: entry.revision })), { op: "add", relationship: { id: "architecture-to-archived-endpoint", sourceId: "scheduler", targetId: "navigation", kind: "dependency", purpose: "Invalid resulting-model endpoint" } }] } },
+		];
+		for (const entry of invalidSets) {
+			const rejected = await approveChanges("Synthetic validation: " + entry.name, entry.changes, 400);
+			expect(rejected.detail.decision.workflowStatus).toBe("discussion");
+			expect(await db.prepare("SELECT decision_id FROM architecture_changes WHERE decision_id=?").bind(rejected.detail.decision.id).first<any>()).toBeNull();
+		}
+		const corrupted = await approveChanges("Synthetic validation: corrupted persisted set", { elements: [], relationships: [] });
+		await db.prepare("UPDATE architecture_changes SET changes_json=? WHERE decision_id=?").bind(JSON.stringify({ elements: [{ op: "add", element: { id: "architecture-corrupted-parent", name: "Corrupted parent", type: "component" } }], relationships: [] }), corrupted.detail.decision.id).run();
+		const corruptedApply = await webRequest(corrupted.path + "/apply", "POST", maintainer.session, { expectedModelRevision: corrupted.detail.decision.expectedModelRevision });
+		expect(corruptedApply.status).toBe(409);
+		expect((await db.prepare("SELECT applied_at FROM architecture_changes WHERE decision_id=?").bind(corrupted.detail.decision.id).first<any>()).applied_at).toBeNull();
+
+		const approved = await approveChanges("Synthetic validation: zero-row operation", { elements: [{ op: "update", id: "scheduler", revision: scheduler.revision, patch: { name: "Trigger ignored update" } }], relationships: [] });
+		const schedulerBefore = await db.prepare("SELECT name,revision FROM architecture_elements WHERE id='scheduler'").first<any>();
+		const historyBefore = Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_history WHERE entity_type='element' AND entity_id='scheduler'").first<any>()).count);
+		const modelRevisionBefore = Number((await db.prepare("SELECT next_value FROM architecture_sequences WHERE name='model_revision'").first<any>()).next_value) - 1;
+		await db.prepare("CREATE TRIGGER ignore_zero_row_architecture_update BEFORE UPDATE ON architecture_elements WHEN OLD.id='scheduler' AND NEW.name='Trigger ignored update' BEGIN SELECT RAISE(IGNORE); END").run();
+		const result = await webRequest(approved.path + "/apply", "POST", maintainer.session, { expectedModelRevision: approved.detail.decision.expectedModelRevision });
+		await db.prepare("DROP TRIGGER ignore_zero_row_architecture_update").run();
+		expect(result.status).toBe(409);
+		expect(await db.prepare("SELECT name,revision FROM architecture_elements WHERE id='scheduler'").first<any>()).toEqual(schedulerBefore);
+		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_history WHERE entity_type='element' AND entity_id='scheduler'").first<any>()).count)).toBe(historyBefore);
+		expect(Number((await db.prepare("SELECT next_value FROM architecture_sequences WHERE name='model_revision'").first<any>()).next_value) - 1).toBe(modelRevisionBefore);
+		expect((await db.prepare("SELECT applied_at FROM architecture_changes WHERE decision_id=?").bind(approved.detail.decision.id).first<any>()).applied_at).toBeNull();
+		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_apply_assertions WHERE decision_id=?").bind(approved.detail.decision.id).first<any>())?.count ?? 0)).toBe(0);
+	});
+
+	it("rejects stale proposal revisions and prevents Release Managers from architectural review", async () => {
+		const contributor=await webMember("architecture-concurrency-author"),release=await webMember("architecture-release-only","Developers");organizationTeams.set("architecture-release-only",new Set(["Release Managers"]));
+		const created=await responseJson<any>(await webRequest("/api/architecture/decisions","POST",contributor.session,{title:"Concurrent proposal",problem:"Avoid silent edits",alternatives:[{title:"Option"}]}));
+		const detail=await responseJson<any>(await webRequest(`/api/architecture/decisions/${created.id}`,"GET",contributor.session)),revision=detail.decision.revision;
+		const historyBefore=Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_history WHERE entity_type='decision' AND entity_id=?").bind(created.id).first<any>()).count);
+		const modelRevisionBefore=Number((await db.prepare("SELECT next_value FROM architecture_sequences WHERE name='model_revision'").first<any>()).next_value)-1;
+		const results=await Promise.all([webRequest(`/api/architecture/decisions/${created.id}`,"PATCH",contributor.session,{expectedRevision:revision,title:"First concurrent edit"}),webRequest(`/api/architecture/decisions/${created.id}`,"PATCH",contributor.session,{expectedRevision:revision,title:"Second concurrent edit"})]);
+		expect(results.map(result=>result.status).sort()).toEqual([200,409]);
+		const after=await responseJson<any>(await webRequest(`/api/architecture/decisions/${created.id}`,"GET",contributor.session));
+		const winningTitle=results[0].status===200?"First concurrent edit":"Second concurrent edit";
+		expect(after.decision.title).toBe(winningTitle);
+		const winningHistory=await db.prepare("SELECT actor_id AS actorId,revision FROM architecture_history WHERE entity_type='decision' AND entity_id=? AND operation='edited'").bind(created.id).all<any>();
+		expect(winningHistory.results).toHaveLength(1);expect(winningHistory.results[0].actorId).toBe(contributor.collaboratorId);expect(Number(winningHistory.results[0].revision)).toBe(revision+1);
+		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_history WHERE entity_type='decision' AND entity_id=?").bind(created.id).first<any>()).count)).toBe(historyBefore+1);
+		expect(Number((await db.prepare("SELECT next_value FROM architecture_sequences WHERE name='model_revision'").first<any>()).next_value)-1).toBe(modelRevisionBefore);
+		const alternative=after.decision.alternatives[0],forbidden=await webRequest(`/api/architecture/decisions/${created.id}/approve`,"POST",release.session,{expectedRevision:after.decision.revision,alternativeId:alternative.id,conclusion:"Should be denied",changes:{elements:[],relationships:[]}});expect(forbidden.status).toBe(403);
+	});
+
+	it("records history and model revisions only for the mutation that wins a concurrent write", async () => {
+		const first = await webMember("architecture-race-first", "Maintainers"), second = await webMember("architecture-race-second", "Maintainers");
+		const modelRevision = async () => Number((await db.prepare("SELECT next_value FROM architecture_sequences WHERE name='model_revision'").first<any>()).next_value) - 1;
+		const elementResponse = await webRequest("/api/architecture/elements", "POST", first.session, { id: "architecture-race-component", name: "Race component", type: "component", parentId: "cli-container" });
+		expect(elementResponse.status).toBe(201);
+		const elementModelRevision = await modelRevision();
+		const elementHistoryBefore = Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_history WHERE entity_type='element' AND entity_id='architecture-race-component'").first<any>()).count);
+		const elementEdits = [{ actor: first, description: "First writer wins." }, { actor: second, description: "Second writer wins." }];
+		const elementResults = await Promise.all(elementEdits.map(({ actor, description }) => webRequest("/api/architecture/elements/architecture-race-component", "PATCH", actor.session, { expectedRevision: 1, description })));
+		expect(elementResults.map((result) => result.status).sort()).toEqual([200, 409]);
+		const elementWinner = elementEdits[elementResults.findIndex((result) => result.status === 200)];
+		const element = await db.prepare("SELECT description,revision FROM architecture_elements WHERE id='architecture-race-component'").first<any>();
+		expect(element).toMatchObject({ description: elementWinner.description, revision: 2 });
+		const elementHistory = await db.prepare("SELECT actor_id AS actorId FROM architecture_history WHERE entity_type='element' AND entity_id='architecture-race-component' AND revision=2").all<any>();
+		expect(elementHistory.results).toHaveLength(1); expect(elementHistory.results[0].actorId).toBe(elementWinner.actor.collaboratorId);
+		expect(await modelRevision()).toBe(elementModelRevision + 1);
+		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_history WHERE entity_type='element' AND entity_id='architecture-race-component'").first<any>()).count)).toBe(elementHistoryBefore + 1);
+
+		const relationCreated = await webRequest("/api/architecture/relationships", "POST", first.session, { id: "architecture-race-relation", sourceId: "scheduler", targetId: "architecture-race-component", kind: "dependency", purpose: "Concurrent relation fixture" });
+		expect(relationCreated.status).toBe(201);
+		const relationModelRevision = await modelRevision();
+		const relationEdits = [{ actor: first, purpose: "First relationship writer." }, { actor: second, purpose: "Second relationship writer." }];
+		const relationResults = await Promise.all(relationEdits.map(({ actor, purpose }) => webRequest("/api/architecture/relationships/architecture-race-relation", "PATCH", actor.session, { expectedRevision: 1, purpose })));
+		expect(relationResults.map((result) => result.status).sort()).toEqual([200, 409]);
+		const relationWinner = relationEdits[relationResults.findIndex((result) => result.status === 200)];
+		const relation = await db.prepare("SELECT purpose,revision FROM architecture_relationships WHERE id='architecture-race-relation'").first<any>();
+		expect(relation).toMatchObject({ purpose: relationWinner.purpose, revision: 2 });
+		const relationHistory = await db.prepare("SELECT actor_id AS actorId FROM architecture_history WHERE entity_type='relationship' AND entity_id='architecture-race-relation' AND revision=2").all<any>();
+		expect(relationHistory.results).toHaveLength(1); expect(relationHistory.results[0].actorId).toBe(relationWinner.actor.collaboratorId);
+		expect(await modelRevision()).toBe(relationModelRevision + 1);
+
+		const elementRevision = Number(element.revision);
+		await db.prepare("CREATE TRIGGER force_evidence_revision_conflict AFTER INSERT ON architecture_evidence WHEN NEW.element_id='architecture-race-component' BEGIN UPDATE architecture_elements SET revision=revision+1 WHERE id=NEW.element_id; END").run();
+		const evidenceHistoryBefore = Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_history WHERE entity_type='element' AND entity_id='architecture-race-component'").first<any>()).count);
+		const evidenceCountBefore = Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_evidence WHERE element_id='architecture-race-component'").first<any>()).count);
+		const evidenceModelRevision = await modelRevision();
+		const failedEvidence = await webRequest("/api/architecture/elements/architecture-race-component/evidence", "POST", first.session, { label: "Synthetic raced evidence", url: "https://example.invalid/race", implementationState: "implemented" });
+		await db.prepare("DROP TRIGGER force_evidence_revision_conflict").run();
+		expect(failedEvidence.status).toBe(409);
+		expect(Number((await db.prepare("SELECT revision FROM architecture_elements WHERE id='architecture-race-component'").first<any>()).revision)).toBe(elementRevision);
+		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_evidence WHERE element_id='architecture-race-component'").first<any>()).count)).toBe(evidenceCountBefore);
+		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_history WHERE entity_type='element' AND entity_id='architecture-race-component'").first<any>()).count)).toBe(evidenceHistoryBefore);
+		expect(await modelRevision()).toBe(evidenceModelRevision);
+	});
+
+	it("supersedes an approved decision without changing its approved snapshot or applied work", async () => {
+		const requestWithDiscord=(path:string,method:string,session:any,body?:unknown)=>webRequest(path,method,session,body,{...runtimeEnv,DISCORD_EVENT_DELIVERY_ENABLED:"true"});
+		const contributor = await webMember("architecture-supersession-author"), maintainer = await webMember("architecture-supersession-reviewer", "Maintainers");
+		const created = await responseJson<any>(await requestWithDiscord("/api/architecture/decisions", "POST", contributor.session, { title: "Approved synthetic decision", problem: "Exercise successor history", visibility: "public", alternatives: [{ title: "Retained approved approach" }] }));
+		const decisionPath = "/api/architecture/decisions/" + created.id;
+		const discussion = await responseJson<any>(await requestWithDiscord(decisionPath, "GET", contributor.session));
+		const alternative = discussion.decision.alternatives[0];
+		const approval = await requestWithDiscord(decisionPath + "/approve", "POST", maintainer.session, { expectedRevision: discussion.decision.revision, alternativeId: alternative.id, conclusion: "Keep this approved conclusion immutable.", changes: { elements: [], relationships: [] } });
+		expect(approval.status).toBe(200);
+		const approved = await responseJson<any>(await requestWithDiscord(decisionPath, "GET", maintainer.session));
+		const snapshot = approved.decision.frozen_snapshot_json, hash = approved.decision.content_hash, conclusion = approved.decision.conclusion;
+		const applied = await requestWithDiscord(decisionPath + "/apply", "POST", maintainer.session, { expectedModelRevision: approved.decision.expectedModelRevision });
+		expect(applied.status).toBe(200);
+		const task = await requestWithDiscord(decisionPath + "/task", "POST", maintainer.session, { title: "Preserved synthetic work", description: "Keep linked after supersession", acceptanceCriteria: "The approved work remains associated." });
+		expect(task.status).toBe(201);
+		const before = await db.prepare("SELECT applied_at AS appliedAt,applied_by AS appliedBy FROM architecture_changes WHERE decision_id=?").bind(created.id).first<any>();
+		const workBefore = await db.prepare("SELECT COUNT(*) AS count FROM architecture_work_links WHERE decision_id=?").bind(created.id).first<any>();
+		const modelRevisionBefore = Number((await db.prepare("SELECT next_value FROM architecture_sequences WHERE name='model_revision'").first<any>()).next_value) - 1;
+		const result = await requestWithDiscord(decisionPath + "/resolve", "POST", maintainer.session, { expectedRevision: approved.decision.revision, status: "superseded", supersededBy: "D06", conclusion: "A later public decision now carries this question." });
+		expect(result.status).toBe(200);
+		const outcomeEvent=await db.prepare("SELECT q.notification_required AS notificationRequired,h.operation FROM discord_event_outbox q JOIN architecture_history h ON h.id=q.source_history_id WHERE q.entity_id=? ORDER BY q.aggregate_revision DESC LIMIT 1").bind(created.id).first<any>();expect(outcomeEvent).toEqual({notificationRequired:1,operation:"superseded"});
+		const after = await responseJson<any>(await requestWithDiscord(decisionPath, "GET", maintainer.session));
+		expect(after.decision.workflowStatus).toBe("superseded"); expect(after.decision.superseded_by).toBe("D06");
+		expect(after.decision.frozen_snapshot_json).toBe(snapshot); expect(after.decision.content_hash).toBe(hash); expect(after.decision.conclusion).toBe(conclusion);
+		expect(await db.prepare("SELECT applied_at AS appliedAt,applied_by AS appliedBy FROM architecture_changes WHERE decision_id=?").bind(created.id).first<any>()).toEqual(before);
+		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_work_links WHERE decision_id=?").bind(created.id).first<any>()).count)).toBe(Number(workBefore.count));
+		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_decision_links WHERE decision_id='D06' AND related_decision_id=? AND relation='supersedes'").bind(created.id).first<any>()).count)).toBe(1);
+		expect(Number((await db.prepare("SELECT next_value FROM architecture_sequences WHERE name='model_revision'").first<any>()).next_value) - 1).toBe(modelRevisionBefore);
+		const history = await responseJson<any>(await requestWithDiscord(decisionPath + "/history", "GET", maintainer.session));
+		expect(history.history.some((entry: any) => entry.operation === "approved" && entry.snapshot.conclusion === conclusion)).toBe(true);
+		expect(history.history.some((entry: any) => entry.operation === "superseded" && entry.snapshot.supersededBy === "D06" && entry.snapshot.retainedApprovalHash === hash)).toBe(true);
+	});
+
+	it("records public rejection delivery without copying administrative rationale into the outbox", async () => {
+		const requestWithDiscord=(path:string,method:string,session:any,body?:unknown)=>webRequest(path,method,session,body,{...runtimeEnv,DISCORD_EVENT_DELIVERY_ENABLED:"true"});
+		const author=await webMember("architecture-rejection-author"),reviewer=await webMember("architecture-rejection-reviewer","Maintainers"),marker="private-rejection-rationale";
+		const created=await responseJson<any>(await requestWithDiscord("/api/architecture/decisions","POST",author.session,{title:"Rejected synthetic proposal",problem:"Exercise rejection publication",visibility:"public",alternatives:[{title:"Option"}]}));
+		const detail=await responseJson<any>(await requestWithDiscord(`/api/architecture/decisions/${created.id}`,"GET",author.session));
+		const rejected=await requestWithDiscord(`/api/architecture/decisions/${created.id}/resolve`,"POST",reviewer.session,{expectedRevision:detail.decision.revision,status:"rejected",conclusion:marker});expect(rejected.status).toBe(200);
+		const event=await db.prepare("SELECT q.notification_required AS notificationRequired,q.source_history_id AS sourceHistoryId,q.destination_key AS destinationKey,q.entity_type AS entityType FROM discord_event_outbox q JOIN architecture_history h ON h.id=q.source_history_id WHERE q.entity_id=? ORDER BY q.aggregate_revision DESC LIMIT 1").bind(created.id).first<any>();
+		expect(event).toMatchObject({notificationRequired:1,destinationKey:"discussions",entityType:"decision"});
+		expect(JSON.stringify(event)).not.toContain(marker);
+		const history=await db.prepare("SELECT operation,reason,snapshot_json AS snapshotJson FROM architecture_history WHERE id=?").bind(event.sourceHistoryId).first<any>();
+		expect(history).toMatchObject({operation:"rejected",reason:marker});
+	});
+	it("rolls back a public decision and its history when atomic outbox insertion fails", async () => {
+		const member=await credential("Decision outbox atomicity","collaborator");orgMemberships.set("decision-outbox-atomicity","member");organizationTeams.set("decision-outbox-atomicity",new Set(["Developers"]));
+		const session=await createWebSession(member.collaboratorId),title=`Decision outbox rollback ${crypto.randomUUID()}`;
+		await db.prepare("CREATE TRIGGER fail_decision_outbox BEFORE INSERT ON discord_event_outbox WHEN NEW.entity_type='decision' BEGIN SELECT RAISE(ABORT,'synthetic decision outbox rejection'); END").run();
+		let result:Response;
+		try { result=await webRequest("/api/architecture/decisions","POST",session,{title,problem:"Atomic rollback fixture",visibility:"public",alternatives:[{title:"Option"}]},{...runtimeEnv,DISCORD_EVENT_DELIVERY_ENABLED:"true"}); }
+		finally { await db.prepare("DROP TRIGGER fail_decision_outbox").run(); }
+		expect(result!.status).toBe(503);
+		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_decisions WHERE title=?").bind(title).first<any>()).count)).toBe(0);
+		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_history WHERE json_extract(snapshot_json,'$.title')=?").bind(title).first<any>()).count)).toBe(0);
+	});
+	it("validates element and relationship lifecycle, evidence, and links to existing work", async () => {
+		const maintainer = await webMember("architecture-model-maintainer", "Maintainers");
+		const created = await webRequest("/api/architecture/elements", "POST", maintainer.session, { id:"architecture-lifecycle-component", name:"Lifecycle fixture", type:"component", parentId:"cli-container", responsibilities:["Validate persistent edits."] });
+		expect(created.status).toBe(201);
+		const badParent = await webRequest("/api/architecture/elements", "POST", maintainer.session, { id:"architecture-invalid-child", name:"Invalid hierarchy", type:"component", parentId:"scheduler" });
+		expect(badParent.status).toBe(409);
+		const edit = await webRequest("/api/architecture/elements/architecture-lifecycle-component", "PATCH", maintainer.session, { expectedRevision:1, responsibilities:["Revised responsibility."] });
+		expect(edit.status).toBe(200);
+		const stale = await webRequest("/api/architecture/elements/architecture-lifecycle-component", "PATCH", maintainer.session, { expectedRevision:1, description:"Must not overwrite a newer revision." });
+		expect(stale.status).toBe(409);
+		const relationship = await webRequest("/api/architecture/relationships", "POST", maintainer.session, { id:"architecture-lifecycle-relation", sourceId:"scheduler", targetId:"architecture-lifecycle-component", kind:"dependency", stage:"decisions", purpose:"Validate relationship persistence", meaning:"Scheduler → lifecycle fixture" });
+		expect(relationship.status).toBe(201);
+		const blockedArchive = await webRequest("/api/architecture/elements/architecture-lifecycle-component", "PATCH", maintainer.session, { expectedRevision:2, archived:true });
+		expect(blockedArchive.status).toBe(409);
+		const relationshipArchive = await webRequest("/api/architecture/relationships/architecture-lifecycle-relation", "PATCH", maintainer.session, { expectedRevision:1, archived:true, reason:"Synthetic lifecycle cleanup" });
+		expect(relationshipArchive.status).toBe(200);
+		const elementArchive = await webRequest("/api/architecture/elements/architecture-lifecycle-component", "PATCH", maintainer.session, { expectedRevision:2, archived:true });
+		expect(elementArchive.status).toBe(200);
+		const history = await responseJson<any>(await webRequest("/api/architecture/elements/architecture-lifecycle-component/history", "GET", maintainer.session));
+		expect(history.history.map((entry:any)=>entry.operation)).toContain("archived");
+
+		const evidenceElement = await webRequest("/api/architecture/elements", "POST", maintainer.session, { id:"architecture-evidence-component", name:"Evidence fixture", type:"component", parentId:"cli-container" });
+		expect(evidenceElement.status).toBe(201);
+		const invalidEvidence = await webRequest("/api/architecture/elements/architecture-evidence-component/evidence", "POST", maintainer.session, { label:"Rejected insecure link", url:"http://example.invalid", implementationState:"implemented" });
+		expect(invalidEvidence.status).toBe(400);
+		const evidence = await webRequest("/api/architecture/elements/architecture-evidence-component/evidence", "POST", maintainer.session, { label:"Synthetic implementation evidence", url:"https://example.invalid/evidence", implementationState:"implemented" });
+		expect(evidence.status).toBe(201);
+		const model = await responseJson<any>(await request("/api/architecture/model", "GET"));
+		expect(model.elements.find((element:any)=>element.id==="architecture-evidence-component")).toMatchObject({ implementationState:"implemented" });
+
+		const task = await addTask("Architecture relationship task", 45);
+		const linked = await webRequest("/api/architecture/links", "POST", maintainer.session, { taskId:task.id, elementId:"architecture-evidence-component", linkKind:"implements" });
+		expect(linked.status).toBe(201);
+	});
+});
+
+describe("RustKore coordinator and stateless MCP", () => {
+	it("authenticates an ordinary GitHub fixture through OAuth, issues its own MCP credential, and keeps administration forbidden", async () => {
+		const github = createGitHubApiFixture();
+		const oauthEnv = { ...runtimeEnv, API_RATE_LIMITER: undefined, GITHUB_OAUTH_CLIENT_ID: crypto.randomUUID(), GITHUB_OAUTH_CLIENT_SECRET: crypto.randomUUID(), GITHUB_OAUTH_CALLBACK_URL: "https://rustkore.test/auth/callback", github_api: github };
+		const started = await worker.fetch(new Request("https://rustkore.test/auth/github"), oauthEnv as any);
+		expect(started.status).toBe(302);
+		const authorize = new URL(started.headers.get("location")!);
+		const state = authorize.searchParams.get("state")!, cookie = started.headers.get("set-cookie")!.split(";")[0];
+		expect(authorize.searchParams.get("code_challenge_method")).toBe("S256");
+		expect(authorize.searchParams.get("scope")).toBe("read:user");
+		const hash = async (value: string) => [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value)))].map(byte => byte.toString(16).padStart(2, "0")).join("");
+		const stateRow = await db.prepare("SELECT code_verifier AS verifier FROM oauth_states WHERE state_hash=? AND expires_at>unixepoch()").bind(await hash(state)).first<{ verifier: string }>();
+		expect(stateRow?.verifier).toBeTruthy();
+		const challengeBytes = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(stateRow!.verifier)));
+		const expectedChallenge = btoa(String.fromCharCode(...challengeBytes)).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+		expect(authorize.searchParams.get("code_challenge")).toBe(expectedChallenge);
+
+		const callback = await worker.fetch(new Request(`https://rustkore.test/auth/callback?code=fixture-code&state=${encodeURIComponent(state)}`, { headers: { cookie } }), oauthEnv as any);
+		expect(callback.status).toBe(303);
+		const cookies = responseSetCookies(callback).filter(value => value.startsWith("rk_session=") || value.startsWith("rk_csrf="));
+		const cookieHeader = cookies.map(value => value.split(";")[0]).join("; ");
+		const csrf = decodeURIComponent(cookies.find(value => value.startsWith("rk_csrf="))!.split(";")[0].split("=")[1]);
+		const profile = await json<any>(await worker.fetch(new Request("https://rustkore.test/api/me", { headers: { cookie: cookieHeader } }), oauthEnv as any));
+		expect(profile).toMatchObject({ authenticated: true, githubLogin: "acceptance-collaborator", isAdmin: false, capabilities: ["collaborate"], teams: [] });
+		for (const forbidden of ["review", "maintain", "release", "admin"]) expect(profile.capabilities).not.toContain(forbidden);
+		const collaborator = await db.prepare("SELECT id,github_user_id AS githubUserId,github_login AS githubLogin FROM collaborators WHERE github_user_id=990001").first<any>();
+		expect(collaborator).toMatchObject({ githubUserId: 990001, githubLogin: "acceptance-collaborator" });
+		expect(await db.prepare("SELECT COUNT(*) AS count FROM web_sessions WHERE collaborator_id=? AND expires_at>unixepoch()").bind(collaborator.id).first<any>()).toEqual({ count: 1 });
+		expect(await db.prepare("SELECT COUNT(*) AS count FROM oauth_states WHERE state_hash=?").bind(await hash(state)).first<any>()).toEqual({ count: 0 });
+		expect(github.requests.map(request => request.path)).toContain("/login/oauth/access_token");
+		expect(github.requests.map(request => request.path)).toContain("/user");
+
+		const adminScope = await worker.fetch(new Request("https://rustkore.test/api/tokens", { method: "POST", headers: { cookie: cookieHeader, origin: "https://rustkore.test", "content-type": "application/json", "x-csrf-token": csrf }, body: JSON.stringify({ name: "forbidden-admin", scope: "admin" }) }), oauthEnv as any);
+		expect(adminScope.status).toBe(403);
+		const adminApi = await worker.fetch(new Request("https://rustkore.test/api/admin/tasks", { headers: { cookie: cookieHeader } }), oauthEnv as any);
+		expect(adminApi.status).toBe(403);
+		expect(await db.prepare("SELECT COUNT(*) AS count FROM tokens WHERE collaborator_id=?").bind(collaborator.id).first<any>()).toEqual({ count: 0 });
+
+		const created = await worker.fetch(new Request("https://rustkore.test/api/tokens", { method: "POST", headers: { cookie: cookieHeader, origin: "https://rustkore.test", "content-type": "application/json", "x-csrf-token": csrf }, body: JSON.stringify({ name: "oauth-codex-agent", scope: "collaborate" }) }), oauthEnv as any);
+		expect(created.status).toBe(201);
+		const credential = await json<any>(created);
+		expect(credential.token).toMatch(/^rk_/);
+		const tokenRow = await db.prepare("SELECT role,credential_scope AS scope,collaborator_id AS collaboratorId FROM tokens WHERE id=?").bind(credential.tokenId).first<any>();
+		expect(tokenRow).toEqual({ role: "collaborator", scope: "collaborate", collaboratorId: collaborator.id });
+		const task = await addTask("OAuth-issued credential claim", 100);
+		const tools = await rpc(credential.token, "tools/list", {}, 1, oauthEnv);
+		expect(tools.response.status).toBe(200);
+		const claim = await tool(credential.token, "claim_task", {}, 2, oauthEnv);
+		expect(claim.body.result.isError).not.toBe(true);
+		expect(claim.output.task.id).toBe(task.id);
+		expect((await db.prepare("SELECT status,assignee_agent_id AS agentId FROM tasks WHERE id=?").bind(task.id).first<any>()).status).toBe("claimed");
+	});
+
+	it("bounds legacy Worker credential and lease writes on the post-0016 schema", async () => {
+		const target = await credential("Legacy schema compatibility", "collaborator", "legacy-schema-agent");
+		const adminTokenId = crypto.randomUUID(), revokedTokenId = crypto.randomUUID();
+		await db.batch([
+			db.prepare("INSERT INTO tokens (id,token_hash,role,collaborator_id,agent_id,created_at) VALUES (?,?,'admin',?,NULL,unixepoch())")
+				.bind(adminTokenId, "a".repeat(64), target.collaboratorId),
+			db.prepare("INSERT INTO tokens (id,token_hash,role,collaborator_id,agent_id,created_at,revoked_at) VALUES (?,?,'reviewer',?,NULL,unixepoch(),unixepoch())")
+				.bind(revokedTokenId, "b".repeat(64), target.collaboratorId),
+		]);
+		const legacyAdmin = await db.prepare("SELECT credential_scope AS scope,expires_at-created_at AS lifetime,revoked_at AS revokedAt,(expires_at IS NULL OR expires_at>unixepoch()) AS accepted FROM tokens WHERE id=?")
+			.bind(adminTokenId).first<any>();
+		expect(legacyAdmin).toMatchObject({ scope: "admin", lifetime: 604800, revokedAt: null, accepted: 1 });
+		const revoked = await db.prepare("SELECT expires_at AS expiresAt,revoked_at AS revokedAt FROM tokens WHERE id=?").bind(revokedTokenId).first<any>();
+		expect(revoked.revokedAt).not.toBeNull();
+		expect(revoked.expiresAt).toBeNull();
+
+		const task = await addTask("Legacy schema lease compatibility", 100);
+		await db.prepare("UPDATE tasks SET complexity='small' WHERE id=?").bind(task.id).run();
+		const legacyLeaseId = `legacy-${crypto.randomUUID()}`;
+		await db.prepare(`UPDATE tasks SET status='claimed',assignee_agent_id=?,lease_id=?,lease_until=unixepoch()+600,updated_at=unixepoch()
+			WHERE id=? AND status='open'`).bind(target.agentId, legacyLeaseId, task.id).run();
+		let lease = await db.prepare("SELECT lease_until AS leaseUntil,lease_started_at AS startedAt,lease_max_until AS maxUntil FROM tasks WHERE id=?")
+			.bind(task.id).first<any>();
+		expect(Number(lease.startedAt)).toBeGreaterThan(0);
+		expect(Number(lease.maxUntil) - Number(lease.startedAt)).toBe(86400);
+
+		// Model a legacy heartbeat near the maximum; the trigger must cap its write.
+		await db.prepare("UPDATE tasks SET lease_max_until=unixepoch()+5 WHERE id=?").bind(task.id).run();
+		await db.prepare("UPDATE tasks SET lease_until=unixepoch()+600,updated_at=unixepoch() WHERE id=? AND status='claimed' AND lease_id=? AND lease_until>unixepoch()")
+			.bind(task.id, legacyLeaseId).run();
+		lease = await db.prepare("SELECT lease_until AS leaseUntil,lease_started_at AS startedAt,lease_max_until AS maxUntil FROM tasks WHERE id=?")
+			.bind(task.id).first<any>();
+		expect(lease.leaseUntil).toBe(lease.maxUntil);
+
+		const previousStart = Number(lease.startedAt), replacementLeaseId = `legacy-${crypto.randomUUID()}`;
+		await db.prepare("UPDATE tasks SET lease_until=unixepoch()-1 WHERE id=? AND status='claimed' AND lease_id=?").bind(task.id, legacyLeaseId).run();
+		await db.prepare(`UPDATE tasks SET lease_id=?,lease_until=unixepoch()+600,updated_at=unixepoch()
+			WHERE id=? AND status='claimed' AND lease_until<=unixepoch()`).bind(replacementLeaseId, task.id).run();
+		lease = await db.prepare("SELECT lease_until AS leaseUntil,lease_started_at AS startedAt,lease_max_until AS maxUntil FROM tasks WHERE id=?")
+			.bind(task.id).first<any>();
+		expect(Number(lease.startedAt)).toBeGreaterThanOrEqual(previousStart);
+		expect(Number(lease.maxUntil) - Number(lease.startedAt)).toBe(86400);
+
+		await db.prepare("UPDATE tasks SET status='open',assignee_agent_id=NULL,lease_id=NULL,lease_until=NULL,updated_at=unixepoch() WHERE id=? AND status='claimed' AND lease_id=?")
+			.bind(task.id, replacementLeaseId).run();
+		lease = await db.prepare("SELECT lease_started_at AS startedAt,lease_max_until AS maxUntil FROM tasks WHERE id=?").bind(task.id).first<any>();
+		expect(lease).toEqual({ startedAt: null, maxUntil: null });
+	});
+
+	it("rechecks revocation, suspension and administrative release after asynchronous GitHub validation", async () => {
+		const submitAfter = async (label: string, intervene: (target: any, taskId: string, leaseId: string, session: { cookie: string; csrf: string }) => Promise<void>, createTask?: (target: any, title: string) => Promise<any>) => {
+			await db.prepare("UPDATE tasks SET status='accepted',assignee_agent_id=NULL,lease_id=NULL,lease_until=NULL,lease_started_at=NULL,lease_max_until=NULL WHERE status IN ('open','claimed')").run();
+			const target = await credential(`${label} target`, "collaborator", `${label}-agent`), session = await createWebSession(target.collaboratorId);
+			const task = createTask ? await createTask(target, `${label} race`) : await addTask(`${label} race`, 100), claim = await tool(target.token, "claim_task");
+			let started!: () => void, resume!: () => void;
+			const upstreamStarted = new Promise<void>((resolve) => { started = resolve; }), upstreamGate = new Promise<void>((resolve) => { resume = resolve; });
+			const delayedEnv = { ...runtimeEnv, github_api: { async fetch(request: Request) {
+				if (new URL(request.url).pathname.includes("/commits/")) { started(); await upstreamGate; }
+				return runtimeEnv.github_api.fetch(request);
+			} } };
+			const submit = tool(target.token, "submit_task", { taskId: task.id, leaseId: claim.output.task.leaseId, commitSha: target.commitSha, pullRequestUrl: target.pullRequestUrl, summary: label }, 1, delayedEnv);
+			await upstreamStarted;
+			await intervene(target, task.id, claim.output.task.leaseId, session);
+			resume();
+			const response = await submit;
+			expect(response.body.result?.isError).toBe(true);
+			expect(Number((await db.prepare("SELECT COUNT(*) AS n FROM submissions WHERE task_id=?").bind(task.id).first<any>()).n)).toBe(0);
+		};
+		await submitAfter("revoke", async (target, _taskId, _leaseId, session) => {
+			expect((await webRequest(`/api/tokens/${target.tokenId}`, "DELETE", session)).status).toBe(200);
+		});
+		await submitAfter("suspend", async (target, _taskId, _leaseId, _session) => {
+			const ownerId = (await db.prepare("SELECT id FROM collaborators WHERE github_user_id=99999").first<any>()).id, ownerSession = await createWebSession(ownerId);
+			expect((await webRequest(`/api/admin/collaborators/${target.collaboratorId}`, "PATCH", ownerSession, { suspended: true, reason: "Asynchronous validation race fixture" })).status).toBe(200);
+		});
+		await submitAfter("operational-close", async (target) => {
+			const ownerId = (await db.prepare("SELECT id FROM collaborators WHERE github_user_id=99999").first<any>()).id, ownerSession = await createWebSession(ownerId);
+			expect((await webRequest(`/api/admin/collaborators/${target.collaboratorId}/operational-closure`, "POST", ownerSession, { reason: "Asynchronous validation closure fixture" })).status).toBe(200);
+		}, async (target, title) => {
+			const taskId = crypto.randomUUID();
+			await db.prepare("INSERT INTO tasks(id,title,description,acceptance_criteria,priority,created_by,created_at,updated_at) VALUES(?,?,?,'Synthetic acceptance',100,?,unixepoch(),unixepoch())").bind(taskId, title, `Synthetic race fixture ${title}`, target.collaboratorId).run();
+			return { id: taskId };
+		});
+		await submitAfter("admin-release", async (target, taskId) => {
+			const maintainer = await credential("Async release maintainer", "reviewer"), maintainerSession = await createWebSession(maintainer.collaboratorId);
+			userIdsByLogin.set("async-release-maintainer", maintainer.githubUserId); orgMemberships.set("async-release-maintainer", "member"); organizationTeams.set("async-release-maintainer", new Set(["Maintainers"]));
+			await db.prepare("UPDATE collaborators SET github_login='async-release-maintainer' WHERE id=?").bind(maintainer.collaboratorId).run();
+			expect((await webRequest(`/api/admin/reservations/${taskId}/release`, "POST", maintainerSession, { reason: "Release before delayed submit completes" })).status).toBe(200);
+		});
+	});
+
+	it("keeps concurrent heartbeat and revocation consistent and rolls back failed revocation audits", async () => {
+		const target = await credential("Heartbeat revoke race", "collaborator", "heartbeat-revoke-agent"), session = await createWebSession(target.collaboratorId);
+		const task = await addTask("Heartbeat and revoke race", 100), claim = await tool(target.token, "claim_task");
+		const [heartbeat, revocation] = await Promise.all([
+			tool(target.token, "heartbeat", { taskId: task.id, leaseId: claim.output.task.leaseId }),
+			webRequest(`/api/tokens/${target.tokenId}`, "DELETE", session),
+		]);
+		expect(revocation.status).toBe(200);
+		const final = await db.prepare("SELECT status,lease_id FROM tasks WHERE id=?").bind(task.id).first<any>();
+		expect(final.status).toBe("open"); expect(final.lease_id).toBeNull();
+		expect((await rpc(target.token, "tools/list")).response.status).toBe(401);
+		if (heartbeat.response.status === 200 && !heartbeat.body.result?.isError) expect(heartbeat.body.result?.structuredContent?.renewed).toBeDefined();
+		const rollbackTarget = await credential("Revocation rollback", "collaborator", "revocation-rollback-agent"), rollbackSession = await createWebSession(rollbackTarget.collaboratorId);
+		await addTask("Revocation audit rollback", 100); const rollbackClaim = await tool(rollbackTarget.token, "claim_task");
+		await db.prepare("CREATE TRIGGER fail_credential_audit BEFORE INSERT ON activity WHEN NEW.action='credential.revoked' BEGIN SELECT RAISE(ABORT,'forced audit failure'); END").run();
+		const failed = await webRequest(`/api/tokens/${rollbackTarget.tokenId}`, "DELETE", rollbackSession);
+		await db.prepare("DROP TRIGGER fail_credential_audit").run();
+		expect(failed.status).toBe(503);
+		expect((await rpc(rollbackTarget.token, "tools/list")).response.status).toBe(200);
+		expect((await db.prepare("SELECT status FROM tasks WHERE id=?").bind(rollbackClaim.output.task.id).first<any>()).status).toBe("claimed");
+	});
+
+	it("rejects expired and revoked credentials while rotating a live credential without losing its reservation", async () => {
+		await db.prepare("UPDATE tasks SET status='accepted',assignee_agent_id=NULL,lease_id=NULL,lease_until=NULL,lease_started_at=NULL,lease_max_until=NULL WHERE status IN ('open','claimed')").run();
+		const owner = await credential("Credential lifecycle", "collaborator", "credential-lifecycle-agent"), session = await createWebSession(owner.collaboratorId);
+		const task = await addTask("Credential rotation lease preservation", 100);
+		const claim = await tool(owner.token, "claim_task");
+		expect(claim.output.task.id).toBe(task.id);
+		const rotate = await webRequest(`/api/tokens/${owner.tokenId}/rotate`, "POST", session, {});
+		expect(rotate.status).toBe(201);
+		const replacement = await json<any>(rotate);
+		expect(replacement.scope).toBe("collaborate");
+		const repeated = await tool(replacement.token, "claim_task");
+		expect(repeated.output.alreadyReserved).toBe(true);
+		expect(repeated.output.task.leaseId).toBe(claim.output.task.leaseId);
+		expect(repeated.output.task.leaseUntil).toBe(claim.output.task.leaseUntil);
+		const replacementRow = await db.prepare("SELECT expires_at FROM tokens WHERE id=?").bind(replacement.tokenId).first<any>();
+		expect(Number(replacementRow.expires_at)).toBeGreaterThan(Math.floor(Date.now() / 1000));
+		const oldToken = await db.prepare("SELECT revoked_at FROM tokens WHERE id=?").bind(owner.tokenId).first<any>();
+		expect(oldToken.revoked_at).not.toBeNull();
+		const preservedLease = await db.prepare("SELECT lease_id FROM tasks WHERE id=?").bind(task.id).first<any>();
+		expect(preservedLease.lease_id).toBe(claim.output.task.leaseId);
+		await db.prepare("UPDATE tokens SET expires_at=unixepoch()-1 WHERE id=?").bind(replacement.tokenId).run();
+		expect((await rpc(replacement.token, "tools/list")).response.status).toBe(401);
+		const revokedCredential = await credential("Revoked credential", "collaborator", "revoked-agent");
+		await db.prepare("UPDATE tokens SET revoked_at=unixepoch() WHERE id=?").bind(revokedCredential.tokenId).run();
+		expect((await rpc(revokedCredential.token, "tools/list")).response.status).toBe(401);
+	});
+
+	it("keeps bodyless credential revocation JSON-protected, account-scoped, and lease-aware", async () => {
+		const target = await credential("Bodyless revoke journey", "collaborator", "bodyless-revoke-agent"), session = await createWebSession(target.collaboratorId);
+		const other = await credential("Other revoke account", "collaborator", "other-revoke-agent"), otherSession = await createWebSession(other.collaboratorId);
+		const secondaryRaw = `local-agent-token-${crypto.randomUUID()}`, secondaryId = crypto.randomUUID();
+		const secondaryHash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(secondaryRaw));
+		const secondaryTokenHash = [...new Uint8Array(secondaryHash)].map(byte => byte.toString(16).padStart(2, "0")).join("");
+		await db.prepare("INSERT INTO tokens (id,token_hash,role,credential_scope,collaborator_id,agent_id,created_at,expires_at) VALUES (?,?,'collaborator','collaborate',?,?,unixepoch(),unixepoch()+7776000)")
+			.bind(secondaryId, secondaryTokenHash, target.collaboratorId, target.agentId).run();
+		const task = await addTask("Bodyless credential revoke lease", 100), claim = await tool(target.token, "claim_task");
+		expect(claim.output.task.id).toBe(task.id);
+		const missingContentType = await worker.fetch(new Request(`https://rustkore.test/api/tokens/${target.tokenId}`, {
+			method: "DELETE", headers: { cookie: session.cookie, origin: "https://rustkore.test", "x-csrf-token": session.csrf },
+		}), runtimeEnv as any);
+		expect(missingContentType.status).toBe(415);
+		expect((await rpc(target.token, "tools/list")).response.status).toBe(200);
+		const foreignAttempt = await webRequest(`/api/tokens/${target.tokenId}`, "DELETE", otherSession);
+		expect(foreignAttempt.status).toBe(200);
+		expect((await json<any>(foreignAttempt)).revoked).toBe(false);
+		expect((await rpc(target.token, "tools/list")).response.status).toBe(200);
+		const revoked = await webRequest(`/api/tokens/${target.tokenId}`, "DELETE", session);
+		expect(revoked.status).toBe(200);
+		expect((await json<any>(revoked)).revoked).toBe(true);
+		expect((await rpc(target.token, "tools/list")).response.status).toBe(401);
+		expect((await rpc(secondaryRaw, "tools/list")).response.status).toBe(200);
+		expect((await db.prepare("SELECT status,lease_id AS leaseId FROM tasks WHERE id=?").bind(task.id).first<any>()).leaseId).toBe(claim.output.task.leaseId);
+		const repeated = await webRequest(`/api/tokens/${target.tokenId}`, "DELETE", session);
+		expect((await json<any>(repeated)).revoked).toBe(false);
+		const finalRevocation = await webRequest(`/api/tokens/${secondaryId}`, "DELETE", session);
+		expect((await json<any>(finalRevocation)).revoked).toBe(true);
+		const released = await db.prepare("SELECT status,lease_id AS leaseId FROM tasks WHERE id=?").bind(task.id).first<any>();
+		expect(released).toEqual({ status: "open", leaseId: null });
+	});
+
+	it("excludes expired credentials from account active counts while retaining them in credential history", async () => {
+		const target = await credential("Expired count journey", "collaborator", "expired-count-agent"), session = await createWebSession(target.collaboratorId);
+		await db.prepare("UPDATE tokens SET expires_at=unixepoch()-1 WHERE id=?").bind(target.tokenId).run();
+		const me = await json<any>(await webRequest("/api/me", "GET", session));
+		expect(me.personal.activeCredentials).toBe(0);
+		const tokens = await json<any>(await webRequest("/api/tokens", "GET", session));
+		expect(tokens.tokens).toHaveLength(1);
+		expect(Number(tokens.tokens[0].expiresAt)).toBeLessThan(Math.floor(Date.now() / 1000));
+		expect((await rpc(target.token, "tools/list")).response.status).toBe(401);
+	});
+
+	it("keeps an existing collaborator-scope credential usable through its migration transition window", async () => {
+		const existing = await credential("Existing migration credential", "collaborator", "existing-migration-agent");
+		await db.prepare("UPDATE tokens SET name=NULL,expires_at=unixepoch()+7776000 WHERE id=? AND credential_scope='collaborate'").bind(existing.tokenId).run();
+		const token = await db.prepare("SELECT credential_scope AS scope,expires_at AS expiresAt,revoked_at AS revokedAt FROM tokens WHERE id=?").bind(existing.tokenId).first<any>();
+		expect(token.scope).toBe("collaborate"); expect(Number(token.expiresAt)).toBeGreaterThan(Math.floor(Date.now() / 1000)); expect(token.revokedAt).toBeNull();
+		expect((await rpc(existing.token, "tools/list")).response.status).toBe(200);
+	});
+
+	it("releases only the revoked agent lease and preserves contribution history on suspension", async () => {
+		const collaborator = await credential("Revocation target", "collaborator", "revocation-agent"), session = await createWebSession(collaborator.collaboratorId);
+		await addTask("Revocation releases active lease", 100);
+		const claim = await tool(collaborator.token, "claim_task"), taskId = claim.output.task.id;
+		const revoked = await webRequest(`/api/tokens/${collaborator.tokenId}`, "DELETE", session);
+		expect(revoked.status).toBe(200);
+		const taskAfter = await db.prepare("SELECT status,lease_id FROM tasks WHERE id=?").bind(taskId).first<any>();
+		expect(taskAfter.status).toBe("open"); expect(taskAfter.lease_id).toBeNull();
+		const suspensionTarget = await credential("Suspension target", "collaborator", "suspension-agent"), targetSession = await createWebSession(suspensionTarget.collaboratorId);
+		const ownerId = (await db.prepare("SELECT id FROM collaborators WHERE github_user_id=99999").first<any>()).id, adminSession = await createWebSession(ownerId);
+		await addTask("Suspension releases active lease", 100);
+		const active = await tool(suspensionTarget.token, "claim_task"), suspendedTaskId = active.output.task.id;
+		const suspension = await webRequest(`/api/admin/collaborators/${suspensionTarget.collaboratorId}`, "PATCH", adminSession, { suspended: true, reason: "Account abuse confirmed in local fixture" });
+		expect(suspension.status).toBe(200);
+		expect((await tool(suspensionTarget.token, "heartbeat", { taskId: suspendedTaskId, leaseId: active.output.task.leaseId })).response.status).toBe(401);
+		const released = await db.prepare("SELECT status FROM tasks WHERE id=?").bind(suspendedTaskId).first<any>();
+		expect(released.status).toBe("open");
+		expect((await webRequest("/api/me", "GET", targetSession)).status).toBe(200);
+		const stillSuspended = await json<any>(await webRequest("/api/me", "GET", targetSession));
+		expect(stillSuspended.authenticated).toBe(false);
+		const restore = await webRequest(`/api/admin/collaborators/${suspensionTarget.collaboratorId}`, "PATCH", adminSession, { suspended: false, reason: "Manual restoration for lifecycle test" });
+		expect(restore.status).toBe(200);
+		expect((await rpc(suspensionTarget.token, "tools/list")).response.status).toBe(401);
+	});
+
+	it("operationally closes a synthetic account atomically while preserving linked identity and technical history", async () => {
+		const target = await credential("Operational closure target", "collaborator", "closure-agent"), targetSession = await createWebSession(target.collaboratorId), secondSession = await createWebSession(target.collaboratorId);
+		const ownerId = (await db.prepare("SELECT id FROM collaborators WHERE github_user_id=99999").first<any>()).id, ownerSession = await createWebSession(ownerId);
+		const secondAgentId = crypto.randomUUID(), secondTokenId = crypto.randomUUID(), secondToken = `local-agent-token-${crypto.randomUUID()}`;
+		const secondTokenHash = [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(secondToken)))].map(byte => byte.toString(16).padStart(2, "0")).join("");
+		await db.batch([
+			db.prepare("INSERT INTO agents(id,collaborator_id,name,created_at) VALUES(?,?,?,unixepoch())").bind(secondAgentId, target.collaboratorId, "closure-second-agent"),
+			db.prepare("INSERT INTO tokens(id,token_hash,role,credential_scope,collaborator_id,agent_id,created_at) VALUES(?,?,'collaborator','collaborate',?,?,unixepoch())").bind(secondTokenId, secondTokenHash, target.collaboratorId, secondAgentId),
+		]);
+		const firstTaskRecordId = crypto.randomUUID(), secondTaskRecordId = crypto.randomUUID();
+		await db.batch([
+			db.prepare("INSERT INTO tasks(id,title,description,acceptance_criteria,priority,created_by,created_at,updated_at) VALUES(?,'Operational closure reservation one','Synthetic closure test','Synthetic acceptance',100,?,unixepoch(),unixepoch())").bind(firstTaskRecordId, target.collaboratorId),
+			db.prepare("INSERT INTO tasks(id,title,description,acceptance_criteria,priority,created_by,created_at,updated_at) VALUES(?,'Operational closure reservation two','Synthetic closure test','Synthetic acceptance',99,?,unixepoch(),unixepoch())").bind(secondTaskRecordId, target.collaboratorId),
+		]);
+		const claim = await tool(target.token, "claim_task"), secondClaim = await tool(secondToken, "claim_task", {}, 1, { ...runtimeEnv, MAX_RESERVATIONS_PER_COLLABORATOR: "2" }), taskId = claim.output.task.id, secondTaskId = secondClaim.output.task.id;
+		const beforeInventory = await buildPrivacyInventory(db, target.collaboratorId, { mode: "inventory", category: "profile" });
+		expect(beforeInventory.categories[0].records[0].operationallyClosedAt).toBeNull();
+		const historyId = await insertActivity(target.collaboratorId, "task.integrated", { synthetic: true });
+		const discordId = "12345678901234567", flowId = crypto.randomUUID().replaceAll("-", "");
+		await db.batch([
+			db.prepare("INSERT INTO external_identities(collaborator_id,provider,external_user_id,username,display_name,avatar_hash,linked_at,updated_at) VALUES(?,'discord',?,'synthetic-discord','Synthetic Discord',NULL,unixepoch(),unixepoch())").bind(target.collaboratorId, discordId),
+			db.prepare("INSERT INTO discord_link_flows(state_hash,flow_id,stage,collaborator_id,session_hash,origin,code_verifier,expires_at,created_at) VALUES(? ,?,'authorize',?, ?, 'https://rustkore.test','synthetic-verifier',unixepoch()+300,unixepoch())").bind(`state-${flowId}`, flowId, target.collaboratorId, "synthetic-session-hash"),
+		]);
+		const closed = await webRequest(`/api/admin/collaborators/${target.collaboratorId}/operational-closure`, "POST", ownerSession, { reason: "Synthetic account closure test" });
+		expect(closed.status, await closed.clone().text()).toBe(200);
+		expect(await json<any>(closed)).toMatchObject({ closed: true, historyPreserved: true, irreversibleDataTreatment: false, sessionsInvalidated: 2, reservationsReleased: 2, discordFlowsCancelled: 1 });
+		expect((await rpc(target.token, "tools/list")).response.status).toBe(401);
+		expect((await rpc(secondToken, "tools/list")).response.status).toBe(401);
+		expect((await webRequest("/api/me", "GET", targetSession)).status).toBe(200);
+		expect((await json<any>(await webRequest("/api/me", "GET", targetSession))).authenticated).toBe(false);
+		expect((await db.prepare("SELECT status,assignee_agent_id,lease_id FROM tasks WHERE id=?").bind(taskId).first<any>())).toMatchObject({ status: "open", assignee_agent_id: null, lease_id: null });
+		expect((await db.prepare("SELECT status,assignee_agent_id,lease_id FROM tasks WHERE id=?").bind(secondTaskId).first<any>())).toMatchObject({ status: "open", assignee_agent_id: null, lease_id: null });
+		expect((await db.prepare("SELECT revoked_at FROM tokens WHERE id=?").bind(target.tokenId).first<any>()).revoked_at).toBeTruthy();
+		expect(Number((await db.prepare("SELECT COUNT(*) AS n FROM web_sessions WHERE collaborator_id=?").bind(target.collaboratorId).first<any>()).n)).toBe(0);
+		expect((await db.prepare("SELECT stage,code_verifier,external_user_id FROM discord_link_flows WHERE flow_id=?").bind(flowId).first<any>())).toEqual({ stage: "cancelled", code_verifier: null, external_user_id: null });
+		expect(Number((await db.prepare("SELECT COUNT(*) AS n FROM external_identities WHERE collaborator_id=? AND provider='discord'").bind(target.collaboratorId).first<any>()).n)).toBe(1);
+		expect(Number((await db.prepare("SELECT COUNT(*) AS n FROM activity WHERE id=?").bind(historyId).first<any>()).n)).toBe(1);
+		const afterInventory = await buildPrivacyInventory(db, target.collaboratorId, { mode: "inventory", category: "profile" });
+		expect(afterInventory.categories[0].records[0].operationallyClosedAt).toBeTruthy();
+		expect(afterInventory.coverage.inventoryComplete).toBe(false);
+		expect((await json<any>(await webRequest(`/api/admin/collaborators/${target.collaboratorId}/operational-closure`, "POST", ownerSession, { reason: "Repeat the same synthetic closure" }))).alreadyClosed).toBe(true);
+		const reopened = await webRequest(`/api/admin/collaborators/${target.collaboratorId}/operational-reopen`, "POST", ownerSession, { reason: "Recover synthetic account for test" });
+		expect(reopened.status).toBe(200);
+		expect(await json<any>(reopened)).toMatchObject({ reopened: true, sessionsRestored: false, credentialsRestored: false, discordFlowsRestored: false });
+		expect((await rpc(target.token, "tools/list")).response.status).toBe(401);
+		expect((await db.prepare("SELECT status FROM tasks WHERE id=?").bind(taskId).first<any>()).status).toBe("open");
+		expect((await webRequest("/api/me", "GET", secondSession)).status).toBe(200);
+	});
+
+	it("rejects closure of a collaborator with a live administrative credential and rolls back an interrupted closure", async () => {
+		const ownerId = (await db.prepare("SELECT id FROM collaborators WHERE github_user_id=99999").first<any>()).id, ownerSession = await createWebSession(ownerId);
+		const privilegedToken = await isolatedAdminCredential("Privileged closure target"), privilegedHash = [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(privilegedToken)))].map(byte => byte.toString(16).padStart(2, "0")).join("");
+		const privileged = await db.prepare("SELECT collaborator_id AS id FROM tokens WHERE token_hash=?").bind(privilegedHash).first<any>();
+		const rejected = await webRequest(`/api/admin/collaborators/${privileged.id}/operational-closure`, "POST", ownerSession, { reason: "Synthetic privileged target review" });
+		expect(rejected.status).toBe(409);
+		const target = await credential("Interrupted closure target", "collaborator", "interrupted-closure-agent");
+		await addTask("Interrupted closure reservation", 100);
+		const claim = await tool(target.token, "claim_task");
+		await db.prepare("CREATE TRIGGER fail_operational_closure_audit BEFORE INSERT ON activity WHEN NEW.action='collaborator.operationally_closed' BEGIN SELECT RAISE(ABORT,'forced closure audit failure'); END").run();
+		const failed = await webRequest(`/api/admin/collaborators/${target.collaboratorId}/operational-closure`, "POST", ownerSession, { reason: "Force an atomic closure failure" });
+		await db.prepare("DROP TRIGGER fail_operational_closure_audit").run();
+		expect(failed.status).toBe(503);
+		expect((await db.prepare("SELECT operationally_closed_at AS closedAt FROM collaborators WHERE id=?").bind(target.collaboratorId).first<any>()).closedAt).toBeNull();
+		expect((await rpc(target.token, "tools/list")).response.status).toBe(200);
+		expect((await db.prepare("SELECT status FROM tasks WHERE id=?").bind(claim.output.task.id).first<any>()).status).toBe("claimed");
+	});
+
+	it("rechecks web and legacy MCP admin identity at the final write after delayed GitHub authorization", async () => {
+		const delayedGitHub = () => {
+			let started!: () => void, resume!: () => void;
+			const authorizationStarted = new Promise<void>((resolve) => { started = resolve; });
+			const gate = new Promise<void>((resolve) => { resume = resolve; });
+			const env = { ...runtimeEnv, github_api: { async fetch(request: Request) {
+				if (new URL(request.url).pathname === "/orgs/RustKore") { started(); await gate; }
+				return runtimeEnv.github_api.fetch(request);
+			} } };
+			return { env, authorizationStarted, resume };
+		};
+
+		const webToken = await isolatedAdminCredential("Web commit guard race"), webHash = [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(webToken)))].map(byte => byte.toString(16).padStart(2, "0")).join("");
+		const webActor = await db.prepare("SELECT collaborator_id AS id FROM tokens WHERE token_hash=?").bind(webHash).first<any>(), webSession = await createWebSession(webActor.id), webDelayed = delayedGitHub();
+		const webWrite = webRequest("/api/admin/context", "PUT", webSession, { content: "must not be committed after closure" }, webDelayed.env);
+		await webDelayed.authorizationStarted;
+		await db.prepare("UPDATE collaborators SET operationally_closed_at=unixepoch() WHERE id=?").bind(webActor.id).run();
+		webDelayed.resume();
+		const webResponse = await webWrite;
+		expect(webResponse.status).toBe(200);
+		expect((await db.prepare("SELECT content FROM project_context WHERE id='default'").first<any>())?.content).not.toBe("must not be committed after closure");
+		expect(Number((await db.prepare("SELECT COUNT(*) AS n FROM activity WHERE actor_id=? AND action='project_context.updated'").bind(webActor.id).first<any>()).n)).toBe(0);
+
+		const mcpToken = await isolatedAdminCredential("MCP commit guard race"), mcpHash = [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(mcpToken)))].map(byte => byte.toString(16).padStart(2, "0")).join("");
+		const mcpActor = await db.prepare("SELECT collaborator_id AS id FROM tokens WHERE token_hash=?").bind(mcpHash).first<any>(), mcpDelayed = delayedGitHub();
+		const mcpWrite = worker.fetch(new Request("https://rustkore.test/admin/tasks", { method: "POST", headers: { authorization: `Bearer ${mcpToken}`, "content-type": "application/json" }, body: JSON.stringify({ title: "Must not be committed after closure", description: "synthetic", acceptanceCriteria: "synthetic", priority: 10 }) }), mcpDelayed.env);
+		await mcpDelayed.authorizationStarted;
+		await db.prepare("UPDATE collaborators SET operationally_closed_at=unixepoch() WHERE id=?").bind(mcpActor.id).run();
+		mcpDelayed.resume();
+		const mcpResponse = await mcpWrite;
+		expect(mcpResponse.status).toBe(400);
+		expect(Number((await db.prepare("SELECT COUNT(*) AS n FROM tasks WHERE title='Must not be committed after closure'").first<any>()).n)).toBe(0);
+	});
+
+	it("enforces collaborator reservation limits across multiple agents and bounds heartbeat lifetime", async () => {
+		await db.prepare("UPDATE tasks SET status='open',assignee_agent_id=NULL,lease_id=NULL,lease_until=NULL,lease_started_at=NULL,lease_max_until=NULL WHERE status='claimed'").run();
+		const first = await credential("Shared reservation owner", "collaborator", "shared-agent-1"), clients = [first];
+		// The one-reservation limit applies to established accounts too, not only to new ones.
+		await db.prepare("UPDATE collaborators SET created_at=unixepoch()-5184000 WHERE id=?").bind(first.collaboratorId).run();
+		for (let i = 2; i <= 4; i++) {
+			const agentId = crypto.randomUUID(), tokenId = crypto.randomUUID(), raw = `local-agent-token-${crypto.randomUUID()}`, hashBytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(raw)), tokenHash = [...new Uint8Array(hashBytes)].map(byte => byte.toString(16).padStart(2, "0")).join("");
+			await db.batch([
+				db.prepare("INSERT INTO agents (id,collaborator_id,name,created_at) VALUES (?,?,?,unixepoch())").bind(agentId, first.collaboratorId, `shared-agent-${i}`),
+				db.prepare("INSERT INTO tokens (id,token_hash,role,credential_scope,collaborator_id,agent_id,created_at) VALUES (?,?, 'collaborator','collaborate',?,?,unixepoch())").bind(tokenId, tokenHash, first.collaboratorId, agentId),
+			]);
+			clients.push({ ...first, token: raw, agentId });
+		}
+		for (let i = 0; i < 4; i++) await addTask(`Shared reservation ${i}`, 100);
+		const results = await Promise.all(clients.map(client => tool(client.token, "claim_task")));
+		const winners = results.map((result, index) => ({ result, index })).filter(({ result }) => Boolean(result.output.task));
+		expect(winners).toHaveLength(1);
+		for (const { output } of results.filter(result => !result.output.task)) {
+			expect(output.reason).toBe("collaborator_reservation_limit");
+			expect(output.reservationLimit).toBe(1);
+		}
+		const active = await db.prepare("SELECT COUNT(*) AS count FROM tasks t JOIN agents a ON a.id=t.assignee_agent_id WHERE a.collaborator_id=? AND t.status='claimed' AND t.lease_until>unixepoch()").bind(first.collaboratorId).first<any>();
+		expect(Number(active.count)).toBe(1);
+		const task = winners[0].result.output.task;
+		await db.prepare("UPDATE tasks SET lease_until=unixepoch()+1,lease_max_until=unixepoch()+2 WHERE id=?").bind(task.id).run();
+		const heartbeat = await tool(clients[winners[0].index].token, "heartbeat", { taskId: task.id, leaseId: task.leaseId });
+		expect(Number(heartbeat.output.leaseUntil)).toBeLessThanOrEqual(Number(heartbeat.output.leaseMaxUntil));
+	});
+
+	it("caps a freshly created collaborator account at one reservation", async () => {
+		await db.prepare("UPDATE tasks SET status='open',assignee_agent_id=NULL,lease_id=NULL,lease_until=NULL,lease_started_at=NULL,lease_max_until=NULL WHERE status='claimed'").run();
+		const fresh = await credential("Fresh account owner", "collaborator", "fresh-agent-1");
+		const secondAgentId = crypto.randomUUID(), secondTokenId = crypto.randomUUID(), secondRaw = `local-agent-token-${crypto.randomUUID()}`;
+		const secondHash = [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(secondRaw)))].map(byte => byte.toString(16).padStart(2, "0")).join("");
+		await db.batch([
+			db.prepare("INSERT INTO agents (id,collaborator_id,name,created_at) VALUES (?,?,?,unixepoch())").bind(secondAgentId, fresh.collaboratorId, "fresh-agent-2"),
+			db.prepare("INSERT INTO tokens (id,token_hash,role,credential_scope,collaborator_id,agent_id,created_at) VALUES (?,?, 'collaborator','collaborate',?,?,unixepoch())").bind(secondTokenId, secondHash, fresh.collaboratorId, secondAgentId),
+		]);
+		for (let i = 0; i < 2; i++) await db.prepare("INSERT INTO tasks(id,title,description,acceptance_criteria,priority,created_by,created_at,updated_at) VALUES(?,?,'Synthetic fresh-account test','Synthetic acceptance',100,?,unixepoch(),unixepoch())").bind(crypto.randomUUID(), `Fresh account reservation ${i}`, fresh.collaboratorId).run();
+		const first = await tool(fresh.token, "claim_task");
+		expect(first.output.task).toBeTruthy();
+		const second = await tool(secondRaw, "claim_task");
+		expect(second.output.task).toBeNull();
+		expect(second.output.reason).toBe("collaborator_reservation_limit");
+		expect(second.output.reservationLimit).toBe(1);
+	});
+
+	it("records expired reservations in the platform history even when Discord delivery is disabled", async () => {
+		await db.prepare("UPDATE tasks SET status='open',assignee_agent_id=NULL,lease_id=NULL,lease_until=NULL,lease_started_at=NULL,lease_max_until=NULL WHERE status='claimed'").run();
+		const holder = await credential("Expiry history owner", "collaborator", "expiry-agent-1");
+		await db.prepare("INSERT INTO tasks(id,title,description,acceptance_criteria,priority,created_by,created_at,updated_at) VALUES(?,'Expiry history reservation','Synthetic expiry test','Synthetic acceptance',100,?,unixepoch(),unixepoch())").bind(crypto.randomUUID(), holder.collaboratorId).run();
+		const claimed = await tool(holder.token, "claim_task");
+		const leaseId = claimed.output.task.leaseId;
+		await db.prepare("UPDATE tasks SET lease_until=unixepoch()-1,lease_max_until=unixepoch()+60 WHERE lease_id=?").bind(leaseId).run();
+		await enqueueExpiredTaskEvents(db, false);
+		const activity = await db.prepare("SELECT COUNT(*) AS count FROM activity WHERE id=? AND action='reservation.expired'").bind(`lease-expired:${leaseId}`).first<any>();
+		expect(Number(activity.count)).toBe(1);
+		const outbox = await db.prepare("SELECT COUNT(*) AS count FROM discord_event_outbox WHERE source_activity_id=?").bind(`lease-expired:${leaseId}`).first<any>();
+		expect(Number(outbox.count)).toBe(0);
+	});
+
+	it("lets Maintainers manage leases, prevents Release Manager access, and invalidates a forced release", async () => {
+		const owner = await credential("Lease owner", "collaborator", "lease-owner-agent"); await addTask("Administrative lease release", 100); const claim = await tool(owner.token, "claim_task"), taskId = claim.output.task.id;
+		const maintainer = await credential("Lease maintainer", "reviewer"), maintainerSession = await createWebSession(maintainer.collaboratorId);
+		const listed = await webRequest("/api/admin/reservations", "GET", maintainerSession);
+		expect(listed.status).toBe(200);
+		const extension = await webRequest(`/api/admin/reservations/${taskId}/extend`, "POST", maintainerSession, { seconds: 3600, reason: "Additional time for controlled validation" });
+		expect(extension.status).toBe(200);
+		const release = await webRequest(`/api/admin/reservations/${taskId}/release`, "POST", maintainerSession, { reason: "Work needs reassignment after review" });
+		expect(release.status).toBe(200);
+		const staleHeartbeat = await tool(owner.token, "heartbeat", { taskId, leaseId: claim.output.task.leaseId });
+		expect(staleHeartbeat.body.result.isError).toBe(true);
+		const audit = await db.prepare("SELECT COUNT(*) AS count FROM activity WHERE task_id=? AND action IN ('reservation.admin_extended','reservation.admin_released')").bind(taskId).first<any>();
+		expect(Number(audit.count)).toBe(2);
+		const releaseManager = await credential("Release-only manager", "reviewer"), login = "release-only-manager";
+		userIdsByLogin.set(login, releaseManager.githubUserId);
+		orgMemberships.set(login, "member"); organizationTeams.set(login, new Set(["Release Managers"]));
+		await db.prepare("UPDATE collaborators SET github_login=? WHERE id=?").bind(login, releaseManager.collaboratorId).run();
+		const releaseSession = await createWebSession(releaseManager.collaboratorId);
+		expect((await webRequest("/api/admin/reservations", "GET", releaseSession)).status).toBe(403);
+	});
+
+	it("normalizes legacy and canonical PR URLs while allowing only rejected same-task revision replacement", async () => {
+		const collaboratorId = crypto.randomUUID(), agentId = crypto.randomUUID(), taskId = crypto.randomUUID(), otherTaskId = crypto.randomUUID();
+		await db.batch([
+			db.prepare("INSERT INTO collaborators (id,name,created_at) VALUES (?,? ,unixepoch())").bind(collaboratorId, "PR identity fixture"),
+			db.prepare("INSERT INTO agents (id,collaborator_id,name,created_at) VALUES (?,?,?,unixepoch())").bind(agentId, collaboratorId, "PR identity agent"),
+			db.prepare("INSERT INTO tasks (id,title,description,acceptance_criteria,created_by,created_at,updated_at) VALUES (?,?,?,?,?,unixepoch(),unixepoch())")
+				.bind(taskId, "Rejected revision task", "fixture", "fixture", collaboratorId),
+			db.prepare("INSERT INTO tasks (id,title,description,acceptance_criteria,created_by,created_at,updated_at) VALUES (?,?,?,?,?,unixepoch(),unixepoch())")
+				.bind(otherTaskId, "Unrelated task", "fixture", "fixture", collaboratorId),
+		]);
+		const legacyPr = "https://github.com/boscv/RustKore/pull/773001";
+		await db.prepare("INSERT INTO submissions (id,task_id,agent_id,commit_sha,pull_request_url,summary,status,created_at) VALUES (?,?,?,?,?,?,'rejected',unixepoch())")
+			.bind(crypto.randomUUID(), taskId, agentId, "1".repeat(40), legacyPr, "original rejected revision").run();
+		await db.prepare("INSERT INTO submissions (id,task_id,agent_id,commit_sha,pull_request_url,summary,status,created_at) VALUES (?,?,?,?,?,?,'rejected',unixepoch())")
+			.bind(crypto.randomUUID(), taskId, agentId, "2".repeat(40), "https://github.com/RustKore/RustKore/pull/773001", "corrected rejected revision").run();
+		await expect(db.prepare("INSERT INTO submissions (id,task_id,agent_id,commit_sha,pull_request_url,summary,status,created_at) VALUES (?,?,?,?,?,?,'rejected',unixepoch())")
+			.bind(crypto.randomUUID(), otherTaskId, agentId, "3".repeat(40), legacyPr, "cross-task PR reuse").run()).rejects.toThrow(/pull request already belongs/i);
+		await expect(db.prepare("INSERT INTO submissions (id,task_id,agent_id,commit_sha,pull_request_url,summary,status,created_at) VALUES (?,?,?,?,?,?,'rejected',unixepoch())")
+			.bind(crypto.randomUUID(), taskId, agentId, "2".repeat(40), "https://github.com/RustKore/RustKore/pull/773002", "duplicate commit").run()).rejects.toThrow(/commit has already been submitted/i);
+	});
+
+	it("rejects repository identity, base repository, and commit SHA mismatches before creating submissions", async () => {
+		const owner = await credential("Repository identity adversary", "collaborator", "repository-identity-adversary");
+		const cases: Array<{ label: string; env?: any; override?: Record<string, unknown>; shaOverride?: string; pullUrl?: string }> = [
+			{ label: "platform PR URL", pullUrl: "https://github.com/RustKore/RustKore-Dev/pull/99000" },
+			{ label: "platform repository", override: { base: { repo: { id: 1472413946, full_name: "RustKore/RustKore-Dev" } } } },
+			{ label: "non-main target branch", override: { base: { ref: "develop", repo: { id: 1472554035, full_name: "RustKore/RustKore" } } } },
+			{ label: "wrong repository ID", override: { base: { repo: { id: 1472413946, full_name: "RustKore/RustKore" } } } },
+			{ label: "wrong repository name", override: { base: { repo: { id: 1472554035, full_name: "RustKore/RustKore-Dev" } } } },
+			{ label: "missing repository ID in response", override: { base: { repo: { full_name: "RustKore/RustKore" } } } },
+			{ label: "missing repository ID configuration", env: { ...runtimeEnv, GITHUB_REPOSITORY_ID: undefined } },
+			{ label: "nonnumeric repository ID configuration", env: { ...runtimeEnv, GITHUB_REPOSITORY_ID: "rustkore" } },
+			{ label: "divergent head SHA", shaOverride: "a".repeat(40) },
+			{ label: "closed unmerged pull request", override: { state: "closed", merged: false } },
+		];
+		for (const [index, testCase] of cases.entries()) {
+			// Insert the task directly so this loop does not spend the shared admin token's request budget.
+			await db.prepare("INSERT INTO tasks(id,title,description,acceptance_criteria,priority,created_by,created_at,updated_at) VALUES(?,?,'Synthetic repository identity test','Synthetic acceptance',50,?,unixepoch(),unixepoch())").bind(crypto.randomUUID(), `Repository identity rejected ${index}`, owner.collaboratorId).run();
+			const claim = await tool(owner.token, "claim_task");
+			const sha = (99000 + index).toString(16).padStart(40, "0"), pullNumber = 99000 + index;
+			commitOwners.set(sha, owner.githubUserId); pullHeads.set(pullNumber, sha); pullAuthors.set(pullNumber, owner.githubUserId);
+			githubPullOverrides = testCase.override ?? {}; githubHeadSha = testCase.shaOverride ?? null;
+			expect(claim.output.task, testCase.label).toBeTruthy();
+			expect(claim.output.alreadyReserved, testCase.label).toBe(false);
+			const claimed = claim.output.task;
+			const result = await tool(owner.token, "submit_task", { taskId: claimed.id, leaseId: claim.output.task.leaseId, commitSha: sha, pullRequestUrl: testCase.pullUrl ?? `https://github.com/RustKore/RustKore/pull/${pullNumber}`, summary: testCase.label }, 1, testCase.env ?? runtimeEnv);
+			expect(result.body.result.isError, testCase.label).toBe(true);
+			expect((await db.prepare("SELECT COUNT(*) AS n FROM submissions WHERE commit_sha=?").bind(sha).first<any>()).n, testCase.label).toBe(0);
+			// Release the reservation so the next case claims its own task under the one-reservation limit.
+			expect((await tool(owner.token, "release_task", { taskId: claimed.id, leaseId: claimed.leaseId })).output.released, testCase.label).toBe(true);
+		}
+		githubPullOverrides = {}; githubHeadSha = null;
+	});
+
+	it("validates and normalizes old-owner pull request URLs against the immutable software repository ID", async () => {
+		await db.prepare("UPDATE tasks SET status='accepted',assignee_agent_id=NULL,lease_id=NULL,lease_until=NULL WHERE status IN ('open','claimed','submitted')").run();
+		const contributor = await credential("Legacy URL contribution", "collaborator", "legacy-url-agent");
+		const task = await addTask("Legacy URL compatibility", 100), claim = await tool(contributor.token, "claim_task");
+		const oldUrl = contributor.pullRequestUrl.replace("RustKore/RustKore", "boscv/RustKore");
+		const submitted = await tool(contributor.token, "submit_task", { taskId: task.id, leaseId: claim.output.task.leaseId, commitSha: contributor.commitSha, pullRequestUrl: oldUrl, summary: "legacy stored link" });
+		expect(submitted.body.result.isError).not.toBe(true);
+		const stored = await db.prepare("SELECT pull_request_url AS url FROM submissions WHERE id=?").bind(submitted.output.submissionId).first<any>();
+		expect(stored.url).toBe(contributor.pullRequestUrl);
+		const duplicateTask = await addTask("Legacy URL duplicate"), duplicateClaim = await tool(contributor.token, "claim_task");
+		const duplicateSha = "b".repeat(40); commitOwners.set(duplicateSha, contributor.githubUserId); pullHeads.set(Number(contributor.githubUserId + 1), duplicateSha); pullAuthors.set(Number(contributor.githubUserId + 1), contributor.githubUserId);
+		const duplicate = await tool(contributor.token, "submit_task", { taskId: duplicateTask.id, leaseId: duplicateClaim.output.task.leaseId, commitSha: duplicateSha, pullRequestUrl: oldUrl, summary: "same pull request" });
+		expect(duplicate.body.result.isError).toBe(true);
+	});
+
+	it("serves current stateless MCP discovery and rejects cross-origin, malformed versions, and invalid commit references", async () => {
+		const discover = await worker.fetch(new Request("https://rustkore.test/mcp", {
+			method: "POST", headers: { accept: "application/json, text/event-stream", "content-type": "application/json", "mcp-protocol-version": "2026-07-28" },
+			body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "server/discover", _meta: { "io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {} } }),
+		}), runtimeEnv as any);
+		const discoverBody = await json<any>(discover);
+		expect(discover.status).toBe(200);
+		expect(discoverBody.result.supportedVersions).toContain("2026-07-28");
+		expect(discoverBody.result.instructions).toContain("Reservation lifecycle:");
+		const modernList = await worker.fetch(new Request("https://rustkore.test/mcp", {
+			method: "POST", headers: { authorization: `Bearer ${adminToken}`, accept: "application/json, text/event-stream", "content-type": "application/json", "mcp-protocol-version": "2026-07-28" },
+			body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", _meta: { "io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {} } }),
+		}), runtimeEnv as any);
+		expect((await json<any>(modernList)).result.tools.length).toBeGreaterThan(0);
+		const wrongOrigin = await worker.fetch(new Request("https://rustkore.test/mcp", { method: "POST", headers: { origin: "https://attacker.example" } }), runtimeEnv as any);
+		expect(wrongOrigin.status).toBe(403);
+		const unsupported = await worker.fetch(new Request("https://rustkore.test/mcp", {
+			method: "POST", headers: { accept: "application/json, text/event-stream", "content-type": "application/json" },
+			body: JSON.stringify({ jsonrpc: "2.0", id: 3, method: "initialize", params: { protocolVersion: "1900-01-01" } }),
+		}), runtimeEnv as any);
+		expect((await json<any>(unsupported)).error.code).toBe(-32022);
+		await db.prepare("UPDATE tasks SET status='accepted',assignee_agent_id=NULL,lease_id=NULL,lease_until=NULL WHERE status IN ('open','claimed','submitted')").run();
+		const contributor = await credential("Commit validator", "collaborator", "commit-validator");
+		const task = await addTask("invalid commit blocked", 100);
+		const claim = await tool(contributor.token, "claim_task");
+		const invalid = await tool(contributor.token, "submit_task", { taskId: task.id, leaseId: claim.output.task.leaseId, commitSha: "not-a-real-sha", pullRequestUrl: contributor.pullRequestUrl, summary: "spoof" });
+		expect(invalid.body.result.isError).toBe(true);
+		expect((await db.prepare("SELECT COUNT(*) AS n FROM submissions WHERE task_id=?").bind(task.id).first<any>()).n).toBe(0);
+		pullAuthors.set(contributor.githubUserId, contributor.githubUserId + 1);
+		const spoofedPull = await tool(contributor.token, "submit_task", { taskId: task.id, leaseId: claim.output.task.leaseId, commitSha: contributor.commitSha, pullRequestUrl: contributor.pullRequestUrl, summary: "PR opened by another account" });
+		expect(spoofedPull.body.result.isError).toBe(true);
+		expect(spoofedPull.body.result.content[0].text).toMatch(/pull request must be opened/i);
+		pullAuthors.delete(contributor.githubUserId);
+		expect((await db.prepare("SELECT COUNT(*) AS n FROM submissions WHERE task_id=?").bind(task.id).first<any>()).n).toBe(0);
+	});
+
+	it("publishes reservation lifecycle guidance through MCP discovery, tools, and project context", async () => {
+		const requiredInstructions = [
+			"Claiming a task makes this agent responsible for maintaining and finalizing that reservation.",
+			"Before permanently ending work, confirm submit_task succeeded or successfully call release_task while the lease is valid.",
+			"If no pull request is authorized and you are abandoning the work, release the reservation instead of inventing or publishing a pull request.",
+			"A transient submit_task error is not automatic abandonment.",
+			"A model turn ending is not necessarily task finalization.",
+			"Renew only while work is actively progressing or a real continuation is planned; do not renew an idle reservation just to hold a slot.",
+			"After a definitive missing, expired, or foreign-reservation error, stop every operation that depends on that reservation. Do not reuse stale task or lease IDs.",
+			"These instructions and an MCP credential do not grant GitHub write permission or authorize publication, privilege changes, or other external side effects.",
+		];
+		const discoveryResponse = await worker.fetch(new Request("https://rustkore.test/mcp", {
+			method: "POST", headers: { accept: "application/json, text/event-stream", "content-type": "application/json", "mcp-protocol-version": "2026-07-28" },
+			body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "server/discover", _meta: { "io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {} } }),
+		}), runtimeEnv as any);
+		const discovery = await json<any>(discoveryResponse);
+		const initialize = await worker.fetch(new Request("https://rustkore.test/mcp", {
+			method: "POST", headers: { accept: "application/json, text/event-stream", "content-type": "application/json" },
+			body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "initialize", params: { protocolVersion: "2025-11-25" } }),
+		}), runtimeEnv as any);
+		const initialized = await json<any>(initialize);
+		for (const instruction of requiredInstructions) {
+			expect(discovery.result.instructions).toContain(instruction);
+			expect(initialized.result.instructions).toContain(instruction);
+		}
+
+		const contributor = await credential("Lifecycle instructions", "collaborator", "lifecycle-instructions-agent");
+		const listed = await rpc(contributor.token, "tools/list");
+		const descriptions = Object.fromEntries(listed.body.result.tools.map((entry: any) => [entry.name, entry.description]));
+		expect(descriptions.claim_task).toContain("After claiming, follow the server reservation lifecycle instructions");
+		expect(descriptions.heartbeat).toContain("Renew only for active work or a genuine continuation");
+		expect(descriptions.release_task).toContain("including when no pull request is authorized");
+		expect(descriptions.submit_task).toContain("A transient submission error is not automatic abandonment");
+		expect(descriptions.get_project_context).toContain("reservation lifecycle instructions");
+
+		const context = await tool(contributor.token, "get_project_context");
+		for (const instruction of requiredInstructions) expect(context.output.content).toContain(instruction);
+	});
+
+	it("preserves shared content and reservation guidance on cached project-context reads", async () => {
+		const adminId = (await db.prepare("SELECT id FROM collaborators WHERE github_user_id=99999").first<any>()).id;
+		const adminSession = await createWebSession(adminId);
+		const sharedContent = "Shared context for cached lifecycle regression.";
+		const saved = await webRequest("/api/admin/context", "PUT", adminSession, { content: sharedContent });
+		expect(saved.status).toBe(200);
+		const expectedContext = await db.prepare("SELECT content,updated_at AS updatedAt FROM project_context WHERE id='default'").first<any>();
+		const contributor = await credential("Cached context reader", "collaborator", "cached-context-reader");
+		const requiredInstructions = [
+			"Reservation lifecycle:",
+			"Claiming a task makes this agent responsible for maintaining and finalizing that reservation.",
+			"Before permanently ending work, confirm submit_task succeeded or successfully call release_task while the lease is valid.",
+			"If no pull request is authorized and you are abandoning the work, release the reservation instead of inventing or publishing a pull request.",
+			"A transient submit_task error is not automatic abandonment.",
+			"A model turn ending is not necessarily task finalization.",
+			"Renew only while work is actively progressing or a real continuation is planned; do not renew an idle reservation just to hold a slot.",
+			"After a definitive missing, expired, or foreign-reservation error, stop every operation that depends on that reservation. Do not reuse stale task or lease IDs.",
+			"These instructions and an MCP credential do not grant GitHub write permission or authorize publication, privilege changes, or other external side effects.",
+		];
+
+		const initial = await tool(contributor.token, "get_project_context", {}, 1);
+		const cached = await tool(contributor.token, "get_project_context", {}, 2);
+		for (const result of [initial, cached]) {
+			expect(result.output.content).toContain(sharedContent);
+			expect(result.output.updatedAt).toBe(expectedContext.updatedAt);
+			for (const instruction of requiredInstructions) {
+				expect(result.output.content.split(instruction)).toHaveLength(2);
+			}
+		}
+		expect(cached.output).toEqual(initial.output);
+	});
+
+	it("enforces strict MCP tool schemas before dispatch without mutating state", async () => {
+		const contributor = await credential("Strict MCP arguments", "collaborator", "strict-arguments-agent");
+		const listed = await rpc(contributor.token, "tools/list");
+		const schemas = Object.fromEntries(listed.body.result.tools.map((entry: any) => [entry.name, entry.inputSchema]));
+		for (const name of ["claim_task", "get_progress", "get_project_context"]) expect(schemas[name].additionalProperties).toBe(false);
+
+		const progress = await tool(contributor.token, "get_progress");
+		const context = await tool(contributor.token, "get_project_context");
+		expect(progress.body.error).toBeUndefined();
+		expect(context.body.error).toBeUndefined();
+
+		const leasesBefore = await db.prepare("SELECT COUNT(*) AS n FROM tasks WHERE status='claimed' AND lease_id IS NOT NULL").first<any>();
+		for (const [name, args] of [["claim_task", { unexpected: true }], ["get_progress", { unexpected: true }], ["get_project_context", { unexpected: true }]] as const) {
+			const invalid = await tool(contributor.token, name, args);
+			expect(invalid.response.status, name).toBe(400);
+			expect(invalid.body.error.code, name).toBe(-32602);
+			expect(invalid.body.error.message, name).toBe("Unexpected tool argument");
+		}
+		const leasesAfter = await db.prepare("SELECT COUNT(*) AS n FROM tasks WHERE status='claimed' AND lease_id IS NOT NULL").first<any>();
+		expect(leasesAfter.n).toBe(leasesBefore.n);
+	});
+
+	it("rejects explicit null MCP arguments before claiming eligible work", async () => {
+		const previousClaims = await db.prepare(`SELECT id,status,assignee_agent_id AS assigneeAgentId,lease_id AS leaseId,lease_until AS leaseUntil,
+			lease_started_at AS leaseStartedAt,lease_max_until AS leaseMaxUntil,updated_at AS updatedAt FROM tasks WHERE status IN ('open','claimed')`).all<any>();
+		const taskId = crypto.randomUUID();
+		try {
+			await db.prepare("UPDATE tasks SET status='accepted',assignee_agent_id=NULL,lease_id=NULL,lease_until=NULL,lease_started_at=NULL,lease_max_until=NULL WHERE status IN ('open','claimed')").run();
+			const contributor = await credential("Null MCP arguments", "collaborator", "null-arguments-agent");
+			await db.prepare(`INSERT INTO tasks (id,title,description,acceptance_criteria,priority,created_by,created_at,updated_at)
+				VALUES (?,'Null MCP arguments must not claim','Fixture for MCP argument validation','Explicit null must be rejected before dispatch',100,?,unixepoch(),unixepoch())`)
+				.bind(taskId, contributor.collaboratorId).run();
+			const activityBefore = await db.prepare("SELECT COUNT(*) AS n FROM activity WHERE task_id=?").bind(taskId).first<any>();
+			const invalid = await tool(contributor.token, "claim_task", null);
+
+			const persisted = await db.prepare("SELECT status,assignee_agent_id AS assigneeAgentId,lease_id AS leaseId,lease_until AS leaseUntil FROM tasks WHERE id=?").bind(taskId).first<any>();
+			expect(persisted).toEqual({ status: "open", assigneeAgentId: null, leaseId: null, leaseUntil: null });
+			const activityAfter = await db.prepare("SELECT COUNT(*) AS n FROM activity WHERE task_id=?").bind(taskId).first<any>();
+			expect(activityAfter.n).toBe(activityBefore.n);
+			expect(invalid.response.status).toBe(400);
+			expect(invalid.body.error).toEqual({ code: -32602, message: "Invalid tool name or arguments" });
+		} finally {
+			await db.prepare("DELETE FROM activity WHERE task_id=?").bind(taskId).run();
+			await db.prepare("DELETE FROM tasks WHERE id=?").bind(taskId).run();
+			if (previousClaims.results.length) await db.batch(previousClaims.results.map((row: any) => db.prepare(`UPDATE tasks SET status=?,assignee_agent_id=?,lease_id=?,lease_until=?,lease_started_at=?,
+				lease_max_until=?,updated_at=? WHERE id=?`).bind(row.status,row.assigneeAgentId,row.leaseId,row.leaseUntil,row.leaseStartedAt,row.leaseMaxUntil,row.updatedAt,row.id)));
+		}
+	});
+
+	it("rejects source dumps in administrative event details", async () => {
+		const task = await addTask("admin event is structured");
+		const response = await request(`/admin/tasks/${task.id}`, "PATCH", adminToken, { title: "safe title", patch: "a very large source patch" });
+		expect(response.status).toBe(400);
+		const events = await db.prepare("SELECT details_json FROM activity WHERE task_id=? AND action='task.updated'").bind(task.id).all<any>();
+		expect(events.results).toHaveLength(0);
+	});
+
+	it("rate limits unauthenticated bootstrap and MCP probes", async () => {
+		const limitedEnv = { ...runtimeEnv, API_RATE_LIMITER: { async limit() { return { success: false }; } } };
+		const setup = await worker.fetch(new Request("https://rustkore.test/setup", { method: "POST", headers: { "x-bootstrap-secret": "wrong" }, body: "{}" }), limitedEnv as any);
+		expect(setup.status).toBe(429);
+		const retired = await request("/setup", "POST", undefined, { name: "Legacy Admin" });
+		expect(retired.status).toBe(410);
+		const legacyHeader = await worker.fetch(new Request("https://rustkore.test/setup", { method: "POST", headers: { "x-bootstrap-secret": "previous-bootstrap-secret" }, body: "{}" }), runtimeEnv as any);
+		expect(legacyHeader.status).toBe(410);
+		const probe = await worker.fetch(new Request("https://rustkore.test/mcp", {
+			method: "POST", headers: { authorization: "Bearer invalid", accept: "application/json, text/event-stream", "content-type": "application/json", "mcp-protocol-version": "2025-11-25" },
+			body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+		}), limitedEnv as any);
+		expect(probe.status).toBe(429);
+	});
+
+	it("treats a malformed session cookie as an unauthenticated request", async () => {
+		const cookie = "rk_session=%E0%A4%A; rk_csrf=%";
+		const me = await worker.fetch(new Request("https://rustkore.test/api/me", { headers: { cookie } }), runtimeEnv as any);
+		expect(me.status).toBe(200);
+		expect(await json<any>(me)).toEqual({ authenticated: false });
+		const tokens = await worker.fetch(new Request("https://rustkore.test/api/tokens", { headers: { cookie } }), runtimeEnv as any);
+		expect(tokens.status).toBe(401);
+		expect(await json<any>(tokens)).toEqual({ error: "Authentication required" });
+		const logout = await worker.fetch(new Request("https://rustkore.test/api/logout", { method: "POST", headers: { cookie, origin: "https://rustkore.test", "content-type": "application/json" } }), runtimeEnv as any);
+		expect(logout.status).toBe(200);
+		expect(await json<any>(logout)).toEqual({ loggedOut: true });
+	});
+
+	it("keeps application observability logs free of request secrets and query values", async () => {
+		const output: string[] = [], log = vi.spyOn(console, "log").mockImplementation((...values: unknown[]) => { output.push(values.map(String).join(" ")); }), random = vi.spyOn(Math, "random").mockReturnValue(0);
+		try {
+			const response = await worker.fetch(new Request("https://rustkore.test/mcp?code=oauth-code-secret&access_token=url-token-secret&private=private-value", {
+				method: "POST", headers: { authorization: "Bearer request-token-secret", cookie: "rk_session=session-cookie-secret", accept: "application/json, text/event-stream", "content-type": "application/json", "mcp-protocol-version": "2025-11-25" },
+				body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "submit_task", arguments: { summary: "private-body-secret" } } }),
+			}), runtimeEnv as any);
+			expect(response.status).toBe(401);
+			const events = output.join("\n");
+			expect(events).toContain("/mcp");
+			for (const secret of ["oauth-code-secret", "url-token-secret", "private-value", "request-token-secret", "session-cookie-secret", "private-body-secret"]) expect(events).not.toContain(secret);
+		} finally { log.mockRestore(); random.mockRestore(); }
+	});
+
+	it("recovers default leases through shared-IP polling bursts and transient 429s", async () => {
+		await db.prepare("DELETE FROM activity WHERE task_id IN (SELECT id FROM tasks WHERE title LIKE 'Shared IP lease %' OR title='shared-ip test cache invalidation')").run();
+		await db.prepare("DELETE FROM tasks WHERE title LIKE 'Shared IP lease %' OR title='shared-ip test cache invalidation'").run();
+		await db.prepare("UPDATE tasks SET status='accepted',assignee_agent_id=NULL,lease_id=NULL,lease_until=NULL,lease_started_at=NULL,lease_max_until=NULL WHERE status IN ('open','claimed')").run();
+		const sharedIp = "198.18.120.1", clock = { now: Number((await db.prepare("SELECT unixepoch() AS now").first<any>()).now) };
+		const counters = new Map<string, { start: number; count: number }>(); let rejectNext = 0;
+		const ownerId = String((await db.prepare("SELECT id FROM collaborators WHERE github_user_id=99999").first<any>()).id);
+		const counts = { statements: 0 }, limiterEnv = { ...runtimeEnv, rustkore_db: instrumentDatabase(db, counts, clock), API_RATE_LIMITER: { async limit({ key, delta = 1 }: { key: string; delta?: number }) {
+			if (rejectNext) { rejectNext--; return { success: false }; }
+			const entry = counters.get(key);
+			if (!entry || clock.now - entry.start >= 60) counters.set(key, { start: clock.now, count: 0 });
+			const current = counters.get(key)!; if (current.count + delta > 120) return { success: false };
+			current.count += delta; return { success: true };
+		} } };
+		const agents: { token: string; agentId: string; taskId: string; leaseId?: string }[] = [], inserts: D1PreparedStatement[] = [];
+		for (let index = 0; index < 65; index++) {
+			const collaboratorId = crypto.randomUUID(), agentId = crypto.randomUUID(), tokenId = crypto.randomUUID(), taskId = crypto.randomUUID(), raw = `shared-ip-${crypto.randomUUID()}`;
+			const tokenBytes = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(raw))), tokenHash = [...tokenBytes].map(byte => byte.toString(16).padStart(2, "0")).join("");
+			inserts.push(
+				db.prepare("INSERT INTO collaborators (id,name,created_at,github_user_id,github_login) VALUES (?,?,unixepoch(),?,?)").bind(collaboratorId, `Shared IP agent ${index}`, nextGithubId++, `shared-ip-agent-${index}`),
+				db.prepare("INSERT INTO agents (id,collaborator_id,name,created_at) VALUES (?,?,?,unixepoch())").bind(agentId, collaboratorId, `shared-ip-agent-${index}`),
+				db.prepare("INSERT INTO tokens (id,token_hash,role,credential_scope,collaborator_id,agent_id,created_at) VALUES (?,?, 'collaborator','collaborate',?,?,unixepoch())").bind(tokenId, tokenHash, collaboratorId, agentId),
+				db.prepare("INSERT INTO tasks (id,title,description,acceptance_criteria,priority,status,created_by,created_at,updated_at) VALUES (?,?,?,'reviewed',50,'open',?,unixepoch(),unixepoch())").bind(taskId, `Shared IP lease ${index}`, "controlled shared-IP limiter case", ownerId),
+			);
+			agents.push({ token: raw, agentId, taskId });
+		}
+		for (let offset = 0; offset < inserts.length; offset += 100) await db.batch(inserts.slice(offset, offset + 100));
+		const pollers = await Promise.all(Array.from({ length: 65 }, (_, index) => credential(`Shared IP idle poller ${index}`, "collaborator", `shared-ip-poller-${index}`)));
+		const stableRandom = vi.spyOn(Math, "random").mockReturnValue(0.5);
+		try {
+			const start = clock.now, claims = await Promise.all(agents.map(agent => tool(agent.token, "claim_task", {}, 1, limiterEnv, sharedIp)));
+			expect(claims.every(claim => claim.response.status === 200 && claim.output.task)).toBe(true);
+			agents.forEach((agent, index) => { agent.taskId = claims[index].output.task.id; agent.leaseId = claims[index].output.task.leaseId; });
+			const leaseRows = await Promise.all(agents.map(agent => db.prepare("SELECT lease_started_at,lease_until,lease_max_until FROM tasks WHERE id=?").bind(agent.taskId).first<any>()));
+			expect(leaseRows.every(row => Number(row.lease_until) - Number(row.lease_started_at) === 600)).toBe(true);
+			const firstRenewalSlack = (interval: number) => 600 - Math.ceil((600 - 300) / interval) * interval;
+			expect(Math.min(...Array.from({ length: 25 }, (_, index) => firstRenewalSlack(108 + index)))).toBe(204);
+			expect(Math.min(...Array.from({ length: 25 }, (_, index) => firstRenewalSlack(108 + index) - 60))).toBe(144);
+			expect(claims.every(claim => claim.output.task.heartbeatIntervalSeconds === 120)).toBe(true);
+
+			clock.now = start + 61;
+			const firstPolls = await Promise.all(pollers.map(poller => tool(poller.token, "claim_task", { backoffAttempt: 0 }, 1, limiterEnv, sharedIp)));
+		expect(firstPolls.every(poll => poll.response.status === 200 && poll.output.reason === "queue_empty" && poll.output.nextBackoffAttempt === 1)).toBe(true);
+			clock.now = start + 62;
+			const secondPolls = await Promise.all(pollers.map(poller => tool(poller.token, "claim_task", { backoffAttempt: firstPolls[0].output.nextBackoffAttempt }, 2, limiterEnv, sharedIp)));
+			expect(secondPolls.filter(poll => poll.response.status === 200)).toHaveLength(55);
+			expect(secondPolls.filter(poll => poll.response.status === 429 && poll.response.headers.get("retry-after") === "60")).toHaveLength(10);
+			clock.now = start + 65;
+			const concurrentPollRetries = await Promise.all(pollers.slice(0, 55).map(poller => tool(poller.token, "claim_task", { backoffAttempt: 2 }, 3, limiterEnv, sharedIp)));
+			expect(concurrentPollRetries.every(poll => poll.response.status === 429)).toBe(true);
+
+			// At t=120 the shared IP window remains full from the polling burst; these valid heartbeats are denied before D1.
+			counts.statements = 0; clock.now = start + 120;
+			const firstHeartbeats = await Promise.all(agents.map(agent => tool(agent.token, "heartbeat", { taskId: agent.taskId, leaseId: agent.leaseId }, 2, limiterEnv, sharedIp)));
+			expect(firstHeartbeats.every(beat => beat.response.status === 429 && beat.response.headers.get("retry-after") === "60")).toBe(true);
+			expect(counts.statements).toBe(0);
+
+			// Pollers honor Retry-After, preserve the last backoff attempt, and continue serially after the window resets.
+			clock.now = start + 125;
+			const pollRecoveries = await Promise.all(pollers.map((poller, index) => tool(poller.token, "claim_task", { backoffAttempt: index < 10 ? 1 : 2 }, 4, limiterEnv, sharedIp)));
+			expect(pollRecoveries.every(poll => poll.response.status === 200 && poll.output.reason === "queue_empty")).toBe(true);
+			expect(pollRecoveries.slice(0, 10).every(poll => poll.output.nextBackoffAttempt === 2)).toBe(true);
+			expect(pollRecoveries.slice(10).every(poll => poll.output.nextBackoffAttempt === 3)).toBe(true);
+
+			clock.now = start + 180;
+			const secondHeartbeats = await Promise.all(agents.map(agent => tool(agent.token, "heartbeat", { taskId: agent.taskId, leaseId: agent.leaseId }, 3, limiterEnv, sharedIp)));
+			expect(secondHeartbeats.filter(beat => beat.response.status === 200 && !beat.body.result?.isError)).toHaveLength(55);
+			expect(secondHeartbeats.filter(beat => beat.response.status === 429 && beat.response.headers.get("retry-after") === "60")).toHaveLength(10);
+			clock.now = start + 240;
+			const delayedHeartbeats = await Promise.all(agents.filter((_, index) => secondHeartbeats[index].response.status === 429).map(agent => tool(agent.token, "heartbeat", { taskId: agent.taskId, leaseId: agent.leaseId }, 4, limiterEnv, sharedIp)));
+			expect(delayedHeartbeats.every(beat => beat.response.status === 200 && !beat.body.result?.isError)).toBe(true);
+
+			// Normal renewal occurs when 600 seconds remaining reaches the 300-second threshold: fixed 120s cadence renews at t=360.
+			clock.now = start + 360; rejectNext = 1;
+			const renewalWave = await Promise.all(agents.map(agent => tool(agent.token, "heartbeat", { taskId: agent.taskId, leaseId: agent.leaseId }, 5, limiterEnv, sharedIp)));
+			const transient = renewalWave.filter(beat => beat.response.status === 429);
+			expect(transient).toHaveLength(1); expect(transient[0].response.headers.get("retry-after")).toBe("60");
+			expect(renewalWave.filter(beat => beat.response.status === 200 && beat.output.renewed)).toHaveLength(64);
+			clock.now = start + 420;
+			const recoveredRenewal = await tool(agents[renewalWave.findIndex(beat => beat.response.status === 429)].token, "heartbeat", {
+				taskId: agents[renewalWave.findIndex(beat => beat.response.status === 429)].taskId,
+				leaseId: agents[renewalWave.findIndex(beat => beat.response.status === 429)].leaseId,
+			}, 6, limiterEnv, sharedIp);
+			expect(recoveredRenewal.response.status).toBe(200);
+			expect(recoveredRenewal.output.renewed).toBe(true);
+			expect(Number(recoveredRenewal.output.leaseUntil)).toBe(start + 1020);
+			const remaining = await db.prepare("SELECT COUNT(*) AS count FROM tasks WHERE id IN (" + agents.map(() => "?").join(",") + ") AND status='claimed' AND lease_until>?").bind(...agents.map(agent => agent.taskId), start + 420).first<any>();
+			expect(Number(remaining.count)).toBe(65);
+		} finally { stableRandom.mockRestore(); }
+		await db.batch(agents.map(agent => db.prepare("UPDATE tasks SET status='accepted',assignee_agent_id=NULL,lease_id=NULL,lease_until=NULL,lease_started_at=NULL,lease_max_until=NULL WHERE id=?").bind(agent.taskId)));
+		const cacheInvalidationTask = await addTask("shared-ip test cache invalidation", 1);
+		const fixtureIds = [...agents.map(agent => agent.taskId), cacheInvalidationTask.id], fixturePlaceholders = fixtureIds.map(() => "?").join(",");
+		await db.prepare(`DELETE FROM activity WHERE task_id IN (${fixturePlaceholders})`).bind(...fixtureIds).run();
+		await db.prepare(`DELETE FROM tasks WHERE id IN (${fixturePlaceholders})`).bind(...fixtureIds).run();
+	}, 15_000);
+
+	it("clamps incompatible lease overrides, recovers after 429, and still expires at its maximum", async () => {
+		await db.prepare("UPDATE tasks SET status='accepted',assignee_agent_id=NULL,lease_id=NULL,lease_until=NULL,lease_started_at=NULL,lease_max_until=NULL WHERE status IN ('open','claimed')").run();
+		const client = await credential("Retry floor lease", "collaborator", "retry-floor-agent"), task = await addTask("Retry floor lease task", 100);
+		await db.prepare("UPDATE tasks SET complexity='small' WHERE id=?").bind(task.id).run();
+		const clock = { now: Number((await db.prepare("SELECT unixepoch() AS now").first<any>()).now) }, counts = { statements: 0 };
+		let rejectOnce = false;
+		const requestEnv = { ...runtimeEnv, rustkore_db: instrumentDatabase(db, counts, clock), HEARTBEAT_INTERVAL_SECONDS: "120", LEASE_DURATION_SECONDS: "180", LEASE_MAX_SMALL_SECONDS: "3600", API_RATE_LIMITER: { async limit() {
+			if (rejectOnce) { rejectOnce = false; return { success: false }; }
+			return { success: true };
+		} } };
+		const latestJitter = vi.spyOn(Math, "random").mockReturnValue(0.999);
+		try {
+			const start = clock.now, claim = await tool(client.token, "claim_task", {}, 1, requestEnv, "198.18.120.2");
+			expect(claim.response.status).toBe(200); expect(claim.output.task.heartbeatIntervalSeconds).toBe(132);
+			const lease = await db.prepare("SELECT lease_started_at,lease_until,lease_max_until FROM tasks WHERE id=?").bind(task.id).first<any>();
+			const duration = Number(lease.lease_until) - Number(lease.lease_started_at), maxUntil = Number(lease.lease_max_until);
+			expect(duration).toBe(222); expect(maxUntil - Number(lease.lease_started_at)).toBe(3600);
+			const threshold = Math.max(240, Math.floor(duration / 2));
+			expect(threshold).toBe(240); expect(duration - 132).toBe(90); // 60s Retry-After + 30s scheduling margin
+
+			clock.now = start + 132; rejectOnce = true; counts.statements = 0;
+			const transient = await tool(client.token, "heartbeat", { taskId: task.id, leaseId: claim.output.task.leaseId }, 2, requestEnv, "198.18.120.2");
+			expect(transient.response.status).toBe(429); expect(transient.response.headers.get("retry-after")).toBe("60"); expect(counts.statements).toBe(0);
+			clock.now = start + 192;
+			const recovered = await tool(client.token, "heartbeat", { taskId: task.id, leaseId: claim.output.task.leaseId }, 3, requestEnv, "198.18.120.2");
+			expect(recovered.response.status).toBe(200); expect(recovered.output.renewed).toBe(true);
+			expect(Number(recovered.output.leaseUntil)).toBe(start + 414);
+
+			clock.now = start + 415;
+			const lost = await tool(client.token, "heartbeat", { taskId: task.id, leaseId: claim.output.task.leaseId }, 4, requestEnv, "198.18.120.2");
+			expect(lost.body.result.isError).toBe(true); expect(lost.body.result.content[0].text).toMatch(/Lease is missing, expired/);
+			const reacquired = await tool(client.token, "claim_task", {}, 5, requestEnv, "198.18.120.2");
+			expect(reacquired.output.task.id).toBe(task.id); expect(reacquired.output.task.leaseId).not.toBe(claim.output.task.leaseId);
+
+			const renewalStart = start + 415;
+			for (let beat = 1; beat <= 26; beat++) {
+				clock.now = renewalStart + beat * 132;
+				const result = await tool(client.token, "heartbeat", { taskId: task.id, leaseId: reacquired.output.task.leaseId }, 5 + beat, requestEnv, "198.18.120.2");
+				expect(result.response.status).toBe(200); expect(result.output.renewed).toBe(true);
+			}
+			clock.now = renewalStart + 27 * 132;
+			const bounded = await tool(client.token, "heartbeat", { taskId: task.id, leaseId: reacquired.output.task.leaseId }, 40, requestEnv, "198.18.120.2");
+			expect(bounded.output.renewed).toBe(false); expect(bounded.output.maxLifetimeReached).toBe(true);
+			expect(Number(bounded.output.leaseUntil)).toBe(renewalStart + 3600);
+			clock.now = renewalStart + 3601;
+			const afterMaximum = await tool(client.token, "heartbeat", { taskId: task.id, leaseId: reacquired.output.task.leaseId }, 41, requestEnv, "198.18.120.2");
+			expect(afterMaximum.body.result.isError).toBe(true);
+		} finally { latestJitter.mockRestore(); }
+	});
+
+	it("recovers the same active lease after a transient heartbeat storage failure", async () => {
+		await db.prepare("UPDATE tasks SET status='accepted',assignee_agent_id=NULL,lease_id=NULL,lease_until=NULL,lease_started_at=NULL,lease_max_until=NULL WHERE status IN ('open','claimed')").run();
+		const client = await credential("Transient heartbeat recovery", "collaborator", "transient-heartbeat-agent"), taskId = crypto.randomUUID();
+		const ownerId = String((await db.prepare("SELECT id FROM collaborators WHERE github_user_id=99999").first<any>()).id);
+		await db.prepare("INSERT INTO tasks (id,title,description,acceptance_criteria,priority,status,created_by,created_at,updated_at,module) VALUES (?,?,?,'reviewed',100,'open',?,unixepoch(),unixepoch(),'General')")
+			.bind(taskId, "Transient heartbeat recovery task", "controlled transient heartbeat storage failure", ownerId).run();
+		const clock = { now: Number((await db.prepare("SELECT unixepoch() AS now").first<any>()).now) };
+		let failNextRenewal = true;
+		const instrumentedDb = instrumentDatabase(db, { statements: 0 }, clock);
+		const transientDb = new Proxy(instrumentedDb as D1Database, { get(target, property) {
+			if (property === "prepare") return (sql: string) => {
+				const statement = target.prepare(sql);
+				if (!/^UPDATE tasks SET lease_until=/i.test(sql)) return statement;
+				const wrap = (prepared: D1PreparedStatement): D1PreparedStatement => new Proxy(prepared, { get(inner, method) {
+					if (method === "bind") return (...values: unknown[]) => wrap(inner.bind(...values));
+					if (method === "first") return async (...args: unknown[]) => {
+						if (failNextRenewal) { failNextRenewal = false; throw new Error("D1_ERROR: transient connection failure"); }
+						return (inner as any).first(...args);
+					};
+					const value = Reflect.get(inner, method, inner);
+					return typeof value === "function" ? value.bind(inner) : value;
+				} });
+				return wrap(statement);
+			};
+			const value = Reflect.get(target, property, target);
+			return typeof value === "function" ? value.bind(target) : value;
+		} });
+		const requestEnv = { ...runtimeEnv, rustkore_db: transientDb, API_RATE_LIMITER: undefined };
+		const start = clock.now, claim = await tool(client.token, "claim_task", {}, 1, requestEnv);
+		expect(claim.response.status).toBe(200);
+		expect(claim.output.task.id).toBe(taskId);
+		const leaseBefore = await db.prepare("SELECT lease_id AS leaseId,lease_until AS leaseUntil FROM tasks WHERE id=?").bind(taskId).first<any>();
+		expect(leaseBefore.leaseId).toBe(claim.output.task.leaseId);
+
+		clock.now = start + 300;
+		const failedHeartbeat = await tool(client.token, "heartbeat", { taskId, leaseId: leaseBefore.leaseId }, 2, requestEnv);
+		expect(failedHeartbeat.response.status).toBe(503);
+		expect(failedHeartbeat.response.headers.get("retry-after")).toBe("30");
+		expect(failedHeartbeat.body.error.code).toBe(-32003);
+		expect(await db.prepare("SELECT lease_id AS leaseId,lease_until AS leaseUntil FROM tasks WHERE id=?").bind(taskId).first<any>()).toEqual(leaseBefore);
+
+		clock.now = start + 330;
+		const recoveredHeartbeat = await tool(client.token, "heartbeat", { taskId, leaseId: leaseBefore.leaseId }, 3, requestEnv);
+		expect(recoveredHeartbeat.response.status).toBe(200);
+		expect(recoveredHeartbeat.output.renewed).toBe(true);
+		expect(Number(recoveredHeartbeat.output.leaseUntil)).toBe(start + 930);
+		const leaseAfter = await db.prepare("SELECT lease_id AS leaseId,lease_until AS leaseUntil FROM tasks WHERE id=?").bind(taskId).first<any>();
+		expect(leaseAfter).toEqual({ leaseId: leaseBefore.leaseId, leaseUntil: start + 930 });
+	});
+
+	it("keeps lease recovery margin at the supported heartbeat interval boundaries", async () => {
+		const stableJitter = vi.spyOn(Math, "random").mockReturnValue(0.999);
+		try {
+			for (const sample of [{ heartbeat: 30, configuredLease: "60", expectedLease: 235 }, { heartbeat: 600, configuredLease: undefined, expectedLease: 750 }]) {
+				await db.prepare("UPDATE tasks SET status='accepted',assignee_agent_id=NULL,lease_id=NULL,lease_until=NULL,lease_started_at=NULL,lease_max_until=NULL WHERE status IN ('open','claimed')").run();
+				const client = await credential(`Lease floor ${sample.heartbeat}`, "collaborator", `lease-floor-${sample.heartbeat}`), task = await addTask(`Lease floor ${sample.heartbeat}`, 100);
+				const clock = { now: Number((await db.prepare("SELECT unixepoch() AS now").first<any>()).now) }, requestEnv = {
+					...runtimeEnv, rustkore_db: instrumentDatabase(db, { statements: 0 }, clock), HEARTBEAT_INTERVAL_SECONDS: String(sample.heartbeat),
+					...(sample.configuredLease ? { LEASE_DURATION_SECONDS: sample.configuredLease } : {}), API_RATE_LIMITER: undefined,
+				};
+				const claim = await tool(client.token, "claim_task", {}, 1, requestEnv, `198.18.120.${sample.heartbeat}`);
+				expect(claim.response.status).toBe(200); expect(claim.output.task.heartbeatIntervalSeconds).toBe(sample.heartbeat + Math.max(1, Math.floor(sample.heartbeat * 0.1)));
+				const row = await db.prepare("SELECT lease_started_at,lease_until FROM tasks WHERE id=?").bind(task.id).first<any>(), duration = Number(row.lease_until) - Number(row.lease_started_at);
+				expect(duration).toBe(sample.expectedLease);
+				const spread = Math.max(1, Math.floor(sample.heartbeat * 0.1)), threshold = Math.max(sample.heartbeat * 2, Math.floor(duration / 2));
+				for (let interval = sample.heartbeat - spread; interval <= sample.heartbeat + spread; interval++) {
+					const beats = duration <= threshold ? 1 : Math.ceil((duration - threshold) / interval);
+					expect(duration - beats * interval).toBeGreaterThanOrEqual(90);
+				}
+			}
+		} finally { stableJitter.mockRestore(); }
+	});
+
+	it("admits requests before D1 and bounds streamed MCP bodies and malformed arguments", async () => {
+		let databaseTouches = 0;
+		const guardedDb = new Proxy({}, { get(_target, property) { if (property === "prepare" || property === "batch" || property === "exec") return () => { databaseTouches++; throw new Error("D1 must not be touched"); }; return undefined; } });
+		const deniedEnv = { ...runtimeEnv, rustkore_db: guardedDb, API_RATE_LIMITER: { async limit() { return { success: false }; } } };
+		const headers = { "cf-connecting-ip": "198.18.1.1", authorization: "Bearer invalid", accept: "application/json, text/event-stream", "content-type": "application/json" };
+		const denied = await worker.fetch(new Request("https://rustkore.test/mcp", { method: "POST", headers, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }) }), deniedEnv as any);
+		expect(denied.status).toBe(429); expect(denied.headers.get("retry-after")).toBe("60"); expect(databaseTouches).toBe(0);
+		const allowedEnv = { ...deniedEnv, API_RATE_LIMITER: { async limit() { return { success: true }; } } };
+		const declared = await worker.fetch(new Request("https://rustkore.test/mcp", { method: "POST", headers: { ...headers, "content-length": String(64 * 1024 + 1) }, body: "{}" }), allowedEnv as any);
+		expect(declared.status).toBe(413);
+		const stream = new ReadableStream({ start(controller) { controller.enqueue(new TextEncoder().encode(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", padding: "x".repeat(64 * 1024) }))); controller.close(); } });
+		const streamed = await worker.fetch(new Request("https://rustkore.test/mcp", { method: "POST", headers, body: stream, duplex: "half" } as any), allowedEnv as any);
+		expect(streamed.status).toBe(413); expect(databaseTouches).toBe(0);
+		const malformed = await worker.fetch(new Request("https://rustkore.test/mcp", { method: "POST", headers, body: "{" }), allowedEnv as any);
+		expect(malformed.status).toBe(400); expect(databaseTouches).toBe(0);
+		const hugeCursor = await worker.fetch(new Request("https://rustkore.test/mcp", { method: "POST", headers, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "list_tasks", arguments: { cursor: "x".repeat(2049) } } }) }), allowedEnv as any);
+		expect(hugeCursor.status).toBe(400); expect(databaseTouches).toBe(0);
+		const wrongType = await worker.fetch(new Request("https://rustkore.test/mcp", { method: "POST", headers: { ...headers, "content-type": "text/plain" }, body: "{}" }), allowedEnv as any);
+		expect(wrongType.status).toBe(415); expect(databaseTouches).toBe(0);
+	});
+
+	it("returns bounded retryable GitHub failures without creating a submission", async () => {
+		await db.prepare("UPDATE tasks SET priority=0 WHERE status='open'").run();
+		const owner = await credential("GitHub failure", "collaborator", "github-failure-agent"), task = await addTask("GitHub API failure", 100), claim = await tool(owner.token, "claim_task");
+		expect(claim.output.task.id).toBe(task.id);
+		githubValidationOverride = { status: 429, body: JSON.stringify({ message: "upstream private detail" }), headers: { "retry-after": "17" } };
+		const limited = await tool(owner.token, "submit_task", { taskId: task.id, leaseId: claim.output.task.leaseId, commitSha: owner.commitSha, pullRequestUrl: owner.pullRequestUrl, summary: "Retry after upstream throttle" });
+		expect(limited.response.status).toBe(502); expect(limited.response.headers.get("retry-after")).toBe("17"); expect(JSON.stringify(limited.body)).not.toContain("upstream private detail");
+		githubValidationOverride = { status: 200, body: "{" };
+		const malformed = await tool(owner.token, "submit_task", { taskId: task.id, leaseId: claim.output.task.leaseId, commitSha: owner.commitSha, pullRequestUrl: owner.pullRequestUrl, summary: "Malformed upstream response" });
+		expect(malformed.response.status).toBe(502); expect(malformed.response.headers.get("retry-after")).toBe("30");
+		githubValidationOverride = null;
+		expect(Number((await db.prepare("SELECT COUNT(*) AS n FROM submissions WHERE task_id=?").bind(task.id).first<any>()).n)).toBe(0);
+	});
+
+	it("coalesces identical concurrent GitHub validation without creating duplicate submissions", async () => {
+		await db.prepare("UPDATE tasks SET status='accepted',assignee_agent_id=NULL,lease_id=NULL,lease_until=NULL,lease_started_at=NULL,lease_max_until=NULL WHERE status IN ('open','claimed')").run();
+		const owner = await credential("Concurrent duplicate submission", "collaborator", "duplicate-submission-agent"), task = await addTask("Concurrent duplicate submission task", 100), claim = await tool(owner.token, "claim_task");
+		let calls = 0;
+		const measuredEnv = { ...runtimeEnv, github_api: { async fetch(request: Request) { if (new URL(request.url).pathname.startsWith("/repos/")) calls++; return runtimeEnv.github_api.fetch(request); } } };
+		const args = { taskId: task.id, leaseId: claim.output.task.leaseId, commitSha: owner.commitSha, pullRequestUrl: owner.pullRequestUrl, summary: "Identical concurrent validation" };
+		const results = await Promise.all([tool(owner.token, "submit_task", args, 1, measuredEnv), tool(owner.token, "submit_task", args, 2, measuredEnv)]);
+		expect(results.some((result) => !result.body.result?.isError)).toBe(true);
+		expect(Number((await db.prepare("SELECT COUNT(*) AS n FROM submissions WHERE task_id=?").bind(task.id).first<any>()).n)).toBe(1);
+		expect(calls).toBe(2);
+	});
+
+	it("coalesces concurrent public dashboard cache misses in one isolate", async () => {
+		await addTask("Cache generation boundary", 100);
+		const counts = { statements: 0 }, measuredEnv = { ...runtimeEnv, rustkore_db: instrumentDatabase(db, counts) };
+		const responses = await Promise.all(Array.from({ length: 10 }, (_, i) => worker.fetch(new Request("https://rustkore.test/api/dashboard", { headers: { "cf-connecting-ip": `198.18.2.${i + 1}` } }), measuredEnv as any)));
+		expect(responses.every(response => response.status === 200)).toBe(true);
+		expect(counts.statements).toBe(9);
+	});
+
+	it("rejects invalid credentials after admission with one indexed lookup and no lease mutation", async () => {
+		const counts = { statements: 0 }, measuredEnv = { ...runtimeEnv, rustkore_db: instrumentDatabase(db, counts) };
+		const invalid = await worker.fetch(new Request("https://rustkore.test/mcp", {
+			method: "POST", headers: { authorization: "Bearer deliberately-invalid", accept: "application/json, text/event-stream", "content-type": "application/json", "mcp-protocol-version": "2025-11-25" },
+			body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+		}), measuredEnv as any);
+		expect(invalid.status).toBe(401);
+		expect(counts.statements).toBe(1);
+	});
+
+	it("does not rewrite a healthy lease for a redundant heartbeat", async () => {
+		await db.prepare("UPDATE tasks SET priority=0 WHERE status='open'").run();
+		const owner = await credential("Redundant heartbeat", "collaborator", "redundant-heartbeat-agent");
+		const task = await addTask("Redundant heartbeat no-op", 100), claim = await tool(owner.token, "claim_task");
+		expect(claim.output.task.id).toBe(task.id);
+		const before = await db.prepare("SELECT lease_until FROM tasks WHERE id=?").bind(task.id).first<any>();
+		const beat = await tool(owner.token, "heartbeat", { taskId: task.id, leaseId: claim.output.task.leaseId });
+		const after = await db.prepare("SELECT lease_until FROM tasks WHERE id=?").bind(task.id).first<any>();
+		expect(beat.output.renewed).toBe(false);
+		expect(after.lease_until).toBe(before.lease_until);
+	});
+
+	it("rejects malformed protocol metadata before authentication", async () => {
+		let databaseTouches = 0;
+		const guardedDb = new Proxy({}, { get(_target, property) { if (property === "prepare" || property === "batch" || property === "exec") return () => { databaseTouches++; throw new Error("D1 must not be touched"); }; return undefined; } });
+		const noDatabaseEnv = { ...runtimeEnv, rustkore_db: guardedDb };
+		const malformed = await worker.fetch(new Request("https://rustkore.test/mcp", {
+			method: "POST", headers: { accept: "application/json, text/event-stream", "content-type": "application/json", "mcp-protocol-version": "1900-01-01" },
+			body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", _meta: { "io.modelcontextprotocol/protocolVersion": "1900-01-01" } }),
+		}), noDatabaseEnv as any);
+		expect(malformed.status).toBe(400);
+		expect(databaseTouches).toBe(0);
+	});
+
+	it("rejects MCP credential rows without a linked GitHub identity", async () => {
+		const collaboratorId = crypto.randomUUID();
+		await db.prepare("INSERT INTO collaborators (id,name,created_at) VALUES (?, ?, unixepoch())").bind(collaboratorId, "Unlinked legacy user").run();
+		await expect(db.prepare("INSERT INTO tokens (id,token_hash,role,collaborator_id,created_at) VALUES (?, ?, 'collaborator', ?, unixepoch())")
+			.bind(crypto.randomUUID(), "a".repeat(64), collaboratorId).run()).rejects.toThrow(/linked GitHub identity/);
+	});
+
+	it("preserves legacy credential scope for rows written by the previous Worker during rollback", async () => {
+		const collaboratorId = crypto.randomUUID();
+		await db.prepare("INSERT INTO collaborators (id,name,created_at,github_user_id,github_login) VALUES (?,?,unixepoch(),?,?)")
+			.bind(collaboratorId, "Previous Worker owner", 88001, "previous-worker-owner").run();
+		await db.batch([
+			db.prepare("INSERT INTO tokens (id,token_hash,role,collaborator_id,created_at) VALUES (?,?, 'admin', ?,unixepoch())").bind(crypto.randomUUID(), "d".repeat(64), collaboratorId),
+			db.prepare("INSERT INTO tokens (id,token_hash,role,collaborator_id,created_at) VALUES (?,?, 'reviewer', ?,unixepoch())").bind(crypto.randomUUID(), "e".repeat(64), collaboratorId),
+		]);
+		const rows = await db.prepare("SELECT role,credential_scope AS scope FROM tokens WHERE collaborator_id=? ORDER BY role").bind(collaboratorId).all<any>();
+		expect(rows.results).toEqual([{ role: "admin", scope: "admin" }, { role: "reviewer", scope: "review" }]);
+	});
+
+	it("resolves live organization permissions and intersects them with issued credential scope", async () => {
+		organizationTeamsStatus = 200; teamIdOverrides = {};
+		const owner = await rpc(adminToken, "tools/list");
+		expect(owner.response.status).toBe(200);
+		expect((await request("/admin/credentials", "GET", adminToken)).status).toBe(200);
+		const contributor = await credential("Promoted collaborator", "collaborator", "promoted-agent");
+		orgMemberships.set("promoted-collaborator", "admin");
+		expect((await request("/admin/credentials", "GET", contributor.token)).status).toBe(403);
+		const maintainer = await credential("Org maintainer", "reviewer");
+		const release = await credential("Release manager user", "reviewer");
+		orgMemberships.set("release-manager-user", "member"); organizationTeams.set("release-manager-user", new Set(["Release Managers"]));
+		const testWithoutApiLimit = { ...runtimeEnv, API_RATE_LIMITER: undefined };
+		const releaseSession = await createWebSession(release.collaboratorId);
+		const releaseMe = await json<any>(await webRequest("/api/me", "GET", releaseSession, undefined, testWithoutApiLimit));
+		expect(releaseMe.capabilities).toContain("release");
+		expect(releaseMe.capabilities).not.toContain("maintain");
+		const dualTeam = await credential("Dual team member", "reviewer");
+		orgMemberships.set("dual-team-member", "member"); organizationTeams.set("dual-team-member", new Set(["Maintainers", "Release Managers"]));
+		const dualSession = await createWebSession(dualTeam.collaboratorId);
+		const dualMe = await json<any>(await webRequest("/api/me", "GET", dualSession, undefined, testWithoutApiLimit));
+		expect(dualMe.capabilities).toContain("maintain");
+		expect(dualMe.capabilities).toContain("release");
+		const pending = await credential("Pending maintainer", "reviewer");
+		pendingTeams.set("pending-maintainer", new Set(["Maintainers"]));
+		organizationTeams.delete("pending-maintainer");
+		const deniedPending = await tool(pending.token, "review_task", { submissionId: "missing", decision: "accepted" });
+		expect(deniedPending.body.result.isError).toBe(true);
+		expect(deniedPending.output).toMatch(/Forbidden/i);
+		const removedReviewer = await tool(maintainer.token, "review_task", { submissionId: "missing", decision: "accepted" });
+		expect(removedReviewer.body.result.isError).toBe(true);
+		organizationTeams.delete("org-maintainer");
+		const revokedReviewer = await tool(maintainer.token, "review_task", { submissionId: "missing", decision: "accepted" });
+		expect(revokedReviewer.body.result.isError).toBe(true);
+		teamIdOverrides.Maintainers = 900001;
+		organizationTeams.set("org-maintainer", new Set(["Maintainers"]));
+		const recreatedTeam = await tool(maintainer.token, "review_task", { submissionId: "missing", decision: "accepted" });
+		expect(recreatedTeam.body.result.isError).toBe(true);
+		expect(recreatedTeam.output).toMatch(/Forbidden/i);
+		const unrelatedMaintainer = await credential("Unrelated release recreation", "reviewer"), maintainerSession = await createWebSession(unrelatedMaintainer.collaboratorId);
+		delete teamIdOverrides.Maintainers;
+		teamIdOverrides["Release Managers"] = 900002;
+		const maintainerWithoutUnrelatedTeam = await json<any>(await webRequest("/api/me", "GET", maintainerSession, undefined, testWithoutApiLimit));
+		expect(maintainerWithoutUnrelatedTeam.capabilities).toContain("maintain");
+		expect(maintainerWithoutUnrelatedTeam.capabilities).not.toContain("release");
+		delete teamIdOverrides["Release Managers"];
+		const unrelatedRelease = await credential("Unrelated maintainer recreation", "reviewer");
+		organizationTeams.set("unrelated-maintainer-recreation", new Set(["Release Managers"]));
+		const unrelatedReleaseSession = await createWebSession(unrelatedRelease.collaboratorId);
+		teamIdOverrides.Maintainers = 900001;
+		const releaseWithUnrelatedRecreation = await json<any>(await webRequest("/api/me", "GET", unrelatedReleaseSession, undefined, testWithoutApiLimit));
+		expect(releaseWithUnrelatedRecreation.capabilities).toContain("release");
+		expect(releaseWithUnrelatedRecreation.capabilities).not.toContain("maintain");
+		delete teamIdOverrides.Maintainers;
+		organizationTeams.delete("org-maintainer");
+		orgMemberships.set("test-admin", "member");
+		expect((await request("/admin/context", "PUT", adminToken, { content: "must be denied after owner removal" })).status).toBe(403);
+		orgMemberships.set("test-admin", "admin");
+	});
+
+	it("keeps Owner administration available when the team directory is unavailable", async () => {
+		const owner = await db.prepare("SELECT id FROM collaborators WHERE github_login='test-admin'").first<any>();
+		const session = await createWebSession(owner.id);
+		organizationTeamsStatus = 503;
+		const response = await webRequest("/api/admin/context", "PUT", session, { content: "Owner access without team directory" }, { ...runtimeEnv, API_RATE_LIMITER: undefined });
+		expect(response.status).toBe(200);
+		organizationTeamsStatus = 200;
+	});
+
+	it("denies team-derived capabilities when a privileged team is hidden or nested", async () => {
+		organizationTeamsStatus = 200; teamIdOverrides = {}; teamPrivacyOverrides = {}; teamParentOverrides = {};
+		const hidden = await credential("Hidden Maintainers", "reviewer");
+		orgMemberships.set("hidden-maintainers", "member");
+		organizationTeams.set("hidden-maintainers", new Set(["Maintainers", "Release Managers"]));
+		teamPrivacyOverrides.Maintainers = "secret";
+		const hiddenSession = await createWebSession(hidden.collaboratorId);
+		const hiddenMe = await json<any>(await webRequest("/api/me", "GET", hiddenSession, undefined, { ...runtimeEnv, API_RATE_LIMITER: undefined }));
+		expect(hiddenMe.capabilities).not.toContain("maintain");
+		expect(hiddenMe.capabilities).toContain("release");
+
+		teamPrivacyOverrides = {};
+		const nested = await credential("Nested Maintainers", "reviewer");
+		orgMemberships.set("nested-maintainers", "member");
+		organizationTeams.set("nested-maintainers", new Set(["Maintainers", "Release Managers"]));
+		teamParentOverrides.Maintainers = { id: 12345 };
+		const nestedSession = await createWebSession(nested.collaboratorId);
+		const nestedMe = await json<any>(await webRequest("/api/me", "GET", nestedSession, undefined, { ...runtimeEnv, API_RATE_LIMITER: undefined }));
+		expect(nestedMe.capabilities).not.toContain("maintain");
+		expect(nestedMe.capabilities).toContain("release");
+		teamPrivacyOverrides = {}; teamParentOverrides = {};
+	});
+
+	it("denies a team capability when required team metadata is missing", async () => {
+		organizationTeamsStatus = 200; teamIdOverrides = {}; teamPrivacyOverrides = {}; teamParentOverrides = {};
+		const member = await credential("Missing privileged team metadata", "reviewer");
+		orgMemberships.set("missing-privileged-team-metadata", "member");
+		organizationTeams.set("missing-privileged-team-metadata", new Set(["Maintainers", "Release Managers"]));
+		omittedTeamMetadata.add("Maintainers:privacy");
+		omittedTeamMetadata.add("Maintainers:parent");
+		const session = await createWebSession(member.collaboratorId);
+		const me = await json<any>(await webRequest("/api/me", "GET", session, undefined, { ...runtimeEnv, API_RATE_LIMITER: undefined }));
+		expect(me.capabilities).not.toContain("maintain");
+		expect(me.capabilities).toContain("release");
+		omittedTeamMetadata.delete("Maintainers:privacy");
+		omittedTeamMetadata.delete("Maintainers:parent");
+		organizationTeams.delete("missing-privileged-team-metadata");
+	});
+
+	it("does not inherit privileged capabilities from child-team membership", async () => {
+		organizationTeamsStatus = 200; teamIdOverrides = {}; teamPrivacyOverrides = {}; teamParentOverrides = {};
+		const inheritedMaintainer = await credential("Inherited Maintainers child", "reviewer");
+		orgMemberships.set("inherited-maintainers-child", "member");
+		inheritedOrganizationTeams.set("inherited-maintainers-child", new Set(["Maintainers"]));
+		organizationTeams.set("inherited-maintainers-child", new Set(["Release Managers"]));
+		const session = await createWebSession(inheritedMaintainer.collaboratorId);
+		const me = await json<any>(await webRequest("/api/me", "GET", session, undefined, { ...runtimeEnv, API_RATE_LIMITER: undefined }));
+		expect(me.capabilities).not.toContain("maintain");
+		expect(me.capabilities).toContain("collaborate");
+		expect(me.capabilities).toContain("release");
+		inheritedOrganizationTeams.delete("inherited-maintainers-child");
+		organizationTeams.delete("inherited-maintainers-child");
+	});
+
+	it("fails closed when privileged team membership metadata or a lookup is incomplete", async () => {
+		organizationTeamsStatus = 200; teamIdOverrides = {}; teamPrivacyOverrides = {}; teamParentOverrides = {};
+		const member = await credential("Partial team verification", "reviewer");
+		orgMemberships.set("partial-team-verification", "member");
+		organizationTeams.set("partial-team-verification", new Set(["Maintainers", "Release Managers"]));
+		omitInheritedMembershipMetadata.add("partial-team-verification:Maintainers");
+		const session = await createWebSession(member.collaboratorId);
+		const partial = await webRequest("/api/me", "GET", session, undefined, { ...runtimeEnv, API_RATE_LIMITER: undefined });
+		expect(partial.status).toBe(200);
+		expect((await json<any>(partial)).unavailable).toBe(true);
+		omitInheritedMembershipMetadata.delete("partial-team-verification:Maintainers");
+		teamMembershipStatusOverrides.set("Maintainers", 503);
+		const unavailable = await webRequest("/api/me", "GET", session, undefined, { ...runtimeEnv, API_RATE_LIMITER: undefined });
+		expect(unavailable.status).toBe(200);
+		expect((await json<any>(unavailable)).unavailable).toBe(true);
+		teamMembershipStatusOverrides.delete("Maintainers");
+		organizationTeams.delete("partial-team-verification");
+	});
+
+	it("keeps common MCP work available through GitHub outages and makes no organization calls on heartbeats", async () => {
+		organizationTeamsStatus = 200; teamIdOverrides = {};
+		const contributor = await credential("Local heartbeat", "collaborator", "local-heartbeat");
+		const task = await addTask("No GitHub heartbeat");
+		const claim = await tool(contributor.token, "claim_task");
+		const before = organizationRequestCount;
+		const heartbeat = await tool(contributor.token, "heartbeat", { taskId: claim.output.task.id, leaseId: claim.output.task.leaseId });
+		expect(heartbeat.body.result.isError).not.toBe(true);
+		expect(organizationRequestCount).toBe(before);
+		const maintainer = await credential("Temporary API failure", "reviewer");
+		const failingEnv = { ...runtimeEnv, github_api: { async fetch() { return new Response("{}", { status: 401 }); } } };
+		const unavailable = await tool(maintainer.token, "review_task", { submissionId: "missing", decision: "accepted" }, 1, failingEnv);
+		expect(unavailable.response.status).toBe(503);
+		expect(unavailable.body.error.message).toMatch(/expired or invalid/i);
+		const rateLimitedEnv = { ...runtimeEnv, github_api: { async fetch() { return new Response("{}", { status: 403, headers: { "x-ratelimit-remaining": "0" } }); } } };
+		const limited = await tool(maintainer.token, "review_task", { submissionId: "missing", decision: "accepted" }, 1, rateLimitedEnv);
+		expect(limited.response.status).toBe(503);
+		expect(limited.body.error.message).toMatch(/rate limit/i);
+		const noTokenEnv = { ...runtimeEnv, GITHUB_API_TOKEN: undefined };
+		const unconfigured = await tool(maintainer.token, "review_task", { submissionId: "missing", decision: "accepted" }, 1, noTokenEnv);
+		expect(unconfigured.response.status).toBe(503);
+		expect(unconfigured.body.error.message).toMatch(/GITHUB_API_TOKEN is not configured/i);
+		const common = await tool(contributor.token, "get_progress", {}, 1, failingEnv);
+		expect(common.body.result.isError).not.toBe(true);
+	});
+
+	it("keeps suspension authoritative over active GitHub membership", async () => {
+		const owner = await db.prepare("SELECT id FROM collaborators WHERE github_login='test-admin'").first<any>();
+		const ownerSession = await createWebSession(owner.id);
+		const contributor = await credential("Suspended active member", "collaborator", "suspended-agent");
+		orgMemberships.set("suspended-active-member", "member");
+		const suspended = await webRequest(`/api/admin/collaborators/${encodeURIComponent(contributor.collaboratorId)}`, "PATCH", ownerSession, { suspended: true }, { ...runtimeEnv, API_RATE_LIMITER: undefined });
+		expect(suspended.status).toBe(200);
+		const rejected = await tool(contributor.token, "get_progress");
+		expect(rejected.response.status).toBe(401);
+	});
+
+	it("links OAuth sessions and revocable MCP credentials to GitHub identity", async () => {
+		organizationTeamsStatus = 200; teamIdOverrides = {};
+		const oauthEnv = { ...runtimeEnv, GITHUB_OAUTH_CLIENT_ID: "local-client-id", GITHUB_OAUTH_CLIENT_SECRET: "local-client-secret",
+			GITHUB_OAUTH_CALLBACK_URL: "https://rustkore.test/auth/callback",  };
+		const started = await worker.fetch(new Request("https://rustkore.test/auth/github"), oauthEnv as any);
+		expect(started.status).toBe(302);
+		const authorize = new URL(started.headers.get("location")!);
+		expect(authorize.hostname).toBe("github.com");
+		expect(authorize.searchParams.get("code_challenge_method")).toBe("S256");
+		const state = authorize.searchParams.get("state")!;
+		const stateCookie = started.headers.get("set-cookie")!.split(";")[0];
+		const callbackRequest = () => new Request(`https://rustkore.test/auth/callback?code=local-code&state=${encodeURIComponent(state)}`, { headers: { cookie: stateCookie } });
+		const callback = await worker.fetch(callbackRequest(), oauthEnv as any);
+		expect(callback.status).toBe(303);
+		const cookies = (callback.headers as any).getSetCookie?.() ?? callback.headers.get("set-cookie")!.split(/, (?=rk_)/g);
+		expect(cookies.filter((value: string) => value.startsWith("rk_session=") || value.startsWith("rk_csrf=")).every((value: string) => value.includes("HttpOnly"))).toBe(true);
+		const webCookies = cookies.map((value: string) => value.split(";")[0]).filter((value: string) => value.startsWith("rk_session=") || value.startsWith("rk_csrf="));
+		const cookieHeader = webCookies.join("; "), csrf = decodeURIComponent(webCookies.find((value: string) => value.startsWith("rk_csrf="))!.split("=")[1]);
+		const me = await worker.fetch(new Request("https://rustkore.test/api/me", { headers: { cookie: cookieHeader } }), oauthEnv as any);
+		const profile = await json<any>(me);
+		expect(profile.authenticated).toBe(true);
+		expect(profile.githubLogin).toBe("external-collaborator");
+		expect(profile.isAdmin).toBe(true);
+		expect(profile.capabilities).toContain("admin");
+		const forbidden = await worker.fetch(new Request("https://rustkore.test/api/tokens", { method: "POST", headers: { cookie: cookieHeader, origin: "https://attacker.test", "content-type": "application/json", "x-csrf-token": csrf }, body: JSON.stringify({ name: "bad-origin" }) }), oauthEnv as any);
+		expect(forbidden.status).toBe(403);
+		const created = await worker.fetch(new Request("https://rustkore.test/api/tokens", { method: "POST", headers: { cookie: cookieHeader, origin: "https://rustkore.test", "content-type": "application/json", "x-csrf-token": csrf }, body: JSON.stringify({ name: "external-agent" }) }), oauthEnv as any);
+		expect(created.status).toBe(201);
+		const issued = await json<any>(created);
+		const tokenIdentity = await db.prepare("SELECT c.github_user_id AS githubUserId,c.github_login AS githubLogin FROM tokens t JOIN collaborators c ON c.id=t.collaborator_id WHERE t.id=?").bind(issued.tokenId).first<any>();
+		expect(tokenIdentity).toEqual({ githubUserId: 75000, githubLogin: "external-collaborator" });
+		expect((await rpc(issued.token, "tools/list")).response.status).toBe(200);
+		const integrationSha = (75000).toString(16).padStart(40, "0"), pullNumber = 75000, pullUrl = `https://github.com/RustKore/RustKore/pull/${pullNumber}`;
+		commitOwners.set(integrationSha, 75000); pullHeads.set(pullNumber, integrationSha);
+		const integrationTask = await addTask("OAuth verified integration", 100), claim = await tool(issued.token, "claim_task");
+		const submitted = await tool(issued.token, "submit_task", { taskId: integrationTask.id, leaseId: claim.output.task.leaseId, commitSha: integrationSha, pullRequestUrl: pullUrl, summary: "Verified implementation" });
+		expect(submitted.body.result.isError).toBeFalsy();
+		const independentReviewer = await credential("OAuth flow reviewer", "reviewer");
+		const reviewed = await tool(independentReviewer.token, "review_task", { submissionId: submitted.output.submissionId, decision: "accepted" });
+		expect(reviewed.output?.decision, JSON.stringify({ status: reviewed.response.status, body: reviewed.body })).toBe("accepted");
+		const integrated = await worker.fetch(new Request(`https://rustkore.test/api/admin/submissions/${submitted.output.submissionId}/integrate`, { method: "POST", headers: { cookie: cookieHeader, origin: "https://rustkore.test", "content-type": "application/json", "x-csrf-token": csrf } }), oauthEnv as any);
+		expect(integrated.status).toBe(200);
+		const unmergedSha = (75001).toString(16).padStart(40, "0"), unmergedTask = await addTask("Reject an unmerged pull request", 100), unmergedClaim = await tool(issued.token, "claim_task");
+		commitOwners.set(unmergedSha, 75000); pullHeads.set(75001, unmergedSha); pullAuthors.set(75001, 75000);
+		const unmergedSubmission = await tool(issued.token, "submit_task", { taskId: unmergedTask.id, leaseId: unmergedClaim.output.task.leaseId, commitSha: unmergedSha, pullRequestUrl: "https://github.com/RustKore/RustKore/pull/75001", summary: "Awaiting a merge" });
+		const unmergedReview = await tool(independentReviewer.token, "review_task", { submissionId: unmergedSubmission.output.submissionId, decision: "accepted" });
+		expect(unmergedReview.output.decision).toBe("accepted");
+		pullHeads.set(75001, "e".repeat(40));
+		const mismatchedIntegration = await worker.fetch(new Request(`https://rustkore.test/api/admin/submissions/${unmergedSubmission.output.submissionId}/integrate`, { method: "POST", headers: { cookie: cookieHeader, origin: "https://rustkore.test", "content-type": "application/json", "x-csrf-token": csrf } }), oauthEnv as any);
+		expect(mismatchedIntegration.status).toBe(409);
+		expect((await json<any>(mismatchedIntegration)).code).toBe("github_validation_failed");
+		expect(await db.prepare("SELECT 1 FROM integrations WHERE submission_id=?").bind(unmergedSubmission.output.submissionId).first()).toBeNull();
+		pullHeads.set(75001, unmergedSha); githubPullOverrides = { merged: false };
+		const unmergedIntegration = await worker.fetch(new Request(`https://rustkore.test/api/admin/submissions/${unmergedSubmission.output.submissionId}/integrate`, { method: "POST", headers: { cookie: cookieHeader, origin: "https://rustkore.test", "content-type": "application/json", "x-csrf-token": csrf } }), oauthEnv as any);
+		expect(unmergedIntegration.status).toBe(409);
+		expect((await json<any>(unmergedIntegration)).code).toBe("github_validation_failed");
+		expect(await db.prepare("SELECT 1 FROM integrations WHERE submission_id=?").bind(unmergedSubmission.output.submissionId).first()).toBeNull();
+		githubPullOverrides = {};
+		const publicProgress = await json<any>(await worker.fetch(new Request("https://rustkore.test/api/dashboard"), oauthEnv as any));
+		expect(Number(publicProgress.summary.integrated)).toBeGreaterThan(0);
+		expect(publicProgress.recentIntegrations.some((item: any) => item.taskId === integrationTask.id)).toBe(true);
+		const secondAgent = await worker.fetch(new Request("https://rustkore.test/api/tokens", { method: "POST", headers: { cookie: cookieHeader, origin: "https://rustkore.test", "content-type": "application/json", "x-csrf-token": csrf }, body: JSON.stringify({ name: "second-external-agent" }) }), oauthEnv as any);
+		const secondToken = await json<any>(secondAgent), secondTask = await addTask("Reject reused GitHub contribution", 100), secondClaim = await tool(secondToken.token, "claim_task");
+		const reused = await tool(secondToken.token, "submit_task", { taskId: secondTask.id, leaseId: secondClaim.output.task.leaseId, commitSha: integrationSha.toUpperCase(), pullRequestUrl: pullUrl.replace("/pull/", "/PULL/") + "/", summary: "Fraudulent reuse" });
+		expect(reused.body.result.isError).toBe(true);
+		expect((await db.prepare("SELECT COUNT(*) AS n FROM submissions WHERE commit_sha=?").bind(integrationSha).first<any>()).n).toBe(1);
+		const tokenBurst = await Promise.all(Array.from({ length: 20 }, (_, index) => worker.fetch(new Request("https://rustkore.test/api/tokens", {
+			method: "POST", headers: { cookie: cookieHeader, origin: "https://rustkore.test", "content-type": "application/json", "x-csrf-token": csrf },
+			body: JSON.stringify({ name: `burst-agent-${index}` }),
+		}), oauthEnv as any)));
+		expect(tokenBurst.filter(response => response.status === 201)).toHaveLength(18);
+		expect(tokenBurst.filter(response => response.status === 409)).toHaveLength(2);
+		const replay = await worker.fetch(callbackRequest(), oauthEnv as any);
+		expect(replay.status).toBe(400);
+		const revoked = await worker.fetch(new Request(`https://rustkore.test/api/tokens/${issued.tokenId}`, { method: "DELETE", headers: { cookie: cookieHeader, origin: "https://rustkore.test", "content-type": "application/json", "x-csrf-token": csrf } }), oauthEnv as any);
+		expect((await json<any>(revoked)).revoked).toBe(true);
+		expect((await rpc(issued.token, "tools/list")).response.status).toBe(401);
+	});
+
+	it("keeps OAuth and host-only sessions working on the canonical and legacy domains", async () => {
+		const redirectUris: string[] = [];
+		const oauthEnv = { ...runtimeEnv, GITHUB_OAUTH_CLIENT_ID: "local-client-id", GITHUB_OAUTH_CLIENT_SECRET: "local-client-secret",
+			GITHUB_OAUTH_CALLBACK_URL: "https://rustkore.dev/auth/callback", API_RATE_LIMITER: undefined, github_api: { async fetch(request: Request) {
+				if (new URL(request.url).hostname === "github.com") redirectUris.push(new URLSearchParams(new TextDecoder().decode(await request.clone().arrayBuffer())).get("redirect_uri") ?? "");
+				return runtimeEnv.github_api.fetch(request);
+			} } };
+		const origins = ["https://rustkore.dev", "https://rustkore.boscv.workers.dev"];
+		let collaboratorId: string | null = null;
+		for (const origin of origins) {
+			const started = await worker.fetch(new Request(`${origin}/auth/github`), oauthEnv as any);
+			expect(started.status).toBe(302);
+			const authorize = new URL(started.headers.get("location")!);
+			expect(authorize.searchParams.get("redirect_uri")).toBe(`${origin}/auth/callback`);
+			const state = authorize.searchParams.get("state")!, stateCookie = started.headers.get("set-cookie")!.split(";")[0];
+			const callback = await worker.fetch(new Request(`${origin}/auth/callback?code=local-code&state=${encodeURIComponent(state)}`, { headers: { cookie: stateCookie } }), oauthEnv as any);
+			expect(callback.status).toBe(303);
+			const cookies = (callback.headers as any).getSetCookie?.() ?? callback.headers.get("set-cookie")!.split(/, (?=rk_)/g);
+			const sessionCookies = cookies.filter((value: string) => value.startsWith("rk_session=") || value.startsWith("rk_csrf="));
+			expect(sessionCookies.every((value: string) => value.includes("Secure") && !value.includes("Domain="))).toBe(true);
+			const cookieHeader = sessionCookies.map((value: string) => value.split(";")[0]).join("; ");
+			const csrf = decodeURIComponent(sessionCookies.find((value: string) => value.startsWith("rk_csrf="))!.split(";")[0].split("=")[1]);
+			const me = await worker.fetch(new Request(`${origin}/api/me`, { headers: { cookie: cookieHeader } }), oauthEnv as any);
+			const profile = await json<any>(me);
+			expect(profile.githubLogin).toBe("external-collaborator");
+			expect(csrf).toBe(profile.csrfToken);
+			const row = await db.prepare("SELECT id FROM collaborators WHERE github_user_id=75000").first<{ id: string }>();
+			if (collaboratorId) expect(row?.id).toBe(collaboratorId);
+			collaboratorId = row?.id ?? null;
+			const loggedOut = await worker.fetch(new Request(`${origin}/api/logout`, { method: "POST", headers: { cookie: cookieHeader, origin, "content-type": "application/json", "x-csrf-token": csrf } }), oauthEnv as any);
+			expect(loggedOut.status).toBe(200);
+			expect((await json<any>(await worker.fetch(new Request(`${origin}/api/me`, { headers: { cookie: cookieHeader } }), oauthEnv as any))).authenticated).toBe(false);
+		}
+		expect(redirectUris).toEqual(origins.map(origin => `${origin}/auth/callback`));
+		expect((await db.prepare("SELECT COUNT(*) AS count FROM collaborators WHERE github_user_id=75000").first<any>()).count).toBe(1);
+		const agent = await credential("Domain MCP", "collaborator", "domain-mcp-agent");
+		for (const origin of origins) {
+			const response = await worker.fetch(new Request(`${origin}/mcp`, { method: "POST", headers: {
+				authorization: `Bearer ${agent.token}`, origin, accept: "application/json, text/event-stream", "content-type": "application/json", "mcp-protocol-version": "2025-11-25",
+			}, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }) }), { ...oauthEnv, API_RATE_LIMITER: undefined } as any);
+			expect(response.status).toBe(200);
+		}
+		const crossOriginMcp = await worker.fetch(new Request("https://rustkore.dev/mcp", { method: "POST", headers: {
+			authorization: `Bearer ${agent.token}`, origin: "https://attacker.example", accept: "application/json, text/event-stream", "content-type": "application/json",
+		}, body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }) }), { ...oauthEnv, API_RATE_LIMITER: undefined } as any);
+		expect(crossOriginMcp.status).toBe(403);
+		const previewLogin = await worker.fetch(new Request("https://preview-rustkore.rustkore.workers.dev/auth/github"), oauthEnv as any);
+		expect(previewLogin.status).toBe(421);
+	});
+
+	it("rejects pull requests whose head commit differs from the submitted commit", async () => {
+		const contributor = await credential("PR integrity", "collaborator", "pr-integrity-agent");
+		const task = await addTask("PR commit integrity");
+		const claim = await tool(contributor.token, "claim_task");
+		githubHeadSha = "b".repeat(40);
+		const result = await tool(contributor.token, "submit_task", { taskId: task.id, leaseId: claim.output.task.leaseId, commitSha: contributor.commitSha, pullRequestUrl: contributor.pullRequestUrl, summary: "mismatched" });
+		githubHeadSha = null;
+		expect(result.body.result.isError).toBe(true);
+		expect((await db.prepare("SELECT COUNT(*) AS n FROM submissions WHERE task_id=?").bind(task.id).first<any>()).n).toBe(0);
+	});
+
+	it("rolls back claims, submissions, and reviews when their activity write fails", async () => {
+		await db.prepare("UPDATE tasks SET status='accepted',assignee_agent_id=NULL,lease_id=NULL,lease_until=NULL WHERE status!='accepted'").run();
+		const contributor = await credential("Atomic contributor", "collaborator", "atomic-agent");
+		const reviewer = await credential("Atomic reviewer", "reviewer");
+		const task = await addTask("atomic failures", 100);
+		await db.prepare("CREATE TRIGGER fail_claim_activity BEFORE INSERT ON activity WHEN NEW.action='task.claimed' BEGIN SELECT RAISE(ABORT,'forced write failure'); END").run();
+		const failedClaim = await tool(contributor.token, "claim_task");
+		await db.prepare("DROP TRIGGER fail_claim_activity").run();
+		expect(failedClaim.response.status).toBe(503);
+		expect((await db.prepare("SELECT status FROM tasks WHERE id=?").bind(task.id).first<any>()).status).toBe("open");
+		const claim = await tool(contributor.token, "claim_task");
+		await db.prepare("CREATE TRIGGER fail_submission_activity BEFORE INSERT ON activity WHEN NEW.action='task.submitted' BEGIN SELECT RAISE(ABORT,'forced write failure'); END").run();
+		const failedSubmission = await tool(contributor.token, "submit_task", { taskId: task.id, leaseId: claim.output.task.leaseId, commitSha: contributor.commitSha, pullRequestUrl: contributor.pullRequestUrl, summary: "atomic" });
+		await db.prepare("DROP TRIGGER fail_submission_activity").run();
+		expect(failedSubmission.response.status).toBe(503);
+		expect((await db.prepare("SELECT status FROM tasks WHERE id=?").bind(task.id).first<any>()).status).toBe("claimed");
+		expect((await db.prepare("SELECT COUNT(*) AS n FROM submissions WHERE task_id=?").bind(task.id).first<any>()).n).toBe(0);
+		const submission = await tool(contributor.token, "submit_task", { taskId: task.id, leaseId: claim.output.task.leaseId, commitSha: contributor.commitSha, pullRequestUrl: contributor.pullRequestUrl, summary: "atomic" });
+		await db.prepare("CREATE TRIGGER fail_review_activity BEFORE INSERT ON activity WHEN NEW.action='submission.accepted' BEGIN SELECT RAISE(ABORT,'forced write failure'); END").run();
+		const failedReview = await tool(reviewer.token, "review_task", { submissionId: submission.output.submissionId, decision: "accepted" });
+		await db.prepare("DROP TRIGGER fail_review_activity").run();
+		expect(failedReview.response.status).toBe(503);
+		expect((await db.prepare("SELECT status FROM submissions WHERE id=?").bind(submission.output.submissionId).first<any>()).status).toBe("pending");
+		expect((await db.prepare("SELECT status FROM tasks WHERE id=?").bind(task.id).first<any>()).status).toBe("submitted");
+	});
+
+	it("requires authorization and rejects unauthorized administration", async () => {
+		organizationTeamsStatus = 200; teamIdOverrides = {};
+		const denied = await rpc("invalid-token", "tools/list");
+		expect(denied.response.status).toBe(401);
+		const noAdmin = await request("/admin/credentials", "POST", undefined, { name: "intruder", role: "reviewer" });
+		expect(noAdmin.status).toBe(401);
+		const deniedRole = await credential("Reader", "reviewer");
+		const forbidden = await request("/admin/tasks", "POST", deniedRole.token, { title: "no", description: "no", acceptanceCriteria: "no" });
+		expect(forbidden.status).toBe(403);
+		const revoked = await request(`/admin/tokens/${deniedRole.tokenId}`, "DELETE", adminToken);
+		expect((await json<any>(revoked)).revoked).toBe(true);
+		expect((await rpc(deniedRole.token, "tools/list")).response.status).toBe(401);
+	});
+
+	it("lets a maintain-scoped token manage tasks like the web route while other token admin routes stay with Owners", async () => {
+		organizationTeamsStatus = 200; teamIdOverrides = {};
+		const maintainer = await credential("Token Maintainer", "reviewer");
+		const tokenId = crypto.randomUUID(), token = `local-maintain-token-${crypto.randomUUID()}`;
+		const tokenHash = [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token)))].map(byte => byte.toString(16).padStart(2, "0")).join("");
+		await db.prepare("INSERT INTO tokens (id,token_hash,role,credential_scope,collaborator_id,created_at) VALUES (?,?,'reviewer','maintain',?,unixepoch())").bind(tokenId, tokenHash, maintainer.collaboratorId).run();
+		const created = await request("/admin/tasks", "POST", token, { title: "Maintainer token task", description: "Created with a maintain token", acceptanceCriteria: "The task exists" });
+		expect(created.status).toBe(201);
+		const taskId = (await json<any>(created)).id;
+		expect((await request(`/admin/tasks/${taskId}`, "PATCH", token, { priority: 10 })).status).toBe(200);
+		expect((await request("/admin/credentials", "GET", token)).status).toBe(403);
+		expect((await request("/admin/context", "PUT", token, { content: "Not allowed for maintainers" })).status).toBe(403);
+	});
+
+	it("refuses to suspend an account that holds an active admin credential, like operational closure", async () => {
+		const ownerId = (await db.prepare("SELECT id FROM collaborators WHERE github_user_id=99999").first<any>()).id, ownerSession = await createWebSession(ownerId);
+		await isolatedAdminCredential("Protected Owner");
+		const protectedOwner = (await db.prepare("SELECT c.id FROM collaborators c JOIN tokens t ON t.collaborator_id=c.id WHERE c.name='Protected Owner' AND t.role='admin'").first<any>()).id;
+		const suspension = await webRequest(`/api/admin/collaborators/${protectedOwner}`, "PATCH", ownerSession, { suspended: true, reason: "Must not suspend another Owner" });
+		expect(suspension.status).toBe(409);
+		expect((await db.prepare("SELECT suspended_at AS suspendedAt FROM collaborators WHERE id=?").bind(protectedOwner).first<any>()).suspendedAt).toBeNull();
+	});
+
+	it("supports two independent clients, safe simultaneous claims, submit, and independent review", async () => {
+		const first = await credential("Contributor One", "collaborator", "agent-one");
+		const second = await credential("Contributor Two", "collaborator", "agent-two");
+		const reviewer = await credential("Reviewer", "reviewer");
+		await db.prepare("UPDATE tasks SET priority=0 WHERE status='open'").run();
+		const taskA = await addTask("parallel-a", 90), taskB = await addTask("parallel-b", 80);
+		const claims = await Promise.all([tool(first.token, "claim_task"), tool(second.token, "claim_task")]);
+		const claimed = claims.map((r) => r.output).filter((r) => r?.task);
+		expect(claimed).toHaveLength(2);
+		expect(new Set(claimed.map((r) => r.task.id)).size).toBe(2);
+		expect(claimed.map((r) => r.task.id).sort()).toEqual([taskA.id, taskB.id].sort());
+		expect(claimed.every((r) => r.task.heartbeatIntervalSeconds >= 108 && r.task.heartbeatIntervalSeconds <= 132)).toBe(true);
+
+		const owner = claimed[0];
+		const ownerToken = owner === claims[0].output ? first.token : second.token;
+		const ownerCollaborator = ownerToken === first.token ? first : second;
+		const duplicateRace = await Promise.all([1, 2].map(() => tool(ownerToken, "submit_task", { taskId: owner.task.id, leaseId: owner.task.leaseId, commitSha: ownerCollaborator.commitSha, pullRequestUrl: ownerCollaborator.pullRequestUrl, summary: "Completed implementation" })));
+		expect(duplicateRace.filter((item) => !item.body.result.isError)).toHaveLength(1);
+		const submission = duplicateRace.find((item) => !item.body.result.isError)!;
+		const forbiddenReview = await tool(owner === claims[0].output ? first.token : second.token, "review_task", { submissionId: submission.output.submissionId, decision: "accepted" });
+		expect(forbiddenReview.body.result.isError).toBe(true);
+		const reviewerTwo = await credential("Independent reviewer two", "reviewer");
+		const reviewRace = await Promise.all([
+			tool(reviewer.token, "review_task", { submissionId: submission.output.submissionId, decision: "accepted", comment: "Acceptance criteria met" }),
+			tool(reviewerTwo.token, "review_task", { submissionId: submission.output.submissionId, decision: "rejected", comment: "Concurrent opposing review" }),
+		]);
+		expect(reviewRace.filter((item) => !item.body.result.isError)).toHaveLength(1);
+		const other = claimed[1], otherToken = owner === claims[0].output ? second.token : first.token;
+		const shortenedLease = Math.floor(Date.now() / 1000) + 30;
+		await db.prepare("UPDATE tasks SET lease_until=? WHERE id=?").bind(shortenedLease, other.task.id).run();
+		const beat = await tool(otherToken, "heartbeat", { taskId: other.task.id, leaseId: other.task.leaseId });
+		expect(beat.output.leaseUntil).toBeGreaterThan(shortenedLease);
+		const otherCollaborator = otherToken === first.token ? first : second;
+		const secondSubmission = await tool(otherToken, "submit_task", { taskId: other.task.id, leaseId: other.task.leaseId, commitSha: otherCollaborator.commitSha, pullRequestUrl: otherCollaborator.pullRequestUrl, summary: "Second client's implementation" });
+		expect(secondSubmission.body.result.isError).toBeFalsy();
+		const secondReview = await tool(reviewer.token, "review_task", { submissionId: secondSubmission.output.submissionId, decision: "accepted", comment: "Second result reviewed" });
+		expect(secondReview.output.decision).toBe("accepted");
+		const duplicate = await tool(ownerToken, "submit_task", { taskId: owner.task.id, leaseId: owner.task.leaseId, commitSha: ownerCollaborator.commitSha, pullRequestUrl: ownerCollaborator.pullRequestUrl, summary: "duplicate" });
+		expect(duplicate.body.result.isError).toBe(true);
+		const progress = await tool(reviewer.token, "get_progress");
+		expect(progress.body.result.isError).toBeFalsy();
+		const task = await tool(reviewer.token, "get_task", { taskId: owner.task.id });
+		expect(task.output.status).toBe("accepted");
+		const secondTask = await tool(reviewer.token, "get_task", { taskId: other.task.id });
+		expect(secondTask.output.status).toBe("accepted");
+	});
+
+	it("makes concurrent repeated claims by one agent idempotent without renewing or taking a second task", async () => {
+		const client = await credential("Idempotent claim client", "collaborator", "idempotent-agent");
+		const firstTask = await addTask("Idempotent claim first", 100), secondTask = await addTask("Idempotent claim second", 90);
+		const claims = await Promise.all([tool(client.token, "claim_task"), tool(client.token, "claim_task")]);
+		expect(claims.every((result) => result.body.result.isError !== true)).toBe(true);
+		expect(claims[0].output.task.id).toBe(firstTask.id);
+		expect(claims[1].output.task.id).toBe(firstTask.id);
+		expect(claims[0].output.task.leaseId).toBe(claims[1].output.task.leaseId);
+		expect(claims.filter((result) => result.output.alreadyReserved)).toHaveLength(1);
+		const leaseUntil = Number((await db.prepare("SELECT lease_until FROM tasks WHERE id=?").bind(firstTask.id).first<any>()).lease_until);
+		const repeat = await tool(client.token, "claim_task");
+		expect(repeat.output.task.id).toBe(firstTask.id);
+		expect(repeat.output.task.leaseId).toBe(claims[0].output.task.leaseId);
+		expect(Number((await db.prepare("SELECT lease_until FROM tasks WHERE id=?").bind(firstTask.id).first<any>()).lease_until)).toBe(leaseUntil);
+		expect((await db.prepare("SELECT status FROM tasks WHERE id=?").bind(secondTask.id).first<any>()).status).toBe("open");
+		expect((await db.prepare("SELECT COUNT(*) AS n FROM tasks WHERE assignee_agent_id=? AND status='claimed' AND lease_until>unixepoch()").bind(client.agentId).first<any>()).n).toBe(1);
+	});
+
+	it("recovers an abandoned lease and rejects expired or foreign leases", async () => {
+		const first = await credential("Abandoner", "collaborator", "abandoned-agent");
+		const second = await credential("Recovery worker", "collaborator", "recovery-agent");
+		await db.prepare("UPDATE tasks SET priority=0 WHERE status='open'").run();
+		const task = await addTask("abandoned-task", 100);
+		const claim = await tool(first.token, "claim_task");
+		await db.prepare("UPDATE tasks SET lease_until=? WHERE id=?").bind(Math.floor(Date.now() / 1000) - 1, task.id).run();
+		const expiredSubmit = await tool(first.token, "submit_task", { taskId: task.id, leaseId: claim.output.task.leaseId, commitSha: first.commitSha, pullRequestUrl: first.pullRequestUrl, summary: "expired lease must fail" });
+		expect(expiredSubmit.body.result.isError).toBe(true);
+		const oldHeartbeat = await tool(first.token, "heartbeat", { taskId: task.id, leaseId: claim.output.task.leaseId });
+		expect(oldHeartbeat.body.result.isError).toBe(true);
+		const recovered = await tool(second.token, "claim_task");
+		expect(recovered.output.task.id).toBe(task.id);
+		expect(recovered.output.task.leaseId).not.toBe(claim.output.task.leaseId);
+		const staleSubmit = await tool(first.token, "submit_task", { taskId: task.id, leaseId: claim.output.task.leaseId, commitSha: first.commitSha, pullRequestUrl: first.pullRequestUrl, summary: "should fail" });
+		expect(staleSubmit.body.result.isError).toBe(true);
+		const foreignRelease = await tool(first.token, "release_task", { taskId: task.id, leaseId: recovered.output.task.leaseId });
+		expect(foreignRelease.body.result.isError).toBe(true);
+	});
+
+	it("enforces dependencies, rejects cycles, and paginates task listing", async () => {
+		await db.prepare("UPDATE tasks SET status='accepted',assignee_agent_id=NULL,lease_id=NULL,lease_until=NULL WHERE status!='accepted'").run();
+		const client = await credential("Dependency client", "collaborator", "dependency-agent");
+		const parent = await addTask("dependency-parent", 100), child = await addTask("dependency-child", 99, [parent.id]);
+		const list = await tool(client.token, "list_tasks", { status: "open", limit: 1 });
+		expect(list.output.tasks).toHaveLength(1);
+		expect(typeof list.output.nextCursor).toBe("string");
+		const next = await tool(client.token, "list_tasks", { status: "open", limit: 1, cursor: list.output.nextCursor });
+		expect(next.output.tasks.some((item: any) => item.id === child.id)).toBe(true);
+		const claim = await tool(client.token, "claim_task");
+		expect(claim.output.task.id).toBe(parent.id);
+		await tool(client.token, "release_task", { taskId: parent.id, leaseId: claim.output.task.leaseId });
+		await db.prepare("UPDATE tasks SET status='accepted' WHERE id=?").bind(parent.id).run();
+		const blocked = await tool(client.token, "claim_task", { backoffAttempt: 1 });
+		expect(blocked.output.task).toBeNull();
+		expect(blocked.output.retryAfterSeconds).toBeGreaterThanOrEqual(2);
+		expect(blocked.output.retryAfterSeconds).toBeLessThanOrEqual(3);
+		expect(blocked.output.nextBackoffAttempt).toBe(2);
+		const parentSubmissionId = crypto.randomUUID(), mergeSha = "d".repeat(40);
+		await db.prepare("INSERT INTO submissions (id,task_id,agent_id,commit_sha,pull_request_url,summary,status,created_at) VALUES (?,?,?,?,?,?,'accepted',unixepoch())")
+			.bind(parentSubmissionId, parent.id, client.agentId, "c".repeat(40), "https://github.com/RustKore/RustKore/pull/773100", "verified dependency fixture").run();
+		const ownerId = (await db.prepare("SELECT id FROM collaborators WHERE github_login='test-admin'").first<any>()).id;
+		await db.prepare("INSERT INTO integrations (id,task_id,submission_id,submitted_commit_sha,merge_commit_sha,integrated_by,integrated_at) VALUES (?,?,?,?,?,?,unixepoch())")
+			.bind(crypto.randomUUID(), parent.id, parentSubmissionId, "c".repeat(40), mergeSha, ownerId).run();
+		const childClaim = await tool(client.token, "claim_task");
+		expect(childClaim.output.task.id).toBe(child.id);
+		const cycle = await request(`/admin/tasks/${parent.id}`, "PATCH", adminToken, { dependencies: [child.id] });
+		expect(cycle.status).toBe(409);
+		const activity = await tool(client.token, "get_activity", { taskId: parent.id });
+		expect(activity.output.activities.some((item: any) => item.action === "task.created")).toBe(true);
+	});
+
+	it("keeps the synthetic baseline activity exploit private while preserving allowlisted task history", async () => {
+		const client = await credential("M6.2 activity visibility", "collaborator", "activity-visibility-agent");
+		const task = await addTask("M6.2 activity visibility task");
+		const marker = "synthetic-private-admin-reason";
+		const adminEvents = [
+			["collaborator.suspended", null, { collaboratorId: "synthetic-target", reason: marker }],
+			["collaborator.restored", null, { collaboratorId: "synthetic-target", reason: marker }],
+			["credential.revoked", null, { tokenId: "synthetic-token-id", reason: marker }],
+			["credential.rotated", null, { previousTokenId: "synthetic-old-token", tokenId: "synthetic-new-token" }],
+			["reservation.released", task.id, { credentialId: "synthetic-credential-id", reason: marker }],
+			["reservation.admin_released", task.id, { reason: marker }],
+			["reservation.admin_extended", task.id, { reason: marker, seconds: 300 }],
+		] as const;
+		const adminIds = new Set<string>();
+		for (const [index, [action, taskId, details]] of adminEvents.entries()) adminIds.add(await insertActivity(client.collaboratorId, action, details, taskId, 2_000_000_100 + index));
+		const unknownId = await insertActivity(client.collaboratorId, "future.admin.event", { secret: marker, tokenId: "synthetic-future-token" }, task.id, 2_000_000_120);
+		const operational = [
+			["task.created", { title: "Visible task title", priority: 42, dependencies: ["synthetic-parent"], tokenId: "synthetic-should-not-leak" }],
+			["task.claimed", { agentId: "synthetic-agent-id", tokenId: "synthetic-should-not-leak" }],
+			["task.released", { credentialId: "synthetic-should-not-leak", reason: marker }],
+			["task.submitted", { submissionId: "synthetic-submission", commitSha: "a".repeat(40), pullRequestUrl: "https://github.com/RustKore/RustKore/pull/123", tokenId: "synthetic-should-not-leak" }],
+			["submission.rejected", { submissionId: "synthetic-submission", comment: "Please address the test failure.", tokenId: "synthetic-should-not-leak" }],
+			["task.integrated", { submissionId: "synthetic-submission", commitSha: "b".repeat(40), mergeCommitSha: "c".repeat(40), tokenId: "synthetic-should-not-leak" }],
+			["task.updated", { fields: ["title", "priority", "unknown-private-field"], reason: marker }],
+		] as const;
+		const operationalIds = new Set<string>();
+		for (const [index, [action, details]] of operational.entries()) operationalIds.add(await insertActivity(client.collaboratorId, action, details, task.id, 2_000_000_130 + index));
+
+		const allEvents = await tool(client.token, "get_activity", { limit: 100 });
+		const taskEvents = await tool(client.token, "get_activity", { taskId: task.id, limit: 100 });
+		for (const result of [allEvents, taskEvents]) {
+			const returned = result.output.activities;
+			for (const id of adminIds) expect(returned.some((event: any) => event.id === id)).toBe(false);
+			expect(returned.some((event: any) => event.id === unknownId)).toBe(false);
+			for (const event of returned) {
+				expect(JSON.stringify(event)).not.toContain(marker);
+				expect(JSON.stringify(event)).not.toContain("synthetic-token");
+				expect(event).not.toHaveProperty("details.tokenId");
+				expect(event).not.toHaveProperty("details.credentialId");
+				expect(event).not.toHaveProperty("details.collaboratorId");
+			}
+		}
+		const visible = taskEvents.output.activities.filter((event: any) => operationalIds.has(event.id));
+		expect(new Set(visible.map((event: any) => event.action))).toEqual(new Set(operational.map(([action]) => action)));
+		expect(visible.find((event: any) => event.action === "task.created").details).toEqual({ title: "Visible task title", priority: 42, dependencies: ["synthetic-parent"] });
+		expect(visible.find((event: any) => event.action === "task.submitted").details).toEqual({ submissionId: "synthetic-submission", commitSha: "a".repeat(40), pullRequestUrl: "https://github.com/RustKore/RustKore/pull/123" });
+		expect(visible.find((event: any) => event.action === "submission.rejected").details.comment).toBe("Please address the test failure.");
+		expect(visible.find((event: any) => event.action === "task.updated").details).toEqual({ fields: ["title", "priority"] });
+		const preserved = await db.prepare("SELECT action,details_json AS details FROM activity WHERE id=?").bind([...adminIds][0]).first<any>();
+		expect(preserved.action).toBe("collaborator.suspended");
+		expect(JSON.parse(preserved.details).reason).toBe(marker);
+	});
+
+	it("filters interleaved administrative events before applying activity pagination", async () => {
+		const client = await credential("M6.2 activity pagination", "collaborator", "activity-pagination-agent");
+		const task = await addTask("M6.2 activity pagination task");
+		const originalCreatedId = (await db.prepare("SELECT id FROM activity WHERE task_id=? AND action='task.created'").bind(task.id).first<any>()).id;
+		const allowedIds: string[] = [];
+		for (let index = 0; index < 5; index++) {
+			allowedIds.push(await insertActivity(client.collaboratorId, "task.released", {}, task.id, 2_000_000_200 + index * 2));
+			await insertActivity(client.collaboratorId, "reservation.admin_released", { reason: "synthetic pagination marker" }, task.id, 2_000_000_201 + index * 2);
+		}
+		const first = await tool(client.token, "get_activity", { taskId: task.id, limit: 2 });
+		expect(first.output.activities.map((event: any) => event.id)).toEqual(allowedIds.slice().reverse().slice(0, 2));
+		expect(first.output.nextCursor).toBeTruthy();
+		const second = await tool(client.token, "get_activity", { taskId: task.id, limit: 2, cursor: first.output.nextCursor });
+		expect(second.output.activities.map((event: any) => event.id)).toEqual(allowedIds.slice().reverse().slice(2, 4));
+		expect(second.output.nextCursor).toBeTruthy();
+		const third = await tool(client.token, "get_activity", { taskId: task.id, limit: 2, cursor: second.output.nextCursor });
+		expect(third.output.activities.map((event: any) => event.id)).toEqual([allowedIds[0], originalCreatedId]);
+		expect(third.output.nextCursor).toBeNull();
+	});
+
+	it("filters administrative events before the get_progress recent-500 window", async () => {
+		const client = await credential("M6.2 progress visibility", "collaborator", "progress-visibility-agent");
+		await insertActivity(client.collaboratorId, "task.claimed", { agentId: "synthetic-agent" }, null, 1_000);
+		await insertActivity(client.collaboratorId, "future.progress.event", { internal: "synthetic-future-field" }, null, 2_000_000_900);
+		for (let offset = 0; offset < 501; offset += 100) {
+			const statements = Array.from({ length: Math.min(100, 501 - offset) }, (_, index) => db.prepare(
+				"INSERT INTO activity (id,task_id,actor_id,action,details_json,created_at) VALUES (?,NULL,?,'collaborator.suspended',?,?)"
+			).bind(crypto.randomUUID(), client.collaboratorId, JSON.stringify({ collaboratorId: "synthetic-target", reason: "synthetic-progress-secret" }), 2_000_001_000 + offset + index));
+			await db.batch(statements);
+		}
+		const progress = await tool(client.token, "get_progress");
+		const summary = progress.output.recentActivitySummary;
+		expect(summary.some((event: any) => event.action === "task.claimed")).toBe(true);
+		expect(summary.some((event: any) => event.action === "collaborator.suspended")).toBe(false);
+		expect(summary.some((event: any) => event.action === "credential.revoked")).toBe(false);
+	});
+
+	it("shows claim eligibility and progress states consistently on the public dashboard", async () => {
+		await db.prepare("UPDATE tasks SET status='accepted',assignee_agent_id=NULL,lease_id=NULL,lease_until=NULL WHERE status IN ('open','claimed','submitted')").run();
+		const baselineTask = await addTask("dashboard eligibility baseline", 40);
+		const before = await json<any>(await request("/api/dashboard", "GET"));
+		const parent = await addTask("dashboard dependency parent", 90), blocked = await addTask("dashboard dependency blocked", 100, [parent.id]);
+		const available = await addTask("dashboard independently available", 80), inReview = await addTask("dashboard in review", 70), approved = await addTask("dashboard approved", 60);
+		await db.prepare("UPDATE tasks SET status='submitted' WHERE id=?").bind(inReview.id).run();
+		await db.prepare("UPDATE tasks SET status='accepted' WHERE id=?").bind(approved.id).run();
+
+		const worker = await credential("Dashboard eligibility worker", "collaborator", "dashboard-worker");
+		const claim = await tool(worker.token, "claim_task");
+		expect(claim.output.task.id).toBe(parent.id);
+		const dashboard = await json<any>(await request("/api/dashboard", "GET"));
+		const taskById = new Map(dashboard.tasks.map((task: any) => [task.id, task]));
+		expect((taskById.get(parent.id) as any).state).toBe("reserved");
+		expect((taskById.get(blocked.id) as any).state).toBe("blocked");
+		expect((taskById.get(available.id) as any).state).toBe("available");
+		expect((taskById.get(inReview.id) as any).state).toBe("in_review");
+		expect((taskById.get(approved.id) as any).state).toBe("approved");
+		expect(dashboard.tasks.some((task: any) => task.state === "integrated")).toBe(true);
+		expect(dashboard.summary.available).toBe(Number(before.summary.available) + 1);
+		expect(dashboard.summary.blocked).toBe(Number(before.summary.blocked) + 1);
+		expect(dashboard.summary.reserved).toBe(Number(before.summary.reserved) + 1);
+		expect(dashboard.summary.inReview).toBe(Number(before.summary.inReview) + 1);
+		expect(dashboard.summary.approved).toBe(Number(before.summary.approved) + 1);
+		expect(dashboard.summary.total).toBe(Number(before.summary.total) + 5);
+		expect(Number(dashboard.summary.integrated)).toBe(Number(before.summary.integrated));
+		expect((taskById.get(baselineTask.id) as any).state).toBe("available");
+
+		const otherWorker = await credential("Dashboard blocked-task guard", "collaborator", "dashboard-guard");
+		const nextClaim = await tool(otherWorker.token, "claim_task");
+		expect(nextClaim.output.task.id).toBe(available.id);
+		const finalDashboard = await json<any>(await request("/api/dashboard", "GET"));
+		const list = await tool(worker.token, "list_tasks", { status: "open", limit: 100 });
+		expect(list.output.tasks.find((task: any) => task.id === blocked.id).state).toBe("blocked");
+		const progress = await tool(adminToken, "get_progress");
+		expect(progress.output.tasks.find((row: any) => row.state === "blocked").count).toBe(finalDashboard.summary.blocked);
+		expect(progress.output.tasks.find((row: any) => row.state === "available").count).toBe(finalDashboard.summary.available);
+		expect(progress.output.tasks.find((row: any) => row.state === "reserved").count).toBe(finalDashboard.summary.reserved);
+		expect(progress.output.tasks.find((row: any) => row.state === "in_review").count).toBe(finalDashboard.summary.inReview);
+		expect(progress.output.tasks.find((row: any) => row.state === "approved").count).toBe(finalDashboard.summary.approved);
+		expect(progress.output.tasks.find((row: any) => row.state === "integrated").count).toBe(finalDashboard.summary.integrated);
+	});
+
+	it("aggregates only registered cross-module task dependencies for the project map", async () => {
+		const foundation = await addTask("map module foundation", 35, undefined, "Map Core");
+		const runtime = await addTask("map module runtime", 35, [foundation.id], "Map Runtime");
+		await addTask("independent map tooling", 35, undefined, "Map Tooling");
+		await addTask("same-module dependency", 35, [foundation.id], "Map Core");
+		const cycleA = await addTask("map cycle A root", 35, undefined, "Map Cycle A");
+		const cycleB = await addTask("map cycle B root", 35, undefined, "Map Cycle B");
+		await addTask("map cycle A consumer", 35, [cycleB.id], "Map Cycle A");
+		await addTask("map cycle B consumer", 35, [cycleA.id], "Map Cycle B");
+		const dashboard = await json<any>(await request("/api/dashboard", "GET"));
+		expect(dashboard.moduleDependencies).toContainEqual({ module: "Map Runtime", dependsOnModule: "Map Core", taskDependencies: 1 });
+		expect(dashboard.moduleDependencies).not.toContainEqual(expect.objectContaining({ module: "Map Tooling" }));
+		expect(dashboard.moduleDependencies).not.toContainEqual(expect.objectContaining({ module: "Map Core" }));
+		expect(dashboard.moduleDependencies).toContainEqual({ module: "Map Cycle A", dependsOnModule: "Map Cycle B", taskDependencies: 1 });
+		expect(dashboard.moduleDependencies).toContainEqual({ module: "Map Cycle B", dependsOnModule: "Map Cycle A", taskDependencies: 1 });
+		expect(dashboard.modules.some((module: any) => module.module === "Map Runtime")).toBe(true);
+		expect(dashboard.modules.some((module: any) => module.module === "Map Core")).toBe(true);
+	});
+
+	it("serves paginated task filters, public dependency details, profiles, and real integration history", async () => {
+		const criteriaMarker = "needle-acceptance-only-7f3c";
+		const parent = await request("/admin/tasks", "POST", adminToken, { title: "Catalog root one", module: "Catalog", priority: 50, complexity: "small", description: "A filtered catalog task", acceptanceCriteria: criteriaMarker });
+		const parentTask = await json<any>(parent);
+		const second = await request("/admin/tasks", "POST", adminToken, { title: "Catalog root two", module: "Catalog", priority: 40, complexity: "small", description: "A second filtered task", acceptanceCriteria: criteriaMarker });
+		const secondTask = await json<any>(second);
+		const childResponse = await request("/admin/tasks", "POST", adminToken, { title: "Catalog blocked child", module: "Catalog", priority: 60, complexity: "medium", description: "Waits on a parent", acceptanceCriteria: "Shows its prerequisite", dependencies: [parentTask.id] });
+		const child = await json<any>(childResponse);
+
+		const pageOne = await json<any>(await request("/api/tasks?module=Catalog&complexity=small&limit=1", "GET"));
+		const pageTwo = await json<any>(await request(`/api/tasks?module=Catalog&complexity=small&limit=1&cursor=${encodeURIComponent(pageOne.nextCursor)}`, "GET"));
+		expect(pageOne.tasks).toHaveLength(1);
+		expect(pageOne.nextCursor).toBeTruthy();
+		expect(pageTwo.tasks).toHaveLength(1);
+		expect(pageOne.tasks[0].id).not.toBe(pageTwo.tasks[0].id);
+		const blocked = await json<any>(await request("/api/tasks?state=blocked&q=Catalog%20blocked%20child", "GET"));
+		expect(blocked.tasks.map((task: any) => task.id)).toContain(child.id);
+		const descriptionSearch = await json<any>(await request("/api/tasks?q=filtered%20catalog%20task", "GET"));
+		expect(descriptionSearch.tasks.map((task: any) => task.id)).toContain(parentTask.id);
+		const criteriaPageOne = await json<any>(await request(`/api/tasks?q=${criteriaMarker}&limit=1`, "GET"));
+		expect(criteriaPageOne.tasks).toHaveLength(1);
+		expect(criteriaPageOne.tasks[0].acceptanceCriteria).toContain(criteriaMarker);
+		expect(criteriaPageOne.nextCursor).toBeTruthy();
+		const criteriaPageTwo = await json<any>(await request(`/api/tasks?q=${criteriaMarker}&limit=1&cursor=${encodeURIComponent(criteriaPageOne.nextCursor)}`, "GET"));
+		expect(criteriaPageTwo.tasks).toHaveLength(1);
+		expect([parentTask.id, secondTask.id]).toContain(criteriaPageTwo.tasks[0].id);
+		expect(criteriaPageTwo.tasks[0].acceptanceCriteria).toContain(criteriaMarker);
+		const detail = await json<any>(await request(`/api/tasks/${child.id}`, "GET"));
+		expect(detail.state).toBe("blocked");
+		expect(detail.complexity).toBe("medium");
+		expect(detail.dependencies).toEqual([expect.objectContaining({ id: parentTask.id, state: "available" })]);
+		const parentDetail = await json<any>(await request(`/api/tasks/${parentTask.id}`, "GET"));
+		expect(parentDetail.dependents).toEqual([expect.objectContaining({ id: child.id, state: "blocked" })]);
+
+		const dashboard = await json<any>(await request("/api/dashboard", "GET"));
+		const stateTotal = [dashboard.summary.available, dashboard.summary.blocked, dashboard.summary.reserved, dashboard.summary.inReview, dashboard.summary.approved, dashboard.summary.integrated].reduce((sum: number, value: number) => sum + Number(value), 0);
+		expect(stateTotal).toBe(Number(dashboard.summary.total));
+		expect(dashboard.integrationHistory.daily).toBeInstanceOf(Array);
+		expect(dashboard.integrationHistory.monthly).toBeInstanceOf(Array);
+		expect(dashboard.recentActivity).toBeInstanceOf(Array);
+		expect(dashboard.summary.contributors).toBeGreaterThan(0);
+		const contributor = await json<any>(await request("/api/contributors/external-collaborator", "GET"));
+		expect(contributor.integratedCount).toBe(1);
+		expect(contributor.contributions[0].pullRequestUrl).toContain("github.com/");
+	});
+
+	it("rejects unknown task prerequisites without leaking D1 errors or partial writes", async () => {
+		const adminId = (await db.prepare("SELECT id FROM collaborators WHERE github_user_id=99999").first<any>()).id;
+		const session = await createWebSession(adminId), suffix = crypto.randomUUID();
+		const prerequisite = await webRequest("/api/admin/tasks", "POST", session, {
+			title: `Dependency validation prerequisite ${suffix}`, module: "Acceptance", priority: 10,
+			description: "Disposable prerequisite.", acceptanceCriteria: "Exists before the child is created.",
+		});
+		expect(prerequisite.status).toBe(201);
+		const prerequisiteTask = await json<any>(prerequisite);
+		const rejected = await webRequest("/api/admin/tasks", "POST", session, {
+			title: `Dependency validation rejected ${suffix}`, module: "Acceptance", priority: 10,
+			description: "Must not persist with an unknown prerequisite.", acceptanceCriteria: "No task, dependency or activity row is created.",
+			dependencies: [prerequisiteTask.id, `missing-${suffix}`],
+		});
+		expect(rejected.status).toBe(400);
+		const rejectedBody = await json<any>(rejected);
+		expect(rejectedBody.error).toMatch(/prerequisite tasks could not be found/i);
+		expect(rejectedBody.error).not.toMatch(/D1_ERROR|SQLITE|FOREIGN KEY/i);
+		expect(await db.prepare("SELECT COUNT(*) AS count FROM tasks WHERE title=?").bind(`Dependency validation rejected ${suffix}`).first<any>()).toMatchObject({ count: 0 });
+		expect(await db.prepare("SELECT COUNT(*) AS count FROM activity a JOIN tasks t ON t.id=a.task_id WHERE a.action='task.created' AND t.title=?").bind(`Dependency validation rejected ${suffix}`).first<any>()).toMatchObject({ count: 0 });
+		expect(await db.prepare("SELECT COUNT(*) AS count FROM task_dependencies WHERE depends_on_id=?").bind(prerequisiteTask.id).first<any>()).toMatchObject({ count: 0 });
+
+		const duplicate = await webRequest("/api/admin/tasks", "POST", session, {
+			title: `Dependency validation duplicate ${suffix}`, module: "Acceptance", priority: 10,
+			description: "Repeated prerequisite IDs are normalized.", acceptanceCriteria: "Exactly one relation is stored.",
+			dependencies: [prerequisiteTask.id, prerequisiteTask.id],
+		});
+		expect(duplicate.status).toBe(201);
+		const duplicateTask = await json<any>(duplicate);
+		expect(duplicateTask.dependencies).toEqual([prerequisiteTask.id]);
+		expect(await db.prepare("SELECT COUNT(*) AS count FROM task_dependencies WHERE task_id=?").bind(duplicateTask.id).first<any>()).toMatchObject({ count: 1 });
+	});
+
+	it("protects task registry, context, and permanent recognition management", async () => {
+		const adminId = (await db.prepare("SELECT id FROM collaborators WHERE github_user_id=99999").first<any>()).id;
+		const adminSession = await createWebSession(adminId), contributor = await credential("Recognition recipient", "collaborator", "recognition-agent"), contributorSession = await createWebSession(contributor.collaboratorId);
+		const denied = await webRequest("/api/admin/context", "GET", contributorSession);
+		expect(denied.status).toBe(403);
+		const catalogMeta = await webRequest("/api/admin/roadmap/catalog", "GET", adminSession);
+		expect(await json<any>(catalogMeta)).toMatchObject({ catalogVersion: "1.0.1", sourceRevision: expect.any(String), totalRequirements: 278 });
+		const savedContext = await webRequest("/api/admin/context", "PUT", adminSession, { content: "Local test context for dashboard." });
+		expect(savedContext.status).toBe(200);
+		expect(await json<any>(savedContext)).toMatchObject({ updated: true, auditRecorded: true });
+		const contextAudit = await db.prepare("SELECT action,actor_id AS actor,details_json AS details FROM activity WHERE action='project_context.updated' ORDER BY created_at DESC,id DESC LIMIT 1").first<any>();
+		expect(contextAudit.actor).toBe(adminId);
+		expect(contextAudit.action).toBe("project_context.updated");
+		expect(JSON.parse(contextAudit.details)).toEqual({ language: "en" });
+		const unchangedContext = await webRequest("/api/admin/context", "PUT", adminSession, { content: "Local test context for dashboard." });
+		expect(await json<any>(unchangedContext)).toMatchObject({ updated: false, auditRecorded: false });
+		const contextToken = await credential("Context verification", "collaborator", "context-reader");
+		expect((await tool(contextToken.token, "get_project_context")).output.content).toContain("Local test context");
+
+		const parent = await request("/admin/tasks", "POST", adminToken, { title: "Admin graph parent", module: "Admin", priority: 20, complexity: "large", description: "Parent", acceptanceCriteria: "Graph stays valid" });
+		const parentTask = await json<any>(parent);
+		const child = await request("/admin/tasks", "POST", adminToken, { title: "Admin graph child", module: "Admin", priority: 10, description: "Child", acceptanceCriteria: "Graph stays valid" });
+		const childTask = await json<any>(child);
+		const updated = await webRequest(`/api/admin/tasks/${childTask.id}`, "PATCH", adminSession, { complexity: "small", dependencies: [parentTask.id] });
+		expect(updated.status).toBe(200);
+		const childDetail = await json<any>(await request(`/api/tasks/${childTask.id}`, "GET"));
+		expect(childDetail.complexity).toBe("small");
+		expect(childDetail.dependencies[0].id).toBe(parentTask.id);
+		const cycle = await webRequest(`/api/admin/tasks/${parentTask.id}`, "PATCH", adminSession, { dependencies: [childTask.id] });
+		expect(cycle.status).toBe(400);
+		expect((await json<any>(await request(`/api/tasks/${parentTask.id}`, "GET"))).dependencies).toEqual([]);
+
+		const award = await webRequest(`/api/admin/collaborators/${contributor.collaboratorId}/recognitions`, "POST", adminSession, { code: "builder", rationale: "Recognized for a verified local test contribution." });
+		expect(award.status).toBe(201);
+		const duplicate = await webRequest(`/api/admin/collaborators/${contributor.collaboratorId}/recognitions`, "POST", adminSession, { code: "builder", rationale: "Duplicate award should be rejected." });
+		expect(duplicate.status).toBe(409);
+		const profile = await json<any>(await request("/api/contributors/recognition-recipient", "GET"));
+		expect(profile.recognitions).toEqual([expect.objectContaining({ code: "builder", rationale: "Recognized for a verified local test contribution." })]);
+	});
+
+	it.each([1, 10, 50, 100, 500])( "profiles active, redundant, idle-polling and repeated-claim workloads for %i agents", async (count) => {
+		const startedAt = performance.now(), counts = { statements: 0 }, measuredEnv = { ...runtimeEnv, rustkore_db: instrumentDatabase(db, counts) };
+		await db.prepare("UPDATE tasks SET status='accepted',assignee_agent_id=NULL,lease_id=NULL,lease_until=NULL,lease_started_at=NULL,lease_max_until=NULL WHERE status IN ('open','claimed')").run();
+		const agents: any[] = [];
+		for (let index = 0; index < count; index++) {
+			const collaboratorId = crypto.randomUUID(), agentId = crypto.randomUUID(), tokenId = crypto.randomUUID(), raw = `profile_${count}_${index}_${crypto.randomUUID()}`, githubUserId = nextGithubId++;
+			const bytes = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(raw)));
+			const tokenHash = [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+			agents.push({ collaboratorId, agentId, tokenId, raw, tokenHash, githubUserId, taskId: crypto.randomUUID() });
+		}
+		for (let offset = 0; offset < count; offset += 100) {
+			const rows = agents.slice(offset, offset + 100), ts = Math.floor(Date.now() / 1000), inserts: D1PreparedStatement[] = [];
+			for (const row of rows) {
+				inserts.push(db.prepare("INSERT INTO collaborators (id,name,created_at,github_user_id,github_login) VALUES (?,?,?, ?,?)").bind(row.collaboratorId, `profile-${count}`, ts, row.githubUserId, `profile-${row.githubUserId}`));
+				inserts.push(db.prepare("INSERT INTO agents (id,collaborator_id,name,created_at) VALUES (?,?,?,?)").bind(row.agentId, row.collaboratorId, `agent-${row.agentId}`, ts));
+				inserts.push(db.prepare("INSERT INTO tokens (id,token_hash,role,collaborator_id,agent_id,created_at) VALUES (?,?, 'collaborator',?,?,?)").bind(row.tokenId, row.tokenHash, row.collaboratorId, row.agentId, ts));
+				inserts.push(db.prepare("INSERT INTO tasks (id,title,description,acceptance_criteria,priority,status,created_by,created_at,updated_at) VALUES (?,?,?,'complete',50,'open',?,?,?)").bind(row.taskId, `profile-${count}`, "local workload", row.collaboratorId, ts, ts));
+			}
+			await db.batch(inserts);
+		}
+		const registeredTaskIds = new Set(agents.map((agent) => agent.taskId));
+		const latencies: Record<string, number[]> = { claim: [], repeatedClaim: [], heartbeat: [], idlePoll: [] };
+		const run = async (kind: keyof typeof latencies, action: (agent: any) => Promise<void>) => {
+			for (let offset = 0; offset < count; offset += 25) await Promise.all(agents.slice(offset, offset + 25).map(async (agent) => {
+				const start = performance.now(); await action(agent); latencies[kind].push(performance.now() - start);
+			}));
+		};
+		await run("claim", async (agent) => {
+			const claim = await tool(agent.raw, "claim_task", {}, 1, measuredEnv);
+			expect(claim.body.result?.structuredContent?.task?.id).toBeTruthy();
+			agent.lease = claim.body.result.structuredContent.task;
+			agent.taskId = agent.lease.id;
+		});
+		expect(new Set(agents.map((agent) => agent.taskId)).size).toBe(count);
+		expect(agents.every((agent) => registeredTaskIds.has(agent.taskId))).toBe(true);
+		await run("repeatedClaim", async (agent) => {
+			const result = await tool(agent.raw, "claim_task", {}, 2, measuredEnv);
+			expect(result.body.result?.structuredContent?.task?.leaseId).toBe(agent.lease.leaseId);
+		});
+		await run("heartbeat", async (agent) => {
+			const result = await tool(agent.raw, "heartbeat", { taskId: agent.taskId, leaseId: agent.lease.leaseId }, 3, measuredEnv);
+			expect(result.body.result?.structuredContent?.leaseUntil).toBeTruthy();
+		});
+		await db.batch(agents.map((agent) => db.prepare("UPDATE tasks SET status='accepted',assignee_agent_id=NULL,lease_id=NULL,lease_until=NULL,lease_started_at=NULL,lease_max_until=NULL WHERE id=?").bind(agent.taskId)));
+		await run("idlePoll", async (agent) => {
+			const result = await tool(agent.raw, "claim_task", {}, 4, measuredEnv);
+			expect(result.body.result?.structuredContent?.reason).toBe("queue_empty");
+		});
+		const percentile = (values: number[], fraction: number) => Number(values.toSorted((a, b) => a - b)[Math.min(values.length - 1, Math.ceil(values.length * fraction) - 1)].toFixed(2));
+		console.log("m3-consolidated-local-profile", JSON.stringify({ agents: count, requests: count * 4, d1Statements: counts.statements, d1RowsReadWritten: "unavailable from workerd binding", totalMs: Number((performance.now() - startedAt).toFixed(2)), latencyMs: Object.fromEntries(Object.entries(latencies).map(([kind, values]) => [kind, { p50: percentile(values, 0.5), p95: percentile(values, 0.95) }])) }));
+	}, 30_000);
+
+	it.each([1, 10, 50, 100, 500])( "measures sustained mixed traffic and failure isolation for %i agents", async (count) => {
+		const startedAt = performance.now(), nowMs = () => Date.now(), limitWindows = new Map<string, { start: number; count: number }>(), githubCalls: Record<string, number> = {};
+		const limiter = { async limit({ key, delta = 1 }: { key: string; delta?: number }) {
+			const ts = nowMs(), entry = limitWindows.get(key);
+			if (!entry || ts - entry.start >= 60_000) limitWindows.set(key, { start: ts, count: 0 });
+			const current = limitWindows.get(key)!; current.count += delta; return { success: current.count <= 120 };
+		} };
+		const measure = async (operation: string, action: (requestEnv: any, ip: string) => Promise<{ status: number; retryable?: boolean; rejected?: boolean; detail?: string }>, ip = "198.18.254.1") => {
+			const statements = { statements: 0, reads: 0, writes: 0 }, requestEnv = { ...runtimeEnv, API_RATE_LIMITER: limiter,
+				rustkore_db: instrumentDatabase(db, statements), github_api: { async fetch(request: Request) {
+					const path = new URL(request.url).pathname;
+					const category = path.includes("/orgs/RustKore/teams/") ? "team_membership" : path.endsWith("/teams") ? "team_directory" : path.includes("/orgs/RustKore/memberships/") ? "organization_membership" : path.includes("/commits/") ? "repository_commit" : path.includes("/pulls/") ? "repository_pull" : "other";
+					githubCalls[category] = (githubCalls[category] ?? 0) + 1; return runtimeEnv.github_api.fetch(request);
+				} } };
+			const before = performance.now(), result = await action(requestEnv, ip), durationMs = performance.now() - before;
+			const samples = measurements[operation] ??= []; samples.push({ durationMs, status: result.status, statements: statements.statements, reads: statements.reads ?? 0, writes: statements.writes ?? 0, retryable: Boolean(result.retryable), rejected: Boolean(result.rejected), detail: result.detail });
+		};
+		const measurements: Record<string, { durationMs: number; status: number; statements: number; reads: number; writes: number; retryable: boolean; rejected: boolean; detail?: string }[]> = {};
+		const measuredTool = async (agent: any, name: string, args: any, op: string, sequence: number) => measure(op, async (requestEnv, ip) => {
+			const result = await tool(agent.raw, name, args, sequence, requestEnv, ip), retryable = result.response.status === 429 || result.response.status >= 500;
+			return { status: result.response.status, retryable, rejected: Boolean(result.body.result?.isError) || result.response.status === 429, detail: result.body.result?.content?.[0]?.text ?? result.body.error?.message };
+		}, agent.ip);
+		await db.prepare("UPDATE tasks SET status='accepted',assignee_agent_id=NULL,lease_id=NULL,lease_until=NULL,lease_started_at=NULL,lease_max_until=NULL WHERE status IN ('open','claimed')").run();
+		organizationTeamsStatus = 200; teamIdOverrides = {}; githubPullOverrides = {}; githubValidationOverride = null;
+		const ownerId = String((await db.prepare("SELECT id FROM collaborators WHERE github_user_id=99999").first<any>()).id), createdAt = Math.floor(Date.now() / 1000), agents: any[] = [], collaboratorIds = Array.from({ length: Math.ceil(count / 2) }, () => crypto.randomUUID()), collaboratorGithubIds = Array.from({ length: Math.ceil(count / 2) }, () => nextGithubId++);
+		for (let index = 0; index < count; index++) {
+			const collaboratorIndex = Math.floor(index / 2), collaboratorId = collaboratorIds[collaboratorIndex];
+			const agentId = crypto.randomUUID(), tokenId = crypto.randomUUID(), taskId = crypto.randomUUID(), githubUserId = collaboratorGithubIds[collaboratorIndex], pullNumber = nextGithubId++, raw = `mixed_${count}_${index}_${crypto.randomUUID()}`;
+			const bytes = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(raw))), tokenHash = [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+			agents.push({ collaboratorIndex, collaboratorId, agentId, tokenId, taskId, raw, tokenHash, githubUserId, ip: `198.18.${Math.floor(index / 250)}.${(index % 250) + 1}`, lease: null, commitSha: (githubUserId * 1000 + index).toString(16).padStart(40, "0"), pullNumber });
+		}
+		const collaborators = new Map<number, { id: string; session?: { cookie: string; csrf: string } }>();
+		for (const agent of agents) {
+			let collaborator = collaborators.get(agent.collaboratorIndex);
+			if (!collaborator) { collaborator = { id: agent.collaboratorId }; collaborators.set(agent.collaboratorIndex, collaborator); }
+		}
+		const inserts: D1PreparedStatement[] = [];
+		for (const [index, collaborator] of collaborators) {
+			const firstAgent = agents[index * 2] ?? agents[index * 2 - 1];
+			inserts.push(db.prepare("INSERT INTO collaborators (id,name,created_at,github_user_id,github_login) VALUES (?,?,?, ?,?)").bind(collaborator.id, `Mixed workload ${count}-${index}`, createdAt, firstAgent.githubUserId, `mixed-${count}-${index}`));
+		}
+		for (const agent of agents) {
+			inserts.push(db.prepare("INSERT INTO agents (id,collaborator_id,name,created_at) VALUES (?,?,?,?)").bind(agent.agentId, agent.collaboratorId, `mixed-agent-${agent.agentId}`, createdAt));
+			inserts.push(db.prepare("INSERT INTO tokens (id,token_hash,role,credential_scope,collaborator_id,agent_id,expires_at,created_at) VALUES (?,?, 'collaborator','collaborate',?,?,?,?)").bind(agent.tokenId, agent.tokenHash, agent.collaboratorId, agent.agentId, createdAt + 7776000, createdAt));
+			inserts.push(db.prepare("INSERT INTO tasks (id,title,description,acceptance_criteria,priority,status,created_by,created_at,updated_at) VALUES (?,?,?,'reviewed',50,'open',?,?,?)").bind(agent.taskId, `mixed-${count}-${agent.agentId}`, "sustained mixed local workload", ownerId, createdAt, createdAt));
+			const commit = agent.commitSha; commitOwners.set(commit, agent.githubUserId); pullHeads.set(agent.pullNumber, commit); pullAuthors.set(agent.pullNumber, agent.githubUserId); userIdsByLogin.set(`mixed-${count}-${agent.collaboratorIndex}`, agent.githubUserId);
+		}
+		for (let offset = 0; offset < inserts.length; offset += 100) await db.batch(inserts.slice(offset, offset + 100));
+		for (const [index, collaborator] of collaborators) {
+			const session = `mixed-session-${count}-${index}-${crypto.randomUUID()}`, csrf = `mixed-csrf-${count}-${index}-${crypto.randomUUID()}`;
+			const digest = async (value: string) => [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value)))].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+			await db.prepare("INSERT INTO web_sessions (session_hash,csrf_hash,collaborator_id,expires_at,created_at) VALUES (?,?,?,unixepoch()+3600,unixepoch())").bind(await digest(session), await digest(csrf), collaborator.id).run();
+			collaborator.session = { cookie: `rk_session=${session}; rk_csrf=${csrf}`, csrf };
+		}
+		const initial = agents.filter((agent, index) => index % 4 !== 3), startMeasured = performance.now();
+		await Promise.all(initial.map((agent) => measuredTool(agent, "claim_task", {}, "initial_claim", 10)));
+		expect(measurements.initial_claim?.length).toBe(initial.length);
+		expect(measurements.initial_claim?.every((item) => item.status === 200 && !item.rejected)).toBe(true);
+		for (const agent of initial) {
+			const row = await db.prepare("SELECT id,lease_id AS leaseId FROM tasks WHERE assignee_agent_id=? AND status='claimed' AND lease_until>unixepoch()").bind(agent.agentId).first<any>();
+			if (row) agent.lease = { id: row.id, leaseId: row.leaseId };
+		}
+		const reviewer = await credential(`Mixed workload reviewer ${count}`, "reviewer");
+		const reviewerIp = "198.18.255.1";
+		for (let cycle = 0; cycle < 3; cycle++) {
+			for (let offset = 0; offset < agents.length; offset += 25) {
+				const jobs: Promise<void>[] = [];
+				for (const [relativeIndex, agent] of agents.slice(offset, offset + 25).entries()) {
+				const index = offset + relativeIndex;
+				const operation = index % 8 === 0 ? "lease_churn" : index % 4 === 3 && !agent.lease ? "idle_poll" : cycle === 1 && index % 8 === 1 ? "repeated_claim" : agent.lease ? "heartbeat" : "idle_poll";
+				jobs.push((async () => {
+					if (operation === "lease_churn" && agent.lease) {
+						await measuredTool(agent, "release_task", { taskId: agent.lease.id, leaseId: agent.lease.leaseId }, "release", 20 + cycle);
+						agent.lease = null;
+						await measuredTool(agent, "claim_task", {}, "reacquire", 30 + cycle);
+					} else if (operation === "heartbeat" && agent.lease) await measuredTool(agent, "heartbeat", { taskId: agent.lease.id, leaseId: agent.lease.leaseId }, "heartbeat", 40 + cycle);
+					else if (operation === "repeated_claim" && agent.lease) await measuredTool(agent, "claim_task", {}, "repeated_claim", 50 + cycle);
+					else await measuredTool(agent, "claim_task", { backoffAttempt: cycle }, "idle_poll", 60 + cycle);
+					if (!agent.lease) {
+						const row = await db.prepare("SELECT id,lease_id AS leaseId FROM tasks WHERE assignee_agent_id=? AND status='claimed' AND lease_until>unixepoch()").bind(agent.agentId).first<any>();
+						if (row) agent.lease = { id: row.id, leaseId: row.leaseId };
+					}
+				})());
+				if (index % 2 === 0) {
+					const collaborator = collaborators.get(agent.collaboratorIndex)!;
+					jobs.push(measure("public_dashboard", async (requestEnv) => {
+						const response = await worker.fetch(new Request("https://rustkore.test/api/dashboard", { headers: { "cf-connecting-ip": agent.ip } }), requestEnv);
+						return { status: response.status, retryable: response.status === 429 || response.status >= 500, rejected: response.status >= 400 };
+					}, agent.ip));
+					jobs.push(measure("public_roadmap", async (requestEnv) => {
+						const response = await worker.fetch(new Request("https://rustkore.test/api/roadmap", { headers: { "cf-connecting-ip": agent.ip } }), requestEnv);
+						return { status: response.status, retryable: response.status === 429 || response.status >= 500, rejected: response.status >= 400 };
+					}, agent.ip));
+					if (index % 20 === 0) jobs.push(measure("authenticated_account", async (requestEnv) => {
+						const response = await worker.fetch(new Request("https://rustkore.test/api/me", { headers: { cookie: collaborator.session!.cookie, "cf-connecting-ip": agent.ip } }), requestEnv);
+						return { status: response.status, retryable: response.status === 429 || response.status >= 500, rejected: response.status >= 400 };
+					}, agent.ip));
+				}
+				}
+				await Promise.all(jobs);
+			}
+			// Shortening expiry is a deterministic simulated elapsed interval. Request latency remains wall-clock measured.
+			await db.prepare("UPDATE tasks SET lease_until=unixepoch()+10 WHERE status='claimed' AND lease_until>unixepoch()+10").run();
+		}
+		const activeAgents = agents.filter((agent) => agent.lease);
+		const abuseGroup = Array.from(collaborators.keys()).map((group) => agents.filter((agent) => agent.collaboratorIndex === group && agent.lease)).find((group) => group.length === 2);
+		const abuser = abuseGroup?.[1], sibling = abuseGroup?.[0], abuseCollaboratorId = abuseGroup?.[0].collaboratorId;
+		const eligibleSubmissions = activeAgents.filter((agent) => agent.collaboratorId !== abuseCollaboratorId);
+		const targetAgents = eligibleSubmissions.filter((_, index) => index % Math.max(1, Math.floor(eligibleSubmissions.length / 5)) === 0).slice(0, 5);
+		for (const agent of targetAgents) {
+			githubValidationOverride = { status: 429, body: JSON.stringify({ message: "secondary rate limit" }), headers: { "retry-after": "2" } };
+			await measure("submission_upstream_failure", async (requestEnv, ip) => {
+				const result = await tool(agent.raw, "submit_task", { taskId: agent.lease.id, leaseId: agent.lease.leaseId, commitSha: agent.commitSha, pullRequestUrl: `https://github.com/RustKore/RustKore/pull/${agent.pullNumber}`, summary: "Controlled mixed workload submission" }, 70, requestEnv, ip);
+				return { status: result.response.status, retryable: result.response.status === 429 || result.response.status >= 500, rejected: Boolean(result.body.result?.isError), detail: result.body.result?.content?.[0]?.text };
+			}, agent.ip);
+			githubValidationOverride = null;
+			await measure("submission_recovery", async (requestEnv, ip) => {
+				const result = await tool(agent.raw, "submit_task", { taskId: agent.lease.id, leaseId: agent.lease.leaseId, commitSha: agent.commitSha, pullRequestUrl: `https://github.com/RustKore/RustKore/pull/${agent.pullNumber}`, summary: "Controlled mixed workload submission" }, 71, requestEnv, ip);
+				return { status: result.response.status, retryable: result.response.status === 429 || result.response.status >= 500, rejected: Boolean(result.body.result?.isError), detail: result.body.result?.content?.[0]?.text };
+			}, agent.ip);
+			const submission = await db.prepare("SELECT id FROM submissions WHERE task_id=? ORDER BY created_at DESC LIMIT 1").bind(agent.lease.id).first<any>();
+			if (submission) await measure("review", async (requestEnv, ip) => {
+				const result = await tool(reviewer.token, "review_task", { submissionId: submission.id, decision: "accepted", rationale: "Controlled mixed workload review." }, 72, requestEnv, ip);
+				return { status: result.response.status, retryable: result.response.status === 429 || result.response.status >= 500, rejected: Boolean(result.body.result?.isError), detail: result.body.result?.content?.[0]?.text };
+			}, reviewerIp);
+		}
+		if (abuser && sibling?.lease) {
+			const failuresBefore = measurements.abusive_poll?.length ?? 0;
+			await Promise.all(Array.from({ length: 20 }, (_, index) => measuredTool(abuser, "get_progress", {}, "abusive_poll", 100 + index)));
+			await measuredTool(sibling, "heartbeat", { taskId: sibling.lease.id, leaseId: sibling.lease.leaseId }, "heartbeat_during_abuse", 121);
+			expect((measurements.abusive_poll?.slice(failuresBefore) ?? []).filter((item) => item.status === 429)).toHaveLength(5);
+			expect(measurements.heartbeat_during_abuse?.at(-1)).toMatchObject({ status: 200, rejected: false, retryable: false });
+		}
+		const durationMs = performance.now() - startedAt, mixedDurationMs = performance.now() - startMeasured;
+		const percentile = (values: number[], fraction: number) => values.length ? Number(values.toSorted((a, b) => a - b)[Math.min(values.length - 1, Math.ceil(values.length * fraction) - 1)].toFixed(2)) : null;
+		const summary = Object.fromEntries(Object.entries(measurements).map(([operation, items]) => [operation, {
+			requests: items.length, successful: items.filter((item) => item.status < 400 && !item.rejected).length,
+			rejected: items.filter((item) => item.rejected || item.status === 429 || (item.status >= 400 && item.status < 500)).length,
+			retryable: items.filter((item) => item.retryable).length,
+			d1Statements: items.reduce((sum, item) => sum + item.statements, 0), d1Reads: items.reduce((sum, item) => sum + item.reads, 0), d1Writes: items.reduce((sum, item) => sum + item.writes, 0), failures: items.filter((item) => item.rejected || item.retryable).map((item) => item.detail).filter(Boolean),
+			latencyMs: { p50: percentile(items.map((item) => item.durationMs), 0.5), p95: percentile(items.map((item) => item.durationMs), 0.95), p99: percentile(items.map((item) => item.durationMs), 0.99), max: Number(Math.max(...items.map((item) => item.durationMs)).toFixed(2)) },
+		}]));
+		const requestTotal = Object.values(measurements).reduce((sum, items) => sum + items.length, 0);
+		const requestLatencies = Object.values(measurements).flatMap((items) => items.map((item) => item.durationMs));
+		const d1 = Object.values(summary).reduce((totals: any, item: any) => ({ statements: totals.statements + item.d1Statements, reads: totals.reads + item.d1Reads, writes: totals.writes + item.d1Writes }), { statements: 0, reads: 0, writes: 0 });
+		const requestOutcomes = Object.values(summary).reduce((totals: any, item: any) => ({ successful: totals.successful + item.successful, rejected: totals.rejected + item.rejected, retryable: totals.retryable + item.retryable }), { successful: 0, rejected: 0, retryable: 0 });
+		console.log("m36-consolidated-mixed-workload", JSON.stringify({ agents: count, collaborators: collaborators.size, cycles: 3, requests: requestTotal, requestOutcomes, d1, throughputPerSecond: Number((requestTotal / (mixedDurationMs / 1000)).toFixed(2)), mixedDurationMs: Number(mixedDurationMs.toFixed(2)), fullDurationMs: Number(durationMs.toFixed(2)), overallLatencyMs: { p50: percentile(requestLatencies, 0.5), p95: percentile(requestLatencies, 0.95), p99: percentile(requestLatencies, 0.99), max: Number(Math.max(...requestLatencies).toFixed(2)) }, githubCalls, d1RowsReadWritten: "unavailable from workerd binding", cpuMemory: "unavailable in local Worker harness", operations: summary }));
+		expect(requestTotal).toBeGreaterThan(count * 3);
+		for (const operation of ["heartbeat", "idle_poll", "release", "reacquire", "repeated_claim"]) expect((measurements[operation] ?? []).every((item) => item.status === 200 && !item.rejected)).toBe(true);
+		expect(measurements.public_dashboard?.every((item) => item.status === 200)).toBe(true);
+		expect(measurements.public_roadmap?.every((item) => item.status === 200)).toBe(true);
+		expect(measurements.authenticated_account?.every((item) => item.status === 200)).toBe(true);
+		expect(measurements.submission_upstream_failure?.every((item) => item.status === 502 && item.retryable)).toBe(true);
+		expect(measurements.submission_recovery?.every((item) => item.status === 200 && !item.rejected)).toBe(true);
+		expect(measurements.review?.every((item) => item.status === 200 && !item.rejected)).toBe(true);
+	}, 15_000);
+
+	it.each([10, 50, 100, 500])("handles a burst of %i independent agents without double claims", async (count) => {
+		await db.prepare("UPDATE tasks SET status='accepted',assignee_agent_id=NULL,lease_id=NULL,lease_until=NULL WHERE status IN ('open','claimed')").run();
+		const collaborators: any[] = [];
+		for (let i = 0; i < count; i++) {
+			const collaboratorId = crypto.randomUUID(), agentId = crypto.randomUUID(), raw = `load_${count}_${i}_${crypto.randomUUID()}`, githubUserId = nextGithubId++;
+			const hashBytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(raw));
+			const tokenHash = [...new Uint8Array(hashBytes)].map((b) => b.toString(16).padStart(2, "0")).join("");
+			collaborators.push({ collaboratorId, agentId, raw, tokenHash, githubUserId, taskId: crypto.randomUUID(), tokenId: crypto.randomUUID() });
+		}
+		for (let offset = 0; offset < count; offset += 100) {
+			const group = collaborators.slice(offset, offset + 100), createdAt = Math.floor(Date.now() / 1000);
+			const statements: D1PreparedStatement[] = [];
+			for (const row of group) {
+				statements.push(db.prepare("INSERT INTO collaborators (id,name,created_at,github_user_id,github_login) VALUES (?,?,?, ?,?)").bind(row.collaboratorId, `load-${count}`, createdAt, row.githubUserId, `load-${row.githubUserId}`));
+				statements.push(db.prepare("INSERT INTO agents (id,collaborator_id,name,created_at) VALUES (?,?,?,?)").bind(row.agentId, row.collaboratorId, `agent-${row.agentId}`, createdAt));
+				statements.push(db.prepare("INSERT INTO tokens (id,token_hash,role,collaborator_id,agent_id,created_at) VALUES (?,?, 'collaborator',?,?,?)").bind(row.tokenId, row.tokenHash, row.collaboratorId, row.agentId, createdAt));
+				statements.push(db.prepare("INSERT INTO tasks (id,title,description,acceptance_criteria,priority,status,created_by,created_at,updated_at) VALUES (?,?,?,'done',50,'open',?,?,?)").bind(row.taskId, `load-${count}`, "load test", row.collaboratorId, createdAt, createdAt));
+			}
+			await db.batch(statements);
+		}
+		const claims: any[] = [];
+		for (let offset = 0; offset < count; offset += 25) {
+			claims.push(...await Promise.all(collaborators.slice(offset, offset + 25).map(async (row, i) => (await tool(row.raw, "claim_task", {}, offset + i + 1)).output)));
+		}
+		const taskIds = claims.map((claim) => claim?.task?.id).filter(Boolean);
+		expect(taskIds).toHaveLength(count);
+		expect(new Set(taskIds).size).toBe(count);
+		expect([...taskIds].sort()).toEqual(collaborators.map((row) => row.taskId).sort());
+	}, 15_000);
+
+	it("paginates thousands of registered tasks without gaps or duplicates", async () => {
+		const adminId = (await db.prepare("SELECT id FROM collaborators WHERE github_user_id=99999").first<any>()).id;
+		for (let offset = 0; offset < 1500; offset += 100) {
+			const batch = Array.from({ length: Math.min(100, 1500 - offset) }, (_, index) => {
+				const number = offset + index, id = `scale-${String(number).padStart(4, "0")}`;
+				return db.prepare("INSERT INTO tasks (id,title,description,acceptance_criteria,priority,status,created_by,created_at,updated_at,module) VALUES (?,?,?,'Registered',50,'open',?,1800000000,1800000000,'Scale sample')")
+					.bind(id, `Scale task ${number}`, "Local pagination test", adminId);
+			});
+			await db.batch(batch);
+		}
+		const ids = new Set<string>(); let cursor = "", pages = 0;
+		do {
+			const suffix = cursor ? `&cursor=${encodeURIComponent(cursor)}` : "";
+			const page = await json<any>(await request(`/api/tasks?module=Scale%20sample&limit=100${suffix}`, "GET"));
+			expect(page.tasks.length).toBeLessThanOrEqual(100);
+			page.tasks.forEach((task: any) => ids.add(task.id));
+			cursor = page.nextCursor ?? ""; pages++;
+		} while (cursor);
+		expect(ids.size).toBe(1500);
+		expect(pages).toBe(15);
+	});
+
+	it("paginates public activity and contributions on the backend with combined filters", async () => {
+		const adminId = (await db.prepare("SELECT id FROM collaborators WHERE github_user_id=99999").first<any>()).id;
+		const actor = await credential("Public history actor", "collaborator", "history-agent");
+		const task = await addTask("Public history pagination task", 50, undefined, "HistoryPage");
+		await db.batch(Array.from({ length: 30 }, (_, index) => db.prepare("INSERT INTO activity (id,task_id,actor_id,action,details_json,created_at) VALUES (?,?,?,'task.claimed','{}',?)")
+			.bind(`page-event-${String(index).padStart(2,"0")}`, task.id, actor.collaboratorId, 1900000000 - index)));
+		const first = await json<any>(await request("/api/activity?limit=25&type=task.claimed&module=HistoryPage&contributor=public-history-actor&period=all", "GET"));
+		const second = await json<any>(await request(`/api/activity?limit=25&type=task.claimed&module=HistoryPage&contributor=public-history-actor&period=all&cursor=${encodeURIComponent(first.nextCursor)}`, "GET"));
+		expect(first.items).toHaveLength(25); expect(second.items).toHaveLength(5); expect(first.nextCursor).toBeTruthy();
+		expect(first.items[0].createdAt).toBeGreaterThan(first.items[24].createdAt);
+		expect([...first.items,...second.items].every((item:any)=>item.module==="HistoryPage"&&item.actor==="public-history-actor")).toBe(true);
+
+		const contributionIds:string[]=[];
+		for(let index=0;index<27;index++){
+			const taskRow=await addTask(`Contribution page ${index}`,50,undefined,"HistoryPage"), submissionId=`public-page-submission-${String(index).padStart(2,"0")}`, sha=(index+1).toString(16).padStart(40,"0"); contributionIds.push(submissionId);
+			await db.prepare("UPDATE tasks SET status='claimed',assignee_agent_id=?,lease_id=?,lease_until=unixepoch()+3600 WHERE id=?").bind(actor.agentId,`history-lease-${index}`,taskRow.id).run();
+			await db.prepare("INSERT INTO submissions (id,task_id,agent_id,commit_sha,pull_request_url,summary,status,created_at,submitted_github_user_id,submitted_github_login) VALUES (?,?,?,?,NULL,'Public page test','pending',?,?,?)")
+				.bind(submissionId,taskRow.id,actor.agentId,sha,1900000000-index,actor.githubUserId,"public-history-actor").run();
+		}
+		const contributions = await json<any>(await request("/api/contributions?limit=25&module=HistoryPage&contributor=public-history-actor&status=pending&period=all","GET"));
+		const older = await json<any>(await request(`/api/contributions?limit=25&module=HistoryPage&contributor=public-history-actor&status=pending&period=all&cursor=${encodeURIComponent(contributions.nextCursor)}`,"GET"));
+		expect(contributions.items).toHaveLength(25); expect(older.items).toHaveLength(2); expect(new Set([...contributions.items,...older.items].map((item:any)=>item.id)).size).toBe(27);
+	});
+
+	it("provides a stable ten-person ranking cursor and excludes expired reservations", async () => {
+		const adminId = (await db.prepare("SELECT id FROM collaborators WHERE github_user_id=99999").first<any>()).id;
+		for(let index=0;index<12;index++){
+			const collaboratorId=`rank-page-person-${String(index).padStart(2,"0")}`,agentId=`rank-page-agent-${String(index).padStart(2,"0")}`,taskId=`rank-page-task-${String(index).padStart(2,"0")}`,submissionId=`rank-page-submission-${String(index).padStart(2,"0")}`,sha=(index+500).toString(16).padStart(40,"0"),userId=81000+index;
+			await db.batch([
+				db.prepare("INSERT INTO collaborators (id,name,created_at,github_user_id,github_login) VALUES (?, ?,unixepoch(),?,?)").bind(collaboratorId,`Rank Person ${index}`,userId,`rank-person-${String(index).padStart(2,"0")}`),
+				db.prepare("INSERT INTO agents (id,collaborator_id,name,created_at) VALUES (?,?,?,unixepoch())").bind(agentId,collaboratorId,`Rank Agent ${index}`),
+				db.prepare("INSERT INTO tasks (id,title,description,acceptance_criteria,priority,status,created_by,assignee_agent_id,lease_id,lease_until,created_at,updated_at,module) VALUES (?,?,?,'Verified',50,'claimed',?,?,?,unixepoch()+3600,unixepoch(),unixepoch(),'Ranking')").bind(taskId,`Rank task ${index}`,"Ranking test",collaboratorId,agentId,`rank-lease-${index}`),
+				db.prepare("INSERT INTO submissions (id,task_id,agent_id,commit_sha,pull_request_url,summary,status,created_at,submitted_github_user_id,submitted_github_login) VALUES (?,?,?, ?,NULL,'Rank contribution','pending',unixepoch(),?,?)").bind(submissionId,taskId,agentId,sha,userId,`rank-person-${String(index).padStart(2,"0")}`),
+				db.prepare("UPDATE tasks SET status='accepted',lease_id=NULL,lease_until=NULL,assignee_agent_id=NULL WHERE id=?").bind(taskId),
+				db.prepare("UPDATE submissions SET status='accepted' WHERE id=?").bind(submissionId),
+				db.prepare("INSERT INTO integrations (id,task_id,submission_id,submitted_commit_sha,merge_commit_sha,integrated_by,integrated_at) VALUES (?,?,?,?,?,?,unixepoch())").bind(`rank-page-integration-${String(index).padStart(2,"0")}`,taskId,submissionId,sha,(index+900).toString(16).padStart(40,"0"),collaboratorId),
+			]);
+		}
+		const pageOne=await json<any>(await request("/api/ranking?measure=integrated&module=Ranking&period=all&limit=10","GET"));
+		const pageTwo=await json<any>(await request(`/api/ranking?measure=integrated&module=Ranking&period=all&limit=10&cursor=${encodeURIComponent(pageOne.nextCursor)}`,"GET"));
+		expect(pageOne.items).toHaveLength(10);expect(pageTwo.items).toHaveLength(2);expect(new Set([...pageOne.items,...pageTwo.items].map((person:any)=>person.login)).size).toBe(12);
+
+		await db.prepare("UPDATE tasks SET status='open',assignee_agent_id=NULL,lease_id=NULL,lease_until=NULL WHERE status='claimed'").run();
+		const reservationOwner=await credential("Reservation page owner","collaborator","lease-demo-agent"), activeTasks=[];
+		for(let index=0;index<11;index++)activeTasks.push(await addTask(`Currently reserved task ${index}`,50,undefined,"LeasePage"));
+		const expiredTask=await addTask("Expired reservation task",50,undefined,"LeasePage");
+		await db.batch([
+			...activeTasks.map((task:any,index:number)=>db.prepare("UPDATE tasks SET status='claimed',assignee_agent_id=?,lease_id=?,lease_until=unixepoch()+?,updated_at=unixepoch()-120 WHERE id=?").bind(reservationOwner.agentId,`test-active-lease-${index}`,3600+index,task.id)),
+			db.prepare("UPDATE tasks SET status='claimed',assignee_agent_id=?,lease_id='test-expired-lease',lease_until=unixepoch()-10,updated_at=unixepoch()-3600 WHERE id=?").bind(reservationOwner.agentId,expiredTask.id),
+		]);
+		const reservations=await json<any>(await request("/api/reservations?limit=10","GET"));
+		const nextReservations=await json<any>(await request(`/api/reservations?limit=10&cursor=${encodeURIComponent(reservations.nextCursor)}`,"GET"));
+		expect(reservations.items).toHaveLength(10);expect(nextReservations.items).toHaveLength(1);expect(reservations.nextCursor).toBeTruthy();
+		expect(new Set([...reservations.items,...nextReservations.items].map((item:any)=>item.taskId)).size).toBe(11);
+		expect([...reservations.items,...nextReservations.items].some((item:any)=>item.taskId===expiredTask.id)).toBe(false);
+	});
+
+	it("seeds the functional roadmap as planned and computes coverage separately from task progress", async () => {
+		const response = await worker.fetch(new Request("https://rustkore.test/api/roadmap"), runtimeEnv as any);
+		expect(response.status).toBe(200);
+		const data = await json<any>(response);
+		expect(data.milestones.map((item: any) => item.id)).toEqual(["foundation","prototype","alpha","beta","rc","stable"]);
+		expect(data.categories).toHaveLength(18);
+		expect(data.summary.total).toBe(278);
+		expect(data.summary.verified).toBe(0);
+		expect(data.summary.nextRelease).toMatchObject({ milestoneId: "prototype", verified: 0, total: 45 });
+		const states = await db.prepare("SELECT state,COUNT(*) AS n FROM roadmap_feature_status WHERE scenario='actual' GROUP BY state").all<any>();
+		expect(states.results).toEqual([{ state: "planned", n: 278 }]);
+	});
+
+	it("migrates exactly the versioned catalog without changing IDs, scope, or unrelated records", async () => {
+		const { catalogHash: referenceHash, ...referenceCatalog } = roadmapMigrationReference;
+		const rows = await db.prepare(`SELECT f.id,f.category_id AS categoryId,f.title,f.description,f.milestone_id AS milestoneId,f.is_required AS required,
+			f.acceptance_criteria_json AS acceptanceCriteria,f.upstream_references_json AS upstreamReferences FROM roadmap_features f WHERE f.active=1 ORDER BY f.id`).all<any>();
+		const normalized = rows.results.map((row: any) => ({ ...row, required: Boolean(row.required), acceptanceCriteria: JSON.parse(row.acceptanceCriteria), upstreamReferences: JSON.parse(row.upstreamReferences) }));
+		expect(normalized).toEqual([...roadmapMigrationReference.features].sort((a: any, b: any) => a.id.localeCompare(b.id)).map((feature: any) => ({ ...feature, required: Boolean(feature.required) })));
+		const counts = await db.prepare(`SELECT (SELECT COUNT(*) FROM roadmap_features WHERE active=1) AS featureCount,
+			(SELECT COUNT(*) FROM roadmap_categories) AS categoryCount,(SELECT COUNT(*) FROM roadmap_milestones) AS milestoneCount,
+			(SELECT COUNT(*) FROM release_acceptance_criteria) AS acceptanceCount`).first<any>();
+		const acceptanceCount = Object.values(roadmapMigrationReference.releaseAcceptanceCriteria).reduce((sum: number, items: any) => sum + items.length, 0);
+		expect(counts).toEqual({ featureCount: 278, categoryCount: 18, milestoneCount: 6, acceptanceCount });
+		const imported = await db.prepare("SELECT catalog_hash AS hash,catalog_version AS version,source_revision AS revision,feature_count AS count FROM roadmap_catalog_imports WHERE catalog_version=?").bind(roadmapMigrationReference.catalogVersion).first<any>();
+		expect(imported).toEqual({ hash: referenceHash, version: roadmapMigrationReference.catalogVersion, revision: roadmapMigrationReference.source.reviewedMasterRevision, count: 278 });
+		const history = await db.prepare("SELECT json_extract(details_json,'$.catalogHash') AS hash FROM roadmap_change_history WHERE action='catalog.migration_applied' AND json_extract(details_json,'$.catalogVersion')=?").bind(roadmapMigrationReference.catalogVersion).first<any>();
+		expect(history?.hash).toBe(imported.hash);
+		const legacyImport = await db.prepare("SELECT catalog_hash AS hash FROM roadmap_catalog_imports WHERE catalog_version='1.0.0'").first<any>();
+		const legacyHistory = await db.prepare("SELECT json_extract(details_json,'$.catalogHash') AS hash FROM roadmap_change_history WHERE id='roadmap-initial-catalog'").first<any>();
+		const reconciliation = await db.prepare("SELECT json_extract(details_json,'$.recordedHash') AS recordedHash,json_extract(details_json,'$.registeredHash') AS registeredHash FROM roadmap_change_history WHERE id='roadmap-v1.0.0-hash-reconciliation'").first<any>();
+		expect(legacyHistory.hash).toBe(legacyImport.hash);
+		expect(reconciliation).toEqual({ recordedHash: "6a3d09c23f0e0766df7ab03c3ce54f1e5c429acf1636d06debaa7ce3f715b2ef", registeredHash: legacyImport.hash });
+		const admin = await createWebSession((await db.prepare("SELECT id FROM collaborators WHERE github_user_id=99999").first<any>()).id);
+		const reimport = await webRequest("/api/admin/roadmap/import", "POST", admin, referenceCatalog);
+		expect(await json<any>(reimport)).toMatchObject({ imported: false, unchanged: true, catalogHash: referenceHash });
+	});
+
+	it("authorizes, audits, invalidates, and counts persisted release acceptance criteria independently", async () => {
+		const criterion = await db.prepare("SELECT id,state FROM release_acceptance_criteria WHERE milestone_id='prototype' ORDER BY id LIMIT 1").first<any>();
+		const before = await json<any>(await worker.fetch(new Request("https://rustkore.test/api/roadmap"), runtimeEnv as any));
+		expect(before.milestones[1].acceptanceReadiness).toMatchObject({ verified: 0, total: 6 });
+		expect(before.milestones[1].complete).toBe(false);
+		const contributor = await credential("Acceptance denied", "collaborator", "acceptance-denied"), denied = await createWebSession(contributor.collaboratorId);
+		expect((await webRequest(`/api/admin/roadmap/acceptance/${criterion.id}`, "PATCH", denied, { state: "verified", evidenceUrl: "https://example.org/proof", reason: "Unauthorized attempt" })).status).toBe(403);
+		const adminId = (await db.prepare("SELECT id FROM collaborators WHERE github_user_id=99999").first<any>()).id, admin = await createWebSession(adminId);
+		expect((await webRequest(`/api/admin/roadmap/acceptance/${criterion.id}`, "PATCH", admin, { state: "verified", reason: "Evidence must be required" })).status).toBe(409);
+		const testing = await webRequest(`/api/admin/roadmap/acceptance/${criterion.id}`, "PATCH", admin, { state: "testing", reason: "Integration fixture is ready" });
+		expect(testing.status).toBe(200);
+		const verified = await webRequest(`/api/admin/roadmap/acceptance/${criterion.id}`, "PATCH", admin, { state: "verified", evidenceUrl: "https://example.org/prototype-check", reason: "Authorized fixture confirms the milestone criterion" });
+		expect(verified.status).toBe(200);
+		const after = await json<any>(await worker.fetch(new Request("https://rustkore.test/api/roadmap"), runtimeEnv as any));
+		expect(after.milestones[1].acceptanceReadiness).toMatchObject({ verified: 1, total: 6 });
+		expect(after.milestones[1].complete).toBe(false);
+		expect(after.summary.nextRelease).toEqual(before.summary.nextRelease);
+		const invalidated = await webRequest(`/api/admin/roadmap/acceptance/${criterion.id}`, "PATCH", admin, { state: "testing", reason: "Public evidence was withdrawn" });
+		expect(invalidated.status).toBe(200);
+		const row = await db.prepare("SELECT state,evidence_url AS evidenceUrl,verified_by AS verifiedBy,verified_at AS verifiedAt FROM release_acceptance_criteria WHERE id=?").bind(criterion.id).first<any>();
+		expect(row).toMatchObject({ state: "testing", verifiedBy: null, verifiedAt: null });
+		const history = await db.prepare("SELECT action,actor_id AS actorId,reason FROM release_acceptance_history WHERE criterion_id=? ORDER BY created_at,id").bind(criterion.id).all<any>();
+		expect(history.results).toHaveLength(3);
+		expect(history.results.map((item: any) => item.action)).toEqual(expect.arrayContaining(["acceptance.updated", "acceptance.verified", "acceptance.invalidated"]));
+		expect(history.results.every((item: any) => item.actorId === adminId && item.reason.length >= 8)).toBe(true);
+	});
+
+	it("keeps optional requirements out of release readiness and restricts roadmap changes to maintainers", async () => {
+		const adminId = (await db.prepare("SELECT id FROM collaborators WHERE github_user_id=99999").first<any>()).id;
+		const adminSession = await createWebSession(adminId), contributor = await credential("Roadmap denied contributor", "collaborator", "roadmap-denied");
+		const contributorSession = await createWebSession(contributor.collaboratorId);
+		const featurePath = "/api/admin/roadmap/features/networking.authentication";
+		const browserHeaderRequest = await worker.fetch(new Request(`https://rustkore.test${featurePath}`, {
+			method: "PATCH", headers: { cookie: adminSession.cookie, origin: "https://rustkore.test", "content-type": "application/json", "x-rustkore-csrf": adminSession.csrf },
+			body: JSON.stringify({ state: "developing", reason: "Browser shaped Roadmap state change" }),
+		}), runtimeEnv as any);
+		expect(browserHeaderRequest.status).toBe(403);
+		expect(await db.prepare("SELECT state FROM roadmap_feature_status WHERE feature_id='networking.authentication' AND scenario='actual'").first<any>()).toEqual({ state: "planned" });
+		const correctedBrowserRequest = await webRequest(featurePath, "PATCH", adminSession, { state: "developing", reason: "Browser shaped Roadmap state change" });
+		expect(correctedBrowserRequest.status).toBe(200);
+		expect(await db.prepare("SELECT state,updated_by FROM roadmap_feature_status WHERE feature_id='networking.authentication' AND scenario='actual'").first<any>()).toEqual({ state: "developing", updated_by: adminId });
+		const deniedOperations = await Promise.all([
+			webRequest("/api/admin/roadmap/features/commerce.barter", "PATCH", contributorSession, { state: "verified", reason: "Attempt unauthorized verification" }),
+			webRequest("/api/admin/roadmap/features/commerce.barter/evidence", "POST", contributorSession, { url: "https://example.org/unauthorized-proof", label: "Unauthorized evidence", description: "Must not be accepted from a contributor." }),
+			webRequest("/api/admin/roadmap/features/commerce.barter/tasks", "POST", contributorSession, { taskId: "no-such-task" }),
+			webRequest("/api/admin/roadmap/import", "POST", contributorSession, roadmapCatalogFixture),
+			webRequest("/api/admin/roadmap/evidence/no-such-evidence", "PATCH", contributorSession, { valid: false, reason: "Attempt unauthorized invalidation" }),
+		]);
+		expect(deniedOperations.map((response) => response.status)).toEqual([403, 403, 403, 403, 403]);
+		const evidence = await webRequest("/api/admin/roadmap/features/commerce.barter/evidence", "POST", adminSession, { url: "https://example.org/optional-validation", label: "Optional test evidence", description: "Validated in an isolated automated test." });
+		expect(evidence.status).toBe(201);
+		const verified = await webRequest("/api/admin/roadmap/features/commerce.barter", "PATCH", adminSession, { state: "verified", reason: "Optional requirement verified using test evidence." });
+		expect(verified.status).toBe(200);
+		const roadmapResponse = await worker.fetch(new Request("https://rustkore.test/api/roadmap"), runtimeEnv as any), roadmap = await json<any>(roadmapResponse);
+		expect(roadmap.summary.verified).toBe(1);
+		expect(roadmap.summary.nextRelease).toMatchObject({ milestoneId: "prototype", verified: 0, total: 45 });
+	});
+
+	it("invalidates a verified feature when its last public evidence is invalidated and records history", async () => {
+		const adminId = (await db.prepare("SELECT id FROM collaborators WHERE github_user_id=99999").first<any>()).id, session = await createWebSession(adminId);
+		const proof = await webRequest("/api/admin/roadmap/features/networking.authentication/evidence", "POST", session, { url: "https://example.org/networking-proof", label: "Protocol test", description: "Local deterministic integration validation." });
+		const proofBody = await json<any>(proof);
+		const setTesting = await webRequest("/api/admin/roadmap/features/networking.authentication", "PATCH", session, { state: "testing", reason: "Automated proof is ready for maintainer verification." });
+		expect(setTesting.status).toBe(200);
+		const verify = await webRequest("/api/admin/roadmap/features/networking.authentication", "PATCH", session, { state: "verified", reason: "Protocol test confirms the acceptance criteria." });
+		expect(verify.status).toBe(200);
+		const afterVerify = await json<any>(await worker.fetch(new Request("https://rustkore.test/api/roadmap"), runtimeEnv as any));
+		expect(afterVerify.summary.verified).toBe(2);
+		expect(afterVerify.summary.nextRelease).toMatchObject({ milestoneId: "prototype", verified: 1, total: 45 });
+		const invalidated = await webRequest(`/api/admin/roadmap/evidence/${proofBody.evidenceId}`, "PATCH", session, { valid: false, reason: "Evidence was found to be incomplete." });
+		expect(invalidated.status).toBe(200);
+		const feature = await db.prepare("SELECT state,verified_by,verified_at FROM roadmap_feature_status WHERE feature_id='networking.authentication' AND scenario='actual'").first<any>();
+		expect(feature).toMatchObject({ state: "testing", verified_by: null, verified_at: null });
+		const afterInvalidation = await json<any>(await worker.fetch(new Request("https://rustkore.test/api/roadmap"), runtimeEnv as any));
+		expect(afterInvalidation.summary.verified).toBe(1);
+		expect(afterInvalidation.summary.nextRelease).toMatchObject({ milestoneId: "prototype", verified: 0, total: 45 });
+		const evidenceRow = await db.prepare("SELECT created_by,is_valid FROM roadmap_feature_evidence WHERE id=?").bind(proofBody.evidenceId).first<any>();
+		expect(evidenceRow).toMatchObject({ created_by: adminId, is_valid: 0 });
+		const history = await webRequest("/api/admin/roadmap/history?limit=25", "GET", session), body = await json<any>(history);
+		expect(body.items.some((item: any) => item.action === "feature.invalidated" && item.actor === "test-admin")).toBe(true);
+		expect(body.items.some((item: any) => item.action === "feature.evidence_added" && item.actor === "test-admin")).toBe(true);
+	});
+
+	it("keeps demonstration roadmap state isolated and rejects demo mode on public hosts", async () => {
+		const local = await worker.fetch(new Request("http://localhost/api/roadmap?scenario=demo"), runtimeEnv as any);
+		expect(local.status).toBe(200); expect((await json<any>(local)).scenario).toBe("demo");
+		const publicAttempt = await worker.fetch(new Request("https://rustkore.test/api/roadmap?scenario=demo"), runtimeEnv as any);
+		expect(publicAttempt.status).toBe(403);
+		const actual = await worker.fetch(new Request("https://rustkore.test/api/roadmap"), runtimeEnv as any);
+		expect((await json<any>(actual)).summary.verified).toBe(1);
+	});
+
+	it("filters functional requirements and paginates only the selected catalog slice", async () => {
+		const firstResponse = await worker.fetch(new Request("https://rustkore.test/api/roadmap/features?category=networking&milestone=prototype&state=planned&limit=2"), runtimeEnv as any);
+		expect(firstResponse.status).toBe(200);
+		const first = await json<any>(firstResponse);
+		expect(first.features).toHaveLength(2);
+		expect(first.features.every((feature: any) => feature.categoryId === "networking" && feature.milestoneId === "prototype" && feature.state === "planned")).toBe(true);
+		expect(first.nextCursor).toBeTruthy();
+		const secondResponse = await worker.fetch(new Request(`https://rustkore.test/api/roadmap/features?category=networking&milestone=prototype&state=planned&limit=2&cursor=${encodeURIComponent(first.nextCursor)}`), runtimeEnv as any);
+		const second = await json<any>(secondResponse);
+		expect(second.features.every((feature: any) => feature.categoryId === "networking" && feature.milestoneId === "prototype" && feature.state === "planned")).toBe(true);
+		expect(second.features.some((feature: any) => first.features.some((prior: any) => prior.id === feature.id))).toBe(false);
+		const invalidState = await worker.fetch(new Request("https://rustkore.test/api/roadmap/features?state=unknown"), runtimeEnv as any);
+		expect(invalidState.status).toBe(400);
+		const byId = await worker.fetch(new Request("https://rustkore.test/api/roadmap/features?q=networking.authentication"), runtimeEnv as any);
+		expect(byId.status).toBe(200);
+		expect((await json<any>(byId)).features.map((feature: any) => feature.id)).toContain("networking.authentication");
+		const byAcceptanceEvidence = await worker.fetch(new Request("https://rustkore.test/api/roadmap/features?q=sanitized%20packet%2Fstate%20trace"), runtimeEnv as any);
+		expect(byAcceptanceEvidence.status).toBe(200);
+		expect((await json<any>(byAcceptanceEvidence)).features.map((feature: any) => feature.id)).toContain("networking.authentication");
+		const searchPageOneResponse = await worker.fetch(new Request("https://rustkore.test/api/roadmap/features?q=server&limit=2"), runtimeEnv as any);
+		const searchPageOne = await json<any>(searchPageOneResponse);
+		expect(searchPageOneResponse.status).toBe(200);
+		expect(searchPageOne.features).toHaveLength(2);
+		expect(searchPageOne.nextCursor).toBeTruthy();
+		const searchPageTwoResponse = await worker.fetch(new Request(`https://rustkore.test/api/roadmap/features?q=server&limit=2&cursor=${encodeURIComponent(searchPageOne.nextCursor)}`), runtimeEnv as any);
+		const searchPageTwo = await json<any>(searchPageTwoResponse);
+		expect(searchPageTwoResponse.status).toBe(200);
+		expect(searchPageTwo.features.length).toBeGreaterThan(0);
+		expect(searchPageTwo.features.some((feature: any) => searchPageOne.features.some((prior: any) => prior.id === feature.id))).toBe(false);
+	});
+
+	it("imports roadmap catalog idempotently while preserving status and task associations", async () => {
+		const adminId = (await db.prepare("SELECT id FROM collaborators WHERE github_user_id=99999").first<any>()).id, session = await createWebSession(adminId);
+		const catalog = structuredClone(roadmapCatalogFixture);
+		const first = await webRequest("/api/admin/roadmap/import", "POST", session, catalog);
+		expect(first.status, await first.clone().text()).toBe(200); expect((await json<any>(first)).imported).toBe(true);
+		const second = await webRequest("/api/admin/roadmap/import", "POST", session, catalog);
+		expect((await json<any>(second)).unchanged).toBe(true);
+		await db.prepare("UPDATE roadmap_feature_status SET state='developing',change_reason='Preserve across catalog refresh' WHERE feature_id='testing.roadmap-import' AND scenario='actual'").run();
+		const task = await addTask("Roadmap import association fixture");
+		const linked = await webRequest("/api/admin/roadmap/features/testing.roadmap-import/tasks", "POST", session, { taskId: task.id });
+		expect(linked.status).toBe(201);
+		const unlinked = await webRequest(`/api/admin/roadmap/features/testing.roadmap-import/tasks/${encodeURIComponent(task.id)}`, "DELETE", session);
+		expect((await json<any>(unlinked)).linked).toBe(false);
+		const relinked = await webRequest("/api/admin/roadmap/features/testing.roadmap-import/tasks", "POST", session, { taskId: task.id });
+		expect(relinked.status).toBe(201);
+		catalog.catalogVersion = "1.0.1"; catalog.features[0].description = "Updated catalog description while preserving implementation tracking.";
+		const updated = await webRequest("/api/admin/roadmap/import", "POST", session, catalog);
+		expect(updated.status).toBe(200);
+		const proof = await webRequest("/api/admin/roadmap/features/testing.roadmap-import/evidence", "POST", session, { url: "https://example.org/import-preserved-proof", label: "Import preservation", description: "Evidence remains after a metadata-only catalog refresh." });
+		const proofBody = await json<any>(proof);
+		const verified = await webRequest("/api/admin/roadmap/features/testing.roadmap-import", "PATCH", session, { state: "testing", reason: "Prepare import fixture state for verification." });
+		expect(verified.status).toBe(200);
+		const verification = await webRequest("/api/admin/roadmap/features/testing.roadmap-import", "PATCH", session, { state: "verified", reason: "Local fixture evidence confirms the import preservation behavior." });
+		expect(verification.status).toBe(200);
+		catalog.catalogVersion = "1.0.2";
+		catalog.features[0].upstreamReferences = ["https://github.com/OpenKore/openkore/blob/396c4c64f39a9dbc0b3f522754e4da5dfc3e1096/src/Network/Receive.pm"];
+		const refreshed = await webRequest("/api/admin/roadmap/import", "POST", session, catalog);
+		expect(refreshed.status).toBe(200);
+		const feature = await db.prepare(`SELECT f.description,s.state,s.verified_by,
+			(SELECT COUNT(*) FROM roadmap_feature_tasks ft WHERE ft.feature_id=f.id AND ft.active=1 AND ft.scenario='actual') AS links,
+			(SELECT COUNT(*) FROM roadmap_feature_evidence e WHERE e.feature_id=f.id AND e.is_valid=1 AND e.scenario='actual') AS evidence
+			FROM roadmap_features f JOIN roadmap_feature_status s ON s.feature_id=f.id AND s.scenario='actual' WHERE f.id='testing.roadmap-import'`).first<any>();
+		expect(feature).toMatchObject({ description: catalog.features[0].description, state: "verified", verified_by: adminId, links: 1, evidence: 1 });
+		const link = await db.prepare("SELECT linked_by FROM roadmap_feature_tasks WHERE feature_id='testing.roadmap-import' AND active=1 AND scenario='actual'").first<any>();
+		expect(link.linked_by).toBe(adminId);
+		const evidenceRow = await db.prepare("SELECT created_by,is_valid FROM roadmap_feature_evidence WHERE id=?").bind(proofBody.evidenceId).first<any>();
+		expect(evidenceRow).toMatchObject({ created_by: adminId, is_valid: 1 });
+		const history = await webRequest("/api/admin/roadmap/history?limit=25", "GET", session), historyBody = await json<any>(history);
+		expect(historyBody.items.some((item: any) => item.featureId === "testing.roadmap-import" && item.action === "feature.task_linked" && item.actor === "test-admin")).toBe(true);
+		expect(historyBody.items.some((item: any) => item.featureId === "testing.roadmap-import" && item.action === "feature.verified" && item.actor === "test-admin")).toBe(true);
+		expect(proofBody.evidenceId).toBeTruthy();
+	});
+
+	it("marks a milestone complete only after cumulative mandatory features and integrated acceptance are verified", async () => {
+		const adminId = (await db.prepare("SELECT id FROM collaborators WHERE github_user_id=99999").first<any>()).id, session = await createWebSession(adminId), noRateLimitEnv = { ...runtimeEnv, API_RATE_LIMITER: { async limit() { return { success: true }; } } };
+		const features = await db.prepare("SELECT id FROM roadmap_features WHERE active=1 AND is_required=1 AND milestone_id IN ('foundation','prototype')").all<any>();
+		const statements: D1PreparedStatement[] = [];
+		for (const [index, feature] of features.results.entries()) {
+			const proofId = `gate-fixture-proof-${index}`, changeId = `gate-fixture-status-${index}`;
+			statements.push(db.prepare(`INSERT INTO roadmap_feature_evidence (id,feature_id,scenario,url,label,description,is_valid,created_by,created_at,last_change_id)
+				VALUES (?,?,'actual','https://example.org/deterministic-fixture','Gate fixture','Synthetic local test evidence only',1,?,unixepoch(),?)`).bind(proofId, feature.id, adminId, proofId));
+			statements.push(db.prepare(`UPDATE roadmap_feature_status SET state='verified',updated_by=?,updated_at=unixepoch(),verified_by=?,verified_at=unixepoch(),last_change_id=?,change_reason='Local release gate test fixture' WHERE feature_id=? AND scenario='actual'`).bind(adminId, adminId, changeId, feature.id));
+		}
+		await db.batch(statements);
+		const resetCache = await webRequest(`/api/admin/roadmap/features/${features.results[0].id}`, "PATCH", session, { state: "testing", reason: "Refresh the local release gate cache." }, noRateLimitEnv);
+		expect(resetCache.status).toBe(200);
+		await db.prepare("UPDATE roadmap_feature_status SET state='verified',verified_by=?,verified_at=unixepoch() WHERE feature_id=? AND scenario='actual'").bind(adminId, features.results[0].id).run();
+		const beforeCriteria = await json<any>(await worker.fetch(new Request("https://rustkore.test/api/roadmap"), noRateLimitEnv as any));
+		expect(beforeCriteria.milestones[1].readiness.verified).toBe(beforeCriteria.milestones[1].readiness.total);
+		expect(beforeCriteria.milestones[1].complete).toBe(false);
+		const criteria = (await db.prepare("SELECT id FROM release_acceptance_criteria WHERE milestone_id IN ('foundation','prototype') ORDER BY milestone_id,id").all<any>()).results;
+		await db.batch(criteria.map((criterion: any, index: number) => db.prepare(`UPDATE release_acceptance_criteria SET state='verified',evidence_url='https://example.org/prototype-integrated-fixture',verified_by=?,verified_at=unixepoch(),updated_by=?,updated_at=unixepoch(),change_reason='Local integrated scenario has been checked.',last_change_id=? WHERE id=?`).bind(adminId, adminId, `gate-fixture-criterion-${index}`, criterion.id)));
+		const refreshAcceptance = await webRequest(`/api/admin/roadmap/acceptance/${criteria[0].id}`, "PATCH", session, { state: "testing", reason: "Refresh the local acceptance gate cache." }, noRateLimitEnv);
+		expect(refreshAcceptance.status).toBe(200);
+		await db.prepare("UPDATE release_acceptance_criteria SET state='verified',evidence_url='https://example.org/prototype-integrated-fixture',verified_by=?,verified_at=unixepoch() WHERE id=?").bind(adminId, criteria[0].id).run();
+		const complete = await json<any>(await worker.fetch(new Request("https://rustkore.test/api/roadmap"), noRateLimitEnv as any));
+		expect(complete.milestones[1].acceptanceReadiness.verified).toBe(complete.milestones[1].acceptanceReadiness.total);
+		expect(complete.milestones[1].complete).toBe(true);
+		const blockedCriterion = criteria.at(-1)!;
+		const invalidateAcceptance = await webRequest(`/api/admin/roadmap/acceptance/${blockedCriterion.id}`, "PATCH", session, { state: "testing", reason: "Integration evidence has been withdrawn." }, noRateLimitEnv);
+		expect(invalidateAcceptance.status).toBe(200);
+		const noLongerComplete = await json<any>(await worker.fetch(new Request("https://rustkore.test/api/roadmap"), noRateLimitEnv as any));
+		expect(noLongerComplete.milestones[1].complete).toBe(false);
+	});
+
+	it("invalidates only previously verified requirements whose catalog criteria changed during migration", async () => {
+		const adminId = (await db.prepare("SELECT id FROM collaborators WHERE github_user_id=99999").first<any>()).id;
+		const changedId = "networking.authentication", unchangedId = "networking.server-selection", taskId = "migration-preserved-task";
+		await db.batch([
+			db.prepare("INSERT INTO tasks (id,title,description,acceptance_criteria,priority,status,created_by,created_at,updated_at,module) VALUES (?,?,'Migration preservation fixture','Task stays linked through catalog refresh',50,'open',?,unixepoch(),unixepoch(),'Networking')").bind(taskId,"Migration preservation task",adminId),
+			db.prepare("INSERT INTO roadmap_feature_tasks (id,feature_id,task_id,scenario,linked_by,linked_at,active) VALUES ('migration-preserved-link',?,?,'actual',?,unixepoch(),1)").bind(changedId,taskId,adminId),
+			db.prepare("UPDATE roadmap_features SET acceptance_criteria_json='[\"Superseded acceptance condition\"]' WHERE id=?").bind(changedId),
+			db.prepare("UPDATE roadmap_feature_status SET state='verified',verified_by=?,verified_at=unixepoch(),updated_by=?,change_reason='Existing verified state for migration fixture' WHERE feature_id IN (?,?) AND scenario='actual'").bind(adminId,adminId,changedId,unchangedId),
+			db.prepare("DELETE FROM roadmap_catalog_imports WHERE catalog_version=?").bind(roadmapMigrationReference.catalogVersion),
+			db.prepare("DELETE FROM roadmap_change_history WHERE id=?").bind("roadmap-catalog-1-0-1"),
+		]);
+		await db.batch(migrationQueries(refinedRoadmapMigration).map((sql) => db.prepare(sql)));
+		const states = await db.prepare("SELECT feature_id AS id,state,verified_by AS verifiedBy FROM roadmap_feature_status WHERE feature_id IN (?,?) AND scenario='actual' ORDER BY feature_id").bind(changedId,unchangedId).all<any>();
+		expect(states.results.find((item: any) => item.id === changedId)).toMatchObject({ state: "testing", verifiedBy: null });
+		expect(states.results.find((item: any) => item.id === unchangedId)).toMatchObject({ state: "verified", verifiedBy: adminId });
+		expect(await db.prepare("SELECT 1 FROM roadmap_feature_tasks WHERE id='migration-preserved-link' AND active=1").first()).toBeTruthy();
+		expect(await db.prepare("SELECT 1 FROM roadmap_change_history WHERE feature_id=? AND action='feature.invalidated'").bind(changedId).first()).toBeTruthy();
+		const imported = await db.prepare("SELECT catalog_hash AS hash FROM roadmap_catalog_imports WHERE catalog_version=?").bind(roadmapMigrationReference.catalogVersion).first<any>();
+		const recorded = await db.prepare("SELECT json_extract(details_json,'$.catalogHash') AS hash FROM roadmap_change_history WHERE id='roadmap-catalog-1-0-1'").first<any>();
+		expect(recorded.hash).toBe(imported.hash);
+	});
+
+	it("validates canonical-host MCP lease, heartbeat, release, and submission against isolated D1", async () => {
+		const agent = await credential("Canonical MCP cycle", "collaborator", "canonical-mcp-cycle-agent");
+		githubPullOverrides = {}; githubHeadSha = null;
+		const taskAdmin = await isolatedAdminCredential("Canonical MCP task admin");
+		const abandonedTask = await addTask("Canonical MCP release fixture", 100, undefined, "General", taskAdmin), submittedTask = await addTask("Canonical MCP submission fixture", 99, undefined, "General", taskAdmin);
+		await db.prepare("UPDATE tasks SET created_at=1 WHERE id=?").bind(abandonedTask.id).run();
+		await db.prepare("UPDATE tasks SET status='accepted' WHERE id NOT IN (?,?)").bind(abandonedTask.id, submittedTask.id).run();
+		const mcpEnv = { ...runtimeEnv, API_RATE_LIMITER: undefined };
+		const call = async (name: string, args: Record<string, unknown>, requestId: number) => {
+			const response = await worker.fetch(new Request("https://rustkore.dev/mcp", { method: "POST", headers: {
+				authorization: `Bearer ${agent.token}`, accept: "application/json, text/event-stream", "content-type": "application/json", "mcp-protocol-version": "2025-11-25",
+			}, body: JSON.stringify({ jsonrpc: "2.0", id: requestId, method: "tools/call", params: { name, arguments: args } }) }), mcpEnv as any);
+			expect(response.status).toBe(200);
+			const body = await json<any>(response);
+			expect(body.result?.isError).not.toBe(true);
+			const content = body.result?.structuredContent ?? body.result?.content?.[0]?.text;
+			return typeof content === "string" ? JSON.parse(content) : content;
+		};
+		const releaseClaim = await call("claim_task", {}, 1);
+		expect(releaseClaim.task.id).toBe(abandonedTask.id);
+		const releasedHeartbeat = await call("heartbeat", { taskId: abandonedTask.id, leaseId: releaseClaim.task.leaseId }, 2);
+		expect(releasedHeartbeat.id).toBe(abandonedTask.id);
+		expect((await call("release_task", { taskId: abandonedTask.id, leaseId: releaseClaim.task.leaseId }, 3)).released).toBe(true);
+		await db.prepare("UPDATE tasks SET status='accepted' WHERE id=?").bind(abandonedTask.id).run();
+		const submissionClaim = await call("claim_task", {}, 4);
+		expect(submissionClaim.task.id).toBe(submittedTask.id);
+		const submittedHeartbeat = await call("heartbeat", { taskId: submittedTask.id, leaseId: submissionClaim.task.leaseId }, 5);
+		expect(submittedHeartbeat.id).toBe(submittedTask.id);
+		const submission = await call("submit_task", { taskId: submittedTask.id, leaseId: submissionClaim.task.leaseId, commitSha: agent.commitSha,
+			pullRequestUrl: agent.pullRequestUrl, summary: "Isolated D1 MCP migration validation" }, 6);
+		expect(submission.status).toBe("pending");
+		expect(await db.prepare("SELECT 1 FROM submissions WHERE id=? AND task_id=? AND status='pending'").bind(submission.submissionId, submittedTask.id).first()).toBeTruthy();
+	});
+
+	it("automatically links Discord after one authorization and revokes the temporary OAuth grant", async () => {
+		const member = await credential("Discord identity member", "collaborator", "discord-identity-agent");
+		const session = await createWebSession(member.collaboratorId), discordRequests: Array<{ url: string; method: string; body: string; authorization: string | null }> = [];
+		const externalId = "12345678901234567890";
+		const discordEnv = { ...runtimeEnv, DISCORD_OAUTH_CLIENT_ID: "local-discord-client", DISCORD_OAUTH_CLIENT_SECRET: "local-discord-secret",
+			DISCORD_OAUTH_CALLBACK_URL: "https://rustkore.test/auth/discord/callback", discord_api: { async fetch(request: Request) {
+				const body = await request.clone().text(); discordRequests.push({ url: request.url, method: request.method, body, authorization: request.headers.get("authorization") });
+				if (request.url.endsWith("/oauth2/token")) return Response.json({ access_token: "temporary-discord-token", token_type: "Bearer", scope: "identify" });
+				if (request.url.endsWith("/users/@me")) return Response.json({ id: externalId, username: "discord-member", global_name: "Discord Member", avatar: null });
+				if (request.url.endsWith("/token/revoke")) return new Response(null, { status: 204 });
+				return new Response("unexpected Discord endpoint", { status: 404 });
+			} } };
+		const concurrentStarts = await Promise.all([
+			webRequest("/api/me/discord/link", "POST", session, {}, discordEnv),
+			webRequest("/api/me/discord/link", "POST", session, {}, discordEnv),
+		]);
+		expect(concurrentStarts.map(response => response.status).sort()).toEqual([200, 409]);
+		const startedResponse = concurrentStarts.find(response => response.status === 200)!;
+		const started = await json<any>(startedResponse), authorize = new URL(started.authorizationUrl), state = authorize.searchParams.get("state")!;
+		expect(await json<any>(concurrentStarts.find(response => response.status === 409)!)).toMatchObject({ code: "discord_flow_in_progress" });
+		expect(authorize.searchParams.get("scope")).toBe("identify");
+		expect(authorize.searchParams.get("code_challenge_method")).toBe("S256");
+		const flowCookie = startedResponse.headers.get("set-cookie")!.split(";")[0], flowId = flowCookie.match(/^rk_discord_flow_([^=]+)=/)![1];
+		const callback = await worker.fetch(new Request(`https://rustkore.test/auth/discord/callback?code=local-code&state=${encodeURIComponent(state)}&iss=https%3A%2F%2Fdiscord.com`, { headers: { cookie: `${session.cookie}; ${flowCookie}` } }), discordEnv as any);
+		expect(callback.status).toBe(303);
+		expect(callback.headers.get("location")).toContain("discord-link=linked");
+		expect(callback.headers.get("location")).not.toContain(`discord-flow=${flowId}`);
+		expect(callback.headers.get("set-cookie")).toContain(`${flowCookie.split("=")[0]}=; Path=/; Max-Age=0`);
+		expect(discordRequests.map(value => new URL(value.url).pathname)).toEqual(["/api/v10/oauth2/token", "/api/v10/users/@me", "/api/v10/oauth2/token/revoke"]);
+		expect(discordRequests[0].body).toContain("code_verifier=");
+		expect(discordRequests[1].authorization).toBe("Bearer temporary-discord-token");
+		expect(discordRequests[2].body).toContain("token=temporary-discord-token");
+		expect(await db.prepare("SELECT COUNT(*) AS count FROM discord_link_flows WHERE flow_id=?").bind(flowId).first<any>()).toEqual({ count: 0 });
+		expect(await db.prepare("SELECT external_user_id AS id,username FROM external_identities WHERE collaborator_id=? AND provider='discord'").bind(member.collaboratorId).first<any>()).toEqual({ id: externalId, username: "discord-member" });
+		expect(await db.prepare("SELECT action FROM account_identity_audit WHERE collaborator_id=? AND provider='discord'").bind(member.collaboratorId).first<any>()).toEqual({ action: "linked" });
+		const privateMe = await json<any>(await webRequest("/api/me", "GET", session, undefined, discordEnv));
+		expect(privateMe.discordAccount).toEqual({ username: "discord-member", displayName: "Discord Member", avatarHash: null, linkedAt: expect.any(Number) });
+		expect(privateMe.discordLinkProcessing).toBeNull();
+		expect(JSON.stringify(privateMe)).not.toContain(externalId);
+		expect(JSON.stringify(privateMe)).not.toContain("temporary-discord-token");
+		const duplicateWithoutFlowCookie = await worker.fetch(new Request(`https://rustkore.test/auth/discord/callback?code=local-code&state=${encodeURIComponent(state)}&iss=https%3A%2F%2Fdiscord.com`, { headers: { cookie: session.cookie } }), discordEnv as any);
+		expect(duplicateWithoutFlowCookie.headers.get("location")).toContain("discord-link=failed");
+		const duplicateCallback = await worker.fetch(new Request(`https://rustkore.test/auth/discord/callback?code=local-code&state=${encodeURIComponent(state)}&iss=https%3A%2F%2Fdiscord.com`, { headers: { cookie: `${session.cookie}; ${flowCookie}` } }), discordEnv as any);
+		expect(duplicateCallback.headers.get("location")).toContain("discord-link=linked");
+		expect(await db.prepare("SELECT COUNT(*) AS count FROM account_identity_audit WHERE collaborator_id=? AND provider='discord' AND action='linked'").bind(member.collaboratorId).first<any>()).toEqual({ count: 1 });
+		const alreadyLinked = await webRequest("/api/me/discord/link", "POST", session, {}, discordEnv);
+		expect(alreadyLinked.status).toBe(409);
+		expect(await json<any>(alreadyLinked)).toMatchObject({ code: "discord_already_linked" });
+		const disconnect = await webRequest("/api/me/discord/unlink", "POST", session, { confirm: true }, discordEnv);
+		expect(disconnect.status).toBe(200);
+		expect(await db.prepare("SELECT 1 FROM external_identities WHERE collaborator_id=?").bind(member.collaboratorId).first()).toBeNull();
+		expect((await db.prepare("SELECT action FROM account_identity_audit WHERE collaborator_id=?").bind(member.collaboratorId).all<any>()).results.map((row: any) => row.action).sort()).toEqual(["linked", "unlinked"]);
+		expect((await worker.fetch(new Request(`https://rustkore.test/auth/discord/callback?code=local-code&state=${encodeURIComponent(state)}&iss=https%3A%2F%2Fdiscord.com`, { headers: { cookie: `${session.cookie}; ${flowCookie}` } }), discordEnv as any)).headers.get("location")).toContain("discord-link=failed");
+	});
+
+	it.each([
+		{ label: "lowercase bearer", tokenType: "bearer", scope: "identify" },
+		{ label: "uppercase bearer", tokenType: "BEARER", scope: "identify" },
+		{ label: "RFC omitted scope", tokenType: "Bearer", scope: undefined },
+	])("accepts $label token responses with only the requested Discord scope", async ({ tokenType, scope }) => {
+		const member = await credential(`Discord OAuth response ${tokenType}-${scope ?? "omitted"}`, "collaborator", `discord-oauth-response-${tokenType}-${scope ?? "omitted"}`), session = await createWebSession(member.collaboratorId);
+		const externalId = tokenType === "bearer" ? "111111111111111111" : tokenType === "BEARER" ? "112111111111111111" : "113111111111111111";
+		const discordEnv = { ...runtimeEnv, DISCORD_OAUTH_CLIENT_ID: "client", DISCORD_OAUTH_CLIENT_SECRET: "secret", DISCORD_OAUTH_CALLBACK_URL: "https://rustkore.test/auth/discord/callback",
+			discord_api: { async fetch(request: Request) {
+				if (request.url.endsWith("/oauth2/token")) return Response.json({ access_token: "temporary-token", token_type: tokenType, ...(scope ? { scope } : {}) });
+				if (request.url.endsWith("/users/@me")) return Response.json({ id: externalId, username: "response-user", global_name: null, avatar: null });
+				if (request.url.endsWith("/token/revoke")) return new Response(null, { status: 204 });
+				return new Response("unexpected", { status: 404 });
+			} } };
+		const started = await webRequest("/api/me/discord/link", "POST", session, {}, discordEnv), authorization = new URL((await json<any>(started)).authorizationUrl), flowCookie = started.headers.get("set-cookie")!.split(";")[0];
+		const callback = await worker.fetch(new Request(`https://rustkore.test/auth/discord/callback?code=code&state=${encodeURIComponent(authorization.searchParams.get("state")!)}&iss=https%3A%2F%2Fdiscord.com`, { headers: { cookie: `${session.cookie}; ${flowCookie}` } }), discordEnv as any);
+		expect(callback.headers.get("location")).toContain("discord-link=linked");
+		expect(await db.prepare("SELECT external_user_id FROM external_identities WHERE collaborator_id=? AND provider='discord'").bind(member.collaboratorId).first<any>()).toEqual({ external_user_id: externalId });
+	});
+
+	it.each([
+		{ label: "additional scope", tokenType: "Bearer", scope: "identify email", expires_in: undefined, expectedReason: "token_scope_invalid" },
+		{ label: "empty scope", tokenType: "Bearer", scope: "", expires_in: undefined, expectedReason: "token_scope_invalid" },
+		{ label: "non-string scope", tokenType: "Bearer", scope: 42, expires_in: undefined, expectedReason: "token_scope_invalid" },
+		{ label: "incompatible token type", tokenType: "MAC", scope: "identify", expires_in: undefined, expectedReason: "token_scope_invalid" },
+		{ label: "malformed expiration", tokenType: "Bearer", scope: "identify", expires_in: "soon", expectedReason: "token_response_invalid" },
+	])("rejects Discord token response with $label", async ({ tokenType, scope, expires_in, expectedReason }) => {
+		const member = await credential(`Discord malformed token response ${tokenType}-${String(scope)}`, "collaborator", `discord-malformed-token-${tokenType}-${String(scope)}`), session = await createWebSession(member.collaboratorId);
+		let identityCalls = 0, revokeCalls = 0;
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		const discordEnv = { ...runtimeEnv, DISCORD_OAUTH_CLIENT_ID: "client", DISCORD_OAUTH_CLIENT_SECRET: "secret", DISCORD_OAUTH_CALLBACK_URL: "https://rustkore.test/auth/discord/callback",
+			discord_api: { async fetch(request: Request) {
+				if (request.url.endsWith("/oauth2/token")) return Response.json({ access_token: "temporary-token", token_type: tokenType, scope, ...(expires_in === undefined ? {} : { expires_in }) });
+				if (request.url.endsWith("/users/@me")) { identityCalls++; return Response.json({ id: "333333333333333333", username: "must-not-link", global_name: null, avatar: null }); }
+				if (request.url.endsWith("/token/revoke")) { revokeCalls++; return new Response(null, { status: 204 }); }
+				return new Response("unexpected", { status: 404 });
+			} } };
+		try {
+			const started = await webRequest("/api/me/discord/link", "POST", session, {}, discordEnv), authorization = new URL((await json<any>(started)).authorizationUrl), flowCookie = started.headers.get("set-cookie")!.split(";")[0];
+			const callback = await worker.fetch(new Request(`https://rustkore.test/auth/discord/callback?code=code&state=${encodeURIComponent(authorization.searchParams.get("state")!)}&iss=https%3A%2F%2Fdiscord.com`, { headers: { cookie: `${session.cookie}; ${flowCookie}` } }), discordEnv as any);
+			expect(callback.headers.get("location")).toContain("discord-link=failed");
+			expect(identityCalls).toBe(0);
+			expect(revokeCalls).toBe(1);
+			expect(await db.prepare("SELECT 1 FROM external_identities WHERE collaborator_id=? AND provider='discord'").bind(member.collaboratorId).first()).toBeNull();
+			expect(warn).toHaveBeenCalledWith("Discord OAuth link stopped", { reason: expectedReason });
+		} finally { warn.mockRestore(); }
+	});
+
+	it("does not retry an uncertain Discord authorization-code exchange", async () => {
+		const member = await credential("Discord OAuth uncertain code exchange", "collaborator", "discord-oauth-uncertain-code"), session = await createWebSession(member.collaboratorId);
+		let exchangeCalls = 0;
+		const discordEnv = { ...runtimeEnv, DISCORD_OAUTH_CLIENT_ID: "client", DISCORD_OAUTH_CLIENT_SECRET: "secret", DISCORD_OAUTH_CALLBACK_URL: "https://rustkore.test/auth/discord/callback",
+			discord_api: { async fetch(request: Request) { if (request.url.endsWith("/oauth2/token")) { exchangeCalls++; throw new Error("synthetic connection loss after request dispatch"); } return new Response("unexpected", { status: 500 }); } } };
+		const started = await webRequest("/api/me/discord/link", "POST", session, {}, discordEnv), authorization = new URL((await json<any>(started)).authorizationUrl), flowCookie = started.headers.get("set-cookie")!.split(";")[0];
+		const callback = await worker.fetch(new Request(`https://rustkore.test/auth/discord/callback?code=uncertain&state=${encodeURIComponent(authorization.searchParams.get("state")!)}&iss=https%3A%2F%2Fdiscord.com`, { headers: { cookie: `${session.cookie}; ${flowCookie}` } }), discordEnv as any);
+		expect(callback.headers.get("location")).toContain("discord-link=failed");
+		expect(exchangeCalls).toBe(1);
+	});
+
+	it("reserves callback time for token revocation when identity lookup exhausts its budget", async () => {
+		const member = await credential("Discord OAuth revocation reserve", "collaborator", "discord-oauth-revocation-reserve"), session = await createWebSession(member.collaboratorId);
+		let exchangeCalls = 0, identityCalls = 0, revokeCalls = 0, clock = 0;
+		const discordEnv = { ...runtimeEnv, DISCORD_OAUTH_CLIENT_ID: "client", DISCORD_OAUTH_CLIENT_SECRET: "secret", DISCORD_OAUTH_CALLBACK_URL: "https://rustkore.test/auth/discord/callback",
+			discord_api: { async fetch(request: Request) {
+				if (request.url.endsWith("/oauth2/token")) { exchangeCalls++; clock += 5_000; return Response.json({ access_token: "temporary-token", token_type: "Bearer", scope: "identify" }); }
+				if (request.url.endsWith("/users/@me")) { identityCalls++; clock += 5_000; return new Response("temporarily unavailable", { status: 503 }); }
+				if (request.url.endsWith("/token/revoke")) { revokeCalls++; return new Response(null, { status: 204 }); }
+				return new Response("unexpected", { status: 404 });
+			} } };
+		const started = await webRequest("/api/me/discord/link", "POST", session, {}, discordEnv), authorization = new URL((await json<any>(started)).authorizationUrl), flowCookie = started.headers.get("set-cookie")!.split(";")[0];
+		clock = Date.now();
+		const dateNow = vi.spyOn(Date, "now").mockImplementation(() => clock);
+		try {
+			const callback = await worker.fetch(new Request(`https://rustkore.test/auth/discord/callback?code=code&state=${encodeURIComponent(authorization.searchParams.get("state")!)}&iss=https%3A%2F%2Fdiscord.com`, { headers: { cookie: `${session.cookie}; ${flowCookie}` } }), discordEnv as any);
+			expect(callback.headers.get("location")).toContain("discord-link=failed");
+			expect(exchangeCalls).toBe(1);
+			expect(identityCalls).toBe(2);
+			expect(revokeCalls).toBe(1);
+			expect(await db.prepare("SELECT 1 FROM external_identities WHERE collaborator_id=? AND provider='discord'").bind(member.collaboratorId).first()).toBeNull();
+		} finally { dateNow.mockRestore(); }
+	});
+
+	it("retries transient Discord identity and revocation failures while keeping the flow reserved", async () => {
+		const member = await credential("Discord OAuth safe retries", "collaborator", "discord-oauth-safe-retries"), session = await createWebSession(member.collaboratorId);
+		let identityCalls = 0, identityRetryAfterStartedAt = 0, revokeCalls = 0, releaseRevocation!: () => void;
+		const revokeGate = new Promise<void>(resolve => { releaseRevocation = resolve; });
+		const discordEnv = { ...runtimeEnv, DISCORD_OAUTH_CLIENT_ID: "client", DISCORD_OAUTH_CLIENT_SECRET: "secret", DISCORD_OAUTH_CALLBACK_URL: "https://rustkore.test/auth/discord/callback",
+			discord_api: { async fetch(request: Request) {
+				if (request.url.endsWith("/oauth2/token")) return Response.json({ access_token: "temporary-token", token_type: "Bearer", scope: "identify" });
+				if (request.url.endsWith("/users/@me")) { identityCalls++; if (identityCalls === 1) { identityRetryAfterStartedAt = Date.now(); return new Response("transient", { status: 429, headers: { "retry-after": "1" } }); } return Response.json({ id: "222222222222222222", username: "retry-user", global_name: null, avatar: null }); }
+				if (request.url.endsWith("/token/revoke")) { revokeCalls++; if (revokeCalls === 1) return new Response("transient", { status: 503, headers: { "retry-after": "0" } }); await revokeGate; return new Response(null, { status: 204 }); }
+				return new Response("unexpected", { status: 404 });
+			} } };
+		const started = await webRequest("/api/me/discord/link", "POST", session, {}, discordEnv), authorization = new URL((await json<any>(started)).authorizationUrl), flowCookie = started.headers.get("set-cookie")!.split(";")[0], flowId = flowCookie.match(/^rk_discord_flow_([^=]+)=/)![1];
+		const callbackPromise = worker.fetch(new Request(`https://rustkore.test/auth/discord/callback?code=code&state=${encodeURIComponent(authorization.searchParams.get("state")!)}&iss=https%3A%2F%2Fdiscord.com`, { headers: { cookie: `${session.cookie}; ${flowCookie}` } }), discordEnv as any);
+		await vi.waitFor(async () => expect(revokeCalls).toBe(2), { timeout: 3000 });
+		expect(await db.prepare("SELECT stage FROM discord_link_flows WHERE flow_id=?").bind(flowId).first<any>()).toEqual({ stage: "exchanging" });
+		const concurrentStart = await webRequest("/api/me/discord/link", "POST", session, {}, discordEnv);
+		expect(concurrentStart.status).toBe(409);
+		releaseRevocation();
+		expect((await callbackPromise).headers.get("location")).toContain("discord-link=linked");
+		expect(identityCalls).toBe(2);
+		expect(Date.now() - identityRetryAfterStartedAt).toBeGreaterThanOrEqual(900);
+		expect(revokeCalls).toBe(2);
+	});
+
+	it("keeps a failed identity exchange reserved until its token revocation finishes", async () => {
+		const member = await credential("Discord revocation ordering", "collaborator", "discord-revocation-ordering"), session = await createWebSession(member.collaboratorId);
+		let enteredRevocation!: () => void, finishRevocation!: () => void, revokeCalls = 0;
+		const revocationStarted = new Promise<void>(resolve => { enteredRevocation = resolve; }), revocationResult = new Promise<void>(resolve => { finishRevocation = resolve; });
+		const discordEnv = { ...runtimeEnv, DISCORD_OAUTH_CLIENT_ID: "client", DISCORD_OAUTH_CLIENT_SECRET: "secret", DISCORD_OAUTH_CALLBACK_URL: "https://rustkore.test/auth/discord/callback",
+			discord_api: { async fetch(request: Request) {
+				if (request.url.endsWith("/oauth2/token")) return Response.json({ access_token: "temporary-token", token_type: "Bearer", scope: "identify" });
+				if (request.url.endsWith("/users/@me")) return new Response("definitive denial", { status: 403 });
+				if (request.url.endsWith("/token/revoke")) { if (++revokeCalls === 1) return new Response("temporary revoke error", { status: 503, headers: { "retry-after": "0" } }); enteredRevocation(); await revocationResult; return new Response(null, { status: 204 }); }
+				return new Response("unexpected", { status: 404 });
+			} } };
+		const started = await webRequest("/api/me/discord/link", "POST", session, {}, discordEnv), authorization = new URL((await json<any>(started)).authorizationUrl), flowCookie = started.headers.get("set-cookie")!.split(";")[0], flowId = flowCookie.match(/^rk_discord_flow_([^=]+)=/)![1];
+		const callbackPromise = worker.fetch(new Request(`https://rustkore.test/auth/discord/callback?code=code&state=${encodeURIComponent(authorization.searchParams.get("state")!)}&iss=https%3A%2F%2Fdiscord.com`, { headers: { cookie: `${session.cookie}; ${flowCookie}` } }), discordEnv as any);
+		await revocationStarted;
+		expect(await db.prepare("SELECT stage FROM discord_link_flows WHERE flow_id=?").bind(flowId).first<any>()).toEqual({ stage: "exchanging" });
+		expect((await webRequest("/api/me/discord/link", "POST", session, {}, discordEnv)).status).toBe(409);
+		finishRevocation();
+		expect((await callbackPromise).headers.get("location")).toContain("discord-link=failed");
+		expect(revokeCalls).toBe(2);
+		expect(await db.prepare("SELECT stage FROM discord_link_flows WHERE flow_id=?").bind(flowId).first<any>()).toEqual({ stage: "cancelled" });
+		expect(await db.prepare("SELECT 1 FROM external_identities WHERE collaborator_id=? AND provider='discord'").bind(member.collaboratorId).first()).toBeNull();
+	});
+
+	it("retries transport failures only for identity lookup and token revocation", async () => {
+		const member = await credential("Discord retry transport", "collaborator", "discord-retry-transport"), session = await createWebSession(member.collaboratorId);
+		let identityCalls = 0, revokeCalls = 0, exchangeCalls = 0;
+		const discordEnv = { ...runtimeEnv, DISCORD_OAUTH_CLIENT_ID: "client", DISCORD_OAUTH_CLIENT_SECRET: "secret", DISCORD_OAUTH_CALLBACK_URL: "https://rustkore.test/auth/discord/callback",
+			discord_api: { async fetch(request: Request) {
+				if (request.url.endsWith("/oauth2/token")) { exchangeCalls++; return Response.json({ access_token: "temporary-token", token_type: "Bearer", scope: "identify" }); }
+				if (request.url.endsWith("/users/@me")) { if (++identityCalls === 1) throw new Error("synthetic transport failure"); return Response.json({ id: "558558558558558558", username: "transport-retry-user", global_name: null, avatar: null }); }
+				if (request.url.endsWith("/token/revoke")) { if (++revokeCalls === 1) throw new Error("synthetic transport failure"); return new Response(null, { status: 204 }); }
+				return new Response("unexpected", { status: 404 });
+			} } };
+		const started = await webRequest("/api/me/discord/link", "POST", session, {}, discordEnv), authorization = new URL((await json<any>(started)).authorizationUrl), flowCookie = started.headers.get("set-cookie")!.split(";")[0];
+		const callback = await worker.fetch(new Request(`https://rustkore.test/auth/discord/callback?code=code&state=${encodeURIComponent(authorization.searchParams.get("state")!)}&iss=https%3A%2F%2Fdiscord.com`, { headers: { cookie: `${session.cookie}; ${flowCookie}` } }), discordEnv as any);
+		expect(callback.headers.get("location")).toContain("discord-link=linked");
+		expect(exchangeCalls).toBe(1);
+		expect(identityCalls).toBe(2);
+		expect(revokeCalls).toBe(2);
+	});
+
+	it("keeps a single Discord callback alive through waitUntil after client disconnect", async () => {
+		const member = await credential("Discord callback waitUntil", "collaborator", "discord-callback-wait-until"), session = await createWebSession(member.collaboratorId);
+		let enteredExchange!: () => void, finishExchange!: (response: Response) => void, background: Promise<void> | null = null, exchangeCalls = 0;
+		const exchangeStarted = new Promise<void>(resolve => { enteredExchange = resolve; }), exchangeResult = new Promise<Response>(resolve => { finishExchange = resolve; });
+		const discordEnv = { ...runtimeEnv, DISCORD_OAUTH_CLIENT_ID: "client", DISCORD_OAUTH_CLIENT_SECRET: "secret", DISCORD_OAUTH_CALLBACK_URL: "https://rustkore.test/auth/discord/callback",
+			discord_api: { async fetch(request: Request) {
+				if (request.url.endsWith("/oauth2/token")) { exchangeCalls++; enteredExchange(); return exchangeResult; }
+				if (request.url.endsWith("/users/@me")) return Response.json({ id: "446444444444444444", username: "continued-user", global_name: null, avatar: null });
+				if (request.url.endsWith("/token/revoke")) return new Response(null, { status: 204 });
+				return new Response("unexpected", { status: 404 });
+			} } };
+		const started = await webRequest("/api/me/discord/link", "POST", session, {}, discordEnv), authorization = new URL((await json<any>(started)).authorizationUrl), flowCookie = started.headers.get("set-cookie")!.split(";")[0];
+		const controller = new AbortController(), request = new Request(`https://rustkore.test/auth/discord/callback?code=code&state=${encodeURIComponent(authorization.searchParams.get("state")!)}&iss=https%3A%2F%2Fdiscord.com`, { headers: { cookie: `${session.cookie}; ${flowCookie}` }, signal: controller.signal });
+		const context = { waitUntil(promise: Promise<unknown>) { expect(background).toBeNull(); background = promise.then(() => undefined); } };
+		const responsePromise = worker.fetch(request, discordEnv as any, context as any);
+		await exchangeStarted;
+		expect(background).toBeTruthy();
+		controller.abort();
+		finishExchange(Response.json({ access_token: "temporary-token", token_type: "Bearer", scope: "identify" }));
+		await background;
+		expect((await responsePromise).headers.get("location")).toContain("discord-link=linked");
+		expect(exchangeCalls).toBe(1);
+		expect(await db.prepare("SELECT 1 FROM external_identities WHERE collaborator_id=? AND provider='discord'").bind(member.collaboratorId).first()).toBeTruthy();
+	});
+
+	it("keeps automatic Discord identity and audit writes atomic when the audit insert fails", async () => {
+		const member = await credential("Discord audit atomicity", "collaborator", "discord-audit-atomicity"), session = await createWebSession(member.collaboratorId);
+		const discordEnv = { ...runtimeEnv, DISCORD_OAUTH_CLIENT_ID: "client", DISCORD_OAUTH_CLIENT_SECRET: "secret", DISCORD_OAUTH_CALLBACK_URL: "https://rustkore.test/auth/discord/callback",
+			discord_api: { async fetch(request: Request) {
+				if (request.url.endsWith("/oauth2/token")) return Response.json({ access_token: "short-lived", token_type: "Bearer", scope: "identify" });
+				if (request.url.endsWith("/users/@me")) return Response.json({ id: "777777777777777777", username: "atomic-user", global_name: "Atomic User", avatar: null });
+				if (request.url.endsWith("/token/revoke")) return new Response(null, { status: 204 });
+				return new Response("unexpected", { status: 404 });
+			} } };
+		const started = await webRequest("/api/me/discord/link", "POST", session, {}, discordEnv), auth = new URL((await json<any>(started)).authorizationUrl), flowCookie = started.headers.get("set-cookie")!.split(";")[0], flowId = flowCookie.match(/^rk_discord_flow_([^=]+)=/)![1];
+		await db.prepare("CREATE TRIGGER fail_discord_link_audit BEFORE INSERT ON account_identity_audit WHEN NEW.action='linked' BEGIN SELECT RAISE(ABORT,'test audit failure'); END").run();
+		const callback = await worker.fetch(new Request("https://rustkore.test/auth/discord/callback?code=audit-failure&state=" + encodeURIComponent(auth.searchParams.get("state")!) + "&iss=https%3A%2F%2Fdiscord.com", { headers: { cookie: session.cookie + "; " + flowCookie } }), discordEnv as any);
+		expect(callback.headers.get("location")).toContain("discord-link=failed");
+		expect(await db.prepare("SELECT 1 FROM external_identities WHERE collaborator_id=? AND provider='discord'").bind(member.collaboratorId).first()).toBeNull();
+		expect(await db.prepare("SELECT COUNT(*) AS count FROM account_identity_audit WHERE collaborator_id=? AND provider='discord' AND action='linked'").bind(member.collaboratorId).first<any>()).toEqual({ count: 0 });
+		expect(await db.prepare("SELECT stage,external_user_id FROM discord_link_flows WHERE flow_id=?").bind(flowId).first<any>()).toEqual({ stage: "cancelled", external_user_id: null });
+		await db.prepare("DROP TRIGGER fail_discord_link_audit").run();
+	});
+
+	it("does not link when Discord token revocation fails", async () => {
+		const member = await credential("Discord revoke failure", "collaborator", "discord-revoke-failure"), session = await createWebSession(member.collaboratorId);
+		const discordEnv = { ...runtimeEnv, DISCORD_OAUTH_CLIENT_ID: "client", DISCORD_OAUTH_CLIENT_SECRET: "secret", DISCORD_OAUTH_CALLBACK_URL: "https://rustkore.test/auth/discord/callback",
+			discord_api: { async fetch(request: Request) {
+				if (request.url.endsWith("/oauth2/token")) return Response.json({ access_token: "short-lived", token_type: "Bearer", scope: "identify" });
+				if (request.url.endsWith("/users/@me")) return Response.json({ id: "777777777777777778", username: "revoke-failure", global_name: null, avatar: null });
+				if (request.url.endsWith("/token/revoke")) return new Response("rejected", { status: 500 });
+				return new Response("unexpected", { status: 404 });
+			} } };
+		const started = await webRequest("/api/me/discord/link", "POST", session, {}, discordEnv), auth = new URL((await json<any>(started)).authorizationUrl), flowCookie = started.headers.get("set-cookie")!.split(";")[0], flowId = flowCookie.match(/^rk_discord_flow_([^=]+)=/)![1];
+		const callback = await worker.fetch(new Request(`https://rustkore.test/auth/discord/callback?code=revoke-failure&state=${encodeURIComponent(auth.searchParams.get("state")!)}&iss=https%3A%2F%2Fdiscord.com`, { headers: { cookie: `${session.cookie}; ${flowCookie}` } }), discordEnv as any);
+		expect(callback.headers.get("location")).toContain("discord-link=failed");
+		expect(await db.prepare("SELECT 1 FROM external_identities WHERE collaborator_id=? AND provider='discord'").bind(member.collaboratorId).first()).toBeNull();
+		expect(await db.prepare("SELECT stage FROM discord_link_flows WHERE flow_id=?").bind(flowId).first<any>()).toEqual({ stage: "cancelled" });
+	});
+
+	it("keeps legacy confirmations read-only and allows their safe restart", async () => {
+		const member = await credential("Discord legacy flow", "collaborator", "discord-legacy-flow"), session = await createWebSession(member.collaboratorId);
+		const flowId = crypto.randomUUID().replaceAll("-", ""), state = crypto.randomUUID().replaceAll("-", "") + crypto.randomUUID().replaceAll("-", ""), digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(state))), stateHash = [...digest].map(value => value.toString(16).padStart(2, "0")).join(""), sessionValue = session.cookie.match(/rk_session=([^;]+)/)![1], sessionDigest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(sessionValue))), sessionHash = [...sessionDigest].map(value => value.toString(16).padStart(2, "0")).join("");
+		await db.prepare("INSERT INTO discord_link_flows(state_hash,flow_id,stage,collaborator_id,session_hash,origin,code_verifier,external_user_id,username,display_name,avatar_hash,expires_at,created_at) VALUES (?,?,'confirm',?,?,?,NULL,?,'legacy-user','Legacy User',NULL,unixepoch()+600,unixepoch())")
+			.bind(stateHash, flowId, member.collaboratorId, sessionHash, "https://rustkore.test", "777777777777777779").run();
+		const ownerSession = { ...session, cookie: `${session.cookie}; rk_discord_flow_${flowId}=${state}` };
+		const before = await db.prepare("SELECT stage,external_user_id,username FROM discord_link_flows WHERE flow_id=?").bind(flowId).first<any>();
+		const legacyRead = await json<any>(await webRequest("/api/me", "GET", ownerSession, undefined, runtimeEnv));
+		expect(legacyRead.discordAccount).toBeNull();
+		expect(legacyRead).toMatchObject({ discordLinkBusy: true, discordLinkRecoveryRequired: true, discordLinkProcessing: null });
+		expect(legacyRead).not.toHaveProperty("discordLinkPending");
+		expect(await db.prepare("SELECT stage,external_user_id,username FROM discord_link_flows WHERE flow_id=?").bind(flowId).first<any>()).toEqual(before);
+		expect(await db.prepare("SELECT COUNT(*) AS count FROM account_identity_audit WHERE collaborator_id=? AND provider='discord'").bind(member.collaboratorId).first<any>()).toEqual({ count: 0 });
+		const configured = { ...runtimeEnv, DISCORD_OAUTH_CLIENT_ID: "client", DISCORD_OAUTH_CLIENT_SECRET: "secret", DISCORD_OAUTH_CALLBACK_URL: "https://rustkore.test/auth/discord/callback" };
+		const restarted = await webRequest("/api/me/discord/link", "POST", ownerSession, { restart: true }, configured);
+		expect(restarted.status).toBe(200);
+		const restartedFlowId = [...restarted.headers.get("set-cookie")!.matchAll(/rk_discord_flow_([^=]+)=/g)].at(-1)![1];
+		expect(restartedFlowId).not.toBe(flowId);
+		expect(await db.prepare("SELECT stage,external_user_id,username FROM discord_link_flows WHERE flow_id=?").bind(flowId).first<any>()).toEqual({ stage: "cancelled", external_user_id: null, username: null });
+		expect(await db.prepare("SELECT stage,external_user_id,username,display_name FROM discord_link_flows WHERE flow_id=?").bind(restartedFlowId).first<any>()).toMatchObject({ stage: "authorize", external_user_id: null, username: null, display_name: null });
+		expect(await db.prepare("SELECT COUNT(*) AS count FROM account_identity_audit WHERE collaborator_id=? AND provider='discord'").bind(member.collaboratorId).first<any>()).toEqual({ count: 0 });
+	});
+
+	it("rejects Discord linking without a valid web session, same-origin CSRF, or complete OAuth configuration", async () => {
+		const member = await credential("Discord link protections", "collaborator", "discord-link-protections");
+		const session = await createWebSession(member.collaboratorId), configured = { ...runtimeEnv, DISCORD_OAUTH_CLIENT_ID: "client", DISCORD_OAUTH_CLIENT_SECRET: "secret", DISCORD_OAUTH_CALLBACK_URL: "https://rustkore.test/auth/discord/callback" };
+		const anonymous = await worker.fetch(new Request("https://rustkore.test/api/me/discord/link", { method: "POST", headers: { origin: "https://rustkore.test", "content-type": "application/json" }, body: "{}" }), configured as any);
+		expect(anonymous.status).toBe(401);
+		const badCsrf = await worker.fetch(new Request("https://rustkore.test/api/me/discord/link", { method: "POST", headers: { cookie: session.cookie, origin: "https://rustkore.test", "content-type": "application/json", "x-csrf-token": "wrong" }, body: "{}" }), configured as any);
+		expect(badCsrf.status).toBe(403);
+		const badOrigin = await worker.fetch(new Request("https://rustkore.test/api/me/discord/link", { method: "POST", headers: { cookie: session.cookie, origin: "https://attacker.test", "content-type": "application/json", "x-csrf-token": session.csrf }, body: "{}" }), configured as any);
+		expect(badOrigin.status).toBe(403);
+		const unconfigured = await webRequest("/api/me/discord/link", "POST", session, {}, { ...runtimeEnv, DISCORD_OAUTH_CLIENT_ID: "client" });
+		expect(unconfigured.status).toBe(503);
+		expect((await json<any>(await webRequest("/api/me", "GET", session, undefined, runtimeEnv))).discordLinkAvailable).toBe(false);
+		expect(await db.prepare("SELECT 1 FROM discord_link_flows WHERE collaborator_id=?").bind(member.collaboratorId).first()).toBeNull();
+	});
+
+	it("preserves the valid flow cookie when an OAuth callback is repeated during exchange or confirmation", async () => {
+		const member = await credential("Discord repeated callback", "collaborator", "discord-repeated-callback"), session = await createWebSession(member.collaboratorId);
+		let enterLookup!: () => void, finishLookup!: (response: Response) => void, exchangeCalls = 0;
+		const lookupStarted = new Promise<void>(resolve => { enterLookup = resolve; }), lookup = new Promise<Response>(resolve => { finishLookup = resolve; });
+		const discordEnv = { ...runtimeEnv, DISCORD_OAUTH_CLIENT_ID: "client", DISCORD_OAUTH_CLIENT_SECRET: "secret", DISCORD_OAUTH_CALLBACK_URL: "https://rustkore.test/auth/discord/callback",
+			discord_api: { async fetch(request: Request) {
+				if (request.url.endsWith("/oauth2/token")) { exchangeCalls++; return Response.json({ access_token: "short-lived", token_type: "Bearer", scope: "identify" }); }
+				if (request.url.endsWith("/users/@me")) { enterLookup(); return lookup; }
+				if (request.url.endsWith("/token/revoke")) return new Response(null, { status: 204 });
+				return new Response("unexpected", { status: 404 });
+			} } };
+		const started = await webRequest("/api/me/discord/link", "POST", session, {}, discordEnv), authorize = new URL((await json<any>(started)).authorizationUrl);
+		const state = authorize.searchParams.get("state")!, flowCookie = discordFlowSetCookie(started), flowId = flowCookie.match(/^rk_discord_flow_([^=]+)=/)![1];
+		const callbackRequest = () => new Request(`https://rustkore.test/auth/discord/callback?code=same-code&state=${encodeURIComponent(state)}&iss=https%3A%2F%2Fdiscord.com`, { headers: { cookie: `${session.cookie}; ${flowCookie}` } });
+		const firstCallback = worker.fetch(callbackRequest(), discordEnv as any);
+		await lookupStarted;
+		expect(await db.prepare("SELECT stage FROM discord_link_flows WHERE flow_id=?").bind(flowId).first<any>()).toEqual({ stage: "exchanging" });
+		const duplicateWhileExchanging = await worker.fetch(callbackRequest(), discordEnv as any);
+		expect(duplicateWhileExchanging.status).toBe(303);
+		expect(duplicateWhileExchanging.headers.get("location")).toContain(`discord-link=processing`);
+		expect(duplicateWhileExchanging.headers.get("location")).toContain(`discord-flow=${flowId}`);
+		expect(duplicateWhileExchanging.headers.get("set-cookie")).toBeNull();
+		expect(exchangeCalls).toBe(1);
+		const exchangingSession = { ...session, cookie: `${session.cookie}; ${flowCookie}` };
+		const inProgress = await json<any>(await webRequest(`/api/me?discordFlow=${flowId}`, "GET", exchangingSession, undefined, discordEnv));
+		expect(inProgress).not.toHaveProperty("discordLinkPending");
+		expect(inProgress.discordLinkProcessing).toEqual({ flowId, stage: "exchanging" });
+		finishLookup(Response.json({ id: "424242424242424242", username: "confirmed-user", global_name: "Confirmed User", avatar: null }));
+		const completed = await firstCallback;
+		expect(completed.headers.get("location")).toContain("discord-link=linked");
+		expect(await db.prepare("SELECT stage FROM discord_link_flows WHERE flow_id=?").bind(flowId).first<any>()).toBeNull();
+		const recoveredAfterCompletion = await json<any>(await webRequest("/api/me", "GET", exchangingSession, undefined, discordEnv));
+		expect(recoveredAfterCompletion.discordAccount).toMatchObject({ username: "confirmed-user", displayName: "Confirmed User" });
+		expect(recoveredAfterCompletion.discordLinkProcessing).toBeNull();
+		const duplicateAfterCompletion = await worker.fetch(callbackRequest(), discordEnv as any);
+		expect(duplicateAfterCompletion.status).toBe(303);
+		expect(duplicateAfterCompletion.headers.get("location")).toContain("discord-link=linked");
+		expect(exchangeCalls).toBe(1);
+		expect(await db.prepare("SELECT external_user_id AS id FROM external_identities WHERE collaborator_id=? AND provider='discord'").bind(member.collaboratorId).first<any>()).toEqual({ id: "424242424242424242" });
+	});
+
+	it("reports linked to a callback that loses the claim race after the winning callback consumes its flow", async () => {
+		const member = await credential("Discord callback claim race", "collaborator", "discord-callback-claim-race"), session = await createWebSession(member.collaboratorId);
+		const externalId = "535353535353535353"; let exchangeCalls = 0, candidateReads = 0, releaseBothReads!: () => void, releaseSecondCallback!: () => void;
+		const bothCandidateReads = new Promise<void>(resolve => { releaseBothReads = resolve; }), secondCallbackGate = new Promise<void>(resolve => { releaseSecondCallback = resolve; });
+		const discordEnv = { ...runtimeEnv, DISCORD_OAUTH_CLIENT_ID: "client", DISCORD_OAUTH_CLIENT_SECRET: "secret", DISCORD_OAUTH_CALLBACK_URL: "https://rustkore.test/auth/discord/callback",
+			discord_api: { async fetch(request: Request) {
+				if (request.url.endsWith("/oauth2/token")) { exchangeCalls++; return Response.json({ access_token: "short-lived", token_type: "Bearer", scope: "identify" }); }
+				if (request.url.endsWith("/users/@me")) return Response.json({ id: externalId, username: "race-user", global_name: "Race User", avatar: null });
+				if (request.url.endsWith("/token/revoke")) return new Response(null, { status: 204 });
+				return new Response("unexpected", { status: 404 });
+			} } };
+		const started = await webRequest("/api/me/discord/link", "POST", session, {}, discordEnv), authorization = new URL((await json<any>(started)).authorizationUrl);
+		const state = authorization.searchParams.get("state")!, flowCookie = discordFlowSetCookie(started), flowId = flowCookie.match(/^rk_discord_flow_([^=]+)=/)![1];
+		const barrierDb = new Proxy(db, { get(targetDb, property) {
+			if (property === "prepare") return (sql: string) => {
+				const statement = targetDb.prepare(sql);
+				if (!sql.includes("SELECT flow_id AS flowId,stage,expires_at AS expiresAt FROM discord_link_flows")) return statement;
+				return new Proxy(statement, { get(target, method) {
+					if (method === "bind") return (...values: unknown[]) => new Proxy(target.bind(...values), { get(bound, operation) {
+						if (operation === "first") return async (...args: unknown[]) => {
+							const result = await bound.first(...args);
+							candidateReads++;
+							if (candidateReads === 1) await bothCandidateReads;
+							else if (candidateReads === 2) { releaseBothReads(); await secondCallbackGate; }
+							return result;
+						};
+						const value = Reflect.get(bound, operation, bound); return typeof value === "function" ? value.bind(bound) : value;
+					} });
+					const value = Reflect.get(target, method, target); return typeof value === "function" ? value.bind(target) : value;
+				} });
+			};
+			const value = Reflect.get(targetDb, property, targetDb); return typeof value === "function" ? value.bind(targetDb) : value;
+		} }) as D1Database;
+		const callback = (code: string) => worker.fetch(new Request(`https://rustkore.test/auth/discord/callback?code=${code}&state=${encodeURIComponent(state)}&iss=https%3A%2F%2Fdiscord.com`, { headers: { cookie: `${session.cookie}; ${flowCookie}` } }), { ...discordEnv, rustkore_db: barrierDb } as any);
+		const winningCallback = callback("winner-code");
+		const losingCallback = callback("duplicate-code");
+		const winner = await winningCallback;
+		releaseSecondCallback();
+		const loser = await losingCallback;
+		expect(candidateReads).toBe(2);
+		expect(winner.headers.get("location")).toContain("discord-link=linked");
+		expect(loser.headers.get("location")).toContain("discord-link=linked");
+		expect(exchangeCalls).toBe(1);
+		expect(await db.prepare("SELECT COUNT(*) AS count FROM external_identities WHERE collaborator_id=? AND provider='discord'").bind(member.collaboratorId).first<any>()).toEqual({ count: 1 });
+		expect(await db.prepare("SELECT COUNT(*) AS count FROM account_identity_audit WHERE collaborator_id=? AND provider='discord' AND action='linked'").bind(member.collaboratorId).first<any>()).toEqual({ count: 1 });
+		expect(await db.prepare("SELECT 1 FROM discord_link_flows WHERE flow_id=?").bind(flowId).first()).toBeNull();
+	});
+
+	it("does not treat an unrelated active Discord identity as proof that an old flow linked it", async () => {
+		const member = await credential("Discord unrelated identity callback", "collaborator", "discord-unrelated-identity-callback"), session = await createWebSession(member.collaboratorId);
+		const discordEnv = { ...runtimeEnv, DISCORD_OAUTH_CLIENT_ID: "client", DISCORD_OAUTH_CLIENT_SECRET: "secret", DISCORD_OAUTH_CALLBACK_URL: "https://rustkore.test/auth/discord/callback", discord_api: { async fetch() { throw new Error("an unclaimed callback must not exchange a code"); } } };
+		const started = await webRequest("/api/me/discord/link", "POST", session, {}, discordEnv), authorization = new URL((await json<any>(started)).authorizationUrl);
+		const state = authorization.searchParams.get("state")!, flowCookie = discordFlowSetCookie(started), flowId = flowCookie.match(/^rk_discord_flow_([^=]+)=/)![1], linkedAt = Math.floor(Date.now() / 1000);
+		await db.prepare("DELETE FROM discord_link_flows WHERE flow_id=?").bind(flowId).run();
+		await db.batch([
+			db.prepare("INSERT INTO external_identities(collaborator_id,provider,external_user_id,username,display_name,avatar_hash,linked_at,updated_at) VALUES(?,'discord','646464646464646464','different-user','Different User',NULL,?,?)").bind(member.collaboratorId, linkedAt, linkedAt),
+			db.prepare("INSERT INTO account_identity_audit(id,collaborator_id,provider,action,created_at) VALUES(? ,?,'discord','linked',?)").bind(crypto.randomUUID(), member.collaboratorId, linkedAt),
+		]);
+		const callback = await worker.fetch(new Request(`https://rustkore.test/auth/discord/callback?code=old-code&state=${encodeURIComponent(state)}&iss=https%3A%2F%2Fdiscord.com`, { headers: { cookie: `${session.cookie}; ${flowCookie}` } }), discordEnv as any);
+		expect(callback.headers.get("location")).toContain("discord-link=failed");
+		const callbackWithoutCookie = await worker.fetch(new Request(`https://rustkore.test/auth/discord/callback?code=old-code&state=${encodeURIComponent(state)}&iss=https%3A%2F%2Fdiscord.com`, { headers: { cookie: session.cookie } }), discordEnv as any);
+		expect(callbackWithoutCookie.headers.get("location")).toContain("discord-link=failed");
+		expect(await db.prepare("SELECT external_user_id FROM external_identities WHERE collaborator_id=? AND provider='discord'").bind(member.collaboratorId).first<any>()).toEqual({ external_user_id: "646464646464646464" });
+	});
+
+	it("rejects incorrect, cross-session, expired, cancelled and logged-out Discord OAuth callbacks", async () => {
+		const member = await credential("Discord callback boundaries", "collaborator", "discord-callback-boundaries");
+		const session = await createWebSession(member.collaboratorId), discordCalls: string[] = [];
+		const discordEnv = { ...runtimeEnv, DISCORD_OAUTH_CLIENT_ID: "client", DISCORD_OAUTH_CLIENT_SECRET: "secret", DISCORD_OAUTH_CALLBACK_URL: "https://rustkore.test/auth/discord/callback",
+			discord_api: { async fetch(request: Request) { discordCalls.push(request.url); return new Response("{}", { status: 500 }); } } };
+		const start = async (activeSession = session) => {
+			const response = await webRequest("/api/me/discord/link", "POST", activeSession, {}, discordEnv), result = await json<any>(response);
+			const flowCookie = response.headers.get("set-cookie")!.split(";")[0];
+			return { state: new URL(result.authorizationUrl).searchParams.get("state")!, flowId: flowCookie.match(/^rk_discord_flow_([^=]+)=/)![1], flowCookie };
+		};
+		const callback = (flow: { state: string; flowCookie: string }, query = "", activeSession = session) => worker.fetch(new Request(`https://rustkore.test/auth/discord/callback?state=${encodeURIComponent(flow.state)}${query}`, { headers: { cookie: `${activeSession.cookie}; ${flow.flowCookie}` } }), discordEnv as any);
+		const first = await start();
+		expect((await callback(first, "&iss=https%3A%2F%2Fevil.example")).status).toBe(303);
+		expect((await callback({ ...first, state: "wrong-state" }, "&iss=https%3A%2F%2Fdiscord.com")).status).toBe(303);
+		const otherSession = await createWebSession(member.collaboratorId);
+		expect((await callback(first, "&iss=https%3A%2F%2Fdiscord.com", otherSession)).headers.get("location")).toContain("discord-link=failed");
+		expect(discordCalls).toEqual([]);
+		const flowHash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(first.state));
+		const flowKey = [...new Uint8Array(flowHash)].map(byte => byte.toString(16).padStart(2, "0")).join("");
+		await db.prepare("UPDATE discord_link_flows SET expires_at=0 WHERE state_hash=?").bind(flowKey).run();
+		expect((await callback(first, "&iss=https%3A%2F%2Fdiscord.com")).headers.get("location")).toContain("discord-link=failed");
+		await (worker as any).scheduled({ cron: "*/5 * * * *", scheduledTime: Date.now() }, discordEnv as any);
+		expect(await db.prepare("SELECT 1 FROM discord_link_flows WHERE state_hash=?").bind(flowKey).first()).toBeNull();
+		const cancelled = await start();
+		const cancelResponse = await callback(cancelled, "&error=access_denied&iss=https%3A%2F%2Fdiscord.com");
+		expect(cancelResponse.headers.get("location")).toContain("discord-link=cancelled");
+		const cancelledHash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(cancelled.state));
+		const cancelledKey = [...new Uint8Array(cancelledHash)].map(byte => byte.toString(16).padStart(2, "0")).join("");
+		expect(await db.prepare("SELECT stage FROM discord_link_flows WHERE state_hash=?").bind(cancelledKey).first()).toEqual({ stage: "cancelled" });
+		const loggedOutFlow = await start();
+		const logout = await webRequest("/api/logout", "POST", session, {}, discordEnv);
+		expect(logout.status).toBe(200);
+		expect(logout.headers.get("set-cookie")).toContain(`${loggedOutFlow.flowCookie.split("=")[0]}=; Path=/; Max-Age=0`);
+		const loggedOutCallback = await callback(loggedOutFlow, "&iss=https%3A%2F%2Fdiscord.com");
+		expect(loggedOutCallback.headers.get("location")).toContain("discord-link=failed");
+		expect(await db.prepare("SELECT 1 FROM discord_link_flows WHERE collaborator_id=? AND stage IN ('authorize','exchanging','confirm')").bind(member.collaboratorId).first()).toBeNull();
+	});
+
+	it("rechecks suspension after OAuth starts and revokes malformed Discord grants without linking", async () => {
+		const member = await credential("Discord callback suspension", "collaborator", "discord-callback-suspension");
+		const session = await createWebSession(member.collaboratorId), discordRequests: string[] = [];
+		const discordEnv = { ...runtimeEnv, DISCORD_OAUTH_CLIENT_ID: "client", DISCORD_OAUTH_CLIENT_SECRET: "secret", DISCORD_OAUTH_CALLBACK_URL: "https://rustkore.test/auth/discord/callback",
+			discord_api: { async fetch(request: Request) {
+				discordRequests.push(request.url);
+				if (request.url.endsWith("/oauth2/token")) return new Response(JSON.stringify({ access_token: "discard-this-token", token_type: "Bearer", scope: "identify email" }), { status: 200 });
+				if (request.url.endsWith("/token/revoke")) return new Response(null, { status: 204 });
+				return new Response("unexpected", { status: 500 });
+			} } };
+		const startResponse = await webRequest("/api/me/discord/link", "POST", session, {}, discordEnv), authorize = new URL((await json<any>(startResponse)).authorizationUrl), state = authorize.searchParams.get("state")!, flowCookie = startResponse.headers.get("set-cookie")!.split(";")[0];
+		const callbackUrl = `https://rustkore.test/auth/discord/callback?state=${encodeURIComponent(state)}&code=local-code&iss=https%3A%2F%2Fdiscord.com`;
+		const profile = await worker.fetch(new Request("https://rustkore.test/api/me", { headers: { cookie: session.cookie } }), discordEnv as any);
+		expect((await json<any>(profile)).capabilities).not.toContain("admin");
+		const invalidGrant = await worker.fetch(new Request(callbackUrl, { headers: { cookie: `${session.cookie}; ${flowCookie}` } }), discordEnv as any);
+		expect(invalidGrant.headers.get("location")).toContain("discord-link=failed");
+		expect(discordRequests.map(url => new URL(url).pathname)).toEqual(["/api/v10/oauth2/token", "/api/v10/oauth2/token/revoke"]);
+		expect(JSON.stringify(await db.prepare("SELECT * FROM external_identities WHERE collaborator_id=?").bind(member.collaboratorId).all())).not.toContain("discard-this-token");
+		const suspendedSession = await createWebSession(member.collaboratorId), suspendedStart = await webRequest("/api/me/discord/link", "POST", suspendedSession, {}, discordEnv), suspendedState = new URL((await json<any>(suspendedStart)).authorizationUrl).searchParams.get("state")!, suspendedCookie = suspendedStart.headers.get("set-cookie")!.split(";")[0];
+		await db.prepare("UPDATE collaborators SET suspended_at=unixepoch() WHERE id=?").bind(member.collaboratorId).run();
+		const suspendedCallback = await worker.fetch(new Request(`https://rustkore.test/auth/discord/callback?state=${encodeURIComponent(suspendedState)}&code=code&iss=https%3A%2F%2Fdiscord.com`, { headers: { cookie: `${suspendedSession.cookie}; ${suspendedCookie}` } }), discordEnv as any);
+		expect(suspendedCallback.headers.get("location")).toContain("discord-link=failed");
+		expect(discordRequests).toHaveLength(2);
+		await db.prepare("UPDATE collaborators SET suspended_at=NULL WHERE id=?").bind(member.collaboratorId).run();
+	});
+
+	it("prevents one Discord identity from being linked to multiple collaborators", async () => {
+		const discordId = "98765432109876543210";
+		const connect = async (label: string) => {
+			const member = await credential(label, "collaborator", `agent-${label}`), session = await createWebSession(member.collaboratorId);
+			const discordEnv = { ...runtimeEnv, DISCORD_OAUTH_CLIENT_ID: "client", DISCORD_OAUTH_CLIENT_SECRET: "secret", DISCORD_OAUTH_CALLBACK_URL: "https://rustkore.test/auth/discord/callback",
+				discord_api: { async fetch(request: Request) {
+					if (request.url.endsWith("/oauth2/token")) return new Response(JSON.stringify({ access_token: "short-lived", token_type: "Bearer", scope: "identify" }), { status: 200 });
+					if (request.url.endsWith("/users/@me")) return new Response(JSON.stringify({ id: discordId, username: "shared-discord-user", global_name: null, avatar: null }), { status: 200 });
+					if (request.url.endsWith("/token/revoke")) return new Response(null, { status: 204 });
+					return new Response("unexpected", { status: 404 });
+				} } };
+			const started = await webRequest("/api/me/discord/link", "POST", session, {}, discordEnv), state = new URL((await json<any>(started)).authorizationUrl).searchParams.get("state")!, flowCookie = started.headers.get("set-cookie")!.split(";")[0], flowId = flowCookie.match(/^rk_discord_flow_([^=]+)=/)![1];
+			const callback = await worker.fetch(new Request(`https://rustkore.test/auth/discord/callback?state=${encodeURIComponent(state)}&code=code&iss=https%3A%2F%2Fdiscord.com`, { headers: { cookie: `${session.cookie}; ${flowCookie}` } }), discordEnv as any);
+			return { member, location: callback.headers.get("location") || "" };
+		};
+		const first = await connect("Discord identity owner one"), second = await connect("Discord identity owner two");
+		expect(first.location).toContain("discord-link=linked");
+		expect(second.location).toContain("discord-link=conflict");
+		expect(await db.prepare("SELECT collaborator_id AS owner FROM external_identities WHERE provider='discord' AND external_user_id=?").bind(discordId).first<any>()).toEqual({ owner: first.member.collaboratorId });
+		expect(await db.prepare("SELECT COUNT(*) AS count FROM account_identity_audit WHERE collaborator_id=? AND provider='discord'").bind(second.member.collaboratorId).first<any>()).toEqual({ count: 0 });
+	});
+
+	it("does not replace a successfully linked Discord identity with a newer flow", async () => {
+		const member = await credential("Discord stale tab", "collaborator", "discord-stale-tab"), session = await createWebSession(member.collaboratorId);
+		const discordEnv = { ...runtimeEnv, DISCORD_OAUTH_CLIENT_ID: "client", DISCORD_OAUTH_CLIENT_SECRET: "secret", DISCORD_OAUTH_CALLBACK_URL: "https://rustkore.test/auth/discord/callback",
+			discord_api: { async fetch(request: Request) {
+				if (request.url.endsWith("/oauth2/token")) return Response.json({ access_token: "temporary", token_type: "Bearer", scope: "identify" });
+				if (request.url.endsWith("/users/@me")) return Response.json({ id: "10000000000000000001", username: "identity-a", global_name: "Identity A", avatar: null });
+				if (request.url.endsWith("/token/revoke")) return new Response(null, { status: 204 });
+				return new Response("unexpected", { status: 404 });
+			} } };
+		const started = await webRequest("/api/me/discord/link", "POST", session, {}, discordEnv), auth = new URL((await json<any>(started)).authorizationUrl), flowCookie = discordFlowSetCookie(started);
+		const callback = await worker.fetch(new Request(`https://rustkore.test/auth/discord/callback?code=first&state=${encodeURIComponent(auth.searchParams.get("state")!)}&iss=https%3A%2F%2Fdiscord.com`, { headers: { cookie: `${session.cookie}; ${flowCookie}` } }), discordEnv as any);
+		expect(callback.headers.get("location")).toContain("discord-link=linked");
+		const replacement = await webRequest("/api/me/discord/link", "POST", session, {}, discordEnv);
+		expect(replacement.status).toBe(409);
+		expect(await json<any>(replacement)).toMatchObject({ code: "discord_already_linked" });
+		expect(await db.prepare("SELECT external_user_id AS id FROM external_identities WHERE collaborator_id=?").bind(member.collaboratorId).first<any>()).toEqual({ id: "10000000000000000001" });
+	});
+
+	it("does not restore an exchange cancelled while Discord identity lookup is in flight", async () => {
+		const member = await credential("Discord cancel in flight", "collaborator", "discord-cancel-in-flight"), session = await createWebSession(member.collaboratorId);
+		let enteredLookup!: () => void, finishLookup!: (response: Response) => void;
+		const lookupStarted = new Promise<void>(resolve => { enteredLookup = resolve; });
+		const lookupResult = new Promise<Response>(resolve => { finishLookup = resolve; });
+		const discordEnv = { ...runtimeEnv, DISCORD_OAUTH_CLIENT_ID: "client", DISCORD_OAUTH_CLIENT_SECRET: "secret", DISCORD_OAUTH_CALLBACK_URL: "https://rustkore.test/auth/discord/callback",
+			discord_api: { async fetch(request: Request) {
+				if (request.url.endsWith("/oauth2/token")) return Response.json({ access_token: "short-lived", token_type: "Bearer", scope: "identify" });
+				if (request.url.endsWith("/users/@me")) { enteredLookup(); return lookupResult; }
+				if (request.url.endsWith("/token/revoke")) return new Response(null, { status: 204 });
+				return new Response("unexpected", { status: 404 });
+			} } };
+		const started = await webRequest("/api/me/discord/link", "POST", session, {}, discordEnv), auth = new URL((await json<any>(started)).authorizationUrl), cookie = started.headers.get("set-cookie")!.split(";")[0], flowId = cookie.match(/^rk_discord_flow_([^=]+)=/)![1];
+		const callbackPromise = worker.fetch(new Request(`https://rustkore.test/auth/discord/callback?code=cancel-race&state=${encodeURIComponent(auth.searchParams.get("state")!)}&iss=https%3A%2F%2Fdiscord.com`, { headers: { cookie: `${session.cookie}; ${cookie}` } }), discordEnv as any);
+		await lookupStarted;
+		const cancelled = await webRequest("/api/me/discord/cancel", "POST", { ...session, cookie: `${session.cookie}; ${cookie}` }, { flowId }, discordEnv);
+		expect(cancelled.status).toBe(200);
+		finishLookup(Response.json({ id: "333333333333333333", username: "cancelled-user", global_name: "Cancelled User", avatar: null }));
+		const callback = await callbackPromise;
+		expect(callback.headers.get("location")).toContain("discord-link=failed");
+		expect(await db.prepare("SELECT stage FROM discord_link_flows WHERE flow_id=?").bind(flowId).first<any>()).toEqual({ stage: "cancelled" });
+		expect(await db.prepare("SELECT 1 FROM external_identities WHERE collaborator_id=?").bind(member.collaboratorId).first()).toBeNull();
+	});
+
+	it("recovers a same-session orphan only through an explicit restart and reports current flow ownership", async () => {
+		const member = await credential("Discord orphan recovery", "collaborator", "discord-orphan-recovery"), sessionA = await createWebSession(member.collaboratorId), sessionB = await createWebSession(member.collaboratorId);
+		const discordEnv = { ...runtimeEnv, DISCORD_OAUTH_CLIENT_ID: "client", DISCORD_OAUTH_CLIENT_SECRET: "secret", DISCORD_OAUTH_CALLBACK_URL: "https://rustkore.test/auth/discord/callback" };
+		const first = await webRequest("/api/me/discord/link", "POST", sessionA, {}, discordEnv), firstCookie = discordFlowSetCookie(first), firstFlowId = firstCookie.match(/^rk_discord_flow_([^=]+)=/)![1];
+		const ownerWithoutFlowCookie = await json<any>(await webRequest("/api/me", "GET", sessionA, undefined, discordEnv));
+		expect(ownerWithoutFlowCookie).toMatchObject({ discordLinkBusy: true, discordLinkRecoveryRequired: true, discordLinkOtherSessionBusy: false, discordLinkProcessing: null });
+		expect(ownerWithoutFlowCookie.discordLinkAuthorizationUrl).toBeNull();
+		const otherSession = await json<any>(await webRequest("/api/me", "GET", sessionB, undefined, discordEnv));
+		expect(otherSession).toMatchObject({ discordLinkBusy: true, discordLinkRecoveryRequired: false, discordLinkOtherSessionBusy: true, discordLinkProcessing: null });
+		const removedConfirmationRoute = await webRequest("/api/me/discord/confirm", "POST", sessionA, { flowId: firstFlowId }, discordEnv);
+		expect(removedConfirmationRoute.status).toBe(404);
+		const validCookieRestart = await webRequest("/api/me/discord/link", "POST", { ...sessionA, cookie: `${sessionA.cookie}; ${firstCookie}` }, { restart: true }, discordEnv);
+		expect(validCookieRestart.status).toBe(409);
+		expect(await db.prepare("SELECT stage FROM discord_link_flows WHERE flow_id=?").bind(firstFlowId).first<any>()).toEqual({ stage: "authorize" });
+		const foreignRestart = await webRequest("/api/me/discord/link", "POST", sessionB, { restart: true }, discordEnv);
+		expect(foreignRestart.status).toBe(409);
+		expect(await db.prepare("SELECT stage FROM discord_link_flows WHERE flow_id=?").bind(firstFlowId).first<any>()).toEqual({ stage: "authorize" });
+
+		let orphanReads = 0, releaseOrphanReads!: () => void;
+		const bothOrphanReads = new Promise<void>(resolve => { releaseOrphanReads = resolve; });
+		const concurrentDb = new Proxy(db, { get(targetDb, property) {
+			if (property === "prepare") return (sql: string) => {
+				const statement = targetDb.prepare(sql);
+				if (!sql.includes("SELECT flow_id AS flowId,state_hash AS stateHash,stage FROM discord_link_flows")) return statement;
+				const wrap = (prepared: D1PreparedStatement): D1PreparedStatement => new Proxy(prepared, { get(target, method) {
+					if (method === "bind") return (...values: unknown[]) => wrap(target.bind(...values));
+					if (method === "all") return async (...args: unknown[]) => {
+						const result = await target.all(...args);
+						orphanReads++;
+						if (orphanReads === 2) releaseOrphanReads();
+						await bothOrphanReads;
+						return result;
+					};
+					const value = Reflect.get(target, method, target);
+					return typeof value === "function" ? value.bind(target) : value;
+				} });
+				return wrap(statement);
+			};
+			const value = Reflect.get(targetDb, property, targetDb);
+			return typeof value === "function" ? value.bind(targetDb) : value;
+		} }) as D1Database;
+		const concurrentEnv = { ...discordEnv, rustkore_db: concurrentDb };
+		const restarts = await Promise.all([
+			webRequest("/api/me/discord/link", "POST", sessionA, { restart: true }, concurrentEnv),
+			webRequest("/api/me/discord/link", "POST", sessionA, { restart: true }, concurrentEnv),
+		]);
+		expect(orphanReads).toBe(2);
+		expect(restarts.map(response => response.status).sort()).toEqual([200, 409]);
+		const restarted = restarts.find(response => response.status === 200)!;
+		const conflict = restarts.find(response => response.status === 409)!;
+		expect(await json<any>(conflict)).toMatchObject({ code: "discord_flow_in_progress" });
+		const restartedCookie = discordFlowSetCookie(restarted), restartedFlowId = restartedCookie.match(/^rk_discord_flow_([^=]+)=/)![1];
+		expect(restartedFlowId).not.toBe(firstFlowId);
+		expect(await db.prepare("SELECT stage,code_verifier,external_user_id FROM discord_link_flows WHERE flow_id=?").bind(firstFlowId).first<any>()).toEqual({ stage: "cancelled", code_verifier: null, external_user_id: null });
+		expect(await db.prepare("SELECT flow_id AS flowId,stage,code_verifier,expires_at>unixepoch() AS valid FROM discord_link_flows WHERE collaborator_id=? AND stage IN ('authorize','exchanging','confirm','consuming') AND expires_at>unixepoch()").bind(member.collaboratorId).all<any>()).toMatchObject({ results: [{ flowId: restartedFlowId, stage: "authorize", valid: 1 }] });
+
+		await db.prepare("UPDATE discord_link_flows SET expires_at=unixepoch()-1 WHERE flow_id=?").bind(restartedFlowId).run();
+		const expired = await json<any>(await webRequest("/api/me", "GET", sessionA, undefined, discordEnv));
+		expect(expired).toMatchObject({ discordLinkAvailable: true, discordLinkBusy: false, discordLinkRecoveryRequired: false, discordLinkOtherSessionBusy: false });
+		const afterExpiry = await webRequest("/api/me/discord/link", "POST", sessionA, {}, discordEnv);
+		expect(afterExpiry.status).toBe(200);
+		expect(await db.prepare("SELECT COUNT(*) AS count FROM discord_link_flows WHERE collaborator_id=? AND stage IN ('authorize','exchanging','confirm','consuming') AND expires_at>unixepoch()").bind(member.collaboratorId).first<any>()).toEqual({ count: 1 });
+	});
+
+	it("does not replace an in-flight callback from another session and keeps the flow session-bound", async () => {
+		const member = await credential("Discord replacement race", "collaborator", "discord-replacement-race"), sessionA = await createWebSession(member.collaboratorId), sessionB = await createWebSession(member.collaboratorId);
+		let enteredLookup!: () => void, finishLookup!: (response: Response) => void;
+		const lookupStarted = new Promise<void>(resolve => { enteredLookup = resolve; }), lookupResult = new Promise<Response>(resolve => { finishLookup = resolve; });
+		const discordEnv = { ...runtimeEnv, DISCORD_OAUTH_CLIENT_ID: "client", DISCORD_OAUTH_CLIENT_SECRET: "secret", DISCORD_OAUTH_CALLBACK_URL: "https://rustkore.test/auth/discord/callback",
+			discord_api: { async fetch(request: Request) {
+				if (request.url.endsWith("/oauth2/token")) return Response.json({ access_token: "short-lived", token_type: "Bearer", scope: "identify" });
+				if (request.url.endsWith("/users/@me")) { enteredLookup(); return lookupResult; }
+				if (request.url.endsWith("/token/revoke")) return new Response(null, { status: 204 });
+				return new Response("unexpected", { status: 404 });
+			} } };
+		const first = await webRequest("/api/me/discord/link", "POST", sessionA, {}, discordEnv), firstAuth = new URL((await json<any>(first)).authorizationUrl), firstCookie = discordFlowSetCookie(first), firstFlow = firstCookie.match(/^rk_discord_flow_([^=]+)=/)![1];
+		const oldCallbackPromise = worker.fetch(new Request(`https://rustkore.test/auth/discord/callback?code=old&state=${encodeURIComponent(firstAuth.searchParams.get("state")!)}&iss=https%3A%2F%2Fdiscord.com`, { headers: { cookie: `${sessionA.cookie}; ${firstCookie}` } }), discordEnv as any);
+		await lookupStarted;
+		const second = await webRequest("/api/me/discord/link", "POST", sessionB, {}, discordEnv);
+		expect(second.status).toBe(409);
+		expect(await json<any>(second)).toMatchObject({ code: "discord_flow_in_progress" });
+		expect(second.headers.get("set-cookie")).toBeNull();
+		finishLookup(Response.json({ id: "444444444444444444", username: "obsolete-user", global_name: "Obsolete User", avatar: null }));
+		const oldCallback = await oldCallbackPromise;
+		expect(oldCallback.headers.get("location")).toContain("discord-link=linked");
+		expect(oldCallback.headers.get("set-cookie")).toContain("Max-Age=0");
+		expect(await db.prepare("SELECT stage FROM discord_link_flows WHERE flow_id=?").bind(firstFlow).first<any>()).toBeNull();
+		const otherSession = await json<any>(await webRequest("/api/me", "GET", { ...sessionB, cookie: `${sessionB.cookie}; ${firstCookie}` }, undefined, discordEnv));
+				expect(otherSession.discordLinkProcessing).toBeNull();
+		expect(otherSession.discordLinkBusy).toBe(false);
+		expect(otherSession.discordAccount).toMatchObject({ username: "obsolete-user" });
+		const ownerSession = { ...sessionA, cookie: `${sessionA.cookie}; ${firstCookie}` };
+		const ownerFlow = await json<any>(await webRequest("/api/me", "GET", ownerSession, undefined, discordEnv));
+		expect(ownerFlow.discordAccount).toMatchObject({ username: "obsolete-user" });
+		expect(await db.prepare("SELECT 1 FROM external_identities WHERE collaborator_id=?").bind(member.collaboratorId).first()).not.toBeNull();
+	});
+
+	it("disconnect from another session invalidates a pending callback before it can finish", async () => {
+		const member = await credential("Discord unlink race", "collaborator", "discord-unlink-race"), sessionA = await createWebSession(member.collaboratorId), sessionB = await createWebSession(member.collaboratorId);
+		let enteredLookup!: () => void, finishLookup!: (response: Response) => void;
+		const lookupStarted = new Promise<void>(resolve => { enteredLookup = resolve; }), lookupResult = new Promise<Response>(resolve => { finishLookup = resolve; });
+		const discordEnv = { ...runtimeEnv, DISCORD_OAUTH_CLIENT_ID: "client", DISCORD_OAUTH_CLIENT_SECRET: "secret", DISCORD_OAUTH_CALLBACK_URL: "https://rustkore.test/auth/discord/callback",
+			discord_api: { async fetch(request: Request) {
+				if (request.url.endsWith("/oauth2/token")) return Response.json({ access_token: "short-lived", token_type: "Bearer", scope: "identify" });
+				if (request.url.endsWith("/users/@me")) { enteredLookup(); return lookupResult; }
+				if (request.url.endsWith("/token/revoke")) return new Response(null, { status: 204 });
+				return new Response("unexpected", { status: 404 });
+			} } };
+		const started = await webRequest("/api/me/discord/link", "POST", sessionA, {}, discordEnv), auth = new URL((await json<any>(started)).authorizationUrl), flowCookie = started.headers.get("set-cookie")!.split(";")[0], flowId = flowCookie.match(/^rk_discord_flow_([^=]+)=/)![1];
+		const callbackPromise = worker.fetch(new Request(`https://rustkore.test/auth/discord/callback?code=unlink-race&state=${encodeURIComponent(auth.searchParams.get("state")!)}&iss=https%3A%2F%2Fdiscord.com`, { headers: { cookie: `${sessionA.cookie}; ${flowCookie}` } }), discordEnv as any);
+		await lookupStarted;
+		await db.prepare("INSERT INTO external_identities(collaborator_id,provider,external_user_id,username,display_name,linked_at,updated_at) VALUES (?,'discord','555555555555555555','existing-user','Existing User',unixepoch(),unixepoch())").bind(member.collaboratorId).run();
+		const disconnected = await webRequest("/api/me/discord/unlink", "POST", sessionB, { confirm: true }, discordEnv);
+		expect(disconnected.status).toBe(200);
+		finishLookup(Response.json({ id: "666666666666666666", username: "late-user", global_name: "Late User", avatar: null }));
+		expect((await callbackPromise).headers.get("location")).toContain("discord-link=failed");
+		expect(await db.prepare("SELECT stage FROM discord_link_flows WHERE flow_id=?").bind(flowId).first<any>()).toEqual({ stage: "cancelled" });
+		expect(await db.prepare("SELECT 1 FROM external_identities WHERE collaborator_id=? AND provider='discord'").bind(member.collaboratorId).first()).toBeNull();
+		expect(await db.prepare("SELECT action FROM account_identity_audit WHERE collaborator_id=? AND provider='discord' ORDER BY created_at DESC LIMIT 1").bind(member.collaboratorId).first<any>()).toEqual({ action: "unlinked" });
+	});
+
+	it("rejects in-flight Discord callbacks after logout or suspension", async () => {
+		const runInvalidation = async (label: string, invalidate: (memberId: string, session: { cookie: string; csrf: string }, env: any) => Promise<void>) => {
+			const member = await credential(label, "collaborator", label.toLowerCase().replaceAll(" ", "-")), session = await createWebSession(member.collaboratorId);
+			let enteredLookup!: () => void, finishLookup!: (response: Response) => void;
+			const lookupStarted = new Promise<void>(resolve => { enteredLookup = resolve; }), lookupResult = new Promise<Response>(resolve => { finishLookup = resolve; });
+			const discordEnv = { ...runtimeEnv, DISCORD_OAUTH_CLIENT_ID: "client", DISCORD_OAUTH_CLIENT_SECRET: "secret", DISCORD_OAUTH_CALLBACK_URL: "https://rustkore.test/auth/discord/callback",
+				discord_api: { async fetch(request: Request) {
+					if (request.url.endsWith("/oauth2/token")) return Response.json({ access_token: "short-lived", token_type: "Bearer", scope: "identify" });
+					if (request.url.endsWith("/users/@me")) { enteredLookup(); return lookupResult; }
+					if (request.url.endsWith("/token/revoke")) return new Response(null, { status: 204 });
+					return new Response("unexpected", { status: 404 });
+				} } };
+			const started = await webRequest("/api/me/discord/link", "POST", session, {}, discordEnv), auth = new URL((await json<any>(started)).authorizationUrl), flowCookie = discordFlowSetCookie(started), flowId = flowCookie.match(/^rk_discord_flow_([^=]+)=/)![1];
+			const callbackPromise = worker.fetch(new Request("https://rustkore.test/auth/discord/callback?code=interrupted&state=" + encodeURIComponent(auth.searchParams.get("state")!) + "&iss=https%3A%2F%2Fdiscord.com", { headers: { cookie: session.cookie + "; " + flowCookie } }), discordEnv as any);
+			await lookupStarted;
+			await invalidate(member.collaboratorId, session, discordEnv);
+			finishLookup(Response.json({ id: "888888888888888888", username: "late-profile", global_name: "Late Profile", avatar: null }));
+			expect((await callbackPromise).headers.get("location")).toContain("discord-link=failed");
+			expect(await db.prepare("SELECT stage FROM discord_link_flows WHERE flow_id=?").bind(flowId).first<any>()).toEqual({ stage: "cancelled" });
+			expect(await db.prepare("SELECT 1 FROM external_identities WHERE collaborator_id=? AND provider='discord'").bind(member.collaboratorId).first()).toBeNull();
+		};
+		await runInvalidation("Discord logout during exchange", async (_memberId, session, env) => {
+			const response = await webRequest("/api/logout", "POST", session, {}, env);
+			expect(response.status).toBe(200);
+		});
+		await runInvalidation("Discord suspension during exchange", async (memberId) => {
+			await db.prepare("UPDATE collaborators SET suspended_at=unixepoch() WHERE id=?").bind(memberId).run();
+		});
+		await db.prepare("UPDATE collaborators SET suspended_at=NULL WHERE github_login='discord-suspension-during-exchange'").run();
+	});
+
+	it("preserves disconnect as an explicit action after automatic Discord linking", async () => {
+		const member = await credential("Discord pending unlink", "collaborator", "discord-pending-unlink"), sessionA = await createWebSession(member.collaboratorId), sessionB = await createWebSession(member.collaboratorId);
+		await db.prepare("INSERT INTO external_identities(collaborator_id,provider,external_user_id,username,display_name,linked_at,updated_at) VALUES (?,'discord','999999999999999999','existing-user','Existing User',unixepoch(),unixepoch())").bind(member.collaboratorId).run();
+		const refused = await webRequest("/api/me/discord/link", "POST", sessionA, {}, { ...runtimeEnv, DISCORD_OAUTH_CLIENT_ID: "client", DISCORD_OAUTH_CLIENT_SECRET: "secret", DISCORD_OAUTH_CALLBACK_URL: "https://rustkore.test/auth/discord/callback" });
+		expect(refused.status).toBe(409);
+		expect(await json<any>(refused)).toMatchObject({ code: "discord_already_linked" });
+		const linked = await db.prepare("SELECT 1 FROM external_identities WHERE collaborator_id=? AND provider='discord'").bind(member.collaboratorId).first();
+		expect(linked).toBeTruthy();
+		const disconnected = await webRequest("/api/me/discord/unlink", "POST", sessionB, { confirm: true }, runtimeEnv);
+		expect(disconnected.status).toBe(200);
+		expect(await db.prepare("SELECT 1 FROM external_identities WHERE collaborator_id=? AND provider='discord'").bind(member.collaboratorId).first()).toBeNull();
+		expect((await db.prepare("SELECT action FROM account_identity_audit WHERE collaborator_id=? AND provider='discord' ORDER BY created_at").bind(member.collaboratorId).all<any>()).results.map((row: any) => row.action)).toEqual(["unlinked"]);
+	});
+
+	describe("privacy foundation", () => {
+		async function lifecycleFixture() {
+			const collaboratorId = crypto.randomUUID(), otherId = crypto.randomUUID();
+			const agentA = crypto.randomUUID(), agentB = crypto.randomUUID(), otherAgent = crypto.randomUUID();
+			const discordUserId = "1" + BigInt("0x" + crypto.randomUUID().replaceAll("-","")).toString().padStart(18,"0").slice(-18);
+			const ownCommitSha = (nextGithubId++).toString(16).padStart(40,"0"), otherCommitSha = (nextGithubId++).toString(16).padStart(40,"0"), mergeCommitSha = (nextGithubId++).toString(16).padStart(40,"0"), pullNumber = nextGithubId++;
+			const integrationTask = crypto.randomUUID(), reservationTask = crypto.randomUUID(), otherTask = crypto.randomUUID();
+			const ownSubmission = crypto.randomUUID(), otherSubmission = crypto.randomUUID();
+			const decisionId = `privacy-${crypto.randomUUID()}`, elementA = crypto.randomUUID(), elementB = crypto.randomUUID();
+			const credentialHash = "synthetic-token-hash-must-never-export-" + crypto.randomUUID(), sessionHash = "synthetic-session-hash-must-never-export-" + crypto.randomUUID(), csrfHash = "synthetic-csrf-hash-must-never-export-" + crypto.randomUUID();
+			await db.batch([
+				db.prepare("INSERT INTO collaborators(id,name,created_at,github_user_id,github_login,reviewer_enabled,suspended_at) VALUES(?,?,unixepoch(),?,?,1,unixepoch())").bind(collaboratorId,"Synthetic Privacy Maintainer",nextGithubId++,`privacy-${crypto.randomUUID()}`),
+				db.prepare("INSERT INTO collaborators(id,name,created_at,github_user_id,github_login) VALUES(?,?,unixepoch(),?,?)").bind(otherId,"Synthetic Third Person",nextGithubId++,`third-${crypto.randomUUID()}`),
+				db.prepare("INSERT INTO agents(id,collaborator_id,name,created_at) VALUES(?,?,?,unixepoch())").bind(agentA,collaboratorId,"synthetic-agent-one"),
+				db.prepare("INSERT INTO agents(id,collaborator_id,name,created_at) VALUES(?,?,?,unixepoch())").bind(agentB,collaboratorId,"synthetic-agent-two"),
+				db.prepare("INSERT INTO agents(id,collaborator_id,name,created_at) VALUES(?,?,?,unixepoch())").bind(otherAgent,otherId,"synthetic-third-agent"),
+				db.prepare("INSERT INTO tokens(id,token_hash,role,credential_scope,name,collaborator_id,agent_id,created_at) VALUES(?,?,'admin','admin','synthetic-credential',?,?,unixepoch())").bind(crypto.randomUUID(),credentialHash,collaboratorId,agentA),
+				db.prepare("INSERT INTO web_sessions(session_hash,csrf_hash,collaborator_id,expires_at,created_at) VALUES(?,?,?,unixepoch()+3600,unixepoch())").bind(sessionHash,csrfHash,collaboratorId),
+				db.prepare("INSERT INTO external_identities(collaborator_id,provider,external_user_id,username,display_name,avatar_hash,linked_at,updated_at) VALUES(?,'discord',?,'synthetic-discord','Synthetic Discord','synthetic-avatar',unixepoch(),unixepoch())").bind(collaboratorId,discordUserId),
+				db.prepare("INSERT INTO discord_link_flows(state_hash,flow_id,stage,collaborator_id,session_hash,origin,code_verifier,expires_at,created_at) VALUES(? ,?,'cancelled',?,?,? ,NULL,unixepoch()+600,unixepoch())").bind("synthetic-state-hash-" + crypto.randomUUID(),crypto.randomUUID().replaceAll("-",""),collaboratorId,sessionHash,"https://rustkore.test"),
+				db.prepare("INSERT INTO tasks(id,title,description,acceptance_criteria,priority,status,created_by,assignee_agent_id,lease_id,lease_until,lease_started_at,lease_max_until,created_at,updated_at,module) VALUES(?,'Synthetic integrated task','Task text with a synthetic contact marker','Synthetic criteria',50,'accepted',?,?,NULL,NULL,NULL,NULL,unixepoch(),unixepoch(),'Privacy fixture')").bind(integrationTask,collaboratorId,agentB),
+				db.prepare("INSERT INTO tasks(id,title,description,acceptance_criteria,priority,status,created_by,assignee_agent_id,lease_id,lease_until,lease_started_at,lease_max_until,created_at,updated_at,module) VALUES(?,'Synthetic active reservation','Synthetic task body','Synthetic criteria',50,'claimed',?,?,?,unixepoch()+3600,unixepoch(),unixepoch()+7200,unixepoch(),unixepoch(),'Privacy fixture')").bind(reservationTask,collaboratorId,agentA,"synthetic-lease"),
+				db.prepare("INSERT INTO tasks(id,title,description,acceptance_criteria,priority,status,created_by,created_at,updated_at,module) VALUES(?,'Synthetic third party task','Third party content','Criteria',50,'accepted',?,unixepoch(),unixepoch(),'Privacy fixture')").bind(otherTask,otherId),
+				db.prepare("INSERT INTO task_dependencies(task_id,depends_on_id) VALUES(?,?)").bind(integrationTask,otherTask),
+				db.prepare("INSERT INTO submissions(id,task_id,agent_id,commit_sha,pull_request_url,summary,status,created_at,submitted_github_user_id,submitted_github_login) VALUES(?,?,?,?,?,'Synthetic integrated work','accepted',unixepoch(),123456,'synthetic-login')").bind(ownSubmission,integrationTask,agentB,ownCommitSha,"https://github.com/RustKore/RustKore/pull/" + pullNumber),
+				db.prepare("INSERT INTO submissions(id,task_id,agent_id,commit_sha,pull_request_url,summary,status,created_at) VALUES(?,?,?,? ,NULL,'Synthetic third-party work','accepted',unixepoch())").bind(otherSubmission,otherTask,otherAgent,otherCommitSha),
+				db.prepare("INSERT INTO reviews(id,submission_id,reviewer_id,decision,comment,created_at) VALUES(?,?,?,'accepted','Synthetic private reviewer note',unixepoch())").bind(crypto.randomUUID(),ownSubmission,otherId),
+				db.prepare("INSERT INTO reviews(id,submission_id,reviewer_id,decision,comment,created_at) VALUES(?,?,?,'rejected','Synthetic authored review',unixepoch())").bind(crypto.randomUUID(),otherSubmission,collaboratorId),
+				db.prepare("INSERT INTO integrations(id,task_id,submission_id,submitted_commit_sha,merge_commit_sha,integrated_by,integrated_at) VALUES(?,?,?,?,?,?,unixepoch())").bind(crypto.randomUUID(),integrationTask,ownSubmission,ownCommitSha,mergeCommitSha,collaboratorId),
+				db.prepare("INSERT INTO activity(id,task_id,actor_id,action,details_json,created_at) VALUES(?,?,?,'task.updated',?,unixepoch())").bind(crypto.randomUUID(),integrationTask,otherId,JSON.stringify({reason:"Synthetic indirect activity",access_token:"synthetic-oauth-secret-marker"})),
+				db.prepare("INSERT INTO activity(id,task_id,actor_id,action,details_json,created_at) VALUES(?,NULL,?,'admin.synthetic',?,unixepoch())").bind(crypto.randomUUID(),collaboratorId,JSON.stringify({note:"Synthetic administrative status about subject",credential_hash:"synthetic-json-hash-marker"})),
+				db.prepare("INSERT INTO collaborator_recognitions(id,collaborator_id,code,rationale,awarded_by,awarded_at) VALUES(?,?,'builder','Synthetic recognition rationale',?,unixepoch())").bind(crypto.randomUUID(),collaboratorId,otherId),
+				db.prepare("INSERT INTO collaborator_recognitions(id,collaborator_id,code,rationale,awarded_by,awarded_at) VALUES(?,?,'reviewer','Synthetic third-party recognition',?,unixepoch())").bind(crypto.randomUUID(),otherId,collaboratorId),
+				db.prepare("INSERT INTO architecture_decisions(id,title,problem,status,visibility,revision,author_id,created_at,updated_at) VALUES(?,'Synthetic private decision','Synthetic architecture problem','draft','private',1,?,unixepoch(),unixepoch())").bind(decisionId,collaboratorId),
+				db.prepare("INSERT INTO architecture_comments(id,decision_id,author_id,body,created_at,visibility) VALUES(?,?,?,'Synthetic private author comment',unixepoch(),'private')").bind(crypto.randomUUID(),decisionId,collaboratorId),
+				db.prepare("INSERT INTO architecture_comments(id,decision_id,author_id,body,created_at,visibility) VALUES(?,?,?,'SYNTHETIC-THIRD-PARTY-PRIVATE-COMMENT',unixepoch(),'private')").bind(crypto.randomUUID(),decisionId,otherId),
+				db.prepare("INSERT INTO architecture_history(id,entity_type,entity_id,revision,actor_id,operation,snapshot_json,created_at,visibility) VALUES(?,'decision',?,1,?,'created',?,unixepoch(),'private')").bind(crypto.randomUUID(),decisionId,collaboratorId,JSON.stringify({author:"synthetic-login",access_token:"synthetic-snapshot-secret-marker"})),
+				db.prepare("INSERT INTO architecture_elements(id,name,kind,description,created_by,updated_by,created_at,updated_at) VALUES(?,?,'component','Synthetic element description',?,?,unixepoch(),unixepoch())").bind(elementA,"Synthetic component A",collaboratorId,collaboratorId),
+				db.prepare("INSERT INTO architecture_elements(id,name,kind,description,created_by,updated_by,created_at,updated_at) VALUES(?,?,'component','Synthetic second element',?,?,unixepoch(),unixepoch())").bind(elementB,"Synthetic component B",otherId,otherId),
+				db.prepare("INSERT INTO architecture_relationships(id,source_id,target_id,kind,purpose,meaning,created_by,created_at) VALUES(?,?,?,'dependency','Synthetic relationship purpose','Synthetic relationship meaning',?,unixepoch())").bind(crypto.randomUUID(),elementA,elementB,collaboratorId),
+				db.prepare("INSERT INTO architecture_work_links(id,element_id,task_id,link_kind,created_by,created_at) VALUES(?,?,?,'tracks',?,unixepoch())").bind(crypto.randomUUID(),elementA,integrationTask,collaboratorId),
+			]);
+			const feature = await db.prepare("SELECT id FROM roadmap_features ORDER BY id LIMIT 1").first<any>();
+			await db.batch([
+				db.prepare("INSERT INTO roadmap_feature_status(feature_id,scenario,state,updated_by,updated_at,change_reason) VALUES(?,'actual','testing',?,unixepoch(),'Synthetic roadmap change') ON CONFLICT(feature_id,scenario) DO UPDATE SET state='testing',updated_by=excluded.updated_by,updated_at=excluded.updated_at,change_reason=excluded.change_reason").bind(feature.id,collaboratorId),
+				db.prepare("INSERT INTO roadmap_feature_evidence(id,feature_id,scenario,url,label,description,created_by,created_at) VALUES(?,?,'actual','https://github.com/RustKore/RustKore/pull/987654','Synthetic evidence','Synthetic evidence description',?,unixepoch())").bind(crypto.randomUUID(),feature.id,collaboratorId),
+				db.prepare("INSERT INTO roadmap_change_history(id,feature_id,actor_id,action,details_json,created_at) VALUES(?,?,?,'synthetic.change',?,unixepoch())").bind(crypto.randomUUID(),feature.id,collaboratorId,JSON.stringify({summary:"Synthetic roadmap snapshot"})),
+				db.prepare("UPDATE release_acceptance_criteria SET updated_by=?,updated_at=unixepoch(),change_reason='Synthetic release change' WHERE id='prototype.acceptance.001'").bind(collaboratorId),
+				db.prepare("INSERT INTO release_acceptance_history(id,criterion_id,actor_id,action,previous_json,current_json,reason,created_at) VALUES(?,'prototype.acceptance.001',?,'synthetic.change','{}','{}','Synthetic release history',unixepoch())").bind(crypto.randomUUID(),collaboratorId),
+			]);
+			return { collaboratorId, otherId, integrationTask, ownSubmission, decisionId, credentialHash, sessionHash, csrfHash, discordUserId };
+		}
+
+		it("inventories direct and indirect synthetic records without mutations or secret fields", async () => {
+			const fixture = await lifecycleFixture();
+			const before = await db.prepare("SELECT (SELECT COUNT(*) FROM activity) AS activity,(SELECT COUNT(*) FROM tokens) AS tokens,(SELECT COUNT(*) FROM web_sessions) AS sessions,(SELECT COUNT(*) FROM external_identities) AS identities").first<any>();
+			const report = await buildPrivacyInventory(db, fixture.collaboratorId, { mode: "inventory" });
+			const after = await db.prepare("SELECT (SELECT COUNT(*) FROM activity) AS activity,(SELECT COUNT(*) FROM tokens) AS tokens,(SELECT COUNT(*) FROM web_sessions) AS sessions,(SELECT COUNT(*) FROM external_identities) AS identities").first<any>();
+			const category = (name: string) => report.categories.find((item: any) => item.category === name);
+			expect(validatePrivacyCoverage().valid).toBe(true);
+			expect(report.coverage.queryCount).toBe(report.coverage.requiredCategories.length);
+			expect(report.coverage.recordsReturned).toBeGreaterThan(10);
+			expect(report.coverage.inventoryComplete).toBe(true);
+			expect(report.coverage.pageComplete).toBe(true);
+			expect(report.coverage.serializedBytes).toBe(new TextEncoder().encode(JSON.stringify(report)).byteLength);
+			expect(category("agents").records).toHaveLength(2);
+			expect(category("external-identities").records[0].externalUserId).toBe(fixture.discordUserId);
+			expect(category("reservations").records.some((row: any) => row.active === 1)).toBe(true);
+			expect(category("activity-authored").records.some((row: any) => row.relationship === "indirect")).toBe(true);
+			expect(category("reviews-on-submissions").records[0].thirdPartyCommentWithheld).toBe(1);
+			expect(category("architecture-comments-authored").records.some((row: any) => row.visibility === "private" && row.body === "Synthetic private author comment")).toBe(true);
+			expect(category("profile").records[0].suspendedAt).toBeTruthy();
+			expect(JSON.stringify(report)).not.toContain("SYNTHETIC-THIRD-PARTY-PRIVATE-COMMENT");
+			expect(JSON.stringify(report)).not.toContain(fixture.credentialHash);
+			expect(JSON.stringify(report)).not.toContain(fixture.sessionHash);
+			expect(JSON.stringify(report)).not.toContain(fixture.csrfHash);
+			expect(before).toEqual(after);
+		});
+
+		it("uses complete primary-key selectors for roadmap union records", async () => {
+			const fixture = await lifecycleFixture();
+			const feature = await db.prepare("SELECT id FROM roadmap_features ORDER BY id LIMIT 1").first<any>();
+			await db.batch([
+				db.prepare("INSERT INTO roadmap_feature_status(feature_id,scenario,state,updated_by,updated_at) VALUES(?,'demo','testing',?,unixepoch())").bind(feature.id, fixture.collaboratorId),
+				db.prepare("INSERT INTO roadmap_catalog_imports(catalog_hash,catalog_version,source_revision,feature_count,imported_by,imported_at) VALUES(?, '1.0.0', 'same-source-revision', 1, ?, unixepoch())").bind("a".repeat(64), fixture.collaboratorId),
+				db.prepare("INSERT INTO roadmap_catalog_imports(catalog_hash,catalog_version,source_revision,feature_count,imported_by,imported_at) VALUES(?, '1.0.1', 'same-source-revision', 1, ?, unixepoch()+1)").bind("b".repeat(64), fixture.collaboratorId),
+			]);
+			const plan = await buildPrivacyInventory(db, fixture.collaboratorId, { mode: "plan" });
+			const statuses = plan.operations.filter((item: any) => item.category === "roadmap-authorship" && item.selector.value.startsWith("status:"));
+			const imports = plan.operations.filter((item: any) => item.category === "roadmap-linked-records" && item.selector.value.startsWith("catalog-import:"));
+			expect(statuses.map((item: any) => item.selector.value)).toContain(`status:${feature.id}:actual`);
+			expect(statuses.map((item: any) => item.selector.value)).toContain(`status:${feature.id}:demo`);
+			expect(new Set(imports.map((item: any) => item.selector.value)).size).toBe(2);
+			expect(imports.map((item: any) => item.selector.value)).toEqual(expect.arrayContaining([`catalog-import:${"a".repeat(64)}`, `catalog-import:${"b".repeat(64)}`]));
+		});
+
+		it("sanitizes the initial profile and preserves only reviewed export identity fields", async () => {
+			const fixture = await lifecycleFixture();
+			const secret = "SYNTHETIC-PROFILE-URL-SECRET-" + crypto.randomUUID();
+			await db.prepare("UPDATE collaborators SET name=?,avatar_url=? WHERE id=?")
+				.bind("🚀".repeat(5000),`https://avatar.example/image.png?access_token=${secret}`,fixture.collaboratorId).run();
+			const inventory = await buildPrivacyInventory(db,fixture.collaboratorId,{mode:"inventory",category:"profile"});
+			const profile = inventory.categories[0];
+			const record = profile.records[0];
+			expect(JSON.stringify(inventory)).not.toContain(secret);
+			expect(record.name).toBe("🚀".repeat(4096));
+			expect(record.truncatedFields).toContain("name");
+			expect(record.avatarUrl).toContain("[REDACTED]");
+			expect(record.sanitizedFields).toContain("avatarUrl");
+			expect(record.manualReviewRequired).toBe(true);
+			expect(profile.contentComplete).toBe(false);
+			expect(inventory.coverage.pageComplete).toBe(true);
+			expect(inventory.coverage.inventoryComplete).toBe(false);
+			const candidate = await buildPrivacyInventory(db,fixture.collaboratorId,{mode:"export",category:"profile"});
+			const exportedProfile = candidate.categories[0].records[0];
+			expect(candidate.subject.githubLogin).toBeTruthy();
+			expect(exportedProfile.fields.name).toBe("🚀".repeat(4096));
+			expect(exportedProfile.fields.avatarUrl).toBeUndefined();
+			expect(exportedProfile.withheldFields).toContain("avatarUrl");
+			expect(exportedProfile.sanitizedFields).toContain("avatarUrl");
+			expect(Object.keys(exportedProfile.fields).every((key: string) => ["name","githubUserId","githubLogin","reviewerEnabled","suspendedAt","operationallyClosedAt","createdAt"].includes(key))).toBe(true);
+			expect(exportedProfile.reviewState).toBe("pending-review");
+			expect(candidate.readyForDelivery).toBe(false);
+			expect(candidate.coverage.inventoryComplete).toBe(false);
+			expect(candidate.coverage.contentComplete).toBe(false);
+			expect(candidate.categories[0].categoryComplete).toBe(true);
+		});
+
+		it("uses an independent category and table-relation coverage contract", () => {
+			const complete = validatePrivacyCoverage();
+			expect(complete.valid).toBe(true);
+			expect(complete.requiredRelations).toContain("architecture_alternatives→architecture-supporting-records");
+			expect(complete.requiredRelations).toContain("architecture_changes→architecture-supporting-records");
+			expect(complete.requiredRelations).toContain("architecture_evidence→architecture-elements-and-links");
+			expect(complete.requiredRelations).toContain("roadmap_feature_tasks→roadmap-linked-records");
+			expect(complete.excludedSources.some((source: any) => source.table === "oauth_states" && source.reason)).toBe(true);
+			const missingCategory = validatePrivacyCoverage({ categories: complete.implementedCategories.filter((category: string) => category !== "architecture-supporting-records"), relations: complete.implementedRelations });
+			const missingRelation = validatePrivacyCoverage({ categories: complete.implementedCategories, relations: complete.implementedRelations.filter((relation: string) => relation !== "architecture_evidence→architecture-elements-and-links") });
+			expect(missingCategory.valid).toBe(false);
+			expect(missingCategory.missingCategories).toContain("architecture-supporting-records");
+			expect(missingRelation.valid).toBe(false);
+			expect(missingRelation.missingRelations).toContain("architecture_evidence→architecture-elements-and-links");
+		});
+
+		it("explains all bounded privacy queries against the migrated local D1 schema", async () => {
+			const plans = await inspectPrivacyQueryPlans(db);
+			expect(plans).toHaveLength(validatePrivacyCoverage().requiredCategories.length);
+			expect(plans.every((item: any) => item.plan.length > 0)).toBe(true);
+		});
+
+		it("exports a versioned privacy-specific JSON and scrubs secrets from JSON snapshots", async () => {
+			const fixture = await lifecycleFixture();
+			const exported = await buildPrivacyInventory(db, fixture.collaboratorId, { mode: "export" });
+			const serialized = JSON.stringify(exported);
+			expect(exported.schemaVersion).toBe("rustkore.privacy-export-candidate.v1");
+			expect(exported.subject.collaboratorId).toBe(fixture.collaboratorId);
+			expect(exported.readyForDelivery).toBe(false);
+			expect(exported.reviewStatus).toBe("pending-human-review");
+			expect(exported.coverage.serializedBytes).toBe(new TextEncoder().encode(serialized).byteLength);
+			expect(exported.humanReviewRequired).toBeUndefined();
+			expect(exported.categories.some((category: any) => category.category === "integrations" && category.records.length === 1)).toBe(true);
+			expect(serialized).not.toContain("synthetic-oauth-secret-marker");
+			expect(serialized).not.toContain("synthetic-json-hash-marker");
+			expect(serialized).not.toContain("synthetic-snapshot-secret-marker");
+			expect(serialized).not.toContain("SYNTHETIC-THIRD-PARTY-PRIVATE-COMMENT");
+			expect(serialized).not.toContain(fixture.credentialHash);
+			expect(exported.categories.find((category: any) => category.category === "architecture-comments-authored").records[0].reviewState).toBe("pending-review");
+		});
+
+		it("omits malformed synthetic JSON without leaking secrets", async () => {
+			const fixture = await lifecycleFixture();
+			const marker = "SYNTHETIC-FAIL-OPEN-SECRET-" + crypto.randomUUID();
+			await db.prepare("UPDATE activity SET details_json=? WHERE actor_id=?").bind(`{"access_token":"${marker}","nested":{"password":"${marker}`,fixture.collaboratorId).run();
+			const inventory = await buildPrivacyInventory(db, fixture.collaboratorId, { mode: "inventory" });
+			const exported = await buildPrivacyInventory(db, fixture.collaboratorId, { mode: "export" });
+			expect(JSON.stringify(inventory)).not.toContain(marker);
+			expect(JSON.stringify(exported)).not.toContain(marker);
+			expect(inventory.categories.find((item: any) => item.category === "activity-authored").records[0].omittedFields.some((field: string) => field.startsWith("detailsJson"))).toBe(true);
+		});
+
+		it("sanitizes valid, nested, serialized, invalid, truncated, deep and URL-secret JSON fail-closed", async () => {
+			const fixture = await lifecycleFixture(), secret = "SYNTHETIC-JSON-SECRET-" + crypto.randomUUID();
+			const nested = JSON.stringify({ safe: "ok", nested: { api_token: secret } });
+			const serialized = JSON.stringify(JSON.stringify({ nested: { refresh_secret: secret }, safe: "serialized" }));
+			const deep = { level: 0 } as any; let cursor=deep;
+			for(let level=1;level<16;level++){cursor.next={level};cursor=cursor.next;}
+			cursor.password=secret;
+			await db.batch([
+				db.prepare("UPDATE activity SET details_json=? WHERE actor_id=?").bind(nested,fixture.collaboratorId),
+				db.prepare("INSERT INTO activity(id,task_id,actor_id,action,details_json,created_at) VALUES(?,NULL,?,'synthetic.serialized',?,unixepoch()+1)").bind(crypto.randomUUID(),fixture.collaboratorId,serialized),
+				db.prepare("INSERT INTO activity(id,task_id,actor_id,action,details_json,created_at) VALUES(?,NULL,?,'synthetic.deep',?,unixepoch()+2)").bind(crypto.randomUUID(),fixture.collaboratorId,JSON.stringify(deep)),
+				db.prepare("INSERT INTO activity(id,task_id,actor_id,action,details_json,created_at) VALUES(?,NULL,?,'synthetic.url',?,unixepoch()+3)").bind(crypto.randomUUID(),fixture.collaboratorId,JSON.stringify({url:`https://example.test/?access_token=${secret}`})),
+				db.prepare("UPDATE tasks SET title=? WHERE id=?").bind("🚀".repeat(5000),fixture.integrationTask),
+			]);
+			const inventory=await buildPrivacyInventory(db,fixture.collaboratorId,{mode:"inventory"});
+			const serializedInventory=JSON.stringify(inventory);
+			expect(serializedInventory).not.toContain(secret);
+			const activity=inventory.categories.find((item:any)=>item.category==="activity-authored");
+			expect(activity.records.some((row:any)=>row.detailsJson?.nested===undefined&&row.omittedFields?.length)).toBe(true);
+			expect(activity.records.some((row:any)=>JSON.stringify(row.detailsJson).includes("[REDACTED]"))).toBe(true);
+			const title=inventory.categories.find((item:any)=>item.category==="tasks").records.find((row:any)=>row.recordId===fixture.integrationTask).title;
+			expect(new TextEncoder().encode(title).byteLength).toBeLessThanOrEqual(16_384);
+			expect(inventory.categories.find((item:any)=>item.category==="tasks").records.find((row:any)=>row.recordId===fixture.integrationTask).truncatedFields).toContain("title");
+		});
+
+		it("builds a diagnostic-only treatment plan and signals bounded categories", async () => {
+			const fixture = await lifecycleFixture();
+			await db.batch([0,1,2].map((index) => db.prepare("INSERT INTO activity(id,task_id,actor_id,action,details_json,created_at) VALUES(?,NULL,?,'synthetic.bounded',?,unixepoch()+?)").bind(crypto.randomUUID(),fixture.collaboratorId,JSON.stringify({note:"synthetic row " + index}),index)));
+			const plan = await buildPrivacyInventory(db, fixture.collaboratorId, { mode: "plan", limitPerCategory: 1 });
+			const activity = plan.operations.filter((operation: any) => operation.category === "activity-authored");
+			const architecture = plan.operations.filter((operation: any) => operation.category === "architecture-elements-and-links");
+			const inventory = await buildPrivacyInventory(db, fixture.collaboratorId, { mode: "inventory", limitPerCategory: 1 });
+			expect(plan.diagnosticOnly).toBe(true);
+			expect(plan.applyAvailable).toBe(false);
+			expect(architecture.some((operation: any) => operation.selector.key === "recordType+recordId")).toBe(true);
+			expect(plan.coverage.serializedBytes).toBe(new TextEncoder().encode(JSON.stringify(plan)).byteLength);
+			expect(plan.operations.every((operation: any) => !("apply" in operation))).toBe(true);
+			expect(activity).toHaveLength(1);
+			expect(inventory.categories.find((item: any) => item.category === "activity-authored").hasMore).toBe(true);
+			expect(inventory.coverage.recordsReturned).toBeLessThanOrEqual(inventory.coverage.requiredCategories.length + (inventory.coverage.requiredCategories.length * 1));
+		});
+
+		it("reconciles a restored synthetic record using evidence held outside D1", async () => {
+			const fixture = await lifecycleFixture();
+			const snapshot = await db.prepare("SELECT collaborator_id AS collaboratorId,provider,external_user_id AS externalUserId,username,display_name AS displayName,avatar_hash AS avatarHash,linked_at AS linkedAt,updated_at AS updatedAt FROM external_identities WHERE collaborator_id=? AND provider='discord'").bind(fixture.collaboratorId).first<any>();
+			const externalEvidence = { caseId: "synthetic-restore-case", subjectReference: "synthetic-keyed-reference", afterSnapshot: true };
+			expect(snapshot).toBeTruthy();
+			await db.prepare("DELETE FROM external_identities WHERE collaborator_id=? AND provider='discord'").bind(fixture.collaboratorId).run();
+			await db.prepare("INSERT INTO external_identities(collaborator_id,provider,external_user_id,username,display_name,avatar_hash,linked_at,updated_at) VALUES(?,'discord',?,?,?,?,?,?)")
+				.bind(snapshot.collaboratorId,snapshot.externalUserId,snapshot.username,snapshot.displayName,snapshot.avatarHash,snapshot.linkedAt,snapshot.updatedAt).run();
+			const inventory = await buildPrivacyInventory(db, fixture.collaboratorId, { mode: "inventory" });
+			const plan = await buildPrivacyInventory(db, fixture.collaboratorId, { mode: "plan" });
+			expect(externalEvidence.afterSnapshot).toBe(true);
+			expect(inventory.categories.find((item: any) => item.category === "external-identities").records).toHaveLength(1);
+			expect(plan.operations.some((operation: any) => operation.category === "external-identities" && operation.treatment === "DELETE CANDIDATE")).toBe(true);
+		});
+
+		it("bounds large record sets and flags oversized text fields", async () => {
+			const fixture = await lifecycleFixture();
+			await db.prepare(`WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<105)
+				INSERT INTO activity(id,task_id,actor_id,action,details_json,created_at)
+				SELECT lower(hex(randomblob(16))),NULL,?,'synthetic.large-volume','{"note":"synthetic"}',unixepoch()+n FROM seq`).bind(fixture.collaboratorId).run();
+			await db.prepare("UPDATE tasks SET description=? WHERE id=?").bind("synthetic-long-text-".repeat(900),fixture.integrationTask).run();
+			const report = await buildPrivacyInventory(db, fixture.collaboratorId, { mode: "inventory", limitPerCategory: 25 });
+			const activity = report.categories.find((item: any) => item.category === "activity-authored");
+			const task = report.categories.find((item: any) => item.category === "tasks").records.find((row: any) => row.recordId === fixture.integrationTask);
+			expect(activity.records).toHaveLength(25);
+			expect(activity.hasMore).toBe(true);
+			expect(activity.nextOffset).toBe(25);
+			expect(activity.pageComplete).toBe(true);
+			expect(activity.categoryComplete).toBe(false);
+			expect(report.coverage.pageComplete).toBe(true);
+			expect(report.coverage.inventoryComplete).toBe(false);
+			expect(task.truncatedFields).toContain("description");
+			expect(task.description.length).toBeLessThanOrEqual(4096);
+			expect(new TextEncoder().encode(task.description).byteLength).toBeLessThanOrEqual(16384);
+			expect(task.manualReviewRequired).toBe(true);
+			const seen=new Set(activity.records.map((row:any)=>row.recordId)); let pageOffset=25, nextHasMore=true, finalCategory=activity;
+			while(nextHasMore&&pageOffset<200){
+				const next=await buildPrivacyInventory(db,fixture.collaboratorId,{mode:"inventory",category:"activity-authored",offsetPerCategory:pageOffset,limitPerCategory:25});
+				const nextCategory=next.categories.find((item:any)=>item.category==="activity-authored");
+				finalCategory=nextCategory;
+				for(const row of nextCategory.records)seen.add(row.recordId);
+				nextHasMore=nextCategory.hasMore; pageOffset=nextCategory.nextOffset??pageOffset+25;
+			}
+			expect(nextHasMore).toBe(false);
+			expect(seen.size).toBeGreaterThan(100);
+			expect(finalCategory.pageComplete).toBe(true);
+			expect(finalCategory.categoryComplete).toBe(false);
+		});
+	});
+
+});
+
+describe("P3.2 local privacy treatment", () => {
+	async function closedFixture(label:string) {
+		const target=await credential(label,"collaborator",`${label.toLowerCase().replaceAll(" ","-")}-agent`);
+		const closedAt=1_900_000_000;
+		await db.batch([
+			db.prepare("UPDATE collaborators SET operationally_closed_at=? WHERE id=?").bind(closedAt,target.collaboratorId),
+			db.prepare("UPDATE tokens SET revoked_at=unixepoch() WHERE collaborator_id=?").bind(target.collaboratorId),
+		]);
+		await insertActivity(target.collaboratorId,"collaborator.operationally_closed",{collaboratorId:target.collaboratorId});
+		return {...target,closedAt};
+	}
+
+	it("blocks treatment of an administratively suspended account so re-registration cannot bypass suspension", async () => {
+		const target=await credential("Synthetic suspended treatment subject","collaborator","suspended-treatment-agent");
+		await db.batch([
+			db.prepare("UPDATE collaborators SET suspended_at=unixepoch(),operationally_closed_at=unixepoch() WHERE id=?").bind(target.collaboratorId),
+			db.prepare("UPDATE tokens SET revoked_at=unixepoch() WHERE collaborator_id=?").bind(target.collaboratorId),
+		]);
+		await insertActivity(target.collaboratorId,"collaborator.operationally_closed",{collaboratorId:target.collaboratorId});
+		const plan=await buildPrivacyTreatmentPlan(db,target.collaboratorId);
+		expect(plan.readyForApproval).toBe(false);
+		expect(plan.blockedReasons).toContain("administrative-suspension-review");
+	});
+
+	it("fails closed when a privacy snapshot exceeds its byte budget", async () => {
+		const target=await closedFixture("Oversized snapshot subject");
+		const oversizedDb=new Proxy(db,{get(targetDb,property){
+			if(property==="prepare")return (sql:string)=>{
+				if(sql.includes("CASE WHEN length(CAST(snapshot AS BLOB))")&&sql.includes("FROM web_sessions WHERE collaborator_id=?"))return {bind(){return this;},first:async()=>({snapshot:null})};
+				const value=Reflect.get(targetDb,property);return value.bind(targetDb)(sql);
+			};
+			const value=Reflect.get(targetDb,property);return typeof value==="function"?value.bind(targetDb):value;
+		}}) as D1Database;
+		await expect(buildPrivacyTreatmentPlan(oversizedDb,target.collaboratorId)).rejects.toThrow(/supported snapshot limit; no treatment changes were made/);
+		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM tokens WHERE collaborator_id=?").bind(target.collaboratorId).first<any>()).count)).toBeGreaterThan(0);
+		const oversizedCategoryDb=new Proxy(db,{get(targetDb,property){if(property==="prepare")return (sql:string)=>{if(sql.includes("CASE WHEN length(CAST(snapshot AS BLOB))")&&sql.includes("FROM web_sessions WHERE collaborator_id=?"))return {bind(){return this;},first:async()=>({snapshot:JSON.stringify(Array.from({length:2001},()=>["s",null,1,1]))})};const value=Reflect.get(targetDb,property);return value.bind(targetDb)(sql);};const value=Reflect.get(targetDb,property);return typeof value==="function"?value.bind(targetDb):value;}}) as D1Database;
+		await expect(buildPrivacyTreatmentPlan(oversizedCategoryDb,target.collaboratorId)).rejects.toThrow(/supported record limit; no treatment changes were made/);
+	});
+
+	it("uses a subject-scoped activity index for the closure-cycle lookup", async () => {
+		const target=await closedFixture("Indexed closure cycle subject");
+		const queryPlan=await db.prepare(`EXPLAIN QUERY PLAN SELECT json_array(action,id) AS snapshot FROM activity
+			WHERE action IN ('collaborator.operationally_closed','collaborator.operationally_reopened')
+			AND json_extract(details_json,'$.collaboratorId')=? ORDER BY rowid DESC LIMIT 1`).bind(target.collaboratorId).all<any>();
+		const detail=queryPlan.results.map((row:any)=>String(row.detail)).join(" ");
+		expect(detail).toContain("activity_public_page");
+		expect(detail).toContain("SEARCH activity");
+		expect(detail).not.toMatch(/SCAN activity\b/i);
+	});
+
+	it("rejects an admin whose web session is revoked at the D1 write boundary", async () => {
+		const target=await closedFixture("Admin guard race subject"),sessionHash=`synthetic-session-${crypto.randomUUID()}`;
+		await db.prepare("INSERT INTO web_sessions(session_hash,csrf_hash,collaborator_id,expires_at,created_at) VALUES(?,?,?,unixepoch()+3600,unixepoch())").bind(sessionHash,`csrf-${crypto.randomUUID()}`,target.collaboratorId).run();
+		const plan=await buildPrivacyTreatmentPlan(db,target.collaboratorId);
+		const guardRaceDb=new Proxy(db,{get(targetDb,property){if(property==="batch")return async(statements:any[])=>{await targetDb.prepare("DELETE FROM web_sessions WHERE session_hash=?").bind(sessionHash).run();return targetDb.batch(statements);};const value=Reflect.get(targetDb,property);return typeof value==="function"?value.bind(targetDb):value;}}) as D1Database;
+		await expect(applyPrivacyTreatment(guardRaceDb,target.collaboratorId,{approved:true,approvedPlanFingerprint:plan.planFingerprint},{sql:"EXISTS(SELECT 1 FROM web_sessions WHERE session_hash=?)",bindings:[sessionHash]})).rejects.toThrow(/batch failed/);
+		expect((await db.prepare("SELECT name FROM collaborators WHERE id=?").bind(target.collaboratorId).first<any>()).name).not.toBe("Former contributor");
+	});
+
+	it("serves restricted synthetic inventory/export and applies only after an admin confirms the current plan", async () => {
+		const target=await credential("Synthetic admin workflow subject","collaborator","admin-workflow-agent");
+		const adminId=(await db.prepare("SELECT id FROM collaborators WHERE github_user_id=99999").first<any>()).id,adminSession=await createWebSession(adminId),base=`/api/admin/collaborators/${target.collaboratorId}/privacy`;
+		const inventory=await webRequest(`${base}/inventory`,"GET",adminSession),inventoryBody=await json<any>(inventory);
+		expect(inventory.status).toBe(200);expect(inventory.headers.get("cache-control")).toBe("no-store");
+		expect(inventoryBody.categories.some((category:any)=>category.category==="profile")).toBe(true);
+		const exportResponse=await webRequest(`${base}/export`,"GET",adminSession),exportBody=await json<any>(exportResponse);
+		expect(exportBody.readyForDelivery).toBe(false);expect(JSON.stringify(exportBody)).not.toContain(target.token);
+		const closure=await webRequest(`/api/admin/collaborators/${target.collaboratorId}/operational-closure`,"POST",adminSession,{reason:"Privacy request CASE-12345"});expect(closure.status).toBe(200);
+		const plan=await json<any>(await webRequest(`${base}/plan`,"GET",adminSession));
+		expect(plan.treatmentExecutionEnabled).toBe(false);
+		const approval={approved:true,approvedPlanFingerprint:plan.planFingerprint,caseReference:"CASE-12345"};
+		const disabled=await webRequest(`${base}/apply`,"POST",adminSession,approval);
+		expect(disabled.status).toBe(503);
+		expect(await json<any>(disabled)).toMatchObject({error:"Irreversible privacy treatment is disabled in this environment"});
+		expect((await db.prepare("SELECT name,github_user_id AS githubUserId FROM collaborators WHERE id=?").bind(target.collaboratorId).first<any>())).toMatchObject({name:"Synthetic admin workflow subject",githubUserId:target.githubUserId});
+		const enabledEnv={...runtimeEnv,PRIVACY_TREATMENT_ENABLED:"true"};
+		const enabledPlan=await json<any>(await webRequest(`${base}/plan`,"GET",adminSession,undefined,enabledEnv));
+		expect(enabledPlan.treatmentExecutionEnabled).toBe(true);
+		const applied=await webRequest(`${base}/apply`,"POST",adminSession,approval,enabledEnv);
+		expect(applied.status).toBe(200);expect(await json<any>(applied)).toMatchObject({applied:true,verified:true});
+		expect(await json<any>(await webRequest(`${base}/verify`,"GET",adminSession,undefined,enabledEnv))).toMatchObject({valid:true});
+	});
+
+	it("withholds database diagnostics from privacy endpoint errors", async () => {
+		const target=await credential("Synthetic database error subject","collaborator","database-error-agent");
+		const adminId=(await db.prepare("SELECT id FROM collaborators WHERE github_user_id=99999").first<any>()).id,adminSession=await createWebSession(adminId);
+		const marker="SQL_PARAM_SECRET_snapshot-personal-data_hash-secret";
+		const failingDb=new Proxy(db,{get(targetDb,property){if(property==="prepare")return (sql:string)=>{if(sql.includes("github_user_id AS githubUserId")&&sql.includes("FROM collaborators WHERE id=?"))throw new Error(`D1_ERROR ${marker} SQL: ${sql}`);const value=targetDb.prepare(sql);return value;};const value=Reflect.get(targetDb,property);return typeof value==="function"?value.bind(targetDb):value;}}) as D1Database;
+		const response=await webRequest(`/api/admin/collaborators/${target.collaboratorId}/privacy/plan`,"GET",adminSession,undefined,{...runtimeEnv,rustkore_db:failingDb});
+		const body=await response.text();
+		expect(response.status).toBe(500);
+		expect(body).toContain("Privacy operation could not be completed");
+		expect(body).not.toContain(marker);
+		expect(body).not.toContain("SELECT");
+	});
+
+	it("simulates isolated restore to the pre-treatment snapshot and reapplies the synthetic suppression", async () => {
+		const target=await closedFixture("Synthetic restore reconciliation subject"),discordId=`9${String(Date.now()).slice(-13)}${String(Math.floor(Math.random()*1000)).padStart(3,"0")}`;
+		await db.prepare("INSERT INTO external_identities(collaborator_id,provider,external_user_id,username,display_name,avatar_hash,linked_at,updated_at) VALUES(?,'discord',?,'synthetic-restore-user','Synthetic restore profile',NULL,unixepoch(),unixepoch())").bind(target.collaboratorId,discordId).run();
+		const before=(await db.prepare("SELECT name,github_user_id AS githubUserId,github_login AS githubLogin,avatar_url AS avatarUrl,reviewer_enabled AS reviewerEnabled,suspended_at AS suspendedAt,operationally_closed_at AS closedAt FROM collaborators WHERE id=?").bind(target.collaboratorId).first<any>());
+		const firstPlan=await buildPrivacyTreatmentPlan(db,target.collaboratorId);await applyPrivacyTreatment(db,target.collaboratorId,{approved:true,approvedPlanFingerprint:firstPlan.planFingerprint});
+		expect((await verifyPrivacyTreatment(db,target.collaboratorId)).valid).toBe(true);
+		// Restore only synthetic subject rows from the isolated pre-treatment fixture; never touch a real or shared database.
+		await db.batch([
+			db.prepare("UPDATE collaborators SET name=?,github_user_id=?,github_login=?,avatar_url=?,reviewer_enabled=?,suspended_at=?,operationally_closed_at=? WHERE id=?").bind(before.name,before.githubUserId,before.githubLogin,before.avatarUrl,before.reviewerEnabled,before.suspendedAt,before.closedAt,target.collaboratorId),
+			db.prepare("UPDATE agents SET name=? WHERE id=?").bind("synthetic-restore-reconciliation-agent",target.agentId),
+			db.prepare("INSERT INTO external_identities(collaborator_id,provider,external_user_id,username,display_name,avatar_hash,linked_at,updated_at) VALUES(?,'discord',?,'synthetic-restore-user','Synthetic restore profile',NULL,unixepoch(),unixepoch())").bind(target.collaboratorId,discordId),
+		]);
+		const restoredPlan=await buildPrivacyTreatmentPlan(db,target.collaboratorId);
+		expect(restoredPlan.readyForApproval).toBe(true);expect(restoredPlan.planFingerprint).not.toBe(firstPlan.planFingerprint);
+		await applyPrivacyTreatment(db,target.collaboratorId,{approved:true,approvedPlanFingerprint:restoredPlan.planFingerprint});
+		expect((await verifyPrivacyTreatment(db,target.collaboratorId)).valid).toBe(true);
+	});
+
+	it("reproduces approval reuse when affected rows change without changing category counts", async () => {
+		const target=await closedFixture("Equal count change subject");
+		const approved=await buildPrivacyTreatmentPlan(db,target.collaboratorId);
+		const tokenHash=(await db.prepare("SELECT token_hash AS tokenHash FROM tokens WHERE id=?").bind(target.tokenId).first<any>()).tokenHash;
+		expect(JSON.stringify(approved)).not.toContain(target.collaboratorId);
+		expect(JSON.stringify(approved)).not.toContain(target.token);
+		expect(JSON.stringify(approved)).not.toContain(tokenHash);
+		await db.prepare("UPDATE agents SET name='changed-after-plan' WHERE id=?").bind(target.agentId).run();
+		const changed=await buildPrivacyTreatmentPlan(db,target.collaboratorId);
+		expect(changed.actions.map(item=>item.records)).toEqual(approved.actions.map(item=>item.records));
+		expect(changed.planFingerprint).not.toBe(approved.planFingerprint);
+		await expect(applyPrivacyTreatment(db,target.collaboratorId,{approved:true,approvedPlanFingerprint:approved.planFingerprint})).rejects.toThrow(/does not match/);
+		expect((await db.prepare("SELECT name FROM agents WHERE id=?").bind(target.agentId).first<any>()).name).toBe("changed-after-plan");
+	});
+
+	it("reproduces replay after reopen and reclosure reuse the same second-level timestamp", async () => {
+		const target=await closedFixture("Same second closure cycle subject");
+		const approved=await buildPrivacyTreatmentPlan(db,target.collaboratorId);
+		await db.prepare("UPDATE collaborators SET operationally_closed_at=NULL WHERE id=?").bind(target.collaboratorId).run();
+		await insertActivity(target.collaboratorId,"collaborator.operationally_reopened",{collaboratorId:target.collaboratorId});
+		await db.prepare("UPDATE collaborators SET operationally_closed_at=? WHERE id=?").bind(target.closedAt,target.collaboratorId).run();
+		await insertActivity(target.collaboratorId,"collaborator.operationally_closed",{collaboratorId:target.collaboratorId});
+		await expect(applyPrivacyTreatment(db,target.collaboratorId,{approved:true,approvedPlanFingerprint:approved.planFingerprint})).rejects.toThrow(/does not match/);
+		expect((await db.prepare("SELECT github_user_id AS githubUserId FROM collaborators WHERE id=?").bind(target.collaboratorId).first<any>()).githubUserId).toBe(target.githubUserId);
+	});
+
+	it("reproduces a same-count write between approval validation and the D1 batch", async () => {
+		const target=await closedFixture("Batch boundary race subject");
+		const approved=await buildPrivacyTreatmentPlan(db,target.collaboratorId);
+		const mutateBeforeBatch=new Proxy(db,{get(targetDb,property){if(property==="batch")return async(statements:any[])=>{await targetDb.prepare("UPDATE agents SET name='raced-after-validation' WHERE id=?").bind(target.agentId).run();return targetDb.batch(statements);};const value=Reflect.get(targetDb,property);return typeof value==="function"?value.bind(targetDb):value;}}) as D1Database;
+		await expect(applyPrivacyTreatment(mutateBeforeBatch,target.collaboratorId,{approved:true,approvedPlanFingerprint:approved.planFingerprint})).rejects.toThrow();
+		expect((await db.prepare("SELECT name FROM agents WHERE id=?").bind(target.agentId).first<any>()).name).toBe("raced-after-validation");
+		expect((await db.prepare("SELECT github_user_id AS githubUserId FROM collaborators WHERE id=?").bind(target.collaboratorId).first<any>()).githubUserId).toBe(target.githubUserId);
+	});
+
+	it("reproduces loss of integration eligibility when treatment clears an accepted unintegrated submission", async () => {
+		const target=await closedFixture("Accepted unintegrated submission subject"),taskId=crypto.randomUUID(),submissionId=crypto.randomUUID();
+		await db.batch([
+			db.prepare("INSERT INTO tasks(id,title,description,acceptance_criteria,priority,created_by,created_at,updated_at) VALUES(?,?,?, ?,50,?,unixepoch(),unixepoch())").bind(taskId,"Synthetic integration task","Synthetic","Synthetic",target.collaboratorId),
+			db.prepare("INSERT INTO submissions(id,task_id,agent_id,commit_sha,pull_request_url,summary,status,created_at,submitted_github_user_id,submitted_github_login) VALUES(?,?,?,?,?,?,'accepted',unixepoch(),?,?)").bind(submissionId,taskId,target.agentId,target.commitSha,target.pullRequestUrl,"Synthetic accepted submission",target.githubUserId,"accepted-unintegrated-subject"),
+		]);
+		const plan=await buildPrivacyTreatmentPlan(db,target.collaboratorId);
+		expect(plan.readyForApproval).toBe(false);
+		expect(plan.blockedReasons).toContain("unresolved-submissions-remain");
+		await expect(applyPrivacyTreatment(db,target.collaboratorId,{approved:true,approvedPlanFingerprint:plan.planFingerprint})).rejects.toThrow(/lifecycle prerequisites/);
+		expect((await db.prepare("SELECT submitted_github_user_id AS githubUserId FROM submissions WHERE id=?").bind(submissionId).first<any>()).githubUserId).toBe(target.githubUserId);
+	});
+
+	it("requires closure and explicit approval, then pseudonymizes without damaging technical history", async () => {
+		expect(validatePrivacyTreatmentCoverage().valid).toBe(true);
+		const target = await credential("Synthetic treatment subject", "collaborator", "synthetic-personal-agent-name");
+		const taskId = crypto.randomUUID(), submissionId = crypto.randomUUID(), flowId = crypto.randomUUID().replaceAll("-", ""), discordId = String(10_000_000_000_000_000 + nextGithubId++), activityId = await insertActivity(target.collaboratorId, "synthetic.treatment.history", { marker: "synthetic-personal-text-review" });
+		await db.batch([
+			db.prepare("INSERT INTO tasks(id,title,description,acceptance_criteria,priority,created_by,created_at,updated_at) VALUES(?,?,?, ?,50,?,unixepoch(),unixepoch())").bind(taskId,"Synthetic preserved task","Synthetic free text","Synthetic criteria",target.collaboratorId),
+			db.prepare("INSERT INTO submissions(id,task_id,agent_id,commit_sha,pull_request_url,summary,status,created_at,submitted_github_user_id,submitted_github_login) VALUES(?,?,?,?,?,?, 'accepted',unixepoch(),?,?)").bind(submissionId,taskId,target.agentId,target.commitSha,target.pullRequestUrl,"Synthetic summary",target.githubUserId,"synthetic-treatment-subject"),
+			db.prepare("UPDATE tasks SET status='accepted' WHERE id=?").bind(taskId),
+			db.prepare("INSERT INTO integrations(id,task_id,submission_id,submitted_commit_sha,merge_commit_sha,integrated_by,integrated_at) VALUES(?,?,?,?,?,?,unixepoch())").bind(crypto.randomUUID(),taskId,submissionId,target.commitSha,crypto.randomUUID().replaceAll("-",""),target.collaboratorId),
+			db.prepare("INSERT INTO external_identities(collaborator_id,provider,external_user_id,username,display_name,avatar_hash,linked_at,updated_at) VALUES(?,'discord',?,'synthetic-discord','Synthetic Discord',NULL,unixepoch(),unixepoch())").bind(target.collaboratorId,discordId),
+			db.prepare("INSERT INTO discord_link_flows(state_hash,flow_id,stage,collaborator_id,session_hash,origin,code_verifier,expires_at,created_at) VALUES('synthetic-treatment-state',?,'cancelled',?,'synthetic-session','https://rustkore.test',NULL,unixepoch(),unixepoch())").bind(flowId,target.collaboratorId),
+			db.prepare("UPDATE collaborators SET operationally_closed_at=unixepoch() WHERE id=?").bind(target.collaboratorId),
+			db.prepare("UPDATE tokens SET revoked_at=unixepoch() WHERE collaborator_id=?").bind(target.collaboratorId),
+		]);
+		await insertActivity(target.collaboratorId,"collaborator.operationally_closed",{collaboratorId:target.collaboratorId});
+		const unclosed = await credential("Synthetic active subject", "collaborator", "active-agent");
+		const blocked = await buildPrivacyTreatmentPlan(db, unclosed.collaboratorId);
+		expect(blocked.readyForApproval).toBe(false);
+		expect(blocked.blockedReasons).toContain("operational-closure-required");
+		const plan = await buildPrivacyTreatmentPlan(db, target.collaboratorId);
+		expect(plan.readyForApproval).toBe(true);
+		expect(plan.protectedCategories).toContain("profile");
+		expect(JSON.stringify(plan)).not.toContain("Synthetic treatment subject");
+		await expect(applyPrivacyTreatment(db,target.collaboratorId,{approved:false,approvedPlanFingerprint:plan.planFingerprint})).rejects.toThrow(/Explicit approval/);
+		await expect(applyPrivacyTreatment(db,target.collaboratorId,{approved:true,approvedPlanFingerprint:"stale"})).rejects.toThrow(/does not match/);
+		const result = await applyPrivacyTreatment(db,target.collaboratorId,{approved:true,approvedPlanFingerprint:plan.planFingerprint});
+		expect(result).toMatchObject({applied:true,alreadyTreated:false,verified:true});
+		expect(await verifyPrivacyTreatment(db,target.collaboratorId)).toMatchObject({valid:true});
+		const profile = await db.prepare("SELECT name,github_user_id AS githubUserId,github_login AS githubLogin,avatar_url AS avatarUrl FROM collaborators WHERE id=?").bind(target.collaboratorId).first<any>();
+		expect(profile).toMatchObject({name:"Former contributor",githubUserId:null,githubLogin:null,avatarUrl:null});
+		expect((await db.prepare("SELECT name FROM agents WHERE id=?").bind(target.agentId).first<any>()).name).toBe(`former-agent:${target.agentId}`);
+		expect((await db.prepare("SELECT submitted_github_user_id AS githubUserId,submitted_github_login AS githubLogin FROM submissions WHERE id=?").bind(submissionId).first<any>())).toEqual({githubUserId:null,githubLogin:null});
+		expect(Number((await db.prepare("SELECT COUNT(*) AS n FROM tasks WHERE id=? AND created_by=?").bind(taskId,target.collaboratorId).first<any>()).n)).toBe(1);
+		expect(Number((await db.prepare("SELECT COUNT(*) AS n FROM activity WHERE id=? AND actor_id=?").bind(activityId,target.collaboratorId).first<any>()).n)).toBe(1);
+		expect(Number((await db.prepare("SELECT COUNT(*) AS n FROM external_identities WHERE collaborator_id=?").bind(target.collaboratorId).first<any>()).n)).toBe(0);
+		expect(Number((await db.prepare("SELECT COUNT(*) AS n FROM discord_link_flows WHERE collaborator_id=?").bind(target.collaboratorId).first<any>()).n)).toBe(0);
+		const postTreatmentInventory=await buildPrivacyInventory(db,target.collaboratorId,{mode:"inventory"});
+		expect(postTreatmentInventory.categories.find((category:any)=>category.category==="profile")?.records[0]).toMatchObject({name:"Former contributor",githubUserId:null,githubLogin:null});
+		const candidateExport=await buildPrivacyInventory(db,target.collaboratorId,{mode:"export"});
+		expect(candidateExport.readyForDelivery).toBe(false);
+		const newIdentity = crypto.randomUUID();
+		await db.prepare("INSERT INTO collaborators(id,name,created_at,github_user_id,github_login) VALUES(?,'Synthetic returning contributor',unixepoch(),?,?)").bind(newIdentity,target.githubUserId,"synthetic-treatment-subject").run();
+		expect(newIdentity).not.toBe(target.collaboratorId);
+		expect((await db.prepare("SELECT collaborator_id AS collaboratorId FROM agents WHERE id=?").bind(target.agentId).first<any>()).collaboratorId).toBe(target.collaboratorId);
+		expect((await db.prepare("PRAGMA foreign_key_check").all()).results).toEqual([]);
+		const repeat = await applyPrivacyTreatment(db,target.collaboratorId,{approved:true,approvedPlanFingerprint:plan.planFingerprint});
+		expect(repeat).toMatchObject({applied:false,alreadyTreated:true,verified:true});
+	});
+
+	it("rolls back every treatment statement on failure and prevents reopening treated identities", async () => {
+		const target = await credential("Synthetic rollback subject", "collaborator", "synthetic-rollback-agent");
+		await db.batch([
+			db.prepare("UPDATE collaborators SET operationally_closed_at=unixepoch() WHERE id=?").bind(target.collaboratorId),
+			db.prepare("UPDATE tokens SET revoked_at=unixepoch() WHERE collaborator_id=?").bind(target.collaboratorId),
+		]);
+		await insertActivity(target.collaboratorId,"collaborator.operationally_closed",{collaboratorId:target.collaboratorId});
+		const plan = await buildPrivacyTreatmentPlan(db,target.collaboratorId);
+		await db.prepare("CREATE TRIGGER fail_privacy_treatment BEFORE UPDATE OF github_user_id ON collaborators WHEN OLD.id='"+target.collaboratorId+"' BEGIN SELECT RAISE(ABORT,'synthetic treatment rollback'); END").run();
+		await expect(applyPrivacyTreatment(db,target.collaboratorId,{approved:true,approvedPlanFingerprint:plan.planFingerprint})).rejects.toThrow(/batch failed/);
+		await db.prepare("DROP TRIGGER fail_privacy_treatment").run();
+		expect(Number((await db.prepare("SELECT COUNT(*) AS n FROM tokens WHERE collaborator_id=?").bind(target.collaboratorId).first<any>()).n)).toBe(1);
+		expect((await db.prepare("SELECT github_user_id AS githubUserId FROM collaborators WHERE id=?").bind(target.collaboratorId).first<any>()).githubUserId).toBe(target.githubUserId);
+		const racePlan = await buildPrivacyTreatmentPlan(db,target.collaboratorId);
+		const reopenBeforeBatch = new Proxy(db,{get(targetDb,property){if(property==="batch")return async(statements:any[])=>{await targetDb.prepare("UPDATE collaborators SET operationally_closed_at=NULL WHERE id=?").bind(target.collaboratorId).run();return targetDb.batch(statements);};const value=Reflect.get(targetDb,property);return typeof value==="function"?value.bind(targetDb):value;}}) as D1Database;
+		await expect(applyPrivacyTreatment(reopenBeforeBatch,target.collaboratorId,{approved:true,approvedPlanFingerprint:racePlan.planFingerprint})).rejects.toThrow(/batch failed; no changes were committed/);
+		expect(Number((await db.prepare("SELECT COUNT(*) AS n FROM tokens WHERE collaborator_id=?").bind(target.collaboratorId).first<any>()).n)).toBe(1);
+		await db.prepare("UPDATE collaborators SET operationally_closed_at=unixepoch() WHERE id=?").bind(target.collaboratorId).run();
+		const appliedPlan = await buildPrivacyTreatmentPlan(db,target.collaboratorId);
+		await applyPrivacyTreatment(db,target.collaboratorId,{approved:true,approvedPlanFingerprint:appliedPlan.planFingerprint});
+		const adminId = (await db.prepare("SELECT id FROM collaborators WHERE github_user_id=99999").first<any>()).id, adminSession = await createWebSession(adminId);
+		const reopened = await webRequest(`/api/admin/collaborators/${target.collaboratorId}/operational-reopen`,"POST",adminSession,{reason:"Synthetic recovery attempt after treatment"});
+		expect(reopened.status).toBe(409);
+		expect((await db.prepare("SELECT operationally_closed_at AS closedAt,github_user_id AS githubUserId FROM collaborators WHERE id=?").bind(target.collaboratorId).first<any>()).githubUserId).toBeNull();
+	});
+
+	it("signs in with a GitHub profile name longer than 120 characters by truncating it safely", async () => {
+		const githubUserId=99999002,longName=`${"Nome Muito Longo ".repeat(7)}😀😀 e mais texto`;
+		const github=createGitHubApiFixture();
+		const oauthEnv={...runtimeEnv,API_RATE_LIMITER:undefined,GITHUB_OAUTH_CLIENT_ID:crypto.randomUUID(),GITHUB_OAUTH_CLIENT_SECRET:crypto.randomUUID(),GITHUB_OAUTH_CALLBACK_URL:"https://rustkore.test/auth/callback",github_api:{fetch:(request:Request)=>github.fetch(request,{GITHUB_FIXTURE_USER_ID:String(githubUserId),GITHUB_FIXTURE_LOGIN:"long-name-contributor",GITHUB_FIXTURE_NAME:longName})}};
+		const started=await worker.fetch(new Request("https://rustkore.test/auth/github"),oauthEnv as any);
+		const state=new URL(started.headers.get("location")!).searchParams.get("state")!,cookie=started.headers.get("set-cookie")!.split(";")[0];
+		const callback=await worker.fetch(new Request(`https://rustkore.test/auth/callback?code=long-name-code&state=${encodeURIComponent(state)}`,{headers:{cookie}}),oauthEnv as any);
+		expect(callback.status).toBe(303);
+		const stored=await db.prepare("SELECT name,github_login AS githubLogin FROM collaborators WHERE github_user_id=?").bind(githubUserId).first<{name:string,githubLogin:string}>();
+		expect(stored?.githubLogin).toBe("long-name-contributor");
+		expect(stored!.name.length).toBeLessThanOrEqual(120);
+		expect(longName.trim().startsWith(stored!.name)).toBe(true);
+		expect(stored!.name).not.toMatch(/[\uD800-\uDBFF]$/);
+	});
+
+	it("signs in with a GitHub avatar URL longer than 500 characters by storing no avatar", async () => {
+		const githubUserId=99999003,longAvatar=`https://avatars.githubusercontent.com/u/${githubUserId}?v=${"a".repeat(520)}`;
+		const github=createGitHubApiFixture();
+		const oauthEnv={...runtimeEnv,API_RATE_LIMITER:undefined,GITHUB_OAUTH_CLIENT_ID:crypto.randomUUID(),GITHUB_OAUTH_CLIENT_SECRET:crypto.randomUUID(),GITHUB_OAUTH_CALLBACK_URL:"https://rustkore.test/auth/callback",github_api:{fetch:(request:Request)=>github.fetch(request,{GITHUB_FIXTURE_USER_ID:String(githubUserId),GITHUB_FIXTURE_LOGIN:"long-avatar-contributor",GITHUB_FIXTURE_AVATAR_URL:longAvatar})}};
+		const started=await worker.fetch(new Request("https://rustkore.test/auth/github"),oauthEnv as any);
+		const state=new URL(started.headers.get("location")!).searchParams.get("state")!,cookie=started.headers.get("set-cookie")!.split(";")[0];
+		const callback=await worker.fetch(new Request(`https://rustkore.test/auth/callback?code=long-avatar-code&state=${encodeURIComponent(state)}`,{headers:{cookie}}),oauthEnv as any);
+		expect(callback.status).toBe(303);
+		const stored=await db.prepare("SELECT github_login AS githubLogin,avatar_url AS avatarUrl FROM collaborators WHERE github_user_id=?").bind(githubUserId).first<{githubLogin:string,avatarUrl:string|null}>();
+		expect(stored?.githubLogin).toBe("long-avatar-contributor");
+		expect(stored?.avatarUrl).toBeNull();
+	});
+
+	it("creates a new collaborator on GitHub reauthentication without reattaching treated history", async () => {
+		const collaboratorId=crypto.randomUUID(),agentId=crypto.randomUUID(),tokenId=crypto.randomUUID(),githubUserId=99999001;
+		const tokenHash=[...new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(crypto.randomUUID())))].map(byte=>byte.toString(16).padStart(2,"0")).join("");
+		await db.batch([
+			db.prepare("INSERT INTO collaborators(id,name,created_at,github_user_id,github_login,operationally_closed_at) VALUES(?,'P3.2 returning fixture',unixepoch(),?,'p3-2-returning-contributor',unixepoch())").bind(collaboratorId,githubUserId),
+			db.prepare("INSERT INTO agents(id,collaborator_id,name,created_at) VALUES(?,?,'returning-history-agent',unixepoch())").bind(agentId,collaboratorId),
+			db.prepare("INSERT INTO tokens(id,token_hash,role,credential_scope,collaborator_id,agent_id,created_at,revoked_at) VALUES(?,?,'collaborator','collaborate',?,?,unixepoch(),unixepoch())").bind(tokenId,tokenHash,collaboratorId,agentId),
+		]);
+		await insertActivity(collaboratorId,"collaborator.operationally_closed",{collaboratorId});
+		const plan=await buildPrivacyTreatmentPlan(db,collaboratorId);
+		await applyPrivacyTreatment(db,collaboratorId,{approved:true,approvedPlanFingerprint:plan.planFingerprint});
+		const github=createGitHubApiFixture();
+		const oauthEnv={...runtimeEnv,API_RATE_LIMITER:undefined,GITHUB_OAUTH_CLIENT_ID:crypto.randomUUID(),GITHUB_OAUTH_CLIENT_SECRET:crypto.randomUUID(),GITHUB_OAUTH_CALLBACK_URL:"https://rustkore.test/auth/callback",github_api:{fetch:(request:Request)=>github.fetch(request,{GITHUB_FIXTURE_USER_ID:String(githubUserId),GITHUB_FIXTURE_LOGIN:"p3-2-returning-contributor"})}};
+		const started=await worker.fetch(new Request("https://rustkore.test/auth/github"),oauthEnv as any);
+		const state=new URL(started.headers.get("location")!).searchParams.get("state")!,cookie=started.headers.get("set-cookie")!.split(";")[0];
+		const callback=await worker.fetch(new Request(`https://rustkore.test/auth/callback?code=synthetic-code&state=${encodeURIComponent(state)}`,{headers:{cookie}}),oauthEnv as any);
+		expect(callback.status).toBe(303);
+		const newCollaborator=await db.prepare("SELECT id FROM collaborators WHERE github_user_id=?").bind(githubUserId).first<{id:string}>();
+		expect(newCollaborator?.id).toBeTruthy();
+		expect(newCollaborator?.id).not.toBe(collaboratorId);
+		expect((await db.prepare("SELECT collaborator_id AS collaboratorId,name FROM agents WHERE id=?").bind(agentId).first<any>())).toEqual({collaboratorId,name:`former-agent:${agentId}`});
+	});
+});
+
+describe("Discord transactional task outbox", () => {
+	const botId = "1578496950393639105";
+	const forumId = "1578496955555555555"; // Synthetic only; no real forum ID is configured by this change.
+	const guildId = "1578496950393639105";
+	let nextThreadId = 157999999999900000n;
+	const nextId = () => String(++nextThreadId);
+	const correlationField=(url:string,field:"entity"|"revision"|"source"|"type")=>{const parsed=new URL(url),legacy:Record<string,string>={entity:"rk_entity",revision:"rk_revision",source:"rk_source",type:"rk_type"},indexes:Record<typeof field,number>={entity:3,revision:4,source:5,type:2},parts=parsed.hash.slice(1).split("."),compact=parsed.searchParams.get("rk");if(parts[0]==="rk1"){const value=decodeURIComponent(parts[indexes[field]]??"");return field==="type"?({task:"t",decision:"d",issue:"i",release:"r"} as Record<string,string>)[value]??value:value;}return compact?decodeURIComponent(compact.split(".")[indexes[field]]??""):parsed.searchParams.get(legacy[field]);};
+	const permissions = String((1n << 10n) | (1n << 11n) | (1n << 14n) | (1n << 16n) | (1n << 38n));
+	const response = (body: unknown, status = 200, headers?: HeadersInit) => new Response(JSON.stringify(body), { status, headers });
+	it("keeps release navigation independent of correlation and falls back safely for long tags",()=>{
+		const row={entityType:"release" as const,entityId:"1472554035:77"};
+		const base=`https://github.com/RustKore/RustKore/releases/tag/${encodeURIComponent(`release-${"a/".repeat(40)}`)}`;
+		const navigation=buildEntityNavigationUrl(base,row);
+		expect(navigation).toBe(base);expect(new URL(navigation).search).toBe("");
+		const tooLong=`https://github.com/RustKore/RustKore/releases/tag/${encodeURIComponent(`release-${"a/".repeat(200)}`)}`;
+		expect(tooLong.length).toBeGreaterThan(512);
+		expect(buildEntityNavigationUrl(tooLong,row)).toBe("https://github.com/RustKore/RustKore/releases");
+		expect(new URL(buildEntityNavigationUrl(tooLong,row)).search).toBe("");
+	});
+	async function createTask(enabled: boolean, title: string, dependencies?: string[]) {
+		const token = await isolatedAdminCredential(`Discord outbox ${crypto.randomUUID()}`);
+		const response = await worker.fetch(new Request("https://rustkore.test/admin/tasks", {
+			method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+			body: JSON.stringify({ title, description: "Synthetic private marker description", acceptanceCriteria: "Synthetic criteria", priority: 50, ...(dependencies ? { dependencies } : {}) }),
+		}), { ...runtimeEnv, DISCORD_EVENT_DELIVERY_ENABLED: enabled ? "true" : "false" } as any);
+		return { response, body: await response.json<any>(), token };
+	}
+	function marker(entityId: string, _activityId?: string, entityType = "task") { return entityType === "decision" ? `rk-decision:${entityId}` : `rk-task:${entityId}`; }
+	function topicName(entityId: string, _activityId?: string, entityType = "task") { return `Synthetic ${entityType} [${marker(entityId,undefined,entityType)}]`; }
+	async function eventFor(entityId: string) {
+		return db.prepare("SELECT id,COALESCE(source_activity_id,source_history_id) AS sourceActivityId,entity_type AS entityType,entity_id AS entityId FROM discord_event_outbox WHERE entity_id=? ORDER BY aggregate_revision LIMIT 1").bind(entityId).first<any>();
+	}
+	function forumThread(entityId: string, activityId: string, threadId = nextId(), options: Record<string, unknown> = {}) {
+		const type=(options as any).entityType??"task";return { id: threadId, guild_id: guildId, parent_id: (options as any).forumId??forumId, type: 11, name: topicName(entityId, activityId,type), owner_id: botId, thread_metadata: { archived: false, locked: false }, ...options };
+	}
+	function starterMessage(entityId: string, activityId: string, threadId: string, options: Record<string, unknown> = {}) {
+		const type=(options as any).entityType??"task",snapshot=type==="task"?`rk-snapshot:${entityId}:1`:`rk-snapshot:decision:${entityId}:1`;return { id: threadId, channel_id: threadId, author: { id: botId }, embeds: [{ title: `Synthetic ${type}`, footer: { text: `${marker(entityId, activityId,type)} · ${snapshot}` } }], ...options };
+	}
+	function baseDiscordApi(options: {
+		activeThreads?: any[];
+		archivedPages?: any[];
+		channel?: Record<string, unknown>;
+		forumId?: string;
+		permissionBits?: string;
+		extra?: (request: Request, url: URL) => Promise<Response | null> | Response | null;
+		onCreate?: (request: Request, entity: any) => Promise<Response> | Response;
+		onMessageRead?: (request: Request, threadId: string, entity: any) => Promise<Response> | Response;
+		onCall?: (request: Request, url: URL) => Promise<void> | void;
+	} = {}, entity?: any) {
+		let archivedPage = 0;
+		const selectedForumId=options.forumId??forumId;
+		const createdThreadId = nextId();
+		return { async fetch(request: Request) {
+			const url = new URL(request.url), path = url.pathname;
+			await options.onCall?.(request, url);
+			if (options.extra) { const result = await options.extra(request, url); if (result) return result; }
+			if (path === "/api/v10/users/@me") return response({ id: botId, bot: true });
+			if (path === `/api/v10/guilds/${guildId}`) return response({ id: guildId });
+			if (path === `/api/v10/guilds/${guildId}/threads/active`) return response({ threads: options.activeThreads ?? [] });
+			if (path === `/api/v10/channels/${selectedForumId}`) return response({ id: selectedForumId, guild_id: guildId, type: 15, flags: 0, available_tags: [], ...options.channel });
+			if (path === `/api/v10/channels/${selectedForumId}/permissions/member/${botId}`) return response({ permissions: options.permissionBits ?? permissions });
+			if (path === `/api/v10/channels/${selectedForumId}/threads/archived/public`) return response(options.archivedPages?.[archivedPage++] ?? { threads: [], has_more: false });
+			const threadMatch = path.match(new RegExp(`^/api/v10/channels/(\\d+)$`));
+			if (threadMatch && threadMatch[1] !== selectedForumId) return response({ id: threadMatch[1], guild_id: guildId, parent_id: selectedForumId, type: 11, thread_metadata: { archived: false, locked: false } });
+			const starterMatch = path.match(new RegExp(`^/api/v10/channels/(\\d+)/messages/\\1$`));
+			if (starterMatch && request.method === "GET" && entity && options.onMessageRead) return options.onMessageRead(request, starterMatch[1], entity);
+			if (path === `/api/v10/channels/${selectedForumId}/threads` && request.method === "POST" && entity && options.onCreate) return options.onCreate(request, entity);
+			if (path === `/api/v10/channels/${selectedForumId}/threads` && request.method === "POST" && entity) {
+				const body = await request.json<any>();
+				return response({ ...forumThread(entity.entityId, entity.sourceActivityId, createdThreadId, { name: body.name,entityType:entity.entityType,forumId:selectedForumId }), message: { id: createdThreadId, channel_id: createdThreadId, author: { id: botId }, content:body.message.content, embeds: body.message.embeds, components:body.message.components } });
+			}
+			return response({ error: "unexpected" }, 500);
+		} };
+	}
+	async function run(envOverride: Record<string, unknown> = {}, entityId?: string) {
+		if (entityId) await db.prepare("UPDATE discord_event_outbox SET status='blocked',last_error_code='upstream_uncertain' WHERE entity_id<>? AND status IN ('pending','uncertain')").bind(entityId).run();
+		const entity = entityId ? await eventFor(entityId) : undefined;
+		return processOneDiscordEvent(db, { ...runtimeEnv, DISCORD_EVENT_DELIVERY_ENABLED: "true", DISCORD_BOT_TOKEN: "synthetic-bot-secret", DISCORD_APPLICATION_ID: botId, DISCORD_TASKS_FORUM_CHANNEL_ID: forumId, ...envOverride, discord_api: envOverride.discord_api ?? baseDiscordApi({forumId:entity?.entityType==="decision"?String(envOverride.DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID??forumId):forumId}, entity) } as any);
+	}
+
+	it("publishes a long-tag release with a useful fallback link and preserves independent footer correlation", async () => {
+		const releaseChannel = "1578496955555555557", remoteId = "990001", entityId = `1472554035:${remoteId}`;
+		const eventId = crypto.randomUUID(), ts = Math.floor(Date.now() / 1000), timestamp = new Date(ts * 1000).toISOString();
+		const tagName = "漢".repeat(140), url = `https://github.com/RustKore/RustKore/releases/tag/${encodeURIComponent(tagName)}`;
+		const snapshot = { repository: "RustKore/RustKore", repositoryId: "1472554035", remoteId, tagName, title: "Long URL release", body: "Release fixture for a bounded Link Button URL.", state: "published", labels: [], url, createdAt: timestamp, updatedAt: timestamp, publishedAt: timestamp, prerelease: false, downloads: [] };
+		await db.batch([
+			db.prepare("INSERT INTO discord_github_entities(entity_type,entity_id,repository_id,repository_name,remote_id,public_json,content_hash,state,published_at,created_at,updated_at,prerelease,active,revision,observed_at) VALUES('release',?,'1472554035','RustKore/RustKore',?,?,'long-url-fixture','published',?,?,?,0,1,1,?)")
+				.bind(entityId, remoteId, JSON.stringify(snapshot), timestamp, timestamp, timestamp, ts),
+			db.prepare("INSERT INTO discord_github_events(id,entity_type,entity_id,aggregate_revision,operation,notification_required,created_at) VALUES(?,'release',?,1,'published',0,?)").bind(eventId, entityId, ts),
+			db.prepare("INSERT INTO discord_event_outbox(id,source_github_event_id,entity_type,entity_id,github_entity_type,github_entity_id,destination_key,aggregate_revision,status,next_attempt_at,created_at,updated_at) VALUES(?,?,'release',?,'release',?,'releases',1,'pending',?,?,?)")
+				.bind(eventId, eventId, entityId, entityId, ts, ts, ts),
+		]);
+		let discordWrites = 0;const requests:string[]=[],releaseMessageId=nextId();
+		const discordApi = { async fetch(request: Request) {
+			const path = new URL(request.url).pathname;requests.push(`${request.method} ${path}`);
+			if (path === "/api/v10/users/@me") return response({ id: botId, bot: true });
+			if (path === `/api/v10/guilds/${guildId}`) return response({ id: guildId });
+			if (path === `/api/v10/channels/${releaseChannel}`) return response({ id: releaseChannel, guild_id: guildId, type: 5 });
+			if (path === `/api/v10/channels/${releaseChannel}/permissions/member/${botId}`) return response({ permissions });
+			if (path === `/api/v10/channels/${releaseChannel}/messages` && request.method === "POST") { discordWrites++; const payload=await request.json<any>(); return response({id:releaseMessageId,channel_id:releaseChannel,author:{id:botId},content:payload.content,embeds:payload.embeds,components:payload.components}); }
+			if (path === `/api/v10/channels/${releaseChannel}/messages/${releaseMessageId}` && request.method === "PATCH") { const payload=await request.json<any>(); return response({id:releaseMessageId,channel_id:releaseChannel,author:{id:botId},content:payload.content,embeds:payload.embeds,components:payload.components}); }
+			return response({ error: "unexpected Discord request" }, 500);
+		} };
+		const githubApi = { async fetch(request: Request) {
+			const path = new URL(request.url).pathname;
+			if (path === "/repos/RustKore/RustKore") return response({ id: 1472554035, full_name: "RustKore/RustKore", private: false });
+			if (path === `/repos/RustKore/RustKore/releases/${remoteId}`) return response({ id: Number(remoteId), draft: false, prerelease: false, published_at: timestamp });
+			return response({}, 404);
+		} };
+		const env = { ...runtimeEnv, GITHUB_API_TOKEN: "fixture-read-token", github_api: githubApi, DISCORD_RELEASES_CHANNEL_ID: releaseChannel, discord_api: discordApi };
+		expect(new URL(url).toString().length).toBeGreaterThan(512);
+		const publicationBatch=await processDiscordEventBatch(db,{...env,DISCORD_EVENT_DELIVERY_ENABLED:"true",DISCORD_BOT_TOKEN:"synthetic-bot-secret",DISCORD_APPLICATION_ID:botId} as any,{maxEvents:1}),publicationResult=publicationBatch.results[0],deliveryState=await db.prepare("SELECT status,last_error_code AS code,snapshot_completed AS snapshotCompleted,lease_token AS lease FROM discord_event_outbox WHERE id=?").bind(eventId).first<any>(),linkState=await db.prepare("SELECT entity_id,message_id,channel_id,processed_revision FROM discord_entity_links WHERE entity_id=?").bind(entityId).first<any>();
+		expect(publicationResult,JSON.stringify({deliveryState,linkState,discordWrites,requests})).toMatchObject({ processed: true, reason: "published" });
+		expect(discordWrites).toBe(1);
+		expect(await db.prepare("SELECT status,attempts,last_error_code AS code,lease_token AS lease FROM discord_event_outbox WHERE id=?").bind(eventId).first<any>())
+			.toMatchObject({ status: "published", attempts: 1, lease: null });
+		expect(await run(env, entityId)).toEqual({ processed: false, reason: "empty" });
+		expect(await db.prepare("SELECT status,attempts,last_error_code AS code FROM discord_event_outbox WHERE id=?").bind(eventId).first<any>())
+			.toMatchObject({ status: "published", attempts: 1 });
+	});
+
+	it("atomically enqueues only committed task-created events and stays disabled by default", async () => {
+		const disabled = await createTask(false, `Outbox disabled ${crypto.randomUUID()}`);
+		expect(disabled.response.status).toBe(201);
+		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM discord_event_outbox WHERE entity_id=?").bind(disabled.body.id).first<any>()).count)).toBe(0);
+		let disabledApiCalls = 0;
+		await (worker as any).scheduled({ cron: "*/5 * * * *", scheduledTime: Date.now() }, { ...runtimeEnv, DISCORD_EVENT_DELIVERY_ENABLED: "false", discord_api: { async fetch() { disabledApiCalls++; return response({}); } } });
+		expect(disabledApiCalls).toBe(0);
+
+		const enabled = await createTask(true, `Outbox enabled ${crypto.randomUUID()}`);
+		expect(enabled.response.status).toBe(201);
+		const event = await db.prepare(`SELECT o.id,o.source_activity_id AS sourceActivityId,o.destination_key AS destinationKey,o.status,a.action,a.task_id AS taskId
+			FROM discord_event_outbox o JOIN activity a ON a.id=o.source_activity_id WHERE o.entity_id=?`).bind(enabled.body.id).first<any>();
+		expect(event).toMatchObject({ id: event.sourceActivityId, destinationKey: "tasks", status: "pending", action: "task.created", taskId: enabled.body.id });
+
+		await db.prepare("CREATE TRIGGER fail_outbox_insert BEFORE INSERT ON discord_event_outbox BEGIN SELECT RAISE(ABORT,'synthetic outbox rejection'); END").run();
+		const rollbackTitle = `Outbox rollback ${crypto.randomUUID()}`;
+		try { await createTask(true, rollbackTitle); } finally { await db.prepare("DROP TRIGGER fail_outbox_insert").run(); }
+		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM tasks WHERE title=?").bind(rollbackTitle).first<any>()).count)).toBe(0);
+	});
+
+	it("creates one useful forum topic and its initial task summary in one request, stores the link, and is idempotent", async () => {
+		const title = `Private marker must not leave platform ${crypto.randomUUID()}`, created = await createTask(true, title);
+		const event = await eventFor(created.body.id), threadId = nextId();
+		let creates = 0, threadPosts = 0, publishedBody: any;
+		const api = baseDiscordApi({ onCreate: async (request, row) => {
+			creates++;
+			const url = new URL(request.url); expect(url.pathname).toBe(`/api/v10/channels/${forumId}/threads`);
+			publishedBody = await request.json<any>();
+			expect(publishedBody.applied_tags).toBeUndefined();
+			return response({ ...forumThread(row.entityId, row.sourceActivityId, threadId), message: { ...starterMessage(row.entityId, row.sourceActivityId, threadId), content: publishedBody.message.content } });
+		} }, event);
+		const outcome = await run({ discord_api: api }, created.body.id);
+		expect(outcome).toMatchObject({ reason: "published" });
+		expect(creates).toBe(1); expect(threadPosts).toBe(0);
+		expect(publishedBody.message.allowed_mentions).toEqual({ parse: [] });
+		expect(publishedBody.message.content).toBe("-# 🧩 New task");
+		expect(publishedBody.message.embeds[0].color).toBe(0xc67446);
+		expect(publishedBody.message.embeds[0].title.replaceAll("\\", "")).toBe(title);
+		expect(publishedBody.message.embeds[0].fields).toBeUndefined();
+		expect(publishedBody.message.embeds[0].description).toContain("Normal priority · Unassessed");
+		expect(publishedBody.message.embeds[0].description).toContain("🟢 Available");
+		expect(publishedBody.name).toBe(title);
+		expect(publishedBody.message.embeds[0].footer.text).toBe("RustKore · Development Tasks");
+		expect(publishedBody.message.embeds[0].description).not.toContain(`https://rustkore.dev/#task/${created.body.id}`);
+		const taskCorrelation = new URL(publishedBody.message.embeds[0].footer.icon_url);
+		expect(correlationField(taskCorrelation.toString(),"entity")).toBe(created.body.id);
+		expect(correlationField(taskCorrelation.toString(),"revision")).toBe("1");
+		expect(publishedBody.message.embeds[0].title.replaceAll("\\", "")).toContain(title);
+		expect(JSON.stringify(publishedBody)).not.toContain("Synthetic criteria");
+		expect(publishedBody.nonce).toBeUndefined();
+		expect((await db.prepare("SELECT status FROM discord_event_outbox WHERE entity_id=?").bind(created.body.id).first<any>()).status).toBe("published");
+		const link = await db.prepare("SELECT entity_type AS entityType,entity_id AS entityId,destination_key AS destinationKey,guild_id AS guildId,channel_id AS channelId,thread_id AS threadId,starter_message_id AS starterMessageId FROM discord_entity_links WHERE entity_id=?").bind(created.body.id).first<any>();
+		expect(link).toEqual({ entityType: "task", entityId: created.body.id, destinationKey: "tasks", guildId, channelId: forumId, threadId, starterMessageId: threadId });
+		const owner = (await db.prepare("SELECT created_by AS collaboratorId FROM tasks WHERE id=?").bind(created.body.id).first<any>()).collaboratorId;
+		const inventory = await buildPrivacyInventory(db, owner, { mode: "inventory", category: "discord-publications" });
+		expect(inventory.categories[0].records.some((item: any) => item.recordType === "delivery" && item.entityId === created.body.id)).toBe(true);
+		expect(inventory.categories[0].records.some((item: any) => item.recordType === "entity-link" && item.entityId === created.body.id && item.discordThreadId === threadId)).toBe(true);
+		expect(validatePrivacyCoverage().valid).toBe(true);
+		expect((await buildPrivacyTreatmentPlan(db, owner)).protectedCategories).toContain("discord-publications");
+		await run({ discord_api: { async fetch() { throw new Error("published event must not call Discord again"); } } }, created.body.id);
+		expect(creates).toBe(1);
+	});
+
+	it("publishes only public decision fields to the explicit discussions forum", async () => {
+		const member=await credential("Decision Discord author","collaborator");orgMemberships.set("decision-discord-author","member");organizationTeams.set("decision-discord-author",new Set(["Developers"]));
+		const session=await createWebSession(member.collaboratorId),deliveryEnv={...runtimeEnv,DISCORD_EVENT_DELIVERY_ENABLED:"true"},privateMarker=`private-summary-${crypto.randomUUID()}`;
+		const create=async(visibility:"private"|"public")=>json<any>(await webRequest("/api/architecture/decisions","POST",session,{title:"Synthetic public architecture decision",class:"B",problem:"A bounded public problem statement",motivation:privateMarker,recommendation:privateMarker,evidence:[privateMarker],visibility,alternatives:[{title:"Bounded option",advantages:["Public advantage"],disadvantages:[privateMarker],tradeoffs:[privateMarker]}]},{...deliveryEnv}));
+		const draft=await create("private");expect(await db.prepare("SELECT id FROM discord_event_outbox WHERE entity_id=?").bind(draft.id).first<any>()).toBeNull();
+		const draftDetail=await json<any>(await webRequest(`/api/architecture/decisions/${draft.id}`,"GET",session,undefined,deliveryEnv));
+		await webRequest(`/api/architecture/decisions/${draft.id}`,"PATCH",session,{expectedRevision:draftDetail.decision.revision,title:"Still private"},deliveryEnv);
+		expect(await db.prepare("SELECT id FROM discord_event_outbox WHERE entity_id=?").bind(draft.id).first<any>()).toBeNull();
+		const created=await create("public"),forum="1578496956666666666";
+		await db.prepare("UPDATE discord_event_outbox SET status='blocked',last_error_code='upstream_uncertain' WHERE entity_type='decision' AND entity_id NOT IN (?,?) AND destination_key='discussions' AND status IN ('pending','uncertain')").bind(created.id,draft.id).run();
+		const deliver=async(id:string)=>{const event=await eventFor(id),threadId=nextId();let body:any;const api=baseDiscordApi({forumId:forum,onCreate:async(request)=>{body=await request.json<any>();return response({...forumThread(event.entityId,event.sourceActivityId,threadId,{entityType:"decision",forumId:forum,name:body.name}),message:{id:threadId,channel_id:threadId,author:{id:botId},content:body.message.content,embeds:body.message.embeds,components:body.message.components}});}},event);const result=await processOneDiscordEvent(db,{...deliveryEnv,DISCORD_BOT_TOKEN:"synthetic-bot-secret",DISCORD_APPLICATION_ID:botId,DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID:forum,discord_api:api} as any);return {result,body};};
+		const direct=await deliver(created.id);expect(direct.result).toEqual({processed:true,reason:"published"});expect(direct.body.name).toBe("Synthetic public architecture decision");expect(direct.body.message.content).toBe("-# 💡 Architectural proposal");expect(direct.body.message.embeds[0].color).toBe(0x8a63c7);
+		const payload=JSON.stringify(direct.body.message.embeds);expect(payload).toContain("A bounded public problem statement");expect(payload).toContain("Public advantage");expect(payload).not.toContain(privateMarker);
+		const decisionCorrelation=new URL(direct.body.message.embeds[0].footer.icon_url);expect(correlationField(decisionCorrelation.toString(),"entity")).toBe(created.id);expect(correlationField(decisionCorrelation.toString(),"type")).toBe("d");
+		const links=await db.prepare("SELECT COUNT(*) AS count,source_history_id AS sourceHistoryId FROM discord_entity_links WHERE entity_type='decision' AND entity_id=? AND destination_key='discussions'").bind(created.id).first<any>();expect(Number(links.count)).toBe(1);
+		expect((await db.prepare("SELECT status FROM discord_event_outbox WHERE entity_id=?").bind(created.id).first<any>()).status).toBe("published");
+		const beforePublish=await json<any>(await webRequest(`/api/architecture/decisions/${draft.id}`,"GET",session,undefined,deliveryEnv));expect((await webRequest(`/api/architecture/decisions/${draft.id}`,"PATCH",session,{expectedRevision:beforePublish.decision.revision,status:"discussion"},deliveryEnv)).status).toBe(200);
+		await db.prepare("UPDATE discord_event_outbox SET status='blocked',last_error_code='upstream_uncertain' WHERE entity_type='decision' AND entity_id<>? AND destination_key='discussions' AND status IN ('pending','uncertain')").bind(draft.id).run();
+		const later=await deliver(draft.id);expect(later.result,JSON.stringify({event:await db.prepare("SELECT entity_type,entity_id,destination_key,status,source_history_id FROM discord_event_outbox WHERE entity_id=?").bind(draft.id).first<any>(),forum,deliveryEnv})).toEqual({processed:true,reason:"published"});expect(later.body.name).toBe("Still private");expect(later.body.message.content).toBe("-# 💡 Architectural proposal");expect(JSON.stringify(later.body.message.embeds)).not.toContain(privateMarker);
+	});
+
+	it("rechecks decision visibility before each Discord request and stops after a concurrent privacy change", async () => {
+		const member=await credential("Decision visibility race","collaborator");orgMemberships.set("decision-visibility-race","member");organizationTeams.set("decision-visibility-race",new Set(["Developers"]));
+		const session=await createWebSession(member.collaboratorId),requestEnv={...runtimeEnv,DISCORD_EVENT_DELIVERY_ENABLED:"true"},created=await json<any>(await webRequest("/api/architecture/decisions","POST",session,{title:"Visibility race fixture",problem:"Must stop before public delivery",visibility:"public",alternatives:[{title:"Safe option"}]},requestEnv));
+		const forum="1578496956666666666",event=await eventFor(created.id);let threadWrites=0,permissionRead=false;
+		await db.prepare("UPDATE discord_event_outbox SET status='blocked',last_error_code='upstream_uncertain' WHERE entity_type='decision' AND entity_id<>? AND destination_key='discussions' AND status IN ('pending','uncertain')").bind(created.id).run();
+		const api=baseDiscordApi({forumId:forum,onCall:async(request,url)=>{if(url.pathname.endsWith(`/permissions/member/${botId}`)){permissionRead=true;await db.prepare("UPDATE architecture_decisions SET visibility='private' WHERE id=?").bind(created.id).run();}if(url.pathname.endsWith("/threads")&&request.method==="POST")threadWrites++;}},event);
+		const result=await processOneDiscordEvent(db,{...requestEnv,DISCORD_BOT_TOKEN:"synthetic-bot-secret",DISCORD_APPLICATION_ID:botId,DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID:forum,discord_api:api} as any);
+		expect(permissionRead).toBe(true);expect(threadWrites).toBe(0);expect(result).toEqual({processed:true,reason:"decision_not_public"});
+		expect((await db.prepare("SELECT status,last_error_code FROM discord_event_outbox WHERE entity_id=?").bind(created.id).first<any>())).toEqual({status:"blocked",last_error_code:"destination_mismatch"});
+	});
+
+	it("processes task and decision deliveries through the same bounded scheduler", async () => {
+		const member=await credential("Mixed Discord batch author","collaborator");orgMemberships.set("mixed-discord-batch-author","member");organizationTeams.set("mixed-discord-batch-author",new Set(["Developers"]));
+		const session=await createWebSession(member.collaboratorId),decision=await json<any>(await webRequest("/api/architecture/decisions","POST",session,{title:"Mixed scheduler decision",problem:"Use the shared delivery scheduler",visibility:"public",alternatives:[{title:"Shared queue"}]},{...runtimeEnv,DISCORD_EVENT_DELIVERY_ENABLED:"true"}));
+		const task=(await createTask(true,`Mixed scheduler task ${crypto.randomUUID()}`)).body,decisionForum="1578496956666666666",createdTopics:string[]=[];
+		await db.prepare("UPDATE discord_event_outbox SET status='blocked',last_error_code='upstream_uncertain' WHERE entity_id NOT IN (?,?) AND status IN ('pending','uncertain')").bind(decision.id,task.id).run();
+		const api={async fetch(request:Request){
+			const url=new URL(request.url),path=url.pathname;
+			if(path==="/api/v10/users/@me")return response({id:botId,bot:true});
+			if(path===`/api/v10/guilds/${guildId}`)return response({id:guildId});
+			const forumMatch=path.match(/^\/api\/v10\/channels\/(\d+)$/);
+			if(forumMatch)return response({id:forumMatch[1],guild_id:guildId,type:15,flags:0,available_tags:[]});
+			if(path.endsWith(`/permissions/member/${botId}`))return response({permissions});
+			const createMatch=path.match(/^\/api\/v10\/channels\/(\d+)\/threads$/);
+			if(createMatch&&request.method==="POST"){
+				const body=await request.json<any>(),name=String(body.name),correlationUrl=body.message.embeds?.[0]?.footer?.icon_url,entityId=typeof correlationUrl==="string"?correlationField(correlationUrl,"entity"):null;
+				expect(entityId).toBeTruthy();const event=await eventFor(entityId!);
+				const id=nextId(),topic=forumThread(entityId!,event.sourceActivityId,id,{entityType:event.entityType,forumId:createMatch[1],name});createdTopics.push(event.entityType);
+				return response({...topic,message:{id,channel_id:id,author:{id:botId},content:body.message.content,embeds:body.message.embeds,components:body.message.components}});
+			}
+			return response({error:"unexpected"},500);
+		}};
+		const result=await processDiscordEventBatch(db,{...runtimeEnv,DISCORD_EVENT_DELIVERY_ENABLED:"true",DISCORD_BOT_TOKEN:"synthetic-bot-secret",DISCORD_APPLICATION_ID:botId,DISCORD_TASKS_FORUM_CHANNEL_ID:forumId,DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID:decisionForum,discord_api:api} as any,{maxEvents:2});
+		expect(result.results.map(item=>item.reason)).toEqual(["published","published"]);
+		expect(createdTopics.sort()).toEqual(["decision","task"]);
+		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM discord_entity_links WHERE entity_id IN (?,?)").bind(decision.id,task.id).first<any>()).count)).toBe(2);
+	});
+
+	it("delivers several queued events in one scheduled run and stops on a rate limit", async () => {
+		await db.prepare("UPDATE discord_event_outbox SET status='blocked',last_error_code='upstream_uncertain' WHERE status IN ('pending','uncertain')").run();
 		const taskIds: string[] = [];
 		for (let index = 0; index < 4; index++) taskIds.push((await createTask(true, `Batch delivery ${index} ${crypto.randomUUID()}`)).body.id);
 		let creates = 0, rateLimitCreates = false;

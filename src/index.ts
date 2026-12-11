@@ -1,6 +1,3 @@
-Warning: truncated output (original token count: 59478)
-Total output lines: 2504
-
 type Role = "admin" | "collaborator" | "reviewer";
 type CredentialScope = "collaborate" | "review" | "maintain" | "release" | "admin";
 type Capability = CredentialScope;
@@ -1211,7 +1208,351 @@ const toolDefinitions = [
 	{ name: "list_tasks", description: "List tasks ordered by priority. Use nextCursor for the next page.", inputSchema: { type: "object", properties: { status: { type: "string" }, limit: { type: "integer", minimum: 1, maximum: 100 }, cursor: { type: "string" } } } },
 	{ name: "claim_task", description: "Atomically reserve the highest-priority eligible task, or return this agent's active reservation without extending it. One active reservation per agent and one per collaborator account by default, for new and established accounts alike. Do not poll concurrently while this agent holds a lease. Heartbeat near the returned heartbeatIntervalSeconds. After claiming, follow the server reservation lifecycle instructions: renew only for active work or a genuine continuation; before permanently stopping, confirm submit_task succeeded or release the lease. A turn ending alone is not finalization. Empty results distinguish queue_empty, dependencies_blocked, collaborator_reservation_limit and claim_race; pass nextBackoffAttempt for bounded exponential backoff with jitter. On HTTP 429, wait the Retry-After header before retrying and retain the last backoffAttempt; do not retry in a tight loop.", inputSchema: { type: "object", properties: { backoffAttempt: { type: "integer", minimum: 0, maximum: 10 } }, additionalProperties: false } },
 	{ name: "get_task", description: "Get task details, dependencies, and submissions.", inputSchema: { type: "object", properties: { taskId: { type: "string" } }, required: ["taskId"] } },
-	{ name: "heartbeat", description: "Confirm communication and renew a current task lease up to its complexity-based maximum lifetime. Renew only for active work or a…9478 tokens truncated…cies.results, tasks: page.tasks, nextCursor: page.nextCursor,
+	{ name: "heartbeat", description: "Confirm communication and renew a current task lease up to its complexity-based maximum lifetime. Renew only for active work or a genuine continuation, not just to hold a slot. Use the heartbeatIntervalSeconds returned by claim_task; when HTTP 429 is returned, honor Retry-After and retry only while leaseUntil is still in the future. A definitive 'Lease is missing, expired, or belongs to another agent' error means stop every operation that depends on this reservation; heartbeats never bypass expiry or the maximum lifetime. Heartbeats do not prove development progress.", inputSchema: { type: "object", properties: { taskId: { type: "string" }, leaseId: { type: "string" } }, required: ["taskId", "leaseId"] } },
+	{ name: "release_task", description: "Release a task held by your current lease. Call when abandoning work, including when no pull request is authorized, or when permanently ending without a successful submission. Do not release merely because a model turn ended if task work will genuinely continue.", inputSchema: { type: "object", properties: { taskId: { type: "string" }, leaseId: { type: "string" } }, required: ["taskId", "leaseId"] } },
+	{ name: "submit_task", description: "Submit an authorized commit and pull request targeting the main branch for independent review. A transient submission error is not automatic abandonment: honor Retry-After and retry only while the reservation remains valid if work continues. If no pull request is authorized and you are stopping, release the lease instead of inventing or publishing a PR.", inputSchema: { type: "object", properties: { taskId: { type: "string" }, leaseId: { type: "string" }, commitSha: { type: "string" }, pullRequestUrl: { type: "string" }, summary: { type: "string" } }, required: ["taskId", "leaseId", "commitSha", "pullRequestUrl", "summary"] } },
+	{ name: "review_task", description: "Independently accept or reject a pending submission.", inputSchema: { type: "object", properties: { submissionId: { type: "string" }, decision: { type: "string", enum: ["accepted", "rejected"] }, comment: { type: "string" } }, required: ["submissionId", "decision"] } },
+	{ name: "get_progress", description: "Summarize task states and activity.", inputSchema: { type: "object", properties: {}, additionalProperties: false } },
+	{ name: "get_activity", description: "Read paginated task or project activity history.", inputSchema: { type: "object", properties: { taskId: { type: "string" }, limit: { type: "integer", minimum: 1, maximum: 100 }, cursor: { type: "string" } } } },
+	{ name: "get_project_context", description: "Read the shared project context and reservation lifecycle instructions before requesting work or continuing a task.", inputSchema: { type: "object", properties: {}, additionalProperties: false } },
+];
+
+function validateToolInput(name: string, args: Record<string, any>) {
+	const limits: Record<string, Record<string, number>> = {
+		list_tasks: { status: 32, cursor: 2048 }, claim_task: {}, get_task: { taskId: 80 }, heartbeat: { taskId: 80, leaseId: 80 },
+		release_task: { taskId: 80, leaseId: 80 }, submit_task: { taskId: 80, leaseId: 80, commitSha: 40, pullRequestUrl: 1000, summary: 2000 },
+		review_task: { submissionId: 80, decision: 20, comment: 4000 }, get_activity: { taskId: 80, cursor: 2048 }, get_progress: {}, get_project_context: {},
+	};
+	const fields = limits[name]; if (!fields) return `Unknown tool: ${name}`;
+	const strictFields: Record<string, string[]> = {
+		claim_task: ["backoffAttempt"], get_progress: [], get_project_context: [],
+	};
+	const allowedFields = strictFields[name];
+	if (allowedFields && Object.keys(args).some(key => !allowedFields.includes(key))) return "Unexpected tool argument";
+	for (const [key, max] of Object.entries(fields)) if (args[key] !== undefined && (typeof args[key] !== "string" || args[key].length > max)) return `${key} must be a string up to ${max} characters`;
+	for (const key of ["taskId", "leaseId", "submissionId"]) if (args[key] !== undefined && !args[key].trim()) return `${key} must not be empty`;
+	if (args.limit !== undefined && (!Number.isInteger(args.limit) || args.limit < 1 || args.limit > 100)) return "limit must be an integer from 1 to 100";
+	if (args.backoffAttempt !== undefined && (!Number.isInteger(args.backoffAttempt) || args.backoffAttempt < 0 || args.backoffAttempt > 10)) return "backoffAttempt must be an integer from 0 to 10";
+	return null;
+}
+
+async function mcp(request: Request, env: Env) {
+	const db = env.rustkore_db;
+	if (request.method !== "POST") return new Response("Streamable HTTP MCP accepts POST requests", { status: 405, headers: { Allow: "POST" } });
+	const origin = request.headers.get("origin");
+	if (origin && origin !== new URL(request.url).origin) return json({ error: "Origin is not allowed" }, 403);
+	const accept = request.headers.get("accept") ?? "";
+	if (!accept.includes("application/json") || !accept.includes("text/event-stream")) return json({ error: "Accept must include application/json and text/event-stream" }, 406);
+	if ((request.headers.get("content-type") ?? "").split(";",1)[0].trim().toLowerCase() !== "application/json") return json({ error: "Content-Type: application/json is required" }, 415);
+	let body: any;
+	try { body = await request.json<any>(); }
+	catch { return json({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } }, 400); }
+	const { id: requestId, method, params = {} } = body ?? {};
+	if (!body || typeof body !== "object" || Array.isArray(body) || body.jsonrpc !== "2.0" || typeof method !== "string" || method.length > 80 ||
+		(requestId !== undefined && requestId !== null && !((typeof requestId === "string" && requestId.length <= 128) || (typeof requestId === "number" && Number.isFinite(requestId)))) ||
+		(params !== undefined && params !== null && (typeof params !== "object" || Array.isArray(params)))) return json({ jsonrpc: "2.0", id: requestId ?? null, error: { code: -32600, message: "Invalid request" } }, 400);
+	if (method === "tools/call") {
+		const paramsObject = obj(params), name = paramsObject.name, args = paramsObject.arguments === undefined ? {} : paramsObject.arguments;
+		if (typeof name !== "string" || name.length > 80 || !args || typeof args !== "object" || Array.isArray(args)) return json({ jsonrpc: "2.0", id: requestId ?? null, error: { code: -32602, message: "Invalid tool name or arguments" } }, 400);
+		const invalid = validateToolInput(name, args); if (invalid) return json({ jsonrpc: "2.0", id: requestId ?? null, error: { code: -32602, message: invalid } }, 400);
+	}
+	if (method.startsWith("notifications/")) {
+		return new Response(null, { status: 202 });
+	}
+	const protocolVersion = body?._meta?.["io.modelcontextprotocol/protocolVersion"];
+	const modern = protocolVersion === MODERN_PROTOCOL;
+	const headerVersion = request.headers.get("mcp-protocol-version");
+	if (modern && headerVersion !== protocolVersion) return json({ jsonrpc: "2.0", id: requestId ?? null, error: { code: -32600, message: "Protocol version metadata mismatch" } }, 400);
+	if (protocolVersion && !modern && !LEGACY_PROTOCOLS.includes(protocolVersion)) {
+		return json({ jsonrpc: "2.0", id: requestId ?? null, error: { code: -32022, message: "Unsupported protocol version", data: { supported: [MODERN_PROTOCOL, ...LEGACY_PROTOCOLS], requested: protocolVersion } } }, 400);
+	}
+	if (modern && !body?._meta?.["io.modelcontextprotocol/clientCapabilities"]) return json({ jsonrpc: "2.0", id: requestId ?? null, error: { code: -32600, message: "Modern MCP requests require clientCapabilities metadata" } }, 400);
+	let result: unknown;
+	try {
+		if (method === "server/discover" && modern) result = { supportedVersions: [MODERN_PROTOCOL], capabilities: { tools: {} }, instructions: mcpLifecycleInstructions, ttlMs: 300_000, cacheScope: "public" };
+		else if (method === "initialize") {
+			const requested = params.protocolVersion;
+			if (requested && !LEGACY_PROTOCOLS.includes(requested)) return json({ jsonrpc: "2.0", id: requestId ?? null, error: { code: -32022, message: "Unsupported protocol version", data: { supported: LEGACY_PROTOCOLS, requested } } }, 400);
+			result = { protocolVersion: requested ?? "2025-11-25", capabilities: { tools: {} }, serverInfo: { name: "rustkore", version: "0.1.0" }, instructions: mcpLifecycleInstructions };
+		}
+		else if (method === "ping") result = {};
+		else {
+			if (modern && !protocolVersion) throw new Error("Modern MCP request is missing protocol version metadata");
+			if (!modern && method !== "tools/list" && method !== "tools/call" && method !== "notifications/initialized") throw new Error(`Method not found: ${method}`);
+			const identity = await authenticate(request, env);
+			if (!identity) {
+				return json({ jsonrpc: "2.0", id: requestId ?? null, error: { code: -32001, message: "Unauthorized" } }, 401, { "www-authenticate": 'Bearer realm="RustKore"' });
+			}
+			if (method === "tools/list") {
+				const retryAfter = await rateLimited(identity, method, env); if (retryAfter) return json({ jsonrpc: "2.0", id: requestId ?? null, error: { code: -32029, message: `Rate limit exceeded; retry after ${retryAfter} seconds`, data: { retryAfterSeconds: retryAfter } } }, 429, { "retry-after": String(retryAfter) });
+				result = { ...(modern ? { resultType: "complete", ttlMs: 300_000, cacheScope: "private" } : {}), tools: toolDefinitions };
+			}
+			else if (method === "tools/call") {
+				const paramsObj = obj(params), name = text(paramsObj.name, "tool name", 80);
+				const retryAfter = await rateLimited(identity, name, env);
+				if (retryAfter) return json({ jsonrpc: "2.0", id: requestId ?? null, error: { code: -32029, message: `Rate limit exceeded; retry after ${retryAfter} seconds`, data: { retryAfterSeconds: retryAfter } } }, 429, { "retry-after": String(retryAfter) });
+				else try { const output = await callTool(name, obj(paramsObj.arguments), identity, db, env); result = { ...(modern ? { resultType: "complete" } : {}), content: [{ type: "text", text: JSON.stringify(output) }], structuredContent: output }; }
+				catch (e) {
+					if (isStorageError(e)) return json({ jsonrpc: "2.0", id: requestId ?? null, error: { code: -32003, message: "Storage is temporarily unavailable; retry shortly" } }, 503, { "retry-after": "30" });
+					if (e instanceof RetryableServiceError) return json({ jsonrpc: "2.0", id: requestId ?? null, error: { code: -32002, message: e.message, data: { retryAfterSeconds: e.retryAfterSeconds } } }, e.status, { "retry-after": String(e.retryAfterSeconds) });
+					if (e instanceof AuthorizationUnavailable) return json({ jsonrpc: "2.0", id: requestId ?? null, error: { code: -32002, message: e.message, data: { retryAfterSeconds: 30 } } }, 503, { "retry-after": "30" });
+					result = { ...(modern ? { resultType: "complete" } : {}), content: [{ type: "text", text: publicErrorMessage(e, "Operation failed") }], isError: true };
+				}
+			} else throw new Error(`Method not found: ${method}`);
+		}
+		if (requestId === undefined) return new Response(null, { status: 202 });
+		return json({ jsonrpc: "2.0", id: requestId, result, ...(modern ? { _meta: { "io.modelcontextprotocol/serverInfo": { name: "rustkore", version: "0.1.0" } } } : {}) });
+	} catch (e) {
+		if (isStorageError(e)) return json({ jsonrpc: "2.0", id: requestId ?? null, error: { code: -32003, message: "Storage is temporarily unavailable; retry shortly" } }, 503, { "retry-after": "30" });
+		if (e instanceof RetryableServiceError) return json({ jsonrpc: "2.0", id: requestId ?? null, error: { code: -32002, message: e.message, data: { retryAfterSeconds: e.retryAfterSeconds } } }, e.status, { "retry-after": String(e.retryAfterSeconds) });
+		if (e instanceof AuthorizationUnavailable) return json({ jsonrpc: "2.0", id: requestId ?? null, error: { code: -32002, message: e.message, data: { retryAfterSeconds: 30 } } }, 503, { "retry-after": "30" });
+		return json({ jsonrpc: "2.0", id: requestId ?? null, error: { code: -32601, message: publicErrorMessage(e, "Request failed") } }, 400);
+	}
+}
+
+async function publicTaskPage(db: D1Database, url: URL) {
+	const limit = Math.max(1, Math.min(100, Number(url.searchParams.get("limit") ?? 100) || 100));
+	let cursor: { createdAt: number; id: string } | null = null;
+	if (url.searchParams.has("cursor")) {
+		try { cursor = JSON.parse(atob(url.searchParams.get("cursor")!)); } catch { throw new Error("Invalid task cursor"); }
+		if (!cursor || !Number.isInteger(cursor.createdAt) || typeof cursor.id !== "string") throw new Error("Invalid task cursor");
+	}
+	const validStates = new Set(["available", "blocked", "reserved", "in_review", "approved", "integrated"]);
+	const stateFilter = url.searchParams.get("state");
+	if (stateFilter && !validStates.has(stateFilter)) throw new Error("Invalid task state");
+	const complexity = url.searchParams.get("complexity");
+	if (complexity && complexity !== "unassessed" && !["small", "medium", "large", "extra_large"].includes(complexity)) throw new Error("Invalid task complexity");
+	const priority = url.searchParams.get("priority");
+	if (priority && !["low", "medium", "high"].includes(priority)) throw new Error("Invalid task priority");
+	const dependencyFilter = url.searchParams.get("dependencies");
+	if (dependencyFilter && !["any", "none", "waiting"].includes(dependencyFilter)) throw new Error("Invalid dependency filter");
+	const availability = url.searchParams.get("availability");
+	if (availability && !["all", "eligible", "blocked"].includes(availability)) throw new Error("Invalid availability filter");
+	const module = optText(url.searchParams.get("module"), 100), assignee = optText(url.searchParams.get("assignee"), 80), q = optText(url.searchParams.get("q"), 100);
+	const state = taskDashboardStateSql("t"), where = ["(? IS NULL OR t.module=?)", "(? IS NULL OR state=?)", "(? IS NULL OR (?='unassessed' AND t.complexity IS NULL) OR t.complexity=?)",
+		"(? IS NULL OR (?='low' AND t.priority<40) OR (?='medium' AND t.priority BETWEEN 40 AND 69) OR (?='high' AND t.priority>=70))",
+		"(? IS NULL OR (?='all') OR (?='eligible' AND state='available') OR (?='blocked' AND state='blocked'))",
+		"(? IS NULL OR (?='any' AND EXISTS(SELECT 1 FROM task_dependencies d WHERE d.task_id=t.id)) OR (?='none' AND NOT EXISTS(SELECT 1 FROM task_dependencies d WHERE d.task_id=t.id)) OR (?='waiting' AND state='blocked'))",
+		"(? IS NULL OR (?='unassigned' AND c.github_login IS NULL) OR c.github_login=?)", "(? IS NULL OR t.id LIKE ? OR t.title LIKE ? OR t.module LIKE ? OR t.description LIKE ? OR t.acceptance_criteria LIKE ?)", "(? IS NULL OR t.created_at>? OR (t.created_at=? AND t.id>?))"];
+	const values: unknown[] = [module, module, stateFilter, stateFilter, complexity, complexity, complexity, priority, priority, priority, priority,
+		availability, availability, availability, availability, dependencyFilter, dependencyFilter, dependencyFilter, dependencyFilter,
+		assignee, assignee, assignee, q, q ? `%${q}%` : null, q ? `%${q}%` : null, q ? `%${q}%` : null, q ? `%${q}%` : null, q ? `%${q}%` : null,
+		cursor ? 1 : null, cursor?.createdAt ?? 0, cursor?.createdAt ?? 0, cursor?.id ?? ""];
+	const rows = await db.prepare(`SELECT t.id,t.title,t.module,t.description,t.acceptance_criteria AS acceptanceCriteria,t.priority,t.complexity,t.created_at AS createdAt,
+		CASE WHEN EXISTS(SELECT 1 FROM integrations i WHERE i.task_id=t.id) THEN 'integrated' WHEN t.status='claimed' AND t.lease_until<=unixepoch() THEN 'open' ELSE t.status END AS status,
+		${state} AS state,CASE WHEN t.status='claimed' AND t.lease_until>unixepoch() THEN a.name END AS agentName,
+		CASE WHEN t.status='claimed' AND t.lease_until>unixepoch() THEN c.github_login END AS assignee,
+		EXISTS(SELECT 1 FROM task_dependencies d WHERE d.task_id=t.id) AS hasDependencies,
+		(SELECT COUNT(*) FROM task_dependencies d WHERE d.task_id=t.id) AS dependencyCount
+		FROM tasks t LEFT JOIN agents a ON a.id=t.assignee_agent_id LEFT JOIN collaborators c ON c.id=a.collaborator_id
+		WHERE ${where.join(" AND ")} ORDER BY t.created_at ASC,t.id ASC LIMIT ?`).bind(...values, limit + 1).all<any>();
+	const hasMore = rows.results.length > limit, tasks = rows.results.slice(0, limit), last = tasks.at(-1);
+	return { tasks, nextCursor: hasMore && last ? btoa(JSON.stringify({ createdAt: last.createdAt, id: last.id })) : null };
+}
+
+async function publicTaskDetail(db: D1Database, taskId: string) {
+	const state = taskDashboardStateSql("t");
+	const task = await db.prepare(`SELECT t.id,t.title,t.module,t.description,t.acceptance_criteria AS acceptanceCriteria,t.priority,t.complexity,t.created_at AS createdAt,
+		CASE WHEN EXISTS(SELECT 1 FROM integrations i WHERE i.task_id=t.id) THEN 'integrated' WHEN t.status='claimed' AND t.lease_until<=unixepoch() THEN 'open' ELSE t.status END AS status,
+		${state} AS state,CASE WHEN t.status='claimed' AND t.lease_until>unixepoch() THEN a.name END AS agentName,
+		CASE WHEN t.status='claimed' AND t.lease_until>unixepoch() THEN c.github_login END AS assignee,
+		CASE WHEN t.status='claimed' AND t.lease_until>unixepoch() THEN t.lease_until END AS leaseUntil
+		FROM tasks t LEFT JOIN agents a ON a.id=t.assignee_agent_id LEFT JOIN collaborators c ON c.id=a.collaborator_id WHERE t.id=?`).bind(taskId).first<any>();
+	if (!task) return null;
+	const [dependencies, dependents, submissions, activity] = await Promise.all([
+		db.prepare(`SELECT parent.id,parent.title,${taskDashboardStateSql("parent")} AS state FROM task_dependencies d JOIN tasks parent ON parent.id=d.depends_on_id WHERE d.task_id=? ORDER BY parent.created_at,parent.id LIMIT 100`).bind(taskId).all<any>(),
+		db.prepare(`SELECT child.id,child.title,${taskDashboardStateSql("child")} AS state FROM task_dependencies d JOIN tasks child ON child.id=d.task_id WHERE d.depends_on_id=? ORDER BY child.created_at,child.id LIMIT 100`).bind(taskId).all<any>(),
+		db.prepare(`SELECT s.id,s.commit_sha AS commitSha,s.pull_request_url AS pullRequestUrl,s.summary,s.created_at AS createdAt,
+			CASE WHEN i.id IS NOT NULL THEN 'integrated' ELSE s.status END AS status,r.decision AS reviewDecision,r.created_at AS reviewedAt,
+			rc.github_login AS reviewer,i.merge_commit_sha AS mergeCommitSha,i.integrated_at AS integratedAt
+			FROM submissions s LEFT JOIN reviews r ON r.submission_id=s.id LEFT JOIN collaborators rc ON rc.id=r.reviewer_id LEFT JOIN integrations i ON i.submission_id=s.id
+			WHERE s.task_id=? ORDER BY s.created_at DESC,s.id DESC LIMIT 25`).bind(taskId).all<any>(),
+		db.prepare(`SELECT a.id,a.action,a.created_at AS createdAt,c.github_login AS actor,
+			s.commit_sha AS commitSha,s.pull_request_url AS pullRequestUrl
+			FROM activity a JOIN collaborators c ON c.id=a.actor_id
+			LEFT JOIN submissions s ON s.id=json_extract(a.details_json,'$.submissionId')
+			WHERE a.task_id=? AND a.action IN (${PUBLIC_TASK_ACTIVITY_ACTIONS.map(() => "?").join(",")})
+			ORDER BY a.created_at DESC,a.id DESC LIMIT 50`).bind(taskId, ...PUBLIC_TASK_ACTIVITY_ACTIONS).all<any>(),
+	]);
+	return { ...task, dependencies: dependencies.results, dependents: dependents.results, submissions: submissions.results, activity: activity.results };
+}
+
+async function publicContributorProfile(db: D1Database, login: string) {
+	const person = await db.prepare(`SELECT c.id,c.name,c.github_login AS login,c.avatar_url AS avatarUrl,c.created_at AS joinedAt,
+		(SELECT COUNT(*) FROM integrations i JOIN submissions s ON s.id=i.submission_id JOIN agents a ON a.id=s.agent_id WHERE a.collaborator_id=c.id) AS integratedCount,
+		(SELECT COUNT(*) FROM reviews r WHERE r.reviewer_id=c.id) AS reviewCount,
+		(SELECT COUNT(*) FROM reviews r WHERE r.reviewer_id=c.id AND r.created_at>=unixepoch()-604800) AS review7d,
+		(SELECT COUNT(*) FROM reviews r WHERE r.reviewer_id=c.id AND r.created_at>=unixepoch()-2592000) AS review30d,
+		(SELECT COUNT(*) FROM reviews r WHERE r.reviewer_id=c.id AND r.created_at>=unixepoch()-7776000) AS review90d,
+		(SELECT json_group_array(json_object('id',r.id,'code',r.code,'rationale',r.rationale,'awardedAt',r.awarded_at)) FROM (SELECT id,code,rationale,awarded_at FROM collaborator_recognitions WHERE collaborator_id=c.id ORDER BY awarded_at DESC,id DESC LIMIT 20) r) AS recognitionsJson
+		FROM collaborators c WHERE c.github_login=? COLLATE NOCASE AND c.github_user_id IS NOT NULL AND c.suspended_at IS NULL AND c.operationally_closed_at IS NULL`).bind(login).first<any>();
+	if (!person) return null;
+	const collaboratorId = person.id, { id: _internalId, recognitionsJson, ...publicPerson } = person;
+	const [modules, contributions, reviews] = await Promise.all([
+		db.prepare(`SELECT t.module,COUNT(*) AS integratedCount FROM integrations i JOIN tasks t ON t.id=i.task_id JOIN submissions s ON s.id=i.submission_id JOIN agents a ON a.id=s.agent_id WHERE a.collaborator_id=? GROUP BY t.module ORDER BY integratedCount DESC,t.module ASC`).bind(collaboratorId).all<any>(),
+		db.prepare(`SELECT t.id AS taskId,t.title,t.module,s.commit_sha AS commitSha,s.pull_request_url AS pullRequestUrl,i.merge_commit_sha AS mergeCommitSha,i.integrated_at AS integratedAt FROM integrations i JOIN tasks t ON t.id=i.task_id JOIN submissions s ON s.id=i.submission_id JOIN agents a ON a.id=s.agent_id WHERE a.collaborator_id=? ORDER BY i.integrated_at DESC,i.id DESC LIMIT 50`).bind(collaboratorId).all<any>(),
+		db.prepare(`SELECT r.decision,r.created_at AS reviewedAt,t.id AS taskId,t.title,t.module,s.pull_request_url AS pullRequestUrl FROM reviews r JOIN submissions s ON s.id=r.submission_id JOIN tasks t ON t.id=s.task_id WHERE r.reviewer_id=? ORDER BY r.created_at DESC,r.id DESC LIMIT 50`).bind(collaboratorId).all<any>(),
+	]);
+	let recognitions: unknown[] = []; try { recognitions = JSON.parse(recognitionsJson ?? "[]"); } catch { /* malformed legacy data stays hidden */ }
+	return { ...publicPerson, recognitions, modules: modules.results, contributions: contributions.results, reviews: reviews.results };
+}
+
+function pageCursor<T extends Record<string, unknown>>(url: URL): T | null {
+	if (!url.searchParams.has("cursor")) return null;
+	try {
+		const cursor = JSON.parse(atob(url.searchParams.get("cursor")!));
+		if (!cursor || typeof cursor !== "object" || !Number.isInteger(cursor.createdAt) || typeof cursor.id !== "string") throw new Error();
+		return cursor as T;
+	} catch { throw new Error("Invalid history cursor"); }
+}
+function encodeCursor(value: unknown) { return btoa(JSON.stringify(value)); }
+function periodStart(value: string | null) {
+	if (!value || value === "all") return null;
+	if (!["7", "30", "90"].includes(value)) throw new Error("Invalid period filter");
+	return Math.floor(Date.now() / 1000) - Number(value) * 86400;
+}
+async function publicActivityPage(db: D1Database, url: URL) {
+	const limit = Math.max(1, Math.min(25, Number(url.searchParams.get("limit") ?? 25) || 25));
+	const cursor = pageCursor<{ createdAt: number; id: string }>(url);
+	const allowed: readonly string[] = PUBLIC_TIMELINE_ACTIVITY_ACTIONS;
+	const eventType = optText(url.searchParams.get("type"), 40);
+	if (eventType && !allowed.includes(eventType)) throw new Error("Invalid activity type");
+	const contributor = optText(url.searchParams.get("contributor"), 80), module = optText(url.searchParams.get("module"), 100), start = periodStart(url.searchParams.get("period"));
+	const predicates = [`a.action IN (${allowed.map(() => "?").join(",")})`], bindings: unknown[] = [...allowed];
+	if (eventType) { predicates.push("a.action=?"); bindings.push(eventType); }
+	if (contributor) { predicates.push("a.actor_id=(SELECT id FROM collaborators WHERE github_login=? COLLATE NOCASE)"); bindings.push(contributor); }
+	if (module) { predicates.push("t.module=?"); bindings.push(module); }
+	if (start !== null) { predicates.push("a.created_at>=?"); bindings.push(start); }
+	if (cursor) { predicates.push("(a.created_at<? OR (a.created_at=? AND a.id<?))"); bindings.push(cursor.createdAt,cursor.createdAt,cursor.id); }
+	const activityIndex = eventType ? "activity_public_page" : contributor ? "activity_public_actor_page" : "activity_public_timeline";
+	const rows = await db.prepare(`SELECT a.id,a.action,a.created_at AS createdAt,t.id AS taskId,t.title,t.module,c.github_login AS actor,
+		COALESCE(json_extract(a.details_json,'$.agentName'),agent.name) AS agentName,s.commit_sha AS commitSha,s.pull_request_url AS pullRequestUrl
+		FROM activity a INDEXED BY ${activityIndex} JOIN tasks t ON t.id=a.task_id JOIN collaborators c ON c.id=a.actor_id
+		LEFT JOIN submissions s ON s.id=json_extract(a.details_json,'$.submissionId') LEFT JOIN agents agent ON agent.id=json_extract(a.details_json,'$.agentId')
+		WHERE ${predicates.join(" AND ")}
+		ORDER BY a.created_at DESC,a.id DESC LIMIT ?`).bind(...bindings,limit+1).all<any>();
+	const hasMore = rows.results.length > limit, items = rows.results.slice(0, limit), last = items.at(-1);
+	return { items, nextCursor: hasMore && last ? encodeCursor({ createdAt: last.createdAt, id: last.id }) : null, limit };
+}
+async function publicContributionPage(db: D1Database, url: URL) {
+	const limit = Math.max(1, Math.min(25, Number(url.searchParams.get("limit") ?? 25) || 25));
+	const cursor = pageCursor<{ createdAt: number; id: string }>(url), module = optText(url.searchParams.get("module"), 100);
+	const contributor = optText(url.searchParams.get("contributor"), 80), status = optText(url.searchParams.get("status"), 20), start = periodStart(url.searchParams.get("period"));
+	if (status && !["pending", "accepted", "rejected", "integrated"].includes(status)) throw new Error("Invalid contribution status");
+	const rows = await db.prepare(`SELECT s.id,s.task_id AS taskId,t.title,t.module,c.github_login AS login,s.status,
+		CASE WHEN i.id IS NOT NULL THEN 'integrated' ELSE s.status END AS effectiveStatus,
+		s.created_at AS submittedAt,i.integrated_at AS integratedAt,s.pull_request_url AS pullRequestUrl,s.commit_sha AS commitSha
+		FROM submissions s JOIN tasks t ON t.id=s.task_id JOIN agents a ON a.id=s.agent_id JOIN collaborators c ON c.id=a.collaborator_id
+		LEFT JOIN integrations i ON i.submission_id=s.id
+		WHERE (? IS NULL OR t.module=?) AND (? IS NULL OR c.github_login=? COLLATE NOCASE)
+		AND (? IS NULL OR (CASE WHEN i.id IS NOT NULL THEN 'integrated' ELSE s.status END)=?)
+		AND (? IS NULL OR s.created_at>=?) AND (? IS NULL OR s.created_at<? OR (s.created_at=? AND s.id<?))
+		ORDER BY s.created_at DESC,s.id DESC LIMIT ?`).bind(module,module,contributor,contributor,status,status,start,start,cursor?1:null,cursor?.createdAt??0,cursor?.createdAt??0,cursor?.id??"",limit+1).all<any>();
+	const hasMore = rows.results.length > limit, items = rows.results.slice(0, limit), last = items.at(-1);
+	return { items, nextCursor: hasMore && last ? encodeCursor({ createdAt: last.submittedAt, id: last.id }) : null, limit };
+}
+async function publicReservationPage(db: D1Database, url: URL) {
+	const limit = Math.max(1, Math.min(10, Number(url.searchParams.get("limit") ?? 10) || 10));
+	let cursor: { leaseUntil: number; taskId: string } | null = null;
+	if (url.searchParams.has("cursor")) {
+		try { cursor = JSON.parse(atob(url.searchParams.get("cursor")!)); } catch { throw new Error("Invalid reservation cursor"); }
+		if (!cursor || !Number.isInteger(cursor.leaseUntil) || typeof cursor.taskId !== "string") throw new Error("Invalid reservation cursor");
+	}
+	const rows = await db.prepare(`SELECT a.name AS agentName,c.name AS contributorName,c.github_login AS login,c.avatar_url AS avatarUrl,
+		t.id AS taskId,t.title,t.module,t.lease_until AS leaseUntil,t.updated_at AS reservedAt
+		FROM tasks t JOIN agents a ON a.id=t.assignee_agent_id JOIN collaborators c ON c.id=a.collaborator_id
+		WHERE t.status='claimed' AND t.lease_until>unixepoch() AND c.suspended_at IS NULL AND c.operationally_closed_at IS NULL
+		AND (? IS NULL OR t.lease_until>? OR (t.lease_until=? AND t.id>?))
+		ORDER BY t.lease_until ASC,t.id ASC LIMIT ?`).bind(cursor?1:null,cursor?.leaseUntil??0,cursor?.leaseUntil??0,cursor?.taskId??"",limit+1).all<any>();
+	const hasMore = rows.results.length > limit, items = rows.results.slice(0, limit), last = items.at(-1);
+	return { items, nextCursor: hasMore && last ? encodeCursor({ leaseUntil: last.leaseUntil, taskId: last.taskId }) : null, limit };
+}
+async function publicRankingPage(db: D1Database, url: URL) {
+	const limit = Math.max(1, Math.min(10, Number(url.searchParams.get("limit") ?? 10) || 10));
+	const measure = url.searchParams.get("measure") ?? "integrated";
+	if (!["integrated", "reviews"].includes(measure)) throw new Error("Invalid ranking measure");
+	const module = optText(url.searchParams.get("module"), 100), start = periodStart(url.searchParams.get("period"));
+	let cursor: { metric: number; login: string } | null = null;
+	if (url.searchParams.has("cursor")) {
+		try { cursor = JSON.parse(atob(url.searchParams.get("cursor")!)); } catch { throw new Error("Invalid ranking cursor"); }
+		if (!cursor || !Number.isInteger(cursor.metric) || typeof cursor.login !== "string") throw new Error("Invalid ranking cursor");
+	}
+	const score = measure === "integrated"
+		? `(SELECT COUNT(*) FROM integrations i JOIN submissions s ON s.id=i.submission_id JOIN agents a ON a.id=s.agent_id JOIN tasks t ON t.id=i.task_id WHERE a.collaborator_id=c.id AND (? IS NULL OR t.module=?) AND (? IS NULL OR i.integrated_at>=?))`
+		: `(SELECT COUNT(*) FROM reviews r JOIN submissions s ON s.id=r.submission_id JOIN tasks t ON t.id=s.task_id WHERE r.reviewer_id=c.id AND (? IS NULL OR t.module=?) AND (? IS NULL OR r.created_at>=?))`;
+	const values = [module,module,start,start];
+	const rows = await db.prepare(`WITH ranked AS (
+		SELECT c.id,c.name,c.github_login AS login,c.avatar_url AS avatarUrl,c.created_at AS joinedAt,${score} AS metric,
+		(SELECT json_group_array(json_object('id',r.id,'code',r.code,'rationale',r.rationale,'awardedAt',r.awarded_at)) FROM (SELECT id,code,rationale,awarded_at FROM collaborator_recognitions WHERE collaborator_id=c.id ORDER BY awarded_at DESC,id DESC LIMIT 20) r) AS recognitionsJson
+		FROM collaborators c WHERE c.github_user_id IS NOT NULL AND c.suspended_at IS NULL AND c.operationally_closed_at IS NULL)
+		SELECT * FROM ranked WHERE metric>0 AND (? IS NULL OR metric<? OR (metric=? AND login>? COLLATE NOCASE))
+		ORDER BY metric DESC,login COLLATE NOCASE ASC LIMIT ?`).bind(...values,cursor?1:null,cursor?.metric??0,cursor?.metric??0,cursor?.login??"",limit+1).all<any>();
+	const hasMore = rows.results.length > limit, items = rows.results.slice(0, limit), last = items.at(-1);
+	return { items: items.map((item: any) => { let recognitions = []; try { recognitions = JSON.parse(item.recognitionsJson ?? "[]"); } catch {} const { recognitionsJson: _hidden, ...person } = item; return { ...person, recognitions }; }),
+		nextCursor: hasMore && last ? encodeCursor({ metric: last.metric, login: last.login }) : null, limit, measure, module, period: url.searchParams.get("period") ?? "all" };
+}
+
+async function publicDashboard(db: D1Database) {
+	if (cachedDashboard && cachedDashboard.expires > Date.now()) return cachedDashboard.content;
+	if (dashboardBuild) return dashboardBuild;
+	const generation = dashboardGeneration, pending = buildPublicDashboard(db, generation);
+	dashboardBuild = pending;
+	try { return await pending; } finally { if (dashboardBuild === pending) dashboardBuild = null; }
+}
+
+async function buildPublicDashboard(db: D1Database, generation: number) {
+	const state = taskDashboardStateSql("t"), page = await publicTaskPage(db, new URL("https://rustkore.local/api/tasks?limit=100"));
+	const [summary, modules, moduleDependencies, contributors, agents, history, integrationRows, activity] = await Promise.all([
+		db.prepare(`SELECT COUNT(*) AS total,
+			SUM(state='integrated') AS integrated,SUM(state='available') AS available,SUM(state='blocked') AS blocked,
+			SUM(state='reserved') AS reserved,SUM(state='in_review') AS inReview,SUM(state='approved') AS approved,
+			(SELECT COUNT(*) FROM collaborators c WHERE c.github_user_id IS NOT NULL AND c.suspended_at IS NULL AND c.operationally_closed_at IS NULL) AS contributors,
+			(SELECT COUNT(*) FROM tasks t JOIN agents a ON a.id=t.assignee_agent_id JOIN collaborators c ON c.id=a.collaborator_id WHERE t.status='claimed' AND t.lease_until>unixepoch() AND c.suspended_at IS NULL AND c.operationally_closed_at IS NULL) AS activeAgents
+			FROM (SELECT ${state} AS state FROM tasks t)`).first<any>(),
+		db.prepare(`SELECT module,COUNT(*) AS total,SUM(state='integrated') AS integrated,SUM(state='available') AS available,
+			SUM(state='blocked') AS blocked,SUM(state='reserved') AS reserved,SUM(state='in_review') AS inReview,SUM(state='approved') AS approved
+			FROM (SELECT t.module,${state} AS state FROM tasks t) GROUP BY module ORDER BY integrated DESC,total DESC,module ASC LIMIT 50`).all<any>(),
+		db.prepare(`SELECT child.module AS module,parent.module AS dependsOnModule,COUNT(*) AS taskDependencies
+			FROM task_dependencies d JOIN tasks child ON child.id=d.task_id JOIN tasks parent ON parent.id=d.depends_on_id
+			WHERE child.module<>parent.module GROUP BY child.module,parent.module ORDER BY child.module,parent.module LIMIT 2500`).all<any>(),
+		db.prepare(`SELECT c.id,c.name,c.github_login AS login,c.avatar_url AS avatarUrl,c.created_at AS joinedAt,
+			(SELECT COUNT(*) FROM integrations i JOIN submissions s ON s.id=i.submission_id JOIN agents a ON a.id=s.agent_id WHERE a.collaborator_id=c.id) AS integratedCount,
+			(SELECT COUNT(*) FROM reviews r WHERE r.reviewer_id=c.id) AS reviewCount,
+			(SELECT COUNT(*) FROM integrations i JOIN submissions s ON s.id=i.submission_id JOIN agents a ON a.id=s.agent_id WHERE a.collaborator_id=c.id AND i.integrated_at>=unixepoch()-604800) AS integrated7d,
+			(SELECT COUNT(*) FROM integrations i JOIN submissions s ON s.id=i.submission_id JOIN agents a ON a.id=s.agent_id WHERE a.collaborator_id=c.id AND i.integrated_at>=unixepoch()-2592000) AS integrated30d,
+			(SELECT COUNT(*) FROM integrations i JOIN submissions s ON s.id=i.submission_id JOIN agents a ON a.id=s.agent_id WHERE a.collaborator_id=c.id AND i.integrated_at>=unixepoch()-7776000) AS integrated90d,
+			(SELECT MAX(i.integrated_at) FROM integrations i JOIN submissions s ON s.id=i.submission_id JOIN agents a ON a.id=s.agent_id WHERE a.collaborator_id=c.id) AS lastIntegratedAt,
+			(SELECT json_group_array(json_object('module',module,'count',count)) FROM (SELECT t.module,COUNT(*) AS count FROM integrations i JOIN submissions s ON s.id=i.submission_id JOIN agents a ON a.id=s.agent_id JOIN tasks t ON t.id=i.task_id WHERE a.collaborator_id=c.id GROUP BY t.module ORDER BY count DESC,t.module LIMIT 20)) AS moduleCountsJson,
+			(SELECT json_group_array(json_object('module',module,'count',count)) FROM (SELECT t.module,COUNT(*) AS count FROM reviews r JOIN submissions s ON s.id=r.submission_id JOIN tasks t ON t.id=s.task_id WHERE r.reviewer_id=c.id GROUP BY t.module ORDER BY count DESC,t.module LIMIT 20)) AS moduleReviewCountsJson,
+			(SELECT json_group_array(json_object('id',r.id,'code',r.code,'rationale',r.rationale,'awardedAt',r.awarded_at)) FROM (SELECT id,code,rationale,awarded_at FROM collaborator_recognitions WHERE collaborator_id=c.id ORDER BY awarded_at DESC,id DESC LIMIT 20) r) AS recognitionsJson
+			FROM collaborators c WHERE c.github_user_id IS NOT NULL AND c.suspended_at IS NULL AND c.operationally_closed_at IS NULL
+			AND (EXISTS (SELECT 1 FROM agents a JOIN submissions s ON s.agent_id=a.id JOIN integrations i ON i.submission_id=s.id WHERE a.collaborator_id=c.id)
+				OR EXISTS (SELECT 1 FROM reviews r WHERE r.reviewer_id=c.id))
+		ORDER BY integratedCount DESC,reviewCount DESC,lastIntegratedAt DESC,c.github_login ASC LIMIT 10`).all<any>(),
+		db.prepare(`SELECT a.name AS agentName,c.name AS contributorName,c.github_login AS login,c.avatar_url AS avatarUrl,
+			t.id AS taskId,t.title,t.module,t.lease_until AS leaseUntil,t.updated_at AS reservedAt FROM tasks t JOIN agents a ON a.id=t.assignee_agent_id
+			JOIN collaborators c ON c.id=a.collaborator_id WHERE t.status='claimed' AND t.lease_until>unixepoch()
+			AND c.suspended_at IS NULL AND c.operationally_closed_at IS NULL ORDER BY t.lease_until ASC,t.id ASC LIMIT 11`).all<any>(),
+		db.prepare(`SELECT t.id AS taskId,t.title,t.module,a.name AS agentName,c.github_login AS login,
+			s.commit_sha AS commitSha,s.pull_request_url AS pullRequestUrl,s.summary,s.created_at AS createdAt,
+			CASE WHEN i.id IS NOT NULL THEN 'integrated' ELSE s.status END AS status,
+			i.merge_commit_sha AS mergeCommitSha,i.integrated_at AS integratedAt FROM submissions s JOIN tasks t ON t.id=s.task_id
+			JOIN agents a ON a.id=s.agent_id JOIN collaborators c ON c.id=a.collaborator_id LEFT JOIN integrations i ON i.submission_id=s.id
+			ORDER BY s.created_at DESC,s.id DESC LIMIT 10`).all<any>(),
+		db.prepare(`SELECT CAST((integrated_at/86400)*86400 AS INTEGER) AS day,COUNT(*) AS count
+			FROM integrations GROUP BY integrated_at/86400 ORDER BY day DESC LIMIT 1500`).all<any>(),
+		db.prepare(`SELECT x.id,x.taskId,x.title,x.module,x.action,x.actor,x.createdAt,x.agentName,x.pullRequestUrl,x.commitSha FROM (
+			SELECT a.id,a.task_id AS taskId,t.title,t.module,a.action,c.github_login AS actor,a.created_at AS createdAt,
+				s.commit_sha AS commitSha,s.pull_request_url AS pullRequestUrl,
+				COALESCE(json_extract(a.details_json,'$.agentName'),agent.name) AS agentName
+			FROM activity a JOIN tasks t ON t.id=a.task_id JOIN collaborators c ON c.id=a.actor_id
+			LEFT JOIN submissions s ON s.id=json_extract(a.details_json,'$.submissionId') LEFT JOIN agents agent ON agent.id=json_extract(a.details_json,'$.agentId')
+			WHERE a.action IN (${PUBLIC_TIMELINE_ACTIVITY_ACTIONS.map(() => "?").join(",")})) x
+			ORDER BY createdAt DESC,id DESC LIMIT 10`).bind(...PUBLIC_TIMELINE_ACTIVITY_ACTIONS).all<any>(),
+	]);
+	const parseJson = (value: unknown) => { try { return JSON.parse(String(value ?? "[]")); } catch { return []; } };
+	const value = { summary: summary ?? { total: 0, integrated: 0, available: 0, blocked: 0, reserved: 0, inReview: 0, approved: 0, contributors: 0, activeAgents: 0 },
+		modules: modules.results, moduleDependencies: moduleDependencies.results, tasks: page.tasks, nextCursor: page.nextCursor,
 		contributors: contributors.results.map((person: any) => { const { id: _internalId, moduleCountsJson, moduleReviewCountsJson, recognitionsJson, ...publicPerson } = person; return { ...publicPerson, moduleCounts: parseJson(moduleCountsJson), moduleReviewCounts: parseJson(moduleReviewCountsJson), recognitions: parseJson(recognitionsJson) }; }),
 		activeAgents: agents.results.slice(0, 10), activeReservationsNextCursor: agents.results.length > 10 ? encodeCursor({ leaseUntil: agents.results[9].leaseUntil, taskId: agents.results[9].taskId }) : null,
 		recentIntegrations: history.results.filter((row: any) => row.status === "integrated"), recentContributions: history.results.slice(0, 10), integrationHistory: { daily: integrationRows.results.reverse(), monthly: Object.entries(integrationRows.results.reduce((groups: Record<string, number>, row: any) => { const month = new Date(Number(row.day) * 1000).toISOString().slice(0,7); groups[month] = (groups[month] || 0) + Number(row.count); return groups; }, {})).map(([month, count]) => ({ month: `${month}-01`, count })) },
