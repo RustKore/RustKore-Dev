@@ -12,6 +12,25 @@ Proposal, alternative, comment, review, approval, change-set, history, and Disco
 
 Formal proposal/comment API writes return `410` while `ARCHITECTURE_DELIBERATION_ENABLED` is not exactly `true`. M4 inbound/outbound comment handling also requires `M4_COMMENT_SYNC_ENABLED=true`; both values default to false, and production `wrangler.jsonc` sets them false. The Discord event outbox continues to handle operational task, Issue and release events. Decision events are neither generated nor claimed while the architecture flag is off; legacy rows remain untouched and are not delivered.
 
+### Public open decisions awaiting community topics
+
+A read-only query of the production D1 database on 2026-12-11 found the following public decisions in `discussion` state without an existing linked Discord topic. They remain in the legacy decision records and are not automatically copied, closed, or published elsewhere. A maintainer should create/link an appropriate community topic and then record each in the question index manually.
+
+| ID | Title | Related components | Current state |
+| --- | --- | --- | --- |
+| D04 | When should the AI be evaluated? | Policies & Objectives; Scheduler | discussion (open) |
+| D06 | How should local and future global navigation be structured? | Navigation | discussion (open) |
+| D07 | Which navigation data, cost, and algorithms are needed? | Navigation | discussion (open) |
+| D14 | Which text format fits modular configuration? | Configuration | discussion (open) |
+| D49 | What canonical files and responsibilities should users see? | Configuration | discussion (open) |
+| D50 | What defaults and templates should be delivered? | Configuration | discussion (open) |
+| D51 | How should conditions, targets, units, and language be expressed? | Configuration | discussion (open) |
+| D52 | How should priorities and overlapping rules be resolved? | Configuration | discussion (open) |
+| D53 | How should profiles, absence, disablement, lists, and overrides work? | Configuration | discussion (open) |
+| D54 | How should config evolve without losing preferences? | Configuration | discussion (open) |
+| D55 | Optional visual configuration | RustKore Headless Application; Configuration | discussion (open) |
+| D56 | How will configuration usability be demonstrated? | Configuration | discussion (open) |
+
 ### Deliberate reactivation conditions
 
 There is no site control for reactivation. A future change requires an explicit maintainer decision, code review and deployment change that:

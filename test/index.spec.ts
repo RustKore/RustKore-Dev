@@ -672,6 +672,7 @@ describe("persistent architecture workspace", () => {
 		const stranger = await webMember("architecture-question-stranger");
 		expect((await webRequest("/api/architecture/questions", "POST", stranger.session, { title: "No", description: "No", discordTopicUrl: "https://discord.com/channels/1578496950393639105/1580297512810717385" })).status).toBe(403);
 		const maintainer = await webMember("architecture-question-maintainer", "Maintainers");
+		expect((await webRequest("/api/architecture/questions", "POST", maintainer.session, { title: "Wrong Discord server", description: "Reject this unrelated server topic", discordTopicUrl: "https://discord.com/channels/1578496950393639106/1580297512810717385" })).status).toBe(400);
 		const created = await webRequest("/api/architecture/questions", "POST", maintainer.session, { title: "Question index test", description: "A short public question summary.", discordTopicUrl: "https://discord.com/channels/1578496950393639105/1580297512810717385", componentIds: ["scheduler"], taskIds: [], state: "open" });
 		expect(created.status).toBe(201);
 		const record = await responseJson<any>(created), publicList = await responseJson<any>(await worker.fetch(new Request("https://rustkore.test/api/architecture/questions"), runtimeEnv as any));
@@ -681,6 +682,85 @@ describe("persistent architecture workspace", () => {
 		expect(closed.status).toBe(200);
 		expect((await responseJson<any>(await worker.fetch(new Request("https://rustkore.test/api/architecture/questions"), runtimeEnv as any))).questions).toContainEqual(expect.objectContaining({ id: record.id, state: "closed", conclusion: "Recorded manually after Discord discussion." }));
 		await db.batch([db.prepare("DELETE FROM architecture_history WHERE entity_id=?").bind(record.id),db.prepare("DELETE FROM architecture_work_links WHERE decision_id=?").bind(record.id),db.prepare("DELETE FROM architecture_decision_elements WHERE decision_id=?").bind(record.id),db.prepare("DELETE FROM architecture_decisions WHERE id=?").bind(record.id)]);
+	});
+
+	it("applies question edits and associations atomically across stale revisions and session expiry", async () => {
+		const maintainer = await webMember(`architecture-question-atomic-${crypto.randomUUID().slice(0,8)}`, "Maintainers"), suffix = crypto.randomUUID(), title = `Atomic question ${suffix}`;
+		const maintainerSessionHash = String((await db.prepare("SELECT session_hash FROM web_sessions WHERE collaborator_id=? ORDER BY created_at DESC LIMIT 1").bind(maintainer.collaboratorId).first<any>()).session_hash);
+		const taskA = `question-task-a-${suffix}`, taskB = `question-task-b-${suffix}`;
+		await db.batch([
+			db.prepare("INSERT INTO tasks(id,title,description,acceptance_criteria,created_by,created_at,updated_at) VALUES(?,?,?,'tested',?,unixepoch(),unixepoch())").bind(taskA, `${title} task A`, "synthetic question association", maintainer.collaboratorId),
+			db.prepare("INSERT INTO tasks(id,title,description,acceptance_criteria,created_by,created_at,updated_at) VALUES(?,?,?,'tested',?,unixepoch(),unixepoch())").bind(taskB, `${title} task B`, "synthetic question association", maintainer.collaboratorId),
+		]);
+		const modelRevision = async () => Number((await db.prepare("SELECT next_value FROM architecture_sequences WHERE name='model_revision'").first<any>()).next_value);
+		const associations = async (id: string) => ({
+			components: (await db.prepare("SELECT element_id FROM architecture_decision_elements WHERE decision_id=? ORDER BY element_id").bind(id).all<any>()).results.map((row: any) => row.element_id),
+			tasks: (await db.prepare("SELECT task_id FROM architecture_work_links WHERE decision_id=? AND link_kind='tracks' ORDER BY task_id").bind(id).all<any>()).results.map((row: any) => row.task_id),
+		});
+		const historyCount = async (id: string) => Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_history WHERE entity_type='decision' AND entity_id=? AND operation IN ('question_recorded','question_updated')").bind(id).first<any>()).count);
+		let id = "", expiryTrigger = "", posted: Response | undefined;
+		try {
+			const created = await webRequest("/api/architecture/questions", "POST", maintainer.session, { title, description: "Atomic update regression fixture", discordTopicUrl: "https://discord.com/channels/1578496950393639105/1580297512810717385", componentIds: ["scheduler"], taskIds: [taskA], state: "open" });
+			expect(created.status, await created.clone().text()).toBe(201);
+			const record = await responseJson<any>(created); id = record.id;
+			const firstModelRevision = await modelRevision(), firstHistoryCount = await historyCount(id);
+			const accepted = await webRequest(`/api/architecture/questions/${id}`, "PATCH", maintainer.session, { expectedRevision: record.revision, title: `${title} updated`, description: "First update wins", discordTopicUrl: "https://discord.com/channels/1578496950393639105/1580297512810717385", componentIds: ["protocol"], taskIds: [taskA, taskB], state: "open", conclusion: "" });
+			expect(accepted.status, await accepted.clone().text()).toBe(200);
+			expect(await associations(id)).toEqual({ components: ["protocol"], tasks: [taskA, taskB] });
+			const acceptedHistoryCount = await historyCount(id), acceptedModelRevision = await modelRevision();
+			expect(acceptedHistoryCount).toBe(firstHistoryCount + 1);
+			expect(acceptedModelRevision).toBe(firstModelRevision + 1);
+
+			const stale = await webRequest(`/api/architecture/questions/${id}`, "PATCH", maintainer.session, { expectedRevision: record.revision, title: `${title} stale`, description: "Must not apply", discordTopicUrl: "https://discord.com/channels/1578496950393639105/1580297512810717385", componentIds: ["scheduler"], taskIds: [], state: "open", conclusion: "" });
+			expect(stale.status).toBe(409);
+			expect(await db.prepare("SELECT title,revision FROM architecture_decisions WHERE id=?").bind(id).first<any>()).toMatchObject({ title: `${title} updated`, revision: 2 });
+			expect(await associations(id)).toEqual({ components: ["protocol"], tasks: [taskA, taskB] });
+			expect(await historyCount(id)).toBe(acceptedHistoryCount);
+			expect(await modelRevision()).toBe(acceptedModelRevision);
+
+			const duplicateLinks = await webRequest(`/api/architecture/questions/${id}`, "PATCH", maintainer.session, { expectedRevision: 2, title: `${title} deduplicated`, description: "Duplicate inputs collapse to unique associations", discordTopicUrl: "https://discord.com/channels/1578496950393639105/1580297512810717385", componentIds: ["protocol", "protocol"], taskIds: [taskA, taskA, taskB], state: "open", conclusion: "" });
+			expect(duplicateLinks.status, await duplicateLinks.clone().text()).toBe(200);
+			expect(await associations(id)).toEqual({ components: ["protocol"], tasks: [taskA, taskB] });
+			const beforeExpiryHistoryCount = await historyCount(id), beforeExpiryModelRevision = await modelRevision();
+			expect(beforeExpiryHistoryCount).toBe(acceptedHistoryCount + 1);
+
+			expiryTrigger = `expire_question_session_${suffix.replaceAll("-", "")}`;
+			await db.prepare(`CREATE TRIGGER ${expiryTrigger} AFTER UPDATE OF revision ON architecture_decisions WHEN OLD.id='${id}' AND NEW.revision=4 BEGIN UPDATE web_sessions SET expires_at=0 WHERE session_hash='${maintainerSessionHash}'; END`).run();
+			const expired = await webRequest(`/api/architecture/questions/${id}`, "PATCH", maintainer.session, { expectedRevision: 3, title: `${title} expired`, description: "Must roll back after in-batch session expiry", discordTopicUrl: "https://discord.com/channels/1578496950393639105/1580297512810717385", componentIds: ["scheduler"], taskIds: [], state: "open", conclusion: "" });
+			expect(expired.status).toBe(409);
+			expect(await db.prepare("SELECT title,revision FROM architecture_decisions WHERE id=?").bind(id).first<any>()).toMatchObject({ title: `${title} deduplicated`, revision: 3 });
+			expect(await associations(id)).toEqual({ components: ["protocol"], tasks: [taskA, taskB] });
+			expect(await historyCount(id)).toBe(beforeExpiryHistoryCount);
+			expect(await modelRevision()).toBe(beforeExpiryModelRevision);
+
+			const suspensionTrigger = `suspend_question_writer_${suffix.replaceAll("-", "")}`;
+			await db.prepare(`CREATE TRIGGER ${suspensionTrigger} AFTER UPDATE OF revision ON architecture_decisions WHEN OLD.id='${id}' AND NEW.revision=4 BEGIN UPDATE collaborators SET suspended_at=unixepoch() WHERE id='${maintainer.collaboratorId}'; END`).run();
+			let suspended: Response;
+			try { suspended = await webRequest(`/api/architecture/questions/${id}`, "PATCH", maintainer.session, { expectedRevision: 3, title: `${title} suspended`, description: "Must roll back after in-batch suspension", discordTopicUrl: "https://discord.com/channels/1578496950393639105/1580297512810717385", componentIds: ["scheduler"], taskIds: [], state: "open", conclusion: "" }); }
+			finally { await db.prepare(`DROP TRIGGER IF EXISTS ${suspensionTrigger}`).run(); }
+			expect(suspended.status).toBe(409);
+			expect(await db.prepare("SELECT title,revision FROM architecture_decisions WHERE id=?").bind(id).first<any>()).toMatchObject({ title: `${title} deduplicated`, revision: 3 });
+			expect(await associations(id)).toEqual({ components: ["protocol"], tasks: [taskA, taskB] });
+			expect(await historyCount(id)).toBe(beforeExpiryHistoryCount);
+			expect(await modelRevision()).toBe(beforeExpiryModelRevision);
+		} finally {
+			if (expiryTrigger) await db.prepare(`DROP TRIGGER IF EXISTS ${expiryTrigger}`).run();
+			if (id) await db.batch([db.prepare("DELETE FROM architecture_history WHERE entity_type='decision' AND entity_id=?").bind(id),db.prepare("DELETE FROM architecture_decision_elements WHERE decision_id=?").bind(id),db.prepare("DELETE FROM architecture_work_links WHERE decision_id=?").bind(id),db.prepare("DELETE FROM architecture_decisions WHERE id=?").bind(id)]);
+			await db.batch([db.prepare("DELETE FROM tasks WHERE id IN (?,?)").bind(taskA,taskB)]);
+		}
+
+		const postAuthor = await webMember(`architecture-question-post-expiry-${crypto.randomUUID().slice(0,8)}`, "Maintainers"), postTitle = `Expired POST question ${crypto.randomUUID()}`, postTrigger = `expire_question_post_${crypto.randomUUID().replaceAll("-", "")}`;
+		const postSessionHash = String((await db.prepare("SELECT session_hash FROM web_sessions WHERE collaborator_id=? ORDER BY created_at DESC LIMIT 1").bind(postAuthor.collaboratorId).first<any>()).session_hash);
+		const beforePostModelRevision = await modelRevision();
+		await db.prepare(`CREATE TRIGGER ${postTrigger} AFTER INSERT ON architecture_decisions WHEN NEW.title='${postTitle.replaceAll("'", "''")}' BEGIN UPDATE web_sessions SET expires_at=0 WHERE session_hash='${postSessionHash}'; END`).run();
+		try {
+			posted = await webRequest("/api/architecture/questions", "POST", postAuthor.session, { title: postTitle, description: "POST rollback regression fixture", discordTopicUrl: "https://discord.com/channels/1578496950393639105/1580297512810717385", componentIds: ["scheduler"], taskIds: [], state: "open" });
+		} finally { await db.prepare(`DROP TRIGGER IF EXISTS ${postTrigger}`).run(); }
+		expect(posted!.status).toBe(409);
+		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_decisions WHERE title=?").bind(postTitle).first<any>()).count)).toBe(0);
+		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_history WHERE json_extract(snapshot_json,'$.title')=?").bind(postTitle).first<any>()).count)).toBe(0);
+		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_decision_elements de JOIN architecture_decisions d ON d.id=de.decision_id WHERE d.title=?").bind(postTitle).first<any>()).count)).toBe(0);
+		expect(await modelRevision()).toBe(beforePostModelRevision);
 	});
 	async function signedCommentRequest(path: string, body: unknown, secret: string, nonce = crypto.randomUUID(), requestEnv: any = runtimeEnv) {
 		const bodyText = JSON.stringify(body), timestamp = String(Math.floor(Date.now() / 1000));

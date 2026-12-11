@@ -1,3 +1,5 @@
+import channelConfig from "../integrations/discord/channels.json";
+
 type ArchitectureSession = { collaboratorId: string; githubLogin: string; sessionHash: string };
 type ArchitectureHooks = {
 	getIdentity(request: Request): Promise<ArchitectureSession | null>;
@@ -21,6 +23,10 @@ const list = (value: unknown, label: string, limit = 30): string[] => {
 const parse = (value: unknown, fallback: unknown = []) => { try { return JSON.parse(String(value ?? "")); } catch { return fallback; } };
 const response = (data: unknown, status = 200) => Response.json(data, { status, headers: { "cache-control": "no-store" } });
 const isMutationConflict = (error: unknown) => error instanceof Error && (/NOT NULL constraint failed: architecture_history\.revision/.test(error.message) || /CHECK constraint failed: assertion_ok=1/.test(error.message));
+const officialDiscordTopic = (value: string) => {
+	const match = value.match(/^https:\/\/discord\.com\/channels\/(\d{17,20})\/(\d{17,20})$/);
+	return Boolean(match && match[1] === channelConfig.guildId);
+};
 const level = (kind: string) => kind === "softwareSystem" || kind === "person" || kind === "externalSystem" ? "C1" : kind === "container" || kind === "dataStore" ? "C2" : "C3";
 const isRecord = (value: unknown): value is Record<string, any> => !!value && typeof value === "object" && !Array.isArray(value);
 const c4Kinds = ["softwareSystem", "person", "externalSystem", "container", "component", "dataStore"];
@@ -183,7 +189,7 @@ export async function architectureApi(request: Request, env: { rustkore_db: D1Da
 		let actor: ArchitectureSession; try { actor = await guard("maintain"); } catch { return response({ error: "Forbidden" }, 403); }
 		try {
 			const body = await request.json<any>(), title = validText(body.title, "title", 200), description = validText(body.description, "description", 1000), topic = validText(body.discordTopicUrl, "discordTopicUrl", 150);
-			if (!/^https:\/\/discord\.com\/channels\/\d{17,20}\/\d{17,20}$/.test(topic)) return response({ error: "A Discord topic URL is required" }, 400);
+			if (!officialDiscordTopic(topic)) return response({ error: "A topic URL in the official RustKore Discord server is required" }, 400);
 			const components = list(body.componentIds, "componentIds", 30), tasks = list(body.taskIds, "taskIds", 30), state = body.state ?? "open", conclusion = validText(body.conclusion ?? "", "conclusion", 1000, true);
 			if (state !== "open" && state !== "closed") return response({ error: "state must be open or closed" }, 400);
 			if (state === "closed" && !conclusion) return response({ error: "A conclusion is required to close a question" }, 400);
@@ -194,13 +200,22 @@ export async function architectureApi(request: Request, env: { rustkore_db: D1Da
 			if (Number((check[0].results?.[0] as any)?.count) !== components.length || Number((check[1].results?.[0] as any)?.count) !== tasks.length) return response({ error: "Unknown component or task" }, 400);
 			const id = `question-${randomId()}`, ts = epoch(), rev = 1, historyId = randomId(), statements: D1PreparedStatement[] = [
 				db.prepare(`INSERT INTO architecture_decisions(id,title,decision_class,problem,status,visibility,conclusion,revision,author_id,owner_id,created_at,updated_at,published_at,question_state,discord_topic_url) SELECT ?,?,'C',?,'discussion','public',?,?,?, ?,?,?,? ,?,? WHERE EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL)`).bind(id,title,description,conclusion || null,rev,actor.collaboratorId,actor.collaboratorId,ts,ts,ts,state,topic,actor.sessionHash,actor.collaboratorId),
+				db.prepare(`INSERT INTO architecture_apply_assertions(decision_id,assertion_ok) SELECT ?,CASE WHEN EXISTS(SELECT 1 FROM architecture_decisions d WHERE d.id=? AND d.revision=1 AND d.question_state=? AND d.author_id=? AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL)) THEN 1 ELSE 0 END WHERE EXISTS(SELECT 1 FROM architecture_decisions WHERE id=?)`).bind(id,id,state,actor.collaboratorId,actor.sessionHash,actor.collaboratorId,id),
 			];
-			for (const componentId of components) statements.push(db.prepare(`INSERT INTO architecture_decision_elements(decision_id,element_id) SELECT ?,? WHERE EXISTS(SELECT 1 FROM architecture_decisions WHERE id=?) AND EXISTS(SELECT 1 FROM architecture_elements WHERE id=? AND archived_at IS NULL)`).bind(id,componentId,id,componentId));
-			for (const taskId of tasks) statements.push(db.prepare(`INSERT INTO architecture_work_links(id,decision_id,task_id,link_kind,created_by) SELECT ?,?,?, 'tracks',? WHERE EXISTS(SELECT 1 FROM architecture_decisions WHERE id=?) AND EXISTS(SELECT 1 FROM tasks WHERE id=?)`).bind(randomId(),id,taskId,actor.collaboratorId,id,taskId));
-			statements.push(db.prepare(`INSERT INTO architecture_history(id,entity_type,entity_id,revision,actor_id,operation,reason,snapshot_json,created_at,visibility) SELECT ?,'decision',?,?,?,?,?,?,?,'public' WHERE EXISTS(SELECT 1 FROM architecture_decisions WHERE id=?)`).bind(historyId,id,rev,actor.collaboratorId,"question_recorded","",JSON.stringify({title,description,state,discordTopicUrl:topic}),ts,id));
-			statements.push(db.prepare(`UPDATE architecture_sequences SET next_value=next_value+1 WHERE name='model_revision'`));
-			const result = await db.batch(statements); if (result[0].meta.changes !== 1) return response({ error: "Write authorization expired" }, 403);
-			return response({ id, revision: rev }, 201);
+			for (const componentId of components) statements.push(db.prepare(`INSERT INTO architecture_decision_elements(decision_id,element_id) SELECT ?,? WHERE EXISTS(SELECT 1 FROM architecture_apply_assertions WHERE decision_id=?) AND EXISTS(SELECT 1 FROM architecture_elements WHERE id=? AND archived_at IS NULL)`).bind(id,componentId,id,componentId));
+			for (const taskId of tasks) statements.push(db.prepare(`INSERT INTO architecture_work_links(id,decision_id,task_id,link_kind,created_by) SELECT ?,?,?, 'tracks',? WHERE EXISTS(SELECT 1 FROM architecture_apply_assertions WHERE decision_id=?) AND EXISTS(SELECT 1 FROM tasks WHERE id=?)`).bind(randomId(),id,taskId,actor.collaboratorId,id,taskId));
+			statements.push(db.prepare(`INSERT INTO architecture_history(id,entity_type,entity_id,revision,actor_id,operation,reason,snapshot_json,created_at,visibility) SELECT ?,'decision',?,?,?,?,?,?,?,'public' WHERE EXISTS(SELECT 1 FROM architecture_decisions WHERE id=?) AND EXISTS(SELECT 1 FROM architecture_apply_assertions WHERE decision_id=?)`).bind(historyId,id,rev,actor.collaboratorId,"question_recorded","",JSON.stringify({title,description,state,discordTopicUrl:topic}),ts,id,id));
+			statements.push(db.prepare(`UPDATE architecture_sequences SET next_value=next_value+1 WHERE name='model_revision' AND EXISTS(SELECT 1 FROM architecture_history WHERE id=?) AND EXISTS(SELECT 1 FROM architecture_apply_assertions WHERE decision_id=?) AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL)`).bind(historyId,id,actor.sessionHash,actor.collaboratorId));
+			statements.push(db.prepare(`UPDATE architecture_apply_assertions SET assertion_ok=CASE WHEN changes()=1 AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL) AND (SELECT COUNT(*) FROM architecture_decision_elements WHERE decision_id=?)=? AND (SELECT COUNT(*) FROM architecture_work_links WHERE decision_id=? AND link_kind='tracks')=? THEN 1 ELSE 0 END WHERE decision_id=?`).bind(actor.sessionHash,actor.collaboratorId,id,components.length,id,tasks.length,id));
+			statements.push(db.prepare(`DELETE FROM architecture_apply_assertions WHERE decision_id=?`).bind(id));
+			try {
+				const result = await db.batch(statements);
+				if (result[0].meta.changes !== 1) return response({ error: "Write authorization expired" }, 403);
+				return response({ id, revision: rev }, 201);
+			} catch (error) {
+				if (isMutationConflict(error)) return response({ error: "Question creation conflicted with an expired or changed authorization" }, 409);
+				throw error;
+			}
 		} catch (error) { return response({ error: error instanceof Error ? error.message : "Invalid question" }, 400); }
 	}
 	const questionMatch = path.match(/^\/api\/architecture\/questions\/([^/]+)$/);
@@ -210,7 +225,7 @@ export async function architectureApi(request: Request, env: { rustkore_db: D1Da
 			const id = decodeURIComponent(questionMatch[1]), body = await request.json<any>(), expected = Number(body.expectedRevision);
 			if (!Number.isSafeInteger(expected) || expected < 1) return response({ error: "expectedRevision is required" }, 400);
 			const title = validText(body.title, "title", 200), description = validText(body.description, "description", 1000), topic = validText(body.discordTopicUrl, "discordTopicUrl", 150);
-			if (!/^https:\/\/discord\.com\/channels\/\d{17,20}\/\d{17,20}$/.test(topic)) return response({ error: "A Discord topic URL is required" }, 400);
+			if (!officialDiscordTopic(topic)) return response({ error: "A topic URL in the official RustKore Discord server is required" }, 400);
 			const components = list(body.componentIds, "componentIds", 30), tasks = list(body.taskIds, "taskIds", 30), state = body.state, conclusion = validText(body.conclusion ?? "", "conclusion", 1000, true);
 			if ((state !== "open" && state !== "closed") || (state === "closed" && !conclusion)) return response({ error: "Use open or closed; closing requires a conclusion" }, 400);
 			const check = await db.batch([
@@ -219,16 +234,26 @@ export async function architectureApi(request: Request, env: { rustkore_db: D1Da
 			]);
 			if (Number((check[0].results?.[0] as any)?.count) !== components.length || Number((check[1].results?.[0] as any)?.count) !== tasks.length) return response({ error: "Unknown component or task" }, 400);
 			const ts = epoch(), next = expected + 1, historyId = randomId(), statements: D1PreparedStatement[] = [
-				db.prepare(`UPDATE architecture_decisions SET title=?,problem=?,question_state=?,discord_topic_url=?,conclusion=?,revision=revision+1,updated_at=? WHERE id=? AND visibility='public' AND question_state IS NOT NULL AND revision=? AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL)`).bind(title,description,state,topic,conclusion||null,ts,id,expected,actor.sessionHash,actor.collaboratorId),
-				db.prepare(`DELETE FROM architecture_decision_elements WHERE decision_id=? AND EXISTS(SELECT 1 FROM architecture_decisions WHERE id=? AND revision=?)`).bind(id,id,next),
-				db.prepare(`DELETE FROM architecture_work_links WHERE decision_id=? AND link_kind='tracks' AND EXISTS(SELECT 1 FROM architecture_decisions WHERE id=? AND revision=?)`).bind(id,id,next),
+				db.prepare(`INSERT INTO architecture_apply_assertions(decision_id,assertion_ok) SELECT d.id,CASE WHEN d.revision=? AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL) THEN 1 ELSE 0 END FROM architecture_decisions d WHERE d.id=? AND d.visibility='public' AND d.question_state IS NOT NULL`).bind(expected,actor.sessionHash,actor.collaboratorId,id),
+				db.prepare(`UPDATE architecture_decisions SET title=?,problem=?,question_state=?,discord_topic_url=?,conclusion=?,revision=revision+1,updated_at=? WHERE id=? AND visibility='public' AND question_state IS NOT NULL AND revision=? AND EXISTS(SELECT 1 FROM architecture_apply_assertions WHERE decision_id=?) AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL)`).bind(title,description,state,topic,conclusion||null,ts,id,expected,id,actor.sessionHash,actor.collaboratorId),
+				db.prepare(`UPDATE architecture_apply_assertions SET assertion_ok=CASE WHEN changes()=1 AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL) THEN 1 ELSE 0 END WHERE decision_id=?`).bind(actor.sessionHash,actor.collaboratorId,id),
+				db.prepare(`DELETE FROM architecture_decision_elements WHERE decision_id=? AND EXISTS(SELECT 1 FROM architecture_apply_assertions WHERE decision_id=?)`).bind(id,id),
+				db.prepare(`DELETE FROM architecture_work_links WHERE decision_id=? AND link_kind='tracks' AND EXISTS(SELECT 1 FROM architecture_apply_assertions WHERE decision_id=?)`).bind(id,id),
 			];
-			for (const componentId of components) statements.push(db.prepare(`INSERT INTO architecture_decision_elements(decision_id,element_id) SELECT ?,? WHERE EXISTS(SELECT 1 FROM architecture_decisions WHERE id=? AND revision=?) AND EXISTS(SELECT 1 FROM architecture_elements WHERE id=? AND archived_at IS NULL)`).bind(id,componentId,id,next,componentId));
-			for (const taskId of tasks) statements.push(db.prepare(`INSERT INTO architecture_work_links(id,decision_id,task_id,link_kind,created_by) SELECT ?,?,?, 'tracks',? WHERE EXISTS(SELECT 1 FROM architecture_decisions WHERE id=? AND revision=?) AND EXISTS(SELECT 1 FROM tasks WHERE id=?)`).bind(randomId(),id,taskId,actor.collaboratorId,id,next,taskId));
-			statements.push(db.prepare(`INSERT INTO architecture_history(id,entity_type,entity_id,revision,actor_id,operation,reason,snapshot_json,created_at,visibility) SELECT ?,'decision',?,?,?,?,?,?,?,'public' WHERE EXISTS(SELECT 1 FROM architecture_decisions WHERE id=? AND revision=?)`).bind(historyId,id,next,actor.collaboratorId,"question_updated","",JSON.stringify({title,description,state,discordTopicUrl:topic,conclusion}),ts,id,next));
-			statements.push(db.prepare(`UPDATE architecture_sequences SET next_value=next_value+1 WHERE name='model_revision' AND EXISTS(SELECT 1 FROM architecture_decisions WHERE id=? AND revision=?)`).bind(id,next));
-			const result = await db.batch(statements); if (result[0].meta.changes !== 1) return response({ error: "Question changed or write authorization expired" }, 409);
-			return response({ id, revision: next });
+			for (const componentId of components) statements.push(db.prepare(`INSERT INTO architecture_decision_elements(decision_id,element_id) SELECT ?,? WHERE EXISTS(SELECT 1 FROM architecture_apply_assertions WHERE decision_id=?) AND EXISTS(SELECT 1 FROM architecture_elements WHERE id=? AND archived_at IS NULL)`).bind(id,componentId,id,componentId));
+			for (const taskId of tasks) statements.push(db.prepare(`INSERT INTO architecture_work_links(id,decision_id,task_id,link_kind,created_by) SELECT ?,?,?, 'tracks',? WHERE EXISTS(SELECT 1 FROM architecture_apply_assertions WHERE decision_id=?) AND EXISTS(SELECT 1 FROM tasks WHERE id=?)`).bind(randomId(),id,taskId,actor.collaboratorId,id,taskId));
+			statements.push(db.prepare(`INSERT INTO architecture_history(id,entity_type,entity_id,revision,actor_id,operation,reason,snapshot_json,created_at,visibility) SELECT ?,'decision',?,?,?,?,?,?,?,'public' FROM architecture_decisions d WHERE d.id=? AND d.revision=? AND EXISTS(SELECT 1 FROM architecture_apply_assertions WHERE decision_id=?) AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL)`).bind(historyId,id,next,actor.collaboratorId,"question_updated","",JSON.stringify({title,description,state,discordTopicUrl:topic,conclusion}),ts,id,next,id,actor.sessionHash,actor.collaboratorId));
+			statements.push(db.prepare(`UPDATE architecture_sequences SET next_value=next_value+1 WHERE name='model_revision' AND EXISTS(SELECT 1 FROM architecture_history WHERE id=?) AND EXISTS(SELECT 1 FROM architecture_apply_assertions WHERE decision_id=?) AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL)`).bind(historyId,id,actor.sessionHash,actor.collaboratorId));
+			statements.push(db.prepare(`UPDATE architecture_apply_assertions SET assertion_ok=CASE WHEN changes()=1 AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL) AND (SELECT COUNT(*) FROM architecture_decision_elements WHERE decision_id=?)=? AND (SELECT COUNT(*) FROM architecture_work_links WHERE decision_id=? AND link_kind='tracks')=? THEN 1 ELSE 0 END WHERE decision_id=?`).bind(actor.sessionHash,actor.collaboratorId,id,components.length,id,tasks.length,id));
+			statements.push(db.prepare(`DELETE FROM architecture_apply_assertions WHERE decision_id=?`).bind(id));
+			try {
+				const result = await db.batch(statements);
+				if (result[1].meta.changes !== 1) return response({ error: "Question changed or write authorization expired" }, 409);
+				return response({ id, revision: next });
+			} catch (error) {
+				if (isMutationConflict(error)) return response({ error: "Question changed or write authorization expired" }, 409);
+				throw error;
+			}
 		} catch (error) { return response({ error: error instanceof Error ? error.message : "Invalid question" }, 400); }
 	}
 
