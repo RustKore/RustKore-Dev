@@ -1261,6 +1261,18 @@ describe("persistent architecture workspace", () => {
 		await db.prepare("DROP TABLE architecture_rejected_create_capture").run();
 	});
 
+	it("rejects archived proposal elements without committing a decision or history", async () => {
+		const author=await webMember(`architecture-stale-element-${crypto.randomUUID().slice(0,8)}`),elementId=`stale-element-${crypto.randomUUID()}`;
+		await db.prepare("INSERT INTO architecture_elements(id,name,kind,archived_at) VALUES(?, 'Stale proposal element', 'component', unixepoch())").bind(elementId).run();
+		const title=`Proposal rejected for archived element ${crypto.randomUUID()}`;
+		const rejected=await webRequest("/api/architecture/decisions","POST",author.session,{title,problem:"The element was archived before this request",visibility:"private",elementIds:[elementId]});
+		expect(rejected.status).toBe(409);
+		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_decisions WHERE title=?").bind(title).first<any>()).count)).toBe(0);
+		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_history WHERE actor_id=? AND operation='created_private_draft'").bind(author.collaboratorId).first<any>()).count)).toBe(0);
+		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM discord_event_outbox WHERE entity_type='decision' AND entity_id IN (SELECT id FROM architecture_decisions WHERE title=?)").bind(title).first<any>()).count)).toBe(0);
+		await db.prepare("DELETE FROM architecture_elements WHERE id=?").bind(elementId).run();
+	});
+
 	it("rechecks the active session at the comment write", async () => {
 		const author = await webMember("architecture-comment-expiry-author");
 		const created = await responseJson<any>(await webRequest("/api/architecture/decisions", "POST", author.session, { title: "Synthetic comment expiry", problem: "Check the session at insert time", visibility: "public" }));
