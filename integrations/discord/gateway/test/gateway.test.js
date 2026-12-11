@@ -74,17 +74,18 @@ test('complete REST messages with ineligible attachment-only edits do not stall 
 	assert.equal(isCompleteRestMessage({ ...attachmentOnly, author: undefined }), false);
 });
 
-test('recovered creation is delivered before its edit when both share a message ID', () => withState((path) => {
+test('pending Gateway creation is delivered before its recovered edit despite unrelated sequence domains', () => withState((path) => {
 	const state = new GatewayState(path);
 	const id = message().id, create = eligibleMessage(message(), topics);
 	const update = eligibleLifecycleEvent({ ...message(), edited_timestamp: '2026-12-10T12:05:00.000Z' }, 'message_update', topics, 0);
 	state.setThreadBaseline(ids.thread, '32345678901234566', 1);
 	state.beginReconciliation(ids.thread, id, (BigInt(id) + 1n).toString(), 2);
-	state.enqueueReconciledPage(ids.thread, [update, create], id, id, true, 3);
-	const first = state.nextDelivery(3);
+	state.enqueueMessage(create, { shardId: 0, sequence: 11, sessionId: 'session-a', resumeURL: 'wss://gateway.example', shardCount: 1 }, 3);
+	state.enqueueReconciledPage(ids.thread, [update], id, id, true, 4);
+	const first = state.nextDelivery(4);
 	assert.equal(JSON.parse(first.payload).kind, 'message_create');
-	state.ackDelivery(first.deliveryKey, 4);
-	assert.equal(JSON.parse(state.nextDelivery(4).payload).kind, 'message_update');
+	state.ackDelivery(first.deliveryKey, 5);
+	assert.equal(JSON.parse(state.nextDelivery(5).payload).kind, 'message_update');
 	state.close();
 }));
 

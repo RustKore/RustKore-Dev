@@ -240,7 +240,9 @@ export class GatewayState {
 	nextDelivery(now = Date.now()) {
 		return this.db.prepare(`SELECT current.delivery_key AS deliveryKey,current.message_id AS messageId,current.thread_id AS threadId,current.payload_json AS payload,current.attempts,current.created_at AS createdAt
 			FROM gateway_delivery current WHERE current.status='pending' AND current.next_attempt_at<=?
-			AND NOT EXISTS(SELECT 1 FROM gateway_delivery older WHERE older.thread_id=current.thread_id AND older.status='pending' AND (older.gateway_sequence<current.gateway_sequence OR (older.gateway_sequence=current.gateway_sequence AND older.created_at<current.created_at)))
+			AND NOT EXISTS(SELECT 1 FROM gateway_delivery older WHERE older.thread_id=current.thread_id AND older.status='pending'
+				AND (older.gateway_sequence<current.gateway_sequence OR (older.gateway_sequence=current.gateway_sequence AND older.created_at<current.created_at))
+				AND NOT (json_extract(current.payload_json,'$.kind')='message_create' AND older.message_id=current.message_id AND json_extract(older.payload_json,'$.kind')='message_update'))
 			AND NOT (json_extract(current.payload_json,'$.kind')='message_update' AND EXISTS(
 				SELECT 1 FROM gateway_delivery creation WHERE creation.message_id=current.message_id AND creation.thread_id=current.thread_id
 				AND creation.status='pending' AND json_extract(creation.payload_json,'$.kind')='message_create'))
