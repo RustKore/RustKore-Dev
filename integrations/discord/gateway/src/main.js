@@ -4,7 +4,7 @@ import { dirname } from 'node:path';
 import { Client, GatewayDispatchEvents, GatewayIntentBits, MessageType } from '@discordjs/core';
 import { REST } from '@discordjs/rest';
 import { WebSocketManager } from '@discordjs/ws';
-import { eligibleMessage, gatewayIntents, topicKey, deliverOne, rotateTopicEntries, topicRefreshDelayMs, shutdownForRetentionExpiry, waitForQueueCapacity } from './relay.js';
+import { eligibleMessage, eligibleLifecycleEvent, gatewayIntents, topicKey, deliverOne, rotateTopicEntries, topicRefreshDelayMs, shutdownForRetentionExpiry, waitForQueueCapacity } from './relay.js';
 import { GatewayState } from './state.js';
 import { WorkerClient } from './worker-client.js';
 
@@ -44,7 +44,7 @@ const metrics = {
 	lastGatewayEventAt: null,
 	lastReconcileAt: null,
 	reconciledMessages: 0,
-	reconcileIncomplete: state.stats().reconciliations > 0 || state.stats().reconciliationTopics > 0,
+	reconcileIncomplete: state.stats().reconciliations > 0 || state.stats().reconciliationTopics > 0 || state.stats().lifecycleReconciliationTopics > 0,
 	resumeCount: 0,
 	resumeFailures: 0,
 	connectionState: enabled ? 'starting' : 'disabled',
@@ -129,7 +129,49 @@ async function restGet(rest, path, query) {
 	return rest.get(path, { query });
 }
 
-async function reconcileAfterResumeFailure({ rest, topics, state }) {
+async function reconcileLifecycleMessages({ rest, worker, topics, state, requestBudget }) {
+	let requests = 0, inspected = 0, complete = true;
+	const sessionInfo = state.getSession(0) ?? pendingSession.get(0);
+	if (!sessionInfo) return { requests, inspected, complete: false };
+	for (const topic of topics.values()) {
+		state.beginLifecycleReconciliation(topic.threadId);
+		let cursor = state.getLifecycleReconciliationCursor(topic.threadId);
+		while (requests < requestBudget) {
+			let page;
+			try { page = await worker.listLifecycleMessagePage(topic,cursor); requests++; }
+			catch { requests++; complete = false; break; }
+			if (!page.messages.length && page.nextCursor !== null) { complete = false; break; }
+			for (const { messageId } of page.messages) {
+				if (requests >= requestBudget) { complete = false; break; }
+				let envelope = null;
+				try {
+					const message = await rest.get(`/channels/${topic.threadId}/messages/${messageId}`); requests++; inspected++;
+					if (!message || message.id !== messageId || message.channel_id !== topic.threadId || (message.guild_id && message.guild_id !== topic.guildId)) { complete = false; break; }
+					if (message.edited_timestamp) {
+						envelope = eligibleLifecycleEvent(message,'message_update',topics,0);
+						if (!envelope && message.author?.bot !== true && !message.webhook_id && BigInt(message.id) > BigInt(topic.syncAfterMessageId)) { complete = false; break; }
+					}
+				} catch (error) {
+					requests++; inspected++;
+					if (error?.status === 404 || error?.status === 10008) envelope = eligibleLifecycleEvent({ id: messageId, channel_id: topic.threadId, guild_id: topic.guildId },'message_delete',topics,0);
+					else { complete = false; break; }
+				}
+				if (envelope) state.enqueueMessage(envelope,sessionInfo);
+				state.advanceLifecycleReconciliation(topic.threadId,messageId,false);
+				cursor = messageId;
+			}
+			if (!complete) break;
+			if (page.nextCursor === null) { state.advanceLifecycleReconciliation(topic.threadId,cursor,true); break; }
+			cursor = page.nextCursor;
+			if (requests >= requestBudget) { complete = false; break; }
+		}
+		if (requests >= requestBudget && state.lifecycleReconciliationTopics().includes(topic.threadId)) complete = false;
+		if (!complete) break;
+	}
+	return { requests, inspected, complete: complete && state.stats().lifecycleReconciliationTopics === 0 };
+}
+
+async function reconcileAfterResumeFailure({ rest, topics, state, worker }) {
 	metrics.lastReconcileAt = Date.now();
 	let requests = 0, restored = 0;
 	const pendingTopics = new Map(state.pendingReconciliationTopics().map((threadId) => [threadId, { threadId }]));
@@ -178,7 +220,10 @@ async function reconcileAfterResumeFailure({ rest, topics, state }) {
 			if (!messages.every((message) => snowflake.test(message.id ?? '') && message.channel_id === topic.threadId)) throw new Error('Discord returned a message outside the requested thread');
 			messages.sort((a, b) => BigInt(a.id) < BigInt(b.id) ? -1 : BigInt(a.id) > BigInt(b.id) ? 1 : 0);
 			const inRange = messages.filter((message) => BigInt(message.id) > BigInt(cursor) && BigInt(message.id) <= BigInt(scan.highWaterId));
-			const envelopes = inRange.map((message) => eligibleMessage(message, topics, ELIGIBLE_MESSAGE_TYPES)).filter(Boolean);
+			const envelopes = inRange.flatMap((message) => [
+				eligibleMessage(message, topics, ELIGIBLE_MESSAGE_TYPES),
+				eligibleLifecycleEvent(message, 'message_update', topics, 0),
+			]).filter(Boolean);
 			const oldest = messages[0]?.id ?? null;
 			const complete = !oldest || BigInt(oldest) <= BigInt(cursor) || messages.length < pageLimit;
 			const result = state.enqueueReconciledPage(topic.threadId, envelopes, oldest ?? scan.beforeId, scan.highWaterId, complete);
@@ -192,9 +237,15 @@ async function reconcileAfterResumeFailure({ rest, topics, state }) {
 		state.setReconciliationPosition(topic.threadId);
 		if (requests >= MAX_RECONCILE_REQUESTS) { metrics.reconcileIncomplete = true; break; }
 	}
+	if (requests < MAX_RECONCILE_REQUESTS && topics.size) {
+		const lifecycle = await reconcileLifecycleMessages({ rest, worker, topics, state, requestBudget: MAX_RECONCILE_REQUESTS - requests });
+		requests += lifecycle.requests;
+		if (!lifecycle.complete) metrics.reconcileIncomplete = true;
+		log(lifecycle.complete ? 'info' : 'warn', 'lifecycle_reconcile_progress', { inspectedMessages: lifecycle.inspected, requests: lifecycle.requests, pendingTopics: state.stats().lifecycleReconciliationTopics });
+	}
 	metrics.reconciledMessages += restored;
 	const recovery = state.stats();
-	metrics.reconcileIncomplete = recovery.reconciliationTopics > 0 || recovery.reconciliations > 0;
+	metrics.reconcileIncomplete = recovery.reconciliationTopics > 0 || recovery.reconciliations > 0 || recovery.lifecycleReconciliationTopics > 0;
 	log(metrics.reconcileIncomplete ? 'warn' : 'info', 'reconcile_finished', { topics: topics.size, requests, restoredMessages: restored, complete: !metrics.reconcileIncomplete });
 }
 
@@ -308,11 +359,34 @@ async function start() {
 		});
 	});
 
+	const persistLifecycle = (data, kind) => {
+		void (async () => {
+			const sessionInfo = pendingSession.get(0);
+			if (!sessionInfo) throw new Error('Gateway has no session checkpoint for the received event');
+			metrics.lastGatewayEventAt = Date.now();
+			const envelope = eligibleLifecycleEvent(data, kind, topicMap, sessionInfo.sequence);
+			if (!envelope) {
+				state.writeSession({ ...sessionInfo, sequence: Math.max(sessionInfo.sequence, pendingSession.get(0)?.sequence ?? 0) });
+				return;
+			}
+			state.enqueueMessage(envelope, sessionInfo);
+		})().catch((error) => {
+			log('error', 'lifecycle_event_persist_failed', { code: error.message.includes('queue is full') ? 'queue_full' : 'storage' });
+			process.exit(1);
+		});
+	};
+	client.on(GatewayDispatchEvents.MessageUpdate, ({ data }) => persistLifecycle(data, 'message_update'));
+	client.on(GatewayDispatchEvents.MessageDelete, ({ data }) => persistLifecycle(data, 'message_delete'));
+	client.on(GatewayDispatchEvents.MessageDeleteBulk, ({ data }) => {
+		if (!Array.isArray(data.ids)) return;
+		for (const id of data.ids) persistLifecycle({ id, channel_id: data.channel_id, guild_id: data.guild_id }, 'message_delete');
+	});
+
 	let reconciliationRunning = false;
 	const runReconciliation = async () => {
 		if (reconciliationRunning) return;
 		reconciliationRunning = true;
-		try { await reconcileAfterResumeFailure({ rest, topics: topicMap, state }); }
+		try { await reconcileAfterResumeFailure({ rest, topics: topicMap, state, worker }); }
 		catch (error) { metrics.reconcileIncomplete = true; log('error', 'reconcile_failed', { code: error.message.includes('queue is full') ? 'queue_full' : 'storage' }); }
 		finally { reconciliationRunning = false; }
 	};
@@ -331,7 +405,9 @@ async function start() {
 		metrics.resumeCount++;
 		startingWithResume = true;
 		log('info', 'gateway_resumed', { replayed: true });
-		if (state.stats().reconciliations > 0 || state.stats().reconciliationTopics > 0) { metrics.reconcileIncomplete = true; void runReconciliation(); }
+		metrics.reconcileIncomplete = true;
+		state.queueReconciliationTopics([...topicMap.values()].map((topic) => topic.threadId));
+		void runReconciliation();
 	});
 	websocket.on('error', () => {
 		metrics.connectionState = 'reconnecting';

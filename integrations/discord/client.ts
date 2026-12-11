@@ -86,13 +86,13 @@ export class DiscordClient {
 					},
 					...(body === undefined ? {} : { body: JSON.stringify(body) }),
 				});
-			} catch {
+			} catch (error) {
 				if (retryable && attempt < this.maxRetries) {
 					await this.sleep(250 * 2 ** attempt++);
 					continue;
 				}
 				if (!retryable) throw new DiscordRequestUncertainError(safeRoute);
-				throw new Error(`Network request to ${safeRoute} failed`);
+				throw new Error(`Network request to ${safeRoute} failed`, { cause: error });
 			}
 
 			if (response.status === 429) {
@@ -136,5 +136,8 @@ export class DiscordClient {
 	}
 	put(route: string): Promise<void> {
 		return this.request<void>('PUT', route);
+	}
+	delete(route: string): Promise<void> {
+		return this.request<void>('DELETE', route);
 	}
 }

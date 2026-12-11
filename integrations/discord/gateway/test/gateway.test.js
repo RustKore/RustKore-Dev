@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { eligibleMessage, topicKey, deliverOne, rotateTopicEntries, topicRefreshDelayMs, shutdownForRetentionExpiry, waitForQueueCapacity } from '../src/relay.js';
+import { eligibleMessage, eligibleLifecycleEvent, topicKey, deliverOne, rotateTopicEntries, topicRefreshDelayMs, shutdownForRetentionExpiry, waitForQueueCapacity } from '../src/relay.js';
 import { GatewayState } from '../src/state.js';
 import { signWorkerRequest, WorkerClient } from '../src/worker-client.js';
 
@@ -43,6 +43,30 @@ test('official-shaped messages accept optional bot and REPLY with link embeds, b
 	assert.equal(eligibleMessage(message({ id: '32345678901234566' }), topics), null);
 });
 
+test('lifecycle relay accepts only authorized textual updates and keys multiple revisions separately', () => withState((path) => {
+	const editedAt = '2026-12-10T12:05:00.000Z';
+	const update = eligibleLifecycleEvent({ ...message(), edited_timestamp: editedAt }, 'message_update', topics, 51);
+	assert.equal(update.content, 'A normal architectural comment');
+	assert.equal(update.eventId, `message_update:${message().id}:${Date.parse(editedAt)}`);
+	assert.equal(eligibleLifecycleEvent({ ...message(), edited_timestamp: editedAt, author: { id: '52345678901234567', bot: true } }, 'message_update', topics, 52), null);
+	assert.equal(eligibleLifecycleEvent({ ...message(), edited_timestamp: null }, 'message_update', topics, 53), null);
+	const deleted = eligibleLifecycleEvent({ id: message().id, channel_id: ids.thread, guild_id: ids.guild }, 'message_delete', topics, 54);
+	assert.equal(deleted.kind, 'message_delete');
+	const state = new GatewayState(path);
+	const info = { shardId: 0, sequence: 51, sessionId: 'session-a', resumeURL: 'wss://gateway.example', shardCount: 1 };
+	assert.equal(state.enqueueMessage(update, info, 100), true);
+	assert.equal(state.enqueueMessage(update, { ...info, sequence: 52 }, 101), false);
+	const nextUpdate = eligibleLifecycleEvent({ ...message(), edited_timestamp: '2026-12-10T12:06:00.000Z' }, 'message_update', topics, 52);
+	assert.notEqual(nextUpdate.eventId, update.eventId);
+	assert.equal(state.enqueueMessage(nextUpdate, { ...info, sequence: 52 }, 102), true);
+	assert.equal(state.stats().pending, 2);
+	const first = state.nextDelivery(102);
+	assert.equal(JSON.parse(first.payload).gatewaySequence, 51);
+	state.ackDelivery(first.deliveryKey, 103);
+	assert.equal(JSON.parse(state.nextDelivery(103).payload).gatewaySequence, 52);
+	state.close();
+}));
+
 test('topic allowlist refresh is fast during pagination, slower when idle, and retries failures', () => {
 	assert.equal(topicRefreshDelayMs({ hasNextPage: true }), 1_000);
 	assert.equal(topicRefreshDelayMs(), 60_000);
@@ -62,6 +86,20 @@ test('reconciliation rotates across topics and stores its position across restar
 	state.close();
 	state = new GatewayState(path);
 	assert.equal(state.getReconciliationPosition(), '62345678901234567');
+	state.close();
+}));
+
+test('lifecycle reconciliation cursor is durable and removed only after a complete pass', () => withState((path) => {
+	let state = new GatewayState(path);
+	state.beginLifecycleReconciliation(ids.thread, 100);
+	assert.equal(state.getLifecycleReconciliationCursor(ids.thread), null);
+	state.advanceLifecycleReconciliation(ids.thread, message().id, false, 101);
+	state.close();
+	state = new GatewayState(path);
+	assert.equal(state.getLifecycleReconciliationCursor(ids.thread), message().id);
+	assert.equal(state.stats().lifecycleReconciliationTopics, 1);
+	state.advanceLifecycleReconciliation(ids.thread, message().id, true, 102);
+	assert.equal(state.stats().lifecycleReconciliationTopics, 0);
 	state.close();
 }));
 

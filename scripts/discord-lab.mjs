@@ -41,9 +41,9 @@ function validate() {
 	if (vars.DISCORD_EVENT_DELIVERY_ENABLED !== 'false') throw new Error('M3 delivery must stay disabled unless a separately reviewed local M3 sandbox mode is added.');
 	if (env.DISCORD_SYNC_WORKER_URL !== 'http://127.0.0.1:8787') throw new Error('Gateway may connect only to the loopback lab Worker.');
 	if (vars.DISCORD_OAUTH_CALLBACK_URL !== 'http://127.0.0.1:8787/auth/discord/callback' || vars.GITHUB_OAUTH_CALLBACK_URL !== 'http://127.0.0.1:8787/auth/callback') throw new Error('OAuth callbacks must be the lab loopback URLs.');
-	for (const key of ['DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID', 'DISCORD_APPLICATION_ID']) {
-		if (!/^\d{17,20}$/.test(vars[key] ?? '') || officialIds.has(vars[key])) throw new Error(`${key} must be a development Discord ID, not an official ID.`);
-	}
+	if (!/^\d{17,20}$/.test(vars.DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID ?? '') || officialIds.has(vars.DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID))
+		throw new Error('DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID must identify a non-production test destination.');
+	if (!/^\d{17,20}$/.test(vars.DISCORD_APPLICATION_ID ?? '')) throw new Error('DISCORD_APPLICATION_ID must identify the configured bot application.');
 	return { vars, env };
 }
 

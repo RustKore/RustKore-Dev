@@ -62,6 +62,22 @@ export function eligibleMessage(data, topics, messageTypes = new Set([0, 19])) {
 	};
 }
 
+export function eligibleLifecycleEvent(data, kind, topics, gatewaySequence) {
+	if (!data || !['message_update', 'message_delete'].includes(kind) || !MESSAGE_ID.test(data.id ?? '') || !MESSAGE_ID.test(data.channel_id ?? '') || !Number.isSafeInteger(gatewaySequence) || gatewaySequence < 0) return null;
+	const topic = data.guild_id ? topics.get(topicKey(data.guild_id, data.channel_id)) : [...topics.values()].find((candidate) => candidate.threadId === data.channel_id);
+	if (!topic || topic.threadId !== data.channel_id || !MESSAGE_ID.test(topic.guildId) || !MESSAGE_ID.test(topic.forumChannelId) || !MESSAGE_ID.test(topic.syncAfterMessageId ?? '') || (data.guild_id && data.guild_id !== topic.guildId) || BigInt(data.id) <= BigInt(topic.syncAfterMessageId)) return null;
+	const revisionKey = kind === 'message_update' && typeof data.edited_timestamp === 'string' && Number.isFinite(Date.parse(data.edited_timestamp)) ? Date.parse(data.edited_timestamp).toString() : String(gatewaySequence);
+	const eventId = `${kind}:${data.id}:${revisionKey}`;
+	if (eventId.length > 120) return null;
+	if (kind === 'message_delete') return { eventId, kind, messageId: data.id, guildId: topic.guildId, forumChannelId: topic.forumChannelId, threadId: topic.threadId, gatewaySequence };
+	if (data.author?.bot === true || data.author?.system === true || data.webhook_id) return null;
+	if (typeof data.content !== 'string' || !data.content.trim() || data.content.length > 4000 || new TextEncoder().encode(data.content).length > 16_000) return null;
+	if (typeof data.edited_timestamp !== 'string' || !Number.isFinite(Date.parse(data.edited_timestamp))) return null;
+	return { eventId, kind, messageId: data.id, guildId: topic.guildId, forumChannelId: topic.forumChannelId, threadId: topic.threadId,
+		content: data.content.trim(), editedAt: data.edited_timestamp, authorDiscordId: MESSAGE_ID.test(data.author?.id ?? '') ? data.author.id : null,
+		bot: data.author?.bot === true, webhook: Boolean(data.webhook_id), gatewaySequence };
+}
+
 export function gatewayIntents(intents) {
 	return intents.Guilds | intents.GuildMessages | intents.MessageContent;
 }
@@ -72,16 +88,17 @@ export async function deliverOne({ state, worker, metrics, now = Date.now() }) {
 	const envelope = JSON.parse(row.payload);
 	const started = Date.now();
 	try {
-		await worker.ingest(envelope);
+		if (envelope.kind === 'message_create') await worker.ingest(envelope);
+		else await worker.ingestLifecycle(envelope);
 		metrics.workerLatencyMs = Date.now() - started;
 		metrics.eventToWorkerMs = Math.max(0, Date.now() - Date.parse(envelope.createdAt));
 		metrics.workerAccepted++;
 		metrics.workerFailureStreak = 0;
-		state.ackDelivery(row.messageId, now);
+		state.ackDelivery(row.deliveryKey, now);
 	} catch (error) {
 		metrics.workerFailures++;
 		metrics.workerFailureStreak = (metrics.workerFailureStreak ?? 0) + 1;
-		state.retryDelivery(row.messageId, row.attempts, error.message, now);
+		state.retryDelivery(row.deliveryKey, row.attempts, error.message, now);
 		metrics.lastFailureAt = now;
 		metrics.lastFailureCode = 'worker_unavailable';
 	}
