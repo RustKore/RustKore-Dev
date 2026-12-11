@@ -57,4 +57,17 @@ export class WorkerClient {
 		if (!['accepted', 'duplicate', 'ignored'].includes(result.status)) throw new Error('Worker did not return a terminal ingestion status');
 		return result;
 	}
+
+	async ingestLifecycle(envelope) {
+		const result = await this.request('/api/internal/discord/comments/lifecycle', envelope);
+		if (!['updated', 'deleted', 'duplicate', 'ignored', 'conflict'].includes(result.status)) throw new Error('Worker did not return a terminal lifecycle status');
+		return result;
+	}
+
+	async listLifecycleMessagePage(topic, cursor = null) {
+		const result = await this.request('/api/internal/discord/comments/lifecycle/links', { guildId: topic.guildId, forumChannelId: topic.forumChannelId, threadId: topic.threadId, cursor });
+		if (result.status !== 'ok' || !Array.isArray(result.messages) || !result.messages.every((row) => row && /^\d{17,20}$/.test(row.messageId ?? '')) || !(result.nextCursor === null || /^\d{17,20}$/.test(result.nextCursor))) throw new Error('Worker returned an invalid lifecycle reconciliation page');
+		if (result.nextCursor !== null && (!result.messages.length || result.nextCursor !== result.messages.at(-1).messageId)) throw new Error('Worker lifecycle cursor does not match its page');
+		return result;
+	}
 }

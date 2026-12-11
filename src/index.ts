@@ -6,7 +6,7 @@ type Env = { rustkore_db: D1Database; ASSETS?: { fetch(request: Request): Promis
 type Identity = { id: string; role: Role; credentialScope: CredentialScope; collaboratorId: string; agentId: string | null; name: string; githubUserId: number; githubLogin: string; expiresAt: number | null };
 type WebIdentity = { collaboratorId: string; githubUserId: number; githubLogin: string; name: string; avatarUrl: string | null; sessionHash: string };
 import { architectureApi } from "./architecture.js";
-import { discordCommentSyncApi, processDiscordCommentBatch } from "./discord-comment-sync.js";
+import { discordCommentSyncApi, processDiscordCommentBatch, processDiscordCommentLifecycleOne } from "./discord-comment-sync.js";
 import { buildPrivacyInventory } from "./privacy.js";
 import { applyPrivacyTreatment, buildPrivacyTreatmentPlan, verifyPrivacyTreatment } from "./privacy-treatment.js";
 import { enqueueExpiredTaskEvents, inspectDiscordOutbox, processDiscordEventBatch, taskCreatedOutboxStatement, taskEventByActivityStatement, taskEventFromSubmissionStatement, taskEventOutboxStatement, taskEventsForDependencyIntegrationStatement, taskEventsForReleasedLeaseStatement } from "./discord-events.js";
@@ -2454,7 +2454,16 @@ export default {
 		}
 		if (env.M4_COMMENT_SYNC_ENABLED === "true") {
 			try {
-				const remainingD1 = Math.max(0, 50 - usage.d1Queries);
+				let remainingD1 = Math.max(0, 50 - usage.d1Queries);
+				for (let item = 0; item < 3 && remainingD1 >= 5 && usage.restCalls < usage.restCallBudget; item++) {
+					const result = await processDiscordCommentLifecycleOne(env.rustkore_db, env, (identity, capability, refresh, budget) => authorizeCapability(identity, capability, env, refresh, budget), Math.min(8, usage.restCallBudget - usage.restCalls));
+					usage.restCalls += result.requests;
+					usage.d1Queries += 5;
+					remainingD1 -= 5;
+					if (result.reason !== "empty") console.log(JSON.stringify({ event: "discord.comment_lifecycle", outcome: result.reason, requests: result.requests, ...("discordDurationMs" in result ? { discordDurationMs: result.discordDurationMs } : {}), ...("errorCategory" in result ? { errorCategory: result.errorCategory } : {}), ...("errorOperation" in result ? { errorOperation: result.errorOperation } : {}), ...("diagnostic" in result ? { diagnostic: result.diagnostic } : {}) }));
+					if (!result.processed) break;
+				}
+				remainingD1 = Math.max(0, 50 - usage.d1Queries);
 				// Candidate SELECT + lease UPDATE + uncertain batch (2) + destination SELECT + terminal batch (2).
 				// Authorization uses the shared GitHub REST budget and does not issue D1 queries.
 				const maxCommentD1Statements = 7;

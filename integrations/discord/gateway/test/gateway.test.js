@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { eligibleMessage, topicKey, deliverOne, rotateTopicEntries, topicRefreshDelayMs, shutdownForRetentionExpiry, waitForQueueCapacity } from '../src/relay.js';
+import { eligibleMessage, eligibleLifecycleEvent, isCompleteRestMessage, isUnknownDiscordMessage, topicKey, deliverOne, rotateTopicEntries, pendingLifecycleTopicEntries, queueLifecycleReconciliation, topicRefreshDelayMs, shutdownForRetentionExpiry, waitForQueueCapacity } from '../src/relay.js';
 import { GatewayState } from '../src/state.js';
 import { signWorkerRequest, WorkerClient } from '../src/worker-client.js';
 
@@ -43,11 +43,127 @@ test('official-shaped messages accept optional bot and REPLY with link embeds, b
 	assert.equal(eligibleMessage(message({ id: '32345678901234566' }), topics), null);
 });
 
+test('lifecycle relay accepts only authorized textual updates and keys multiple revisions separately', () => withState((path) => {
+	const editedAt = '2026-12-10T12:05:00.000Z';
+	const update = eligibleLifecycleEvent({ ...message(), edited_timestamp: editedAt }, 'message_update', topics, 51);
+	assert.equal(update.content, 'A normal architectural comment');
+	assert.equal(update.eventId, `message_update:${message().id}:${Date.parse(editedAt)}`);
+	assert.equal(eligibleLifecycleEvent({ ...message(), edited_timestamp: editedAt, author: { id: '52345678901234567', bot: true } }, 'message_update', topics, 52), null);
+	assert.equal(eligibleLifecycleEvent({ ...message(), edited_timestamp: null }, 'message_update', topics, 53), null);
+	const deleted = eligibleLifecycleEvent({ id: message().id, channel_id: ids.thread, guild_id: ids.guild }, 'message_delete', topics, 54);
+	assert.equal(deleted.kind, 'message_delete');
+	const state = new GatewayState(path);
+	const info = { shardId: 0, sequence: 51, sessionId: 'session-a', resumeURL: 'wss://gateway.example', shardCount: 1 };
+	assert.equal(state.enqueueMessage(update, info, 100), true);
+	assert.equal(state.enqueueMessage(update, { ...info, sequence: 52 }, 101), false);
+	const nextUpdate = eligibleLifecycleEvent({ ...message(), edited_timestamp: '2026-12-10T12:06:00.000Z' }, 'message_update', topics, 52);
+	assert.notEqual(nextUpdate.eventId, update.eventId);
+	assert.equal(state.enqueueMessage(nextUpdate, { ...info, sequence: 52 }, 102), true);
+	assert.equal(state.stats().pending, 2);
+	const first = state.nextDelivery(102);
+	assert.equal(JSON.parse(first.payload).gatewaySequence, 51);
+	state.ackDelivery(first.deliveryKey, 103);
+	assert.equal(JSON.parse(state.nextDelivery(103).payload).gatewaySequence, 52);
+	state.close();
+}));
+
+test('only Discord Unknown Message 404s become deletion lifecycle events', () => {
+	assert.equal(isUnknownDiscordMessage({ status: 404, code: 10008 }), true);
+	assert.equal(isUnknownDiscordMessage({ status: 404, rawError: { code: 10008 } }), true);
+	assert.equal(isUnknownDiscordMessage({ status: 404, code: 10003 }), false);
+	assert.equal(isUnknownDiscordMessage({ status: 404 }), false);
+	assert.equal(isUnknownDiscordMessage({ status: 10008 }), false);
+});
+
+test('complete REST messages with ineligible attachment-only edits do not stall recovery', () => {
+	const attachmentOnly = message({ content: '', attachments: [{ id: '72345678901234567' }], edited_timestamp: '2026-12-10T12:05:00.000Z' });
+	assert.equal(isCompleteRestMessage(attachmentOnly), true);
+	assert.equal(eligibleLifecycleEvent(attachmentOnly, 'message_update', topics, 0), null);
+	assert.equal(isCompleteRestMessage({ ...attachmentOnly, author: undefined }), false);
+});
+
+test('pending Gateway creation is delivered before its recovered edit despite unrelated sequence domains', () => withState((path) => {
+	const state = new GatewayState(path);
+	const id = message().id, create = eligibleMessage(message(), topics);
+	const update = eligibleLifecycleEvent({ ...message(), edited_timestamp: '2026-12-10T12:05:00.000Z' }, 'message_update', topics, 0);
+	state.setThreadBaseline(ids.thread, '32345678901234566', 1);
+	state.beginReconciliation(ids.thread, id, (BigInt(id) + 1n).toString(), 2);
+	state.enqueueMessage(create, { shardId: 0, sequence: 11, sessionId: 'session-a', resumeURL: 'wss://gateway.example', shardCount: 1 }, 3);
+	state.enqueueReconciledPage(ids.thread, [update], id, id, true, 4);
+	const first = state.nextDelivery(4);
+	assert.equal(JSON.parse(first.payload).kind, 'message_create');
+	state.ackDelivery(first.deliveryKey, 5);
+	assert.equal(JSON.parse(state.nextDelivery(5).payload).kind, 'message_update');
+	state.close();
+}));
+
+test('live deletion waits for a backoff creation recovered at sequence zero', () => withState((path) => {
+	const state = new GatewayState(path), id = message().id;
+	const create = eligibleMessage(message({ id }), topics);
+	const deletion = eligibleLifecycleEvent({ id, channel_id: ids.thread, guild_id: ids.guild }, 'message_delete', topics, 10);
+	const recoveredSession = { shardId: 0, sequence: 0, sessionId: 'session-a', resumeURL: 'wss://gateway.example', shardCount: 1 };
+	const liveSession = { ...recoveredSession, sequence: 10 };
+	state.enqueueMessage(create, recoveredSession, 100);
+	state.enqueueMessage(deletion, liveSession, 101);
+	const creation = state.nextDelivery(101);
+	assert.equal(JSON.parse(creation.payload).kind, 'message_create');
+	state.retryDelivery(creation.deliveryKey, 1, 'temporary Worker failure', 101);
+	assert.equal(state.nextDelivery(102), null, 'the deletion remains blocked while creation is in backoff');
+	const retriedCreation = state.nextDelivery(2_102);
+	assert.equal(retriedCreation.deliveryKey, creation.deliveryKey);
+	state.ackDelivery(retriedCreation.deliveryKey, 2_103);
+	assert.equal(JSON.parse(state.nextDelivery(2_103).payload).kind, 'message_delete');
+	state.close();
+}));
+
+test('recovered edit cannot form a delivery cycle across other pending creations', () => withState((path) => {
+	const state = new GatewayState(path), firstId = '42345678901234567', secondId = '52345678901234567';
+	const first = eligibleMessage(message({ id: firstId }), topics), second = eligibleMessage(message({ id: secondId }), topics);
+	const update = eligibleLifecycleEvent({ ...message({ id: secondId }), edited_timestamp: '2026-12-10T12:05:00.000Z' }, 'message_update', topics, 0);
+	state.setThreadBaseline(ids.thread, '32345678901234566', 1);
+	state.beginReconciliation(ids.thread, secondId, (BigInt(secondId) + 1n).toString(), 2);
+	state.enqueueMessage(first, { shardId: 0, sequence: 10, sessionId: 'session-a', resumeURL: 'wss://gateway.example', shardCount: 1 }, 3);
+	state.enqueueMessage(second, { shardId: 0, sequence: 11, sessionId: 'session-a', resumeURL: 'wss://gateway.example', shardCount: 1 }, 4);
+	state.enqueueReconciledPage(ids.thread, [update], secondId, secondId, true, 5);
+	for (const expected of ['42345678901234567', '52345678901234567']) {
+		const row = state.nextDelivery(5);
+		assert.equal(row.messageId, expected);
+		assert.equal(JSON.parse(row.payload).kind, 'message_create');
+		state.ackDelivery(row.deliveryKey, 6);
+	}
+	assert.equal(JSON.parse(state.nextDelivery(6).payload).kind, 'message_update');
+	state.close();
+}));
+
 test('topic allowlist refresh is fast during pagination, slower when idle, and retries failures', () => {
 	assert.equal(topicRefreshDelayMs({ hasNextPage: true }), 1_000);
 	assert.equal(topicRefreshDelayMs(), 60_000);
 	assert.equal(topicRefreshDelayMs({ failed: true }), 5_000);
 });
+
+test('lifecycle recovery resumes unfinished topics without restarting completed topics', () => withState((path) => {
+	const state = new GatewayState(path);
+	const second = { ...topics.values().next().value, threadId: '92345678901234567' };
+	const authorized = new Map([[topicKey(ids.guild, ids.thread), topics.values().next().value], [topicKey(ids.guild, second.threadId), second]]);
+	assert.deepEqual(pendingLifecycleTopicEntries(authorized,state).map(([,topic]) => topic.threadId),[ids.thread,second.threadId]);
+	state.advanceLifecycleReconciliation(ids.thread,null,true);
+	assert.deepEqual(pendingLifecycleTopicEntries(authorized,state).map(([,topic]) => topic.threadId),[second.threadId]);
+	state.close();
+}));
+
+test('resume failure persists lifecycle sweep before creation recovery can exhaust its budget', () => withState((path) => {
+	let state = new GatewayState(path);
+	const manyTopics = new Map(Array.from({ length: 50 }, (_, index) => {
+		const threadId = (80000000000000000n + BigInt(index)).toString();
+		return [topicKey(ids.guild, threadId), { ...topics.values().next().value, threadId }];
+	}));
+	queueLifecycleReconciliation(manyTopics, state);
+	assert.equal(state.stats().lifecycleReconciliationTopics, 50);
+	state.close();
+	state = new GatewayState(path);
+	assert.equal(state.stats().lifecycleReconciliationTopics, 50, 'the sweep remains retryable after restart when earlier recovery used the request budget');
+	state.close();
+}));
 
 test('reconciliation rotates across topics and stores its position across restart', () => withState((path) => {
 	const entries = new Map([
@@ -62,6 +178,20 @@ test('reconciliation rotates across topics and stores its position across restar
 	state.close();
 	state = new GatewayState(path);
 	assert.equal(state.getReconciliationPosition(), '62345678901234567');
+	state.close();
+}));
+
+test('lifecycle reconciliation cursor is durable and removed only after a complete pass', () => withState((path) => {
+	let state = new GatewayState(path);
+	state.beginLifecycleReconciliation(ids.thread, 100);
+	assert.equal(state.getLifecycleReconciliationCursor(ids.thread), null);
+	state.advanceLifecycleReconciliation(ids.thread, message().id, false, 101);
+	state.close();
+	state = new GatewayState(path);
+	assert.equal(state.getLifecycleReconciliationCursor(ids.thread), message().id);
+	assert.equal(state.stats().lifecycleReconciliationTopics, 1);
+	state.advanceLifecycleReconciliation(ids.thread, message().id, true, 102);
+	assert.equal(state.stats().lifecycleReconciliationTopics, 0);
 	state.close();
 }));
 
@@ -196,6 +326,7 @@ test('reconciliation pages fit the remaining queue and resume after it drains', 
 	state.beginReconciliation(ids.thread, highWaterId, (BigInt(highWaterId) + 1n).toString(), 2);
 	const firstPageLimit = state.reconciliationPageLimit();
 	assert.equal(firstPageLimit, 10);
+	assert.equal(state.reconciliationPageLimit(2), 5, 'a recovery page reserves space for both creation and lifecycle envelopes');
 	const firstPage = events.slice(1);
 	const oldestFirstPageId = firstPage[0].messageId;
 	assert.deepEqual(state.enqueueReconciledPage(ids.thread, firstPage, oldestFirstPageId, highWaterId, false, 3), { inserted: 10, complete: false, expired: false });
@@ -204,13 +335,25 @@ test('reconciliation pages fit the remaining queue and resume after it drains', 
 	let due;
 	while ((due = state.nextDelivery(3))) state.ackDelivery(due.messageId, 4);
 	assert.equal(state.reconciliationPageLimit(), 10);
+	assert.equal(state.reconciliationPageLimit(2), 5);
 	assert.deepEqual(state.enqueueReconciledPage(ids.thread, [events[0]], baseline, highWaterId, true, 5), { inserted: 1, complete: true, expired: false });
 	assert.equal(state.getThreadCursor(ids.thread), highWaterId);
 	assert.equal(state.getReconciliation(ids.thread), null);
 	assert.equal(state.nextDelivery(5).messageId, firstId.toString());
 	const byteLimited = new GatewayState(`${path}.bytes`, { maxPendingEvents: 100, maxPendingBytes: 32_767 });
 	assert.equal(byteLimited.reconciliationPageLimit(), 1, 'the byte budget bounds REST page size too');
+	assert.equal(byteLimited.reconciliationPageLimit(2), 0, 'recovery cannot fetch a page whose two-envelope maximum would exceed its byte budget');
 	byteLimited.close();
+	const paired = new GatewayState(`${path}.paired`, { maxPendingEvents: 10, maxPendingBytes: 1024 * 1024 });
+	const firstPairId = 70000000000000000n, lastPairId = firstPairId + 4n;
+	const pairMessages = Array.from({ length: 5 }, (_, index) => message({ id: (firstPairId + BigInt(index)).toString(), edited_timestamp: '2026-12-10T12:05:00.000Z' }));
+	const pairEnvelopes = pairMessages.flatMap((entry) => [eligibleMessage(entry, topics), eligibleLifecycleEvent(entry, 'message_update', topics, 0)]);
+	paired.setThreadBaseline(ids.thread, (firstPairId - 1n).toString(), 1);
+	paired.beginReconciliation(ids.thread, lastPairId.toString(), (lastPairId + 1n).toString(), 2);
+	assert.equal(paired.reconciliationPageLimit(2), 5);
+	assert.equal(paired.enqueueReconciledPage(ids.thread, pairEnvelopes, lastPairId.toString(), lastPairId.toString(), true, 3).inserted, 10);
+	assert.equal(paired.stats().pending, 10);
+	paired.close();
 	state.close();
 }));
 
@@ -255,6 +398,24 @@ test('recovered expired payloads renew retention without changing event ordering
 	const recovered = state.nextDelivery(recoveredAt);
 	assert.equal(recovered.payload, JSON.stringify(event));
 	assert.equal(recovered.createdAt, firstSeenAt, 'event ordering still uses its original creation time');
+	state.close();
+}));
+
+test('a newer recovered message revision retires only older expired lifecycle revisions', () => withState((path) => {
+	const state = new GatewayState(path, { retentionHours: 1 }), id = message().id, firstSeenAt = 3, recoveredAt = firstSeenAt + 2 * 60 * 60 * 1000 + 1;
+	const older = eligibleLifecycleEvent({ ...message({ id }), edited_timestamp: '2026-12-10T12:05:00.000Z' }, 'message_update', topics, 51);
+	const newer = eligibleLifecycleEvent({ ...message({ id }), edited_timestamp: '2026-12-10T12:06:00.000Z', content: 'The latest recovered revision' }, 'message_update', topics, 0);
+	const session = { shardId: 0, sequence: 51, sessionId: 'session-a', resumeURL: 'wss://gateway.example', shardCount: 1 };
+	state.setThreadBaseline(ids.thread, '32345678901234566', 1);
+	state.enqueueMessage(older, session, firstSeenAt);
+	assert.equal(state.expireOldPayloads(recoveredAt - 1), 1);
+	assert.equal(state.stats().expired, 1);
+	state.beginReconciliation(ids.thread, id, (BigInt(id) + 1n).toString(), recoveredAt);
+	assert.deepEqual(state.enqueueReconciledPage(ids.thread, [newer], id, id, true, recoveredAt), { inserted: 1, complete: true, expired: false });
+	assert.equal(state.stats().expired, 0);
+	assert.equal(state.stats().pending, 1);
+	assert.equal(state.getThreadCursor(ids.thread), id);
+	assert.equal(JSON.parse(state.nextDelivery(recoveredAt).payload).eventId, newer.eventId);
 	state.close();
 }));
 

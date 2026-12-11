@@ -140,7 +140,7 @@ describe("REST client safety", () => {
 		let attempts = 0;
 		const fetcher: typeof fetch = async () => { attempts++; throw new Error("socket closed"); };
 		const client = new DiscordClient({ token: "private-token", fetcher, maxRetries: 2, sleep: async () => undefined });
-		await expect(client.post("/channels/1/messages", { content: "x" })).rejects.toBeInstanceOf(DiscordRequestUncertainError);
+		await expect(client.post("/channels/1/messages", { content: "x" })).rejects.toMatchObject({ failure: "network" });
 		expect(attempts).toBe(1);
 		const invalid = new DiscordClient({ token: "private-token", fetcher: async () => response({}, 401) });
 		const result = await invalid.get("/users/@me").catch((error: Error) => error.message);
@@ -184,10 +184,29 @@ describe("REST client safety", () => {
 				let attempts = 0;
 				const client = new DiscordClient({ token: "x", maxRetries: 3, sleep: async () => undefined, fetcher: async () => { attempts++; return failure.clone(); } });
 				const request = method === "POST" ? client.post("/channels/1/messages", {}) : method === "PATCH" ? client.patch("/channels/1/messages/2", {}) : client.put("/channels/1/messages/pins/2");
-				await expect(request).rejects.toBeInstanceOf(DiscordRequestUncertainError);
+				const error = await request.catch((value: unknown) => value);
+				expect(error).toBeInstanceOf(DiscordRequestUncertainError);
+				expect(error).toMatchObject(failure.status === 500 ? { status: 500, failure: "http_server" } : { failure: "invalid_json" });
 				expect(attempts).toBe(1);
 			}
 		}
+	});
+
+	it("captures sanitized transport diagnostics for uncertain write failures", async () => {
+		const failure = Object.assign(new TypeError("fetch failed https://discord.com/api/v10/private?token=secret"), {
+			cause: Object.assign(new Error("socket closed"), { code: "ECONNRESET", cause: new Error("inner failure") }),
+		});
+		const client = new DiscordClient({ token: "private-token", executionContext: "worker-scheduled", fetcher: async () => { throw failure; } });
+		const error = await client.patch("/channels/123/messages/456", {}).catch((value: unknown) => value) as DiscordRequestUncertainError;
+		expect(error).toBeInstanceOf(DiscordRequestUncertainError);
+		expect(error.diagnostic).toMatchObject({ method: "PATCH", responseReceived: false, signalAborted: false, executionContext: "worker-scheduled" });
+		expect(error.diagnostic?.exceptions).toMatchObject([
+			{ name: "TypeError", message: "fetch failed [url]" },
+			{ name: "Error", message: "socket closed", code: "ECONNRESET" },
+			{ name: "Error", message: "inner failure" },
+		]);
+		expect(JSON.stringify(error.diagnostic)).not.toContain("secret");
+		expect(JSON.stringify(error.diagnostic)).not.toContain("private-token");
 	});
 
 	it("honors Retry-After for bounded GET retries", async () => {
@@ -205,6 +224,15 @@ describe("REST client safety", () => {
 		expect(serverAttempts).toBe(2);
 		const invalidJson = new DiscordClient({ token: "private-token", fetcher: async () => new Response("not-json") });
 		await expect(invalidJson.get("/users/@me")).rejects.toThrow("invalid JSON");
+	});
+
+	it("preserves Discord resource error codes so message and channel 404s differ", async () => {
+		for (const code of [10003, 10008]) {
+			const client = new DiscordClient({ token: "x", fetcher: async () => Response.json({ message: "not found", code }, { status: 404 }) });
+			const error = await client.delete("/channels/123/messages/456").catch((value: unknown) => value);
+			expect(error).toBeInstanceOf(DiscordApiError);
+			expect(error).toMatchObject({ status: 404, discordCode: code });
+		}
 	});
 
 	it("validates Retry-After header/body fallbacks, bounds waits, and stops after finite retries", async () => {

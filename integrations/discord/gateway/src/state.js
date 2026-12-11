@@ -36,6 +36,11 @@ export class GatewayState {
 				thread_id TEXT PRIMARY KEY CHECK(length(thread_id) BETWEEN 17 AND 20 AND thread_id NOT GLOB '*[^0-9]*'),
 				created_at INTEGER NOT NULL
 			);
+			CREATE TABLE IF NOT EXISTS gateway_lifecycle_reconcile (
+				thread_id TEXT PRIMARY KEY CHECK(length(thread_id) BETWEEN 17 AND 20 AND thread_id NOT GLOB '*[^0-9]*'),
+				cursor_message_id TEXT CHECK(cursor_message_id IS NULL OR (length(cursor_message_id) BETWEEN 17 AND 20 AND cursor_message_id NOT GLOB '*[^0-9]*')),
+				updated_at INTEGER NOT NULL
+			);
 		`);
 		this.#upgradeDeliveryTable();
 	}
@@ -43,13 +48,14 @@ export class GatewayState {
 	#upgradeDeliveryTable() {
 		const definition = this.db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='gateway_delivery'").get()?.sql ?? '';
 		const columns = this.db.prepare('PRAGMA table_info(gateway_delivery)').all().map((column) => column.name);
-		if (definition.includes("'delivered'") && columns.includes('payload_bytes') && columns.includes('payload_retention_at')) return;
+		if (definition.includes("'delivered'") && columns.includes('payload_bytes') && columns.includes('payload_retention_at') && columns.includes('delivery_key')) return;
 		this.db.exec('BEGIN IMMEDIATE');
 		try {
 			if (definition) this.db.exec('ALTER TABLE gateway_delivery RENAME TO gateway_delivery_legacy; DROP INDEX IF EXISTS gateway_delivery_due;');
 			this.db.exec(`
 			CREATE TABLE gateway_delivery (
-				message_id TEXT PRIMARY KEY CHECK(length(message_id) BETWEEN 17 AND 20 AND message_id NOT GLOB '*[^0-9]*'),
+				delivery_key TEXT PRIMARY KEY CHECK(length(delivery_key) BETWEEN 1 AND 120),
+				message_id TEXT NOT NULL CHECK(length(message_id) BETWEEN 17 AND 20 AND message_id NOT GLOB '*[^0-9]*'),
 				thread_id TEXT NOT NULL CHECK(length(thread_id) BETWEEN 17 AND 20 AND thread_id NOT GLOB '*[^0-9]*'), payload_retention_at INTEGER NOT NULL,
 				payload_json TEXT, payload_bytes INTEGER NOT NULL DEFAULT 0 CHECK(payload_bytes >= 0), gateway_sequence INTEGER NOT NULL CHECK(gateway_sequence >= 0),
 				status TEXT NOT NULL CHECK(status IN ('pending','expired','delivered')) DEFAULT 'pending',
@@ -57,10 +63,10 @@ export class GatewayState {
 				last_error TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
 			);
 			`);
-			if (definition) this.db.exec(`INSERT INTO gateway_delivery(message_id,thread_id,payload_retention_at,payload_json,payload_bytes,gateway_sequence,status,attempts,next_attempt_at,last_error,created_at,updated_at)
-				SELECT message_id,thread_id,created_at,payload_json,COALESCE(length(CAST(payload_json AS BLOB)),0),gateway_sequence,status,attempts,next_attempt_at,last_error,created_at,updated_at FROM gateway_delivery_legacy;
+			if (definition) this.db.exec(`INSERT INTO gateway_delivery(delivery_key,message_id,thread_id,payload_retention_at,payload_json,payload_bytes,gateway_sequence,status,attempts,next_attempt_at,last_error,created_at,updated_at)
+				SELECT message_id,message_id,thread_id,created_at,payload_json,COALESCE(length(CAST(payload_json AS BLOB)),0),gateway_sequence,status,attempts,next_attempt_at,last_error,created_at,updated_at FROM gateway_delivery_legacy;
 				DROP TABLE gateway_delivery_legacy;`);
-			this.db.exec('CREATE INDEX gateway_delivery_due ON gateway_delivery(status,next_attempt_at,created_at,message_id); COMMIT');
+			this.db.exec('CREATE INDEX gateway_delivery_due ON gateway_delivery(status,next_attempt_at,created_at,delivery_key); CREATE INDEX gateway_delivery_message ON gateway_delivery(message_id,status); COMMIT');
 		} catch (error) {
 			this.db.exec('ROLLBACK');
 			throw error;
@@ -96,6 +102,7 @@ export class GatewayState {
 			this.db.prepare('DELETE FROM gateway_thread_reconcile WHERE thread_id=?').run(threadId);
 			this.db.prepare('DELETE FROM gateway_thread_cursor WHERE thread_id=?').run(threadId);
 			this.db.prepare('DELETE FROM gateway_reconcile_pending WHERE thread_id=?').run(threadId);
+			this.db.prepare('DELETE FROM gateway_lifecycle_reconcile WHERE thread_id=?').run(threadId);
 			return removed;
 		});
 	}
@@ -113,6 +120,31 @@ export class GatewayState {
 	}
 
 	pendingReconciliationTopics() { return this.db.prepare('SELECT thread_id AS threadId FROM gateway_reconcile_pending ORDER BY CAST(thread_id AS INTEGER)').all().map((row) => row.threadId); }
+
+	beginLifecycleReconciliation(threadId, now = Date.now()) {
+		this.#validateId(threadId);
+		this.db.prepare('INSERT OR IGNORE INTO gateway_lifecycle_reconcile(thread_id,cursor_message_id,updated_at) VALUES(?,NULL,?)').run(threadId,now);
+	}
+
+	queueLifecycleReconciliationTopics(threadIds, now = Date.now()) {
+		for (const threadId of threadIds) this.#validateId(threadId);
+		return this.#transaction(() => {
+			for (const threadId of threadIds) this.db.prepare('INSERT OR IGNORE INTO gateway_lifecycle_reconcile(thread_id,cursor_message_id,updated_at) VALUES(?,NULL,?)').run(threadId,now);
+		});
+	}
+
+	getLifecycleReconciliationCursor(threadId) {
+		this.#validateId(threadId);
+		return this.db.prepare('SELECT cursor_message_id AS cursor FROM gateway_lifecycle_reconcile WHERE thread_id=?').get(threadId)?.cursor ?? null;
+	}
+
+	advanceLifecycleReconciliation(threadId, cursor, complete = false, now = Date.now()) {
+		this.#validateId(threadId); if (cursor !== null) this.#validateId(cursor);
+		if (complete) return this.db.prepare('DELETE FROM gateway_lifecycle_reconcile WHERE thread_id=?').run(threadId).changes === 1;
+		return this.db.prepare('UPDATE gateway_lifecycle_reconcile SET cursor_message_id=?,updated_at=? WHERE thread_id=?').run(cursor,now,threadId).changes === 1;
+	}
+
+	lifecycleReconciliationTopics() { return this.db.prepare('SELECT thread_id AS threadId FROM gateway_lifecycle_reconcile ORDER BY CAST(thread_id AS INTEGER)').all().map((row) => row.threadId); }
 
 	completeReconciliationTopic(threadId) {
 		this.#validateId(threadId);
@@ -147,19 +179,21 @@ export class GatewayState {
 	enqueueMessage(envelope, sessionInfo, now = Date.now()) {
 		this.#validateEvent(envelope, sessionInfo);
 		const payload = JSON.stringify(envelope);
+		const deliveryKey = envelope.eventId ?? envelope.messageId;
+		if (typeof deliveryKey !== 'string' || deliveryKey.length < 1 || deliveryKey.length > 120) throw new TypeError('Invalid Gateway delivery key');
 		return this.#transaction(() => {
-			const existing = this.db.prepare('SELECT status FROM gateway_delivery WHERE message_id=?').get(envelope.messageId);
+			const existing = this.db.prepare('SELECT status FROM gateway_delivery WHERE delivery_key=?').get(deliveryKey);
 			if (existing && existing.status !== 'expired') { this.#writeSession(sessionInfo, now); return false; }
 			const size = this.#pendingSize();
 			const bytes = Buffer.byteLength(payload, 'utf8');
 			if ((!existing && size.count >= this.maxPendingEvents) || size.bytes + bytes > this.maxPendingBytes)
 				throw new Error('Gateway durable delivery queue is full; intake is paused');
 			if (existing) {
-				this.db.prepare(`UPDATE gateway_delivery SET payload_json=?,payload_bytes=?,gateway_sequence=?,status='pending',attempts=0,next_attempt_at=?,last_error=NULL,created_at=?,payload_retention_at=?,updated_at=? WHERE message_id=? AND status='expired'`)
-					.run(payload, bytes, sessionInfo.sequence, now, now, now, now, envelope.messageId);
+				this.db.prepare(`UPDATE gateway_delivery SET message_id=?,thread_id=?,payload_json=?,payload_bytes=?,gateway_sequence=?,status='pending',attempts=0,next_attempt_at=?,last_error=NULL,created_at=?,payload_retention_at=?,updated_at=? WHERE delivery_key=? AND status='expired'`)
+					.run(envelope.messageId,envelope.threadId,payload, bytes, sessionInfo.sequence, now, now, now, now, deliveryKey);
 			} else {
-				this.db.prepare(`INSERT INTO gateway_delivery(message_id,thread_id,payload_retention_at,payload_json,payload_bytes,gateway_sequence,status,attempts,next_attempt_at,created_at,updated_at) VALUES(?,?,?,?,?,?,'pending',0,?,?,?)`)
-					.run(envelope.messageId, envelope.threadId, now, payload, bytes, sessionInfo.sequence, now, now, now);
+				this.db.prepare(`INSERT INTO gateway_delivery(delivery_key,message_id,thread_id,payload_retention_at,payload_json,payload_bytes,gateway_sequence,status,attempts,next_attempt_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,'pending',0,?,?,?)`)
+					.run(deliveryKey,envelope.messageId, envelope.threadId, now, payload, bytes, sessionInfo.sequence, now, now, now);
 			}
 			this.#writeSession(sessionInfo, now);
 			return true;
@@ -195,29 +229,36 @@ export class GatewayState {
 		return this.db.prepare("SELECT COUNT(*) AS count,COALESCE(SUM(payload_bytes),0) AS bytes FROM gateway_delivery WHERE status='pending'").get();
 	}
 
-	reconciliationPageLimit() {
+	reconciliationPageLimit(maxEnvelopesPerMessage = 1) {
+		if (!Number.isSafeInteger(maxEnvelopesPerMessage) || maxEnvelopesPerMessage < 1 || maxEnvelopesPerMessage > 2) throw new TypeError('Invalid recovery envelope multiplier');
 		const pending = this.#pendingSize();
 		const availableEvents = Math.max(0, this.maxPendingEvents - pending.count);
 		const availableBytes = Math.max(0, this.maxPendingBytes - pending.bytes);
-		return Math.min(availableEvents, Math.floor(availableBytes / MAX_RECOVERY_ENVELOPE_BYTES));
+		return Math.min(Math.floor(availableEvents / maxEnvelopesPerMessage), Math.floor(availableBytes / (MAX_RECOVERY_ENVELOPE_BYTES * maxEnvelopesPerMessage)));
 	}
 
 	nextDelivery(now = Date.now()) {
-		return this.db.prepare(`SELECT current.message_id AS messageId,current.thread_id AS threadId,current.payload_json AS payload,current.attempts,current.created_at AS createdAt
+		return this.db.prepare(`SELECT current.delivery_key AS deliveryKey,current.message_id AS messageId,current.thread_id AS threadId,current.payload_json AS payload,current.attempts,current.created_at AS createdAt
 			FROM gateway_delivery current WHERE current.status='pending' AND current.next_attempt_at<=?
-			AND NOT EXISTS(SELECT 1 FROM gateway_delivery older WHERE older.thread_id=current.thread_id AND older.status='pending' AND CAST(older.message_id AS INTEGER)<CAST(current.message_id AS INTEGER))
-			ORDER BY current.created_at,current.message_id LIMIT 1`).get(now) ?? null;
+			AND NOT EXISTS(SELECT 1 FROM gateway_delivery older WHERE older.thread_id=current.thread_id AND older.status='pending'
+				AND (older.gateway_sequence<current.gateway_sequence OR (older.gateway_sequence=current.gateway_sequence AND older.created_at<current.created_at))
+				AND NOT (older.gateway_sequence=0 AND current.gateway_sequence>0)
+				AND NOT (json_extract(current.payload_json,'$.kind')='message_create' AND older.message_id=current.message_id AND json_extract(older.payload_json,'$.kind')='message_update'))
+			AND NOT (json_extract(current.payload_json,'$.kind') IN ('message_update','message_delete') AND EXISTS(
+				SELECT 1 FROM gateway_delivery creation WHERE creation.message_id=current.message_id AND creation.thread_id=current.thread_id
+				AND creation.status='pending' AND json_extract(creation.payload_json,'$.kind')='message_create'))
+			ORDER BY current.created_at,current.delivery_key LIMIT 1`).get(now) ?? null;
 	}
 
-	ackDelivery(messageId, now = Date.now()) {
-		this.#validateId(messageId);
-		return this.#transaction(() => this.db.prepare(`UPDATE gateway_delivery SET payload_json=NULL,payload_bytes=0,status='delivered',last_error=NULL,updated_at=? WHERE message_id=? AND status='pending'`).run(now, messageId).changes === 1);
+	ackDelivery(deliveryKey, now = Date.now()) {
+		if (typeof deliveryKey !== 'string' || deliveryKey.length < 1 || deliveryKey.length > 120) throw new TypeError('Invalid Gateway delivery key');
+		return this.#transaction(() => this.db.prepare(`UPDATE gateway_delivery SET payload_json=NULL,payload_bytes=0,status='delivered',last_error=NULL,updated_at=? WHERE delivery_key=? AND status='pending'`).run(now, deliveryKey).changes === 1);
 	}
 
-	retryDelivery(messageId, attempts, error, now = Date.now()) {
+	retryDelivery(deliveryKey, attempts, error, now = Date.now()) {
 		const delay = Math.min(60_000, 1000 * 2 ** Math.min(attempts, 6));
-		this.db.prepare(`UPDATE gateway_delivery SET attempts=attempts+1,next_attempt_at=?,last_error=?,updated_at=? WHERE message_id=? AND status='pending'`)
-			.run(now + delay, String(error).slice(0, 120), now, messageId);
+		this.db.prepare(`UPDATE gateway_delivery SET attempts=attempts+1,next_attempt_at=?,last_error=?,updated_at=? WHERE delivery_key=? AND status='pending'`)
+			.run(now + delay, String(error).slice(0, 120), now, deliveryKey);
 	}
 
 	/** Persist an entire REST page and its pagination checkpoint atomically. */
@@ -229,29 +270,35 @@ export class GatewayState {
 			if (envelope.threadId !== threadId) throw new TypeError('REST recovery page crosses thread boundaries');
 			const payload = JSON.stringify(envelope);
 			if (Buffer.byteLength(payload, 'utf8') > 16_384) throw new RangeError('Gateway recovery envelope exceeds the local size limit');
-			return { envelope, payload, bytes: Buffer.byteLength(payload, 'utf8') };
+			return { envelope, payload, bytes: Buffer.byteLength(payload, 'utf8'), deliveryKey: envelope.eventId ?? envelope.messageId };
 		});
 		return this.#transaction(() => {
 			const scan = this.db.prepare('SELECT high_water_id AS highWaterId FROM gateway_thread_reconcile WHERE thread_id=?').get(threadId);
 			if (!scan || scan.highWaterId !== highWaterId) throw new Error('REST reconciliation checkpoint changed');
 			const size = this.#pendingSize();
 			let addedBytes = 0, addedCount = 0;
-			for (const { envelope, bytes } of payloads) {
-				const row = this.db.prepare('SELECT status FROM gateway_delivery WHERE message_id=?').get(envelope.messageId);
+			for (const { envelope, bytes, deliveryKey } of payloads) {
+				const row = this.db.prepare('SELECT status FROM gateway_delivery WHERE delivery_key=?').get(deliveryKey);
 				if (!row || row.status === 'expired') { addedBytes += bytes; addedCount++; }
 			}
 			if (size.count + addedCount > this.maxPendingEvents || size.bytes + addedBytes > this.maxPendingBytes)
 				throw new Error('Gateway durable delivery queue is full; intake is paused');
-			for (const { envelope, payload } of payloads) {
-				const row = this.db.prepare('SELECT status FROM gateway_delivery WHERE message_id=?').get(envelope.messageId);
+			for (const { envelope, payload, deliveryKey } of payloads) {
+				const row = this.db.prepare('SELECT status FROM gateway_delivery WHERE delivery_key=?').get(deliveryKey);
 				if (row?.status === 'pending' || row?.status === 'delivered') continue;
 				if (row?.status === 'expired') {
-					this.db.prepare(`UPDATE gateway_delivery SET thread_id=?,payload_json=?,payload_bytes=?,payload_retention_at=?,status='pending',attempts=0,next_attempt_at=?,last_error=NULL,updated_at=? WHERE message_id=? AND status='expired'`)
-						.run(threadId, payload, Buffer.byteLength(payload, 'utf8'), now, now, now, envelope.messageId);
+					this.db.prepare(`UPDATE gateway_delivery SET message_id=?,thread_id=?,payload_json=?,payload_bytes=?,payload_retention_at=?,status='pending',attempts=0,next_attempt_at=?,last_error=NULL,updated_at=? WHERE delivery_key=? AND status='expired'`)
+						.run(envelope.messageId,threadId, payload, Buffer.byteLength(payload, 'utf8'), now, now, now, deliveryKey);
 				} else {
-					this.db.prepare(`INSERT INTO gateway_delivery(message_id,thread_id,payload_retention_at,payload_json,payload_bytes,gateway_sequence,status,attempts,next_attempt_at,created_at,updated_at) VALUES(?,?,?,?,?,0,'pending',0,?,?,?)`)
-						.run(envelope.messageId, threadId, now, payload, Buffer.byteLength(payload, 'utf8'), now, now, now);
+					this.db.prepare(`INSERT INTO gateway_delivery(delivery_key,message_id,thread_id,payload_retention_at,payload_json,payload_bytes,gateway_sequence,status,attempts,next_attempt_at,created_at,updated_at) VALUES(?,?,?,?,?,?,0,'pending',0,?,?,?)`)
+						.run(deliveryKey,envelope.messageId, threadId, now, payload, Buffer.byteLength(payload, 'utf8'), now, now, now);
 				}
+			}
+			for (const { envelope, deliveryKey } of payloads) {
+				if (!['message_update', 'message_delete'].includes(envelope.kind)) continue;
+				this.db.prepare(`DELETE FROM gateway_delivery WHERE thread_id=? AND message_id=? AND status='expired'
+					AND (delivery_key LIKE 'message_update:%' OR delivery_key LIKE 'message_delete:%') AND delivery_key<>?`)
+					.run(threadId, envelope.messageId, deliveryKey);
 			}
 			if (complete) {
 				const earliestExpired = this.db.prepare(`SELECT message_id AS messageId FROM gateway_delivery WHERE thread_id=? AND status='expired' AND CAST(message_id AS INTEGER)<=CAST(? AS INTEGER) ORDER BY CAST(message_id AS INTEGER) LIMIT 1`).get(threadId, highWaterId);
@@ -296,7 +343,8 @@ export class GatewayState {
 		const session = this.db.prepare('SELECT sequence,updated_at AS sessionUpdatedAt FROM gateway_session WHERE shard_id=0').get() ?? null;
 		const reconciliations = this.db.prepare('SELECT COUNT(*) AS active FROM gateway_thread_reconcile').get().active;
 		const reconciliationTopics = this.db.prepare('SELECT COUNT(*) AS pending FROM gateway_reconcile_pending').get().pending;
-		return { pending: counts.pending ?? 0, pendingBytes: counts.pendingBytes, expired: counts.expired ?? 0, lastDeliveryAt: counts.lastDeliveryAt ?? null, session, reconciliations, reconciliationTopics, now };
+		const lifecycleReconciliationTopics = this.db.prepare('SELECT COUNT(*) AS pending FROM gateway_lifecycle_reconcile').get().pending;
+		return { pending: counts.pending ?? 0, pendingBytes: counts.pendingBytes, expired: counts.expired ?? 0, lastDeliveryAt: counts.lastDeliveryAt ?? null, session, reconciliations, reconciliationTopics, lifecycleReconciliationTopics, now };
 	}
 
 	close() { this.db.close(); }

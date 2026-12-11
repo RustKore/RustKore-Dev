@@ -6,26 +6,78 @@ export type DiscordClientOptions = {
 	timeoutMs?: number;
 	maxRetries?: number;
 	sleep?: (ms: number) => Promise<void>;
+	executionContext?: string;
 };
+
+export type DiscordRequestDiagnostic = {
+	method: string;
+	durationMs: number;
+	responseReceived: boolean;
+	httpStatus?: number;
+	signalAborted: boolean;
+	executionContext: string;
+	exceptions: Array<{ name: string; message: string; code?: string }>;
+};
+
+function safeDiagnosticText(value: unknown): string {
+	return String(value ?? 'unknown')
+		.replace(/https?:\/\/[^\s"']+/gi, '[url]')
+		.replace(/(?:Bot|Bearer)\s+[^\s]+/gi, '[credential]')
+		.replace(/(authorization|token|secret)\s*[:=]\s*[^\s,;]+/gi, '$1=[redacted]')
+		.slice(0, 240);
+}
+
+function exceptionChain(error: unknown): DiscordRequestDiagnostic['exceptions'] {
+	const chain: DiscordRequestDiagnostic['exceptions'] = [];
+	let current = error;
+	for (let depth = 0; depth < 4 && current && typeof current === 'object'; depth++) {
+		const item = current as { name?: unknown; message?: unknown; code?: unknown; cause?: unknown };
+		const entry: DiscordRequestDiagnostic['exceptions'][number] = {
+			name: safeDiagnosticText(item.name ?? (current instanceof Error ? current.constructor.name : 'Error')),
+			message: safeDiagnosticText(item.message ?? 'No error message'),
+		};
+		if (typeof item.code === 'string' && /^[A-Za-z0-9_.-]{1,80}$/.test(item.code)) entry.code = item.code;
+		chain.push(entry);
+		current = item.cause;
+	}
+	if (!chain.length) chain.push({ name: typeof error, message: safeDiagnosticText(error) });
+	return chain;
+}
 
 export class DiscordApiError extends Error {
 	public readonly status: number;
 	public readonly route: string;
 	public readonly retryAfterMs?: number;
-	constructor(status: number, route: string, message = `Discord API returned HTTP ${status}`, retryAfterMs?: number) {
+	public readonly discordCode?: number;
+	constructor(status: number, route: string, message = `Discord API returned HTTP ${status}`, retryAfterMs?: number, discordCode?: number) {
 		super(message);
 		this.status = status;
 		this.route = route;
 		this.retryAfterMs = retryAfterMs;
+		this.discordCode = Number.isSafeInteger(discordCode) ? discordCode : undefined;
 		this.name = 'DiscordApiError';
 	}
 }
 
 export class DiscordRequestUncertainError extends Error {
 	public readonly route: string;
-	constructor(route: string) {
+	public readonly status?: number;
+	public readonly failure: 'network' | 'http_server' | 'invalid_json' | 'unknown';
+	public readonly transportCode?: string;
+	public readonly diagnostic?: DiscordRequestDiagnostic;
+	constructor(
+		route: string,
+		status?: number,
+		failure: 'network' | 'http_server' | 'invalid_json' | 'unknown' = 'unknown',
+		transportCode?: string,
+		diagnostic?: DiscordRequestDiagnostic,
+	) {
 		super(`The result of ${route} is uncertain; reconcile before retrying`);
 		this.route = route;
+		this.status = status;
+		this.failure = failure;
+		this.transportCode = transportCode && /^[A-Z0-9_]{1,40}$/.test(transportCode) ? transportCode : undefined;
+		this.diagnostic = diagnostic;
 		this.name = 'DiscordRequestUncertainError';
 	}
 }
@@ -63,7 +115,9 @@ export class DiscordClient {
 	constructor(options: DiscordClientOptions) {
 		this.options = options;
 		if (!options.token.trim()) throw new TypeError('DISCORD_BOT_TOKEN is required');
-		this.fetcher = options.fetcher ?? fetch;
+		// workerd's global fetch requires the global receiver; invoking it through a stored
+		// class property can otherwise throw "Illegal invocation" before any HTTP request.
+		this.fetcher = options.fetcher ?? ((input, init) => fetch(input, init));
 		this.timeoutMs = options.timeoutMs ?? 15_000;
 		this.maxRetries = options.maxRetries ?? 2;
 		this.sleep = options.sleep ?? defaultSleep;
@@ -75,24 +129,36 @@ export class DiscordClient {
 		let attempt = 0;
 		while (true) {
 			let response: Response;
+			const startedAt = performance.now();
+			const signal = AbortSignal.timeout(this.timeoutMs);
 			try {
 				response = await this.fetcher(`${DISCORD_API_BASE}${route}`, {
 					method,
 					redirect: 'manual',
-					signal: AbortSignal.timeout(this.timeoutMs),
+					signal,
 					headers: {
 						Authorization: `Bot ${this.options.token}`,
 						...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
 					},
 					...(body === undefined ? {} : { body: JSON.stringify(body) }),
 				});
-			} catch {
+			} catch (error) {
 				if (retryable && attempt < this.maxRetries) {
 					await this.sleep(250 * 2 ** attempt++);
 					continue;
 				}
-				if (!retryable) throw new DiscordRequestUncertainError(safeRoute);
-				throw new Error(`Network request to ${safeRoute} failed`);
+				const chain = exceptionChain(error);
+				const code = chain.find((entry) => entry.code)?.code;
+				if (!retryable)
+					throw new DiscordRequestUncertainError(safeRoute, undefined, 'network', code, {
+						method,
+						durationMs: Math.round(performance.now() - startedAt),
+						responseReceived: false,
+						signalAborted: signal.aborted,
+						executionContext: this.options.executionContext ?? 'unspecified',
+						exceptions: chain,
+					});
+				throw new Error(`Network request to ${safeRoute} failed`, { cause: error });
 			}
 
 			if (response.status === 429) {
@@ -113,13 +179,31 @@ export class DiscordClient {
 				await this.sleep(250 * 2 ** attempt++);
 				continue;
 			}
-			if (response.status >= 500 && !retryable) throw new DiscordRequestUncertainError(safeRoute);
-			if (!response.ok) throw new DiscordApiError(response.status, safeRoute);
+			if (response.status >= 500 && !retryable)
+				throw new DiscordRequestUncertainError(safeRoute, response.status, 'http_server', undefined, {
+					method,
+					durationMs: Math.round(performance.now() - startedAt),
+					responseReceived: true,
+					httpStatus: response.status,
+					signalAborted: signal.aborted,
+					executionContext: this.options.executionContext ?? 'unspecified',
+					exceptions: [],
+				});
+			if (!response.ok) {
+				let discordCode: number | undefined;
+				try {
+					const payload = (await response.clone().json()) as { code?: unknown };
+					if (typeof payload?.code === 'number' && Number.isSafeInteger(payload.code)) discordCode = payload.code;
+				} catch {
+					/* HTTP status remains authoritative when the error body is not JSON. */
+				}
+				throw new DiscordApiError(response.status, safeRoute, undefined, undefined, discordCode);
+			}
 			if (response.status === 204) return undefined as T;
 			try {
 				return (await response.json()) as T;
 			} catch {
-				if (!retryable) throw new DiscordRequestUncertainError(safeRoute);
+				if (!retryable) throw new DiscordRequestUncertainError(safeRoute, undefined, 'invalid_json');
 				throw new Error(`Discord returned invalid JSON for ${safeRoute}`);
 			}
 		}
@@ -136,5 +220,8 @@ export class DiscordClient {
 	}
 	put(route: string): Promise<void> {
 		return this.request<void>('PUT', route);
+	}
+	delete(route: string): Promise<void> {
+		return this.request<void>('DELETE', route);
 	}
 }
