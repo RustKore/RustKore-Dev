@@ -7,8 +7,8 @@
       "committedAt": "2026-11-29T22:23:48-03:00"
     },
     "rustkore_dev": {
-      "sha": "63e821ec5e4f1dac7ab59ef2bc70d7b06b822f90",
-      "committedAt": "2026-12-11T18:23:50-03:00"
+      "sha": "4875d44f34de13836045424fcdc1891faa9ffb4e",
+      "committedAt": "2026-12-12T10:32:43-03:00"
     }
   },
   "upstreamResearch": {
@@ -35,7 +35,7 @@
       "id": "rustkore_dev:integrations/discord/correlation.ts",
       "repository": "rustkore_dev",
       "path": "integrations/discord/correlation.ts",
-      "revision": "63e821ec5e4f1dac7ab59ef2bc70d7b06b822f90",
+      "revision": "4875d44f34de13836045424fcdc1891faa9ffb4e",
       "title": "integrations/discord/correlation.ts",
       "section": null,
       "sourceType": "code",
@@ -52,14 +52,14 @@
         "formatCorrelation"
       ],
       "text": "/** Durable Discord message correlation carried by the original footer.icon_url.\n * The public PNG is deliberately stable; only the fragment changes per message.\n */\nexport const DISCORD_CORRELATION_ICON = \"https://rustkore.dev/brand/correlation/v1/rustkorefill-64.png\";\n\nexport type Correlation = {\n\tkind: \"publication\" | \"snapshot\" | \"event\";\n\tentityType: \"official\" | \"task\" | \"decision\" | \"issue\" | \"release\";\n\tentityId: string;\n\trevision: string;\n\tsourceId: string;\n\tevent: string;\n};\nexport type CorrelationRead = { state: \"absent\" } | { state: \"invalid\" } | { state: \"valid\"; value: Correlation };\n\nconst TYPES = new Set<Correlation[\"entityType\"]>([\"official\", \"task\", \"decision\", \"issue\", \"release\"]);\nconst KINDS = new Set<Correlation[\"kind\"]>([\"publication\", \"snapshot\", \"event\"]);\nconst ID = /^[A-Za-z0-9:_-]{1,160}$/;\nconst PUBLICATION_KEYS = new Set([\"rules\", \"community_roles\", \"welcome\", \"introductions\", \"project_status\", \"announcements\"]);\nconst UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;\nconst DECISION_ID = /^(?:decision-[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}|D[0-9]{2})$/i;\nconst UUID_COMPACT = /^[0-9a-f]{32}$/i;\nconst UUID_TOKEN = `(?:${UUID.source.slice(1,-1)}|${UUID_COMPACT.source.slice(1,-1)})`;\nconst SNOWFLAKE_PAIR = /^\\d{17,20}:\\d{17,20}$/;\nconst GITHUB_ENTITY_ID = /^\\d{1,20}:\\d{1,20}$/;\nconst EVENT_CODES: Record<Exclude<Correlation[\"entityType\"], \"official\">, ReadonlySet<string>> = {\n\ttask: new Set([\"task_submitted\", \"submission_accepted\", \"submission_rejected\", \"task_integrated\"]),\n\tdecision: new Set([\"approved\", \"rejected\", \"superseded\", \"applied_decision\", \"comment_posted\"]),\n\tissue: new Set([\"closed\", \"reopened\"]),\n\trelease: new Set(),\n};\n\nfunction validSourceId(entityType: Correlation[\"entityType\"], sourceId: string): boolean {\n\tif (UUID.test(sourceId) || UUID_COMPACT.test(sourceId)) return true;\n\treturn entityType === \"task\" && new RegExp(`^(?:lease-expired:${UUID_TOKEN}|reservation-release:released:${UUID_TOKEN}:${UUID_TOKEN}|task-dependency-updated:${UUID_TOKEN}:${UUID_TOKEN})$`, \"i\").test(sourceId);\n}\n\nfunction validIdentity(value: Correlation): boolean {\n\tif (value.kind === \"publication\") return value.entityType === \"official\" && PUBLICATION_KEYS.has(value.entityId)\n\t\t&& /^[a-f0-9]{64}$/.test(value.revision) && SNOWFLAKE_PAIR.test(value.sourceId) && value.event === \"published\";\n\tif (value.entityType === \"official\" || !validSourceId(value.entityType, value.sourceId)) return false;\n\tif (value.entityType === \"task\" || value.entityType === \"decision\") {\n\t\tif (value.entityType === \"task\" ? !UUID.test(value.entityId) : !DECISION_ID.test(value.entityId)) return false;\n\t} else if (!GITHUB_ENTITY_ID.test(value.entityId)) return false;\n\tif (!/^[1-9][0-9]{0,14}$/.test(value.revision)) return false;\n\tif (value.kind === \"snapshot\") return value.event === \"snapshot\";\n\treturn EVENT_CODES[value.entityType].has(value.event);\n}\n\nfunction encode(value: string) { return encodeURIComponent(value).replaceAll(\".\", \"%2E\"); }\nfunction decode(value: string): string | null {\n\ttry { const decoded = decodeURIComponent(value); return encode(decoded) === value ? decoded : null; } catch { return null; }\n}\n\nexport function formatCorrelation(value: Correlation): string {\n\tif (!KINDS.has(value.kind) || !TYPES.has(value.entityType) || !ID.test(value.entityId) || !ID.test(value.sourceId) || !/^[a-z][a-z0-9_-]{0,31}$/.test(value.event) || !validIdentity(value)) throw new Error(\"Invalid Discord correlation identity\");\n\treturn `rk1.${value.kind}.${value.entityType}.${encode(value.entityId)}.${value.revision}.${encode(value.sourceId)}.${value.event}`;\n}\n\nexport function correlationIconUrl(value: Correlation): string {\n\treturn `${DISCORD_CORRELATION_ICON}#${formatCorrelation(value)}`;\n}\n\nexport function parseCorrelationIconUrl(raw: unknown): CorrelationRead {\n\tif (raw === undefined || raw === null || raw === \"\") return { state: \"absent\" };\n\tif (typeof raw !== \"string\" || raw.length > 2048) return { state: \"invalid\" };\n\ttry {\n\t\tconst url = new URL(raw);\n\t\tif (url.origin !== \"https://rustkore.dev\" || url.pathname !== \"/brand/correlation/v1/rustkorefill-64.png\" || url.search || url.username || url.password || !url.hash) return { state: \"invalid\" };\n\t\tconst [version, kind, entityType, entityIdRaw, revision, sourceIdRaw, event, ...extra] = url.hash.slice(1).split(\".\");\n\t\tconst entityId = decode(entityIdRaw ?? \"\"), sourceId = decode(sourceIdRaw ?? \"\");\n\t\tif (extra.length || version !== \"rk1\" || !KINDS.has(kind as Correlation[\"kind\"]) || !TYPES.has(entityType as Correlation[\"entityType\"]) || !entityId || !sourceId || !/^(?:[a-f0-9]{64}|[1-9][0-9]{0,14})$/.test(revision ?? \"\") || !/^[a-z][a-z0-9_-]{0,31}$/.test(event ?? \"\")) return { state: \"invalid\" };\n\t\tconst value = { kind: kind as Correlation[\"kind\"], entityType: entityType as Correlation[\"entityType\"], entityId, revision: revision!, sourceId, event: event! };\n\t\tif (!ID.test(entityId) || !ID.test(sourceId) || !validIdentity(value)) return { state: \"invalid\" };\n\t\treturn { state: \"valid\", value };\n\t} catch { return { state: \"invalid\" }; }\n}\n\nexport function readEmbedCorrelation(embeds: Array<{ footer?: { icon_url?: unknown } }> | undefined): CorrelationRead {\n\tconst values = (embeds ?? []).flatMap((embed) => embed.footer && Object.prototype.hasOwnProperty.call(embed.footer, \"icon_url\") ? [embed.footer.icon_url] : []);\n\tif (!values.length) return { state: \"absent\" };\n\tif (values.length !== 1) return { state: \"invalid\" };\n\treturn parseCorrelationIconUrl(values[0]);\n}",
-      "url": "https://github.com/RustKore/RustKore-Dev/blob/63e821ec5e4f1dac7ab59ef2bc70d7b06b822f90/integrations/discord/correlation.ts",
-      "observedAt": "2026-12-11T18:23:50-03:00"
+      "url": "https://github.com/RustKore/RustKore-Dev/blob/4875d44f34de13836045424fcdc1891faa9ffb4e/integrations/discord/correlation.ts",
+      "observedAt": "2026-12-12T10:32:43-03:00"
     },
     {
       "id": "rustkore_dev:README.md:# RustKore-DEV",
       "repository": "rustkore_dev",
       "path": "README.md",
-      "revision": "63e821ec5e4f1dac7ab59ef2bc70d7b06b822f90",
+      "revision": "4875d44f34de13836045424fcdc1891faa9ffb4e",
       "title": "RustKore-DEV",
       "section": "RustKore-DEV",
       "sourceType": "documentation",
@@ -77,14 +77,14 @@
         "not the software"
       ],
       "text": "# RustKore-DEV\n\n**Open Collaborative Development**\n\nA lightweight collaboration platform for coordinating distributed development of RustKore. It supports an open-source community project and is licensed under AGPL-3.0-only.\n\nThis repository contains the RustKore collaboration platform: a Cloudflare Worker, D1 schema and migrations, a public dashboard, GitHub OAuth, administrative tools, and a stateless MCP Streamable HTTP server. It is separate from the Rust software repository, [RustKore/RustKore](https://github.com/RustKore/RustKore). The canonical public dashboard and MCP service run at [rustkore.dev](https://rustkore.dev/). The previous `workers.dev` address remains available during the transition.\n\nThe software project is an independent community-driven reimplementation of OpenKore in Rust. The platform coordinates contributions; it is not the software itself and is not affiliated with or an official successor to the original OpenKore project.",
-      "url": "https://github.com/RustKore/RustKore-Dev/blob/63e821ec5e4f1dac7ab59ef2bc70d7b06b822f90/README.md#rustkore-dev",
-      "observedAt": "2026-12-11T18:23:50-03:00"
+      "url": "https://github.com/RustKore/RustKore-Dev/blob/4875d44f34de13836045424fcdc1891faa9ffb4e/README.md#rustkore-dev",
+      "observedAt": "2026-12-12T10:32:43-03:00"
     },
     {
       "id": "rustkore_dev:README.md:## Architecture",
       "repository": "rustkore_dev",
       "path": "README.md",
-      "revision": "63e821ec5e4f1dac7ab59ef2bc70d7b06b822f90",
+      "revision": "4875d44f34de13836045424fcdc1891faa9ffb4e",
       "title": "Architecture",
       "section": "Architecture",
       "sourceType": "documentation",
@@ -102,14 +102,14 @@
         "not the software"
       ],
       "text": "## Architecture\n\n```text\nBrowser ── HTTPS ── Cloudflare Worker ── D1\n                         │                 ├─ tasks, dependencies and leases\nMCP client ─ Streamable HTTP ──────────────├─ identities and hashed credentials\n                         │                 ├─ submissions, reviews and integrations\n                         └── GitHub API ───└─ concise activity and shared context\n```\n\nThe Worker is stateless between requests. D1 is the source of truth for task and lease transitions; conditional/batched writes protect claims, submissions, reviews, and integrations. Source code and patches stay in GitHub repositories, not D1. GitHub is used for OAuth identity and read-only verification of commits, pull requests, and merges. A valid platform credential does not grant GitHub repository permissions.\n\nThe task lifecycle is `Available → In progress → In review → Approved → Integrated`, with a distinct `Blocked` state when dependencies are incomplete. Rejected submissions return work to the queue; expired leases can be claimed again. A reservation is not evidence that an agent is currently executing code. Each collaborator account holds at most one active reservation at a time, whatever its age and however many agents it has; the optional `MAX_RESERVATIONS_PER_COLLABORATOR` setting can raise that limit up to 25. A submission must reference a pull request that is open or already merged; one closed without merging is refused.",
-      "url": "https://github.com/RustKore/RustKore-Dev/blob/63e821ec5e4f1dac7ab59ef2bc70d7b06b822f90/README.md#architecture",
-      "observedAt": "2026-12-11T18:23:50-03:00"
+      "url": "https://github.com/RustKore/RustKore-Dev/blob/4875d44f34de13836045424fcdc1891faa9ffb4e/README.md#architecture",
+      "observedAt": "2026-12-12T10:32:43-03:00"
     },
     {
       "id": "rustkore_dev:README.md:## Capabilities",
       "repository": "rustkore_dev",
       "path": "README.md",
-      "revision": "63e821ec5e4f1dac7ab59ef2bc70d7b06b822f90",
+      "revision": "4875d44f34de13836045424fcdc1891faa9ffb4e",
       "title": "Capabilities",
       "section": "Capabilities",
       "sourceType": "documentation",
@@ -127,14 +127,14 @@
         "not the software"
       ],
       "text": "## Capabilities\n\n- Public project dashboard with live task states, module progress, integration history, contributor recognition, and active reservations.\n- GitHub OAuth identities for collaborators, maintainers, and reviewers.\n- Individually revocable MCP bearer credentials. Only token hashes are stored in D1; a newly issued token is displayed once.\n- MCP Streamable HTTP at `/mcp`, stateless across requests, with task discovery, atomic claims, lease heartbeats, submission, independent review, progress, activity, and project context.\n- Task management with priorities, acceptance criteria, dependencies, and optional complexity. D1 constraints prevent cycles and duplicate commit or pull request submissions.\n- Separate submission, review, approval, and verified GitHub merge integration. Only verified integrations count as completed work.\n- Cursor pagination, indexed queries, a short in-memory cache for shared context, and request limiting.",
-      "url": "https://github.com/RustKore/RustKore-Dev/blob/63e821ec5e4f1dac7ab59ef2bc70d7b06b822f90/README.md#capabilities",
-      "observedAt": "2026-12-11T18:23:50-03:00"
+      "url": "https://github.com/RustKore/RustKore-Dev/blob/4875d44f34de13836045424fcdc1891faa9ffb4e/README.md#capabilities",
+      "observedAt": "2026-12-12T10:32:43-03:00"
     },
     {
       "id": "rustkore_dev:README.md:## Join the community",
       "repository": "rustkore_dev",
       "path": "README.md",
-      "revision": "63e821ec5e4f1dac7ab59ef2bc70d7b06b822f90",
+      "revision": "4875d44f34de13836045424fcdc1891faa9ffb4e",
       "title": "Join the community",
       "section": "Join the community",
       "sourceType": "documentation",
@@ -151,15 +151,15 @@
         "integration",
         "not the software"
       ],
-      "text": "## Join the community\n\nYou do not need to be a developer, sign in to RustKore-DEV, or use an AI agent to contribute. Join discussion and suggest functional, technical, or architectural improvements in the [verified Discord forum channel](https://discord.com/channels/1578496950393639105/1580297512810717385). Report RustKore software issues in [RustKore/RustKore](https://github.com/RustKore/RustKore/issues), and platform issues in [RustKore/RustKore-Dev](https://github.com/RustKore/RustKore-Dev/issues). Development contributors can browse tasks on [rustkore.dev](https://rustkore.dev/#tasks) and follow [worker setup](https://github.com/RustKore/RustKore-Dev/blob/main/README.md#use-the-platform). A public Discord invite is pending verification; no invite URL is published.\n\nArchitecture discussions are held on Discord. The Architecture page keeps C4 C1/C2/C3 and a manually maintained question index. Preserved formal proposal and comment-sync functionality is inactive. See [the operating model and future priorities](docs/platform-simplification.md).",
-      "url": "https://github.com/RustKore/RustKore-Dev/blob/63e821ec5e4f1dac7ab59ef2bc70d7b06b822f90/README.md#join-the-community",
-      "observedAt": "2026-12-11T18:23:50-03:00"
+      "text": "## Join the community\n\nYou do not need to be a developer, sign in to RustKore-DEV, or use an AI agent to contribute. Join discussion and suggest functional, technical, or architectural improvements in the [verified Discord forum channel](https://discord.com/channels/1578496950393639105/1580297512810717385). Report RustKore software issues in [RustKore/RustKore](https://github.com/RustKore/RustKore/issues), and platform issues in [RustKore/RustKore-Dev](https://github.com/RustKore/RustKore-Dev/issues). Development contributors can browse tasks on [rustkore.dev](https://rustkore.dev/#tasks) and follow [worker setup](https://github.com/RustKore/RustKore-Dev/blob/main/README.md#use-the-platform). A public Discord invite is pending verification; no invite URL is published.\n\nArchitecture discussions are held on Discord. The Architecture page keeps C4 C1/C2/C3 public; the manually maintained question index is available to signed-in users only. Preserved formal proposal and comment-sync functionality is inactive. See [the operating model and future priorities](docs/platform-simplification.md).",
+      "url": "https://github.com/RustKore/RustKore-Dev/blob/4875d44f34de13836045424fcdc1891faa9ffb4e/README.md#join-the-community",
+      "observedAt": "2026-12-12T10:32:43-03:00"
     },
     {
       "id": "rustkore_dev:src/task-state.ts",
       "repository": "rustkore_dev",
       "path": "src/task-state.ts",
-      "revision": "63e821ec5e4f1dac7ab59ef2bc70d7b06b822f90",
+      "revision": "4875d44f34de13836045424fcdc1891faa9ffb4e",
       "title": "src/task-state.ts",
       "section": null,
       "sourceType": "code",
@@ -176,8 +176,8 @@
         "state"
       ],
       "text": "/** Shared task eligibility and public-state SQL used by the platform and integrations. */\nexport const taskCanBeClaimedSql = (alias: string) =>\n\t`(${alias}.status='open' OR (${alias}.status='claimed' AND ${alias}.lease_until<=unixepoch()))`;\nexport const taskDependenciesSatisfiedSql = (alias: string) => `NOT EXISTS (\n\tSELECT 1 FROM task_dependencies d JOIN tasks parent ON parent.id=d.depends_on_id\n\tWHERE d.task_id=${alias}.id AND NOT EXISTS (SELECT 1 FROM integrations i WHERE i.task_id=parent.id)\n)`;\nexport const taskClaimEligibleSql = (alias: string) => `(${taskCanBeClaimedSql(alias)} AND ${taskDependenciesSatisfiedSql(alias)})`;\nexport const taskDashboardStateSql = (alias: string) => `CASE\n\tWHEN EXISTS (SELECT 1 FROM integrations i WHERE i.task_id=${alias}.id) THEN 'integrated'\n\tWHEN ${alias}.status='accepted' THEN 'approved'\n\tWHEN ${alias}.status='submitted' THEN 'in_review'\n\tWHEN ${alias}.status='claimed' AND ${alias}.lease_until>unixepoch() THEN 'reserved'\n\tWHEN ${taskClaimEligibleSql(alias)} THEN 'available'\n\tELSE 'blocked' END`;",
-      "url": "https://github.com/RustKore/RustKore-Dev/blob/63e821ec5e4f1dac7ab59ef2bc70d7b06b822f90/src/task-state.ts",
-      "observedAt": "2026-12-11T18:23:50-03:00"
+      "url": "https://github.com/RustKore/RustKore-Dev/blob/4875d44f34de13836045424fcdc1891faa9ffb4e/src/task-state.ts",
+      "observedAt": "2026-12-12T10:32:43-03:00"
     },
     {
       "id": "rustkore:docs/feature-roadmap.json:configuration.configuration-reading",

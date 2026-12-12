@@ -176,20 +176,26 @@ describe('BOT-M3 signed Discord HTTP interactions', () => {
 		const providerBinding = {
 			async run(_model: string, input: any) {
 				providerCalls++;
-				const supplied = JSON.parse(input.messages[1].content);
+				const supplied = JSON.parse(input.input[1].content);
 				return {
-					choices: [
+					status: 'completed',
+					output: [
 						{
-							finish_reason: 'stop',
-							message: {
-								content: JSON.stringify({
-									text: 'Navigation is planned; the snapshot does not establish implementation.',
-									citations: [supplied.public_evidence[0].citation.id],
-								}),
-							},
+							type: 'message',
+							role: 'assistant',
+							status: 'completed',
+							content: [
+								{
+									type: 'output_text',
+									text: JSON.stringify({
+										text: 'Navigation is planned; the snapshot does not establish implementation.',
+										citations: [supplied.public_evidence[0].citation.id],
+									}),
+								},
+							],
 						},
 					],
-					usage: { prompt_tokens: 180, completion_tokens: 22 },
+					usage: { input_tokens: 180, output_tokens: 22, output_tokens_details: { reasoning_tokens: 6 } },
 				};
 			},
 		};
@@ -217,6 +223,19 @@ describe('BOT-M3 signed Discord HTTP interactions', () => {
 		expect(edited.content).toContain('https://github.com/RustKore/RustKore');
 		expect(edited.allowed_mentions).toEqual({ parse: [] });
 		expect(fetchMock).toHaveBeenCalledTimes(1);
+	});
+
+	it('does not retrieve or infer for the authenticated-only architecture-question index', async () => {
+		const provider = { run: vi.fn() };
+		const request = await signedRequest(
+			payload({
+				data: { type: 1, name: 'ask', options: [{ type: 3, name: 'pergunta', value: 'Quais questões arquiteturais estão abertas?' }] },
+			}),
+		);
+		const reply = await handleDiscordInteraction(request, runtime({ BOT_AI_ENABLED: 'true', AI: provider }) as never);
+		const body = await reply.json();
+		expect(body.data.content).toContain('usuários autenticados');
+		expect(provider.run).not.toHaveBeenCalled();
 	});
 
 	it('uses only the resolved selected message and refuses a bot-authored reference', async () => {

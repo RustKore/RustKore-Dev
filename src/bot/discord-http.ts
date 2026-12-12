@@ -306,6 +306,9 @@ async function finishDeferredInference(input: {
 				inferenceMs,
 				estimatedNeurons: estimateNeurons,
 				actualNeurons,
+				inputTokens: answer.usage.inputTokens,
+				outputTokens: answer.usage.outputTokens,
+				...(answer.usage.reasoningTokens === undefined ? {} : { reasoningTokens: answer.usage.reasoningTokens }),
 				totalMs: performance.now() - startedAt,
 			});
 		} else {
@@ -578,6 +581,11 @@ export async function handleDiscordInteraction(request: Request, env: Env, ctx?:
 			recordBotOperationalMetric({ event: 'deterministic_answer', totalMs: performance.now() - startedAt });
 			return response({ type: 4, data: { content: formattedQuery(result), allowed_mentions: { parse: [] } } });
 		}
+		// Protected deterministic sources must not be reconstructed through static retrieval or sent to AI.
+		if (result.status === 'unavailable') {
+			await finishRequestWithinDeadline(ledger, normalized.value.requestKey, 'completed', deadline);
+			return privateReply(result.text);
+		}
 		const resolution = retrieveAfterDeterministic(normalized.value.text, result);
 		if (resolution.retrieval) {
 			recordBotOperationalMetric({
@@ -592,10 +600,6 @@ export async function handleDiscordInteraction(request: Request, env: Env, ctx?:
 			if (result.status === 'out_of_scope') {
 				recordBotOperationalMetric({ event: 'inference_avoided', reason: 'out_of_scope', totalMs: performance.now() - startedAt });
 				return privateReply(result.text);
-			}
-			if (result.status === 'unavailable') {
-				recordBotOperationalMetric({ event: 'inference_avoided', reason: 'source_unavailable', totalMs: performance.now() - startedAt });
-				return privateReply(knowledgeReply(payload, 'unavailable'));
 			}
 			if (resolution.status === 'evidence_available') {
 				recordBotOperationalMetric({ event: 'inference_avoided', reason: 'disabled', totalMs: performance.now() - startedAt });

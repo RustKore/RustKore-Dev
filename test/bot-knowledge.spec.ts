@@ -64,6 +64,12 @@ describe('BOT-M4 static knowledge retrieval', () => {
 		expect(retrieveKnowledge('x'.repeat(1_001)).status).toBe('invalid_query');
 	});
 
+	it('never indexes the historical document containing now-authenticated-only Dxx snapshots', () => {
+		const result = retrieveKnowledge('What did D04 conclude and which components did it concern?');
+		expect(result.evidence.every((item) => item.source.path !== 'docs/platform-simplification.md')).toBe(true);
+		expect(JSON.stringify(result.evidence)).not.toContain('When should the AI be evaluated?');
+	});
+
 	it('skips static retrieval when deterministic BOT-M2 already answered or has fresher dynamic status', () => {
 		const base: BotQueryResult = { status: 'answer', intent: 'project_website', text: 'https://rustkore.dev/', citations: [] };
 		expect(retrieveAfterDeterministic('website', base)).toMatchObject({ status: 'deterministic', retrieval: null });

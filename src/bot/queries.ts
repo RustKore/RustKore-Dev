@@ -1,4 +1,4 @@
-import { readPublicArchitectureModel, readPublicArchitectureQuestions } from '../architecture.js';
+import { readPublicArchitectureModel } from '../architecture.js';
 import {
 	readPublicContributionSummary,
 	readPublicGithubEntities,
@@ -69,9 +69,9 @@ const SOURCES: Record<string, PublicCitation> = {
 	architecture: {
 		id: 'architecture-questions',
 		kind: 'architecture',
-		label: 'Public architecture questions',
-		url: 'https://rustkore.dev/api/architecture/questions',
-		state: 'discussion',
+		label: 'Architecture page (sign-in required for the question index)',
+		url: 'https://rustkore.dev/#architecture',
+		state: 'unknown',
 	},
 	architectureModel: {
 		id: 'architecture-model',
@@ -354,51 +354,14 @@ export async function queryDeterministic(db: D1Database, question: string, local
 				};
 			case 'architecture_questions':
 			case 'architecture_question': {
-				const questions = await readPublicArchitectureQuestions(db, 50);
-				const found =
-					intent === 'architecture_question'
-						? questions.filter((item: any) => item.id.toLowerCase() === recognized.entity?.toLowerCase())
-						: questions.filter((item: any) => item.state === 'open').slice(0, 8);
-				if (!found.length)
-					return empty(
-						'not_found',
-						intent,
-						pt ? 'Não encontrei essa questão no índice público atual.' : 'That question was not found in the current public index.',
-						[citation(SOURCES.architecture)],
-					);
-				const data = found.map((item: any) => ({
-					id: item.id,
-					title: item.title,
-					description: String(item.description ?? '').slice(0, 1_000),
-					state: item.state === 'open' ? 'discussion' : item.conclusion ? 'closed_with_conclusion' : 'closed_without_conclusion',
-					conclusion: item.state === 'closed' ? String(item.conclusion ?? '').slice(0, 1_000) || null : null,
-					components: item.components
-						.slice(0, 10)
-						.map((component: any) => ({ id: component.id, name: String(component.name ?? '').slice(0, 160) })),
-					tasks: item.tasks.slice(0, 10).map((task: any) => ({ id: task.id, title: String(task.title ?? '').slice(0, 200) })),
-					revision: item.revision,
-					updatedAt: item.updatedAt,
-					discordTopicUrl: item.discordTopicUrl,
-				}));
-				const text =
-					intent === 'architecture_question'
-						? `${data[0].id}: ${data[0].title} — ${data[0].state === 'discussion' ? (pt ? 'em discussão' : 'under discussion') : data[0].state === 'closed_with_conclusion' ? (pt ? 'encerrada com conclusão publicada' : 'closed with a published conclusion') : pt ? 'encerrada sem conclusão publicada' : 'closed without a published conclusion'}.`
-						: pt
-							? `O índice público tem ${data.length} questões arquiteturais abertas.`
-							: `The public index has ${data.length} open architecture questions.`;
-				return {
-					status: 'answer',
+				return empty(
+					'unavailable',
 					intent,
-					text,
-					data,
-					citations: [
-						citation(SOURCES.architecture, {
-							state: 'discussion',
-							...(data[0].updatedAt ? { retrievedAt: new Date(Number(data[0].updatedAt) * 1_000).toISOString() } : {}),
-						}),
-					],
-					asOf,
-				};
+					pt
+						? 'O índice de questões arquiteturais está disponível na página de arquitetura para usuários autenticados.'
+						: 'The architecture-question index is available on the architecture page to authenticated users.',
+					[citation(SOURCES.architecture, { state: 'unknown' })],
+				);
 			}
 			case 'architecture_model': {
 				const model = await readPublicArchitectureModel(db, '', false, { elements: 100, relationships: 200 });

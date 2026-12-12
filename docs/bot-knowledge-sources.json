@@ -9,8 +9,8 @@
 		},
 		"rustkore_dev": {
 			"url": "https://github.com/RustKore/RustKore-Dev.git",
-			"revision": "63e821ec5e4f1dac7ab59ef2bc70d7b06b822f90",
-			"revisionUrl": "https://github.com/RustKore/RustKore-Dev/tree/63e821ec5e4f1dac7ab59ef2bc70d7b06b822f90"
+			"revision": "4875d44f34de13836045424fcdc1891faa9ffb4e",
+			"revisionUrl": "https://github.com/RustKore/RustKore-Dev/tree/4875d44f34de13836045424fcdc1891faa9ffb4e"
 		}
 	},
 	"sources": [
@@ -92,8 +92,12 @@
 			"reason": "Security, privacy, and operational procedures require separate authorization even when public."
 		},
 		{
+			"pattern": "docs/platform-simplification.md",
+			"reason": "Historical production snapshots enumerate Dxx decisions and component associations now restricted to authenticated architecture-page users."
+		},
+		{
 			"pattern": "docs/architecture/**",
-			"reason": "Operational/deliberation workspace documents include retained inactive workflows; BOT-M2 already queries the effective public C4 and question APIs."
+			"reason": "Operational/deliberation workspace documents include retained inactive workflows and can contain records now restricted to authenticated architecture-page users. BOT may use only the public C4 read model; question-index records require sign-in."
 		},
 		{
 			"pattern": "test/**; e2e/**; migrations/**; scripts/**",

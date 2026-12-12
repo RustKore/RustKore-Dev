@@ -11,15 +11,13 @@ export type PublicEvidence = {
 export type InferenceEnvelope = {
 	model: typeof BOT_BUDGET.modelId;
 	messages: [{ role: 'system'; content: string }, { role: 'user'; content: string }];
-	max_tokens: 800;
-	temperature: 0;
+	max_output_tokens: 800;
 	reasoning_effort: 'low';
 	stream: false;
-	tools: [];
 };
 
 /** Provider outputTokens must include all billable completion/reasoning tokens; otherwise usage is uncertain. */
-export type ProviderUsage = { inputTokens: number; outputTokens: number };
+export type ProviderUsage = { inputTokens: number; outputTokens: number; reasoningTokens?: number };
 export type ProviderAnswer = {
 	scope: 'in_scope' | 'out_of_scope';
 	text: string;
@@ -75,11 +73,9 @@ export function buildInferenceEnvelope(request: BotRequest, evidence: PublicEvid
 	return {
 		model: BOT_BUDGET.modelId,
 		messages,
-		max_tokens: BOT_BUDGET.maxOutputTokens,
-		temperature: 0,
+		max_output_tokens: BOT_BUDGET.maxOutputTokens,
 		reasoning_effort: 'low',
 		stream: false,
-		tools: [],
 	};
 }
 

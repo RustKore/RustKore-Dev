@@ -93,6 +93,12 @@ beforeAll(async () => {
 		.run();
 	await db
 		.prepare(
+			`INSERT INTO architecture_work_links(id,element_id,decision_id,task_id,feature_id,derived_from_decision,link_kind,created_at) VALUES(?,NULL,?,?,NULL,NULL,'tracks',?)`,
+		)
+		.bind(`${suffix}-restricted-link`, publicQuestionId, availableTaskId, now)
+		.run();
+	await db
+		.prepare(
 			`INSERT INTO discord_github_entities(entity_type,entity_id,repository_id,repository_name,remote_id,issue_number,public_json,content_hash,state,created_at,updated_at,published_at,prerelease,active,revision,observed_at)
 			VALUES('release',?,'1472554035','RustKore/RustKore',?,NULL,?,'fixture-release-hash','published',?,?,?,0,1,1,?)`,
 		)
@@ -136,6 +142,7 @@ beforeAll(async () => {
 afterAll(async () => {
 	await db.prepare(`DELETE FROM discord_github_entities WHERE entity_type='issue' AND entity_id=?`).bind(githubEntityId).run();
 	await db.prepare(`DELETE FROM discord_github_entities WHERE entity_type='release' AND entity_id=?`).bind(githubReleaseId).run();
+	await db.prepare(`DELETE FROM architecture_work_links WHERE id=?`).bind(`${suffix}-restricted-link`).run();
 	await db.prepare(`DELETE FROM architecture_decisions WHERE id IN (?,?)`).bind(publicQuestionId, privateQuestionId).run();
 	await db.prepare(`DELETE FROM tasks WHERE id IN (?,?)`).bind(availableTaskId, reservedTaskId).run();
 	await db.prepare(`DELETE FROM agents WHERE id=?`).bind(agentId).run();
@@ -208,16 +215,22 @@ describe('BOT-M2 public read answers', () => {
 		expect(missing.status).toBe('not_found');
 	});
 
-	it('serves only public architecture questions and honors Dxx identifiers', async () => {
+	it('does not disclose the authenticated architecture-question index through public BOT queries', async () => {
 		const question = await queryDeterministic(db, 'What is D99?', 'en');
 		expect(question).toMatchObject({
-			status: 'answer',
+			status: 'unavailable',
 			intent: 'architecture_question',
-			data: [{ id: publicQuestionId, state: 'discussion' }],
+			text: expect.stringContaining('authenticated users'),
 		});
+		expect(JSON.stringify(question)).not.toContain(publicQuestionId);
 		const list = await queryDeterministic(db, 'List open architecture questions', 'en');
-		expect(JSON.stringify(list.data)).toContain(publicQuestionId);
-		expect(JSON.stringify(list.data)).not.toContain('BOT PRIVATE SENTINEL');
+		expect(list.status).toBe('unavailable');
+		expect(JSON.stringify(list)).not.toContain(publicQuestionId);
+		expect(JSON.stringify(list)).not.toContain('BOT PRIVATE SENTINEL');
+		const model = await queryDeterministic(db, 'Is the C4 architecture model available?', 'en');
+		expect(model.status).toBe('answer');
+		expect(JSON.stringify(model.data)).not.toContain(availableTaskId);
+		expect(JSON.stringify(model.data)).not.toContain('BOT query fixture question');
 	});
 
 	it('uses bounded GitHub snapshots, reports cache freshness, and does not claim a PR source exists', async () => {

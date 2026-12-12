@@ -35,7 +35,16 @@ export type BotOperationalMetric =
 	  }
 	| { event: 'retrieval_completed'; retrievalMs: number; evidenceCount: number; excerptChars: number }
 	| { event: 'inference_reserved'; estimateNeurons: number; totalMs: number }
-	| { event: 'inference_completed'; inferenceMs: number; estimatedNeurons: number; actualNeurons: number; totalMs: number }
+	| {
+			event: 'inference_completed';
+			inferenceMs: number;
+			estimatedNeurons: number;
+			actualNeurons: number;
+			inputTokens: number;
+			outputTokens: number;
+			reasoningTokens?: number;
+			totalMs: number;
+	  }
 	| { event: 'inference_uncertain'; inferenceMs: number; reservedNeurons: number; totalMs: number }
 	| {
 			event: 'inference_failed';

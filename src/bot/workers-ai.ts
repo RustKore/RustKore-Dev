@@ -29,19 +29,17 @@ export class WorkersAiProvider implements InferenceProvider {
 			raw = await this.binding.run(
 				BOT_BUDGET.modelId,
 				{
-					messages: input.messages,
-					max_tokens: input.max_tokens,
-					temperature: input.temperature,
-					reasoning_effort: input.reasoning_effort,
+					input: input.messages,
+					max_output_tokens: input.max_output_tokens,
+					reasoning: { effort: input.reasoning_effort },
 					stream: input.stream,
-					tools: [],
 				},
 				{ signal: AbortSignal.timeout(this.timeoutMs) },
 			);
 		} catch (error) {
 			throw new WorkersAiProviderError(classifyProviderError(error));
 		}
-		const decoded = decodeChatResult(raw);
+		const decoded = decodeResponsesResult(raw);
 		if (!decoded) throw new WorkersAiProviderError({ code: 'invalid_provider_response', kind: 'uncertain' });
 		const answer = parseStructuredAnswer(decoded.content, decoded.usage);
 		if (!answer) throw new WorkersAiProviderError({ code: 'invalid_model_answer', kind: 'uncertain' });
@@ -63,33 +61,64 @@ function classifyProviderError(error: unknown): ProviderFailure {
 	return { code, kind: 'uncertain', ...(Number.isInteger(status) ? { httpStatus: status } : {}) };
 }
 
-type DecodedChatResult = { content: string; usage: { prompt_tokens: number; completion_tokens: number } };
-function decodeChatResult(value: unknown): DecodedChatResult | null {
+type ResponseUsage = { input_tokens: number; output_tokens: number; reasoning_tokens?: number };
+type DecodedResponsesResult = { content: string; usage: ResponseUsage };
+
+/** GPT-OSS on the native Workers AI binding uses the non-streaming Responses API. */
+function decodeResponsesResult(value: unknown): DecodedResponsesResult | null {
 	if (!value || typeof value !== 'object') return null;
-	const root = value as { choices?: unknown; usage?: unknown };
-	if (!Array.isArray(root.choices) || root.choices.length !== 1 || !root.usage || typeof root.usage !== 'object') return null;
-	const choice = root.choices[0] as { message?: { content?: unknown; tool_calls?: unknown }; finish_reason?: unknown };
-	const usage = root.usage as { prompt_tokens?: unknown; completion_tokens?: unknown };
+	const root = value as { status?: unknown; output?: unknown; usage?: unknown };
+	if (root.status !== 'completed' || !Array.isArray(root.output) || !root.usage || typeof root.usage !== 'object') return null;
+	const usage = root.usage as { input_tokens?: unknown; output_tokens?: unknown; output_tokens_details?: unknown };
+	if (!Number.isSafeInteger(usage.input_tokens) || !Number.isSafeInteger(usage.output_tokens)) return null;
+	let reasoningTokens: number | undefined;
+	if (usage.output_tokens_details !== undefined) {
+		if (!usage.output_tokens_details || typeof usage.output_tokens_details !== 'object') return null;
+		const count = (usage.output_tokens_details as { reasoning_tokens?: unknown }).reasoning_tokens;
+		if (count !== undefined) {
+			if (!Number.isSafeInteger(count) || Number(count) < 0 || Number(count) > Number(usage.output_tokens)) return null;
+			reasoningTokens = Number(count);
+		}
+	}
+	const messages = root.output.filter((item) => !!item && typeof item === 'object' && (item as { type?: unknown }).type === 'message');
 	if (
-		choice?.finish_reason !== 'stop' ||
-		choice.message?.tool_calls != null ||
-		typeof choice.message?.content !== 'string' ||
-		!Number.isSafeInteger(usage.prompt_tokens) ||
-		!Number.isSafeInteger(usage.completion_tokens)
+		messages.length !== 1 ||
+		root.output.some(
+			(item) => !item || typeof item !== 'object' || !['message', 'reasoning'].includes(String((item as { type?: unknown }).type)),
+		)
 	)
 		return null;
+	const message = messages[0] as { role?: unknown; content?: unknown; status?: unknown };
+	if (message.role !== 'assistant' || message.status !== 'completed' || !Array.isArray(message.content) || message.content.length === 0)
+		return null;
+	const textParts: string[] = [];
+	for (const part of message.content) {
+		if (
+			!part ||
+			typeof part !== 'object' ||
+			(part as { type?: unknown }).type !== 'output_text' ||
+			typeof (part as { text?: unknown }).text !== 'string'
+		)
+			return null;
+		textParts.push((part as { text: string }).text);
+	}
 	return {
-		content: choice.message.content,
-		usage: { prompt_tokens: usage.prompt_tokens as number, completion_tokens: usage.completion_tokens as number },
+		content: textParts.join(''),
+		usage: {
+			input_tokens: usage.input_tokens as number,
+			output_tokens: usage.output_tokens as number,
+			...(reasoningTokens === undefined ? {} : { reasoning_tokens: reasoningTokens }),
+		},
 	};
 }
 
-export function parseStructuredAnswer(content: string, usage: { prompt_tokens: number; completion_tokens: number }): ProviderAnswer | null {
+export function parseStructuredAnswer(content: string, usage: ResponseUsage): ProviderAnswer | null {
 	if (
-		usage.prompt_tokens < 0 ||
-		usage.prompt_tokens > BOT_BUDGET.maxInputTokens ||
-		usage.completion_tokens < 0 ||
-		usage.completion_tokens > BOT_BUDGET.maxOutputTokens
+		usage.input_tokens < 1 ||
+		usage.input_tokens > BOT_BUDGET.maxInputTokens ||
+		usage.output_tokens < 1 ||
+		usage.output_tokens > BOT_BUDGET.maxOutputTokens ||
+		(usage.reasoning_tokens !== undefined && (usage.reasoning_tokens < 0 || usage.reasoning_tokens > usage.output_tokens))
 	)
 		return null;
 	try {
@@ -112,7 +141,11 @@ export function parseStructuredAnswer(content: string, usage: { prompt_tokens: n
 			scope: 'in_scope',
 			text: value.text.trim(),
 			citations: [...new Set(value.citations as string[])],
-			usage: { inputTokens: usage.prompt_tokens, outputTokens: usage.completion_tokens },
+			usage: {
+				inputTokens: usage.input_tokens,
+				outputTokens: usage.output_tokens,
+				...(usage.reasoning_tokens === undefined ? {} : { reasoningTokens: usage.reasoning_tokens }),
+			},
 		};
 	} catch {
 		return null;
