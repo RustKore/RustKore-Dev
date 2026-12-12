@@ -329,6 +329,32 @@ describe('BOT-M1 request and policy contracts', () => {
 		for (const requestKey of requests) await ledger.finishRequest(requestKey, 'failed');
 	});
 
+	it('applies cumulative pilot caps across synthetic actor keys without releasing prior uncertainty', async () => {
+		const ledger = new BotBudgetLedger(db, () => new Date('2026-12-14T12:00:00Z'));
+		const priorActor = key(880_011);
+		const nextActor = key(880_012);
+		const priorRequest = nextRequest();
+		const nextRequestKey = nextRequest();
+		await ledger.beginInteractionRequest(priorRequest, priorActor);
+		await ledger.beginInteractionRequest(nextRequestKey, nextActor);
+		expect(await ledger.reserveInference(priorRequest, priorActor, 1, { maxAttempts: 2, maxNeurons: 190 })).toMatchObject({
+			status: 'reserved',
+		});
+		expect(await ledger.markUncertain(priorRequest, 1, 'provider_uncertain')).toBe(true);
+		expect(
+			await ledger.reserveInference(nextRequestKey, nextActor, 1, {
+				maxAttempts: 2,
+				maxNeurons: 190,
+				additionalActorKeys: [priorActor],
+			}),
+		).toMatchObject({ status: 'reserved' });
+		const oldReservation = await db
+			.prepare("SELECT status,estimated_neurons AS estimate FROM bot_request_ledger WHERE request_key=? AND record_kind='inference'")
+			.bind(priorRequest)
+			.first<{ status: string; estimate: number }>();
+		expect(oldReservation).toEqual({ status: 'uncertain', estimate: 95 });
+	});
+
 	it('emits only fixed metric fields without request or participant content', () => {
 		const log = vi.spyOn(console, 'info').mockImplementation(() => {});
 		recordBotOperationalMetric({ event: 'inference_reserved', estimateNeurons: 95, totalMs: 12 });

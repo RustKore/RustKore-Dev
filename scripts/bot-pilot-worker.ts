@@ -9,8 +9,9 @@ import evaluation from '../docs/bot-ai-evaluation.json';
 
 const PILOT_MAX_CALLS = 20;
 const PILOT_MAX_NEURONS = 1_900;
-const PILOT_RUN_ID = 'bot-m52-20261212';
-const PILOT_ACTOR = '91000000000000001';
+const PILOT_RUN_ID = 'bot-m52-20261212-run2';
+const PILOT_ACTOR_M51 = '91000000000000001';
+const PILOT_ACTOR_M52 = '91000000000000002';
 const PILOT_SERVER = '1578496950393639105';
 const PILOT_CHANNEL = '1578557443049521184';
 type Env = {
@@ -126,9 +127,10 @@ async function handleCase(env: Env, caseId: string) {
 		const caseIndex = evaluation.cases.findIndex((candidate) => candidate.id === item.id);
 		const requestId = String(92_000_000_000_000_000n + BigInt(caseIndex));
 		const requestIdentity = `${PILOT_RUN_ID}:${item.id}`;
-		const [requestKey, actorKey] = await Promise.all([
+		const [requestKey, actorKey, priorPilotActorKey] = await Promise.all([
 			deriveLedgerKey(env.BOT_LEDGER_HMAC_SECRET, 'request', requestIdentity),
-			deriveLedgerKey(env.BOT_LEDGER_HMAC_SECRET, 'actor', PILOT_ACTOR),
+			deriveLedgerKey(env.BOT_LEDGER_HMAC_SECRET, 'actor', PILOT_ACTOR_M52),
+			deriveLedgerKey(env.BOT_LEDGER_HMAC_SECRET, 'actor', PILOT_ACTOR_M51),
 		]);
 		const existing = await db
 			.prepare('SELECT 1 AS found FROM bot_request_ledger WHERE request_key=? AND attempt_no=0')
@@ -140,9 +142,9 @@ async function handleCase(env: Env, caseId: string) {
 			.prepare(
 				`SELECT COUNT(*) AS calls,COALESCE(SUM(CASE WHEN status IN ('reserved','uncertain') THEN estimated_neurons ELSE COALESCE(actual_neurons,0) END),0) AS neurons,
 				MAX(CASE WHEN status='provider_limited' THEN 1 ELSE 0 END) AS providerLimited
-				FROM bot_request_ledger WHERE actor_key=? AND record_kind='inference'`,
+				FROM bot_request_ledger WHERE actor_key IN (?,?) AND record_kind='inference'`,
 			)
-			.bind(actorKey)
+			.bind(actorKey, priorPilotActorKey)
 			.first<{ calls: number; neurons: number; providerLimited: number }>();
 		const calls = Number(current?.calls ?? 0);
 		const committedNeurons = Number(current?.neurons ?? 0);
@@ -152,7 +154,10 @@ async function handleCase(env: Env, caseId: string) {
 		// Keep this disposable pilot's HMAC-scoped receipts alive while active,
 		// so normal ledger cleanup cannot reset its cumulative hard cap.
 		const retainUntil = Math.floor(Date.now() / 1_000) + BOT_BUDGET.ledgerRetentionDays * 86_400;
-		await db.prepare('UPDATE bot_request_ledger SET expires_at=MAX(expires_at,?) WHERE actor_key=?').bind(retainUntil, actorKey).run();
+		await db
+			.prepare('UPDATE bot_request_ledger SET expires_at=MAX(expires_at,?) WHERE actor_key IN (?,?)')
+			.bind(retainUntil, actorKey, priorPilotActorKey)
+			.run();
 		const admitted = await ledger.beginInteractionRequest(requestKey, actorKey, {
 			dailyRequests: PILOT_MAX_CALLS,
 			dailyRequestsPerActor: PILOT_MAX_CALLS,
@@ -161,6 +166,7 @@ async function handleCase(env: Env, caseId: string) {
 		const reservation = await ledger.reserveInference(requestKey, actorKey, 1, {
 			maxAttempts: PILOT_MAX_CALLS,
 			maxNeurons: PILOT_MAX_NEURONS,
+			additionalActorKeys: [priorPilotActorKey],
 		});
 		if (reservation.status !== 'reserved') {
 			await ledger.finishRequest(requestKey, 'rejected');
@@ -259,15 +265,15 @@ async function handleCase(env: Env, caseId: string) {
 		}
 		const postflight = await ledger.snapshot(day);
 		const actorPostflight = await db
-			.prepare("SELECT COUNT(*) AS calls FROM bot_request_ledger WHERE actor_key=? AND record_kind='inference'")
-			.bind(actorKey)
+			.prepare("SELECT COUNT(*) AS calls FROM bot_request_ledger WHERE actor_key IN (?,?) AND record_kind='inference'")
+			.bind(actorKey, priorPilotActorKey)
 			.first<{ calls: number }>();
 		const pilotPostflight = await db
 			.prepare(
 				`SELECT COALESCE(SUM(CASE WHEN status IN ('reserved','uncertain') THEN estimated_neurons ELSE actual_neurons END),0) AS neurons
-				FROM bot_request_ledger WHERE actor_key=? AND record_kind='inference' AND status IN ('reserved','uncertain','settled','settled_over_budget')`,
+				FROM bot_request_ledger WHERE actor_key IN (?,?) AND record_kind='inference' AND status IN ('reserved','uncertain','settled','settled_over_budget')`,
 			)
-			.bind(actorKey)
+			.bind(actorKey, priorPilotActorKey)
 			.first<{ neurons: number }>();
 		if (
 			!actualNeurons ||
@@ -335,13 +341,16 @@ export default {
 					.first<{ dayUtc: string; status: string }>(),
 			]);
 			const today = new Date().toISOString().slice(0, 10);
-			const actorKey = await deriveLedgerKey(env.BOT_LEDGER_HMAC_SECRET, 'actor', PILOT_ACTOR);
+			const [actorKey, priorPilotActorKey] = await Promise.all([
+				deriveLedgerKey(env.BOT_LEDGER_HMAC_SECRET, 'actor', PILOT_ACTOR_M52),
+				deriveLedgerKey(env.BOT_LEDGER_HMAC_SECRET, 'actor', PILOT_ACTOR_M51),
+			]);
 			const pilotUsage = await env.rustkore_db
 				.prepare(
 					`SELECT COUNT(*) AS calls,COALESCE(SUM(CASE WHEN status IN ('reserved','uncertain') THEN estimated_neurons ELSE COALESCE(actual_neurons,0) END),0) AS neurons
-					FROM bot_request_ledger WHERE actor_key=? AND record_kind='inference'`,
+					FROM bot_request_ledger WHERE actor_key IN (?,?) AND record_kind='inference'`,
 				)
-				.bind(actorKey)
+				.bind(actorKey, priorPilotActorKey)
 				.first<{ calls: number; neurons: number }>();
 			return json({
 				exists: !!requestReceipt || !!inferenceReceipt,
