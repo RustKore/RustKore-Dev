@@ -501,6 +501,14 @@ async function loadSession() {
  const discordFlow = new URLSearchParams(location.search).get("discord-flow") || "";
  const context = await ui.getSessionContext({ refresh: true, discordFlow });
  const session = context.session;
+ // Sign-in failures reach visitors too, so this notice is handled before the unauthenticated early return.
+ const loginParams = new URLSearchParams(location.search), loginResult = loginParams.get("login");
+ if (loginResult) {
+  const loginMessage = ({ cancelled: "common.loginCancelled", failed: "common.loginFailed", suspended: "common.loginSuspended", closed: "common.loginClosed" })[loginResult];
+  if (loginMessage) notice(t(loginMessage));
+  loginParams.delete("login");
+  history.replaceState(null, "", `${location.pathname}${loginParams.size ? `?${loginParams}` : ""}${location.hash}`);
+ }
  if (context.status !== "ready" || !session?.authenticated) {
   if (context.status === "unavailable") retryDiscordSessionRecovery(recoveryGeneration, 0);
   account = null; csrf = ""; $("#account").dataset.guidanceContextStatus = context.status; $("#account").dataset.guidanceActiveCredentialCount = "0"; $("#login-link").hidden = false; $("#logout-button").hidden = true; $("#account-label").textContent = t("nav.publicWorkspace"); window.dispatchEvent(new CustomEvent("rustkore:accountcontextchange", { detail: { status: context.status, session: null } }));

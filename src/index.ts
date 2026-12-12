@@ -399,30 +399,37 @@ async function startGitHubLogin(request: Request, env: Env) {
 	return new Response(null, { status: 302, headers: { location: authorize.toString(), "cache-control": "no-store", "set-cookie": cookie("rk_oauth_state", state, request, 600, "/auth/callback") } });
 }
 
+// Browser navigations must not land on raw JSON: failures return to the home page with a short code the UI localizes.
+function loginResultRedirect(request: Request, code: "cancelled" | "failed" | "suspended" | "closed") {
+	const location = new URL("/", request.url);
+	location.searchParams.set("login", code);
+	return new Response(null, { status: 303, headers: { location: location.pathname + location.search, "cache-control": "no-store" } });
+}
+
 async function completeGitHubLogin(request: Request, env: Env) {
 	if (!env.GITHUB_OAUTH_CLIENT_ID || !env.GITHUB_OAUTH_CLIENT_SECRET || !env.GITHUB_OAUTH_CALLBACK_URL) return json({ error: "GitHub OAuth is not configured" }, 503);
 	const callbackUrl = oauthCallbackUrl(request, env);
 	if (!callbackUrl) return json({ error: "GitHub sign-in is unavailable on this host" }, 421);
 	if (await anonymousRateLimited(request, env, "oauth-callback")) return json({ error: "Rate limit exceeded" }, 429);
 	const url = new URL(request.url), cookies = parseCookies(request), state = url.searchParams.get("state"), code = url.searchParams.get("code");
-	if (url.searchParams.has("error") || !state || !code || !cookies.rk_oauth_state || state !== cookies.rk_oauth_state) return json({ error: "GitHub authorization was denied or its state is invalid" }, 400);
+	if (url.searchParams.has("error")) return loginResultRedirect(request, "cancelled");
+	if (!state || !code || !cookies.rk_oauth_state || state !== cookies.rk_oauth_state) return loginResultRedirect(request, "failed");
 	const stateRow = await env.rustkore_db.prepare("SELECT code_verifier AS codeVerifier FROM oauth_states WHERE state_hash=? AND expires_at>unixepoch()")
 		.bind(await sha256(state)).first<{ codeVerifier: string }>();
-	if (!stateRow) return json({ error: "GitHub authorization expired; start again" }, 400);
+	if (!stateRow) return loginResultRedirect(request, "failed");
 	const tokenRequest = new URLSearchParams({ client_id: env.GITHUB_OAUTH_CLIENT_ID, client_secret: env.GITHUB_OAUTH_CLIENT_SECRET, code, redirect_uri: callbackUrl, code_verifier: stateRow.codeVerifier });
 	const tokenResponse = await githubFetch(new Request("https://github.com/login/oauth/access_token", { method: "POST", headers: { accept: "application/json", "content-type": "application/x-www-form-urlencoded" }, body: tokenRequest }), env);
-	if (!tokenResponse.ok) return json({ error: "GitHub authorization could not be completed" }, 502);
+	if (!tokenResponse.ok) return loginResultRedirect(request, "failed");
 	const token = await tokenResponse.json<any>();
-	if (typeof token.access_token !== "string") return json({ error: "GitHub did not return an access token" }, 502);
+	if (typeof token.access_token !== "string") return loginResultRedirect(request, "failed");
 	const userResponse = await githubFetch(new Request("https://api.github.com/user", { headers: { authorization: `Bearer ${token.access_token}`, accept: "application/vnd.github+json", "user-agent": "RustKore/0.1" } }), env);
-	if (!userResponse.ok) return json({ error: "GitHub identity could not be verified" }, 502);
+	if (!userResponse.ok) return loginResultRedirect(request, "failed");
 	const user = await userResponse.json<any>();
-	if (!Number.isSafeInteger(user.id) || user.id <= 0 || typeof user.login !== "string") return json({ error: "GitHub returned an invalid identity" }, 502);
+	if (!Number.isSafeInteger(user.id) || user.id <= 0 || typeof user.login !== "string") return loginResultRedirect(request, "failed");
 	const accountState = await env.rustkore_db.prepare("SELECT suspended_at AS suspendedAt,operationally_closed_at AS operationallyClosedAt FROM collaborators WHERE github_user_id=?").bind(user.id).first<any>();
 	if (accountState?.suspendedAt || accountState?.operationallyClosedAt) {
 		await env.rustkore_db.prepare("DELETE FROM oauth_states WHERE state_hash=?").bind(await sha256(state)).run();
-		if (accountState.suspendedAt) return json({ error: "This collaborator account is suspended" }, 403);
-		return json({ error: "This collaborator account is operationally closed" }, 403);
+		return loginResultRedirect(request, accountState.suspendedAt ? "suspended" : "closed");
 	}
 	const collaboratorId = id(), sessionToken = `rks_${randomSecret(32)}`, csrfToken = randomSecret(24), expiresIn = 60 * 60 * 24 * 7;
 	const results = await env.rustkore_db.batch([
@@ -435,7 +442,7 @@ async function completeGitHubLogin(request: Request, env: Env) {
 			SELECT ?,?,id,unixepoch()+?,unixepoch() FROM collaborators WHERE github_user_id=? AND suspended_at IS NULL AND operationally_closed_at IS NULL AND changes()=1`)
 			.bind(await sha256(sessionToken), await sha256(csrfToken), expiresIn, user.id),
 	]);
-	if ((results[2].meta.changes ?? 0) !== 1) return json({ error: "GitHub login state was already used; start again" }, 400);
+	if ((results[2].meta.changes ?? 0) !== 1) return loginResultRedirect(request, "failed");
 	const headers = new Headers({ location: "/", "cache-control": "no-store" });
 	headers.append("set-cookie", cookie("rk_session", sessionToken, request, expiresIn));
 	headers.append("set-cookie", cookie("rk_csrf", csrfToken, request, expiresIn));
