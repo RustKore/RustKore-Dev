@@ -9,3 +9,17 @@ Question text and excerpts remain untrusted data. The model has no tools. Malfor
 Social acknowledgements and operational/current queries stay deterministic. Selection mode is a presentation hint only; it cannot alter a fact. If a source has no localized factual representation, the backend preserves the source wording and localizes only status labels, wrapper text, limitations and references. This can produce mixed-language replies but avoids model translation of protected technical claims.
 
 The local selector tests use synthetic output and prove the contract boundary, not model comprehension. No real inference is required to run them.
+
+## BOT-M6.2 — Gateway conversation
+
+The resident Node Gateway has an independent `BOT_ENABLED && BOT_GATEWAY_ENABLED` mode. It does not depend on `M4_COMMENT_SYNC_ENABLED`; conversely, the existing comment-sync mode retains its own allowlist, queues, and delivery behavior. Gateway conversation events are never inserted into the M4 comment queue.
+
+The event filter accepts ordinary human messages only when they directly mention the bot or reply to a bot message in the explicitly configured guild and channel IDs. Replies are resolved by one exact message ID in the same channel. The Gateway keeps at most three message snippets per conversation in process memory for ten minutes, caps a snippet at 1,000 characters, and limits the number of cached conversations. It does not query channel history or persist this context. A context reset, Gateway restart, or disconnected Worker may lose a response; duplicate message IDs are admitted once in-process and are also deduplicated by the shared D1 request ledger. Delivery is not exactly-once.
+
+The Gateway forwards a signed, bounded event to `/api/internal/discord/bot/messages`. The Worker verifies HMAC and timestamp, checks the exact configured guild/channel allowlist and BOT/Gateway switches, then uses the existing request ledger, M2 query, M4 retrieval, selector, and backend composer. No chat transcript is written. The request carries no interaction token and gives the model no tools. The Gateway sends one reply with mentions disabled. A failure is not retried automatically. The HTTP `/ask` and message-context command path does not depend on this process.
+
+The Gateway requests `Guilds`, `GuildMessages`, `MessageContent`, and `GuildMessageReactions` only in conversational mode. `MessageContent` is privileged and must be approved in the Discord application settings. No Guild Members or Presence intent is requested. The configured bot requires View Channel and Read Message History for an explicit public channel, Send Messages, and optionally Add Reactions; this change does not alter remote permissions.
+
+The default remains disabled in both `wrangler.jsonc` and the Gateway example environment. Do not put private, internal, or administrative channels in `BOT_GATEWAY_CHANNEL_IDS`. The Gateway service can run locally for development. Cloudflare Workers cannot host this resident Gateway process; a $0 Oracle Always Free VM is conditional on region capacity and can be reclaimed, so it is not a reliable no-cost production guarantee. A continuously powered operator machine is also $0 incremental but has no uptime guarantee. The existing Gateway README records hosting options and their limits.
+
+Tests use a synthetic Gateway client, a local Worker/D1 binding, and a simulated AI binding. They do not connect to Discord or invoke Workers AI remotely.

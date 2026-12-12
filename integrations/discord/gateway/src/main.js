@@ -7,6 +7,7 @@ import { WebSocketManager } from '@discordjs/ws';
 import { eligibleMessage, eligibleLifecycleEvent, isCompleteRestMessage, isUnknownDiscordMessage, gatewayIntents, topicKey, deliverOne, rotateTopicEntries, pendingLifecycleTopicEntries, queueLifecycleReconciliation, topicRefreshDelayMs, shutdownForRetentionExpiry, waitForQueueCapacity } from './relay.js';
 import { GatewayState } from './state.js';
 import { WorkerClient } from './worker-client.js';
+import { BotConversationHandler, BotGatewayWorkerClient } from './bot-conversation.js';
 
 const snowflake = /^\d{17,20}$/;
 const MAX_RECONCILE_REQUESTS = 50;
@@ -20,7 +21,9 @@ const numberEnv = (value, fallback, min, max) => {
 	return parsed;
 };
 
-const enabled = process.env.M4_COMMENT_SYNC_ENABLED === 'true';
+const m4Enabled = process.env.M4_COMMENT_SYNC_ENABLED === 'true';
+const botConversationEnabled = process.env.BOT_ENABLED === 'true' && process.env.BOT_GATEWAY_ENABLED === 'true';
+const enabled = m4Enabled || botConversationEnabled;
 const port = numberEnv(process.env.PORT, 8080, 1, 65535);
 const statePath = process.env.DISCORD_SYNC_STATE_PATH ?? './data/gateway-state.sqlite';
 mkdirSync(dirname(statePath), { recursive: true });
@@ -67,10 +70,12 @@ const server = createServer((request, response) => {
 	const memory = process.memoryUsage();
 	metrics.rssBytes = memory.rss; metrics.heapUsedBytes = memory.heapUsed;
 	const stats = state.stats();
-	const degraded = stats.expired > 0 || metrics.reconcileIncomplete || (enabled && metrics.connectionState !== 'ready' && metrics.connectionState !== 'resumed') || metrics.workerFailureStreak > 0;
+	const degraded = (m4Enabled && (stats.expired > 0 || metrics.reconcileIncomplete || metrics.workerFailureStreak > 0)) || (enabled && metrics.connectionState !== 'ready' && metrics.connectionState !== 'resumed');
 	const body = {
 		service: 'rustkore-discord-gateway',
 		enabled,
+		commentSyncEnabled: m4Enabled,
+		botConversationEnabled,
 		status: enabled ? degraded ? 'degraded' : 'ok' : 'disabled',
 		gateway: metrics.connectionState,
 		allowedTopics: topicMap.size,
@@ -257,16 +262,35 @@ async function start() {
 		return;
 	}
 	const token = process.env.DISCORD_BOT_TOKEN;
+	if (!token) throw new Error('Gateway enabled but the Discord bot token is missing');
 	const secret = process.env.DISCORD_SYNC_HMAC_SECRET;
 	const workerUrl = process.env.DISCORD_SYNC_WORKER_URL;
-	if (!token || !secret || !workerUrl) throw new Error('Gateway enabled but bot token, worker URL, or HMAC secret is missing');
-	const worker = new WorkerClient({ baseUrl: workerUrl, secret });
+	if (m4Enabled && (!secret || !workerUrl)) throw new Error('Comment sync is enabled but its Worker URL or HMAC secret is missing');
+	const worker = m4Enabled ? new WorkerClient({ baseUrl: workerUrl, secret }) : null;
 	const rest = new REST({ version: '10' }).setToken(token);
+	let botHandler = null;
+	if (botConversationEnabled) {
+		const botServerId = process.env.BOT_GATEWAY_SERVER_ID;
+		const botId = process.env.DISCORD_APPLICATION_ID;
+		const botChannelIds = (process.env.BOT_GATEWAY_CHANNEL_IDS ?? '').split(',').map((value) => value.trim()).filter((value) => /^\d{17,20}$/.test(value));
+		const botWorkerUrl = process.env.BOT_GATEWAY_WORKER_URL;
+		const botSecret = process.env.BOT_GATEWAY_HMAC_SECRET;
+		if (!botServerId || !botId || !botChannelIds.length || !botWorkerUrl || !botSecret) throw new Error('Bot Gateway is enabled but its explicit guild, channel allowlist, Worker URL, or HMAC secret is missing');
+		const botWorker = new BotGatewayWorkerClient({ baseUrl: botWorkerUrl, secret: botSecret });
+		botHandler = new BotConversationHandler({
+			guildId: botServerId,
+			channelIds: new Set(botChannelIds),
+			botId,
+			answer: (event) => botWorker.answer(event),
+			sendMessage: (channelId, body) => rest.post(`/channels/${channelId}/messages`, { body }),
+			addReaction: (channelId, messageId, emoji) => rest.put(`/channels/${channelId}/messages/${messageId}/reactions/${encodeURIComponent(emoji)}/@me`),
+		});
+	}
 	let startingWithResume = false;
 	const websocket = new WebSocketManager({
 		token,
 		rest,
-		intents: gatewayIntents(GatewayIntentBits),
+		intents: gatewayIntents(GatewayIntentBits) | (botConversationEnabled ? GatewayIntentBits.GuildMessageReactions : 0),
 		shardCount: 1,
 		shardIds: [0],
 		encoding: 'json',
@@ -298,6 +322,7 @@ async function start() {
 		topicRefreshTimer.unref();
 	};
 	const refreshTopics = async () => {
+		if (!worker) { topicMap.clear(); topicsUpdatedAt = Date.now(); return; }
 		try {
 			if (!topicSnapshot) topicSnapshot = { cursor: null, topics: new Map(), revoked: new Set() };
 			const requestedCursor = topicSnapshot.cursor;
@@ -349,6 +374,21 @@ async function start() {
 			const sessionInfo = pendingSession.get(0);
 			if (!sessionInfo) throw new Error('Gateway has no session checkpoint for the received event');
 			metrics.lastGatewayEventAt = Date.now();
+			if (botHandler) {
+				let referencedMessage = null;
+				const referenceId = data.message_reference?.message_id;
+				if (referenceId && data.guild_id === process.env.BOT_GATEWAY_SERVER_ID && data.author?.bot !== true && !data.webhook_id && typeof data.content === 'string' && (process.env.BOT_GATEWAY_CHANNEL_IDS ?? '').split(',').map((value) => value.trim()).includes(data.channel_id)) {
+					try {
+						referencedMessage = await rest.get(`/channels/${data.channel_id}/messages/${referenceId}`);
+					} catch { /* Unavailable references are treated as unaddressed context. */ }
+				}
+				try {
+					const outcome = await botHandler.handle(data, referencedMessage);
+					if (outcome.status === 'answered') log('info', 'bot_conversation_answered', { reaction: outcome.reaction ?? 'none' });
+				} catch {
+					log('warn', 'bot_conversation_failed');
+				}
+			}
 			const envelope = eligibleMessage(data, topicMap, ELIGIBLE_MESSAGE_TYPES);
 			if (!envelope) {
 				state.writeSession({ ...sessionInfo, sequence: Math.max(sessionInfo.sequence, pendingSession.get(0)?.sequence ?? 0) });
@@ -360,6 +400,12 @@ async function start() {
 			process.exit(1);
 		});
 	});
+	if (botHandler) {
+		client.on(GatewayDispatchEvents.MessageReactionAdd, ({ data }) => {
+			const feedback = botHandler.handleReaction(data);
+			if (feedback) log('info', 'bot_reaction_feedback', { feedback: feedback.feedback });
+		});
+	}
 
 	const persistLifecycle = (data, kind) => {
 		void (async () => {
@@ -386,17 +432,18 @@ async function start() {
 
 	let reconciliationRunning = false;
 	const runReconciliation = async () => {
+		if (!worker) return;
 		if (reconciliationRunning) return;
 		reconciliationRunning = true;
 		try { await reconcileAfterResumeFailure({ rest, topics: topicMap, state, worker }); }
 		catch (error) { metrics.reconcileIncomplete = true; log('error', 'reconcile_failed', { code: error.message.includes('queue is full') ? 'queue_full' : 'storage' }); }
 		finally { reconciliationRunning = false; }
 	};
-	onTopicsChanged = () => { if (metrics.connectionState === 'ready' || metrics.connectionState === 'resumed') void runReconciliation(); };
+	onTopicsChanged = () => { if (worker && (metrics.connectionState === 'ready' || metrics.connectionState === 'resumed')) void runReconciliation(); };
 	client.on(GatewayDispatchEvents.Ready, () => {
 		metrics.connectionState = 'ready';
-		log('info', 'gateway_ready', { topics: topicMap.size, resumed: startingWithResume });
-		if (!startingWithResume) {
+		log('info', 'gateway_ready', { topics: topicMap.size, resumed: startingWithResume, botConversationEnabled });
+		if (worker && !startingWithResume) {
 			state.queueReconciliationTopics([...topicMap.values()].map((topic) => topic.threadId));
 			metrics.reconcileIncomplete = true;
 			void runReconciliation();
@@ -407,9 +454,11 @@ async function start() {
 		metrics.resumeCount++;
 		startingWithResume = true;
 		log('info', 'gateway_resumed', { replayed: true });
-		metrics.reconcileIncomplete = true;
-		state.queueReconciliationTopics([...topicMap.values()].map((topic) => topic.threadId));
-		void runReconciliation();
+		if (worker) {
+			metrics.reconcileIncomplete = true;
+			state.queueReconciliationTopics([...topicMap.values()].map((topic) => topic.threadId));
+			void runReconciliation();
+		}
 	});
 	websocket.on('error', () => {
 		metrics.connectionState = 'reconnecting';
@@ -426,6 +475,7 @@ async function start() {
 
 	let relaying = false;
 	const relayLoop = async () => {
+		if (!worker) return false;
 		if (relaying) return;
 		relaying = true;
 		try {
@@ -441,7 +491,7 @@ async function start() {
 		}
 	};
 	setInterval(() => void relayLoop().catch(() => log('error', 'relay_loop_failed')), 250).unref();
-	if (!await waitForQueueCapacity({ state, relay: relayLoop, shouldStop: () => shutdownStarted })) return;
+	if (worker && !await waitForQueueCapacity({ state, relay: relayLoop, shouldStop: () => shutdownStarted })) return;
 	await websocket.connect();
 	setInterval(() => { if (metrics.reconcileIncomplete) void runReconciliation(); }, 60_000).unref();
 }

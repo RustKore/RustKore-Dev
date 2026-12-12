@@ -5,7 +5,13 @@ import { RequestRateLimiter } from './limits';
 import { queryDeterministic, type BotQueryResult } from './queries';
 import { retrieveAfterDeterministicWithArchitecture, type KnowledgeEvidence } from './knowledge';
 import { inferenceAllowed, providerFailureDisposition, usageNeurons } from './inference';
-import { buildSelectionEnvelope, composeSelectedEvidence, validateEvidenceSelection, type SelectableEvidence } from './hybrid';
+import {
+	buildSelectionEnvelope,
+	composeSelectedEvidence,
+	evidenceInSelectionEnvelope,
+	validateEvidenceSelection,
+	type SelectableEvidence,
+} from './hybrid';
 import { WorkersAiSelector, WorkersAiProviderError } from './workers-ai';
 import { recordBotOperationalMetric } from './metrics';
 
@@ -612,6 +618,7 @@ export async function handleDiscordInteraction(request: Request, env: Env, ctx?:
 			recordBotOperationalMetric({ event: 'inference_avoided', reason: 'context_too_large', totalMs: performance.now() - startedAt });
 			return privateReply(knowledgeReply(payload, 'none'));
 		}
+		const admittedEvidence = evidenceInSelectionEnvelope(inferenceInput, selectionEvidence);
 		const reservation = await awaitWithinDeadline(
 			ledger.reserveInference(normalized.value.requestKey, normalized.value.actorKey, 1),
 			deadline,
@@ -647,7 +654,7 @@ export async function handleDiscordInteraction(request: Request, env: Env, ctx?:
 					startedAt,
 					provider,
 					envelope: inferenceInput,
-					evidence: selectionEvidence,
+					evidence: admittedEvidence,
 				}),
 			);
 		} catch {

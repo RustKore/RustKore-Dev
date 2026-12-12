@@ -16,6 +16,9 @@ type Env = {
 	DISCORD_APPLICATION_ID?: string;
 	DISCORD_APPLICATION_PUBLIC_KEY?: string;
 	BOT_LEDGER_HMAC_SECRET?: string;
+	BOT_GATEWAY_HMAC_SECRET?: string;
+	BOT_GATEWAY_SERVER_ID?: string;
+	BOT_GATEWAY_CHANNEL_IDS?: string;
 	BOT_DAILY_REQUEST_LIMIT?: string;
 	BOT_DAILY_ACTOR_LIMIT?: string;
 	DISCORD_TASKS_FORUM_CHANNEL_ID?: string;
@@ -90,6 +93,7 @@ import {
 	readPublicTaskStatusSummary,
 } from './public-read.js';
 import { DISCORD_INTERACTION_PATH, handleDiscordInteraction } from './bot/discord-http.js';
+import { BOT_GATEWAY_MESSAGE_PATH, handleGatewayBotMessage } from './bot/gateway.js';
 
 const DEFAULT_HEARTBEAT_SECONDS = 120;
 // Each collaborator account may hold this many active reservations at a time, whatever its age.
@@ -4779,6 +4783,7 @@ async function handleFetch(request: Request, env: Env, ctx?: ExecutionContext): 
 		if (!['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method))
 			return json({ error: 'Method not allowed' }, 405, { allow: 'GET, POST, PUT, PATCH, DELETE' });
 		const internalDiscordComment = url.pathname.startsWith('/api/internal/discord/comments/');
+		const internalBotGateway = url.pathname === BOT_GATEWAY_MESSAGE_PATH;
 		const publicApi = new Set([
 				'/api/dashboard',
 				'/api/roadmap',
@@ -4790,11 +4795,17 @@ async function handleFetch(request: Request, env: Env, ctx?: ExecutionContext): 
 			]),
 			isPublic =
 				publicApi.has(url.pathname) ||
+				internalBotGateway ||
 				/^\/api\/(tasks|contributors)\/[^/]+$/.test(url.pathname) ||
 				url.pathname === '/api/roadmap/features' ||
 				(request.method === 'GET' && url.pathname.startsWith('/api/architecture/') && url.pathname !== '/api/architecture/questions');
-		if (!internalDiscordComment && !(await requestAdmission(request, env, isPublic ? 'public-api' : 'web-session-probe')))
+		const admissionBucket = internalBotGateway ? 'bot-gateway' : isPublic ? 'public-api' : 'web-session-probe';
+		if (!internalDiscordComment && !(await requestAdmission(request, env, admissionBucket)))
 			return json({ error: 'Rate limit exceeded; retry after 60 seconds' }, 429, { 'retry-after': '60' });
+		if (internalBotGateway) {
+			const botResponse = await handleGatewayBotMessage(request, env);
+			if (botResponse) return botResponse;
+		}
 		if (url.pathname.startsWith('/api/internal/discord/comments/')) {
 			const internalResponse = await discordCommentSyncApi(request, env, (identity, capability, refresh) =>
 				authorizeCapability(identity as WebIdentity, capability, env, refresh),

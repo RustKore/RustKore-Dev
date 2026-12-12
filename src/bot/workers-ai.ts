@@ -1,6 +1,12 @@
 import { BOT_BUDGET, BOT_MODEL_RATES } from './config';
 import type { InferenceEnvelope, InferenceProvider, ProviderAnswer, ProviderFailure } from './inference';
-import { validateEvidenceSelection, type EvidenceSelection, type SelectableEvidence, type SelectionEnvelope } from './hybrid';
+import {
+	evidenceInSelectionEnvelope,
+	validateEvidenceSelection,
+	type EvidenceSelection,
+	type SelectableEvidence,
+	type SelectionEnvelope,
+} from './hybrid';
 
 export const INFERENCE_TIMEOUT_MS = 20_000;
 const MAX_ANSWER_CHARS = 1_600;
@@ -105,7 +111,7 @@ export class WorkersAiSelector {
 				providerDiagnostic(raw, 'invalid_selection_json'),
 			);
 		}
-		const selection = validateEvidenceSelection(parsed, evidence);
+		const selection = validateEvidenceSelection(parsed, evidenceInSelectionEnvelope(input, evidence));
 		if (!selection)
 			throw new WorkersAiProviderError({ code: 'invalid_selection', kind: 'uncertain' }, providerDiagnostic(raw, 'invalid_selection'));
 		return {
