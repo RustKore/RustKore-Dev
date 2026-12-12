@@ -67,6 +67,10 @@
 		if (status === 429) return t("common.rateLimited");
 		if (status === 415) return t("common.requestFormatRejected");
 		if (status === 503 || status === 502) return t("common.serviceUnavailable");
+		if (status === 404) return t("common.notFound");
+		if (status === 410) return t("common.featureUnavailable");
+		if (status === 413) return t("common.requestTooLarge");
+		if (status >= 500) return t("common.serverError");
 		return message || `Request failed (${status}).`;
 	}
 	async function request(url, options = {}, config = {}) {

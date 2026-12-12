@@ -518,6 +518,12 @@ async function loadSession() {
 		if (message) notice(t(message));
 		query.delete("discord-link");
 	}
+	const loginResult = query.get("login");
+	if (loginResult) {
+		const message = ({ cancelled: "common.loginCancelled", failed: "common.loginFailed", suspended: "common.loginSuspended", closed: "common.loginClosed" })[loginResult];
+		if (message) notice(t(message));
+		query.delete("login");
+	}
 	if (!session.discordLinkProcessing && !session.discordLinkBusy) query.delete("discord-flow");
 	if (query.toString() !== location.search.replace(/^\?/, "")) history.replaceState(null, "", `${location.pathname}${query.size ? `?${query}` : ""}${location.hash}`);
 	try { await loadTokens(); } catch (error) { $("#account").dataset.guidanceContextStatus = "unavailable"; window.dispatchEvent(new CustomEvent("rustkore:accountcontextchange", { detail: { status: "unavailable", session } })); throw error; }
