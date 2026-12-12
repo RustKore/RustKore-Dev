@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { randomBytes } from 'node:crypto';
 import evaluation from '../docs/bot-ai-evaluation.json' with { type: 'json' };
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
@@ -10,7 +11,12 @@ const MAX_CALLS = 20;
 const MAX_NEURONS = 1_900;
 const PORT = Number(process.env.BOT_PILOT_PORT ?? '8788');
 const BASE = `http://127.0.0.1:${PORT}`;
-const resultsPath = resolve(root, '.bot-pilot', `results-${new Date().toISOString().replaceAll(':', '-')}.json`);
+const pilotDir = resolve(root, '.bot-pilot');
+const keyPath = resolve(pilotDir, 'ledger-key');
+const envPath = resolve(pilotDir, 'pilot.env');
+const configPath = resolve(root, 'wrangler.bot-pilot.jsonc');
+const mode = process.argv[2];
+let pilotSecret;
 
 function requireGate(name, expected) {
 	if (process.env[name] !== expected)
@@ -41,16 +47,19 @@ function spawnServer() {
 			'.wrangler/bot-pilot',
 			'--var',
 			'BOT_PILOT_ENABLED:true',
+			'--env-file',
+			envPath,
 		],
 		{ cwd: root, stdio: 'ignore' },
 	);
 }
 
 async function save(records, totals) {
-	await mkdir(resolve(root, '.bot-pilot'), { recursive: true });
+	await mkdir(pilotDir, { recursive: true });
+	const resultsPath = resolve(pilotDir, `results-${mode}-${new Date().toISOString().replaceAll(':', '-')}-${records.length}.json`);
 	await writeFile(
 		resultsPath,
-		`${JSON.stringify({ model: '@cf/openai/gpt-oss-20b', limits: { maxCalls: MAX_CALLS, maxReservedNeurons: MAX_NEURONS }, totals, records }, null, 2)}\n`,
+		`${JSON.stringify({ model: '@cf/openai/gpt-oss-20b', phase: mode, prerequisites: { accountPlan: 'FREE', aggregateAiNeuronUsage: process.env.BOT_PILOT_AI_USAGE_REVIEWED, noChargePathVerified: true }, limits: { maxCalls: MAX_CALLS, maxReservedNeurons: MAX_NEURONS }, totals, records }, null, 2)}\n`,
 		{
 			mode: 0o600,
 		},
@@ -58,21 +67,53 @@ async function save(records, totals) {
 	return resultsPath;
 }
 
+if (mode !== '--smoke' && mode !== '--evaluation') throw new Error('Choose exactly one phase: --smoke or --evaluation.');
+
 for (const [name, value] of [
 	['BOT_PILOT_AUTHORIZED', 'YES'],
 	['BOT_PILOT_ACCOUNT_PLAN', 'FREE'],
-	['BOT_PILOT_AI_USAGE_REVIEWED', 'YES'],
+	['BOT_PILOT_NO_CHARGE_PATH_VERIFIED', 'YES'],
 	['BOT_PILOT_WORKER_D1_HEADROOM_REVIEWED', 'YES'],
 ])
 	requireGate(name, value);
+if (!['YES', 'UNKNOWN'].includes(process.env.BOT_PILOT_AI_USAGE_REVIEWED ?? ''))
+	throw new Error(
+		'Refusing real inference: BOT_PILOT_AI_USAGE_REVIEWED must be YES or UNKNOWN; UNKNOWN is recorded as unknown, never as zero.',
+	);
+if (mode === '--evaluation') requireGate('BOT_PILOT_SMOKE_REVIEWED', 'YES');
+if (mode === '--smoke' && process.env.BOT_PILOT_SMOKE_REVIEWED)
+	throw new Error('Run --smoke before reviewing it; smoke acceptance is only valid for --evaluation.');
 
 if (!Number.isInteger(PORT) || PORT < 1024 || PORT > 65_535) throw new Error('BOT_PILOT_PORT must be a valid unprivileged port.');
+const pilotConfig = await readFile(configPath, 'utf8');
+if (
+	!/"ai"\s*:\s*\{\s*"binding"\s*:\s*"AI"\s*,\s*"remote"\s*:\s*true\s*\}/s.test(pilotConfig) ||
+	/"gateway"\s*:|AI_GATEWAY|OPENAI_API_KEY|api\.openai\.com/i.test(pilotConfig)
+)
+	throw new Error(
+		'Refusing real inference: pilot config must use only the direct native AI binding, without a gateway or commercial-provider route.',
+	);
+const pilotWorkerSource = await readFile(resolve(root, 'scripts/bot-pilot-worker.ts'), 'utf8');
+if (!pilotWorkerSource.includes('new WorkersAiProvider(env.AI).infer(envelope)'))
+	throw new Error('Refusing real inference: pilot worker no longer calls only the native Workers AI adapter.');
 if (
 	evaluation.cases.length > MAX_CALLS ||
 	evaluation.limits.maxRealCalls !== MAX_CALLS ||
 	evaluation.limits.maxReservedNeurons !== MAX_NEURONS
 )
 	throw new Error('Evaluation set exceeds the code-enforced pilot ceilings.');
+
+await mkdir(pilotDir, { recursive: true });
+if (mode === '--smoke') {
+	pilotSecret = randomBytes(32).toString('hex');
+	await writeFile(keyPath, `${pilotSecret}\n`, { flag: 'wx', mode: 0o600 }).catch(() => {
+		throw new Error('A prior pilot ledger key exists. Review/remove the disposable local pilot state before starting a new smoke run.');
+	});
+} else {
+	pilotSecret = (await readFile(keyPath, 'utf8')).trim();
+	if (!/^[0-9a-f]{64}$/.test(pilotSecret)) throw new Error('The local pilot ledger key is invalid; stop and review local pilot state.');
+}
+await writeFile(envPath, `BOT_LEDGER_HMAC_SECRET=${pilotSecret}\n`, { mode: 0o600 });
 
 // This applies migrations only to the disposable local D1 binding in the dedicated pilot config.
 await run('npx', [
@@ -109,8 +150,22 @@ try {
 		await new Promise((resolvePromise) => setTimeout(resolvePromise, 250));
 	}
 	if (!ready) throw new Error('Local pilot Worker did not become ready within 30 seconds.');
+	if (mode === '--smoke') {
+		const status = await fetch(`${BASE}/pilot-status?caseId=pathfinding`).then((response) => response.json());
+		if (status.exists) throw new Error('Pathfinding smoke case already exists in the local ledger. No inference was sent.');
+	} else {
+		const status = await fetch(`${BASE}/pilot-status?caseId=pathfinding`).then((response) => response.json());
+		if (!status.smokeCompleted)
+			throw new Error('A completed pathfinding smoke call is required before evaluation. No evaluation case was sent.');
+	}
 
-	for (const item of evaluation.cases) {
+	const cases =
+		mode === '--smoke'
+			? evaluation.cases.filter((item) => item.id === 'pathfinding')
+			: evaluation.cases.filter((item) => item.id !== 'pathfinding');
+	if (cases.length !== (mode === '--smoke' ? 1 : evaluation.cases.length - 1))
+		throw new Error('The fixed pilot case set does not match the expected phase.');
+	for (const item of cases) {
 		if (totals.inferenceCalls >= MAX_CALLS || totals.estimatedNeurons + 95 > MAX_NEURONS) break;
 		let response;
 		try {
@@ -158,8 +213,12 @@ try {
 			throw new Error(`Pilot stopped on ${item.id}. Do not retry; review the local result file: ${resultsPath}`);
 		}
 	}
+	if (mode === '--smoke' && totals.inferenceCalls !== 1)
+		throw new Error(
+			`Contract smoke must complete exactly one real inference before evaluation; observed ${totals.inferenceCalls}. Review ${resultsPath ?? 'the local pilot state'}.`,
+		);
 	process.stdout.write(
-		`Pilot completed without exceeding code ceilings. Calls=${totals.inferenceCalls}; estimated=${totals.estimatedNeurons}; actual=${totals.actualNeurons}; file=${resultsPath}\n`,
+		`Pilot phase completed without exceeding code ceilings. Phase=${mode}; calls=${totals.inferenceCalls}; estimated=${totals.estimatedNeurons}; actual=${totals.actualNeurons}; aggregateAIUsage=${process.env.BOT_PILOT_AI_USAGE_REVIEWED}; file=${resultsPath}\n`,
 	);
 } finally {
 	server.kill('SIGTERM');

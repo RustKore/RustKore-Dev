@@ -4,17 +4,19 @@ import { retrieveAfterDeterministic, type KnowledgeEvidence } from '../src/bot/k
 import { buildInferenceEnvelope, usageNeurons, type BotRequest, type PublicEvidence } from '../src/bot/inference.js';
 import { queryDeterministic } from '../src/bot/queries.js';
 import { WorkersAiProvider, WorkersAiProviderError } from '../src/bot/workers-ai.js';
+import { deriveLedgerKey } from '../src/bot/contracts.js';
 import evaluation from '../docs/bot-ai-evaluation.json';
 
 const PILOT_MAX_CALLS = 20;
 const PILOT_MAX_NEURONS = 1_900;
-const PILOT_ACTOR = 'bot-pilot-synthetic-actor';
+const PILOT_ACTOR = '91000000000000001';
 const PILOT_SERVER = '1578496950393639105';
 const PILOT_CHANNEL = '1578557443049521184';
 type Env = {
 	AI: { run(model: string, input: unknown, options?: { signal?: AbortSignal }): Promise<unknown> };
 	rustkore_db: D1Database;
 	BOT_PILOT_ENABLED?: string;
+	BOT_LEDGER_HMAC_SECRET?: string;
 };
 let inFlight = false;
 
@@ -90,13 +92,19 @@ async function handleCase(env: Env, caseId: string) {
 	try {
 		const db = env.rustkore_db as D1DatabaseLike;
 		const ledger = new BotBudgetLedger(db);
-		const requestKey = `bot-pilot-${item.id}`;
+		if (!env.BOT_LEDGER_HMAC_SECRET || env.BOT_LEDGER_HMAC_SECRET.length < 32)
+			return json({ error: 'Local pilot ledger key unavailable', stop: true }, 503);
+		const caseIndex = evaluation.cases.findIndex((candidate) => candidate.id === item.id);
+		const requestId = String(91_000_000_000_000_000n + BigInt(caseIndex));
+		const [requestKey, actorKey] = await Promise.all([
+			deriveLedgerKey(env.BOT_LEDGER_HMAC_SECRET, 'request', requestId),
+			deriveLedgerKey(env.BOT_LEDGER_HMAC_SECRET, 'actor', PILOT_ACTOR),
+		]);
 		const existing = await db
 			.prepare('SELECT 1 AS found FROM bot_request_ledger WHERE request_key=? AND attempt_no=0')
 			.bind(requestKey)
 			.first();
 		if (existing) return json({ error: 'Each evaluation case can be executed only once' }, 409);
-		const actorKey = PILOT_ACTOR;
 		const day = new Date().toISOString().slice(0, 10);
 		const current = await db
 			.prepare(
@@ -121,7 +129,7 @@ async function handleCase(env: Env, caseId: string) {
 			return json({ error: `Inference reservation denied: ${reservation.status}` }, 429);
 		}
 		const botRequest = {
-			requestId: requestKey,
+			requestId,
 			transport: 'discord_http',
 			serverId: PILOT_SERVER,
 			channelId: PILOT_CHANNEL,
@@ -223,6 +231,36 @@ export default {
 		if (!['localhost', '127.0.0.1'].includes(url.hostname)) return json({ error: 'Pilot endpoint is loopback-only' }, 403);
 		if (env.BOT_PILOT_ENABLED !== 'true') return json({ error: 'Pilot disabled' }, 503);
 		if (request.method === 'GET' && url.pathname === '/health') return json({ status: 'ok', model: BOT_BUDGET.modelId });
+		if (request.method === 'GET' && url.pathname === '/pilot-status') {
+			if (!env.BOT_LEDGER_HMAC_SECRET || env.BOT_LEDGER_HMAC_SECRET.length < 32)
+				return json({ error: 'Local pilot ledger key unavailable' }, 503);
+			const caseId = url.searchParams.get('caseId');
+			if (caseId !== 'pathfinding') return json({ error: 'Invalid pilot status key' }, 400);
+			const caseIndex = evaluation.cases.findIndex((candidate) => candidate.id === caseId);
+			const requestId = String(91_000_000_000_000_000n + BigInt(caseIndex));
+			const requestKey = await deriveLedgerKey(env.BOT_LEDGER_HMAC_SECRET, 'request', requestId);
+			const [requestReceipt, inferenceReceipt] = await Promise.all([
+				env.rustkore_db
+					.prepare("SELECT day_utc AS dayUtc,status FROM bot_request_ledger WHERE request_key=? AND attempt_no=0 AND record_kind='request'")
+					.bind(requestKey)
+					.first<{ dayUtc: string; status: string }>(),
+				env.rustkore_db
+					.prepare(
+						"SELECT day_utc AS dayUtc,status FROM bot_request_ledger WHERE request_key=? AND attempt_no=1 AND record_kind='inference'",
+					)
+					.bind(requestKey)
+					.first<{ dayUtc: string; status: string }>(),
+			]);
+			const today = new Date().toISOString().slice(0, 10);
+			return json({
+				exists: !!requestReceipt || !!inferenceReceipt,
+				smokeCompleted:
+					requestReceipt?.status === 'completed' &&
+					inferenceReceipt?.status === 'settled' &&
+					requestReceipt.dayUtc === today &&
+					inferenceReceipt.dayUtc === today,
+			});
+		}
 		if (request.method !== 'POST' || url.pathname !== '/case') return json({ error: 'Not found' }, 404);
 		const declaredLength = Number(request.headers.get('content-length'));
 		if (Number.isFinite(declaredLength) && declaredLength > 1_024) return json({ error: 'Invalid request size' }, 413);
