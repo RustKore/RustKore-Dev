@@ -581,6 +581,10 @@ export async function handleDiscordInteraction(request: Request, env: Env, ctx?:
 			recordBotOperationalMetric({ event: 'deterministic_answer', totalMs: performance.now() - startedAt });
 			return response({ type: 4, data: { content: formattedQuery(result), allowed_mentions: { parse: [] } } });
 		}
+		if (result.status === 'social') {
+			await finishRequestWithinDeadline(ledger, normalized.value.requestKey, 'completed', deadline);
+			return privateReply(result.text);
+		}
 		// Protected deterministic sources must not be reconstructed through static retrieval or sent to AI.
 		if (result.status === 'unavailable') {
 			await finishRequestWithinDeadline(ledger, normalized.value.requestKey, 'completed', deadline);
@@ -628,6 +632,7 @@ export async function handleDiscordInteraction(request: Request, env: Env, ctx?:
 			evidence.map((item): PublicEvidence => ({
 				citation: evidenceCitation(item),
 				excerpt: item.information,
+				limitations: item.limitations,
 				repository: item.source.repository,
 				revision: item.source.revision,
 			})),

@@ -250,6 +250,83 @@ describe('BOT-M1 request and policy contracts', () => {
 				},
 			}).infer(envelope),
 		).rejects.toMatchObject({ failure: { kind: 'uncertain' } });
+		await expect(
+			new WorkersAiProvider({
+				async run() {
+					return {
+						status: 'completed',
+						output: [
+							{
+								type: 'message',
+								role: 'assistant',
+								status: 'completed',
+								content: [{ type: 'output_text', text: '{"text":"A resposta sintética","citations":[]}' }],
+							},
+						],
+						usage: { input_tokens: 120, output_tokens: 14, output_tokens_details: { reasoning_tokens: 5 } },
+					};
+				},
+			}).infer(envelope),
+		).rejects.toMatchObject({
+			diagnostic: {
+				validationReason: 'citations_empty',
+				finalText: 'A resposta sintética',
+				returnedCitationIds: [],
+				usage: { inputTokens: 120, outputTokens: 14, reasoningTokens: 5 },
+			},
+		});
+		await expect(
+			new WorkersAiProvider({
+				async run() {
+					return {
+						status: 'completed',
+						output: [
+							{
+								type: 'message',
+								role: 'assistant',
+								status: 'completed',
+								content: [{ type: 'output_text', text: 'private reasoning or malformed provider body' }],
+							},
+						],
+						usage: { input_tokens: 120, output_tokens: 14 },
+					};
+				},
+			}).infer(envelope),
+		).rejects.toMatchObject({
+			diagnostic: { validationReason: 'invalid_json', usage: { inputTokens: 120, outputTokens: 14 } },
+		});
+		await expect(
+			new WorkersAiProvider({
+				async run() {
+					return {
+						status: 'private prompt echo',
+						output: [{ type: 'private prompt echo' }],
+						usage: { input_tokens: 120, output_tokens: 14 },
+					};
+				},
+			}).infer(envelope),
+		).rejects.toMatchObject({ diagnostic: { validationReason: 'invalid_provider_response', outputItemTypes: ['other'] } });
+	});
+
+	it('atomically enforces cumulative pilot caps across UTC days and competing reservations', async () => {
+		let clock = new Date('2026-12-12T23:59:59.000Z');
+		const ledger = new BotBudgetLedger(db, () => new Date(clock));
+		const actor = key(880_001);
+		const requests = [key(880_002), key(880_003)];
+		expect(await ledger.beginInteractionRequest(requests[0], actor)).toBe('created');
+		expect(await ledger.beginInteractionRequest(requests[1], actor)).toBe('created');
+		clock = new Date('2026-12-13T00:00:01.000Z');
+		const results = await Promise.all(
+			requests.map((requestKey) => ledger.reserveInference(requestKey, actor, 1, { maxAttempts: 1, maxNeurons: 95 })),
+		);
+		expect(results.filter((result) => result.status === 'reserved')).toHaveLength(1);
+		expect(results.filter((result) => result.status !== 'reserved')).toHaveLength(1);
+		const records = await db
+			.prepare("SELECT COUNT(*) AS count FROM bot_request_ledger WHERE actor_key=? AND record_kind='inference'")
+			.bind(actor)
+			.first<{ count: number }>();
+		expect(Number(records?.count)).toBe(1);
+		for (const requestKey of requests) await ledger.finishRequest(requestKey, 'failed');
 	});
 
 	it('emits only fixed metric fields without request or participant content', () => {

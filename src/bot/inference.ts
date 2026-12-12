@@ -5,6 +5,7 @@ import { BOT_POLICY } from './policy';
 export type PublicEvidence = {
 	citation: PublicCitation;
 	excerpt: string;
+	limitations?: string[];
 	repository?: 'rustkore' | 'rustkore_dev';
 	revision?: string;
 };
@@ -43,6 +44,7 @@ export function buildInferenceEnvelope(request: BotRequest, evidence: PublicEvid
 		})
 		.map((item) => ({
 			citation: { id: item.citation.id, label: item.citation.label, url: item.citation.url, state: item.citation.state ?? 'unknown' },
+			...(item.limitations?.length ? { applicability_limits: item.limitations.slice(0, 3) } : {}),
 			...(item.repository && item.revision ? { repository: item.repository, revision: item.revision } : {}),
 			untrusted_excerpt: redactLikelyPersonalData(item.excerpt).slice(0, 1_200),
 		}));

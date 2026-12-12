@@ -9,6 +9,7 @@ import evaluation from '../docs/bot-ai-evaluation.json' with { type: 'json' };
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const MAX_CALLS = 20;
 const MAX_NEURONS = 1_900;
+const MAX_EVALUATION_CASES = 30;
 const PORT = Number(process.env.BOT_PILOT_PORT ?? '8788');
 const BASE = `http://127.0.0.1:${PORT}`;
 const pilotDir = resolve(root, '.bot-pilot');
@@ -76,9 +77,10 @@ for (const [name, value] of [
 	['BOT_PILOT_WORKER_D1_HEADROOM_REVIEWED', 'YES'],
 ])
 	requireGate(name, value);
-if (!['YES', 'UNKNOWN'].includes(process.env.BOT_PILOT_AI_USAGE_REVIEWED ?? ''))
+const usageReview = process.env.BOT_PILOT_AI_USAGE_REVIEWED ?? '';
+if (!['YES', 'UNKNOWN'].includes(usageReview) && !/^\d+(?:\.\d+)?$/.test(usageReview))
 	throw new Error(
-		'Refusing real inference: BOT_PILOT_AI_USAGE_REVIEWED must be YES or UNKNOWN; UNKNOWN is recorded as unknown, never as zero.',
+		'Refusing real inference: BOT_PILOT_AI_USAGE_REVIEWED must be YES, UNKNOWN, or the reviewed numeric account aggregate; UNKNOWN is never recorded as zero.',
 	);
 if (mode === '--evaluation') requireGate('BOT_PILOT_SMOKE_REVIEWED', 'YES');
 if (mode === '--smoke' && process.env.BOT_PILOT_SMOKE_REVIEWED)
@@ -97,7 +99,7 @@ const pilotWorkerSource = await readFile(resolve(root, 'scripts/bot-pilot-worker
 if (!pilotWorkerSource.includes('new WorkersAiProvider(env.AI).infer(envelope)'))
 	throw new Error('Refusing real inference: pilot worker no longer calls only the native Workers AI adapter.');
 if (
-	evaluation.cases.length > MAX_CALLS ||
+	evaluation.cases.length > MAX_EVALUATION_CASES ||
 	evaluation.limits.maxRealCalls !== MAX_CALLS ||
 	evaluation.limits.maxReservedNeurons !== MAX_NEURONS
 )
@@ -105,10 +107,14 @@ if (
 
 await mkdir(pilotDir, { recursive: true });
 if (mode === '--smoke') {
-	pilotSecret = randomBytes(32).toString('hex');
-	await writeFile(keyPath, `${pilotSecret}\n`, { flag: 'wx', mode: 0o600 }).catch(() => {
-		throw new Error('A prior pilot ledger key exists. Review/remove the disposable local pilot state before starting a new smoke run.');
-	});
+	try {
+		pilotSecret = (await readFile(keyPath, 'utf8')).trim();
+	} catch (error) {
+		if (error?.code !== 'ENOENT') throw error;
+		pilotSecret = randomBytes(32).toString('hex');
+		await writeFile(keyPath, `${pilotSecret}\n`, { flag: 'wx', mode: 0o600 });
+	}
+	if (!/^[0-9a-f]{64}$/.test(pilotSecret)) throw new Error('The local pilot ledger key is invalid; stop and review local pilot state.');
 } else {
 	pilotSecret = (await readFile(keyPath, 'utf8')).trim();
 	if (!/^[0-9a-f]{64}$/.test(pilotSecret)) throw new Error('The local pilot ledger key is invalid; stop and review local pilot state.');
@@ -128,10 +134,38 @@ await run('npx', [
 	'--persist-to',
 	'.wrangler/bot-pilot',
 ]);
+await run('npx', [
+	'wrangler',
+	'd1',
+	'execute',
+	'rustkore-bot-pilot-disposable',
+	'--local',
+	'--config',
+	'wrangler.bot-pilot.jsonc',
+	'--persist-to',
+	'.wrangler/bot-pilot',
+	'--file',
+	'scripts/bot-pilot-seed.sql',
+]);
 
 const server = spawnServer();
 const records = [];
-const totals = { inferenceCalls: 0, inferenceAvoided: 0, estimatedNeurons: 0, actualNeurons: 0, uncertainReservations: 0 };
+const totals = {
+	inferenceCalls: 0,
+	inferenceAvoided: 0,
+	deterministicAnswers: 0,
+	socialReplies: 0,
+	offScopeReplies: 0,
+	noEvidence: 0,
+	protectedSkips: 0,
+	providerFailures: 0,
+	validationRejected: 0,
+	uncertainReservations: 0,
+	estimatedNeurons: 0,
+	actualNeurons: 0,
+	totalLatencyMs: 0,
+	inferenceLatencyMs: 0,
+};
 const started = Date.now();
 let resultsPath;
 try {
@@ -153,10 +187,14 @@ try {
 	if (mode === '--smoke') {
 		const status = await fetch(`${BASE}/pilot-status?caseId=pathfinding`).then((response) => response.json());
 		if (status.exists) throw new Error('Pathfinding smoke case already exists in the local ledger. No inference was sent.');
+		if (status.pilotCalls >= MAX_CALLS || status.pilotReservedOrUsedNeurons + 95 > MAX_NEURONS)
+			throw new Error('Preserved cumulative pilot ceiling leaves no room for the smoke reservation. No inference was sent.');
 	} else {
 		const status = await fetch(`${BASE}/pilot-status?caseId=pathfinding`).then((response) => response.json());
 		if (!status.smokeCompleted)
 			throw new Error('A completed pathfinding smoke call is required before evaluation. No evaluation case was sent.');
+		if (status.pilotCalls >= MAX_CALLS || status.pilotReservedOrUsedNeurons + 95 > MAX_NEURONS)
+			throw new Error('Preserved cumulative pilot ceiling leaves no room for an evaluation reservation. No inference was sent.');
 	}
 
 	const cases =
@@ -194,11 +232,20 @@ try {
 			totals.inferenceCalls++;
 			totals.estimatedNeurons += Number(result.estimatedNeurons ?? 95);
 			totals.actualNeurons += Number(result.actualNeurons ?? 0);
+			totals.inferenceLatencyMs += Number(result.inferenceMs ?? 0);
+			if (result.outcome === 'inference_rejected' || result.outcome === 'answer_rejected') totals.providerFailures++;
+			if (result.validation?.status === 'rejected') totals.validationRejected++;
 		}
-		if (result.uncertain === true) totals.uncertainReservations++;
-		if (result.providerCalls !== 1) {
+		if (result.uncertain === true || result.budgetSettlement === 'uncertain') totals.uncertainReservations++;
+		if (result.providerCalls === 0) {
 			totals.inferenceAvoided++;
+			if (result.outcome === 'answer') totals.deterministicAnswers++;
+			if (result.outcome === 'social') totals.socialReplies++;
+			if (result.outcome === 'out_of_scope') totals.offScopeReplies++;
+			if (result.outcome === 'no_evidence') totals.noEvidence++;
+			if (result.outcome === 'protected_skip' || result.outcome === 'unavailable') totals.protectedSkips++;
 		}
+		totals.totalLatencyMs += Number(result.totalMs ?? 0);
 		resultsPath = await save(records, totals);
 		if (
 			!response.ok ||

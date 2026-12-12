@@ -23,6 +23,7 @@ export type BudgetSnapshot = {
 };
 export type InteractionAdmission = 'created' | 'duplicate' | 'actor_limited' | 'global_limited' | 'storage_error';
 export type UtcClock = () => Date;
+export type CumulativeInferenceCaps = { maxAttempts: number; maxNeurons: number };
 
 export function utcDay(date: Date): string {
 	return date.toISOString().slice(0, 10);
@@ -109,11 +110,26 @@ export class BotBudgetLedger {
 		}
 	}
 
-	async reserveInference(requestKey: string, actorKey: string, attempt: number): Promise<ReservationResult> {
+	async reserveInference(
+		requestKey: string,
+		actorKey: string,
+		attempt: number,
+		cumulativeCaps?: CumulativeInferenceCaps,
+	): Promise<ReservationResult> {
 		if (!Number.isSafeInteger(attempt) || attempt < 1 || attempt > BOT_BUDGET.maxInferencesPerRequest) return { status: 'attempt_limit' };
+		if (
+			cumulativeCaps &&
+			(!Number.isSafeInteger(cumulativeCaps.maxAttempts) ||
+				cumulativeCaps.maxAttempts < 1 ||
+				!Number.isSafeInteger(cumulativeCaps.maxNeurons) ||
+				cumulativeCaps.maxNeurons < 1)
+		)
+			return { status: 'attempt_limit' };
 		const now = Math.floor(this.clock().getTime() / 1_000),
 			day = utcDay(new Date(now * 1_000)),
-			estimate = maximumInferenceNeurons();
+			estimate = maximumInferenceNeurons(),
+			maxCumulativeAttempts = cumulativeCaps?.maxAttempts ?? 0,
+			maxCumulativeNeurons = cumulativeCaps?.maxNeurons ?? 0;
 		try {
 			const result = await this.db
 				.prepare(
@@ -126,6 +142,9 @@ export class BotBudgetLedger {
 				AND NOT EXISTS(SELECT 1 FROM bot_request_ledger WHERE day_utc=? AND actor_key=? AND record_kind='inference' AND status IN ('reserved','uncertain'))
 				AND COALESCE((SELECT SUM(CASE WHEN status IN ('reserved','uncertain') THEN estimated_neurons ELSE actual_neurons END)
 					FROM bot_request_ledger WHERE day_utc=? AND record_kind='inference' AND status IN ('reserved','uncertain','settled','settled_over_budget')),0)+?<=?
+				AND (?=0 OR (SELECT COUNT(*) FROM bot_request_ledger WHERE actor_key=? AND record_kind='inference')<?)
+				AND (?=0 OR COALESCE((SELECT SUM(CASE WHEN status IN ('reserved','uncertain') THEN estimated_neurons ELSE COALESCE(actual_neurons,0) END)
+					FROM bot_request_ledger WHERE actor_key=? AND record_kind='inference'),0)+?<=?)
 				ON CONFLICT(request_key,attempt_no) DO NOTHING`,
 				)
 				.bind(
@@ -150,6 +169,13 @@ export class BotBudgetLedger {
 					day,
 					estimate,
 					BOT_BUDGET.internalDailyNeurons,
+					maxCumulativeAttempts,
+					actorKey,
+					maxCumulativeAttempts,
+					maxCumulativeNeurons,
+					actorKey,
+					estimate,
+					maxCumulativeNeurons,
 				)
 				.run();
 			if ((result.meta.changes ?? 0) === 1) return { status: 'reserved', estimate };

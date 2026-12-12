@@ -173,6 +173,41 @@ describe('BOT-M2 deterministic intent recognition', () => {
 		expect(recognizeBotIntent('What is the weather today?').status).toBe('out_of_scope');
 		expect(recognizeBotIntent('x'.repeat(7_000)).status).toBe('ambiguous');
 	});
+
+	it('keeps technical topics out of broad repository and community shortcuts', () => {
+		for (const question of [
+			'How should character movement work?',
+			'How will routes between maps be organized?',
+			'Como serão organizados os parâmetros de navegação?',
+			'How are task reservations represented in RustKore-DEV?',
+			'Como a correlação rk1 relaciona mensagens do Discord?',
+			'Does RustKore already include a graphical macro editor?',
+			'What does the scheduler do when a lease expires?',
+		]) {
+			expect(recognizeBotIntent(question), { question }).toEqual({ status: 'ambiguous' });
+		}
+		expect(recognizeBotIntent('What is the difference between RustKore and RustKore-DEV?')).toMatchObject({
+			status: 'recognized',
+			intent: 'project_repositories',
+		});
+		expect(recognizeBotIntent('Where can I participate in the RustKore Discord community?')).toMatchObject({
+			status: 'recognized',
+			intent: 'project_participation',
+		});
+	});
+
+	it('classifies short greetings and thanks as social without an out-of-scope reply', () => {
+		expect(recognizeBotIntent('Hello!')).toEqual({ status: 'social', response: '👋' });
+		expect(recognizeBotIntent('Obrigado!')).toEqual({ status: 'social', response: '👍' });
+		expect(recognizeBotIntent('Thanks for explaining task reservations.')).toEqual({ status: 'social', response: '👍' });
+		expect(recognizeBotIntent('Thanks, how are task reservations represented?').status).toBe('ambiguous');
+	});
+
+	it('does not treat a conceptual heartbeat question as a reservation count', () => {
+		expect(recognizeBotIntent('Does a heartbeat prove that a worker is making progress on its reserved task?')).toEqual({
+			status: 'ambiguous',
+		});
+	});
 });
 
 describe('BOT-M2 public read answers', () => {

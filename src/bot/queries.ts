@@ -37,9 +37,12 @@ export type BotIntent =
 	| 'worker_guidance';
 
 export type IntentRecognition =
-	{ status: 'recognized'; intent: BotIntent; entity?: string } | { status: 'ambiguous' } | { status: 'out_of_scope' };
+	| { status: 'recognized'; intent: BotIntent; entity?: string }
+	| { status: 'ambiguous' }
+	| { status: 'out_of_scope' }
+	| { status: 'social'; response: '👋' | '👍' };
 
-export type BotQueryStatus = 'answer' | 'ambiguous' | 'out_of_scope' | 'not_found' | 'unavailable' | 'stale';
+export type BotQueryStatus = 'answer' | 'social' | 'ambiguous' | 'out_of_scope' | 'not_found' | 'unavailable' | 'stale';
 export type BotQueryCitation = PublicCitation & { retrievedAt?: string };
 export type BotQueryResult = {
 	status: BotQueryStatus;
@@ -173,17 +176,46 @@ function has(value: string, pattern: RegExp) {
 	return pattern.test(value);
 }
 
+function socialResponse(text: string): '👋' | '👍' | null {
+	const compact = text.replace(/[.!?…,]+$/g, '').trim();
+	if (
+		/^(hi|hi there|hello|hello there|hey|hey there|hiya|good morning|good afternoon|good evening|ola|oi|bom dia|boa tarde|boa noite)$/i.test(
+			compact,
+		)
+	)
+		return '👋';
+	if (/^(thanks|thank you|thx|ty|obrigado|obrigada|valeu|agradecido|agradecida)$/i.test(compact)) return '👍';
+	if (
+		/^(thanks|thank you|obrigado|obrigada|valeu)(?: for| por) .{1,160}$/i.test(compact) &&
+		!/\b(how|what|why|where|when|can|could|como|qual|quais|porque|por que|onde|quando|pode|poderia)\b/i.test(compact)
+	)
+		return '👍';
+	return null;
+}
+
+function clearlyExternal(text: string): boolean {
+	const nonProjectTopic =
+		/\b(weather|forecast|clima|previsao do tempo|recipe|receita|cooking|cozinhar|horoscope|horoscopo|capital of|capital de|stock price|preco de acoes|bitcoin price|preco do bitcoin|sports score|resultado do jogo|movie recommendation|recomende um filme|write a poem|escreva um poema)\b/;
+	const projectConnection =
+		/\b(rustkore|openkore|pathfinding|movement|navegacao|navegação|route|routing|map|field|rk1|correlation|correlacao|correlação|task|tarefa|reservation|reserva|heartbeat|mcp|worker|agente|github|architecture|arquitetura|configuration|configuracao|configuração)\b/;
+	return nonProjectTopic.test(text) && !projectConnection.test(text);
+}
+
 export function recognizeBotIntent(question: string): IntentRecognition {
 	if (typeof question !== 'string' || !question.trim() || new TextEncoder().encode(question).byteLength > 6_000)
 		return { status: 'ambiguous' };
 	const text = normalizeQuestion(question);
-	const dxx = question.match(/\bD\s*0?(\d{1,2})\b/i);
+	const social = socialResponse(text);
+	if (social) return { status: 'social', response: social };
+	if (clearlyExternal(text)) return { status: 'out_of_scope' };
+	const dxx = question.match(/(?:^|\s)D\s*0?(\d{1,2})\b/i);
 	if (dxx) {
 		return { status: 'recognized', intent: 'architecture_question', entity: `D${dxx[1].padStart(2, '0')}` };
 	}
 	if (
 		has(text, /\b(workers?|agents?|agentes?)\b/) &&
-		has(text, /\b(active|currently|working|reserv|ativos?|trabalhando|em atividade|ocupad)/)
+		has(text, /\b(active|currently|working|reserv|ativos?|trabalhando|em atividade|ocupad)/) &&
+		has(text, /\b(how many|number of|count|quantos?|quantas?|quantidade|numero de)\b/)
 	)
 		return { status: 'recognized', intent: 'reservation_summary' };
 	if (
@@ -200,15 +232,18 @@ export function recognizeBotIntent(question: string): IntentRecognition {
 	}
 	if (
 		has(text, /\b(task|tasks|tarefa|tarefas)\b/) &&
+		!has(text, /\b(heartbeat|heartbeats|prove|proof|represented|representation|lease|leases)\b/) &&
 		has(
 			text,
-			/\b(progress|status|state|estado|quant|how many|available|disponiveis|open|blocked|bloquead\w*|reserv|review|aprov|integrat|dependenc|dependency|details?)\b/,
+			/\b(progress|status|state|estado|quant|how many|count|available|disponiveis|open|blocked|bloquead\w*|review|aprov|integrat|dependenc|dependency|details?)\b/,
 		)
 	) {
 		const candidate = question.match(/\b(?:task|tarefa)\s+(?:id\s+)?([a-z0-9][a-z0-9_-]{1,79})\b/i)?.[1];
 		const id =
 			candidate &&
-			!/^(current|status|state|progress|availability|available|open|blocked|reserved|details?|dependencies|dependency)$/i.test(candidate)
+			!/^(current|status|state|progress|availability|available|open|blocked|reserved|reservation|reservations|lease|leases|details?|dependencies|dependency|represented|representation|work|working)$/i.test(
+				candidate,
+			)
 				? candidate
 				: undefined;
 		return id && has(text, /\b(dependenc|dependency|depends on|task|tarefa)\b/)
@@ -228,7 +263,11 @@ export function recognizeBotIntent(question: string): IntentRecognition {
 		return { status: 'recognized', intent: 'github_issues' };
 	if (has(text, /\b(releases?|versao mais recente|ultima versao|published version|latest version|current version)\b/))
 		return { status: 'recognized', intent: 'github_releases' };
-	const command = mcpToolDefinitions.find((tool) => new RegExp(`\\b${tool.name}\\b`, 'i').test(question));
+	const command =
+		has(question, /\b(mcp|commands?|tools?|comandos?|ferramentas?|run|execute|call|use|available|list)\b/) ||
+		has(question, /\bwhat does .+ do\b/i)
+			? mcpToolDefinitions.find((tool) => new RegExp(`\\b${tool.name}\\b`, 'i').test(question))
+			: undefined;
 	if (command) return { status: 'recognized', intent: 'mcp_commands', entity: command.name };
 	if (
 		has(
@@ -236,7 +275,7 @@ export function recognizeBotIntent(question: string): IntentRecognition {
 			/\b(worker setup|workers setup|como reservar|como submeter|como contribuir|how to contribute|how to use mcp|como usar o mcp|find a task|encontrar tarefa)\b/,
 		) ||
 		(has(text, /\b(workers?|agents?|agentes?)\b/) &&
-			has(text, /\b(find|encontrar|task|tarefa|submit|submeter|claim|reserve|reservar|requirements?|requisitos?|use|usar)\b/))
+			has(text, /\b(find|encontrar|submit|submeter|claim|reserve|reservar|requirements?|requisitos?|use|usar)\b/))
 	)
 		return { status: 'recognized', intent: 'worker_guidance' };
 	if (has(text, /\b(mcp|commands?|comandos?)\b/)) return { status: 'recognized', intent: 'mcp_commands' };
@@ -244,20 +283,24 @@ export function recognizeBotIntent(question: string): IntentRecognition {
 		return { status: 'recognized', intent: 'project_purpose' };
 	if (has(text, /\b(language|linguagem|rust|written in|desenvolvido em)\b/)) return { status: 'recognized', intent: 'project_language' };
 	if (
-		has(text, /\b(difference|diferen|rustkore-dev|repositories?|repositorios?|two repositories|dois repositorios|platform vs|plataforma)\b/)
+		has(
+			text,
+			/\b(difference|diferen|compare|comparison|versus|vs|official repositories|repositorios oficiais|which repositories|quais repositorios|two repositories|dois repositorios|platform vs|plataforma vs)\b/,
+		) &&
+		has(text, /\b(rustkore(?:-dev)?|repositories?|repositorios?|platform|plataforma)\b/)
 	)
 		return { status: 'recognized', intent: 'project_repositories' };
 	if (has(text, /\b(website|site oficial|website oficial|dashboard|url|domain|dominio)\b/))
 		return { status: 'recognized', intent: 'project_website' };
-	if (has(text, /\b(participate|participar|discord|channels?|canais|community|comunidade|issue|issues|contribute|contribuir)\b/))
+	if (
+		has(text, /\b(participate|participar|join|entrar|get involved|onde posso|where can i|contribute|contribuir)\b/) &&
+		has(text, /\b(discord|channels?|canais|community|comunidade|project|projeto|contribute|contribuir)\b/)
+	)
 		return { status: 'recognized', intent: 'project_participation' };
 	if (has(text, /\b(project status|estado do projeto|status do projeto|working client|cliente funcional|current state|situacao atual)\b/))
 		return { status: 'recognized', intent: 'project_status' };
-	const projectRelated = has(
-		text,
-		/\b(rustkore|rust|discord|github|workers?|cloudflare|mcp|openkore|arquitetura|architecture|tarefas|tasks)\b/,
-	);
-	return projectRelated ? { status: 'ambiguous' } : { status: 'out_of_scope' };
+	// Unrecognized questions are ambiguous. Absence of project keywords is not proof of irrelevance.
+	return { status: 'ambiguous' };
 }
 
 function citation(source: PublicCitation, fields: Partial<BotQueryCitation> = {}): BotQueryCitation {
@@ -270,6 +313,7 @@ function empty(status: BotQueryStatus, intent: BotIntent | null, text: string, c
 export async function queryDeterministic(db: D1Database, question: string, locale = 'en'): Promise<BotQueryResult> {
 	const recognized = recognizeBotIntent(question);
 	if (recognized.status === 'out_of_scope') return empty('out_of_scope', null, offTopicReply(locale));
+	if (recognized.status === 'social') return empty('social', null, recognized.response);
 	if (recognized.status === 'ambiguous')
 		return empty(
 			'ambiguous',

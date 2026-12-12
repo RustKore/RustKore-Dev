@@ -8,8 +8,20 @@ export type WorkersAiBinding = {
 	run(model: string, input: unknown, options?: { signal?: AbortSignal }): Promise<unknown>;
 };
 
+export type ProviderDiagnostic = {
+	validationReason: string;
+	responseStatus?: string;
+	finalText?: string;
+	returnedCitationIds?: string[];
+	usage?: { inputTokens: number; outputTokens: number; reasoningTokens?: number };
+	outputItemTypes?: string[];
+};
+
 export class WorkersAiProviderError extends Error {
-	constructor(readonly failure: ProviderFailure) {
+	constructor(
+		readonly failure: ProviderFailure,
+		readonly diagnostic?: ProviderDiagnostic,
+	) {
 		super('Workers AI request failed');
 		this.name = 'WorkersAiProviderError';
 	}
@@ -40,10 +52,18 @@ export class WorkersAiProvider implements InferenceProvider {
 			throw new WorkersAiProviderError(classifyProviderError(error));
 		}
 		const decoded = decodeResponsesResult(raw);
-		if (!decoded) throw new WorkersAiProviderError({ code: 'invalid_provider_response', kind: 'uncertain' });
-		const answer = parseStructuredAnswer(decoded.content, decoded.usage);
-		if (!answer) throw new WorkersAiProviderError({ code: 'invalid_model_answer', kind: 'uncertain' });
-		return answer;
+		if (!decoded)
+			throw new WorkersAiProviderError(
+				{ code: 'invalid_provider_response', kind: 'uncertain' },
+				providerDiagnostic(raw, 'invalid_provider_response'),
+			);
+		const parsed = parseStructuredAnswerDetailed(decoded.content, decoded.usage);
+		if (!parsed.answer)
+			throw new WorkersAiProviderError(
+				{ code: 'invalid_model_answer', kind: 'uncertain' },
+				providerDiagnostic(raw, parsed.rejectionReason),
+			);
+		return parsed.answer;
 	}
 }
 
@@ -113,6 +133,10 @@ function decodeResponsesResult(value: unknown): DecodedResponsesResult | null {
 }
 
 export function parseStructuredAnswer(content: string, usage: ResponseUsage): ProviderAnswer | null {
+	return parseStructuredAnswerDetailed(content, usage).answer;
+}
+
+function parseStructuredAnswerDetailed(content: string, usage: ResponseUsage): { answer: ProviderAnswer | null; rejectionReason: string } {
 	if (
 		usage.input_tokens < 1 ||
 		usage.input_tokens > BOT_BUDGET.maxInputTokens ||
@@ -120,34 +144,92 @@ export function parseStructuredAnswer(content: string, usage: ResponseUsage): Pr
 		usage.output_tokens > BOT_BUDGET.maxOutputTokens ||
 		(usage.reasoning_tokens !== undefined && (usage.reasoning_tokens < 0 || usage.reasoning_tokens > usage.output_tokens))
 	)
-		return null;
+		return { answer: null, rejectionReason: 'usage_outside_contract' };
 	try {
 		const value = JSON.parse(content) as { text?: unknown; citations?: unknown; [key: string]: unknown };
-		if (
-			!value ||
-			typeof value !== 'object' ||
-			Array.isArray(value) ||
-			Object.keys(value).some((key) => key !== 'text' && key !== 'citations') ||
-			typeof value.text !== 'string' ||
-			!value.text.trim() ||
-			value.text.length > MAX_ANSWER_CHARS ||
-			!Array.isArray(value.citations) ||
-			value.citations.length === 0 ||
-			value.citations.length > 5 ||
-			value.citations.some((id) => typeof id !== 'string' || id.length > 160)
-		)
-			return null;
+		if (!value || typeof value !== 'object' || Array.isArray(value)) return { answer: null, rejectionReason: 'invalid_json_shape' };
+		if (Object.keys(value).some((key) => key !== 'text' && key !== 'citations'))
+			return { answer: null, rejectionReason: 'unexpected_fields' };
+		if (typeof value.text !== 'string') return { answer: null, rejectionReason: 'text_missing_or_not_string' };
+		if (!value.text.trim()) return { answer: null, rejectionReason: 'text_empty' };
+		if (value.text.length > MAX_ANSWER_CHARS) return { answer: null, rejectionReason: 'text_too_long' };
+		if (!Array.isArray(value.citations)) return { answer: null, rejectionReason: 'citations_missing_or_not_array' };
+		if (value.citations.length === 0) return { answer: null, rejectionReason: 'citations_empty' };
+		if (value.citations.length > 5) return { answer: null, rejectionReason: 'too_many_citations' };
+		if (value.citations.some((id) => typeof id !== 'string' || id.length > 160))
+			return { answer: null, rejectionReason: 'citation_id_invalid' };
 		return {
-			scope: 'in_scope',
-			text: value.text.trim(),
-			citations: [...new Set(value.citations as string[])],
-			usage: {
-				inputTokens: usage.input_tokens,
-				outputTokens: usage.output_tokens,
-				...(usage.reasoning_tokens === undefined ? {} : { reasoningTokens: usage.reasoning_tokens }),
+			answer: {
+				scope: 'in_scope',
+				text: value.text.trim(),
+				citations: [...new Set(value.citations as string[])],
+				usage: {
+					inputTokens: usage.input_tokens,
+					outputTokens: usage.output_tokens,
+					...(usage.reasoning_tokens === undefined ? {} : { reasoningTokens: usage.reasoning_tokens }),
+				},
 			},
+			rejectionReason: 'accepted',
 		};
 	} catch {
-		return null;
+		return { answer: null, rejectionReason: 'invalid_json' };
 	}
+}
+
+function providerDiagnostic(value: unknown, validationReason: string): ProviderDiagnostic {
+	if (!value || typeof value !== 'object') return { validationReason };
+	const root = value as { status?: unknown; output?: unknown; usage?: unknown };
+	const output = Array.isArray(root.output) ? root.output : [];
+	const messages = output.filter((item) => !!item && typeof item === 'object' && (item as { type?: unknown }).type === 'message');
+	const safeItemTypes = new Set(['message', 'reasoning', 'function_call', 'refusal', 'computer_call']);
+	const outputItemTypes = output.slice(0, 8).map((item) => {
+		const type = item && typeof item === 'object' ? (item as { type?: unknown }).type : undefined;
+		return typeof type === 'string' && safeItemTypes.has(type) ? type : 'other';
+	});
+	let finalText: string | undefined;
+	let returnedCitationIds: string[] | undefined;
+	if (messages.length === 1) {
+		const message = messages[0] as { role?: unknown; content?: unknown };
+		if (message.role === 'assistant' && Array.isArray(message.content)) {
+			const text = message.content
+				.filter(
+					(part) =>
+						!!part &&
+						typeof part === 'object' &&
+						(part as { type?: unknown }).type === 'output_text' &&
+						typeof (part as { text?: unknown }).text === 'string',
+				)
+				.map((part) => (part as { text: string }).text)
+				.join('');
+			try {
+				const parsed = JSON.parse(text) as { text?: unknown; citations?: unknown };
+				if (parsed && typeof parsed === 'object' && typeof parsed.text === 'string') finalText = parsed.text.slice(0, MAX_ANSWER_CHARS);
+				if (parsed && typeof parsed === 'object' && Array.isArray(parsed.citations))
+					returnedCitationIds = parsed.citations.filter((id): id is string => typeof id === 'string' && id.length <= 160).slice(0, 5);
+			} catch {
+				// Raw model output is intentionally not retained when it cannot be identified as a final JSON answer.
+			}
+		}
+	}
+	let usage: ProviderDiagnostic['usage'];
+	if (root.usage && typeof root.usage === 'object') {
+		const rawUsage = root.usage as { input_tokens?: unknown; output_tokens?: unknown; output_tokens_details?: unknown };
+		const details = rawUsage.output_tokens_details as { reasoning_tokens?: unknown } | undefined;
+		if (Number.isSafeInteger(rawUsage.input_tokens) && Number.isSafeInteger(rawUsage.output_tokens)) {
+			usage = {
+				inputTokens: Number(rawUsage.input_tokens),
+				outputTokens: Number(rawUsage.output_tokens),
+				...(details && Number.isSafeInteger(details.reasoning_tokens) ? { reasoningTokens: Number(details.reasoning_tokens) } : {}),
+			};
+		}
+	}
+	const safeStatuses = new Set(['completed', 'incomplete', 'failed', 'in_progress', 'cancelled']);
+	return {
+		validationReason,
+		...(typeof root.status === 'string' && safeStatuses.has(root.status) ? { responseStatus: root.status } : {}),
+		...(finalText ? { finalText } : {}),
+		...(returnedCitationIds ? { returnedCitationIds } : {}),
+		...(usage ? { usage } : {}),
+		...(outputItemTypes.length ? { outputItemTypes } : {}),
+	};
 }
