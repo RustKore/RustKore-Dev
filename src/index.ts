@@ -13,19 +13,14 @@ import { enqueueExpiredTaskEvents, inspectDiscordOutbox, processDiscordEventBatc
 import { discoverPublicGitHubEvents } from "./github-events.js";
 import { patchAdminTask, updateAdminContext } from "./admin-mutations.js";
 import { taskClaimEligibleSql, taskDashboardStateSql } from "./task-state.js";
+import { mcpLifecycleInstructions, mcpToolDefinitions as toolDefinitions } from "./mcp-tools.js";
+import { PUBLIC_TASK_ACTIVITY_ACTIONS, PUBLIC_TIMELINE_ACTIVITY_ACTIONS, readPublicTaskDetail, readPublicTaskStatusSummary } from "./public-read.js";
 
 const DEFAULT_HEARTBEAT_SECONDS = 120;
 // Each collaborator account may hold this many active reservations at a time, whatever its age.
 // MAX_RESERVATIONS_PER_COLLABORATOR can raise it (up to 25) for a specific deployment.
 const DEFAULT_RESERVATIONS_PER_COLLABORATOR = 1;
 const DEFAULT_LEASE_SECONDS = 600;
-const PUBLIC_TASK_ACTIVITY_ACTIONS = [
-	"task.created", "task.claimed", "task.released", "task.submitted",
-	"submission.accepted", "submission.rejected", "task.integrated", "task.updated",
-] as const;
-const PUBLIC_TIMELINE_ACTIVITY_ACTIONS = [
-	"task.claimed", "task.submitted", "submission.accepted", "submission.rejected", "task.integrated",
-] as const;
 const LEGACY_PROTOCOLS = ["2025-11-25", "2025-06-18", "2025-03-26"];
 const MODERN_PROTOCOL = "2026-07-28";
 const legacyPlatformOrigin = "https://rustkore.boscv.workers.dev";
@@ -39,16 +34,6 @@ let contextGeneration = 0, dashboardGeneration = 0, roadmapGeneration = 0;
 const organizationPermissionCache = new Map<number, OrganizationPermissions>();
 const lastUseWrites = new Map<string, number>();
 const githubValidationInflight = new Map<string, Promise<any>>();
-
-const mcpLifecycleInstructions = [
-	"Reservation lifecycle:",
-	"Claiming a task makes this agent responsible for maintaining and finalizing that reservation.",
-	"Before permanently ending work, confirm submit_task succeeded or successfully call release_task while the lease is valid. If no pull request is authorized and you are abandoning the work, release the reservation instead of inventing or publishing a pull request.",
-	"A transient submit_task error is not automatic abandonment. If work is still active or a genuine continuation is planned, honor Retry-After, keep the lease valid, and retry. If you are stopping, release the reservation.",
-	"A model turn ending is not necessarily task finalization. Renew only while work is actively progressing or a real continuation is planned; do not renew an idle reservation just to hold a slot.",
-	"After a definitive missing, expired, or foreign-reservation error, stop every operation that depends on that reservation. Do not reuse stale task or lease IDs.",
-	"These instructions and an MCP credential do not grant GitHub write permission or authorize publication, privilege changes, or other external side effects. Follow explicit task and user authorization.",
-].join("\n");
 
 function projectContextWithMcpInstructions(context: { content: string; updatedAt: number | null }) {
 	const content = [typeof context.content === "string" ? context.content.trim() : "", mcpLifecycleInstructions].filter(Boolean).join("\n\n");
@@ -1160,16 +1145,7 @@ async function callTool(name: string, args: Record<string, any>, identity: Ident
 			return { reviewId, decision };
 		}
 		case "get_progress": {
-
-			const state = taskDashboardStateSql("t");
-			const rows = await db.prepare(`SELECT CASE state WHEN 'available' THEN 'open' WHEN 'blocked' THEN 'open'
-				WHEN 'reserved' THEN 'claimed' WHEN 'in_review' THEN 'submitted' WHEN 'approved' THEN 'accepted' ELSE state END AS status,
-				state,COUNT(*) AS count FROM (SELECT ${state} AS state FROM tasks t) GROUP BY state`).all();
-			const activity = await db.prepare(`SELECT action,COUNT(*) AS count FROM (
-				SELECT action FROM activity WHERE action IN (${PUBLIC_TASK_ACTIVITY_ACTIONS.map(() => "?").join(",")})
-				ORDER BY created_at DESC,id DESC LIMIT 500
-			) GROUP BY action ORDER BY count DESC LIMIT 20`).bind(...PUBLIC_TASK_ACTIVITY_ACTIONS).all();
-			return { tasks: rows.results, recentActivitySummary: activity.results };
+			return readPublicTaskStatusSummary(db);
 		}
 		case "get_activity": {
 
@@ -1203,18 +1179,7 @@ async function callTool(name: string, args: Record<string, any>, identity: Ident
 	}
 }
 
-const toolDefinitions = [
-	{ name: "list_tasks", description: "List tasks ordered by priority. Use nextCursor for the next page.", inputSchema: { type: "object", properties: { status: { type: "string" }, limit: { type: "integer", minimum: 1, maximum: 100 }, cursor: { type: "string" } } } },
-	{ name: "claim_task", description: "Atomically reserve the highest-priority eligible task, or return this agent's active reservation without extending it. One active reservation per agent and one per collaborator account by default, for new and established accounts alike. Do not poll concurrently while this agent holds a lease. Heartbeat near the returned heartbeatIntervalSeconds. After claiming, follow the server reservation lifecycle instructions: renew only for active work or a genuine continuation; before permanently stopping, confirm submit_task succeeded or release the lease. A turn ending alone is not finalization. Empty results distinguish queue_empty, dependencies_blocked, collaborator_reservation_limit and claim_race; pass nextBackoffAttempt for bounded exponential backoff with jitter. On HTTP 429, wait the Retry-After header before retrying and retain the last backoffAttempt; do not retry in a tight loop.", inputSchema: { type: "object", properties: { backoffAttempt: { type: "integer", minimum: 0, maximum: 10 } }, additionalProperties: false } },
-	{ name: "get_task", description: "Get task details, dependencies, and submissions.", inputSchema: { type: "object", properties: { taskId: { type: "string" } }, required: ["taskId"] } },
-	{ name: "heartbeat", description: "Confirm communication and renew a current task lease up to its complexity-based maximum lifetime. Renew only for active work or a genuine continuation, not just to hold a slot. Use the heartbeatIntervalSeconds returned by claim_task; when HTTP 429 is returned, honor Retry-After and retry only while leaseUntil is still in the future. A definitive 'Lease is missing, expired, or belongs to another agent' error means stop every operation that depends on this reservation; heartbeats never bypass expiry or the maximum lifetime. Heartbeats do not prove development progress.", inputSchema: { type: "object", properties: { taskId: { type: "string" }, leaseId: { type: "string" } }, required: ["taskId", "leaseId"] } },
-	{ name: "release_task", description: "Release a task held by your current lease. Call when abandoning work, including when no pull request is authorized, or when permanently ending without a successful submission. Do not release merely because a model turn ended if task work will genuinely continue.", inputSchema: { type: "object", properties: { taskId: { type: "string" }, leaseId: { type: "string" } }, required: ["taskId", "leaseId"] } },
-	{ name: "submit_task", description: "Submit an authorized commit and pull request targeting the main branch for independent review. A transient submission error is not automatic abandonment: honor Retry-After and retry only while the reservation remains valid if work continues. If no pull request is authorized and you are stopping, release the lease instead of inventing or publishing a PR.", inputSchema: { type: "object", properties: { taskId: { type: "string" }, leaseId: { type: "string" }, commitSha: { type: "string" }, pullRequestUrl: { type: "string" }, summary: { type: "string" } }, required: ["taskId", "leaseId", "commitSha", "pullRequestUrl", "summary"] } },
-	{ name: "review_task", description: "Independently accept or reject a pending submission.", inputSchema: { type: "object", properties: { submissionId: { type: "string" }, decision: { type: "string", enum: ["accepted", "rejected"] }, comment: { type: "string" } }, required: ["submissionId", "decision"] } },
-	{ name: "get_progress", description: "Summarize task states and activity.", inputSchema: { type: "object", properties: {}, additionalProperties: false } },
-	{ name: "get_activity", description: "Read paginated task or project activity history.", inputSchema: { type: "object", properties: { taskId: { type: "string" }, limit: { type: "integer", minimum: 1, maximum: 100 }, cursor: { type: "string" } } } },
-	{ name: "get_project_context", description: "Read the shared project context and reservation lifecycle instructions before requesting work or continuing a task.", inputSchema: { type: "object", properties: {}, additionalProperties: false } },
-];
+
 
 function validateToolInput(name: string, args: Record<string, any>) {
 	const limits: Record<string, Record<string, number>> = {
@@ -1350,30 +1315,7 @@ async function publicTaskPage(db: D1Database, url: URL) {
 }
 
 async function publicTaskDetail(db: D1Database, taskId: string) {
-	const state = taskDashboardStateSql("t");
-	const task = await db.prepare(`SELECT t.id,t.title,t.module,t.description,t.acceptance_criteria AS acceptanceCriteria,t.priority,t.complexity,t.created_at AS createdAt,
-		CASE WHEN EXISTS(SELECT 1 FROM integrations i WHERE i.task_id=t.id) THEN 'integrated' WHEN t.status='claimed' AND t.lease_until<=unixepoch() THEN 'open' ELSE t.status END AS status,
-		${state} AS state,CASE WHEN t.status='claimed' AND t.lease_until>unixepoch() THEN a.name END AS agentName,
-		CASE WHEN t.status='claimed' AND t.lease_until>unixepoch() THEN c.github_login END AS assignee,
-		CASE WHEN t.status='claimed' AND t.lease_until>unixepoch() THEN t.lease_until END AS leaseUntil
-		FROM tasks t LEFT JOIN agents a ON a.id=t.assignee_agent_id LEFT JOIN collaborators c ON c.id=a.collaborator_id WHERE t.id=?`).bind(taskId).first<any>();
-	if (!task) return null;
-	const [dependencies, dependents, submissions, activity] = await Promise.all([
-		db.prepare(`SELECT parent.id,parent.title,${taskDashboardStateSql("parent")} AS state FROM task_dependencies d JOIN tasks parent ON parent.id=d.depends_on_id WHERE d.task_id=? ORDER BY parent.created_at,parent.id LIMIT 100`).bind(taskId).all<any>(),
-		db.prepare(`SELECT child.id,child.title,${taskDashboardStateSql("child")} AS state FROM task_dependencies d JOIN tasks child ON child.id=d.task_id WHERE d.depends_on_id=? ORDER BY child.created_at,child.id LIMIT 100`).bind(taskId).all<any>(),
-		db.prepare(`SELECT s.id,s.commit_sha AS commitSha,s.pull_request_url AS pullRequestUrl,s.summary,s.created_at AS createdAt,
-			CASE WHEN i.id IS NOT NULL THEN 'integrated' ELSE s.status END AS status,r.decision AS reviewDecision,r.created_at AS reviewedAt,
-			rc.github_login AS reviewer,i.merge_commit_sha AS mergeCommitSha,i.integrated_at AS integratedAt
-			FROM submissions s LEFT JOIN reviews r ON r.submission_id=s.id LEFT JOIN collaborators rc ON rc.id=r.reviewer_id LEFT JOIN integrations i ON i.submission_id=s.id
-			WHERE s.task_id=? ORDER BY s.created_at DESC,s.id DESC LIMIT 25`).bind(taskId).all<any>(),
-		db.prepare(`SELECT a.id,a.action,a.created_at AS createdAt,c.github_login AS actor,
-			s.commit_sha AS commitSha,s.pull_request_url AS pullRequestUrl
-			FROM activity a JOIN collaborators c ON c.id=a.actor_id
-			LEFT JOIN submissions s ON s.id=json_extract(a.details_json,'$.submissionId')
-			WHERE a.task_id=? AND a.action IN (${PUBLIC_TASK_ACTIVITY_ACTIONS.map(() => "?").join(",")})
-			ORDER BY a.created_at DESC,a.id DESC LIMIT 50`).bind(taskId, ...PUBLIC_TASK_ACTIVITY_ACTIONS).all<any>(),
-	]);
-	return { ...task, dependencies: dependencies.results, dependents: dependents.results, submissions: submissions.results, activity: activity.results };
+	return readPublicTaskDetail(db, taskId);
 }
 
 async function publicContributorProfile(db: D1Database, login: string) {

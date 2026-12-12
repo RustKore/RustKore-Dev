@@ -1,6 +1,6 @@
 # RustKore APP bot roadmap
 
-This roadmap records the approved sequence. Only BOT-M1 is in scope for the current implementation; later milestones are not implemented here.
+This roadmap records the approved sequence. BOT-M0 and BOT-M1 are complete locally; BOT-M2 is the current implementation scope. Later milestones are not implemented here.
 
 | Milestone | Scope                                                                           |
 | --------- | ------------------------------------------------------------------------------- |
@@ -44,10 +44,38 @@ The Workers AI free allocation is shared at Cloudflare account level. The BOT le
 
 On current published Workers Free limits, the account has 100,000 Worker requests/day, 10 ms CPU/request, and 50 subrequests/request. D1 Free includes 5 million rows read/day, 100,000 rows written/day, and 5 GB total storage. These are shared limits; the code-level budget is not a cap on deterministic requests or total platform usage. The D1 ledger adds one receipt insert per accepted request, plus one inference reservation and one settlement update for each provider attempt, with indexes adding row writes. No production usage baseline was available in this local implementation, so it does not claim that operational headroom has been measured.
 
-### BOT-M2 entry criteria
+### BOT-M3 entry criteria
 
-1. BOT-M1 tests pass, including parallel reservations, duplicate events, UTC rollover, uncertain outcomes, simulated provider failures, and both independent kill switches.
-2. A reviewed deterministic query inventory identifies each public source, response fields, freshness, and citation format; every query is parameterized and bounded.
-3. The exact source allowlist and authorized Discord contexts are documented, including how replies, threads, and references are resolved without reading unrelated conversation history.
-4. D1 row-read/write and Worker CPU/subrequest budgets are measured against the existing operational traffic and shown not to threaten it.
-5. The production HMAC secret lifecycle and migration approval path are documented; all bot switches remain off until separately authorized.
+1. BOT-M1 and BOT-M2 checks pass; every supported answer works with AI disabled and cites an allowlisted public source.
+2. Query scopes, result sizes, stale/unavailable behavior, and D1 reads are bounded; no query performs an internal HTTP request or external GitHub fetch.
+3. Discord HTTP request signature verification, timestamp tolerance, replay receipt, acknowledgement deadline, and response size have explicit tests.
+4. `/ask` and message-context command adapters normalize to the BOT-M1 request contract; only public, explicitly authorized context is supplied.
+5. Edge and per-actor rate limits, public-context allowlist, privacy-safe logs, and all three default-off kill switches are verified.
+6. Any required D1 migration is justified, local-tested, and its remote deployment remains a separate authorized step.
+
+### BOT-M2 knowledge boundaries
+
+- Public task and progress reads reuse existing query logic. A currently valid reservation is not evidence that work was performed.
+- Architecture answers come only from the public question index and public C4 model; discussion, approved definition, and implementation state remain distinct.
+- GitHub questions use the verified local public issue/release snapshot and report its observation time. Pull request listings are unavailable because no authorized PR cache exists; each request does not trigger a GitHub call.
+- MCP responses describe the existing command catalog and lifecycle requirements. They never execute a command or grant permission to do so.
+- The query module does not call an AI provider. Ambiguous questions remain structured as ambiguous for a later milestone.
+
+### BOT-M2 deterministic inventory
+
+| Intention                                                                      | Read source                                              | Public response boundary                                                                                                                                                  |
+| ------------------------------------------------------------------------------ | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Project purpose, language, repositories, website, participation, current state | RustKore and RustKore-DEV READMEs; canonical dashboard   | Static facts with repository or dashboard citation                                                                                                                        |
+| Open architecture questions and `Dxx`                                          | Public architecture question index                       | At most 50 source rows and 8 listed questions, with 10 component and 10 task references per question; includes public Discord topic links                                 |
+| C4 architecture                                                                | Existing public architecture model read                  | BOT reads at most 100 elements, 200 relationships, and 500 model links/evidence rows; output is capped at 25 elements and 40 relationships                                |
+| Task state, detail, dependencies                                               | Shared task dashboard state and public task detail query | State summary is aggregate; detail reads at most 100 dependencies each way, 25 submissions, and 50 activity rows; identities and lease fields are removed from BOT output |
+| Active reservations and worker distribution                                    | Public reservation state in D1                           | Counts and at most 20 module buckets; no worker, agent, task, or lease identifiers; reservation is not proof of work                                                      |
+| Integrated contribution count                                                  | Public collaborator/submission/integration records       | Aggregate counts only; no collaborator or submission identifiers                                                                                                          |
+| Ranking                                                                        | Existing public ranking read                             | At most 5 contributors; metric is integrated contribution count and is not presented as quality                                                                           |
+| Recent activity                                                                | Existing public timeline action allowlist                | At most 5 events                                                                                                                                                          |
+| Roadmap                                                                        | Actual feature status for active milestones              | At most 50 milestones; planned, developing, testing, and verified remain separate                                                                                         |
+| GitHub issues and RustKore releases                                            | Verified local public snapshot table                     | At most 5 records; source observation time is returned and data older than 24 hours is marked stale                                                                       |
+| Pull requests                                                                  | No authorized local PR listing source                    | Explicitly unavailable; no per-question GitHub request                                                                                                                    |
+| MCP commands and worker guidance                                               | Shared MCP tool catalog and DEV README                   | Descriptive only; mutations are marked and `executionAuthorized` is always false                                                                                          |
+
+The largest query families use five D1 statements for public task detail and four for the C4 model. Task status uses two statements; other database-backed intents use one, while static, ambiguous, and out-of-scope questions use none. Full aggregate counts still read rows from existing task or contribution tables, so row cost grows with project data. Local tests measured statement counts but do not expose production CPU or D1 row-consumption metrics. No HTTP subrequests or AI provider calls occur in BOT-M2.

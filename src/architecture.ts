@@ -141,6 +141,36 @@ function planChangeSet(patch: unknown, elementRows: any[], relationshipRows: any
 	return { elementOps, relationshipOps, elements, relationships };
 }
 
+/** Shared read models keep public API and BOT results on the same visibility rules. */
+export async function readPublicArchitectureQuestions(db: D1Database, limit?: number) {
+	const limitSql = limit === undefined ? "" : " LIMIT ?";
+	const relatedLimitSql = limit === undefined ? "" : " LIMIT 10";
+	const statement = db.prepare(`SELECT d.id,d.title,d.problem AS description,d.question_state AS state,d.discord_topic_url AS discordTopicUrl,d.conclusion,d.revision,d.updated_at AS updatedAt,
+		(SELECT json_group_array(json_object('id',component_id,'name',component_name)) FROM (SELECT e.id AS component_id,e.name AS component_name FROM architecture_decision_elements de JOIN architecture_elements e ON e.id=de.element_id WHERE de.decision_id=d.id AND e.archived_at IS NULL ORDER BY e.name,e.id${relatedLimitSql})) AS componentsJson,
+		(SELECT json_group_array(json_object('id',task_id,'title',task_title)) FROM (SELECT t.id AS task_id,t.title AS task_title FROM architecture_work_links w JOIN tasks t ON t.id=w.task_id WHERE w.decision_id=d.id ORDER BY t.created_at,t.id${relatedLimitSql})) AS tasksJson
+		FROM architecture_decisions d WHERE d.visibility='public' AND d.question_state IS NOT NULL ORDER BY CASE d.question_state WHEN 'open' THEN 0 ELSE 1 END,d.updated_at DESC,d.id${limitSql}`);
+	const rows = await (limit === undefined ? statement : statement.bind(Math.max(1, Math.min(50, Math.trunc(limit) || 1)))).all<any>();
+	return rows.results.map((row: any) => ({ ...row, components: parse(row.componentsJson), tasks: parse(row.tasksJson), componentsJson: undefined, tasksJson: undefined }));
+}
+
+export async function readPublicArchitectureModel(db: D1Database, identityId = "", canReview = false, limits?: { elements?: number; relationships?: number }) {
+	const elementLimit = limits?.elements === undefined ? "" : " LIMIT ?";
+	const relationshipLimit = limits?.relationships === undefined ? "" : " LIMIT ?";
+	const elementsQuery = db.prepare(`SELECT * FROM architecture_elements WHERE archived_at IS NULL ORDER BY parent_id,display_order,name,id${elementLimit}`);
+	const relationshipsQuery = db.prepare(`SELECT * FROM architecture_relationships WHERE archived_at IS NULL ORDER BY kind,id${relationshipLimit}`);
+	const [elements, relationships, links, evidence] = await Promise.all([
+		(limits?.elements === undefined ? elementsQuery : elementsQuery.bind(Math.max(1, Math.min(500, Math.trunc(limits.elements) || 1)))).all<any>(),
+		(limits?.relationships === undefined ? relationshipsQuery : relationshipsQuery.bind(Math.max(1, Math.min(500, Math.trunc(limits.relationships) || 1)))).all<any>(),
+		db.prepare(`SELECT w.*,t.title AS task_title,f.title AS feature_title FROM architecture_work_links w LEFT JOIN architecture_decisions d ON d.id=w.decision_id LEFT JOIN tasks t ON t.id=w.task_id LEFT JOIN roadmap_features f ON f.id=w.feature_id WHERE w.decision_id IS NULL OR d.visibility='public' OR d.author_id=? OR ?=1 ORDER BY w.created_at DESC LIMIT 500`).bind(identityId, canReview ? 1 : 0).all<any>(),
+		db.prepare(`SELECT id,element_id AS elementId,task_id AS taskId,label,url,description,created_at AS createdAt FROM architecture_evidence ORDER BY created_at DESC LIMIT 500`).all<any>(),
+	]);
+	return {
+		elements: elements.results.map((e: any) => ({ id: e.id, name: e.name, type: e.kind, level: level(e.kind), parentId: e.parent_id, displayOrder: e.display_order, description: e.description, responsibilities: parse(e.responsibilities_json), excludes: parse(e.boundaries_json), contracts: parse(e.contracts_json), definitionState: e.definition_state, implementationState: e.implementation_state.replaceAll("_", " "), revision: e.revision, decisionIds: [], evidence: evidence.results.filter((ev: any) => ev.elementId === e.id), tasks: links.results.filter((link: any) => link.element_id === e.id) })),
+		relationships: relationships.results.map((r: any) => ({ id: r.id, fromId: r.source_id, toId: r.target_id, kind: r.kind, stage: r.stage, label: r.purpose, direction: `${r.source_id} → ${r.target_id}`, meaning: r.meaning, definitionState: r.definition_state })),
+		workLinks: links.results,
+	};
+}
+
 export async function architectureApi(request: Request, env: { rustkore_db: D1Database; DISCORD_EVENT_DELIVERY_ENABLED?: string; ARCHITECTURE_DELIBERATION_ENABLED?: string; M4_COMMENT_SYNC_ENABLED?: string; DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID?: string }, hooks: ArchitectureHooks) {
 	const db = env.rustkore_db, url = new URL(request.url), path = url.pathname;
 	const discordDeliveryEnabled = env.DISCORD_EVENT_DELIVERY_ENABLED === "true";
@@ -179,11 +209,7 @@ export async function architectureApi(request: Request, env: { rustkore_db: D1Da
 	// The separate question index below is a small manual record, not a proposal workflow.
 	if (!deliberationEnabled && (path === "/api/architecture/decisions" || path.startsWith("/api/architecture/decisions/") || path.includes("/comments"))) return response({ error: "Architectural deliberation is disabled" }, 410);
 	if (path === "/api/architecture/questions" && request.method === "GET") {
-		const rows = await db.prepare(`SELECT d.id,d.title,d.problem AS description,d.question_state AS state,d.discord_topic_url AS discordTopicUrl,d.conclusion,d.revision,d.updated_at AS updatedAt,
-			(SELECT json_group_array(json_object('id',e.id,'name',e.name)) FROM architecture_decision_elements de JOIN architecture_elements e ON e.id=de.element_id WHERE de.decision_id=d.id AND e.archived_at IS NULL) AS componentsJson,
-			(SELECT json_group_array(json_object('id',t.id,'title',t.title)) FROM architecture_work_links w JOIN tasks t ON t.id=w.task_id WHERE w.decision_id=d.id) AS tasksJson
-			FROM architecture_decisions d WHERE d.visibility='public' AND d.question_state IS NOT NULL ORDER BY CASE d.question_state WHEN 'open' THEN 0 ELSE 1 END,d.updated_at DESC,d.id`).all<any>();
-		return response({ questions: rows.results.map((row: any) => ({ ...row, components: parse(row.componentsJson), tasks: parse(row.tasksJson), componentsJson: undefined, tasksJson: undefined })), permissions: { maintain: identity ? await hooks.authorize(identity, "maintain").then(() => true, () => false) : false } });
+		return response({ questions: await readPublicArchitectureQuestions(db), permissions: { maintain: identity ? await hooks.authorize(identity, "maintain").then(() => true, () => false) : false } });
 	}
 	if (path === "/api/architecture/questions" && request.method === "POST") {
 		let actor: ArchitectureSession; try { actor = await guard("maintain"); } catch { return response({ error: "Forbidden" }, 403); }
@@ -258,17 +284,8 @@ export async function architectureApi(request: Request, env: { rustkore_db: D1Da
 	}
 
 	if (path === "/api/architecture/model" && request.method === "GET") {
-		const [elements, relationships, links, evidence] = await Promise.all([
-			db.prepare(`SELECT * FROM architecture_elements WHERE archived_at IS NULL ORDER BY parent_id,display_order,name,id`).all<any>(),
-			db.prepare(`SELECT * FROM architecture_relationships WHERE archived_at IS NULL ORDER BY kind,id`).all<any>(),
-			db.prepare(`SELECT w.*,t.title AS task_title,f.title AS feature_title FROM architecture_work_links w LEFT JOIN architecture_decisions d ON d.id=w.decision_id LEFT JOIN tasks t ON t.id=w.task_id LEFT JOIN roadmap_features f ON f.id=w.feature_id WHERE w.decision_id IS NULL OR d.visibility='public' OR d.author_id=? OR ?=1 ORDER BY w.created_at DESC LIMIT 500`).bind(identity?.collaboratorId ?? "", canReview ? 1 : 0).all<any>(),
-			db.prepare(`SELECT id,element_id AS elementId,task_id AS taskId,label,url,description,created_at AS createdAt FROM architecture_evidence ORDER BY created_at DESC LIMIT 500`).all<any>(),
-		]);
-		return response({
-			elements: elements.results.map((e: any) => ({ id: e.id, name: e.name, type: e.kind, level: level(e.kind), parentId: e.parent_id, displayOrder: e.display_order, description: e.description, responsibilities: parse(e.responsibilities_json), excludes: parse(e.boundaries_json), contracts: parse(e.contracts_json), definitionState: e.definition_state, implementationState: e.implementation_state.replaceAll("_", " "), revision: e.revision, decisionIds: [], evidence: evidence.results.filter((ev: any) => ev.elementId === e.id), tasks: links.results.filter((link: any) => link.element_id === e.id) })),
-			relationships: relationships.results.map((r: any) => ({ id: r.id, fromId: r.source_id, toId: r.target_id, kind: r.kind, stage: r.stage, label: r.purpose, direction: `${r.source_id} → ${r.target_id}`, meaning: r.meaning, definitionState: r.definition_state })),
-			decisions: [], workLinks: links.results, permissions: { maintain: identity ? await hooks.authorize(identity, "maintain").then(() => true, () => false) : false },
-		});
+		const model = await readPublicArchitectureModel(db, identity?.collaboratorId ?? "", canReview);
+		return response({ ...model, decisions: [], permissions: { maintain: identity ? await hooks.authorize(identity, "maintain").then(() => true, () => false) : false } });
 	}
 	if (path === "/api/architecture/decisions" && request.method === "GET") {
 		const rows = await db.prepare(`SELECT d.id,d.title,d.decision_class AS class,d.problem AS question,d.motivation,d.recommendation,d.evidence_json,d.state_note,d.status,d.visibility,d.revision,(SELECT github_login FROM collaborators c WHERE c.id=d.author_id) AS author,(SELECT github_login FROM collaborators c WHERE c.id=d.owner_id) AS owner,d.conclusion,d.approved_alternative_id AS approvedAlternativeId,d.superseded_by AS supersededBy,d.created_at AS createdAt,d.updated_at AS updatedAt,d.decided_at AS decidedAt,
