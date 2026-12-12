@@ -1,5 +1,6 @@
 import { BOT_BUDGET, BOT_MODEL_RATES } from './config';
 import type { InferenceEnvelope, InferenceProvider, ProviderAnswer, ProviderFailure } from './inference';
+import { validateEvidenceSelection, type EvidenceSelection, type SelectableEvidence, type SelectionEnvelope } from './hybrid';
 
 export const INFERENCE_TIMEOUT_MS = 20_000;
 const MAX_ANSWER_CHARS = 1_600;
@@ -64,6 +65,57 @@ export class WorkersAiProvider implements InferenceProvider {
 				providerDiagnostic(raw, parsed.rejectionReason),
 			);
 		return parsed.answer;
+	}
+}
+
+/** Constrained BOT-M6 selector. The response contains IDs and control flags only. */
+export class WorkersAiSelector {
+	constructor(
+		private readonly binding: WorkersAiBinding,
+		private readonly timeoutMs = INFERENCE_TIMEOUT_MS,
+	) {}
+
+	async select(
+		input: SelectionEnvelope,
+		evidence: SelectableEvidence[],
+	): Promise<{ selection: EvidenceSelection; usage: ProviderAnswer['usage'] }> {
+		if (!Object.hasOwn(BOT_MODEL_RATES, input.model)) throw new WorkersAiProviderError({ code: 'model_mismatch', kind: 'not_started' });
+		let raw: unknown;
+		try {
+			raw = await this.binding.run(
+				input.model,
+				{ input: input.messages, max_output_tokens: input.max_output_tokens, reasoning: { effort: input.reasoning_effort }, stream: false },
+				{ signal: AbortSignal.timeout(this.timeoutMs) },
+			);
+		} catch (error) {
+			throw new WorkersAiProviderError(classifyProviderError(error));
+		}
+		const decoded = decodeResponsesResult(raw);
+		if (!decoded)
+			throw new WorkersAiProviderError(
+				{ code: 'invalid_provider_response', kind: 'uncertain' },
+				providerDiagnostic(raw, 'invalid_provider_response'),
+			);
+		let parsed: unknown;
+		try {
+			parsed = JSON.parse(decoded.content);
+		} catch {
+			throw new WorkersAiProviderError(
+				{ code: 'invalid_selection_json', kind: 'uncertain' },
+				providerDiagnostic(raw, 'invalid_selection_json'),
+			);
+		}
+		const selection = validateEvidenceSelection(parsed, evidence);
+		if (!selection)
+			throw new WorkersAiProviderError({ code: 'invalid_selection', kind: 'uncertain' }, providerDiagnostic(raw, 'invalid_selection'));
+		return {
+			selection,
+			usage: {
+				inputTokens: decoded.usage.input_tokens,
+				outputTokens: decoded.usage.output_tokens,
+				...(decoded.usage.reasoning_tokens === undefined ? {} : { reasoningTokens: decoded.usage.reasoning_tokens }),
+			},
+		};
 	}
 }
 

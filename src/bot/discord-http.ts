@@ -4,15 +4,9 @@ import { BotBudgetLedger, type D1DatabaseLike } from './budget';
 import { RequestRateLimiter } from './limits';
 import { queryDeterministic, type BotQueryResult } from './queries';
 import { retrieveAfterDeterministicWithArchitecture, type KnowledgeEvidence } from './knowledge';
-import {
-	buildInferenceEnvelope,
-	inferenceAllowed,
-	providerFailureDisposition,
-	usageNeurons,
-	type InferenceProvider,
-	type PublicEvidence,
-} from './inference';
-import { WorkersAiProvider, WorkersAiProviderError } from './workers-ai';
+import { inferenceAllowed, providerFailureDisposition, usageNeurons } from './inference';
+import { buildSelectionEnvelope, composeSelectedEvidence, validateEvidenceSelection, type SelectableEvidence } from './hybrid';
+import { WorkersAiSelector, WorkersAiProviderError } from './workers-ai';
 import { recordBotOperationalMetric } from './metrics';
 
 export const DISCORD_INTERACTION_PATH = '/api/bot/interactions';
@@ -212,31 +206,12 @@ function relatedSourcesReply(payload: any, evidence: KnowledgeEvidence[]) {
 	return `${text}\n\n${links.map((item) => `[${item.label}](${item.url})`).join(' · ')}`.slice(0, MAX_REPLY_CHARS);
 }
 
-export function validateAiAnswer(
-	answer: Awaited<ReturnType<InferenceProvider['infer']>>,
-	allowed: Map<string, ReturnType<typeof evidenceCitation>>,
+export function validateAiSelection(
+	selection: unknown,
+	evidence: SelectableEvidence[],
+	usage: { inputTokens: number; outputTokens: number },
 ) {
-	return (
-		answer.scope === 'in_scope' &&
-		typeof answer.text === 'string' &&
-		answer.text.trim().length > 0 &&
-		answer.text.length <= 1_600 &&
-		Array.isArray(answer.citations) &&
-		answer.citations.length > 0 &&
-		answer.citations.length <= 5 &&
-		answer.citations.every((id) => typeof id === 'string' && allowed.has(id)) &&
-		usageNeurons(answer.usage) !== null
-	);
-}
-
-function formatAiAnswer(
-	answer: Awaited<ReturnType<InferenceProvider['infer']>>,
-	allowed: Map<string, ReturnType<typeof evidenceCitation>>,
-) {
-	const citations = [...new Set(answer.citations)].map((id) => allowed.get(id)!).slice(0, 3);
-	const citationText = citations.map((item) => `[${item.label}](${item.url})`).join(' · ');
-	const textLimit = Math.max(0, MAX_REPLY_CHARS - (citationText ? citationText.length + 2 : 0));
-	return `${answer.text.trim().slice(0, textLimit)}${citationText ? `\n\n${citationText}` : ''}`;
+	return validateEvidenceSelection(selection, evidence) !== null && usageNeurons(usage) !== null;
 }
 
 type InteractionExecutionContext = { waitUntil(promise: Promise<unknown>): void };
@@ -267,19 +242,20 @@ async function finishDeferredInference(input: {
 	attempt: number;
 	estimateNeurons: number;
 	startedAt: number;
-	provider: InferenceProvider;
-	envelope: NonNullable<ReturnType<typeof buildInferenceEnvelope>>;
-	allowed: Map<string, ReturnType<typeof evidenceCitation>>;
+	provider: WorkersAiSelector;
+	envelope: NonNullable<ReturnType<typeof buildSelectionEnvelope>>;
+	evidence: SelectableEvidence[];
 }): Promise<void> {
-	const { payload, ledger, requestKey, attempt, estimateNeurons, startedAt, provider, envelope, allowed } = input;
+	const { payload, ledger, requestKey, attempt, estimateNeurons, startedAt, provider, envelope, evidence } = input;
 	let responseEditAttempted = false;
 	const inferenceStartedAt = performance.now();
 	try {
-		const answer = await provider.infer(envelope);
+		const answer = await provider.select(envelope, evidence);
 		const inferenceMs = performance.now() - inferenceStartedAt;
 		const actualNeurons = usageNeurons(answer.usage);
 		const settlement = await ledger.settle(requestKey, attempt, answer.usage);
-		if (settlement !== 'settled' || !validateAiAnswer(answer, allowed)) {
+		const composed = composeSelectedEvidence(answer.selection, evidence, payload.locale ?? payload.guild_locale ?? 'en');
+		if (settlement !== 'settled' || !validateAiSelection(answer.selection, evidence, answer.usage)) {
 			await ledger.markUncertain(requestKey, attempt, 'usage_unavailable').catch(() => {});
 			responseEditAttempted = true;
 			await editOriginalResponse(payload, knowledgeReply(payload, 'none'));
@@ -303,7 +279,7 @@ async function finishDeferredInference(input: {
 			return;
 		}
 		responseEditAttempted = true;
-		const delivered = await editOriginalResponse(payload, formatAiAnswer(answer, allowed));
+		const delivered = await editOriginalResponse(payload, composed.text);
 		await ledger.finishRequest(requestKey, delivered ? 'completed' : 'failed').catch(() => {});
 		if (delivered && actualNeurons !== null) {
 			recordBotOperationalMetric({
@@ -629,25 +605,13 @@ export async function handleDiscordInteraction(request: Request, env: Env, ctx?:
 			return privateReply(knowledgeReply(payload, result.status === 'ambiguous' ? 'ambiguous' : 'none'));
 		}
 		const evidence = resolution.retrieval.evidence;
-		const references = evidence.map(evidenceCitation);
-		const requestWithEvidence = { ...normalized.value, context: { ...normalized.value.context, references } };
-		const inferenceInput = buildInferenceEnvelope(
-			requestWithEvidence,
-			evidence.map((item): PublicEvidence => ({
-				citation: evidenceCitation(item),
-				excerpt: item.information,
-				limitations: item.limitations,
-				repository: item.source.repository,
-				revision: item.source.revision,
-			})),
-		);
+		const selectionEvidence = evidence as SelectableEvidence[];
+		const inferenceInput = buildSelectionEnvelope(normalized.value, selectionEvidence);
 		if (!inferenceInput) {
 			await finishRequestWithinDeadline(ledger, normalized.value.requestKey, 'completed', deadline);
 			recordBotOperationalMetric({ event: 'inference_avoided', reason: 'context_too_large', totalMs: performance.now() - startedAt });
 			return privateReply(knowledgeReply(payload, 'none'));
 		}
-		const includedIds = new Set(inferenceInput.includedEvidenceIds);
-		const allowed = new Map(references.filter((reference) => includedIds.has(reference.id)).map((reference) => [reference.id, reference]));
 		const reservation = await awaitWithinDeadline(
 			ledger.reserveInference(normalized.value.requestKey, normalized.value.actorKey, 1),
 			deadline,
@@ -671,7 +635,7 @@ export async function handleDiscordInteraction(request: Request, env: Env, ctx?:
 			totalMs: performance.now() - startedAt,
 		});
 		const deferred = await awaitWithinDeadline(Promise.resolve(response({ type: 5, data: { allowed_mentions: { parse: [] } } })), deadline);
-		const provider: InferenceProvider = new WorkersAiProvider(env.AI);
+		const provider = new WorkersAiSelector(env.AI);
 		try {
 			ctx.waitUntil(
 				finishDeferredInference({
@@ -683,7 +647,7 @@ export async function handleDiscordInteraction(request: Request, env: Env, ctx?:
 					startedAt,
 					provider,
 					envelope: inferenceInput,
-					allowed,
+					evidence: selectionEvidence,
 				}),
 			);
 		} catch {

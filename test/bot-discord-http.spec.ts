@@ -1,7 +1,7 @@
 import { applyD1Migrations, env } from 'cloudflare:test';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 const sourceFiles = Object.entries(import.meta.glob<string>('../migrations/*.sql', { eager: true, query: '?raw', import: 'default' }));
-import { awaitWithinDeadline, handleDiscordInteraction, validateAiAnswer } from '../src/bot/discord-http';
+import { awaitWithinDeadline, handleDiscordInteraction, validateAiSelection } from '../src/bot/discord-http';
 import worker from '../src/index';
 import { retrieveKnowledge } from '../src/bot/knowledge';
 
@@ -110,18 +110,42 @@ const runtime = (overrides: Record<string, unknown> = {}) => ({
 afterEach(() => vi.useRealTimers());
 
 describe('BOT-M3 signed Discord HTTP interactions', () => {
-	it('accepts only cited evidence IDs issued by the backend', () => {
-		const allowed = new Map([
-			['source-1', { id: 'source-1', label: 'Pinned source', url: 'https://github.com/RustKore/RustKore/blob/abc', state: 'planned' }],
-		]);
-		const answer = {
-			scope: 'in_scope' as const,
-			text: 'The roadmap marks this as planned.',
-			citations: ['source-1'],
-			usage: { inputTokens: 30, outputTokens: 8 },
+	it('accepts only evidence IDs supplied by the backend and rejects free factual text', () => {
+		const evidence = [
+			{
+				id: 'source-1',
+				information: 'Movement is planned.',
+				source: {
+					repository: 'rustkore' as const,
+					path: 'docs/roadmap.json',
+					title: 'Roadmap',
+					section: 'Movement',
+					revision: 'abc',
+					url: 'https://github.com/RustKore/RustKore/blob/abc',
+				},
+				state: 'planned' as const,
+				relevance: 1,
+				freshness: { kind: 'pinned_revision' as const, observedAt: '2026-01-01', revision: 'abc' },
+				limitations: [],
+				conflicts: [],
+				trustBoundary: 'untrusted_public_source' as const,
+				executionAuthorized: false as const,
+			},
+		];
+		const selection = {
+			intent: 'status',
+			evidenceIds: ['source-1'],
+			presentation: 'direct',
+			needsClarification: false,
+			knowledgeInsufficient: false,
 		};
-		expect(validateAiAnswer(answer, allowed)).toBe(true);
-		expect(validateAiAnswer({ ...answer, citations: ['invented-source'] }, allowed)).toBe(false);
+		expect(validateAiSelection(selection, evidence, { inputTokens: 30, outputTokens: 8 })).toBe(true);
+		expect(validateAiSelection({ ...selection, evidenceIds: ['invented-source'] }, evidence, { inputTokens: 30, outputTokens: 8 })).toBe(
+			false,
+		);
+		expect(validateAiSelection({ ...selection, text: 'Invented factual claim' }, evidence, { inputTokens: 30, outputTokens: 8 })).toBe(
+			false,
+		);
 	});
 
 	it('answers PING when all conversation switches are disabled', async () => {
@@ -197,8 +221,11 @@ describe('BOT-M3 signed Discord HTTP interactions', () => {
 								{
 									type: 'output_text',
 									text: JSON.stringify({
-										text: 'Navigation is planned; the snapshot does not establish implementation.',
-										citations: [supplied.public_evidence[0].citation.id],
+										intent: 'status',
+										evidenceIds: [supplied.candidates[0].id],
+										presentation: 'direct',
+										needsClarification: false,
+										knowledgeInsufficient: false,
 									}),
 								},
 							],
@@ -228,7 +255,8 @@ describe('BOT-M3 signed Discord HTTP interactions', () => {
 		expect(providerCalls).toBe(1);
 		await Promise.all(background);
 		expect(providerCalls).toBe(1);
-		expect(edited.content).toContain('Navigation is planned');
+		expect(edited.content).toContain('Public evidence');
+		expect(edited.content).not.toContain('Navigation is planned; the snapshot does not establish implementation.');
 		expect(edited.content).toContain('https://rustkore.dev/api/architecture/model');
 		expect(edited.allowed_mentions).toEqual({ parse: [] });
 		expect(fetchMock).toHaveBeenCalledTimes(1);

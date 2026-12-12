@@ -21,6 +21,8 @@ export type KnowledgeEvidence = {
 	freshness: { kind: 'pinned_revision' | 'dynamic_d1'; observedAt: string; revision: string };
 	limitations: string[];
 	conflicts: string[];
+	/** Source-level semantic dependencies that must accompany this evidence when selected. */
+	requiredEvidenceIds?: string[];
 	trustBoundary: 'untrusted_public_source';
 	executionAuthorized: false;
 };
@@ -534,7 +536,7 @@ export async function retrieveKnowledgeWithArchitecture(db: D1Database, question
 		const definitionState = String(element.definitionState ?? 'unknown');
 		const recordedImplementation = String(element.implementationState ?? 'unknown').toLowerCase();
 		const c4Terms = fieldTokens(fields);
-		const relatedStatic = eligibleStatic.filter((entry) => {
+		const relatedStatic = selectedStatic.filter((entry) => {
 			const entryTerms = fieldTokens(
 				`${entry.source.title} ${entry.source.section ?? ''} ${entry.source.symbol ?? ''} ${entry.information}`,
 			);
@@ -589,6 +591,9 @@ export async function retrieveKnowledgeWithArchitecture(db: D1Database, question
 					: ['No public implementation evidence is attached to this element.']),
 			],
 			conflicts,
+			requiredEvidenceIds: relatedStatic
+				.filter((entry) => entry.source.type === 'roadmap' || entry.source.type === 'code')
+				.map((entry) => entry.id),
 			trustBoundary: 'untrusted_public_source',
 			executionAuthorized: false,
 		});
