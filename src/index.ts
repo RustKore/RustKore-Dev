@@ -4792,7 +4792,7 @@ async function handleFetch(request: Request, env: Env, ctx?: ExecutionContext): 
 				publicApi.has(url.pathname) ||
 				/^\/api\/(tasks|contributors)\/[^/]+$/.test(url.pathname) ||
 				url.pathname === '/api/roadmap/features' ||
-				(request.method === 'GET' && url.pathname.startsWith('/api/architecture/'));
+				(request.method === 'GET' && url.pathname.startsWith('/api/architecture/') && url.pathname !== '/api/architecture/questions');
 		if (!internalDiscordComment && !(await requestAdmission(request, env, isPublic ? 'public-api' : 'web-session-probe')))
 			return json({ error: 'Rate limit exceeded; retry after 60 seconds' }, 429, { 'retry-after': '60' });
 		if (url.pathname.startsWith('/api/internal/discord/comments/')) {

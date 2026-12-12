@@ -161,7 +161,7 @@ export async function readPublicArchitectureModel(db: D1Database, identityId = "
 	const [elements, relationships, links, evidence] = await Promise.all([
 		(limits?.elements === undefined ? elementsQuery : elementsQuery.bind(Math.max(1, Math.min(500, Math.trunc(limits.elements) || 1)))).all<any>(),
 		(limits?.relationships === undefined ? relationshipsQuery : relationshipsQuery.bind(Math.max(1, Math.min(500, Math.trunc(limits.relationships) || 1)))).all<any>(),
-		db.prepare(`SELECT w.*,t.title AS task_title,f.title AS feature_title FROM architecture_work_links w LEFT JOIN architecture_decisions d ON d.id=w.decision_id LEFT JOIN tasks t ON t.id=w.task_id LEFT JOIN roadmap_features f ON f.id=w.feature_id WHERE w.decision_id IS NULL OR d.visibility='public' OR d.author_id=? OR ?=1 ORDER BY w.created_at DESC LIMIT 500`).bind(identityId, canReview ? 1 : 0).all<any>(),
+		db.prepare(`SELECT w.*,t.title AS task_title,f.title AS feature_title FROM architecture_work_links w LEFT JOIN architecture_decisions d ON d.id=w.decision_id LEFT JOIN tasks t ON t.id=w.task_id LEFT JOIN roadmap_features f ON f.id=w.feature_id WHERE w.decision_id IS NULL OR (d.question_state IS NULL AND (d.visibility='public' OR d.author_id=? OR ?=1)) OR (d.question_state IS NOT NULL AND ?=1) ORDER BY w.created_at DESC LIMIT 500`).bind(identityId, canReview ? 1 : 0, identityId ? 1 : 0).all<any>(),
 		db.prepare(`SELECT id,element_id AS elementId,task_id AS taskId,label,url,description,created_at AS createdAt FROM architecture_evidence ORDER BY created_at DESC LIMIT 500`).all<any>(),
 	]);
 	return {
@@ -209,7 +209,8 @@ export async function architectureApi(request: Request, env: { rustkore_db: D1Da
 	// The separate question index below is a small manual record, not a proposal workflow.
 	if (!deliberationEnabled && (path === "/api/architecture/decisions" || path.startsWith("/api/architecture/decisions/") || path.includes("/comments"))) return response({ error: "Architectural deliberation is disabled" }, 410);
 	if (path === "/api/architecture/questions" && request.method === "GET") {
-		return response({ questions: await readPublicArchitectureQuestions(db), permissions: { maintain: identity ? await hooks.authorize(identity, "maintain").then(() => true, () => false) : false } });
+		if (!identity) return response({ error: "Authentication required" }, 401);
+		return response({ questions: await readPublicArchitectureQuestions(db), permissions: { maintain: await hooks.authorize(identity, "maintain").then(() => true, () => false) } });
 	}
 	if (path === "/api/architecture/questions" && request.method === "POST") {
 		let actor: ArchitectureSession; try { actor = await guard("maintain"); } catch { return response({ error: "Forbidden" }, 403); }

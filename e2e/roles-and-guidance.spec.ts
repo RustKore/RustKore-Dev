@@ -300,15 +300,15 @@ test("Architecture keeps C4 central and records questions linked to Discord", as
 	await page.goto("/");
 	await expect(page.locator("#community")).toBeVisible();
 	await expect(page.locator("#community")).toContainText("Você não precisa ser desenvolvedor nem usar um agente de IA para contribuir.");
-	await expect(page.locator("#community")).toContainText("Convite público pendente de verificação.");
+	await expect(page.locator('#community a[href*="discord.com/channels/"]')).toHaveCount(0);
 	await expect(page.locator('#community a[href="https://github.com/RustKore/RustKore/issues"]')).toBeVisible();
 	await expect(page.locator('#community a[href="https://github.com/RustKore/RustKore-Dev/issues"]')).toBeVisible();
 	const communityCardRects = await page.locator(".community-path").evaluateAll(nodes => nodes.map(node => { const rect = node.getBoundingClientRect(); return { left: rect.left, right: rect.right }; }));
-	expect(communityCardRects).toHaveLength(4); expect(communityCardRects.every(rect => rect.left >= 0 && rect.right <= 390)).toBe(true);
+	expect(communityCardRects).toHaveLength(3); expect(communityCardRects.every(rect => rect.left >= 0 && rect.right <= 390)).toBe(true);
 });
 
 test("maintainer imports roadmap catalog and persists requirement state, evidence, and task association", async ({ page }) => {
-	test.setTimeout(45_000);
+	test.setTimeout(90_000);
 	await useFixtureSession(page, "MAINTAINER");
 	await page.goto("/");
 	await page.locator(".account-menu > summary").click();

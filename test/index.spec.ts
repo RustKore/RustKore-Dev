@@ -675,12 +675,17 @@ describe("persistent architecture workspace", () => {
 		expect((await webRequest("/api/architecture/questions", "POST", maintainer.session, { title: "Wrong Discord server", description: "Reject this unrelated server topic", discordTopicUrl: "https://discord.com/channels/1578496950393639106/1580297512810717385" })).status).toBe(400);
 		const created = await webRequest("/api/architecture/questions", "POST", maintainer.session, { title: "Question index test", description: "A short public question summary.", discordTopicUrl: "https://discord.com/channels/1578496950393639105/1580297512810717385", componentIds: ["scheduler"], taskIds: [], state: "open" });
 		expect(created.status).toBe(201);
-		const record = await responseJson<any>(created), publicList = await responseJson<any>(await worker.fetch(new Request("https://rustkore.test/api/architecture/questions"), runtimeEnv as any));
+		const record = await responseJson<any>(created);
+		// Visitors are refused and the public model must not expose the question or its links.
+		expect((await worker.fetch(new Request("https://rustkore.test/api/architecture/questions"), runtimeEnv as any)).status).toBe(401);
+		const anonymousModel = await responseJson<any>(await worker.fetch(new Request("https://rustkore.test/api/architecture/model"), runtimeEnv as any));
+		expect(JSON.stringify(anonymousModel)).not.toContain(record.id);
+		const publicList = await responseJson<any>(await webRequest("/api/architecture/questions", "GET", stranger.session));
 		expect(publicList.questions).toContainEqual(expect.objectContaining({ id: record.id, state: "open", components: [{ id: "scheduler", name: "Scheduler" }] }));
 		expect(JSON.stringify(publicList)).not.toContain("alternatives");
 		const closed = await webRequest(`/api/architecture/questions/${record.id}`, "PATCH", maintainer.session, { expectedRevision: record.revision, title: "Question index test", description: "A short public question summary.", discordTopicUrl: "https://discord.com/channels/1578496950393639105/1580297512810717385", componentIds: ["scheduler"], taskIds: [], state: "closed", conclusion: "Recorded manually after Discord discussion." });
 		expect(closed.status).toBe(200);
-		expect((await responseJson<any>(await worker.fetch(new Request("https://rustkore.test/api/architecture/questions"), runtimeEnv as any))).questions).toContainEqual(expect.objectContaining({ id: record.id, state: "closed", conclusion: "Recorded manually after Discord discussion." }));
+		expect((await responseJson<any>(await webRequest("/api/architecture/questions", "GET", stranger.session))).questions).toContainEqual(expect.objectContaining({ id: record.id, state: "closed", conclusion: "Recorded manually after Discord discussion." }));
 		await db.batch([db.prepare("DELETE FROM architecture_history WHERE entity_id=?").bind(record.id),db.prepare("DELETE FROM architecture_work_links WHERE decision_id=?").bind(record.id),db.prepare("DELETE FROM architecture_decision_elements WHERE decision_id=?").bind(record.id),db.prepare("DELETE FROM architecture_decisions WHERE id=?").bind(record.id)]);
 	});
 

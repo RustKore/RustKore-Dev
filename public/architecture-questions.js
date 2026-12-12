@@ -1,23 +1,51 @@
 const t = (key) => window.RustKoreI18n?.t(key) ?? key;
+const section = document.querySelector('.architecture-questions');
 const list = document.getElementById('questions-list');
+const addButton = document.getElementById('add-question');
 const dialog = document.getElementById('question-dialog');
 const form = document.getElementById('question-form');
 const notice = document.getElementById('architecture-notice');
 let canMaintain = false;
 let questions = [];
+// Bumped on every session change so responses from an earlier session cannot repaint restricted content.
+let generation = 0;
 const safe = (tag, className, text) => { const node = document.createElement(tag); if (className) node.className = className; if (text) node.textContent = text; return node; };
 const values = (text) => text.split(',').map((item) => item.trim()).filter(Boolean);
 const showNotice = (message) => { if (!notice) return; notice.textContent = message; notice.hidden = false; };
 
-async function load() {
-  try {
-    const response = await fetch('/api/architecture/questions', { headers: { accept: 'application/json' } });
-    if (!response.ok) throw new Error(t('questions.loadError'));
-    const data = await response.json(); questions = data.questions ?? []; canMaintain = data.permissions?.maintain === true;
-    document.getElementById('add-question').hidden = !canMaintain;
-    render();
-  } catch (error) { list.replaceChildren(safe('p', 'field-help', error.message)); }
+function hideSection() {
+  generation += 1;
+  questions = [];
+  canMaintain = false;
+  list.replaceChildren();
+  if (addButton) addButton.hidden = true;
+  if (dialog?.open) dialog.close();
+  section.hidden = true;
 }
+
+async function load(sessionContext) {
+  const current = ++generation;
+  const authenticated = Boolean(sessionContext?.session?.authenticated);
+  if (!authenticated) { hideSection(); return; }
+  // Visitors never reach this point, so no protected request is made for them.
+  section.hidden = false;
+  list.replaceChildren(safe('p', '', t('common.loading')));
+  try {
+    const response = await fetch('/api/architecture/questions', { headers: { accept: 'application/json' }, credentials: 'same-origin', cache: 'no-store' });
+    if (current !== generation) return;
+    if (!response.ok) { hideSection(); return; }
+    const data = await response.json();
+    if (current !== generation) return;
+    questions = data.questions ?? [];
+    canMaintain = data.permissions?.maintain === true;
+    addButton.hidden = !canMaintain;
+    render();
+  } catch {
+    if (current !== generation) return;
+    hideSection();
+  }
+}
+
 function render() {
   list.replaceChildren();
   if (!questions.length) { list.append(safe('p', 'field-help', t('questions.empty'))); return; }
@@ -50,7 +78,7 @@ function openForm(question = null) {
   form.elements.conclusion.value = question?.conclusion ?? '';
   dialog.showModal();
 }
-document.getElementById('add-question')?.addEventListener('click', () => openForm());
+addButton?.addEventListener('click', () => openForm());
 document.querySelectorAll('[data-question-close]').forEach((button) => button.addEventListener('click', () => dialog.close()));
 form?.addEventListener('submit', async (event) => {
   event.preventDefault();
@@ -61,8 +89,11 @@ form?.addEventListener('submit', async (event) => {
     const session = await window.RustKoreUI.getSession({ refresh: true });
     const response = await fetch(id ? `/api/architecture/questions/${encodeURIComponent(id)}` : '/api/architecture/questions', { method: id ? 'PATCH' : 'POST', headers: { 'content-type': 'application/json', 'x-csrf-token': session?.csrfToken ?? '' }, body: JSON.stringify(payload) });
     if (!response.ok) { const error = await response.json().catch(() => ({})); throw new Error(error.error || t('questions.saveError')); }
-    dialog.close(); await load(); showNotice(t('questions.saved'));
+    dialog.close();
+    await load(await window.RustKoreUI.getSessionContext());
+    showNotice(t('questions.saved'));
   } catch (error) { showNotice(error.message); }
 });
-load();
+window.addEventListener('rustkore:accountcontextchange', (event) => { load({ session: event.detail?.session ? { authenticated: true } : null }); });
 window.addEventListener('rustkore:languagechange', render);
+window.RustKoreUI?.getSessionContext().then(load).catch(hideSection);

@@ -23,12 +23,18 @@ test("visitor dashboard, navigation, seeded catalog, search, and view controls",
 	await expect(page.locator("#task-search")).toHaveValue("Acceptance contribution task");
 	await expect(page.getByRole("heading", { level: 1 })).toContainText(/Reconstruindo.*OpenKore/);
 	await page.locator("#task-search").fill("");
+	const resetCatalog = page.waitForResponse(response => response.url().includes("/api/tasks?") && response.ok());
 	await page.locator("#clear-filters").click();
+	await resetCatalog;
 	await page.locator('[data-task-view="table"]').first().click();
 	await expect(page.locator("#load-more")).toBeVisible();
 	const firstPageCount = await page.locator("#task-rows tr").count();
-	await page.locator("#load-more").click();
-	await expect.poll(() => page.locator("#task-rows tr").count()).toBeGreaterThan(firstPageCount);
+	// A debounced search reset can supersede the first load-more request; retry the click until the next page arrives.
+	await expect.poll(async () => {
+		if ((await page.locator("#task-rows tr").count()) > firstPageCount) return true;
+		await page.locator("#load-more").click();
+		return false;
+	}, { timeout: 15_000 }).toBe(true);
 	await page.goto("/#task/acceptance-page-task-001");
 	await expect(page.locator("#task-dialog")).toBeVisible();
 	await expect(page.locator("#dialog-content")).toContainText("Acceptance pagination task 001");

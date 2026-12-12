@@ -29,6 +29,15 @@
 		}
 	}
 
+	(function setupMobileNavigation() {
+	 const toggle = $(".nav-toggle"), siteNav = $("#site-nav");
+	 if (!toggle || !siteNav) return;
+	 const setOpen = open => { siteNav.classList.toggle("is-open", open); toggle.setAttribute("aria-expanded", String(open)); };
+	 toggle.addEventListener("click", () => setOpen(!siteNav.classList.contains("is-open")));
+	 siteNav.addEventListener("click", event => { if (event.target.closest("a")) setOpen(false); });
+	 document.addEventListener("keydown", event => { if (event.key === "Escape" && siteNav.classList.contains("is-open")) { setOpen(false); toggle.focus(); } });
+	})();
+
 	function setActiveNavigation() {
 		if (!header) return;
 		const path = location.pathname;
