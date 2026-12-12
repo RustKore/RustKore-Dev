@@ -1,0 +1,123 @@
+{
+	"schemaVersion": 1,
+	"purpose": "Explicit allowlist for the BOT-M4 static public knowledge index. Sources are read only from the pinned integrated revisions below.",
+	"repositories": {
+		"rustkore": {
+			"url": "https://github.com/RustKore/RustKore.git",
+			"revision": "4019e9d0a7292fc669bf8a56d9996291ed05e117",
+			"revisionUrl": "https://github.com/RustKore/RustKore/tree/4019e9d0a7292fc669bf8a56d9996291ed05e117"
+		},
+		"rustkore_dev": {
+			"url": "https://github.com/RustKore/RustKore-Dev.git",
+			"revision": "63e821ec5e4f1dac7ab59ef2bc70d7b06b822f90",
+			"revisionUrl": "https://github.com/RustKore/RustKore-Dev/tree/63e821ec5e4f1dac7ab59ef2bc70d7b06b822f90"
+		}
+	},
+	"sources": [
+		{
+			"repository": "rustkore",
+			"path": "README.md",
+			"kind": "markdown_sections",
+			"state": "defined",
+			"scope": "rustkore",
+			"sections": ["# RustKore", "## Goals", "## Development", "## Upstream"],
+			"terms": ["Rust", "OpenKore", "client", "compatibility", "independent", "no working client", "RustKore-DEV"]
+		},
+		{
+			"repository": "rustkore",
+			"path": "docs/roadmap.md",
+			"kind": "markdown_sections",
+			"state": "planned",
+			"scope": "rustkore",
+			"sections": [
+				"## Architectural direction",
+				"## Phase 0: foundational work",
+				"## Phase 1: first vertical slice (refine after F05)",
+				"## Later phases (not ready for assignment)"
+			],
+			"terms": ["roadmap", "movement", "pathfinding", "navigation", "configuration", "map", "route", "AI", "task scheduler"]
+		},
+		{
+			"repository": "rustkore",
+			"path": "docs/feature-roadmap.json",
+			"kind": "roadmap_features",
+			"state": "from_milestone",
+			"scope": "rustkore",
+			"featureIds": [
+				"navigation.map-field-loading",
+				"navigation.walkability",
+				"navigation.pathfinding",
+				"navigation.movement",
+				"navigation.arrival-confirmation",
+				"navigation.inter-map-routes",
+				"navigation.portals",
+				"configuration.configuration-reading",
+				"configuration.table-data-reading",
+				"configuration.field-data-reading",
+				"configuration.timeout-configuration",
+				"configuration.navigation-parameters"
+			],
+			"terms": ["roadmap", "feature", "planned", "navigation", "configuration", "pathfinding", "movement", "map", "field", "config"]
+		},
+		{
+			"repository": "rustkore_dev",
+			"path": "README.md",
+			"kind": "markdown_sections",
+			"state": "defined",
+			"scope": "rustkore_dev",
+			"sections": ["# RustKore-DEV", "## Join the community", "## Capabilities", "## Architecture"],
+			"terms": ["coordination", "platform", "RustKore", "RustKore-DEV", "MCP", "tasks", "reservations", "integration", "not the software"]
+		},
+		{
+			"repository": "rustkore_dev",
+			"path": "src/task-state.ts",
+			"kind": "source_file",
+			"state": "implemented",
+			"scope": "rustkore_dev",
+			"terms": ["task", "reservation", "lease", "blocked", "available", "integrated", "dependencies", "state"]
+		},
+		{
+			"repository": "rustkore_dev",
+			"path": "integrations/discord/correlation.ts",
+			"kind": "source_file",
+			"state": "implemented",
+			"scope": "rustkore_dev",
+			"terms": ["rk1", "correlation", "Discord", "publication", "snapshot", "event", "parseCorrelationIconUrl", "formatCorrelation"]
+		}
+	],
+	"excluded": [
+		{ "pattern": "AGENTS.md", "reason": "Agent and development instructions are not assistant knowledge or authority." },
+		{
+			"pattern": "docs/*security*; docs/*privacy*; docs/*operational*; docs/*runbook*; docs/*setup*; docs/*credential*",
+			"reason": "Security, privacy, and operational procedures require separate authorization even when public."
+		},
+		{
+			"pattern": "docs/architecture/**",
+			"reason": "Operational/deliberation workspace documents include retained inactive workflows; BOT-M2 already queries the effective public C4 and question APIs."
+		},
+		{
+			"pattern": "test/**; e2e/**; migrations/**; scripts/**",
+			"reason": "Fixtures, internals, operational scripts, and database implementation are not curated knowledge sources."
+		},
+		{
+			"pattern": "**/.env*; **/*secret*; **/*token*; **/wrangler*.jsonc; **/*lock*; **/node_modules/**; **/dist/**; **/build/**; **/*.png; **/*.svg; **/*.wasm",
+			"reason": "Credentials/configuration, generated/dependency files, and binary or visual assets are excluded."
+		},
+		{
+			"pattern": "RustKore working-tree files, experimental branches, unmerged pull requests, local changes",
+			"reason": "Only exact pinned origin/main revisions are accepted by the index builder."
+		},
+		{
+			"pattern": "OpenKore source code",
+			"reason": "Upstream is audit/research context only; no third-party source is copied into this index."
+		}
+	],
+	"upstreamResearch": {
+		"repository": "https://github.com/OpenKore/openkore.git",
+		"branch": "master",
+		"revision": "b51aefa29f7051473877627607f4fba6e2fea123",
+		"observedOn": "2026-12-12",
+		"paths": ["README.md", "src/Utils/PathFinding.pm", "src/Actor/Player.pm"],
+		"use": "Read-only research reference. It does not establish that RustKore has those implementations. No upstream source is included in the index."
+	}
+}

@@ -1,6 +1,6 @@
 # RustKore APP bot roadmap
 
-This roadmap records the approved sequence. BOT-M0, BOT-M1, and BOT-M2 are complete locally; BOT-M3 is the current implementation scope. Later milestones are not implemented here.
+This roadmap records the approved sequence. BOT-M0 through BOT-M3 are complete locally; BOT-M4 is the current implementation scope. Later milestones are not implemented here.
 
 | Milestone | Scope                                                                           |
 | --------- | ------------------------------------------------------------------------------- |
@@ -8,7 +8,7 @@ This roadmap records the approved sequence. BOT-M0, BOT-M1, and BOT-M2 are compl
 | BOT-M1    | Foundation, contracts, security, and budget                                     |
 | BOT-M2    | Deterministic queries                                                           |
 | BOT-M3    | Discord HTTP interactions (`/ask` and message commands)                         |
-| BOT-M4    | Public documentation and code retrieval                                         |
+| BOT-M4    | Pinned public documentation and code retrieval                                  |
 | BOT-M5    | Workers AI integration, only if the zero-additional-cost gate remains satisfied |
 | BOT-M6    | Gateway, conversation context, and reactions                                    |
 | BOT-M7    | Cache, efficiency, evaluations, and security hardening                          |
@@ -84,3 +84,29 @@ The implementation uses `POST /api/bot/interactions`, native Ed25519 verificatio
 | MCP commands and worker guidance                                               | Shared MCP tool catalog and DEV README                   | Descriptive only; mutations are marked and `executionAuthorized` is always false                                                                                          |
 
 The largest query families use five D1 statements for public task detail and four for the C4 model. Task status uses two statements; other database-backed intents use one, while static, ambiguous, and out-of-scope questions use none. Full aggregate counts still read rows from existing task or contribution tables, so row cost grows with project data. Local tests measured statement counts but do not expose production CPU or D1 row-consumption metrics. No HTTP subrequests or AI provider calls occur in BOT-M2.
+
+### BOT-M3 local implementation record
+
+BOT-M3 is committed locally as `f956f6f`. Review found that the proposed 10,000 daily request limit could generate up to roughly 20,000 receipt writes plus cleanup work, competing with operational D1 use. Admission is now 250/day by default (hard cap 500) and 10 per actor/day (hard cap 20). Each admitted request writes a receipt; completion is an update, and lazy cleanup deletes at most 16 expired receipts per request. At the global default, the conservative bound is about 4,500 D1 row write operations (250 inserts, up to 250 completion updates, and at most 4,000 lazy-cleanup deletions), plus reads and index work. This is an estimate, not a production measurement. The feature switches remain disabled.
+
+### BOT-M4 source and retrieval contract
+
+The allowlist is `docs/bot-knowledge-sources.json`; the generated artifact is `src/bot/knowledge-index.json`. The builder reads only `git show <pinned-sha>:<allowlisted-path>` and verifies the repository origin and exact `origin/main` SHA. To refresh, first fetch both repositories, review the changed sources, deliberately update the full revision pins and allowlist, then run:
+
+```sh
+node scripts/build-bot-knowledge-index.mjs --rustkore-repo /absolute/path/to/RustKore --dev-repo /absolute/path/to/RustKore-DEV --write
+node scripts/build-bot-knowledge-index.mjs --rustkore-repo /absolute/path/to/RustKore --dev-repo /absolute/path/to/RustKore-DEV --check
+```
+
+The search is local, bounded lexical retrieval with a small bilingual synonym map. It has no D1 operations or subrequests. Deterministic answer, stale, unavailable, and out-of-scope results do not trigger static search. Evidence records keep source type separate from knowledge state, link to immutable revisions, mark source text untrusted, and cannot authorize execution. Roadmap status is derived from its referenced milestone metadata. A roadmap feature is not implementation evidence; integrated code does not by itself prove production availability. Current operational facts remain with BOT-M2's public D1 queries.
+
+The pinned inputs for this index are RustKore `4019e9d0a7292fc669bf8a56d9996291ed05e117` and RustKore-DEV `63e821ec5e4f1dac7ab59ef2bc70d7b06b822f90`. Read-only upstream research used official OpenKore `master` at `b51aefa29f7051473877627607f4fba6e2fea123` on 2026-12-12, specifically `README.md`, `src/Utils/PathFinding.pm` (`PathFinding`), and `src/Actor/Player.pm` (`Actor::Player`). No OpenKore source is copied or indexed. The RustKore working tree contained a locally modified README during review; the builder intentionally reads only the pinned committed blob and leaves that file untouched.
+
+### BOT-M5 entry criteria
+
+1. BOT-M4 source allowlist, exact commit pins, generated index, and exclusion review are approved; generator `--check` reproduces the committed artifact.
+2. Retrieval acceptance cases pass for PT-BR and English, including planned-vs-implemented state, source isolation, no-results, staleness, injection-shaped input, deduplication, and hard bounds.
+3. Each evidence record carries an immutable citation, pinned revision, explicit state, limitations, an untrusted-source boundary, and `executionAuthorized: false`; no prompt or retrieved text can grant tools or permissions.
+4. Deterministic BOT-M2 results bypass retrieval where already sufficient; no inference is introduced in M4, and all three BOT kill switches remain disabled.
+5. A separate zero-additional-cost decision confirms current Cloudflare account plan, shared Workers AI allocation/use, effective spend ceiling, and provider/model limits before any BOT-M5 code can invoke inference.
+6. Tests and the project's type, lint, format, and Wrangler checks pass. No live inference, billing change, deploy, or remote database change is required to meet these entry criteria.
