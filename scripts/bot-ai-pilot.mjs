@@ -19,10 +19,13 @@ const BASE = `http://127.0.0.1:${PORT}`;
 const pilotDir = resolve(root, '.bot-pilot');
 const keyPath = resolve(pilotDir, 'ledger-key');
 const envPath = resolve(pilotDir, 'pilot.env');
+const comparisonContextsPath = resolve(pilotDir, 'comparison-contexts.json');
 const configPath = resolve(root, 'wrangler.bot-pilot.jsonc');
 const mode = process.argv[2];
-const selectedModel = process.argv[3];
+const selectedModel = process.argv[3] ?? (mode === '--prepare-comparison' ? '@cf/openai/gpt-oss-20b' : undefined);
+const isComparison = mode === '--comparison' || mode === '--prepare-comparison';
 let pilotSecret;
+let frozenComparisonContexts = [];
 
 function requireGate(name, expected) {
 	if (process.env[name] !== expected)
@@ -56,7 +59,7 @@ function spawnServer() {
 			'--var',
 			`BOT_PILOT_MODEL:${selectedModel ?? '@cf/openai/gpt-oss-20b'}`,
 			'--var',
-			`BOT_PILOT_COMPARISON:${mode === '--comparison' ? 'true' : 'false'}`,
+			`BOT_PILOT_COMPARISON:${isComparison ? 'true' : 'false'}`,
 			'--env-file',
 			envPath,
 		],
@@ -77,10 +80,13 @@ async function save(records, totals) {
 	return resultsPath;
 }
 
-if (!['--smoke', '--evaluation', '--comparison'].includes(mode)) throw new Error('Choose --smoke, --evaluation, or --comparison.');
+if (!['--smoke', '--evaluation', '--comparison', '--prepare-comparison'].includes(mode))
+	throw new Error('Choose --smoke, --evaluation, --comparison, or --prepare-comparison.');
 if (mode === '--comparison' && !Object.hasOwn(MODEL_RESERVATIONS, selectedModel))
 	throw new Error('Comparison requires exactly one supported model ID as the second argument.');
-if (mode !== '--comparison' && selectedModel !== undefined) throw new Error('A model may be selected only for --comparison.');
+if (mode === '--prepare-comparison' && !Object.hasOwn(MODEL_RESERVATIONS, selectedModel))
+	throw new Error('Preparation requires one supported comparison model to estimate its context envelope.');
+if (!isComparison && selectedModel !== undefined) throw new Error('A model may be selected only for comparison.');
 
 for (const [name, value] of [
 	['BOT_PILOT_AUTHORIZED', 'YES'],
@@ -116,7 +122,7 @@ if (
 	evaluation.limits.maxReservedNeurons !== MAX_NEURONS
 )
 	throw new Error('Evaluation set exceeds the code-enforced pilot ceilings.');
-if (mode === '--comparison') {
+if (isComparison) {
 	const usage = Number(usageReview);
 	if (
 		comparison.cases.length !== COMPARISON_CALLS_PER_MODEL ||
@@ -208,7 +214,7 @@ try {
 		await new Promise((resolvePromise) => setTimeout(resolvePromise, 250));
 	}
 	if (!ready) throw new Error('Local pilot Worker did not become ready within 30 seconds.');
-	if (mode === '--comparison') {
+	if (isComparison) {
 		const status = await fetch(`${BASE}/pilot-status?caseId=pathfinding`).then((response) => response.json());
 		const selectedCalls = selectedModel === '@cf/openai/gpt-oss-20b' ? status.comparison.gptOss20bCalls : status.comparison.gptOss120bCalls;
 		const estimate = MODEL_RESERVATIONS[selectedModel];
@@ -227,10 +233,52 @@ try {
 				(item, index) =>
 					item.outcome !== 'inference' ||
 					item.caseId !== comparison.cases[index].id ||
-					!comparison.cases[index].expectedSourceIds.every((id) => item.evidence.some((evidence) => evidence.id.includes(id))),
+					!comparison.cases[index].expectedSourceIds.every((id) => item.evidence.some((evidence) => evidence.id.includes(id))) ||
+					!item.contextHash ||
+					item.inputConservativeTokenUpperBound > 4_000 ||
+					item.maxOutputTokens !== 800 ||
+					item.reasoningEffort !== 'low',
 			)
 		)
 			throw new Error('Paired questions lack eligible, relevant evidence. No model calls were sent.');
+		frozenComparisonContexts = preflight.cases.map(
+			({
+				caseId,
+				outcome,
+				evidenceMode,
+				evidence,
+				contextHash,
+				messages,
+				maxOutputTokens,
+				reasoningEffort,
+				inputBytes,
+				inputConservativeTokenUpperBound,
+			}) => ({
+				caseId,
+				outcome,
+				evidenceMode,
+				evidence,
+				contextHash,
+				messages,
+				maxOutputTokens,
+				reasoningEffort,
+				inputBytes,
+				inputConservativeTokenUpperBound,
+			}),
+		);
+		try {
+			const existing = JSON.parse(await readFile(comparisonContextsPath, 'utf8'));
+			if (JSON.stringify(existing) !== JSON.stringify(frozenComparisonContexts))
+				throw new Error('Frozen comparison contexts changed. Preserve the existing freeze and do not send any inference.');
+		} catch (error) {
+			if (error?.code !== 'ENOENT') throw error;
+			await writeFile(comparisonContextsPath, `${JSON.stringify(frozenComparisonContexts, null, 2)}\n`, { flag: 'wx', mode: 0o600 });
+		}
+		if (mode === '--prepare-comparison') {
+			process.stdout.write(`${JSON.stringify({ contexts: frozenComparisonContexts, contextsFile: comparisonContextsPath }, null, 2)}\n`);
+			server.kill('SIGTERM');
+			process.exit(0);
+		}
 	} else if (mode === '--smoke') {
 		const status = await fetch(`${BASE}/pilot-status?caseId=pathfinding`).then((response) => response.json());
 		if (status.exists) throw new Error('Pathfinding smoke case already exists in the local ledger. No inference was sent.');
@@ -264,7 +312,12 @@ try {
 			response = await fetch(`${BASE}/case`, {
 				method: 'POST',
 				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify({ caseId: item.id }),
+				body: JSON.stringify({
+					caseId: item.id,
+					...(mode === '--comparison'
+						? { contextHash: frozenComparisonContexts.find((entry) => entry.caseId === item.id)?.contextHash }
+						: {}),
+				}),
 				signal: AbortSignal.timeout(25_000),
 			});
 		} catch (error) {

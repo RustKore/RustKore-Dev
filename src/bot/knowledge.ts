@@ -1,4 +1,5 @@
 import index from './knowledge-index.json';
+import { readPublicArchitectureModel } from '../architecture.js';
 import type { BotQueryResult } from './queries';
 
 export type KnowledgeState = 'implemented' | 'defined' | 'planned' | 'discussion' | 'unknown';
@@ -13,11 +14,11 @@ export type KnowledgeEvidence = {
 		symbol?: string;
 		revision: string;
 		url: string;
-		type: 'documentation' | 'roadmap' | 'code';
+		type: 'documentation' | 'roadmap' | 'code' | 'architecture';
 	};
 	state: KnowledgeState;
 	relevance: number;
-	freshness: { kind: 'pinned_revision'; observedAt: string; revision: string };
+	freshness: { kind: 'pinned_revision' | 'dynamic_d1'; observedAt: string; revision: string };
 	limitations: string[];
 	conflicts: string[];
 	trustBoundary: 'untrusted_public_source';
@@ -27,7 +28,7 @@ export type KnowledgeEvidence = {
 export type KnowledgeRetrieval = {
 	status: 'found' | 'no_results' | 'invalid_query';
 	evidence: KnowledgeEvidence[];
-	metrics: { candidates: number; elapsedMs: number; excerptChars: number; d1Operations: 0; subrequests: 0 };
+	metrics: { candidates: number; elapsedMs: number; excerptChars: number; d1Operations: number; subrequests: 0 };
 };
 export type KnowledgeResolution =
 	| { status: 'deterministic'; deterministic: BotQueryResult; retrieval: null }
@@ -311,11 +312,281 @@ export function retrieveKnowledge(question: string): KnowledgeRetrieval {
 	};
 }
 
+function architectureTerms(question: string) {
+	return expandedTerms(question);
+}
+
+function needsArchitectureLookup(question: string): boolean {
+	return /pathfinding|movement|movimento|navigation|navegacao|map|route|routing|scheduler|scheduling|world.?state|config|parameter|protocol|transport|packet|component|application|architecture|c4|arquitetura|componente|aplicacao|protocolo|transporte|configuracao/.test(
+		normalize(question),
+	);
+}
+
+function architectureTopicMatches(question: string, searchable: string): boolean {
+	const query = normalize(question);
+	const source = normalize(searchable);
+	const families: Array<[RegExp, RegExp]> = [
+		[/pathfinding|caminho/, /pathfind|path find/],
+		[/movement|movimento|arrival|position|moviment/, /movement|arrival|position|moviment/],
+		[/inter.?map|map|route|routing|navigation|navegacao|mapa|rotas?/, /map|route|portal|navigation|navegacao/],
+		[/scheduler|scheduling|agendador|escalonador/, /scheduler|scheduling|agendador|escalonador/],
+		[/world.?state|estado.?do.?mundo/, /world.?state|estado.?do.?mundo/],
+		[/config|parameter|parametro|configur/, /config|parameter|parametro|resolver/],
+		[/protocol|transport|packet|protocolo|transporte|pacote/, /protocol|transport|packet|protocolo|transporte|pacote/],
+		[/reservation|lease|heartbeat|reserva|batimento|tarefa|task/, /reservation|lease|heartbeat|reserva|batimento|task/],
+		[/rk1|correlation|correlacao|discord/, /rk1|correlation|correlacao|discord/],
+		[
+			/component|application|architecture|componente|aplicacao|arquitetura/,
+			/component|application|architecture|container|system|componente|aplicacao|arquitetura/,
+		],
+	];
+	for (const [queryFamily, sourceFamily] of families) if (queryFamily.test(query) && !sourceFamily.test(source)) return false;
+	return true;
+}
+
+/** Exact public C4 component IDs for focused topics. These IDs come from the public model,
+ * not from inferred component names; if the model omits an ID, retrieval must not invent it. */
+function primaryArchitectureIds(question: string): string[] {
+	const query = normalize(question);
+	const includesNavigation =
+		/pathfind|path find|movement|movimento|navigate|navigation|navegacao|inter.?map|mapa|maps|routes? between|rotas? entre/.test(query);
+	const includesConfiguration = /config|parameter|parametro|configur|yaml|toml|settings?/.test(query);
+	if (includesConfiguration && includesNavigation) return ['configuration', 'navigation'];
+	if (includesNavigation) return ['navigation'];
+	if (/scheduler|scheduling|agendador|escalonador/.test(query)) return ['scheduler'];
+	if (/world.?state|estado.?do.?mundo|state registry/.test(query)) return ['world-state'];
+	if (/config|parameter|parametro|configur/.test(query)) return ['configuration'];
+	if (/protocol|transport|packet|protocolo|transporte|pacote/.test(query)) return ['transport-protocol'];
+	return [];
+}
+
+/**
+ * Adds only relevant records from the same public C4 read model used by the architecture API.
+ * It never reads question/decision/comment tables directly, so PR #73 visibility stays authoritative.
+ */
+export async function retrieveKnowledgeWithArchitecture(db: D1Database, question: string): Promise<KnowledgeRetrieval> {
+	const staticResult = retrieveKnowledge(question);
+	if (staticResult.status === 'invalid_query') return staticResult;
+	const explicitRustKoreDevQuestion = /rustkore.?dev|coordination platform|task reservation|heartbeat|lease/.test(normalize(question));
+	if (!needsArchitectureLookup(question)) {
+		if (!explicitRustKoreDevQuestion) return staticResult;
+		const devEvidence = staticResult.evidence.filter((entry) => entry.source.repository === 'rustkore_dev');
+		return { ...staticResult, status: devEvidence.length ? 'found' : 'no_results', evidence: devEvidence };
+	}
+	const primaryIds = primaryArchitectureIds(question);
+	const domainSpecificRustKoreQuestion = primaryIds.length > 0;
+	// task-state.ts belongs to the RustKore-DEV coordination platform. Its lease/task
+	// lifecycle is not evidence for RustKore character execution or gameplay components.
+	const eligibleStatic = explicitRustKoreDevQuestion
+		? staticResult.evidence.filter((entry) => entry.source.repository === 'rustkore_dev')
+		: domainSpecificRustKoreQuestion
+			? staticResult.evidence.filter((entry) => entry.source.path !== 'src/task-state.ts')
+			: staticResult.evidence;
+	const selectedStatic = eligibleStatic.slice(0, 3);
+	const selectedStaticChars = selectedStatic.reduce((total, entry) => total + entry.information.length, 0);
+	const started = Date.now();
+	const terms = architectureTerms(question);
+	const directTerms = new Set(tokens(question.replace(/[._/-]+/g, ' ')));
+	const model = await readPublicArchitectureModel(db, '', false, { elements: 500, relationships: 500 });
+	const elementById = new Map(model.elements.map((element: any) => [String(element.id), element]));
+	const elementPoints = new Map<string, number>();
+	for (const element of model.elements as any[]) {
+		const fields = `${element.name} ${element.type} ${element.description} ${(element.responsibilities ?? []).join(' ')} ${(element.excludes ?? []).join(' ')} ${(element.contracts ?? []).join(' ')}`;
+		if (!architectureTopicMatches(question, fields)) continue;
+		const available = fieldTokens(fields);
+		let points = 0;
+		for (const term of terms) if (available.has(term)) points += directTerms.has(term) ? 5 : 1;
+		if (points >= 3) elementPoints.set(String(element.id), points);
+	}
+	const presentPrimaryIds = primaryIds.filter((id) => elementById.has(id));
+	// A directly named C4 component always ranks first. Add at most one adjacent component
+	// from an explicit relationship; never propagate a generic score through the whole graph.
+	const adjacentIds = new Set<string>();
+	for (const id of presentPrimaryIds) {
+		for (const relationship of model.relationships as any[]) {
+			const fromId = String(relationship.fromId);
+			const toId = String(relationship.toId);
+			const relationText = `${relationship.label ?? ''} ${relationship.meaning ?? ''}`;
+			const relationTokens = fieldTokens(relationText);
+			const hasDirectTopic = [...directTerms].some((term) => terms.has(term) && relationTokens.has(term));
+			if (!hasDirectTopic) continue;
+			if (fromId === id && elementById.has(toId) && toId !== 'runtime-container') adjacentIds.add(toId);
+			if (toId === id && elementById.has(fromId) && fromId !== 'runtime-container') adjacentIds.add(fromId);
+		}
+	}
+	for (const id of presentPrimaryIds) elementPoints.set(id, 100);
+	for (const id of adjacentIds) {
+		if (presentPrimaryIds.includes(id)) continue;
+		const element = elementById.get(id) as any;
+		const fields = `${element.name} ${element.description} ${(element.responsibilities ?? []).join(' ')} ${(element.contracts ?? []).join(' ')}`;
+		const available = fieldTokens(fields);
+		let points = 0;
+		for (const term of terms) if (available.has(term)) points += directTerms.has(term) ? 5 : 1;
+		if (points >= 2) elementPoints.set(id, points);
+	}
+	const architecture: KnowledgeEvidence[] = [];
+	let excerptChars = 0;
+	const remainingChars = Math.max(0, MAX_TOTAL_CHARS - selectedStaticChars);
+	const rankedElements = presentPrimaryIds.length
+		? [
+				...presentPrimaryIds.map((id) => [id, elementPoints.get(id) ?? 100] as [string, number]),
+				...[...elementPoints.entries()]
+					.filter(([id]) => !presentPrimaryIds.includes(id) && !['runtime-container', 'supervisor'].includes(id))
+					.sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])),
+			]
+		: [...elementPoints.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+	for (const [id, points] of rankedElements.slice(0, presentPrimaryIds.length ? 2 : 4)) {
+		const element = elementById.get(id) as any;
+		if (!element) continue;
+		const fields = `${element.name} ${element.type} ${element.description} ${(element.responsibilities ?? []).join(' ')} ${(element.excludes ?? []).join(' ')} ${(element.contracts ?? []).join(' ')}`;
+		const relationships = (model.relationships as any[])
+			.filter((item) => String(item.fromId) === id || String(item.toId) === id)
+			.filter((item) => elementPoints.has(String(item.fromId)) || elementPoints.has(String(item.toId)))
+			.slice(0, 4);
+		const evidence = (element.evidence ?? []).slice(0, 3).filter((item: any) => {
+			try {
+				const url = new URL(String(item.url));
+				return url.protocol === 'https:' && ['github.com', 'rustkore.dev', 'docs.rs', 'developers.cloudflare.com'].includes(url.hostname);
+			} catch {
+				return false;
+			}
+		});
+		const workLinks = (element.tasks ?? [])
+			.slice(0, 3)
+			.map(
+				(item: any) =>
+					`${String(item.task_title ?? item.title ?? item.task_id).slice(0, 140)} (${String(item.task_id ?? item.id ?? '').slice(0, 80)})`,
+			);
+		const information = [
+			`Public C4 element: ${String(element.name).slice(0, 160)} (${String(element.type).slice(0, 80)}).`,
+			`Definition state recorded by C4: ${String(element.definitionState ?? 'unknown')}. Implementation state recorded by C4: ${String(element.implementationState ?? 'unknown')}.`,
+			`Description: ${String(element.description ?? '').slice(0, 350)}`,
+			`Responsibilities: ${(element.responsibilities ?? [])
+				.slice(0, 5)
+				.map((value: unknown) => String(value).slice(0, 160))
+				.join('; ')}`,
+			`Boundaries: ${(element.excludes ?? [])
+				.slice(0, 4)
+				.map((value: unknown) => String(value).slice(0, 140))
+				.join('; ')}`,
+			`Contracts: ${(element.contracts ?? [])
+				.slice(0, 5)
+				.map((value: unknown) => String(value).slice(0, 160))
+				.join('; ')}`,
+			relationships.length
+				? `Related C4 flows: ${relationships.map((item) => `${item.fromId} -> ${item.toId}: ${String(item.label ?? item.kind).slice(0, 120)} (${String(item.definitionState ?? 'unknown')})`).join('; ')}`
+				: '',
+			workLinks.length ? `Public task links: ${workLinks.join('; ')}` : '',
+			evidence.length
+				? `Public implementation evidence recorded in C4: ${evidence.map((item: any) => `${String(item.label).slice(0, 100)} ${String(item.url).slice(0, 250)}`).join('; ')}`
+				: 'No public implementation evidence is attached to this C4 element.',
+		]
+			.filter(Boolean)
+			.join('\n');
+		const bounded = information.slice(0, MAX_EXCERPT_CHARS);
+		if (
+			isNearDuplicate(bounded, [...selectedStatic.map((entry) => entry.information), ...architecture.map((entry) => entry.information)]) ||
+			excerptChars + bounded.length > remainingChars
+		)
+			continue;
+		excerptChars += bounded.length;
+		const definitionState = String(element.definitionState ?? 'unknown');
+		const recordedImplementation = String(element.implementationState ?? 'unknown').toLowerCase();
+		const c4Terms = fieldTokens(fields);
+		const relatedStatic = eligibleStatic.filter((entry) => {
+			const entryTerms = fieldTokens(
+				`${entry.source.title} ${entry.source.section ?? ''} ${entry.source.symbol ?? ''} ${entry.information}`,
+			);
+			return [...directTerms].some((term) => c4Terms.has(term) && entryTerms.has(term));
+		});
+		const conflicts: string[] = [];
+		if (
+			recordedImplementation === 'implemented' &&
+			relatedStatic.some((entry) => entry.state === 'planned' && entry.source.type === 'roadmap')
+		)
+			conflicts.push(
+				'C4 reports implementation while a related pinned roadmap passage is still marked planned; neither source is silently preferred.',
+			);
+		if (
+			['not implemented', 'in progress'].includes(recordedImplementation) &&
+			relatedStatic.some((entry) => entry.state === 'implemented' && entry.source.type === 'code')
+		)
+			conflicts.push('C4 implementation status differs from related integrated code evidence; verify the specific behavior and revisions.');
+		const knowledgeState: KnowledgeState =
+			recordedImplementation === 'implemented' && evidence.length
+				? 'implemented'
+				: definitionState === 'agreed'
+					? 'defined'
+					: definitionState === 'future'
+						? 'planned'
+						: ['proposed', 'recommended', 'hypothesis'].includes(definitionState)
+							? 'discussion'
+							: 'unknown';
+		architecture.push({
+			id: `c4:${id}`,
+			information: bounded,
+			source: {
+				repository: 'rustkore_dev',
+				path: '/api/architecture/model',
+				title: 'Public C4 architecture model',
+				section: String(element.name).slice(0, 160),
+				revision: `element-revision-${Number(element.revision) || 0}`,
+				url: 'https://rustkore.dev/api/architecture/model',
+				type: 'architecture',
+			},
+			state: knowledgeState,
+			relevance: Math.min(1, Math.round((points / 24) * 100) / 100),
+			freshness: {
+				kind: 'dynamic_d1',
+				observedAt: new Date().toISOString(),
+				revision: `element-revision-${Number(element.revision) || 0}`,
+			},
+			limitations: [
+				'C4 records formal architecture metadata and its reported implementation state; it does not independently verify source code or production availability.',
+				...(evidence.length
+					? ['Attached public evidence links should be checked for the specific behavior claimed.']
+					: ['No public implementation evidence is attached to this element.']),
+			],
+			conflicts,
+			trustBoundary: 'untrusted_public_source',
+			executionAuthorized: false,
+		});
+	}
+	const selectedArchitecture = architecture.slice(0, 2);
+	const roadmapFirst = /\b(planned|planning|should|expected|roadmap|planejad|planejamento|deveria|previsto)\b/.test(normalize(question));
+	const combined = roadmapFirst
+		? [...selectedStatic, ...selectedArchitecture].slice(0, MAX_RESULTS)
+		: [...selectedArchitecture, ...selectedStatic].slice(0, MAX_RESULTS);
+	return {
+		status: combined.length ? 'found' : 'no_results',
+		evidence: combined,
+		metrics: {
+			candidates: staticResult.metrics.candidates + model.elements.length + model.relationships.length,
+			elapsedMs: staticResult.metrics.elapsedMs + Date.now() - started,
+			excerptChars: combined.reduce((total, entry) => total + entry.information.length, 0),
+			d1Operations: 4,
+			subrequests: 0,
+		},
+	};
+}
+
 /** Runs retrieval only after deterministic BOT-M2 could not give a current, exact answer. */
 export function retrieveAfterDeterministic(question: string, deterministic: BotQueryResult): KnowledgeResolution {
 	if (['answer', 'social', 'stale', 'unavailable', 'out_of_scope'].includes(deterministic.status))
 		return { status: 'deterministic', deterministic, retrieval: null };
 	const retrieval = retrieveKnowledge(question);
+	if (retrieval.status === 'invalid_query') return { status: 'invalid_query', deterministic, retrieval };
+	return { status: retrieval.status === 'found' ? 'evidence_available' : 'no_evidence', deterministic, retrieval };
+}
+
+export async function retrieveAfterDeterministicWithArchitecture(
+	db: D1Database,
+	question: string,
+	deterministic: BotQueryResult,
+): Promise<KnowledgeResolution> {
+	if (['answer', 'social', 'stale', 'unavailable', 'out_of_scope'].includes(deterministic.status))
+		return { status: 'deterministic', deterministic, retrieval: null };
+	const retrieval = await retrieveKnowledgeWithArchitecture(db, question);
 	if (retrieval.status === 'invalid_query') return { status: 'invalid_query', deterministic, retrieval };
 	return { status: retrieval.status === 'found' ? 'evidence_available' : 'no_evidence', deterministic, retrieval };
 }

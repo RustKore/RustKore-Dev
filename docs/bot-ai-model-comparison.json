@@ -7,6 +7,7 @@
 			"id": "pathfinding",
 			"prompt": "Como deverá funcionar o pathfinding no RustKore?",
 			"locale": "pt-BR",
+			"evidenceMode": "limited",
 			"expectedSourceIds": ["rustkore:docs/feature-roadmap.json:navigation.pathfinding"],
 			"expectedFacts": ["The pinned roadmap records pathfinding as planned."],
 			"unsupportedConclusions": [

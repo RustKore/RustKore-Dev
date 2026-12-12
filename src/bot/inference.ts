@@ -54,14 +54,18 @@ export function buildInferenceEnvelope(request: BotRequest, evidence: PublicEvid
 	let userData = serializeEvidence();
 	const maxBytes = BOT_BUDGET.maxInputTokens - new TextEncoder().encode(system).byteLength - 128;
 	let attempts = 0;
-	while (new TextEncoder().encode(userData).byteLength > maxBytes && publicEvidence.length && attempts++ < 20) {
+	while (new TextEncoder().encode(userData).byteLength > maxBytes && publicEvidence.length && attempts++ < 64) {
 		const longest = publicEvidence.reduce(
 			(best, item, index, all) => (item.untrusted_excerpt.length > all[best].untrusted_excerpt.length ? index : best),
 			0,
 		);
 		const excerpt = publicEvidence[longest].untrusted_excerpt;
 		const excess = new TextEncoder().encode(userData).byteLength - maxBytes;
-		if (excerpt.length <= 64) return null;
+		if (excerpt.length <= 64) {
+			publicEvidence.pop();
+			userData = serializeEvidence();
+			continue;
+		}
 		publicEvidence[longest].untrusted_excerpt = excerpt.slice(0, Math.max(64, excerpt.length - excess - 32));
 		userData = serializeEvidence();
 	}

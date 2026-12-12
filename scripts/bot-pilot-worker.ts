@@ -1,6 +1,6 @@
 import { BotBudgetLedger, type D1DatabaseLike } from '../src/bot/budget.js';
 import { maximumInferenceNeurons, BOT_BUDGET, BOT_MODEL_RATES, type BotModelId } from '../src/bot/config.js';
-import { retrieveAfterDeterministic, type KnowledgeEvidence } from '../src/bot/knowledge.js';
+import { retrieveAfterDeterministicWithArchitecture, type KnowledgeEvidence } from '../src/bot/knowledge.js';
 import { buildInferenceEnvelope, usageNeurons, type BotRequest, type PublicEvidence } from '../src/bot/inference.js';
 import { queryDeterministic } from '../src/bot/queries.js';
 import { WorkersAiProvider, WorkersAiProviderError } from '../src/bot/workers-ai.js';
@@ -39,7 +39,7 @@ function toEvidence(item: KnowledgeEvidence): PublicEvidence {
 	return {
 		citation: {
 			id: item.id,
-			kind: item.source.type === 'roadmap' ? 'roadmap' : 'repository_file',
+			kind: item.source.type === 'roadmap' ? 'roadmap' : item.source.type === 'architecture' ? 'architecture' : 'repository_file',
 			label: `${item.source.repository}: ${item.source.title}`,
 			url: item.source.url,
 			state: item.state,
@@ -76,7 +76,7 @@ function deterministicRecord(result: Awaited<ReturnType<typeof queryDeterministi
 	};
 }
 
-async function evidenceFor(env: Env, prompt: string, locale: string) {
+async function evidenceFor(env: Env, prompt: string, locale: string, allowedSourceIds?: string[]) {
 	const retrievalStarted = performance.now();
 	const deterministic = await queryDeterministic(env.rustkore_db, prompt, locale);
 	if (deterministic.status !== 'ambiguous' && deterministic.status !== 'not_found')
@@ -87,14 +87,58 @@ async function evidenceFor(env: Env, prompt: string, locale: string) {
 			retrieval: null,
 			retrievalMs: 0,
 		};
-	const resolution = retrieveAfterDeterministic(prompt, deterministic);
+	const resolution = await retrieveAfterDeterministicWithArchitecture(env.rustkore_db, prompt, deterministic);
 	const retrievalMs = performance.now() - retrievalStarted;
 	if (resolution.status !== 'evidence_available')
 		return { outcome: 'no_evidence', deterministic, evidence: [] as KnowledgeEvidence[], retrieval: resolution.retrieval, retrievalMs };
-	return { outcome: 'inference', deterministic, evidence: resolution.retrieval.evidence, retrieval: resolution.retrieval, retrievalMs };
+	const evidence = allowedSourceIds?.length
+		? resolution.retrieval.evidence.filter((entry) => allowedSourceIds.some((id) => entry.id.includes(id)))
+		: resolution.retrieval.evidence;
+	return {
+		outcome: evidence.length ? 'inference' : 'no_evidence',
+		deterministic,
+		evidence,
+		retrieval: resolution.retrieval,
+		retrievalMs,
+	};
 }
 
-async function handleCase(env: Env, caseId: string) {
+function requestFor(item: (typeof comparisonEvaluation.cases)[number], evidence: KnowledgeEvidence[]): BotRequest {
+	return {
+		requestId: `bot-m5-comparison:${item.id}`,
+		transport: 'discord_http',
+		serverId: PILOT_SERVER,
+		channelId: PILOT_CHANNEL,
+		actorKind: 'human',
+		text: item.prompt,
+		locale: item.locale,
+		addressed: true,
+		context: {
+			visibility: 'public_project',
+			serverId: PILOT_SERVER,
+			channelId: PILOT_CHANNEL,
+			conversationId: PILOT_CHANNEL,
+			relationship: 'new_message',
+			references: evidence.map((entry) => toEvidence(entry).citation),
+		},
+		actorKey: 'synthetic-comparison-actor',
+		requestKey: `synthetic-comparison:${item.id}`,
+	};
+}
+
+async function caseContext(item: (typeof comparisonEvaluation.cases)[number], evidence: KnowledgeEvidence[], model: BotModelId) {
+	const envelope = buildInferenceEnvelope(requestFor(item, evidence), evidence.map(toEvidence));
+	if (!envelope) return null;
+	envelope.model = model;
+	const serializedMessages = JSON.stringify(envelope.messages);
+	const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(serializedMessages)));
+	return {
+		envelope,
+		contextHash: [...hash].map((byte) => byte.toString(16).padStart(2, '0')).join(''),
+	};
+}
+
+async function handleCase(env: Env, caseId: string, expectedContextHash?: string) {
 	const startedAt = performance.now();
 	const comparison = env.BOT_PILOT_COMPARISON === 'true';
 	const cases = comparison ? comparisonEvaluation.cases : evaluation.cases;
@@ -104,7 +148,7 @@ async function handleCase(env: Env, caseId: string) {
 	if (!Object.hasOwn(BOT_MODEL_RATES, model) || (comparison && !COMPARISON_CASE_IDS.has(caseId)))
 		return json({ error: 'Invalid fixed comparison selection' }, 400);
 	const runId = comparison ? COMPARISON_RUN_ID : PILOT_RUN_ID;
-	const resolved = await evidenceFor(env, item.prompt, item.locale);
+	const resolved = await evidenceFor(env, item.prompt, item.locale, item.evidenceMode === 'limited' ? item.expectedSourceIds : undefined);
 	if (resolved.outcome !== 'inference')
 		return json({
 			caseId,
@@ -132,6 +176,10 @@ async function handleCase(env: Env, caseId: string) {
 			retrievalMs: resolved.retrievalMs,
 			totalMs: performance.now() - startedAt,
 		});
+	const context = await caseContext(item, resolved.evidence, model);
+	if (!context) return json({ error: 'Context could not fit the BOT input budget' }, 422);
+	if (comparison && (!expectedContextHash || expectedContextHash !== context.contextHash))
+		return json({ error: 'Frozen comparison context changed; no inference was sent' }, 409);
 	if (inFlight) return json({ error: 'Pilot calls must be sequential' }, 429);
 	inFlight = true;
 	try {
@@ -141,7 +189,9 @@ async function handleCase(env: Env, caseId: string) {
 			return json({ error: 'Local pilot ledger key unavailable', stop: true }, 503);
 		const caseIndex = cases.findIndex((candidate) => candidate.id === item.id);
 		const requestId = String(92_000_000_000_000_000n + BigInt(caseIndex));
-		const requestIdentity = comparison ? `${runId}:${model}:${item.id}` : `${PILOT_RUN_ID}:${item.id}`;
+		const requestIdentity = comparison
+			? `${runId}:${model === '@cf/openai/gpt-oss-20b' ? 'gpt-oss-20b' : 'gpt-oss-120b'}:${item.id}`
+			: `${PILOT_RUN_ID}:${item.id}`;
 		const comparisonActorId = model === '@cf/openai/gpt-oss-20b' ? PILOT_ACTOR_M53 : PILOT_ACTOR_M54;
 		const otherComparisonActorId = model === '@cf/openai/gpt-oss-20b' ? PILOT_ACTOR_M54 : PILOT_ACTOR_M53;
 		const currentActorId = comparison ? comparisonActorId : PILOT_ACTOR_M52;
@@ -222,33 +272,7 @@ async function handleCase(env: Env, caseId: string) {
 			await ledger.finishRequest(requestKey, 'rejected');
 			return json({ error: `Inference reservation denied: ${reservation.status}` }, 429);
 		}
-		const botRequest = {
-			requestId,
-			transport: 'discord_http',
-			serverId: PILOT_SERVER,
-			channelId: PILOT_CHANNEL,
-			actorKind: 'human',
-			text: item.prompt,
-			locale: item.locale,
-			addressed: true,
-			context: {
-				visibility: 'public_project',
-				serverId: PILOT_SERVER,
-				channelId: PILOT_CHANNEL,
-				conversationId: PILOT_CHANNEL,
-				relationship: 'new_message',
-				references: resolved.evidence.map((entry) => toEvidence(entry).citation),
-			},
-			actorKey,
-			requestKey,
-		} as BotRequest;
-		const evidence = resolved.evidence.map(toEvidence);
-		const envelope = buildInferenceEnvelope(botRequest, evidence);
-		if (!envelope) {
-			await ledger.finishRequest(requestKey, 'failed');
-			return json({ error: 'Context could not fit the BOT input budget' }, 422);
-		}
-		envelope.model = model;
+		const envelope = context.envelope;
 		let answer;
 		const inferenceStarted = performance.now();
 		try {
@@ -270,6 +294,8 @@ async function handleCase(env: Env, caseId: string) {
 			return json(
 				{
 					caseId,
+					contextHash: context.contextHash,
+					context: envelope.messages,
 					outcome: 'inference_rejected',
 					error: providerError?.failure.code ?? 'provider_error',
 					providerCalls: 1,
@@ -301,6 +327,8 @@ async function handleCase(env: Env, caseId: string) {
 			return json(
 				{
 					caseId,
+					contextHash: context.contextHash,
+					context: envelope.messages,
 					outcome: 'answer_rejected',
 					providerCalls: 1,
 					text: answer.text,
@@ -341,6 +369,8 @@ async function handleCase(env: Env, caseId: string) {
 		return json(
 			{
 				caseId,
+				contextHash: context.contextHash,
+				context: envelope.messages,
 				outcome: 'inference_completed',
 				providerCalls: 1,
 				text: answer.text,
@@ -379,11 +409,36 @@ export default {
 		if (request.method === 'GET' && url.pathname === '/comparison-preflight') {
 			const cases = await Promise.all(
 				comparisonEvaluation.cases.map(async (item) => {
-					const result = await evidenceFor(env, item.prompt, item.locale);
+					const result = await evidenceFor(
+						env,
+						item.prompt,
+						item.locale,
+						item.evidenceMode === 'limited' ? item.expectedSourceIds : undefined,
+					);
+					const context = result.outcome === 'inference' ? await caseContext(item, result.evidence, BOT_BUDGET.modelId) : null;
 					return {
 						caseId: item.id,
 						outcome: result.outcome,
-						evidence: result.evidence.map((entry) => ({ id: entry.id, state: entry.state, revision: entry.source.revision })),
+						evidence: result.evidence.map((entry) => ({
+							id: entry.id,
+							path: entry.source.path,
+							state: entry.state,
+							revision: entry.source.revision,
+							url: entry.source.url,
+							limitations: entry.limitations,
+							information: entry.information,
+						})),
+						contextHash: context?.contextHash ?? null,
+						messages: context?.envelope.messages ?? null,
+						maxOutputTokens: context?.envelope.max_output_tokens ?? null,
+						reasoningEffort: context?.envelope.reasoning_effort ?? null,
+						inputBytes: context
+							? new TextEncoder().encode(context.envelope.messages.map((message) => message.content).join('')).byteLength
+							: 0,
+						inputConservativeTokenUpperBound: context
+							? new TextEncoder().encode(context.envelope.messages.map((message) => message.content).join('')).byteLength + 128
+							: 0,
+						evidenceMode: item.evidenceMode ?? 'full',
 					};
 				}),
 			);
@@ -479,13 +534,19 @@ export default {
 		} catch {
 			return json({ error: 'Malformed request' }, 400);
 		}
-		let body: { caseId?: unknown };
+		let body: { caseId?: unknown; contextHash?: unknown };
 		try {
 			body = JSON.parse(raw);
 		} catch {
 			return json({ error: 'Malformed JSON' }, 400);
 		}
-		if (typeof body.caseId !== 'string' || Object.keys(body).length !== 1) return json({ error: 'Invalid case request' }, 400);
-		return handleCase(env, body.caseId);
+		const comparison = env.BOT_PILOT_COMPARISON === 'true';
+		if (
+			typeof body.caseId !== 'string' ||
+			(comparison ? typeof body.contextHash !== 'string' || !/^[a-f0-9]{64}$/.test(body.contextHash) : body.contextHash !== undefined) ||
+			Object.keys(body).some((key) => !['caseId', 'contextHash'].includes(key))
+		)
+			return json({ error: 'Invalid case request' }, 400);
+		return handleCase(env, body.caseId, body.contextHash as string | undefined);
 	},
 };

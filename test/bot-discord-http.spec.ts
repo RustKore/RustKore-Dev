@@ -1,17 +1,28 @@
 import { applyD1Migrations, env } from 'cloudflare:test';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import botLedgerMigration from '../migrations/0041_bot_request_ledger.sql?raw';
-import botActorIndexMigration from '../migrations/0042_bot_request_actor_day_index.sql?raw';
+const sourceFiles = Object.entries(import.meta.glob<string>('../migrations/*.sql', { eager: true, query: '?raw', import: 'default' }));
 import { awaitWithinDeadline, handleDiscordInteraction, validateAiAnswer } from '../src/bot/discord-http';
 import worker from '../src/index';
 import { retrieveKnowledge } from '../src/bot/knowledge';
 
 const db = (env as { rustkore_db: D1Database }).rustkore_db;
-const splitSql = (sql: string) =>
-	sql
-		.split(';')
-		.map((part) => part.trim())
-		.filter(Boolean);
+function migrationQueries(source: string) {
+	const queries: string[] = [];
+	let pending = '';
+	let inTrigger = false;
+	for (const line of source.split(/\r?\n/)) {
+		if (/^\s*CREATE TRIGGER/i.test(line) && pending.split(/\r?\n/).every((part) => !part.trim() || part.trimStart().startsWith('--')))
+			inTrigger = true;
+		pending += `${line}\n`;
+		if ((inTrigger && /^END;\s*$/.test(line)) || (!inTrigger && /;\s*$/.test(line))) {
+			queries.push(pending.trim().replace(/;\s*$/, ''));
+			pending = '';
+			inTrigger = false;
+		}
+	}
+	if (pending.trim()) queries.push(pending.trim());
+	return queries;
+}
 let privateKey: CryptoKey;
 let publicKeyHex: string;
 const secret = 'synthetic-bot-ledger-hmac-secret-longer-than-32-bytes';
@@ -21,10 +32,8 @@ const channelId = '1578496951165526028';
 let counter = 10_000_000_000_000_000n;
 
 beforeAll(async () => {
-	await applyD1Migrations(db, [
-		{ name: '0041_bot_request_ledger.sql', queries: splitSql(botLedgerMigration) },
-		{ name: '0042_bot_request_actor_day_index.sql', queries: splitSql(botActorIndexMigration) },
-	]);
+	for (const [path, source] of sourceFiles.sort(([a], [b]) => a.localeCompare(b)))
+		await applyD1Migrations(db, [{ name: path.split('/').at(-1)!, queries: migrationQueries(source) }]);
 	const pair = await crypto.subtle.generateKey({ name: 'Ed25519' }, true, ['sign', 'verify']);
 	privateKey = pair.privateKey;
 	publicKeyHex = [...new Uint8Array(await crypto.subtle.exportKey('raw', pair.publicKey))]

@@ -3,7 +3,7 @@ import { deriveLedgerKey, normalizeRequest, type AuthorizedContext } from './con
 import { BotBudgetLedger, type D1DatabaseLike } from './budget';
 import { RequestRateLimiter } from './limits';
 import { queryDeterministic, type BotQueryResult } from './queries';
-import { retrieveAfterDeterministic, type KnowledgeEvidence } from './knowledge';
+import { retrieveAfterDeterministicWithArchitecture, type KnowledgeEvidence } from './knowledge';
 import {
 	buildInferenceEnvelope,
 	inferenceAllowed,
@@ -167,7 +167,12 @@ function messageFor(payload: any, pt: string, en: string) {
 function evidenceCitation(evidence: KnowledgeEvidence) {
 	return {
 		id: evidence.id,
-		kind: evidence.source.type === 'roadmap' ? ('roadmap' as const) : ('repository_file' as const),
+		kind:
+			evidence.source.type === 'roadmap'
+				? ('roadmap' as const)
+				: evidence.source.type === 'architecture'
+					? ('architecture' as const)
+					: ('repository_file' as const),
 		label:
 			`${evidence.source.repository === 'rustkore' ? 'RustKore' : 'RustKore-DEV'}: ${evidence.source.title}${evidence.source.section ? ` — ${evidence.source.section}` : ''}`.slice(
 				0,
@@ -590,7 +595,7 @@ export async function handleDiscordInteraction(request: Request, env: Env, ctx?:
 			await finishRequestWithinDeadline(ledger, normalized.value.requestKey, 'completed', deadline);
 			return privateReply(result.text);
 		}
-		const resolution = retrieveAfterDeterministic(normalized.value.text, result);
+		const resolution = await retrieveAfterDeterministicWithArchitecture(env.rustkore_db as D1Database, normalized.value.text, result);
 		if (resolution.retrieval) {
 			recordBotOperationalMetric({
 				event: 'retrieval_completed',

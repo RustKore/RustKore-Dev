@@ -1,5 +1,32 @@
-import { describe, expect, it, vi } from 'vitest';
+import { applyD1Migrations, env } from 'cloudflare:test';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import worker from '../scripts/bot-pilot-worker.js';
+
+const db = (env as { rustkore_db: D1Database }).rustkore_db;
+const sourceFiles = Object.entries(import.meta.glob<string>('../migrations/*.sql', { eager: true, query: '?raw', import: 'default' }));
+
+function migrationQueries(source: string) {
+	const queries: string[] = [];
+	let pending = '';
+	let inTrigger = false;
+	for (const line of source.split(/\r?\n/)) {
+		if (/^\s*CREATE TRIGGER/i.test(line) && pending.split(/\r?\n/).every((part) => !part.trim() || part.trimStart().startsWith('--')))
+			inTrigger = true;
+		pending += `${line}\n`;
+		if ((inTrigger && /^END;\s*$/.test(line)) || (!inTrigger && /;\s*$/.test(line))) {
+			queries.push(pending.trim().replace(/;\s*$/, ''));
+			pending = '';
+			inTrigger = false;
+		}
+	}
+	if (pending.trim()) queries.push(pending.trim());
+	return queries;
+}
+
+beforeAll(async () => {
+	for (const [path, source] of sourceFiles.sort(([a], [b]) => a.localeCompare(b)))
+		await applyD1Migrations(db, [{ name: path.split('/').at(-1)!, queries: migrationQueries(source) }]);
+});
 
 const unreachableAi = {
 	run: vi.fn(async () => {
@@ -14,7 +41,7 @@ async function postCase(caseId: string, overrides: Record<string, unknown> = {})
 			headers: { 'content-type': 'application/json' },
 			body: JSON.stringify({ caseId }),
 		}),
-		{ AI: unreachableAi, rustkore_db: {} as D1Database, BOT_PILOT_ENABLED: 'true', ...overrides } as never,
+		{ AI: unreachableAi, rustkore_db: db, BOT_PILOT_ENABLED: 'true', ...overrides } as never,
 	);
 }
 
