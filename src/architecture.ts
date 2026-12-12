@@ -179,6 +179,8 @@ export async function architectureApi(request: Request, env: { rustkore_db: D1Da
 	// The separate question index below is a small manual record, not a proposal workflow.
 	if (!deliberationEnabled && (path === "/api/architecture/decisions" || path.startsWith("/api/architecture/decisions/") || path.includes("/comments"))) return response({ error: "Architectural deliberation is disabled" }, 410);
 	if (path === "/api/architecture/questions" && request.method === "GET") {
+		// Open and closed questions are visible only to authenticated sessions; visitors get 401 and no record data.
+		if (!identity) return response({ error: "Authentication required" }, 401);
 		const rows = await db.prepare(`SELECT d.id,d.title,d.problem AS description,d.question_state AS state,d.discord_topic_url AS discordTopicUrl,d.conclusion,d.revision,d.updated_at AS updatedAt,
 			(SELECT json_group_array(json_object('id',e.id,'name',e.name)) FROM architecture_decision_elements de JOIN architecture_elements e ON e.id=de.element_id WHERE de.decision_id=d.id AND e.archived_at IS NULL) AS componentsJson,
 			(SELECT json_group_array(json_object('id',t.id,'title',t.title)) FROM architecture_work_links w JOIN tasks t ON t.id=w.task_id WHERE w.decision_id=d.id) AS tasksJson
@@ -261,7 +263,7 @@ export async function architectureApi(request: Request, env: { rustkore_db: D1Da
 		const [elements, relationships, links, evidence] = await Promise.all([
 			db.prepare(`SELECT * FROM architecture_elements WHERE archived_at IS NULL ORDER BY parent_id,display_order,name,id`).all<any>(),
 			db.prepare(`SELECT * FROM architecture_relationships WHERE archived_at IS NULL ORDER BY kind,id`).all<any>(),
-			db.prepare(`SELECT w.*,t.title AS task_title,f.title AS feature_title FROM architecture_work_links w LEFT JOIN architecture_decisions d ON d.id=w.decision_id LEFT JOIN tasks t ON t.id=w.task_id LEFT JOIN roadmap_features f ON f.id=w.feature_id WHERE w.decision_id IS NULL OR d.visibility='public' OR d.author_id=? OR ?=1 ORDER BY w.created_at DESC LIMIT 500`).bind(identity?.collaboratorId ?? "", canReview ? 1 : 0).all<any>(),
+			db.prepare(`SELECT w.*,t.title AS task_title,f.title AS feature_title FROM architecture_work_links w LEFT JOIN architecture_decisions d ON d.id=w.decision_id LEFT JOIN tasks t ON t.id=w.task_id LEFT JOIN roadmap_features f ON f.id=w.feature_id WHERE w.decision_id IS NULL OR (d.question_state IS NULL AND (d.visibility='public' OR d.author_id=? OR ?=1)) OR (d.question_state IS NOT NULL AND ?=1) ORDER BY w.created_at DESC LIMIT 500`).bind(identity?.collaboratorId ?? "", canReview ? 1 : 0, identity ? 1 : 0).all<any>(),
 			db.prepare(`SELECT id,element_id AS elementId,task_id AS taskId,label,url,description,created_at AS createdAt FROM architecture_evidence ORDER BY created_at DESC LIMIT 500`).all<any>(),
 		]);
 		return response({
