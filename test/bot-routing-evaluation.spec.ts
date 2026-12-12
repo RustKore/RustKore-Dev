@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { retrieveKnowledge } from '../src/bot/knowledge.js';
 import { recognizeBotIntent } from '../src/bot/queries.js';
 import evaluation from '../docs/bot-ai-routing-evaluation.json';
+import comparison from '../docs/bot-ai-model-comparison.json';
 
 type EvaluationCase = {
 	id: string;
@@ -37,5 +38,18 @@ describe('BOT-M5.2 routing and retrieval evaluation without inference', () => {
 	it('records evaluation coverage and never includes model or network fixtures', () => {
 		expect(cases.length).toBeGreaterThanOrEqual(15);
 		expect(JSON.stringify(cases)).not.toMatch(/token|secret value|api key/i);
+	});
+});
+
+describe('BOT-M5 model comparison evidence preflight without inference', () => {
+	it.each(comparison.cases)('$id has its predeclared evidence', (item) => {
+		const result = retrieveKnowledge(item.prompt);
+		expect(result.status, item.id).toBe('found');
+		for (const sourceId of item.expectedSourceIds) {
+			expect(
+				result.evidence.some((evidence) => evidence.id.includes(sourceId)),
+				`${item.id}: ${sourceId}`,
+			).toBe(true);
+		}
 	});
 });

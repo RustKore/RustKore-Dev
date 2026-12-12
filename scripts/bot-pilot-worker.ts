@@ -1,23 +1,32 @@
 import { BotBudgetLedger, type D1DatabaseLike } from '../src/bot/budget.js';
-import { maximumInferenceNeurons, BOT_BUDGET } from '../src/bot/config.js';
+import { maximumInferenceNeurons, BOT_BUDGET, BOT_MODEL_RATES, type BotModelId } from '../src/bot/config.js';
 import { retrieveAfterDeterministic, type KnowledgeEvidence } from '../src/bot/knowledge.js';
 import { buildInferenceEnvelope, usageNeurons, type BotRequest, type PublicEvidence } from '../src/bot/inference.js';
 import { queryDeterministic } from '../src/bot/queries.js';
 import { WorkersAiProvider, WorkersAiProviderError } from '../src/bot/workers-ai.js';
 import { deriveLedgerKey } from '../src/bot/contracts.js';
 import evaluation from '../docs/bot-ai-evaluation.json';
+import comparisonEvaluation from '../docs/bot-ai-model-comparison.json';
 
 const PILOT_MAX_CALLS = 20;
 const PILOT_MAX_NEURONS = 1_900;
 const PILOT_RUN_ID = 'bot-m52-20261212-run2';
 const PILOT_ACTOR_M51 = '91000000000000001';
 const PILOT_ACTOR_M52 = '91000000000000002';
+const PILOT_ACTOR_M53 = '91000000000000003';
+const PILOT_ACTOR_M54 = '91000000000000004';
+const COMPARISON_RUN_ID = 'bot-m5-model-comparison-20261212';
+const COMPARISON_MAX_CALLS = 12;
+const COMPARISON_MAX_NEURONS = 1_662;
+const COMPARISON_CASE_IDS = new Set(comparisonEvaluation.cases.map((item) => item.id));
 const PILOT_SERVER = '1578496950393639105';
 const PILOT_CHANNEL = '1578557443049521184';
 type Env = {
 	AI: { run(model: string, input: unknown, options?: { signal?: AbortSignal }): Promise<unknown> };
 	rustkore_db: D1Database;
 	BOT_PILOT_ENABLED?: string;
+	BOT_PILOT_MODEL?: string;
+	BOT_PILOT_COMPARISON?: string;
 	BOT_LEDGER_HMAC_SECRET?: string;
 };
 let inFlight = false;
@@ -87,8 +96,14 @@ async function evidenceFor(env: Env, prompt: string, locale: string) {
 
 async function handleCase(env: Env, caseId: string) {
 	const startedAt = performance.now();
-	const item = evaluation.cases.find((candidate) => candidate.id === caseId);
+	const comparison = env.BOT_PILOT_COMPARISON === 'true';
+	const cases = comparison ? comparisonEvaluation.cases : evaluation.cases;
+	const item = cases.find((candidate) => candidate.id === caseId);
 	if (!item) return json({ error: 'Unknown evaluation case' }, 404);
+	const model = (env.BOT_PILOT_MODEL ?? BOT_BUDGET.modelId) as BotModelId;
+	if (!Object.hasOwn(BOT_MODEL_RATES, model) || (comparison && !COMPARISON_CASE_IDS.has(caseId)))
+		return json({ error: 'Invalid fixed comparison selection' }, 400);
+	const runId = comparison ? COMPARISON_RUN_ID : PILOT_RUN_ID;
 	const resolved = await evidenceFor(env, item.prompt, item.locale);
 	if (resolved.outcome !== 'inference')
 		return json({
@@ -124,13 +139,20 @@ async function handleCase(env: Env, caseId: string) {
 		const ledger = new BotBudgetLedger(db);
 		if (!env.BOT_LEDGER_HMAC_SECRET || env.BOT_LEDGER_HMAC_SECRET.length < 32)
 			return json({ error: 'Local pilot ledger key unavailable', stop: true }, 503);
-		const caseIndex = evaluation.cases.findIndex((candidate) => candidate.id === item.id);
+		const caseIndex = cases.findIndex((candidate) => candidate.id === item.id);
 		const requestId = String(92_000_000_000_000_000n + BigInt(caseIndex));
-		const requestIdentity = `${PILOT_RUN_ID}:${item.id}`;
+		const requestIdentity = comparison ? `${runId}:${model}:${item.id}` : `${PILOT_RUN_ID}:${item.id}`;
+		const comparisonActorId = model === '@cf/openai/gpt-oss-20b' ? PILOT_ACTOR_M53 : PILOT_ACTOR_M54;
+		const otherComparisonActorId = model === '@cf/openai/gpt-oss-20b' ? PILOT_ACTOR_M54 : PILOT_ACTOR_M53;
+		const currentActorId = comparison ? comparisonActorId : PILOT_ACTOR_M52;
 		const [requestKey, actorKey, priorPilotActorKey] = await Promise.all([
 			deriveLedgerKey(env.BOT_LEDGER_HMAC_SECRET, 'request', requestIdentity),
-			deriveLedgerKey(env.BOT_LEDGER_HMAC_SECRET, 'actor', PILOT_ACTOR_M52),
+			deriveLedgerKey(env.BOT_LEDGER_HMAC_SECRET, 'actor', currentActorId),
 			deriveLedgerKey(env.BOT_LEDGER_HMAC_SECRET, 'actor', PILOT_ACTOR_M51),
+		]);
+		const [comparisonOtherKey, legacyActorKey] = await Promise.all([
+			deriveLedgerKey(env.BOT_LEDGER_HMAC_SECRET, 'actor', otherComparisonActorId),
+			deriveLedgerKey(env.BOT_LEDGER_HMAC_SECRET, 'actor', PILOT_ACTOR_M52),
 		]);
 		const existing = await db
 			.prepare('SELECT 1 AS found FROM bot_request_ledger WHERE request_key=? AND attempt_no=0')
@@ -142,32 +164,60 @@ async function handleCase(env: Env, caseId: string) {
 			.prepare(
 				`SELECT COUNT(*) AS calls,COALESCE(SUM(CASE WHEN status IN ('reserved','uncertain') THEN estimated_neurons ELSE COALESCE(actual_neurons,0) END),0) AS neurons,
 				MAX(CASE WHEN status='provider_limited' THEN 1 ELSE 0 END) AS providerLimited
-				FROM bot_request_ledger WHERE actor_key IN (?,?) AND record_kind='inference'`,
+				FROM bot_request_ledger WHERE actor_key IN (?,?,?,?) AND record_kind='inference'`,
 			)
-			.bind(actorKey, priorPilotActorKey)
+			.bind(actorKey, priorPilotActorKey, legacyActorKey, comparisonOtherKey)
 			.first<{ calls: number; neurons: number; providerLimited: number }>();
 		const calls = Number(current?.calls ?? 0);
 		const committedNeurons = Number(current?.neurons ?? 0);
-		const estimate = maximumInferenceNeurons();
+		const estimate = maximumInferenceNeurons(BOT_BUDGET.maxInputTokens, BOT_BUDGET.maxOutputTokens, model);
+		const comparisonUsage = comparison
+			? await db
+					.prepare(
+						`SELECT COUNT(*) AS calls,COALESCE(SUM(CASE WHEN status IN ('reserved','uncertain') THEN estimated_neurons ELSE COALESCE(actual_neurons,0) END),0) AS neurons
+						FROM bot_request_ledger WHERE actor_key IN (?,?) AND record_kind='inference'`,
+					)
+					.bind(await deriveLedgerKey(env.BOT_LEDGER_HMAC_SECRET, 'actor', PILOT_ACTOR_M53), comparisonOtherKey)
+					.first<{ calls: number; neurons: number }>()
+			: null;
+		const selectedModelActor = comparison
+			? await db
+					.prepare(`SELECT COUNT(*) AS calls FROM bot_request_ledger WHERE actor_key=? AND record_kind='inference'`)
+					.bind(actorKey)
+					.first<{ calls: number }>()
+			: null;
 		if (calls >= PILOT_MAX_CALLS || committedNeurons + estimate > PILOT_MAX_NEURONS || Number(current?.providerLimited ?? 0) > 0)
 			return json({ error: 'Pilot call or reserved-neuron ceiling reached; stop without retry' }, 429);
+		if (
+			comparison &&
+			(Number(comparisonUsage?.calls ?? 0) >= COMPARISON_MAX_CALLS ||
+				Number(comparisonUsage?.neurons ?? 0) + estimate > COMPARISON_MAX_NEURONS ||
+				Number(selectedModelActor?.calls ?? 0) >= 6)
+		)
+			return json({ error: 'Comparative evaluation ceiling reached; stop without retry' }, 429);
 		// Keep this disposable pilot's HMAC-scoped receipts alive while active,
 		// so normal ledger cleanup cannot reset its cumulative hard cap.
 		const retainUntil = Math.floor(Date.now() / 1_000) + BOT_BUDGET.ledgerRetentionDays * 86_400;
 		await db
-			.prepare('UPDATE bot_request_ledger SET expires_at=MAX(expires_at,?) WHERE actor_key IN (?,?)')
-			.bind(retainUntil, actorKey, priorPilotActorKey)
+			.prepare('UPDATE bot_request_ledger SET expires_at=MAX(expires_at,?) WHERE actor_key IN (?,?,?,?)')
+			.bind(retainUntil, actorKey, priorPilotActorKey, legacyActorKey, comparisonOtherKey)
 			.run();
 		const admitted = await ledger.beginInteractionRequest(requestKey, actorKey, {
 			dailyRequests: PILOT_MAX_CALLS,
 			dailyRequestsPerActor: PILOT_MAX_CALLS,
 		});
 		if (admitted !== 'created') return json({ error: 'Pilot receipt was rejected' }, 409);
-		const reservation = await ledger.reserveInference(requestKey, actorKey, 1, {
-			maxAttempts: PILOT_MAX_CALLS,
-			maxNeurons: PILOT_MAX_NEURONS,
-			additionalActorKeys: [priorPilotActorKey],
-		});
+		const reservation = await ledger.reserveInference(
+			requestKey,
+			actorKey,
+			1,
+			{
+				maxAttempts: PILOT_MAX_CALLS,
+				maxNeurons: PILOT_MAX_NEURONS,
+				additionalActorKeys: [priorPilotActorKey, legacyActorKey, comparisonOtherKey],
+			},
+			model,
+		);
 		if (reservation.status !== 'reserved') {
 			await ledger.finishRequest(requestKey, 'rejected');
 			return json({ error: `Inference reservation denied: ${reservation.status}` }, 429);
@@ -198,6 +248,7 @@ async function handleCase(env: Env, caseId: string) {
 			await ledger.finishRequest(requestKey, 'failed');
 			return json({ error: 'Context could not fit the BOT input budget' }, 422);
 		}
+		envelope.model = model;
 		let answer;
 		const inferenceStarted = performance.now();
 		try {
@@ -209,9 +260,9 @@ async function handleCase(env: Env, caseId: string) {
 			let actualNeurons: number | null = null;
 			let budgetSettlement: 'settled' | 'over_budget' | 'uncertain' = 'uncertain';
 			if (usage) {
-				const settlement = await ledger.settle(requestKey, 1, usage).catch(() => 'uncertain' as const);
+				const settlement = await ledger.settle(requestKey, 1, usage, model).catch(() => 'uncertain' as const);
 				budgetSettlement = settlement === 'settled' ? 'settled' : settlement === 'over_budget' ? 'over_budget' : 'uncertain';
-				if (budgetSettlement === 'settled' || budgetSettlement === 'over_budget') actualNeurons = usageNeurons(usage);
+				if (budgetSettlement === 'settled' || budgetSettlement === 'over_budget') actualNeurons = usageNeurons(usage, model);
 			}
 			if (providerError?.failure.code === '3036') await ledger.markProviderLimited(requestKey, 1);
 			else if (budgetSettlement === 'uncertain') await ledger.markUncertain(requestKey, 1, 'provider_uncertain').catch(() => {});
@@ -234,15 +285,18 @@ async function handleCase(env: Env, caseId: string) {
 					uncertain: budgetSettlement === 'uncertain' && providerError?.failure.code !== '3036',
 					inferenceMs: performance.now() - inferenceStarted,
 					totalMs: performance.now() - startedAt,
-					stop: true,
+					stop:
+						budgetSettlement !== 'settled' ||
+						providerError?.failure.code === '3036' ||
+						providerError?.failure.code !== 'invalid_model_answer',
 				},
 				503,
 			);
 		}
-		const actualNeurons = usageNeurons(answer.usage);
-		const settled = await ledger.settle(requestKey, 1, answer.usage);
+		const actualNeurons = usageNeurons(answer.usage, model);
+		const settled = await ledger.settle(requestKey, 1, answer.usage, model);
 		if (settled !== 'settled' || !validateAnswer(answer, allowedCitations(resolved.evidence))) {
-			await ledger.markUncertain(requestKey, 1, 'usage_unavailable').catch(() => {});
+			if (settled !== 'settled') await ledger.markUncertain(requestKey, 1, 'usage_unavailable').catch(() => {});
 			await ledger.finishRequest(requestKey, 'failed').catch(() => {});
 			return json(
 				{
@@ -258,22 +312,22 @@ async function handleCase(env: Env, caseId: string) {
 					validation: { status: 'rejected', reason: settled !== 'settled' ? 'budget_settlement_failed' : 'invalid_answer_or_citation' },
 					inferenceMs: performance.now() - inferenceStarted,
 					totalMs: performance.now() - startedAt,
-					stop: true,
+					stop: settled !== 'settled',
 				},
 				502,
 			);
 		}
 		const postflight = await ledger.snapshot(day);
 		const actorPostflight = await db
-			.prepare("SELECT COUNT(*) AS calls FROM bot_request_ledger WHERE actor_key IN (?,?) AND record_kind='inference'")
-			.bind(actorKey, priorPilotActorKey)
+			.prepare("SELECT COUNT(*) AS calls FROM bot_request_ledger WHERE actor_key IN (?,?,?,?) AND record_kind='inference'")
+			.bind(actorKey, priorPilotActorKey, legacyActorKey, comparisonOtherKey)
 			.first<{ calls: number }>();
 		const pilotPostflight = await db
 			.prepare(
 				`SELECT COALESCE(SUM(CASE WHEN status IN ('reserved','uncertain') THEN estimated_neurons ELSE actual_neurons END),0) AS neurons
-				FROM bot_request_ledger WHERE actor_key IN (?,?) AND record_kind='inference' AND status IN ('reserved','uncertain','settled','settled_over_budget')`,
+				FROM bot_request_ledger WHERE actor_key IN (?,?,?,?) AND record_kind='inference' AND status IN ('reserved','uncertain','settled','settled_over_budget')`,
 			)
-			.bind(actorKey, priorPilotActorKey)
+			.bind(actorKey, priorPilotActorKey, legacyActorKey, comparisonOtherKey)
 			.first<{ neurons: number }>();
 		if (
 			!actualNeurons ||
@@ -320,7 +374,21 @@ export default {
 		const url = new URL(request.url);
 		if (!['localhost', '127.0.0.1'].includes(url.hostname)) return json({ error: 'Pilot endpoint is loopback-only' }, 403);
 		if (env.BOT_PILOT_ENABLED !== 'true') return json({ error: 'Pilot disabled' }, 503);
-		if (request.method === 'GET' && url.pathname === '/health') return json({ status: 'ok', model: BOT_BUDGET.modelId });
+		if (request.method === 'GET' && url.pathname === '/health')
+			return json({ status: 'ok', model: env.BOT_PILOT_MODEL ?? BOT_BUDGET.modelId });
+		if (request.method === 'GET' && url.pathname === '/comparison-preflight') {
+			const cases = await Promise.all(
+				comparisonEvaluation.cases.map(async (item) => {
+					const result = await evidenceFor(env, item.prompt, item.locale);
+					return {
+						caseId: item.id,
+						outcome: result.outcome,
+						evidence: result.evidence.map((entry) => ({ id: entry.id, state: entry.state, revision: entry.source.revision })),
+					};
+				}),
+			);
+			return json({ cases });
+		}
 		if (request.method === 'GET' && url.pathname === '/pilot-status') {
 			if (!env.BOT_LEDGER_HMAC_SECRET || env.BOT_LEDGER_HMAC_SECRET.length < 32)
 				return json({ error: 'Local pilot ledger key unavailable' }, 503);
@@ -341,21 +409,40 @@ export default {
 					.first<{ dayUtc: string; status: string }>(),
 			]);
 			const today = new Date().toISOString().slice(0, 10);
-			const [actorKey, priorPilotActorKey] = await Promise.all([
+			const [actorKey, priorPilotActorKey, comparison20Key, comparison120Key] = await Promise.all([
 				deriveLedgerKey(env.BOT_LEDGER_HMAC_SECRET, 'actor', PILOT_ACTOR_M52),
 				deriveLedgerKey(env.BOT_LEDGER_HMAC_SECRET, 'actor', PILOT_ACTOR_M51),
+				deriveLedgerKey(env.BOT_LEDGER_HMAC_SECRET, 'actor', PILOT_ACTOR_M53),
+				deriveLedgerKey(env.BOT_LEDGER_HMAC_SECRET, 'actor', PILOT_ACTOR_M54),
 			]);
 			const pilotUsage = await env.rustkore_db
 				.prepare(
 					`SELECT COUNT(*) AS calls,COALESCE(SUM(CASE WHEN status IN ('reserved','uncertain') THEN estimated_neurons ELSE COALESCE(actual_neurons,0) END),0) AS neurons
-					FROM bot_request_ledger WHERE actor_key IN (?,?) AND record_kind='inference'`,
+					FROM bot_request_ledger WHERE actor_key IN (?,?,?,?) AND record_kind='inference'`,
 				)
-				.bind(actorKey, priorPilotActorKey)
+				.bind(actorKey, priorPilotActorKey, comparison20Key, comparison120Key)
 				.first<{ calls: number; neurons: number }>();
+			const [comparison20, comparison120] = await Promise.all(
+				[comparison20Key, comparison120Key].map((key) =>
+					env.rustkore_db
+						.prepare(
+							`SELECT COUNT(*) AS calls,COALESCE(SUM(CASE WHEN status IN ('reserved','uncertain') THEN estimated_neurons ELSE COALESCE(actual_neurons,0) END),0) AS neurons
+						FROM bot_request_ledger WHERE actor_key=? AND record_kind='inference'`,
+						)
+						.bind(key)
+						.first<{ calls: number; neurons: number }>(),
+				),
+			);
 			return json({
 				exists: !!requestReceipt || !!inferenceReceipt,
 				pilotCalls: Number(pilotUsage?.calls ?? 0),
 				pilotReservedOrUsedNeurons: Number(pilotUsage?.neurons ?? 0),
+				comparison: {
+					calls: Number(comparison20?.calls ?? 0) + Number(comparison120?.calls ?? 0),
+					reservedOrUsedNeurons: Number(comparison20?.neurons ?? 0) + Number(comparison120?.neurons ?? 0),
+					gptOss20bCalls: Number(comparison20?.calls ?? 0),
+					gptOss120bCalls: Number(comparison120?.calls ?? 0),
+				},
 				smokeCompleted:
 					requestReceipt?.status === 'completed' &&
 					inferenceReceipt?.status === 'settled' &&

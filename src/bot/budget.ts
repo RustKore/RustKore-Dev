@@ -1,4 +1,4 @@
-import { BOT_ADMISSION, BOT_BUDGET, maximumInferenceNeurons, type BotAdmissionLimits } from './config';
+import { BOT_ADMISSION, BOT_BUDGET, maximumInferenceNeurons, type BotAdmissionLimits, type BotModelId } from './config';
 import type { ProviderUsage } from './inference';
 
 export type D1DatabaseLike = Pick<D1Database, 'prepare' | 'batch'>;
@@ -115,6 +115,7 @@ export class BotBudgetLedger {
 		actorKey: string,
 		attempt: number,
 		cumulativeCaps?: CumulativeInferenceCaps,
+		model: BotModelId = BOT_BUDGET.modelId,
 	): Promise<ReservationResult> {
 		if (!Number.isSafeInteger(attempt) || attempt < 1 || attempt > BOT_BUDGET.maxInferencesPerRequest) return { status: 'attempt_limit' };
 		if (
@@ -123,7 +124,7 @@ export class BotBudgetLedger {
 				cumulativeCaps.maxAttempts < 1 ||
 				!Number.isSafeInteger(cumulativeCaps.maxNeurons) ||
 				cumulativeCaps.maxNeurons < 1 ||
-				(cumulativeCaps.additionalActorKeys?.length ?? 0) > 2 ||
+				(cumulativeCaps.additionalActorKeys?.length ?? 0) > 3 ||
 				(cumulativeCaps.additionalActorKeys ?? []).some((key) => typeof key !== 'string' || key.length < 1))
 		)
 			return { status: 'attempt_limit' };
@@ -131,7 +132,7 @@ export class BotBudgetLedger {
 		const cumulativeActorPlaceholders = cumulativeActorKeys.map(() => '?').join(',');
 		const now = Math.floor(this.clock().getTime() / 1_000),
 			day = utcDay(new Date(now * 1_000)),
-			estimate = maximumInferenceNeurons(),
+			estimate = maximumInferenceNeurons(BOT_BUDGET.maxInputTokens, BOT_BUDGET.maxOutputTokens, model),
 			maxCumulativeAttempts = cumulativeCaps?.maxAttempts ?? 0,
 			maxCumulativeNeurons = cumulativeCaps?.maxNeurons ?? 0;
 		try {
@@ -183,17 +184,23 @@ export class BotBudgetLedger {
 				)
 				.run();
 			if ((result.meta.changes ?? 0) === 1) return { status: 'reserved', estimate };
-			return this.explainReservationDenial(requestKey, actorKey, attempt, day);
+			return this.explainReservationDenial(requestKey, actorKey, attempt, day, model);
 		} catch {
 			try {
-				return await this.explainReservationDenial(requestKey, actorKey, attempt, day);
+				return await this.explainReservationDenial(requestKey, actorKey, attempt, day, model);
 			} catch {
 				return { status: 'storage_error' };
 			}
 		}
 	}
 
-	private async explainReservationDenial(requestKey: string, actorKey: string, attempt: number, day: string): Promise<ReservationResult> {
+	private async explainReservationDenial(
+		requestKey: string,
+		actorKey: string,
+		attempt: number,
+		day: string,
+		model: BotModelId,
+	): Promise<ReservationResult> {
 		const [provider, existing, active, snapshot, request] = await Promise.all([
 			this.db
 				.prepare("SELECT 1 AS found FROM bot_request_ledger WHERE day_utc=? AND status='provider_limited' LIMIT 1")
@@ -220,7 +227,12 @@ export class BotBudgetLedger {
 			return existing.status === 'reserved' || existing.status === 'uncertain' ? { status: 'active_user' } : { status: 'attempt_limit' };
 		if (active) return { status: 'active_user' };
 		if (!request || request.actor_key !== actorKey || request.status !== 'processing') return { status: 'request_not_active' };
-		if (snapshot.usedNeurons + snapshot.reservedNeurons + maximumInferenceNeurons() > BOT_BUDGET.internalDailyNeurons)
+		if (
+			snapshot.usedNeurons +
+				snapshot.reservedNeurons +
+				maximumInferenceNeurons(BOT_BUDGET.maxInputTokens, BOT_BUDGET.maxOutputTokens, model) >
+			BOT_BUDGET.internalDailyNeurons
+		)
 			return { status: 'budget_exhausted', used: snapshot.usedNeurons + snapshot.reservedNeurons };
 		return { status: 'attempt_limit' };
 	}
@@ -229,6 +241,7 @@ export class BotBudgetLedger {
 		requestKey: string,
 		attempt: number,
 		usage: ProviderUsage,
+		model: BotModelId = BOT_BUDGET.modelId,
 	): Promise<'settled' | 'over_budget' | 'uncertain' | 'not_reserved'> {
 		if (
 			!Number.isSafeInteger(usage.inputTokens) ||
@@ -241,7 +254,7 @@ export class BotBudgetLedger {
 			await this.markUncertain(requestKey, attempt, 'usage_unavailable');
 			return 'uncertain';
 		}
-		const actual = maximumInferenceNeurons(usage.inputTokens, usage.outputTokens);
+		const actual = maximumInferenceNeurons(usage.inputTokens, usage.outputTokens, model);
 		const now = Math.floor(this.clock().getTime() / 1_000);
 		const updated = await this.db
 			.prepare(
@@ -263,7 +276,10 @@ export class BotBudgetLedger {
 			.first<{ dayUtc: string }>();
 		if (!day) return 'uncertain';
 		const snapshot = await this.snapshot(day.dayUtc);
-		if (actual > maximumInferenceNeurons() || snapshot.usedNeurons + snapshot.reservedNeurons > BOT_BUDGET.internalDailyNeurons) {
+		if (
+			actual > maximumInferenceNeurons(BOT_BUDGET.maxInputTokens, BOT_BUDGET.maxOutputTokens, model) ||
+			snapshot.usedNeurons + snapshot.reservedNeurons > BOT_BUDGET.internalDailyNeurons
+		) {
 			await this.db
 				.prepare(
 					"UPDATE bot_request_ledger SET status='settled_over_budget',error_code='usage_unavailable',updated_at=? WHERE request_key=? AND attempt_no=? AND status='settled'",

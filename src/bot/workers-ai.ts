@@ -1,4 +1,4 @@
-import { BOT_BUDGET } from './config';
+import { BOT_BUDGET, BOT_MODEL_RATES } from './config';
 import type { InferenceEnvelope, InferenceProvider, ProviderAnswer, ProviderFailure } from './inference';
 
 export const INFERENCE_TIMEOUT_MS = 20_000;
@@ -35,11 +35,11 @@ export class WorkersAiProvider implements InferenceProvider {
 	) {}
 
 	async infer(input: InferenceEnvelope): Promise<ProviderAnswer> {
-		if (input.model !== BOT_BUDGET.modelId) throw new WorkersAiProviderError({ code: 'model_mismatch', kind: 'not_started' });
+		if (!Object.hasOwn(BOT_MODEL_RATES, input.model)) throw new WorkersAiProviderError({ code: 'model_mismatch', kind: 'not_started' });
 		let raw: unknown;
 		try {
 			raw = await this.binding.run(
-				BOT_BUDGET.modelId,
+				input.model,
 				{
 					input: input.messages,
 					max_output_tokens: input.max_output_tokens,

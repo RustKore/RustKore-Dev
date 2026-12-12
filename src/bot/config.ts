@@ -12,6 +12,12 @@ export const BOT_BUDGET = Object.freeze({
 	outputNeuronsPerMillionTokens: 27_273,
 });
 
+export const BOT_MODEL_RATES = Object.freeze({
+	'@cf/openai/gpt-oss-20b': { input: 18_182, output: 27_273 },
+	'@cf/openai/gpt-oss-120b': { input: 31_818, output: 68_182 },
+});
+export type BotModelId = keyof typeof BOT_MODEL_RATES;
+
 export const BOT_ADMISSION = Object.freeze({
 	defaultDailyRequests: 250,
 	maxDailyRequests: 500,
@@ -53,7 +59,11 @@ export function readBotKillSwitches(env: { BOT_ENABLED?: string; BOT_AI_ENABLED?
 	};
 }
 
-export function maximumInferenceNeurons(input: number = BOT_BUDGET.maxInputTokens, output: number = BOT_BUDGET.maxOutputTokens): number {
+export function maximumInferenceNeurons(
+	input: number = BOT_BUDGET.maxInputTokens,
+	output: number = BOT_BUDGET.maxOutputTokens,
+	model: BotModelId = BOT_BUDGET.modelId,
+): number {
 	if (
 		!Number.isSafeInteger(input) ||
 		input < 0 ||
@@ -64,8 +74,6 @@ export function maximumInferenceNeurons(input: number = BOT_BUDGET.maxInputToken
 	) {
 		throw new RangeError('Inference token limits are outside the BOT-M1 contract');
 	}
-	return (
-		Math.ceil((input * BOT_BUDGET.inputNeuronsPerMillionTokens) / 1_000_000) +
-		Math.ceil((output * BOT_BUDGET.outputNeuronsPerMillionTokens) / 1_000_000)
-	);
+	const rates = BOT_MODEL_RATES[model];
+	return Math.ceil((input * rates.input + output * rates.output) / 1_000_000);
 }

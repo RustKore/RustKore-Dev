@@ -5,11 +5,15 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomBytes } from 'node:crypto';
 import evaluation from '../docs/bot-ai-evaluation.json' with { type: 'json' };
+import comparison from '../docs/bot-ai-model-comparison.json' with { type: 'json' };
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const MAX_CALLS = 20;
 const MAX_NEURONS = 1_900;
 const MAX_EVALUATION_CASES = 30;
+const COMPARISON_CALLS_PER_MODEL = 6;
+const COMPARISON_MAX_NEURONS = 1_662;
+const MODEL_RESERVATIONS = { '@cf/openai/gpt-oss-20b': 95, '@cf/openai/gpt-oss-120b': 182 };
 const PORT = Number(process.env.BOT_PILOT_PORT ?? '8788');
 const BASE = `http://127.0.0.1:${PORT}`;
 const pilotDir = resolve(root, '.bot-pilot');
@@ -17,6 +21,7 @@ const keyPath = resolve(pilotDir, 'ledger-key');
 const envPath = resolve(pilotDir, 'pilot.env');
 const configPath = resolve(root, 'wrangler.bot-pilot.jsonc');
 const mode = process.argv[2];
+const selectedModel = process.argv[3];
 let pilotSecret;
 
 function requireGate(name, expected) {
@@ -48,6 +53,10 @@ function spawnServer() {
 			'.wrangler/bot-pilot',
 			'--var',
 			'BOT_PILOT_ENABLED:true',
+			'--var',
+			`BOT_PILOT_MODEL:${selectedModel ?? '@cf/openai/gpt-oss-20b'}`,
+			'--var',
+			`BOT_PILOT_COMPARISON:${mode === '--comparison' ? 'true' : 'false'}`,
 			'--env-file',
 			envPath,
 		],
@@ -60,7 +69,7 @@ async function save(records, totals) {
 	const resultsPath = resolve(pilotDir, `results-${mode}-${new Date().toISOString().replaceAll(':', '-')}-${records.length}.json`);
 	await writeFile(
 		resultsPath,
-		`${JSON.stringify({ model: '@cf/openai/gpt-oss-20b', phase: mode, prerequisites: { accountPlan: 'FREE', aggregateAiNeuronUsage: process.env.BOT_PILOT_AI_USAGE_REVIEWED, noChargePathVerified: true }, limits: { maxCalls: MAX_CALLS, maxReservedNeurons: MAX_NEURONS }, totals, records }, null, 2)}\n`,
+		`${JSON.stringify({ model: selectedModel ?? '@cf/openai/gpt-oss-20b', phase: mode, prerequisites: { accountPlan: 'FREE', aggregateAiNeuronUsage: process.env.BOT_PILOT_AI_USAGE_REVIEWED, noChargePathVerified: true }, limits: mode === '--comparison' ? { maxCallsPerModel: COMPARISON_CALLS_PER_MODEL, maxReservedNeuronsPerModel: COMPARISON_CALLS_PER_MODEL * MODEL_RESERVATIONS[selectedModel], maxCallsTotal: MAX_CALLS, maxReservedNeuronsTotal: MAX_NEURONS } : { maxCalls: MAX_CALLS, maxReservedNeurons: MAX_NEURONS }, totals, records }, null, 2)}\n`,
 		{
 			mode: 0o600,
 		},
@@ -68,7 +77,10 @@ async function save(records, totals) {
 	return resultsPath;
 }
 
-if (mode !== '--smoke' && mode !== '--evaluation') throw new Error('Choose exactly one phase: --smoke or --evaluation.');
+if (!['--smoke', '--evaluation', '--comparison'].includes(mode)) throw new Error('Choose --smoke, --evaluation, or --comparison.');
+if (mode === '--comparison' && !Object.hasOwn(MODEL_RESERVATIONS, selectedModel))
+	throw new Error('Comparison requires exactly one supported model ID as the second argument.');
+if (mode !== '--comparison' && selectedModel !== undefined) throw new Error('A model may be selected only for --comparison.');
 
 for (const [name, value] of [
 	['BOT_PILOT_AUTHORIZED', 'YES'],
@@ -104,6 +116,18 @@ if (
 	evaluation.limits.maxReservedNeurons !== MAX_NEURONS
 )
 	throw new Error('Evaluation set exceeds the code-enforced pilot ceilings.');
+if (mode === '--comparison') {
+	const usage = Number(usageReview);
+	if (
+		comparison.cases.length !== COMPARISON_CALLS_PER_MODEL ||
+		comparison.limits.maxCallsTotal !== 12 ||
+		comparison.limits.maxReservedNeurons !== COMPARISON_MAX_NEURONS ||
+		!Number.isFinite(usage) ||
+		usage < 0 ||
+		usage >= 10_000
+	)
+		throw new Error('Comparison manifest or reviewed aggregate does not satisfy the fixed safe ceilings.');
+}
 
 await mkdir(pilotDir, { recursive: true });
 if (mode === '--smoke') {
@@ -184,7 +208,30 @@ try {
 		await new Promise((resolvePromise) => setTimeout(resolvePromise, 250));
 	}
 	if (!ready) throw new Error('Local pilot Worker did not become ready within 30 seconds.');
-	if (mode === '--smoke') {
+	if (mode === '--comparison') {
+		const status = await fetch(`${BASE}/pilot-status?caseId=pathfinding`).then((response) => response.json());
+		const selectedCalls = selectedModel === '@cf/openai/gpt-oss-20b' ? status.comparison.gptOss20bCalls : status.comparison.gptOss120bCalls;
+		const estimate = MODEL_RESERVATIONS[selectedModel];
+		if (
+			status.pilotCalls + COMPARISON_CALLS_PER_MODEL > MAX_CALLS ||
+			status.pilotReservedOrUsedNeurons + COMPARISON_CALLS_PER_MODEL * estimate > MAX_NEURONS ||
+			status.comparison.calls + COMPARISON_CALLS_PER_MODEL > 12 ||
+			status.comparison.reservedOrUsedNeurons + COMPARISON_CALLS_PER_MODEL * estimate > COMPARISON_MAX_NEURONS ||
+			selectedCalls > 0
+		)
+			throw new Error('Preserved cumulative or model-specific ceiling prevents this run. No inference was sent.');
+		const preflight = await fetch(`${BASE}/comparison-preflight`).then((response) => response.json());
+		if (
+			preflight.cases?.length !== comparison.cases.length ||
+			preflight.cases.some(
+				(item, index) =>
+					item.outcome !== 'inference' ||
+					item.caseId !== comparison.cases[index].id ||
+					!comparison.cases[index].expectedSourceIds.every((id) => item.evidence.some((evidence) => evidence.id.includes(id))),
+			)
+		)
+			throw new Error('Paired questions lack eligible, relevant evidence. No model calls were sent.');
+	} else if (mode === '--smoke') {
 		const status = await fetch(`${BASE}/pilot-status?caseId=pathfinding`).then((response) => response.json());
 		if (status.exists) throw new Error('Pathfinding smoke case already exists in the local ledger. No inference was sent.');
 		if (status.pilotCalls >= MAX_CALLS || status.pilotReservedOrUsedNeurons + 95 > MAX_NEURONS)
@@ -198,13 +245,20 @@ try {
 	}
 
 	const cases =
-		mode === '--smoke'
-			? evaluation.cases.filter((item) => item.id === 'pathfinding')
-			: evaluation.cases.filter((item) => item.id !== 'pathfinding');
-	if (cases.length !== (mode === '--smoke' ? 1 : evaluation.cases.length - 1))
+		mode === '--comparison'
+			? comparison.cases
+			: mode === '--smoke'
+				? evaluation.cases.filter((item) => item.id === 'pathfinding')
+				: evaluation.cases.filter((item) => item.id !== 'pathfinding');
+	if (cases.length !== (mode === '--comparison' ? COMPARISON_CALLS_PER_MODEL : mode === '--smoke' ? 1 : evaluation.cases.length - 1))
 		throw new Error('The fixed pilot case set does not match the expected phase.');
 	for (const item of cases) {
-		if (totals.inferenceCalls >= MAX_CALLS || totals.estimatedNeurons + 95 > MAX_NEURONS) break;
+		const estimate = mode === '--comparison' ? MODEL_RESERVATIONS[selectedModel] : 95;
+		if (
+			totals.inferenceCalls >= (mode === '--comparison' ? COMPARISON_CALLS_PER_MODEL : MAX_CALLS) ||
+			totals.estimatedNeurons + estimate > (mode === '--comparison' ? COMPARISON_CALLS_PER_MODEL * estimate : MAX_NEURONS)
+		)
+			break;
 		let response;
 		try {
 			response = await fetch(`${BASE}/case`, {
@@ -221,13 +275,20 @@ try {
 				error: error instanceof Error ? error.name : 'unknown',
 			});
 			totals.inferenceCalls++;
-			totals.estimatedNeurons += 95;
+			totals.estimatedNeurons += estimate;
 			totals.uncertainReservations++;
 			resultsPath = await save(records, totals);
 			throw new Error(`Pilot stopped at ${item.id}; the provider result may be uncertain. No retry was attempted. Results: ${resultsPath}`);
 		}
 		const result = await response.json().catch(() => ({ error: 'malformed pilot response', stop: true }));
-		records.push({ caseId: item.id, prompt: item.prompt, expected: item.expected, ...result });
+		records.push({
+			caseId: item.id,
+			prompt: item.prompt,
+			expected: item.expected ?? item.expectedFacts,
+			expectedSourceIds: item.expectedSourceIds ?? item.sources,
+			unsupportedConclusions: item.unsupportedConclusions,
+			...result,
+		});
 		if (result.providerCalls === 1) {
 			totals.inferenceCalls++;
 			totals.estimatedNeurons += Number(result.estimatedNeurons ?? 95);
@@ -247,15 +308,23 @@ try {
 		}
 		totals.totalLatencyMs += Number(result.totalMs ?? 0);
 		resultsPath = await save(records, totals);
+		const qualityRejectionSettled =
+			mode === '--comparison' &&
+			result.providerCalls === 1 &&
+			result.validation?.status === 'rejected' &&
+			result.budgetSettlement === 'settled' &&
+			(result.error === 'invalid_model_answer' || result.outcome === 'answer_rejected');
 		if (
-			!response.ok ||
-			result.stop === true ||
+			(!response.ok && !qualityRejectionSettled) ||
+			(result.stop === true && !qualityRejectionSettled) ||
 			(result.outcome === 'inference_completed' &&
 				(!Number.isSafeInteger(result.actualNeurons) ||
-					result.actualNeurons > 95 ||
+					result.actualNeurons > estimate ||
 					totals.inferenceCalls > MAX_CALLS ||
-					totals.estimatedNeurons > MAX_NEURONS ||
-					totals.actualNeurons > MAX_NEURONS))
+					(mode === '--comparison'
+						? totals.estimatedNeurons > COMPARISON_CALLS_PER_MODEL * estimate ||
+							totals.actualNeurons > COMPARISON_CALLS_PER_MODEL * estimate
+						: totals.estimatedNeurons > MAX_NEURONS || totals.actualNeurons > MAX_NEURONS)))
 		) {
 			throw new Error(`Pilot stopped on ${item.id}. Do not retry; review the local result file: ${resultsPath}`);
 		}
@@ -263,6 +332,10 @@ try {
 	if (mode === '--smoke' && totals.inferenceCalls !== 1)
 		throw new Error(
 			`Contract smoke must complete exactly one real inference before evaluation; observed ${totals.inferenceCalls}. Review ${resultsPath ?? 'the local pilot state'}.`,
+		);
+	if (mode === '--comparison' && totals.inferenceCalls !== COMPARISON_CALLS_PER_MODEL)
+		throw new Error(
+			`Comparison model did not produce six inference attempts; observed ${totals.inferenceCalls}. Review ${resultsPath ?? 'local pilot state'}.`,
 		);
 	process.stdout.write(
 		`Pilot phase completed without exceeding code ceilings. Phase=${mode}; calls=${totals.inferenceCalls}; estimated=${totals.estimatedNeurons}; actual=${totals.actualNeurons}; aggregateAIUsage=${process.env.BOT_PILOT_AI_USAGE_REVIEWED}; file=${resultsPath}\n`,

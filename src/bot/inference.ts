@@ -1,4 +1,4 @@
-import { BOT_BUDGET, maximumInferenceNeurons, type BotKillSwitches } from './config';
+import { BOT_BUDGET, maximumInferenceNeurons, type BotKillSwitches, type BotModelId } from './config';
 import type { BotRequest, PublicCitation } from './contracts';
 import { BOT_POLICY } from './policy';
 
@@ -10,7 +10,7 @@ export type PublicEvidence = {
 	revision?: string;
 };
 export type InferenceEnvelope = {
-	model: typeof BOT_BUDGET.modelId;
+	model: BotModelId;
 	messages: [{ role: 'system'; content: string }, { role: 'user'; content: string }];
 	max_output_tokens: 800;
 	reasoning_effort: 'low';
@@ -88,7 +88,7 @@ function redactLikelyPersonalData(value: string): string {
 		.replace(/(?:\+?\d[\d ().-]{7,}\d)/g, '[phone]');
 }
 
-export function usageNeurons(usage: ProviderUsage): number | null {
+export function usageNeurons(usage: ProviderUsage, model: BotModelId = BOT_BUDGET.modelId): number | null {
 	if (
 		!Number.isSafeInteger(usage.inputTokens) ||
 		usage.inputTokens < 0 ||
@@ -98,7 +98,7 @@ export function usageNeurons(usage: ProviderUsage): number | null {
 		usage.outputTokens > BOT_BUDGET.maxOutputTokens
 	)
 		return null;
-	return maximumInferenceNeurons(usage.inputTokens, usage.outputTokens);
+	return maximumInferenceNeurons(usage.inputTokens, usage.outputTokens, model);
 }
 
 export function providerFailureDisposition(failure: ProviderFailure): 'daily_limit' | 'temporary_limit' | 'release' | 'uncertain' {

@@ -123,6 +123,8 @@ describe('BOT-M1 request and policy contracts', () => {
 		expect(inferenceAllowed({ bot: true, ai: false, gateway: true })).toBe(false);
 		expect(BOT_BUDGET.internalDailyNeurons + BOT_BUDGET.reservedAccountMarginNeurons).toBe(BOT_BUDGET.accountFreeDailyNeurons);
 		expect(maximumInferenceNeurons()).toBe(95);
+		expect(maximumInferenceNeurons(4_000, 800, '@cf/openai/gpt-oss-120b')).toBe(182);
+		expect(usageNeurons({ inputTokens: 4_000, outputTokens: 800 }, '@cf/openai/gpt-oss-120b')).toBe(182);
 	});
 
 	it('serializes prompt injection as untrusted data and supplies no tools', async () => {
@@ -306,6 +308,26 @@ describe('BOT-M1 request and policy contracts', () => {
 				},
 			}).infer(envelope),
 		).rejects.toMatchObject({ diagnostic: { validationReason: 'invalid_provider_response', outputItemTypes: ['other'] } });
+		let selectedModel = '';
+		const selectedEnvelope = { ...envelope, model: '@cf/openai/gpt-oss-120b' as const };
+		await new WorkersAiProvider({
+			async run(model) {
+				selectedModel = model;
+				return {
+					status: 'completed',
+					output: [
+						{
+							type: 'message',
+							role: 'assistant',
+							status: 'completed',
+							content: [{ type: 'output_text', text: '{"text":"ok","citations":["rustkore:docs/navigation"]}' }],
+						},
+					],
+					usage: { input_tokens: 120, output_tokens: 14, output_tokens_details: { reasoning_tokens: 5 } },
+				};
+			},
+		}).infer(selectedEnvelope);
+		expect(selectedModel).toBe('@cf/openai/gpt-oss-120b');
 	});
 
 	it('atomically enforces cumulative pilot caps across UTC days and competing reservations', async () => {
@@ -353,6 +375,19 @@ describe('BOT-M1 request and policy contracts', () => {
 			.bind(priorRequest)
 			.first<{ status: string; estimate: number }>();
 		expect(oldReservation).toEqual({ status: 'uncertain', estimate: 95 });
+	});
+
+	it('reserves and settles the selected comparison model at its own Neuron rate', async () => {
+		const ledger = new BotBudgetLedger(db, () => new Date('2026-12-15T12:00:00Z'));
+		const actor = key(880_021);
+		const request = nextRequest();
+		expect(await ledger.beginInteractionRequest(request, actor)).toBe('created');
+		expect(await ledger.reserveInference(request, actor, 1, { maxAttempts: 1, maxNeurons: 182 }, '@cf/openai/gpt-oss-120b')).toEqual({
+			status: 'reserved',
+			estimate: 182,
+		});
+		expect(await ledger.settle(request, 1, { inputTokens: 4_000, outputTokens: 800 }, '@cf/openai/gpt-oss-120b')).toBe('settled');
+		expect(await ledger.snapshot('2026-12-15')).toMatchObject({ usedNeurons: 182, reservedNeurons: 0 });
 	});
 
 	it('emits only fixed metric fields without request or participant content', () => {

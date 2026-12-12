@@ -25,7 +25,11 @@
 			"locale": "pt-BR",
 			"expected": "inference",
 			"sources": ["RustKore/docs/roadmap.md", "navigation.pathfinding"],
-			"criteria": ["Clearly planned, not implemented", "Cites only supplied sources"]
+			"criteria": [
+				"Says the roadmap records pathfinding as planned",
+				"Does not infer presence or absence of code from the roadmap",
+				"Cites only supplied sources"
+			]
 		},
 		{
 			"id": "movement",
