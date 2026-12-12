@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import ts from 'typescript';
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const manifestPath = resolve(root, 'docs/bot-knowledge-sources.json');
@@ -69,9 +70,59 @@ function titleOf(source, fallback) {
 }
 
 function kindOf(kind) {
-	if (kind === 'source_file') return 'code';
+	if (kind === 'source_file' || kind === 'source_units') return 'code';
 	if (kind === 'roadmap_features') return 'roadmap';
 	return 'documentation';
+}
+
+function sourceUnitText(content, sourcePath, revision, unit) {
+	const sourceFile = ts.createSourceFile(sourcePath, content, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+	const selected = new Map();
+	const hasStringProperty = (node, key, value) =>
+		ts.isObjectLiteralExpression(node) &&
+		node.properties.some(
+			(property) =>
+				ts.isPropertyAssignment(property) &&
+				((ts.isIdentifier(property.name) && property.name.text === key) ||
+					(ts.isStringLiteral(property.name) && property.name.text === key)) &&
+				ts.isStringLiteral(property.initializer) &&
+				property.initializer.text === value,
+		);
+	const matches = (node, selector) => {
+		if (selector.kind === 'function') return ts.isFunctionDeclaration(node) && node.name?.text === selector.name;
+		if (selector.kind === 'variable')
+			return (
+				ts.isVariableStatement(node) &&
+				node.declarationList.declarations.some(
+					(declaration) => ts.isIdentifier(declaration.name) && declaration.name.text === selector.name,
+				)
+			);
+		if (selector.kind === 'type') return ts.isTypeAliasDeclaration(node) && node.name.text === selector.name;
+		if (selector.kind === 'case')
+			return ts.isCaseClause(node) && ts.isStringLiteral(node.expression) && node.expression.text === selector.name;
+		if (selector.kind === 'tool') return hasStringProperty(node, 'name', selector.name);
+		throw new Error(`Unsupported source unit selector ${selector.kind}`);
+	};
+	for (const selector of unit.selectors) {
+		let found = false;
+		const visit = (node) => {
+			if (matches(node, selector)) {
+				const start = node.getStart(sourceFile);
+				selected.set(start, content.slice(start, node.end).trim());
+				found = true;
+			}
+			ts.forEachChild(node, visit);
+		};
+		visit(sourceFile);
+		if (!found) throw new Error(`Missing source unit ${sourcePath}:${selector.kind}:${selector.name}`);
+	}
+	if (unit.summary && unit.summaryRevision !== revision)
+		throw new Error(`Source summary for ${sourcePath}:${unit.id} must be reviewed for revision ${revision}`);
+	if (unit.summary) return unit.summary;
+	return [...selected.entries()]
+		.sort(([a], [b]) => a - b)
+		.map(([, value]) => value)
+		.join('\n\n');
 }
 
 function urlFor(repository, revision, path) {
@@ -122,6 +173,26 @@ for (const source of manifest.sources) {
 			url: link,
 			observedAt: sourceRevisions[source.repository].committedAt,
 		});
+	} else if (source.kind === 'source_units') {
+		for (const unit of source.units) {
+			const text = sourceUnitText(content, source.path, revision, unit);
+			entries.push({
+				id: `${source.repository}:${source.path}:${unit.id}`,
+				repository: source.repository,
+				path: source.path,
+				revision,
+				title: unit.title,
+				section: unit.section,
+				symbol: unit.symbol,
+				sourceType: 'code',
+				state: source.state,
+				scope: source.scope,
+				terms: [...source.terms, ...unit.terms, unit.id, unit.symbol],
+				text,
+				url: urlFor(source.repository, revision, source.path),
+				observedAt: sourceRevisions[source.repository].committedAt,
+			});
+		}
 	} else if (source.kind === 'roadmap_features') {
 		const catalog = JSON.parse(content);
 		const milestones = new Map(catalog.milestones.map((milestone) => [milestone.id, milestone]));

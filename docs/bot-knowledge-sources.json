@@ -78,11 +78,94 @@
 		},
 		{
 			"repository": "rustkore_dev",
-			"path": "integrations/discord/correlation.ts",
-			"kind": "source_file",
+			"path": "src/index.ts",
+			"kind": "source_units",
 			"state": "implemented",
 			"scope": "rustkore_dev",
-			"terms": ["rk1", "correlation", "Discord", "publication", "snapshot", "event", "parseCorrelationIconUrl", "formatCorrelation"]
+			"units": [
+				{
+					"id": "mcp-heartbeat-lifecycle",
+					"title": "MCP heartbeat lease lifecycle",
+					"section": "heartbeat lifecycle",
+					"symbol": "heartbeat",
+					"terms": [
+						"heartbeat",
+						"heartbeats",
+						"lease",
+						"reservation",
+						"renewal",
+						"renew",
+						"threshold",
+						"expiry",
+						"maximum lifetime",
+						"taskId",
+						"leaseId",
+						"mcp"
+					],
+					"selectors": [
+						{ "kind": "variable", "name": "DEFAULT_HEARTBEAT_SECONDS" },
+						{ "kind": "variable", "name": "DEFAULT_LEASE_SECONDS" },
+						{ "kind": "function", "name": "setting" },
+						{ "kind": "function", "name": "leaseLifetimeSeconds" },
+						{ "kind": "function", "name": "leaseTiming" },
+						{ "kind": "case", "name": "heartbeat" },
+						{ "kind": "tool", "name": "heartbeat" }
+					],
+					"summaryRevision": "4875d44f34de13836045424fcdc1891faa9ffb4e",
+					"summary": "Source-checked lifecycle summary: heartbeat interval defaults to 120s (configurable 30–600s). Lease duration has a 600s base default, but its effective default is max(600s, heartbeat interval + 30s, computed minimum); configured duration is clamped from that minimum through 3,600s. Renewal threshold is max(2 × heartbeat interval, floor(duration / 2)). Default maximum lease lifetime by task complexity is small 86,400s, medium 259,200s, large 1,209,600s, extra-large 1,814,400s; configured maxima are clamped to 3,600–7,776,000s. The heartbeat handler requires a claimed task, the same agent and lease ID, and both lease deadlines still in the future. It renews only within the threshold and when the duration extends the lease, capped at maximum lifetime. A still-valid lease outside the threshold or already at its cap returns renewed=false; a missing, expired, or foreign lease errors. The public MCP contract says to heartbeat for active work or genuine continuation, not merely to hold a slot; heartbeat does not prove work progress. On HTTP 429, honor Retry-After only while the lease remains active."
+				}
+			],
+			"terms": ["MCP", "heartbeat", "heartbeats", "lease", "reservation", "renewal", "expiry"]
+		},
+		{
+			"repository": "rustkore_dev",
+			"path": "integrations/discord/correlation.ts",
+			"kind": "source_units",
+			"state": "implemented",
+			"scope": "rustkore_dev",
+			"units": [
+				{
+					"id": "correlation-marker-protocol",
+					"title": "rk1 Discord marker format and parsing",
+					"section": "formatCorrelation, correlationIconUrl, parseCorrelationIconUrl",
+					"symbol": "formatCorrelation",
+					"terms": [
+						"rk1",
+						"correlation",
+						"Discord",
+						"marker",
+						"fragment",
+						"serialization",
+						"formatCorrelation",
+						"correlationIconUrl",
+						"parseCorrelationIconUrl",
+						"decode",
+						"validation"
+					],
+					"selectors": [
+						{ "kind": "type", "name": "Correlation" },
+						{ "kind": "type", "name": "CorrelationRead" },
+						{ "kind": "function", "name": "encode" },
+						{ "kind": "function", "name": "decode" },
+						{ "kind": "function", "name": "formatCorrelation" },
+						{ "kind": "function", "name": "correlationIconUrl" },
+						{ "kind": "function", "name": "parseCorrelationIconUrl" }
+					],
+					"summaryRevision": "4875d44f34de13836045424fcdc1891faa9ffb4e",
+					"summary": "Source-checked rk1 protocol: the internal Correlation value is validated, then formatCorrelation serializes `rk1.kind.entityType.entityId.revision.sourceId.event`, percent-encoding the entity and source IDs (dots included). correlationIconUrl appends that marker after `#` to the stable Discord icon URL; it is a URL fragment, not JSON. parseCorrelationIconUrl accepts only the exact rustkore.dev icon origin/path with no query or credentials, validates the seven fragment fields and identity, and returns valid, absent, or invalid. The public source is RustKore-DEV Discord integration code; it does not establish a RustKore gameplay feature."
+				}
+			],
+			"terms": [
+				"rk1",
+				"correlation",
+				"Discord",
+				"publication",
+				"snapshot",
+				"event",
+				"formatCorrelation",
+				"correlationIconUrl",
+				"parseCorrelationIconUrl"
+			]
 		}
 	],
 	"excluded": [

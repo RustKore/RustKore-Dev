@@ -229,7 +229,7 @@ describe('BOT-M3 signed Discord HTTP interactions', () => {
 		await Promise.all(background);
 		expect(providerCalls).toBe(1);
 		expect(edited.content).toContain('Navigation is planned');
-		expect(edited.content).toContain('https://github.com/RustKore/RustKore');
+		expect(edited.content).toContain('https://rustkore.dev/api/architecture/model');
 		expect(edited.allowed_mentions).toEqual({ parse: [] });
 		expect(fetchMock).toHaveBeenCalledTimes(1);
 	});

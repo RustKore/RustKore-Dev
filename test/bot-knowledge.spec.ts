@@ -42,8 +42,24 @@ describe('BOT-M4 static knowledge retrieval', () => {
 		const result = retrieveKnowledge('How does parseCorrelationIconUrl validate rk1?');
 		expect(result.evidence[0].source.path).toBe('integrations/discord/correlation.ts');
 		expect(result.evidence[0].information).toContain('parseCorrelationIconUrl');
-		expect(result.evidence[0].information).toContain('rk1');
-		expect(result.evidence[0].information.length).toBeLessThanOrEqual(1_200);
+		expect(result.evidence[0].information).toContain('returns valid, absent, or invalid');
+		expect(result.evidence[0].information).toContain('revision.sourceId.event');
+		expect(result.evidence[0].information.length).toBeLessThan(1_000);
+	});
+
+	it('retrieves complete heartbeat and correlation semantic units', () => {
+		const heartbeat = retrieveKnowledge('When does the RustKore-DEV MCP heartbeat renew a reservation and when does it not?');
+		const lifecycle = heartbeat.evidence.find((item) => item.id.endsWith('mcp-heartbeat-lifecycle'))!.information;
+		expect(lifecycle).toContain('threshold is max(2 × heartbeat interval, floor(duration / 2))');
+		expect(lifecycle).toContain('small 86,400s, medium 259,200s, large 1,209,600s, extra-large 1,814,400s');
+		expect(lifecycle).toContain('same agent and lease ID');
+		expect(lifecycle).toContain('renewed=false');
+		expect(lifecycle).toContain('heartbeat does not prove work progress');
+		const rk1 = retrieveKnowledge('How does formatCorrelation serialize the rk1 marker into a Discord icon URL?');
+		const marker = rk1.evidence.find((item) => item.id.endsWith('correlation-marker-protocol'))!.information;
+		expect(marker).toContain('correlationIconUrl appends that marker after `#`');
+		expect(marker).toContain('not JSON');
+		expect(marker).toContain('parseCorrelationIconUrl');
 	});
 
 	it('returns no evidence for unrelated or malicious instructions', () => {

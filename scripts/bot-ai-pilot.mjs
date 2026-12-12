@@ -3,9 +3,10 @@ import { spawn } from 'node:child_process';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import evaluation from '../docs/bot-ai-evaluation.json' with { type: 'json' };
 import comparison from '../docs/bot-ai-model-comparison.json' with { type: 'json' };
+import finalEvaluation from '../docs/bot-ai-final-evaluation-v1.json' with { type: 'json' };
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const MAX_CALLS = 20;
@@ -20,12 +21,19 @@ const pilotDir = resolve(root, '.bot-pilot');
 const keyPath = resolve(pilotDir, 'ledger-key');
 const envPath = resolve(pilotDir, 'pilot.env');
 const comparisonContextsPath = resolve(pilotDir, 'comparison-contexts.json');
+const finalContextsPath = resolve(root, finalEvaluation.contextsFile);
 const configPath = resolve(root, 'wrangler.bot-pilot.jsonc');
 const mode = process.argv[2];
-const selectedModel = process.argv[3] ?? (mode === '--prepare-comparison' ? '@cf/openai/gpt-oss-20b' : undefined);
+const isFinalEvaluation = mode === '--final-evaluation' || mode === '--prepare-final-evaluation';
+const selectedModel = process.argv[3] ?? (mode === '--prepare-comparison' || isFinalEvaluation ? '@cf/openai/gpt-oss-20b' : undefined);
 const isComparison = mode === '--comparison' || mode === '--prepare-comparison';
 let pilotSecret;
 let frozenComparisonContexts = [];
+let frozenFinalContexts = [];
+
+function digest(value) {
+	return createHash('sha256').update(value).digest('hex');
+}
 
 function requireGate(name, expected) {
 	if (process.env[name] !== expected)
@@ -60,6 +68,8 @@ function spawnServer() {
 			`BOT_PILOT_MODEL:${selectedModel ?? '@cf/openai/gpt-oss-20b'}`,
 			'--var',
 			`BOT_PILOT_COMPARISON:${isComparison ? 'true' : 'false'}`,
+			'--var',
+			`BOT_PILOT_FINAL_EVALUATION:${isFinalEvaluation ? 'true' : 'false'}`,
 			'--env-file',
 			envPath,
 		],
@@ -72,7 +82,7 @@ async function save(records, totals) {
 	const resultsPath = resolve(pilotDir, `results-${mode}-${new Date().toISOString().replaceAll(':', '-')}-${records.length}.json`);
 	await writeFile(
 		resultsPath,
-		`${JSON.stringify({ model: selectedModel ?? '@cf/openai/gpt-oss-20b', phase: mode, prerequisites: { accountPlan: 'FREE', aggregateAiNeuronUsage: process.env.BOT_PILOT_AI_USAGE_REVIEWED, noChargePathVerified: true }, limits: mode === '--comparison' ? { maxCallsPerModel: COMPARISON_CALLS_PER_MODEL, maxReservedNeuronsPerModel: COMPARISON_CALLS_PER_MODEL * MODEL_RESERVATIONS[selectedModel], maxCallsTotal: MAX_CALLS, maxReservedNeuronsTotal: MAX_NEURONS } : { maxCalls: MAX_CALLS, maxReservedNeurons: MAX_NEURONS }, totals, records }, null, 2)}\n`,
+		`${JSON.stringify({ model: selectedModel ?? '@cf/openai/gpt-oss-20b', phase: mode, prerequisites: { accountPlan: 'FREE', aggregateAiNeuronUsage: process.env.BOT_PILOT_AI_USAGE_REVIEWED, noChargePathVerified: true }, limits: mode === '--final-evaluation' ? { maxCalls: 5, maxReservedNeurons: 475, maxCallsTotal: MAX_CALLS, maxReservedNeuronsTotal: MAX_NEURONS } : mode === '--comparison' ? { maxCallsPerModel: COMPARISON_CALLS_PER_MODEL, maxReservedNeuronsPerModel: COMPARISON_CALLS_PER_MODEL * MODEL_RESERVATIONS[selectedModel], maxCallsTotal: MAX_CALLS, maxReservedNeuronsTotal: MAX_NEURONS } : { maxCalls: MAX_CALLS, maxReservedNeurons: MAX_NEURONS }, totals, records }, null, 2)}\n`,
 		{
 			mode: 0o600,
 		},
@@ -80,13 +90,14 @@ async function save(records, totals) {
 	return resultsPath;
 }
 
-if (!['--smoke', '--evaluation', '--comparison', '--prepare-comparison'].includes(mode))
-	throw new Error('Choose --smoke, --evaluation, --comparison, or --prepare-comparison.');
+if (!['--smoke', '--evaluation', '--comparison', '--prepare-comparison', '--final-evaluation', '--prepare-final-evaluation'].includes(mode))
+	throw new Error('Choose --smoke, --evaluation, --comparison, --prepare-comparison, --final-evaluation, or --prepare-final-evaluation.');
 if (mode === '--comparison' && !Object.hasOwn(MODEL_RESERVATIONS, selectedModel))
 	throw new Error('Comparison requires exactly one supported model ID as the second argument.');
 if (mode === '--prepare-comparison' && !Object.hasOwn(MODEL_RESERVATIONS, selectedModel))
 	throw new Error('Preparation requires one supported comparison model to estimate its context envelope.');
-if (!isComparison && selectedModel !== undefined) throw new Error('A model may be selected only for comparison.');
+if (!isComparison && !isFinalEvaluation && selectedModel !== undefined) throw new Error('A model may be selected only for comparison.');
+if (isFinalEvaluation && selectedModel !== finalEvaluation.model) throw new Error('Final evaluation is fixed to GPT-OSS-20B.');
 
 for (const [name, value] of [
 	['BOT_PILOT_AUTHORIZED', 'YES'],
@@ -133,6 +144,30 @@ if (isComparison) {
 		usage >= 10_000
 	)
 		throw new Error('Comparison manifest or reviewed aggregate does not satisfy the fixed safe ceilings.');
+}
+if (
+	isFinalEvaluation &&
+	(finalEvaluation.cases.length !== 5 ||
+		finalEvaluation.limits.maxRealCalls !== 5 ||
+		finalEvaluation.limits.maxEstimatedNeurons !== 475 ||
+		finalEvaluation.limits.cumulativeMaxRealCalls !== MAX_CALLS ||
+		finalEvaluation.limits.cumulativeMaxEstimatedNeurons !== MAX_NEURONS ||
+		finalEvaluation.model !== '@cf/openai/gpt-oss-20b' ||
+		selectedModel !== '@cf/openai/gpt-oss-20b' ||
+		MODEL_RESERVATIONS[selectedModel] !== 95)
+)
+	throw new Error('Final evaluation manifest or model reservation does not satisfy its fixed ceilings.');
+if (mode === '--final-evaluation') {
+	requireGate('BOT_PILOT_FINAL_SNAPSHOT_REVIEWED', 'YES');
+	requireGate('BOT_PILOT_FINAL_CASES_REVIEWED', 'YES');
+	if (
+		!Number.isFinite(Number(usageReview)) ||
+		Number(usageReview) < 0 ||
+		Number(usageReview) + finalEvaluation.limits.maxEstimatedNeurons >= 10_000
+	)
+		throw new Error(
+			'Refusing final evaluation: a fresh numeric daily account usage review with room for the full reservation is required.',
+		);
 }
 
 await mkdir(pilotDir, { recursive: true });
@@ -214,7 +249,82 @@ try {
 		await new Promise((resolvePromise) => setTimeout(resolvePromise, 250));
 	}
 	if (!ready) throw new Error('Local pilot Worker did not become ready within 30 seconds.');
-	if (isComparison) {
+	if (isFinalEvaluation) {
+		const status = await fetch(`${BASE}/pilot-status?caseId=pathfinding`).then((response) => response.json());
+		const estimate = MODEL_RESERVATIONS[selectedModel];
+		if (
+			status.providerLimited ||
+			status.pilotCalls + finalEvaluation.limits.maxRealCalls > MAX_CALLS ||
+			status.pilotReservedOrUsedNeurons + finalEvaluation.limits.maxEstimatedNeurons > MAX_NEURONS ||
+			status.finalEvaluation.calls > 0 ||
+			status.finalEvaluation.reservedOrUsedNeurons + finalEvaluation.limits.maxEstimatedNeurons >
+				finalEvaluation.limits.maxEstimatedNeurons ||
+			Number(usageReview) + finalEvaluation.limits.maxEstimatedNeurons >= 10_000
+		)
+			throw new Error('Preserved cumulative, model, or account quota ceiling prevents final evaluation. No inference was sent.');
+		const preflight = await fetch(`${BASE}/final-preflight`).then((response) => response.json());
+		if (
+			preflight.version !== finalEvaluation.version ||
+			preflight.policyVersion !== finalEvaluation.policyVersion ||
+			preflight.model !== selectedModel ||
+			preflight.cases?.length !== finalEvaluation.cases.length ||
+			preflight.cases.some(
+				(item, index) =>
+					item.outcome !== 'inference' ||
+					item.caseId !== finalEvaluation.cases[index].id ||
+					!finalEvaluation.cases[index].expectedSourceIds.every((id) =>
+						item.includedEvidenceIds?.some((evidenceId) => evidenceId.includes(id)),
+					) ||
+					!item.contextHash ||
+					!Number.isSafeInteger(item.inputByteUpperBoundWithMargin) ||
+					item.inputByteUpperBoundWithMargin > 4_000 ||
+					item.maxOutputTokens !== 800 ||
+					item.reasoningEffort !== 'low',
+			)
+		)
+			throw new Error('Final evaluation contexts do not meet the frozen evidence and size requirements. No inference was sent.');
+		frozenFinalContexts = preflight.cases.map((item, index) => ({
+			...item,
+			expectedSourceIds: finalEvaluation.cases[index].expectedSourceIds,
+			expectedFacts: finalEvaluation.cases[index].expectedFacts,
+			unsupportedConclusions: finalEvaluation.cases[index].unsupportedConclusions,
+			criteria: finalEvaluation.cases[index].criteria,
+		}));
+		const snapshotHash = await digest(JSON.stringify(frozenFinalContexts));
+		if (mode === '--prepare-final-evaluation') {
+			try {
+				await readFile(finalContextsPath, 'utf8');
+				throw new Error('A final evaluation context snapshot already exists. Preserve it and create a new version instead.');
+			} catch (error) {
+				if (error?.code !== 'ENOENT') throw error;
+			}
+			await mkdir(resolve(finalContextsPath, '..'), { recursive: true });
+			const snapshot = {
+				snapshotVersion: finalEvaluation.version,
+				createdAt: new Date().toISOString(),
+				model: selectedModel,
+				policyVersion: finalEvaluation.policyVersion,
+				manifest: 'docs/bot-ai-final-evaluation-v1.json',
+				contextsSha256: snapshotHash,
+				sourcePolicy: finalEvaluation.sourcePolicy,
+				acceptanceCriteria: finalEvaluation.acceptanceCriteria,
+				limits: finalEvaluation.limits,
+				cases: frozenFinalContexts,
+			};
+			await writeFile(finalContextsPath, `${JSON.stringify(snapshot, null, 2)}\n`, { flag: 'wx', mode: 0o600 });
+		} else {
+			const snapshot = JSON.parse(await readFile(finalContextsPath, 'utf8'));
+			if (snapshot.snapshotVersion !== finalEvaluation.version || snapshot.contextsSha256 !== snapshotHash)
+				throw new Error('Frozen final evaluation snapshot differs from current retrieval. Preserve it and do not send inference.');
+		}
+		if (mode === '--prepare-final-evaluation') {
+			process.stdout.write(
+				`${JSON.stringify({ snapshot: finalContextsPath, contextsSha256: snapshotHash, cases: frozenFinalContexts }, null, 2)}\n`,
+			);
+			server.kill('SIGTERM');
+			process.exit(0);
+		}
+	} else if (isComparison) {
 		const status = await fetch(`${BASE}/pilot-status?caseId=pathfinding`).then((response) => response.json());
 		const selectedCalls = selectedModel === '@cf/openai/gpt-oss-20b' ? status.comparison.gptOss20bCalls : status.comparison.gptOss120bCalls;
 		const estimate = MODEL_RESERVATIONS[selectedModel];
@@ -233,9 +343,12 @@ try {
 				(item, index) =>
 					item.outcome !== 'inference' ||
 					item.caseId !== comparison.cases[index].id ||
-					!comparison.cases[index].expectedSourceIds.every((id) => item.evidence.some((evidence) => evidence.id.includes(id))) ||
+					!comparison.cases[index].expectedSourceIds.every((id) =>
+						item.includedEvidenceIds?.some((evidenceId) => evidenceId.includes(id)),
+					) ||
 					!item.contextHash ||
-					item.inputConservativeTokenUpperBound > 4_000 ||
+					!Number.isSafeInteger(item.inputByteUpperBoundWithMargin) ||
+					item.inputByteUpperBoundWithMargin > 4_000 ||
 					item.maxOutputTokens !== 800 ||
 					item.reasoningEffort !== 'low',
 			)
@@ -252,7 +365,7 @@ try {
 				maxOutputTokens,
 				reasoningEffort,
 				inputBytes,
-				inputConservativeTokenUpperBound,
+				inputByteUpperBoundWithMargin,
 			}) => ({
 				caseId,
 				outcome,
@@ -263,7 +376,7 @@ try {
 				maxOutputTokens,
 				reasoningEffort,
 				inputBytes,
-				inputConservativeTokenUpperBound,
+				inputByteUpperBoundWithMargin,
 			}),
 		);
 		try {
@@ -292,19 +405,39 @@ try {
 			throw new Error('Preserved cumulative pilot ceiling leaves no room for an evaluation reservation. No inference was sent.');
 	}
 
-	const cases =
-		mode === '--comparison'
+	const cases = isFinalEvaluation
+		? finalEvaluation.cases
+		: mode === '--comparison'
 			? comparison.cases
 			: mode === '--smoke'
 				? evaluation.cases.filter((item) => item.id === 'pathfinding')
 				: evaluation.cases.filter((item) => item.id !== 'pathfinding');
-	if (cases.length !== (mode === '--comparison' ? COMPARISON_CALLS_PER_MODEL : mode === '--smoke' ? 1 : evaluation.cases.length - 1))
+	if (
+		cases.length !==
+		(mode === '--final-evaluation'
+			? finalEvaluation.limits.maxRealCalls
+			: mode === '--comparison'
+				? COMPARISON_CALLS_PER_MODEL
+				: mode === '--smoke'
+					? 1
+					: evaluation.cases.length - 1)
+	)
 		throw new Error('The fixed pilot case set does not match the expected phase.');
 	for (const item of cases) {
-		const estimate = mode === '--comparison' ? MODEL_RESERVATIONS[selectedModel] : 95;
+		const estimate = isComparison || isFinalEvaluation ? MODEL_RESERVATIONS[selectedModel] : 95;
 		if (
-			totals.inferenceCalls >= (mode === '--comparison' ? COMPARISON_CALLS_PER_MODEL : MAX_CALLS) ||
-			totals.estimatedNeurons + estimate > (mode === '--comparison' ? COMPARISON_CALLS_PER_MODEL * estimate : MAX_NEURONS)
+			totals.inferenceCalls >=
+				(mode === '--final-evaluation'
+					? finalEvaluation.limits.maxRealCalls
+					: mode === '--comparison'
+						? COMPARISON_CALLS_PER_MODEL
+						: MAX_CALLS) ||
+			totals.estimatedNeurons + estimate >
+				(mode === '--final-evaluation'
+					? finalEvaluation.limits.maxEstimatedNeurons
+					: mode === '--comparison'
+						? COMPARISON_CALLS_PER_MODEL * estimate
+						: MAX_NEURONS)
 		)
 			break;
 		let response;
@@ -314,8 +447,11 @@ try {
 				headers: { 'content-type': 'application/json' },
 				body: JSON.stringify({
 					caseId: item.id,
-					...(mode === '--comparison'
-						? { contextHash: frozenComparisonContexts.find((entry) => entry.caseId === item.id)?.contextHash }
+					...(isComparison || mode === '--final-evaluation'
+						? {
+								contextHash: (isFinalEvaluation ? frozenFinalContexts : frozenComparisonContexts).find((entry) => entry.caseId === item.id)
+									?.contextHash,
+							}
 						: {}),
 				}),
 				signal: AbortSignal.timeout(25_000),
@@ -362,7 +498,7 @@ try {
 		totals.totalLatencyMs += Number(result.totalMs ?? 0);
 		resultsPath = await save(records, totals);
 		const qualityRejectionSettled =
-			mode === '--comparison' &&
+			(mode === '--comparison' || mode === '--final-evaluation') &&
 			result.providerCalls === 1 &&
 			result.validation?.status === 'rejected' &&
 			result.budgetSettlement === 'settled' &&
@@ -389,6 +525,10 @@ try {
 	if (mode === '--comparison' && totals.inferenceCalls !== COMPARISON_CALLS_PER_MODEL)
 		throw new Error(
 			`Comparison model did not produce six inference attempts; observed ${totals.inferenceCalls}. Review ${resultsPath ?? 'local pilot state'}.`,
+		);
+	if (mode === '--final-evaluation' && totals.inferenceCalls !== finalEvaluation.limits.maxRealCalls)
+		throw new Error(
+			`Final evaluation did not produce five inference attempts; observed ${totals.inferenceCalls}. Review ${resultsPath ?? 'the local pilot state'}.`,
 		);
 	process.stdout.write(
 		`Pilot phase completed without exceeding code ceilings. Phase=${mode}; calls=${totals.inferenceCalls}; estimated=${totals.estimatedNeurons}; actual=${totals.actualNeurons}; aggregateAIUsage=${process.env.BOT_PILOT_AI_USAGE_REVIEWED}; file=${resultsPath}\n`,

@@ -7,6 +7,7 @@ import { WorkersAiProvider, WorkersAiProviderError } from '../src/bot/workers-ai
 import { deriveLedgerKey } from '../src/bot/contracts.js';
 import evaluation from '../docs/bot-ai-evaluation.json';
 import comparisonEvaluation from '../docs/bot-ai-model-comparison.json';
+import finalEvaluation from '../docs/bot-ai-final-evaluation-v1.json';
 
 const PILOT_MAX_CALLS = 20;
 const PILOT_MAX_NEURONS = 1_900;
@@ -16,6 +17,7 @@ const PILOT_ACTOR_M52 = '91000000000000002';
 const PILOT_ACTOR_M53 = '91000000000000003';
 const PILOT_ACTOR_M54 = '91000000000000004';
 const COMPARISON_RUN_ID = 'bot-m5-model-comparison-20261212';
+const FINAL_EVALUATION_RUN_ID = 'bot-m5-final-evaluation-v1-20261212';
 const COMPARISON_MAX_CALLS = 12;
 const COMPARISON_MAX_NEURONS = 1_662;
 const COMPARISON_CASE_IDS = new Set(comparisonEvaluation.cases.map((item) => item.id));
@@ -27,6 +29,7 @@ type Env = {
 	BOT_PILOT_ENABLED?: string;
 	BOT_PILOT_MODEL?: string;
 	BOT_PILOT_COMPARISON?: string;
+	BOT_PILOT_FINAL_EVALUATION?: string;
 	BOT_LEDGER_HMAC_SECRET?: string;
 };
 let inFlight = false;
@@ -103,7 +106,15 @@ async function evidenceFor(env: Env, prompt: string, locale: string, allowedSour
 	};
 }
 
-function requestFor(item: (typeof comparisonEvaluation.cases)[number], evidence: KnowledgeEvidence[]): BotRequest {
+type EvaluationItem = {
+	id: string;
+	prompt: string;
+	locale: string;
+	evidenceMode?: 'limited';
+	expectedSourceIds: string[];
+};
+
+function requestFor(item: EvaluationItem, evidence: KnowledgeEvidence[]): BotRequest {
 	return {
 		requestId: `bot-m5-comparison:${item.id}`,
 		transport: 'discord_http',
@@ -126,7 +137,7 @@ function requestFor(item: (typeof comparisonEvaluation.cases)[number], evidence:
 	};
 }
 
-async function caseContext(item: (typeof comparisonEvaluation.cases)[number], evidence: KnowledgeEvidence[], model: BotModelId) {
+async function caseContext(item: EvaluationItem, evidence: KnowledgeEvidence[], model: BotModelId) {
 	const envelope = buildInferenceEnvelope(requestFor(item, evidence), evidence.map(toEvidence));
 	if (!envelope) return null;
 	envelope.model = model;
@@ -141,13 +152,19 @@ async function caseContext(item: (typeof comparisonEvaluation.cases)[number], ev
 async function handleCase(env: Env, caseId: string, expectedContextHash?: string) {
 	const startedAt = performance.now();
 	const comparison = env.BOT_PILOT_COMPARISON === 'true';
-	const cases = comparison ? comparisonEvaluation.cases : evaluation.cases;
+	const finalEval = env.BOT_PILOT_FINAL_EVALUATION === 'true';
+	if (comparison && finalEval) return json({ error: 'Conflicting pilot modes' }, 400);
+	const cases = finalEval ? finalEvaluation.cases : comparison ? comparisonEvaluation.cases : evaluation.cases;
 	const item = cases.find((candidate) => candidate.id === caseId);
 	if (!item) return json({ error: 'Unknown evaluation case' }, 404);
 	const model = (env.BOT_PILOT_MODEL ?? BOT_BUDGET.modelId) as BotModelId;
-	if (!Object.hasOwn(BOT_MODEL_RATES, model) || (comparison && !COMPARISON_CASE_IDS.has(caseId)))
+	if (
+		!Object.hasOwn(BOT_MODEL_RATES, model) ||
+		(comparison && !COMPARISON_CASE_IDS.has(caseId)) ||
+		(finalEval && (model !== finalEvaluation.model || !finalEvaluation.cases.some((candidate) => candidate.id === caseId)))
+	)
 		return json({ error: 'Invalid fixed comparison selection' }, 400);
-	const runId = comparison ? COMPARISON_RUN_ID : PILOT_RUN_ID;
+	const runId = comparison ? COMPARISON_RUN_ID : finalEval ? FINAL_EVALUATION_RUN_ID : PILOT_RUN_ID;
 	const resolved = await evidenceFor(env, item.prompt, item.locale, item.evidenceMode === 'limited' ? item.expectedSourceIds : undefined);
 	if (resolved.outcome !== 'inference')
 		return json({
@@ -178,8 +195,8 @@ async function handleCase(env: Env, caseId: string, expectedContextHash?: string
 		});
 	const context = await caseContext(item, resolved.evidence, model);
 	if (!context) return json({ error: 'Context could not fit the BOT input budget' }, 422);
-	if (comparison && (!expectedContextHash || expectedContextHash !== context.contextHash))
-		return json({ error: 'Frozen comparison context changed; no inference was sent' }, 409);
+	if ((comparison || finalEval) && (!expectedContextHash || expectedContextHash !== context.contextHash))
+		return json({ error: 'Frozen evaluation context changed; no inference was sent' }, 409);
 	if (inFlight) return json({ error: 'Pilot calls must be sequential' }, 429);
 	inFlight = true;
 	try {
@@ -191,7 +208,9 @@ async function handleCase(env: Env, caseId: string, expectedContextHash?: string
 		const requestId = String(92_000_000_000_000_000n + BigInt(caseIndex));
 		const requestIdentity = comparison
 			? `${runId}:${model === '@cf/openai/gpt-oss-20b' ? 'gpt-oss-20b' : 'gpt-oss-120b'}:${item.id}`
-			: `${PILOT_RUN_ID}:${item.id}`;
+			: finalEval
+				? `${runId}:${item.id}`
+				: `${PILOT_RUN_ID}:${item.id}`;
 		const comparisonActorId = model === '@cf/openai/gpt-oss-20b' ? PILOT_ACTOR_M53 : PILOT_ACTOR_M54;
 		const otherComparisonActorId = model === '@cf/openai/gpt-oss-20b' ? PILOT_ACTOR_M54 : PILOT_ACTOR_M53;
 		const currentActorId = comparison ? comparisonActorId : PILOT_ACTOR_M52;
@@ -204,6 +223,17 @@ async function handleCase(env: Env, caseId: string, expectedContextHash?: string
 			deriveLedgerKey(env.BOT_LEDGER_HMAC_SECRET, 'actor', otherComparisonActorId),
 			deriveLedgerKey(env.BOT_LEDGER_HMAC_SECRET, 'actor', PILOT_ACTOR_M52),
 		]);
+		const [comparison20ActorKey, comparison120ActorKey, finalActorKey, finalRequestKeys] = await Promise.all([
+			deriveLedgerKey(env.BOT_LEDGER_HMAC_SECRET, 'actor', PILOT_ACTOR_M53),
+			deriveLedgerKey(env.BOT_LEDGER_HMAC_SECRET, 'actor', PILOT_ACTOR_M54),
+			deriveLedgerKey(env.BOT_LEDGER_HMAC_SECRET, 'actor', PILOT_ACTOR_M52),
+			Promise.all(
+				finalEvaluation.cases.map((candidate) =>
+					deriveLedgerKey(env.BOT_LEDGER_HMAC_SECRET!, 'request', `${FINAL_EVALUATION_RUN_ID}:${candidate.id}`),
+				),
+			),
+		]);
+		const cumulativeActorKeys = [priorPilotActorKey, legacyActorKey, comparison20ActorKey, comparison120ActorKey];
 		const existing = await db
 			.prepare('SELECT 1 AS found FROM bot_request_ledger WHERE request_key=? AND attempt_no=0')
 			.bind(requestKey)
@@ -216,7 +246,7 @@ async function handleCase(env: Env, caseId: string, expectedContextHash?: string
 				MAX(CASE WHEN status='provider_limited' THEN 1 ELSE 0 END) AS providerLimited
 				FROM bot_request_ledger WHERE actor_key IN (?,?,?,?) AND record_kind='inference'`,
 			)
-			.bind(actorKey, priorPilotActorKey, legacyActorKey, comparisonOtherKey)
+			.bind(...cumulativeActorKeys)
 			.first<{ calls: number; neurons: number; providerLimited: number }>();
 		const calls = Number(current?.calls ?? 0);
 		const committedNeurons = Number(current?.neurons ?? 0);
@@ -236,6 +266,15 @@ async function handleCase(env: Env, caseId: string, expectedContextHash?: string
 					.bind(actorKey)
 					.first<{ calls: number }>()
 			: null;
+		const finalRunStatus = finalEval
+			? await db
+					.prepare(
+						`SELECT COUNT(*) AS calls,COALESCE(SUM(CASE WHEN status IN ('reserved','uncertain') THEN estimated_neurons ELSE COALESCE(actual_neurons,0) END),0) AS neurons
+						FROM bot_request_ledger WHERE request_key IN (?,?,?,?,?) AND record_kind='inference'`,
+					)
+					.bind(...finalRequestKeys)
+					.first<{ calls: number; neurons: number }>()
+			: null;
 		if (calls >= PILOT_MAX_CALLS || committedNeurons + estimate > PILOT_MAX_NEURONS || Number(current?.providerLimited ?? 0) > 0)
 			return json({ error: 'Pilot call or reserved-neuron ceiling reached; stop without retry' }, 429);
 		if (
@@ -245,12 +284,18 @@ async function handleCase(env: Env, caseId: string, expectedContextHash?: string
 				Number(selectedModelActor?.calls ?? 0) >= 6)
 		)
 			return json({ error: 'Comparative evaluation ceiling reached; stop without retry' }, 429);
+		if (
+			finalEval &&
+			(Number(finalRunStatus?.calls ?? 0) >= finalEvaluation.limits.maxRealCalls ||
+				Number(finalRunStatus?.neurons ?? 0) + estimate > finalEvaluation.limits.maxEstimatedNeurons)
+		)
+			return json({ error: 'Final evaluation ceiling reached; stop without retry' }, 429);
 		// Keep this disposable pilot's HMAC-scoped receipts alive while active,
 		// so normal ledger cleanup cannot reset its cumulative hard cap.
 		const retainUntil = Math.floor(Date.now() / 1_000) + BOT_BUDGET.ledgerRetentionDays * 86_400;
 		await db
 			.prepare('UPDATE bot_request_ledger SET expires_at=MAX(expires_at,?) WHERE actor_key IN (?,?,?,?)')
-			.bind(retainUntil, actorKey, priorPilotActorKey, legacyActorKey, comparisonOtherKey)
+			.bind(retainUntil, ...cumulativeActorKeys)
 			.run();
 		const admitted = await ledger.beginInteractionRequest(requestKey, actorKey, {
 			dailyRequests: PILOT_MAX_CALLS,
@@ -264,7 +309,7 @@ async function handleCase(env: Env, caseId: string, expectedContextHash?: string
 			{
 				maxAttempts: PILOT_MAX_CALLS,
 				maxNeurons: PILOT_MAX_NEURONS,
-				additionalActorKeys: [priorPilotActorKey, legacyActorKey, comparisonOtherKey],
+				additionalActorKeys: cumulativeActorKeys.filter((key) => key !== actorKey),
 			},
 			model,
 		);
@@ -321,7 +366,9 @@ async function handleCase(env: Env, caseId: string, expectedContextHash?: string
 		}
 		const actualNeurons = usageNeurons(answer.usage, model);
 		const settled = await ledger.settle(requestKey, 1, answer.usage, model);
-		if (settled !== 'settled' || !validateAnswer(answer, allowedCitations(resolved.evidence))) {
+		const includedIds = new Set(context.envelope.includedEvidenceIds);
+		const transmittedEvidence = resolved.evidence.filter((entry) => includedIds.has(entry.id));
+		if (settled !== 'settled' || !validateAnswer(answer, allowedCitations(transmittedEvidence))) {
 			if (settled !== 'settled') await ledger.markUncertain(requestKey, 1, 'usage_unavailable').catch(() => {});
 			await ledger.finishRequest(requestKey, 'failed').catch(() => {});
 			return json(
@@ -348,14 +395,14 @@ async function handleCase(env: Env, caseId: string, expectedContextHash?: string
 		const postflight = await ledger.snapshot(day);
 		const actorPostflight = await db
 			.prepare("SELECT COUNT(*) AS calls FROM bot_request_ledger WHERE actor_key IN (?,?,?,?) AND record_kind='inference'")
-			.bind(actorKey, priorPilotActorKey, legacyActorKey, comparisonOtherKey)
+			.bind(...cumulativeActorKeys)
 			.first<{ calls: number }>();
 		const pilotPostflight = await db
 			.prepare(
 				`SELECT COALESCE(SUM(CASE WHEN status IN ('reserved','uncertain') THEN estimated_neurons ELSE actual_neurons END),0) AS neurons
 				FROM bot_request_ledger WHERE actor_key IN (?,?,?,?) AND record_kind='inference' AND status IN ('reserved','uncertain','settled','settled_over_budget')`,
 			)
-			.bind(actorKey, priorPilotActorKey, legacyActorKey, comparisonOtherKey)
+			.bind(...cumulativeActorKeys)
 			.first<{ neurons: number }>();
 		if (
 			!actualNeurons ||
@@ -435,14 +482,65 @@ export default {
 						inputBytes: context
 							? new TextEncoder().encode(context.envelope.messages.map((message) => message.content).join('')).byteLength
 							: 0,
-						inputConservativeTokenUpperBound: context
+						inputByteUpperBoundWithMargin: context
 							? new TextEncoder().encode(context.envelope.messages.map((message) => message.content).join('')).byteLength + 128
 							: 0,
+						includedEvidenceIds: context?.envelope.includedEvidenceIds ?? [],
 						evidenceMode: item.evidenceMode ?? 'full',
 					};
 				}),
 			);
 			return json({ cases });
+		}
+		if (request.method === 'GET' && url.pathname === '/final-preflight') {
+			if (env.BOT_PILOT_FINAL_EVALUATION !== 'true' || env.BOT_PILOT_MODEL !== finalEvaluation.model)
+				return json({ error: 'Final evaluation mode is not selected' }, 403);
+			const cases = [];
+			for (const item of finalEvaluation.cases) {
+				const result = await evidenceFor(
+					env,
+					item.prompt,
+					item.locale,
+					item.evidenceMode === 'limited' ? item.expectedSourceIds : undefined,
+				);
+				const context = result.outcome === 'inference' ? await caseContext(item, result.evidence, finalEvaluation.model) : null;
+				const includedIds = new Set(context?.envelope.includedEvidenceIds ?? []);
+				cases.push({
+					caseId: item.id,
+					prompt: item.prompt,
+					locale: item.locale,
+					outcome: result.outcome,
+					deterministicStatus: result.deterministic.status,
+					evidence: result.evidence
+						.filter((entry) => includedIds.has(entry.id))
+						.map((entry) => ({
+							id: entry.id,
+							path: entry.source.path,
+							state: entry.state,
+							repository: entry.source.repository,
+							revision: entry.source.revision,
+							url: entry.source.url,
+							limitations: entry.limitations,
+							information: entry.information,
+						})),
+					contextHash: context?.contextHash ?? null,
+					messages: context?.envelope.messages ?? null,
+					maxOutputTokens: context?.envelope.max_output_tokens ?? null,
+					reasoningEffort: context?.envelope.reasoning_effort ?? null,
+					inputBytes: context
+						? new TextEncoder().encode(context.envelope.messages.map((message) => message.content).join('')).byteLength
+						: 0,
+					inputByteUpperBoundWithMargin: context
+						? new TextEncoder().encode(context.envelope.messages.map((message) => message.content).join('')).byteLength + 128
+						: 0,
+					includedEvidenceIds: context?.envelope.includedEvidenceIds ?? [],
+					omittedEvidenceIds: result.evidence.filter((entry) => !includedIds.has(entry.id)).map((entry) => entry.id),
+					evidenceMode: item.evidenceMode ?? 'full',
+					retrievalMetrics: result.retrieval?.metrics ?? null,
+					operationalDataOrigin: 'no_live_operational_data; pinned_public_files_and_local_disposable_d1_only',
+				});
+			}
+			return json({ version: finalEvaluation.version, policyVersion: finalEvaluation.policyVersion, model: finalEvaluation.model, cases });
 		}
 		if (request.method === 'GET' && url.pathname === '/pilot-status') {
 			if (!env.BOT_LEDGER_HMAC_SECRET || env.BOT_LEDGER_HMAC_SECRET.length < 32)
@@ -488,6 +586,24 @@ export default {
 						.first<{ calls: number; neurons: number }>(),
 				),
 			);
+			const finalRequestKeys = await Promise.all(
+				finalEvaluation.cases.map((item) =>
+					deriveLedgerKey(env.BOT_LEDGER_HMAC_SECRET!, 'request', `${FINAL_EVALUATION_RUN_ID}:${item.id}`),
+				),
+			);
+			const finalEvaluationUsage = await env.rustkore_db
+				.prepare(
+					`SELECT COUNT(*) AS calls,COALESCE(SUM(CASE WHEN status IN ('reserved','uncertain') THEN estimated_neurons ELSE COALESCE(actual_neurons,0) END),0) AS neurons
+					FROM bot_request_ledger WHERE request_key IN (?,?,?,?,?) AND record_kind='inference'`,
+				)
+				.bind(...finalRequestKeys)
+				.first<{ calls: number; neurons: number }>();
+			const providerLimit = await env.rustkore_db
+				.prepare(
+					"SELECT MAX(CASE WHEN status='provider_limited' THEN 1 ELSE 0 END) AS limited FROM bot_request_ledger WHERE actor_key IN (?,?,?,?) AND record_kind='inference'",
+				)
+				.bind(actorKey, priorPilotActorKey, comparison20Key, comparison120Key)
+				.first<{ limited: number }>();
 			return json({
 				exists: !!requestReceipt || !!inferenceReceipt,
 				pilotCalls: Number(pilotUsage?.calls ?? 0),
@@ -498,6 +614,11 @@ export default {
 					gptOss20bCalls: Number(comparison20?.calls ?? 0),
 					gptOss120bCalls: Number(comparison120?.calls ?? 0),
 				},
+				finalEvaluation: {
+					calls: Number(finalEvaluationUsage?.calls ?? 0),
+					reservedOrUsedNeurons: Number(finalEvaluationUsage?.neurons ?? 0),
+				},
+				providerLimited: Number(providerLimit?.limited ?? 0) > 0,
 				smokeCompleted:
 					requestReceipt?.status === 'completed' &&
 					inferenceReceipt?.status === 'settled' &&
@@ -541,9 +662,12 @@ export default {
 			return json({ error: 'Malformed JSON' }, 400);
 		}
 		const comparison = env.BOT_PILOT_COMPARISON === 'true';
+		const finalEval = env.BOT_PILOT_FINAL_EVALUATION === 'true';
 		if (
 			typeof body.caseId !== 'string' ||
-			(comparison ? typeof body.contextHash !== 'string' || !/^[a-f0-9]{64}$/.test(body.contextHash) : body.contextHash !== undefined) ||
+			(comparison || finalEval
+				? typeof body.contextHash !== 'string' || !/^[a-f0-9]{64}$/.test(body.contextHash)
+				: body.contextHash !== undefined) ||
 			Object.keys(body).some((key) => !['caseId', 'contextHash'].includes(key))
 		)
 			return json({ error: 'Invalid case request' }, 400);

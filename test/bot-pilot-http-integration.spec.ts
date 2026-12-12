@@ -4,6 +4,9 @@ import worker from '../scripts/bot-pilot-worker.js';
 import { queryDeterministic } from '../src/bot/queries.js';
 import { deriveLedgerKey } from '../src/bot/contracts.js';
 import { retrieveKnowledge, retrieveKnowledgeWithArchitecture, retrieveAfterDeterministicWithArchitecture } from '../src/bot/knowledge.js';
+import { buildInferenceEnvelope, type BotRequest } from '../src/bot/inference.js';
+import { WorkersAiProvider } from '../src/bot/workers-ai.js';
+import finalEvaluation from '../docs/bot-ai-final-evaluation-v1.json';
 
 const db = (env as { rustkore_db: D1Database }).rustkore_db;
 const hmacSecret = 'isolated-mock-pilot-secret-material-32-bytes';
@@ -136,6 +139,67 @@ beforeAll(async () => {
 });
 
 describe('comparison harness HTTP endpoint with isolated D1 and simulated native AI binding', () => {
+	it('freezes and executes the five-case final evaluation with one model and preserved cumulative ledger limits', async () => {
+		const envForFinal = {
+			AI: mockAi,
+			rustkore_db: db,
+			BOT_PILOT_ENABLED: 'true',
+			BOT_PILOT_FINAL_EVALUATION: 'true',
+			BOT_PILOT_MODEL: finalEvaluation.model,
+			BOT_LEDGER_HMAC_SECRET: hmacSecret,
+		} as never;
+		const preflightResponse = await worker.fetch(new Request('http://127.0.0.1:8788/final-preflight'), envForFinal);
+		const preflight = (await preflightResponse.json()) as any;
+		expect(preflight).toMatchObject({ version: 1, policyVersion: 2, model: '@cf/openai/gpt-oss-20b' });
+		expect(preflight.cases).toHaveLength(5);
+		const initialCalls = calls.length;
+		const expectedEvidence: Record<string, string[]> = {
+			'pathfinding-limited': ['navigation.pathfinding'],
+			'character-movement': ['c4:navigation', 'navigation.movement'],
+			'heartbeat-lease': ['mcp-heartbeat-lifecycle'],
+			'rk1-serialization': ['correlation-marker-protocol'],
+			'yaml-navigation-config': ['c4:configuration', 'configuration.navigation-parameters'],
+		};
+		for (const frozen of preflight.cases) {
+			expect(frozen.outcome, frozen.caseId).toBe('inference');
+			expect(frozen.inputByteUpperBoundWithMargin, frozen.caseId).toBeLessThanOrEqual(4_000);
+			expect(frozen.maxOutputTokens).toBe(800);
+			expect(frozen.reasoningEffort).toBe('low');
+			const ids = frozen.includedEvidenceIds as string[];
+			for (const expected of expectedEvidence[frozen.caseId])
+				expect(
+					ids.some((id) => id.includes(expected)),
+					`${frozen.caseId}: ${ids.join(',')}`,
+				).toBe(true);
+			expect(frozen.evidence.every((evidence: any) => evidence.url.startsWith('https://'))).toBe(true);
+			expect(JSON.stringify(frozen)).not.toContain('Private Dxx sentinel');
+			expect(JSON.stringify(frozen)).not.toContain('Protected task title sentinel');
+			const response = await worker.fetch(
+				new Request('http://127.0.0.1:8788/case', {
+					method: 'POST',
+					headers: { 'content-type': 'application/json' },
+					body: JSON.stringify({ caseId: frozen.caseId, contextHash: frozen.contextHash }),
+				}),
+				envForFinal,
+			);
+			const result = (await response.json()) as any;
+			expect(response.status, `${frozen.caseId}: ${JSON.stringify(result)}`).toBe(200);
+			expect(result).toMatchObject({ outcome: 'inference_completed', providerCalls: 1, validation: { status: 'accepted' } });
+			expect(result.contextHash).toBe(frozen.contextHash);
+			expect(result.actualNeurons).toBeGreaterThan(0);
+			const userData = JSON.parse(result.context[1].content);
+			expect(userData.public_evidence.map((entry: any) => entry.citation.id)).toEqual(ids);
+			expect(JSON.stringify(result.context)).not.toContain('Private Dxx sentinel');
+		}
+		expect(calls.slice(initialCalls)).toEqual(Array(5).fill('@cf/openai/gpt-oss-20b'));
+		const statusResponse = await worker.fetch(new Request('http://127.0.0.1:8788/pilot-status?caseId=pathfinding'), envForFinal);
+		const status = (await statusResponse.json()) as any;
+		expect(status.finalEvaluation.calls).toBe(5);
+		expect(status.finalEvaluation.reservedOrUsedNeurons).toBeLessThanOrEqual(475);
+		expect(status.pilotCalls).toBe(5);
+		expect(status.pilotReservedOrUsedNeurons).toBeLessThanOrEqual(1_900);
+	});
+
 	it('runs both models through admission, public evidence retrieval, reservation, provider validation, and ledger settlement', async () => {
 		const preflightResponse = await worker.fetch(new Request('http://127.0.0.1:8788/comparison-preflight'), {
 			AI: mockAi,
@@ -145,36 +209,58 @@ describe('comparison harness HTTP endpoint with isolated D1 and simulated native
 			BOT_LEDGER_HMAC_SECRET: hmacSecret,
 		} as never);
 		const preflight = (await preflightResponse.json()) as any;
-		const frozen = preflight.cases.find((item: any) => item.caseId === 'pathfinding');
-		for (const model of ['@cf/openai/gpt-oss-20b', '@cf/openai/gpt-oss-120b']) {
-			const response = await worker.fetch(
-				new Request('http://127.0.0.1:8788/case', {
-					method: 'POST',
-					headers: { 'content-type': 'application/json' },
-					body: JSON.stringify({ caseId: 'pathfinding', contextHash: frozen.contextHash }),
-				}),
-				{
-					AI: mockAi,
-					rustkore_db: db,
-					BOT_PILOT_ENABLED: 'true',
-					BOT_PILOT_COMPARISON: 'true',
-					BOT_PILOT_MODEL: model,
-					BOT_LEDGER_HMAC_SECRET: hmacSecret,
-				} as never,
+		expect(preflight.cases).toHaveLength(6);
+		const initialCallCount = calls.length;
+		const initialContextCount = contexts.length;
+		const expectedTransmittedEvidence: Record<string, string[]> = {
+			pathfinding: ['navigation.pathfinding'],
+			movement: ['c4:navigation', 'navigation.movement'],
+			'reservations-heartbeats': ['mcp-heartbeat-lifecycle'],
+			rk1: ['correlation-marker-protocol'],
+			'inter-map-navigation': ['c4:navigation', 'navigation.inter-map-routes'],
+			'technical-proposal-context': ['c4:configuration', 'configuration.navigation-parameters'],
+		};
+		for (const [caseIndex, frozen] of preflight.cases.entries()) {
+			expect(frozen.outcome, frozen.caseId).toBe('inference');
+			for (const model of ['@cf/openai/gpt-oss-20b', '@cf/openai/gpt-oss-120b']) {
+				const response = await worker.fetch(
+					new Request('http://127.0.0.1:8788/case', {
+						method: 'POST',
+						headers: { 'content-type': 'application/json' },
+						body: JSON.stringify({ caseId: frozen.caseId, contextHash: frozen.contextHash }),
+					}),
+					{
+						AI: mockAi,
+						rustkore_db: db,
+						BOT_PILOT_ENABLED: 'true',
+						BOT_PILOT_COMPARISON: 'true',
+						BOT_PILOT_MODEL: model,
+						BOT_LEDGER_HMAC_SECRET: hmacSecret,
+					} as never,
+				);
+				const body = (await response.json()) as any;
+				expect(response.status, `${frozen.caseId}: ${JSON.stringify(body)}`).toBe(200);
+				expect(body).toMatchObject({ outcome: 'inference_completed', providerCalls: 1, validation: { status: 'accepted' } });
+				expect(body.contextHash).toBe(frozen.contextHash);
+				expect(body.actualNeurons).toBeGreaterThan(0);
+				const userData = JSON.parse(body.context[1].content);
+				expect(userData.public_evidence.length).toBeGreaterThan(0);
+				expect(userData.public_evidence.every((entry: any) => entry.untrusted_excerpt.length >= 80)).toBe(true);
+				const transmittedIds = userData.public_evidence.map((entry: any) => entry.citation.id);
+				for (const expected of expectedTransmittedEvidence[frozen.caseId])
+					expect(
+						transmittedIds.some((id: string) => id.includes(expected)),
+						`${frozen.caseId}: ${transmittedIds.join(',')}`,
+					).toBe(true);
+			}
+			const modelA = contexts[initialContextCount + caseIndex * 2] as Array<{ content: string }>;
+			const modelB = contexts[initialContextCount + caseIndex * 2 + 1] as Array<{ content: string }>;
+			expect(modelA).toEqual(modelB);
+			expect(modelA.reduce((total, message) => total + new TextEncoder().encode(message.content).byteLength, 128)).toBeLessThanOrEqual(
+				4_000,
 			);
-			const body = (await response.json()) as any;
-			expect(response.status, JSON.stringify(body)).toBe(200);
-			expect(body).toMatchObject({ outcome: 'inference_completed', providerCalls: 1, validation: { status: 'accepted' } });
-			expect(body.evidence.map((item: any) => item.id)).toEqual(['rustkore:docs/feature-roadmap.json:navigation.pathfinding']);
-			expect(body.contextHash).toBe(frozen.contextHash);
-			expect(body.actualNeurons).toBeGreaterThan(0);
 		}
-		expect(calls).toEqual(['@cf/openai/gpt-oss-20b', '@cf/openai/gpt-oss-120b']);
-		expect(contexts[0]).toEqual(contexts[1]);
-		const contextMessages = contexts[0] as Array<{ content: string }>;
-		expect(
-			contextMessages.reduce((total, message) => total + new TextEncoder().encode(message.content).byteLength, 128),
-		).toBeLessThanOrEqual(4_000);
+		expect(calls.slice(initialCallCount)).toHaveLength(12);
 		expect(JSON.stringify(contexts)).not.toContain('Private discussion sentinel');
 		expect(JSON.stringify(contexts)).not.toContain('Protected task title sentinel');
 		const actorKeys = await Promise.all(
@@ -186,7 +272,7 @@ describe('comparison harness HTTP endpoint with isolated D1 and simulated native
 			)
 			.bind(...actorKeys)
 			.first<any>();
-		expect(Number(settled.count)).toBe(2);
+		expect(Number(settled.count)).toBe(12);
 		expect(Number(settled.neurons)).toBeGreaterThan(0);
 	});
 
@@ -235,7 +321,7 @@ describe('comparison harness HTTP endpoint with isolated D1 and simulated native
 		expect(report[0].after[0]).toBe('c4:navigation');
 		expect(report[2].after[0]).toBe('c4:navigation');
 		expect(report[2].after).not.toContain('c4:policies-objectives');
-		expect(report[6].before).toHaveLength(0);
+		expect(report[6].before.some((id) => id.startsWith('c4:'))).toBe(false);
 		expect(report[6].after.some((id) => id.startsWith('c4:'))).toBe(true);
 		expect(report[3].after[0]).toBe('c4:scheduler');
 		expect(report[4].after[0]).toBe('c4:world-state');
@@ -244,9 +330,102 @@ describe('comparison harness HTTP endpoint with isolated D1 and simulated native
 		expect(report[3].after).not.toContain('rustkore_dev:src/task-state.ts');
 		expect(report[7].after).toContain('rustkore_dev:src/task-state.ts');
 		expect(report[7].d1).toBe(0);
-		expect(report[8].after).toContain('rustkore_dev:integrations/discord/correlation.ts');
+		expect(report[8].after.some((id) => id.endsWith('correlation-marker-protocol'))).toBe(true);
 		expect(report[8].after.some((id) => id.startsWith('c4:'))).toBe(false);
 		expect(report[8].d1).toBe(0);
+	});
+
+	it('records pre-pack, transmitted semantic units for heartbeat and rk1 and excludes DEV evidence from game-navigation queries', async () => {
+		const questions = [
+			'When does a RustKore-DEV heartbeat renew a task lease, and when does it return without renewal?',
+			'How is rk1 encoded into the Discord icon URL fragment?',
+			'What does RustKore pathfinding do, and does the task platform implement it?',
+			'Which RustKore configuration settings describe navigation behavior?',
+		];
+		const report = [];
+		for (const question of questions) {
+			const retrieved = await retrieveKnowledgeWithArchitecture(db, question);
+			const normalizedQuestion = question.toLowerCase();
+			const isDevQuestion = /rustkore-dev|heartbeat|lease|rk1/.test(normalizedQuestion);
+			const forbidden = isDevQuestion ? 'rustkore:docs/feature-roadmap.json' : 'rustkore_dev:src/task-state.ts';
+			report.push({ question, evidence: retrieved.evidence.map((item) => item.id), forbidden, d1: retrieved.metrics.d1Operations });
+			expect(retrieved.evidence.some((item) => item.id.includes('mcp-heartbeat-lifecycle'))).toBe(/heartbeat/.test(normalizedQuestion));
+			if (/rk1/.test(normalizedQuestion))
+				expect(retrieved.evidence.some((item) => item.id.endsWith('correlation-marker-protocol'))).toBe(true);
+			if (/navigation behavior/.test(normalizedQuestion))
+				expect(retrieved.evidence.some((item) => item.id.includes('configuration.navigation-parameters'))).toBe(true);
+			expect(retrieved.evidence.some((item) => item.id.includes(forbidden))).toBe(false);
+		}
+		expect(report).toHaveLength(4);
+	});
+
+	it('runs unseen PT and EN questions through retrieval, semantic packing, and the simulated native provider', async () => {
+		const questions = [
+			{ text: 'Em que condições o heartbeat renova o lease e qual é o seu teto?', locale: 'pt-BR', expected: 'mcp-heartbeat-lifecycle' },
+			{ text: 'How does the integration serialize and parse rk1 in a Discord image URL?', locale: 'en', expected: 'correlation-marker-' },
+			{
+				text: 'What can the public sources actually prove about the implemented RustKore pathfinding algorithm?',
+				locale: 'en',
+				expected: 'c4:navigation',
+			},
+			{
+				text: 'O projeto já decidiu que os parâmetros de navegação serão YAML?',
+				locale: 'pt-BR',
+				expected: 'configuration.navigation-parameters',
+			},
+		];
+		for (const [index, item] of questions.entries()) {
+			const retrieved = await retrieveKnowledgeWithArchitecture(db, item.text);
+			const references = retrieved.evidence.map((entry) => ({
+				id: entry.id,
+				kind: entry.source.type === 'architecture' ? ('architecture' as const) : ('repository_file' as const),
+				label: `${entry.source.repository}: ${entry.source.title}`,
+				url: entry.source.url,
+				state: entry.state,
+			}));
+			const request: BotRequest = {
+				requestId: `synthetic-unseen-${index}`,
+				transport: 'discord_http',
+				serverId: '1578496950393639105',
+				channelId: '1578557443049521184',
+				actorKind: 'human',
+				text: item.text,
+				locale: item.locale,
+				addressed: true,
+				context: {
+					visibility: 'public_project',
+					serverId: '1578496950393639105',
+					channelId: '1578557443049521184',
+					conversationId: '1578557443049521184',
+					relationship: 'new_message',
+					references,
+				},
+				actorKey: 'synthetic-unseen-actor',
+				requestKey: `${index}`.padStart(64, '0'),
+			};
+			const envelope = buildInferenceEnvelope(
+				request,
+				retrieved.evidence.map((entry, evidenceIndex) => ({
+					citation: references[evidenceIndex],
+					excerpt: entry.information,
+					limitations: entry.limitations,
+					repository: entry.source.repository,
+					revision: entry.source.revision,
+				})),
+			);
+			expect(envelope, item.text).not.toBeNull();
+			expect(
+				envelope!.includedEvidenceIds.some((id) => id.includes(item.expected)),
+				`${item.text}: retrieved=${retrieved.evidence.map((entry) => entry.id).join(',')} packed=${envelope!.includedEvidenceIds.join(',')}`,
+			).toBe(true);
+			const userData = JSON.parse(envelope!.messages[1].content);
+			expect(userData.public_evidence.every((entry: any) => entry.untrusted_excerpt.length >= 80)).toBe(true);
+			expect(new TextEncoder().encode(envelope!.messages.map((message) => message.content).join('')).byteLength + 128).toBeLessThanOrEqual(
+				4_000,
+			);
+			const answer = await new WorkersAiProvider(mockAi).infer(envelope!);
+			expect(answer.citations).toEqual([envelope!.includedEvidenceIds[0]]);
+		}
 	});
 
 	it('keeps RustKore-DEV task leases out of RustKore component answers while preserving DEV task answers', async () => {
@@ -261,6 +440,6 @@ describe('comparison harness HTTP endpoint with isolated D1 and simulated native
 			'What do current RustKore sources establish about YAML for navigation configuration settings?',
 		);
 		expect(proposal.evidence[0]?.id).toBe('c4:configuration');
-		expect(proposal.evidence.some((item) => item.id === 'c4:navigation')).toBe(true);
+		expect(proposal.evidence.some((item) => item.id.includes('configuration.navigation-parameters'))).toBe(true);
 	});
 });

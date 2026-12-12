@@ -152,6 +152,7 @@ function score(entry: IndexEntry, terms: Set<string>, query: string): number {
 		else if (searchable.has(term)) points += 1;
 	}
 	const normalizedQuery = normalize(query);
+	if (entry.id.endsWith(':mcp-heartbeat-lifecycle') && /heartbeat|heartbeats|renewal|renew/.test(normalizedQuery)) points += 16;
 	if (
 		/(difference|diferenc|compar|versus|\bvs\b)/.test(normalizedQuery) &&
 		normalizedQuery.includes('rustkore') &&
@@ -187,6 +188,13 @@ function topicSupported(question: string, entry: IndexEntry): boolean {
 	if (/\b(configuration|configuracao|config|parameter|parameters|parametros)\b/.test(query)) {
 		if (!['configuration', 'config', 'parameter', 'parameters'].some((term) => heading.has(term))) return false;
 	}
+	if (/\b(configuration|configuracao|config|parameter|parameters|parametros|yaml|toml)\b/.test(query) && !heading.has('configuration'))
+		return false;
+	if (
+		/\b(movement|movimento|arrival|position|advance)\b/.test(query) &&
+		!['movement', 'arrival', 'navigation', 'pathfinding'].some((term) => heading.has(term))
+	)
+		return false;
 	return true;
 }
 
@@ -205,42 +213,32 @@ function isNearDuplicate(candidate: string, existing: string[]): boolean {
 }
 
 function excerptFor(entry: IndexEntry, terms: Set<string>): string {
-	const lines = entry.text.trim().split(/\r?\n/);
-	if (entry.text.length <= MAX_EXCERPT_CHARS) return entry.text.trim();
-	let center = 0;
-	let best = 0;
-	for (let i = 0; i < lines.length; i++) {
-		const line = normalize(lines[i]);
-		let hits = 0;
-		for (const term of terms) if (line.includes(term)) hits += term.length >= 8 ? 3 : 1;
-		if (hits > best) {
-			best = hits;
-			center = i;
-		}
+	const text = entry.text.trim();
+	if (entry.sourceType === 'code' || text.length <= MAX_EXCERPT_CHARS) return text;
+	const units = text
+		.split(/\n\s*\n/)
+		.map((value, index) => ({ value: value.trim(), index }))
+		.filter((unit) => unit.value.length > 0);
+	const ranked = units
+		.map((unit) => {
+			const searchable = normalize(unit.value);
+			let score = 0;
+			for (const term of terms) if (searchable.includes(term)) score += term.length >= 8 ? 3 : 1;
+			return { ...unit, score };
+		})
+		.filter((unit) => unit.score > 0 && unit.value.length <= MAX_EXCERPT_CHARS)
+		.sort((a, b) => b.score - a.score || a.index - b.index);
+	const selected: typeof ranked = [];
+	let chars = 0;
+	for (const unit of ranked) {
+		if (selected.length >= 3 || chars + unit.value.length + (selected.length ? 2 : 0) > MAX_EXCERPT_CHARS) continue;
+		selected.push(unit);
+		chars += unit.value.length + (selected.length > 1 ? 2 : 0);
 	}
-	let start = center;
-	let end = center + 1;
-	let excerpt = lines[center] ?? '';
-	if (excerpt.length > MAX_EXCERPT_CHARS) excerpt = excerpt.slice(0, MAX_EXCERPT_CHARS);
-	while (excerpt.length < MAX_EXCERPT_CHARS) {
-		const above = start > 0 ? lines[start - 1] : null;
-		const below = end < lines.length ? lines[end] : null;
-		if (above === null && below === null) break;
-		const pickAbove = above !== null && (below === null || start >= center - (end - center - 1));
-		const next = pickAbove ? above : below!;
-		if (excerpt.length + next.length + 1 > MAX_EXCERPT_CHARS) {
-			if (next.length > MAX_EXCERPT_CHARS) excerpt = next.slice(0, MAX_EXCERPT_CHARS);
-			break;
-		}
-		if (pickAbove) {
-			start--;
-			excerpt = `${above}\n${excerpt}`;
-		} else {
-			end++;
-			excerpt = `${excerpt}\n${below}`;
-		}
-	}
-	return `${start > 0 ? '…\n' : ''}${excerpt}${end < lines.length ? '\n…' : ''}`;
+	return selected
+		.sort((a, b) => a.index - b.index)
+		.map((unit) => unit.value)
+		.join('\n\n');
 }
 
 export function retrieveKnowledge(question: string): KnowledgeRetrieval {
@@ -271,7 +269,7 @@ export function retrieveKnowledge(question: string): KnowledgeRetrieval {
 		const sourceKey = `${entry.repository}:${entry.path}`;
 		if (evidence.length >= MAX_RESULTS || (perSource.get(sourceKey) ?? 0) >= MAX_PER_SOURCE) continue;
 		const information = excerptFor(entry, terms);
-		if (isNearDuplicate(information, seen) || chars + information.length > MAX_TOTAL_CHARS) continue;
+		if (!information || isNearDuplicate(information, seen) || chars + information.length > MAX_TOTAL_CHARS) continue;
 		seen.push(information);
 		chars += information.length;
 		perSource.set(sourceKey, (perSource.get(sourceKey) ?? 0) + 1);
@@ -316,6 +314,73 @@ function architectureTerms(question: string) {
 	return expandedTerms(question);
 }
 
+function architectureInformation(element: any, relationships: any[], question: string): string {
+	const lines: string[] = [];
+	let chars = 0;
+	const queryTerms = fieldTokens(question);
+	const movementQuestion = /movement|movimento|arrival|position|advance/.test(normalize(question));
+	const routeQuestion = /inter.?map|maps? between|routes? between|mapa|portal|rotas? entre/.test(normalize(question));
+	if (movementQuestion) for (const term of ['step', 'observed', 'arrival', 'position', 'server']) queryTerms.add(term);
+	if (/\byaml\b/.test(normalize(question))) {
+		for (const term of ['format', 'schema', 'serialization', 'file']) queryTerms.add(term);
+	}
+	const scoreText = (value: string) => [...fieldTokens(value)].filter((term) => queryTerms.has(term)).length;
+	const fileFormatQuestion = /yaml|toml|file format|schema|serialization/.test(normalize(question));
+	const addUnit = (value: string) => {
+		if (!value || value.length + (lines.length ? 1 : 0) + chars > MAX_EXCERPT_CHARS) return;
+		lines.push(value);
+		chars += value.length + (lines.length > 1 ? 1 : 0);
+	};
+	addUnit(`Public C4 element: ${String(element.name)} (${String(element.type)}).`);
+	addUnit(
+		`Definition state recorded by C4: ${String(element.definitionState ?? 'unknown')}. Implementation state recorded by C4: ${String(element.implementationState ?? 'unknown')}.`,
+	);
+	const appendWholeValues = (label: string, values: unknown[], maximum: number) => {
+		const selected = values
+			.map((value, index) => ({ text: String(value).trim(), index }))
+			.filter((value) => value.text.length > 0 && value.text.length <= 360)
+			.filter((value) => (!fileFormatQuestion && !movementQuestion && !routeQuestion) || scoreText(value.text) > 0)
+			.sort((a, b) => scoreText(b.text) - scoreText(a.text) || a.index - b.index)
+			.slice(0, maximum);
+		for (const value of selected) {
+			const line = `${label}: ${value.text}`;
+			if (line.length + chars + 1 > MAX_EXCERPT_CHARS) break;
+			addUnit(line);
+		}
+	};
+	const description = String(element.description ?? '').trim();
+	if (!fileFormatQuestion && !movementQuestion && description.length > 0 && description.length <= 700)
+		addUnit(`Description: ${description}`);
+	if (!fileFormatQuestion) appendWholeValues('Responsibilities', element.responsibilities ?? [], movementQuestion || routeQuestion ? 2 : 4);
+	if (!fileFormatQuestion && !routeQuestion) appendWholeValues('Boundaries', element.excludes ?? [], 3);
+	appendWholeValues('Contracts', element.contracts ?? [], 4);
+	const relationshipLines = relationships.slice(0, 3).map((item) => {
+		const fromName = String(item.fromName ?? item.fromId);
+		const toName = String(item.toName ?? item.toId);
+		const details = [item.label, item.meaning]
+			.map((value) => String(value ?? '').trim())
+			.filter(Boolean)
+			.join(': ');
+		return `${fromName} -> ${toName}: ${details || String(item.kind ?? 'related')} (definition state: ${String(item.definitionState ?? 'unknown')})`;
+	});
+	if ((!movementQuestion && !routeQuestion) || /scheduler|escalonador/.test(normalize(question)))
+		for (const line of relationshipLines.sort((a, b) => scoreText(b) - scoreText(a))) {
+			if (scoreText(line) > 0) addUnit(`Related public C4 relationship: ${line}`);
+		}
+	const evidence = (element.evidence ?? []).slice(0, 2).filter((item: any) => {
+		try {
+			const url = new URL(String(item.url));
+			return url.protocol === 'https:' && ['github.com', 'rustkore.dev', 'docs.rs', 'developers.cloudflare.com'].includes(url.hostname);
+		} catch {
+			return false;
+		}
+	});
+	if (evidence.length) {
+		for (const item of evidence) addUnit(`Public implementation evidence linked by C4: ${String(item.label)} ${String(item.url)}`);
+	} else addUnit('No public implementation evidence is attached to this C4 element.');
+	return lines.join('\n');
+}
+
 function needsArchitectureLookup(question: string): boolean {
 	return /pathfinding|movement|movimento|navigation|navegacao|map|route|routing|scheduler|scheduling|world.?state|config|parameter|protocol|transport|packet|component|application|architecture|c4|arquitetura|componente|aplicacao|protocolo|transporte|configuracao/.test(
 		normalize(question),
@@ -351,7 +416,7 @@ function primaryArchitectureIds(question: string): string[] {
 	const includesNavigation =
 		/pathfind|path find|movement|movimento|navigate|navigation|navegacao|inter.?map|mapa|maps|routes? between|rotas? entre/.test(query);
 	const includesConfiguration = /config|parameter|parametro|configur|yaml|toml|settings?/.test(query);
-	if (includesConfiguration && includesNavigation) return ['configuration', 'navigation'];
+	if (includesConfiguration && includesNavigation) return ['configuration'];
 	if (includesNavigation) return ['navigation'];
 	if (/scheduler|scheduling|agendador|escalonador/.test(query)) return ['scheduler'];
 	if (/world.?state|estado.?do.?mundo|state registry/.test(query)) return ['world-state'];
@@ -367,7 +432,9 @@ function primaryArchitectureIds(question: string): string[] {
 export async function retrieveKnowledgeWithArchitecture(db: D1Database, question: string): Promise<KnowledgeRetrieval> {
 	const staticResult = retrieveKnowledge(question);
 	if (staticResult.status === 'invalid_query') return staticResult;
-	const explicitRustKoreDevQuestion = /rustkore.?dev|coordination platform|task reservation|heartbeat|lease/.test(normalize(question));
+	const explicitRustKoreDevQuestion = /rustkore.?dev|coordination platform|task reservation|heartbeat|lease|\brk1\b|correlation|mcp/.test(
+		normalize(question),
+	);
 	if (!needsArchitectureLookup(question)) {
 		if (!explicitRustKoreDevQuestion) return staticResult;
 		const devEvidence = staticResult.evidence.filter((entry) => entry.source.repository === 'rustkore_dev');
@@ -442,7 +509,12 @@ export async function retrieveKnowledgeWithArchitecture(db: D1Database, question
 		const relationships = (model.relationships as any[])
 			.filter((item) => String(item.fromId) === id || String(item.toId) === id)
 			.filter((item) => elementPoints.has(String(item.fromId)) || elementPoints.has(String(item.toId)))
-			.slice(0, 4);
+			.sort((a, b) => {
+				const text = (item: any) => `${item.fromName ?? item.fromId} ${item.toName ?? item.toId} ${item.label ?? ''} ${item.meaning ?? ''}`;
+				const points = (item: any) => [...fieldTokens(text(item))].filter((term) => directTerms.has(term)).length;
+				return points(b) - points(a) || String(a.id ?? '').localeCompare(String(b.id ?? ''));
+			})
+			.slice(0, 3);
 		const evidence = (element.evidence ?? []).slice(0, 3).filter((item: any) => {
 			try {
 				const url = new URL(String(item.url));
@@ -451,39 +523,8 @@ export async function retrieveKnowledgeWithArchitecture(db: D1Database, question
 				return false;
 			}
 		});
-		const workLinks = (element.tasks ?? [])
-			.slice(0, 3)
-			.map(
-				(item: any) =>
-					`${String(item.task_title ?? item.title ?? item.task_id).slice(0, 140)} (${String(item.task_id ?? item.id ?? '').slice(0, 80)})`,
-			);
-		const information = [
-			`Public C4 element: ${String(element.name).slice(0, 160)} (${String(element.type).slice(0, 80)}).`,
-			`Definition state recorded by C4: ${String(element.definitionState ?? 'unknown')}. Implementation state recorded by C4: ${String(element.implementationState ?? 'unknown')}.`,
-			`Description: ${String(element.description ?? '').slice(0, 350)}`,
-			`Responsibilities: ${(element.responsibilities ?? [])
-				.slice(0, 5)
-				.map((value: unknown) => String(value).slice(0, 160))
-				.join('; ')}`,
-			`Boundaries: ${(element.excludes ?? [])
-				.slice(0, 4)
-				.map((value: unknown) => String(value).slice(0, 140))
-				.join('; ')}`,
-			`Contracts: ${(element.contracts ?? [])
-				.slice(0, 5)
-				.map((value: unknown) => String(value).slice(0, 160))
-				.join('; ')}`,
-			relationships.length
-				? `Related C4 flows: ${relationships.map((item) => `${item.fromId} -> ${item.toId}: ${String(item.label ?? item.kind).slice(0, 120)} (${String(item.definitionState ?? 'unknown')})`).join('; ')}`
-				: '',
-			workLinks.length ? `Public task links: ${workLinks.join('; ')}` : '',
-			evidence.length
-				? `Public implementation evidence recorded in C4: ${evidence.map((item: any) => `${String(item.label).slice(0, 100)} ${String(item.url).slice(0, 250)}`).join('; ')}`
-				: 'No public implementation evidence is attached to this C4 element.',
-		]
-			.filter(Boolean)
-			.join('\n');
-		const bounded = information.slice(0, MAX_EXCERPT_CHARS);
+		const information = architectureInformation(element, relationships, question);
+		const bounded = information;
 		if (
 			isNearDuplicate(bounded, [...selectedStatic.map((entry) => entry.information), ...architecture.map((entry) => entry.information)]) ||
 			excerptChars + bounded.length > remainingChars
@@ -552,11 +593,8 @@ export async function retrieveKnowledgeWithArchitecture(db: D1Database, question
 			executionAuthorized: false,
 		});
 	}
-	const selectedArchitecture = architecture.slice(0, 2);
-	const roadmapFirst = /\b(planned|planning|should|expected|roadmap|planejad|planejamento|deveria|previsto)\b/.test(normalize(question));
-	const combined = roadmapFirst
-		? [...selectedStatic, ...selectedArchitecture].slice(0, MAX_RESULTS)
-		: [...selectedArchitecture, ...selectedStatic].slice(0, MAX_RESULTS);
+	const selectedArchitecture = architecture.slice(0, Math.max(1, Math.min(2, primaryIds.length || 1)));
+	const combined = [...selectedArchitecture, ...selectedStatic].slice(0, MAX_RESULTS);
 	return {
 		status: combined.length ? 'found' : 'no_results',
 		evidence: combined,

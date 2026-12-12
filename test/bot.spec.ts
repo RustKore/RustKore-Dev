@@ -149,6 +149,36 @@ describe('BOT-M1 request and policy contracts', () => {
 		expect((await simulated.infer(envelope!)).text).toBe('fixture');
 	});
 
+	it('preserves complete evidence units and reports only citations actually transmitted', async () => {
+		const request = await normalized('Explain the heartbeat lease renewal threshold in RustKore-DEV.');
+		const primary = {
+			citation: { ...request.context.references[0], id: 'heartbeat-handler', label: 'Heartbeat handler' },
+			excerpt: 'Complete handler start: AND lease_until<=unixepoch()+?; Complete handler end: return { ...current, renewed: false };',
+		};
+		const oversizedComplement = {
+			citation: { ...request.context.references[0], id: 'unneeded-complement', label: 'Complement' },
+			excerpt: `LOW_PRIORITY_BEGIN ${'unused material '.repeat(350)} LOW_PRIORITY_END`,
+		};
+		const envelope = buildInferenceEnvelope(request, [primary, oversizedComplement]);
+		expect(envelope).not.toBeNull();
+		expect(envelope?.includedEvidenceIds).toEqual(['heartbeat-handler']);
+		const sent = envelope!.messages[1].content;
+		expect(sent).toContain('Complete handler start:');
+		expect(sent).toContain('Complete handler end:');
+		expect(sent).not.toContain('LOW_PRIORITY_BEGIN');
+		expect(new TextEncoder().encode(envelope!.messages.map((message) => message.content).join('')).byteLength + 128).toBeLessThanOrEqual(
+			BOT_BUDGET.maxInputTokens,
+		);
+		expect(
+			buildInferenceEnvelope(request, [
+				{
+					citation: { ...request.context.references[0], id: 'oversized-primary' },
+					excerpt: 'UNUSABLE_BEGIN ' + 'x'.repeat(5_000) + ' UNUSABLE_END',
+				},
+			]),
+		).toBeNull();
+	});
+
 	it('adapts the native Workers AI contract and rejects malformed or unmetered answers', async () => {
 		const request = await normalized('How does pathfinding work in RustKore?');
 		const envelope = buildInferenceEnvelope(request, [

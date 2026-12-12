@@ -630,7 +630,6 @@ export async function handleDiscordInteraction(request: Request, env: Env, ctx?:
 		}
 		const evidence = resolution.retrieval.evidence;
 		const references = evidence.map(evidenceCitation);
-		const allowed = new Map(references.map((reference) => [reference.id, reference]));
 		const requestWithEvidence = { ...normalized.value, context: { ...normalized.value.context, references } };
 		const inferenceInput = buildInferenceEnvelope(
 			requestWithEvidence,
@@ -647,6 +646,8 @@ export async function handleDiscordInteraction(request: Request, env: Env, ctx?:
 			recordBotOperationalMetric({ event: 'inference_avoided', reason: 'context_too_large', totalMs: performance.now() - startedAt });
 			return privateReply(knowledgeReply(payload, 'none'));
 		}
+		const includedIds = new Set(inferenceInput.includedEvidenceIds);
+		const allowed = new Map(references.filter((reference) => includedIds.has(reference.id)).map((reference) => [reference.id, reference]));
 		const reservation = await awaitWithinDeadline(
 			ledger.reserveInference(normalized.value.requestKey, normalized.value.actorKey, 1),
 			deadline,
