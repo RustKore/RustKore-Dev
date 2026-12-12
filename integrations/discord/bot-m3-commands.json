@@ -1,0 +1,29 @@
+[
+	{
+		"type": 1,
+		"name": "ask",
+		"description": "Ask a question about RustKore",
+		"description_localizations": { "pt-BR": "Faça uma pergunta sobre o RustKore" },
+		"integration_types": [0],
+		"contexts": [0],
+		"options": [
+			{
+				"type": 3,
+				"name": "question",
+				"name_localizations": { "pt-BR": "pergunta" },
+				"description": "Your project question",
+				"description_localizations": { "pt-BR": "Sua pergunta sobre o projeto" },
+				"required": true,
+				"min_length": 1,
+				"max_length": 1000
+			}
+		]
+	},
+	{
+		"type": 3,
+		"name": "Ask RustKore",
+		"name_localizations": { "pt-BR": "Perguntar ao RustKore" },
+		"integration_types": [0],
+		"contexts": [0]
+	}
+]

@@ -9,14 +9,14 @@
 	"compatibility_date": "2026-11-23",
 	"workers_dev": true,
 	"preview_urls": false,
-	"routes": [
-		{ "pattern": "rustkore.dev", "custom_domain": true }
-	],
+	"routes": [{ "pattern": "rustkore.dev", "custom_domain": true }],
 	"triggers": { "crons": ["*/5 * * * *"] },
 	"vars": {
 		"BOT_ENABLED": "false",
 		"BOT_AI_ENABLED": "false",
 		"BOT_GATEWAY_ENABLED": "false",
+		"BOT_DAILY_REQUEST_LIMIT": "250",
+		"BOT_DAILY_ACTOR_LIMIT": "10",
 		"PRIVACY_TREATMENT_ENABLED": "false",
 		"DISCORD_EVENT_DELIVERY_ENABLED": "true",
 		"M4_COMMENT_SYNC_ENABLED": "false",
@@ -32,7 +32,7 @@
 		"DISCORD_RELEASES_CHANNEL_ID": "1578604606991372357",
 		"DISCORD_TASKS_TAG_IDS": "{\"available\":\"1578608279687274618\",\"blocked\":\"1578608306530943076\",\"reserved\":\"1578608293767544842\",\"in_review\":\"1578608319042691182\",\"approved\":\"1578608333391265792\",\"integrated\":\"1578608333391265792\"}",
 		"GITHUB_REPOSITORY": "RustKore/RustKore",
-		"GITHUB_REPOSITORY_ID": "1472554035"
+		"GITHUB_REPOSITORY_ID": "1472554035",
 	},
 	"observability": {
 		"enabled": true,
@@ -40,34 +40,34 @@
 		"logs": {
 			"enabled": true,
 			"invocation_logs": false,
-			"head_sampling_rate": 0.05
+			"head_sampling_rate": 0.05,
 		},
 		"traces": {
-			"enabled": false
-		}
+			"enabled": false,
+		},
 	},
 	"ratelimits": [
 		{
 			"name": "API_RATE_LIMITER",
 			"namespace_id": "938501",
-			"simple": { "limit": 120, "period": 60 }
-		}
+			"simple": { "limit": 120, "period": 60 },
+		},
 	],
 	"upload_source_maps": true,
 	"assets": {
 		"directory": "./public",
 		"binding": "ASSETS",
 		"not_found_handling": "single-page-application",
-		"run_worker_first": ["/api/*", "/auth/*", "/mcp", "/health", "/setup", "/admin/*", "/terms", "/privacy"]
+		"run_worker_first": ["/api/*", "/auth/*", "/mcp", "/health", "/setup", "/admin/*", "/terms", "/privacy"],
 	},
 	"d1_databases": [
 		{
 			"binding": "rustkore_db",
 			"database_name": "rustkore-db",
 			"database_id": "0e4a8136-e767-4c7e-9a85-b8df8ee5afc1",
-			"migrations_dir": "migrations"
-		}
-	]
+			"migrations_dir": "migrations",
+		},
+	],
 	/**
 	 * Smart Placement
 	 * https://developers.cloudflare.com/workers/configuration/smart-placement/#smart-placement

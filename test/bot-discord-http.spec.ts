@@ -1,0 +1,287 @@
+import { applyD1Migrations, env } from 'cloudflare:test';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import botLedgerMigration from '../migrations/0041_bot_request_ledger.sql?raw';
+import botActorIndexMigration from '../migrations/0042_bot_request_actor_day_index.sql?raw';
+import { awaitWithinDeadline, handleDiscordInteraction } from '../src/bot/discord-http';
+import worker from '../src/index';
+
+const db = (env as { rustkore_db: D1Database }).rustkore_db;
+const splitSql = (sql: string) =>
+	sql
+		.split(';')
+		.map((part) => part.trim())
+		.filter(Boolean);
+let privateKey: CryptoKey;
+let publicKeyHex: string;
+const secret = 'synthetic-bot-ledger-hmac-secret-longer-than-32-bytes';
+const appId = '1578814293993066649';
+const guildId = '1578496950393639105';
+const channelId = '1578496951165526028';
+let counter = 10_000_000_000_000_000n;
+
+beforeAll(async () => {
+	await applyD1Migrations(db, [
+		{ name: '0041_bot_request_ledger.sql', queries: splitSql(botLedgerMigration) },
+		{ name: '0042_bot_request_actor_day_index.sql', queries: splitSql(botActorIndexMigration) },
+	]);
+	const pair = await crypto.subtle.generateKey({ name: 'Ed25519' }, true, ['sign', 'verify']);
+	privateKey = pair.privateKey;
+	publicKeyHex = [...new Uint8Array(await crypto.subtle.exportKey('raw', pair.publicKey))]
+		.map((byte) => byte.toString(16).padStart(2, '0'))
+		.join('');
+});
+
+function payload(overrides: Record<string, unknown> = {}) {
+	return {
+		id: String(++counter),
+		application_id: appId,
+		type: 2,
+		guild_id: guildId,
+		channel_id: channelId,
+		channel: { id: channelId, type: 0 },
+		locale: 'en-US',
+		member: { user: { id: String(counter + 100n), bot: false } },
+		data: { type: 1, name: 'ask', options: [{ type: 3, name: 'question', value: 'What is the purpose of RustKore?' }] },
+		...overrides,
+	};
+}
+
+async function signedRequest(body: unknown, opts: { timestamp?: string; publicKey?: string; alterAfterSign?: boolean } = {}) {
+	const timestamp = opts.timestamp ?? String(Math.floor(Date.now() / 1_000));
+	const bytes = new TextEncoder().encode(JSON.stringify(body));
+	const signed = new Uint8Array(timestamp.length + bytes.length);
+	signed.set(new TextEncoder().encode(timestamp));
+	signed.set(bytes, timestamp.length);
+	const signature = new Uint8Array(await crypto.subtle.sign('Ed25519', privateKey, signed));
+	const bodyBytes = opts.alterAfterSign ? new TextEncoder().encode(`${JSON.stringify(body)} `) : bytes;
+	return new Request('https://rustkore.dev/api/bot/interactions', {
+		method: 'POST',
+		headers: {
+			'content-type': 'application/json',
+			'x-signature-timestamp': timestamp,
+			'x-signature-ed25519': [...signature].map((byte) => byte.toString(16).padStart(2, '0')).join(''),
+		},
+		body: bodyBytes,
+	});
+}
+
+async function signedRawRequest(raw: string) {
+	const timestamp = String(Math.floor(Date.now() / 1_000));
+	const bytes = new TextEncoder().encode(raw);
+	const signed = new Uint8Array(timestamp.length + bytes.length);
+	signed.set(new TextEncoder().encode(timestamp));
+	signed.set(bytes, timestamp.length);
+	const signature = new Uint8Array(await crypto.subtle.sign('Ed25519', privateKey, signed));
+	return new Request('https://rustkore.dev/api/bot/interactions', {
+		method: 'POST',
+		headers: {
+			'content-type': 'application/json',
+			'x-signature-timestamp': timestamp,
+			'x-signature-ed25519': [...signature].map((byte) => byte.toString(16).padStart(2, '0')).join(''),
+		},
+		body: bytes,
+	});
+}
+
+const runtime = (overrides: Record<string, unknown> = {}) => ({
+	rustkore_db: db,
+	BOT_ENABLED: 'true',
+	BOT_AI_ENABLED: 'false',
+	BOT_GATEWAY_ENABLED: 'false',
+	DISCORD_APPLICATION_ID: appId,
+	DISCORD_APPLICATION_PUBLIC_KEY: publicKeyHex,
+	BOT_LEDGER_HMAC_SECRET: secret,
+	DISCORD_TASKS_FORUM_CHANNEL_ID: '1578604882296840242',
+	DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: '1578604747609481287',
+	DISCORD_ISSUES_FORUM_CHANNEL_ID: '1578605271092170822',
+	...overrides,
+});
+
+afterEach(() => vi.useRealTimers());
+
+describe('BOT-M3 signed Discord HTTP interactions', () => {
+	it('answers PING when all conversation switches are disabled', async () => {
+		const request = await signedRequest({ id: String(++counter), application_id: appId, type: 1 });
+		const response = await handleDiscordInteraction(request, runtime({ BOT_ENABLED: 'false' }) as never);
+		expect(await response.json()).toEqual({ type: 1 });
+	});
+
+	it('runs /ask through deterministic BOT-M2 and deduplicates a repeated interaction', async () => {
+		const body = payload();
+		const first = await worker.fetch(await signedRequest(body), runtime() as never, { waitUntil() {} } as ExecutionContext);
+		const result = await first.json<any>();
+		expect(first.status).toBe(200);
+		expect(result.type).toBe(4);
+		expect(result.data.content).toContain('RustKore');
+		expect(result.data.content).toContain('https://github.com/RustKore/RustKore');
+		expect(result.data.allowed_mentions.parse).toEqual([]);
+		expect(result.data.flags).toBeUndefined();
+		const concurrentBody = payload();
+		const duplicateResults = await Promise.all([
+			handleDiscordInteraction(await signedRequest(concurrentBody), runtime() as never),
+			handleDiscordInteraction(await signedRequest(concurrentBody), runtime() as never),
+		]);
+		const duplicateResponses = await Promise.all(duplicateResults.map((item) => item.json<any>()));
+		expect(duplicateResponses.filter((item) => item.data.flags === 64)).toHaveLength(1);
+		expect(duplicateResponses.filter((item) => item.data.flags === undefined)).toHaveLength(1);
+		expect(
+			(
+				await db
+					.prepare(
+						"SELECT COUNT(*) AS count FROM bot_request_ledger WHERE record_kind='request' AND request_key=(SELECT request_key FROM bot_request_ledger ORDER BY created_at DESC LIMIT 1)",
+					)
+					.first<any>()
+			).count,
+		).toBe(1);
+	});
+
+	it('uses only the resolved selected message and refuses a bot-authored reference', async () => {
+		const targetId = '1578496950393639001';
+		const body = payload({
+			data: {
+				type: 3,
+				name: 'Ask RustKore',
+				target_id: targetId,
+				resolved: {
+					messages: {
+						[targetId]: {
+							id: targetId,
+							channel_id: channelId,
+							content: 'What is the purpose of RustKore?',
+							author: { id: '1578496950393639002' },
+						},
+					},
+				},
+			},
+		});
+		const answer = await handleDiscordInteraction(await signedRequest(body), runtime() as never);
+		expect((await answer.json<any>()).data.content).toContain('reimplement OpenKore');
+		expect(answer.status).toBe(200);
+		const forbidden = payload({
+			data: {
+				type: 3,
+				name: 'Ask RustKore',
+				target_id: targetId,
+				resolved: {
+					messages: {
+						[targetId]: {
+							id: targetId,
+							channel_id: channelId,
+							content: 'What is the purpose of RustKore?',
+							author: { id: '1578496950393639002', bot: true },
+						},
+					},
+				},
+			},
+		});
+		expect((await (await handleDiscordInteraction(await signedRequest(forbidden), runtime() as never)).json<any>()).data.flags).toBe(64);
+	});
+
+	it('accepts an authorized public forum thread and localizes replies to the Discord locale', async () => {
+		const threadId = '1578604882296840243';
+		const body = payload({
+			channel_id: threadId,
+			channel: { id: threadId, type: 11, parent_id: '1578604882296840242' },
+			locale: 'pt-BR',
+			data: { type: 1, name: 'ask', options: [{ type: 3, name: 'pergunta', value: 'Qual a finalidade do RustKore?' }] },
+		});
+		const reply = await handleDiscordInteraction(await signedRequest(body), runtime() as never);
+		const result = await reply.json<any>();
+		expect(result.data.content).toContain('projeto comunitário independente');
+		expect(result.data.flags).toBeUndefined();
+		const offTopic = payload({
+			locale: 'en-US',
+			data: { type: 1, name: 'ask', options: [{ type: 3, name: 'question', value: 'What is the weather today?' }] },
+		});
+		const refusal = await handleDiscordInteraction(await signedRequest(offTopic), runtime() as never);
+		expect((await refusal.json<any>()).data).toMatchObject({ flags: 64, content: expect.stringContaining('I can help with RustKore') });
+	});
+
+	it('rejects modified, invalid, stale, wrong-application, external-guild, DM, and private-thread requests', async () => {
+		const good = payload();
+		expect((await handleDiscordInteraction(await signedRequest(good, { alterAfterSign: true }), runtime() as never)).status).toBe(401);
+		const invalidSignature = await signedRequest(good);
+		invalidSignature.headers.set('x-signature-ed25519', '0'.repeat(128));
+		expect((await handleDiscordInteraction(invalidSignature, runtime() as never)).status).toBe(401);
+		expect(
+			(
+				await handleDiscordInteraction(
+					await signedRequest(good, { timestamp: String(Math.floor(Date.now() / 1_000) - 600) }),
+					runtime() as never,
+				)
+			).status,
+		).toBe(401);
+		expect(
+			(await handleDiscordInteraction(await signedRequest(payload({ application_id: '1578814293993066666' })), runtime() as never)).status,
+		).toBe(400);
+		for (const invalid of [
+			payload({ guild_id: '1578496950393639111' }),
+			payload({ guild_id: undefined }),
+			payload({ channel: { id: channelId, type: 12, parent_id: '1578604882296840242' } }),
+			payload({ channel_id: '1578605271092170801', channel: { id: '1578605271092170801', type: 11, parent_id: '1578605271092170820' } }),
+		]) {
+			const response = await handleDiscordInteraction(await signedRequest(invalid), runtime() as never);
+			expect(response.status).toBe(200);
+			expect((await response.json<any>()).data.flags).toBe(64);
+		}
+	});
+
+	it('rejects unknown commands and uses an ephemeral response when the shared rate limiter denies', async () => {
+		const unknown = payload({ data: { type: 1, name: 'unknown', options: [] } });
+		expect((await (await handleDiscordInteraction(await signedRequest(unknown), runtime() as never)).json<any>()).data.flags).toBe(64);
+		const throttled = payload();
+		const result = await handleDiscordInteraction(
+			await signedRequest(throttled),
+			runtime({
+				API_RATE_LIMITER: {
+					async limit() {
+						return { success: false };
+					},
+				},
+			}) as never,
+		);
+		expect((await result.json<any>()).data.flags).toBe(64);
+	});
+
+	it('enforces endpoint method, content type, body cap, and JSON shape', async () => {
+		expect((await handleDiscordInteraction(new Request('https://rustkore.dev/api/bot/interactions'), runtime() as never)).status).toBe(405);
+		expect(
+			(
+				await handleDiscordInteraction(
+					new Request('https://rustkore.dev/api/bot/interactions', {
+						method: 'POST',
+						headers: { 'content-type': 'text/plain' },
+						body: '{}',
+					}),
+					runtime() as never,
+				)
+			).status,
+		).toBe(415);
+		expect(
+			(
+				await handleDiscordInteraction(
+					new Request('https://rustkore.dev/api/bot/interactions', {
+						method: 'POST',
+						headers: { 'content-type': 'application/json' },
+						body: 'x'.repeat(16_385),
+					}),
+					runtime() as never,
+				)
+			).status,
+		).toBe(413);
+		expect((await handleDiscordInteraction(await signedRawRequest('{'), runtime() as never)).status).toBe(400);
+	});
+
+	it('returns on the explicit pre-acknowledgement deadline without retrying the query', async () => {
+		vi.useFakeTimers();
+		const pending = awaitWithinDeadline(new Promise<never>(() => {}), performance.now() + 50);
+		const assertion = expect(pending).rejects.toThrow('interaction_deadline');
+		await vi.advanceTimersByTimeAsync(50);
+		await assertion;
+	});
+
+	it('honors disabled conversation switch after authenticated validation', async () => {
+		const response = await handleDiscordInteraction(await signedRequest(payload()), runtime({ BOT_ENABLED: 'false' }) as never);
+		expect((await response.json<any>()).data.flags).toBe(64);
+	});
+});

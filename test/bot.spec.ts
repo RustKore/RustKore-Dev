@@ -1,8 +1,9 @@
 import { applyD1Migrations, env } from 'cloudflare:test';
 import { beforeAll, describe, expect, it } from 'vitest';
 import botLedgerMigration from '../migrations/0041_bot_request_ledger.sql?raw';
+import botActorIndexMigration from '../migrations/0042_bot_request_actor_day_index.sql?raw';
 import { BotBudgetLedger } from '../src/bot/budget';
-import { BOT_BUDGET, maximumInferenceNeurons, readBotKillSwitches } from '../src/bot/config';
+import { BOT_ADMISSION, BOT_BUDGET, maximumInferenceNeurons, readBotAdmissionLimits, readBotKillSwitches } from '../src/bot/config';
 import { normalizeRequest } from '../src/bot/contracts';
 import {
 	buildInferenceEnvelope,
@@ -35,7 +36,10 @@ const publicContext = {
 };
 
 beforeAll(async () => {
-	await applyD1Migrations(db, [{ name: '0041_bot_request_ledger.sql', queries: migrationQueries(botLedgerMigration) }]);
+	await applyD1Migrations(db, [
+		{ name: '0041_bot_request_ledger.sql', queries: migrationQueries(botLedgerMigration) },
+		{ name: '0042_bot_request_actor_day_index.sql', queries: migrationQueries(botActorIndexMigration) },
+	]);
 });
 
 async function normalized(text = 'Como funciona o RustKore?') {
@@ -188,6 +192,31 @@ describe('BOT-M1 request and policy contracts', () => {
 });
 
 describe('BOT-M1 atomic D1 budget ledger', () => {
+	it('atomically limits daily HTTP receipts per actor while deduplicating retries', async () => {
+		const actor = key(9988);
+		const attempts = await Promise.all(
+			Array.from({ length: 40 }, (_, index) => new BotBudgetLedger(db).beginInteractionRequest(key(20_000 + index), actor)),
+		);
+		expect(attempts.filter((status) => status === 'created')).toHaveLength(BOT_ADMISSION.defaultDailyRequestsPerActor);
+		expect(attempts.filter((status) => status === 'actor_limited')).toHaveLength(40 - BOT_ADMISSION.defaultDailyRequestsPerActor);
+		expect(await new BotBudgetLedger(db).beginInteractionRequest(key(20_000), actor)).toBe('duplicate');
+	});
+
+	it('applies a shared global cap atomically and bounds runtime overrides', async () => {
+		const ledger = new BotBudgetLedger(db, () => new Date('2098-01-01T12:00:00Z'));
+		const oneRequest = { dailyRequests: 1, dailyRequestsPerActor: 1 };
+		expect(await ledger.beginInteractionRequest(key(21_000), key(21_100), oneRequest)).toBe('created');
+		expect(await ledger.beginInteractionRequest(key(21_001), key(21_101), oneRequest)).toBe('global_limited');
+		expect(readBotAdmissionLimits({ BOT_DAILY_REQUEST_LIMIT: '99999', BOT_DAILY_ACTOR_LIMIT: '99999' })).toEqual({
+			dailyRequests: BOT_ADMISSION.maxDailyRequests,
+			dailyRequestsPerActor: BOT_ADMISSION.maxDailyRequestsPerActor,
+		});
+		expect(readBotAdmissionLimits({ BOT_DAILY_REQUEST_LIMIT: '0', BOT_DAILY_ACTOR_LIMIT: 'bad' })).toEqual({
+			dailyRequests: BOT_ADMISSION.defaultDailyRequests,
+			dailyRequestsPerActor: BOT_ADMISSION.defaultDailyRequestsPerActor,
+		});
+	});
+
 	it('deduplicates receipts, settles estimated against actual UTC usage, and allows a second sequential attempt', async () => {
 		let now = new Date('2026-12-11T23:59:59Z');
 		const ledger = new BotBudgetLedger(db, () => now);

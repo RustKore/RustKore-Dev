@@ -1,6 +1,6 @@
 # RustKore APP bot roadmap
 
-This roadmap records the approved sequence. BOT-M0 and BOT-M1 are complete locally; BOT-M2 is the current implementation scope. Later milestones are not implemented here.
+This roadmap records the approved sequence. BOT-M0, BOT-M1, and BOT-M2 are complete locally; BOT-M3 is the current implementation scope. Later milestones are not implemented here.
 
 | Milestone | Scope                                                                           |
 | --------- | ------------------------------------------------------------------------------- |
@@ -37,6 +37,7 @@ This roadmap records the approved sequence. BOT-M0 and BOT-M1 are complete local
 - `src/bot/limits.ts`: bounded in-isolate rate and event replay guard; transport adapters still must enforce their shared edge limit.
 - `src/bot/inference.ts`: untrusted prompt envelope, output usage/error contract, and provider interface only.
 - `src/bot/reactions.ts` and `metrics.ts`: typed reactions and privacy-safe fixed counters.
+- `src/bot/discord-http.ts`: signed HTTP interactions, strict guild/channel checks, normalization, ledger admission, and deterministic query adaptation.
 
 ### Budget boundary
 
@@ -44,14 +45,18 @@ The Workers AI free allocation is shared at Cloudflare account level. The BOT le
 
 On current published Workers Free limits, the account has 100,000 Worker requests/day, 10 ms CPU/request, and 50 subrequests/request. D1 Free includes 5 million rows read/day, 100,000 rows written/day, and 5 GB total storage. These are shared limits; the code-level budget is not a cap on deterministic requests or total platform usage. The D1 ledger adds one receipt insert per accepted request, plus one inference reservation and one settlement update for each provider attempt, with indexes adding row writes. No production usage baseline was available in this local implementation, so it does not claim that operational headroom has been measured.
 
-### BOT-M3 entry criteria
+### BOT-M3 implementation record
 
-1. BOT-M1 and BOT-M2 checks pass; every supported answer works with AI disabled and cites an allowlisted public source.
-2. Query scopes, result sizes, stale/unavailable behavior, and D1 reads are bounded; no query performs an internal HTTP request or external GitHub fetch.
-3. Discord HTTP request signature verification, timestamp tolerance, replay receipt, acknowledgement deadline, and response size have explicit tests.
-4. `/ask` and message-context command adapters normalize to the BOT-M1 request contract; only public, explicitly authorized context is supplied.
-5. Edge and per-actor rate limits, public-context allowlist, privacy-safe logs, and all three default-off kill switches are verified.
-6. Any required D1 migration is justified, local-tested, and its remote deployment remains a separate authorized step.
+The implementation uses `POST /api/bot/interactions`, native Ed25519 verification, the existing receipt ledger, and an additional partial index for bounded per-actor/day counts. Daily admission defaults are 10 per actor and 250 globally, configurable downward/upward through bounded Wrangler variables with hard caps of 20 per actor and 500 globally. At the default global cap, receipt creation/completion and worst-case lazy cleanup could write at most about 4,500 D1 rows/day; this is an estimate that excludes reads by deterministic queries and existing operational traffic. The feature switches remain off. No Discord endpoint configuration, command registration, deployment, or remote migration was performed. See `docs/discord-bot-interactions.md` for the local procedure and delivery limitations.
+
+### BOT-M4 entry criteria
+
+1. BOT-M1 through BOT-M3 tests, type checks, lint, formatting, and Wrangler validation pass; AI remains disabled and every HTTP answer stays deterministic.
+2. The Ed25519 public key and separate `BOT_LEDGER_HMAC_SECRET` are provisioned only through the authorized configuration path; no HMAC key is reused for Discord signature verification.
+3. Discord's guild-scoped command inventory and the local plan have been independently reviewed; any future registration update targets only the two managed command IDs and preserves unrelated commands.
+4. The public context allowlist and forum-parent checks match the intended production channels, including a review of Discord channel privacy and thread semantics.
+5. Local measurements and a production-safe observation plan bound D1 reads/writes, Worker CPU, latency, body size, and edge limits; production capacity is not inferred from local tests.
+6. The remaining HTTP deadline and interruption behavior are accepted: D1 admission is at-most-once, not an exactly-once delivery guarantee. All three BOT switches stay off until a separately authorized pilot.
 
 ### BOT-M2 knowledge boundaries
 

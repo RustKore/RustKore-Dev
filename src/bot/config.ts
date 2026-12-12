@@ -12,6 +12,32 @@ export const BOT_BUDGET = Object.freeze({
 	outputNeuronsPerMillionTokens: 27_273,
 });
 
+export const BOT_ADMISSION = Object.freeze({
+	defaultDailyRequests: 250,
+	maxDailyRequests: 500,
+	defaultDailyRequestsPerActor: 10,
+	maxDailyRequestsPerActor: 20,
+});
+
+export type BotAdmissionLimits = { dailyRequests: number; dailyRequestsPerActor: number };
+
+/** Optional deployment values can lower or raise defaults only within these conservative hard caps. */
+export function readBotAdmissionLimits(env: { BOT_DAILY_REQUEST_LIMIT?: string; BOT_DAILY_ACTOR_LIMIT?: string }): BotAdmissionLimits {
+	const bounded = (value: string | undefined, fallback: number, maximum: number) => {
+		if (!value || !/^\d+$/.test(value)) return fallback;
+		const parsed = Number(value);
+		return Number.isSafeInteger(parsed) && parsed >= 1 ? Math.min(parsed, maximum) : fallback;
+	};
+	return {
+		dailyRequests: bounded(env.BOT_DAILY_REQUEST_LIMIT, BOT_ADMISSION.defaultDailyRequests, BOT_ADMISSION.maxDailyRequests),
+		dailyRequestsPerActor: bounded(
+			env.BOT_DAILY_ACTOR_LIMIT,
+			BOT_ADMISSION.defaultDailyRequestsPerActor,
+			BOT_ADMISSION.maxDailyRequestsPerActor,
+		),
+	};
+}
+
 export type BotKillSwitches = {
 	bot: boolean;
 	ai: boolean;

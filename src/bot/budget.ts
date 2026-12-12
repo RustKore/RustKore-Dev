@@ -1,4 +1,4 @@
-import { BOT_BUDGET, maximumInferenceNeurons } from './config';
+import { BOT_ADMISSION, BOT_BUDGET, maximumInferenceNeurons, type BotAdmissionLimits } from './config';
 import type { ProviderUsage } from './inference';
 
 export type D1DatabaseLike = Pick<D1Database, 'prepare' | 'batch'>;
@@ -21,6 +21,7 @@ export type BudgetSnapshot = {
 	availableNeurons: number;
 	providerLimited: boolean;
 };
+export type InteractionAdmission = 'created' | 'duplicate' | 'actor_limited' | 'global_limited' | 'storage_error';
 export type UtcClock = () => Date;
 
 export function utcDay(date: Date): string {
@@ -50,6 +51,62 @@ export class BotBudgetLedger {
 				.bind(requestKey, day, actorKey, now, now, now + BOT_BUDGET.ledgerRetentionDays * 86_400),
 		]);
 		return (results[1]?.meta.changes ?? 0) === 1 ? 'created' : 'duplicate';
+	}
+
+	/** Atomic daily admission limits backed by the existing receipt ledger, shared across Worker isolates. */
+	async beginInteractionRequest(
+		requestKey: string,
+		actorKey: string,
+		limits: BotAdmissionLimits = {
+			dailyRequests: BOT_ADMISSION.defaultDailyRequests,
+			dailyRequestsPerActor: BOT_ADMISSION.defaultDailyRequestsPerActor,
+		},
+	): Promise<InteractionAdmission> {
+		const now = Math.floor(this.clock().getTime() / 1_000),
+			day = utcDay(new Date(now * 1_000));
+		try {
+			const results = await this.db.batch([
+				this.db
+					.prepare(
+						'DELETE FROM bot_request_ledger WHERE rowid IN (SELECT rowid FROM bot_request_ledger WHERE expires_at<=? ORDER BY expires_at LIMIT 16)',
+					)
+					.bind(now),
+				this.db
+					.prepare(
+						`INSERT OR IGNORE INTO bot_request_ledger(request_key,attempt_no,day_utc,actor_key,record_kind,status,estimated_neurons,actual_neurons,error_code,created_at,updated_at,expires_at)
+				SELECT ?,0,?,?,'request','processing',0,0,NULL,?,?,? WHERE
+					(SELECT COUNT(*) FROM bot_request_ledger WHERE day_utc=? AND record_kind='request') < ? AND
+					(SELECT COUNT(*) FROM bot_request_ledger WHERE day_utc=? AND actor_key=? AND record_kind='request') < ?
+				ON CONFLICT(request_key,attempt_no) DO NOTHING`,
+					)
+					.bind(
+						requestKey,
+						day,
+						actorKey,
+						now,
+						now,
+						now + BOT_BUDGET.ledgerRetentionDays * 86_400,
+						day,
+						limits.dailyRequests,
+						day,
+						actorKey,
+						limits.dailyRequestsPerActor,
+					),
+			]);
+			if ((results[1]?.meta.changes ?? 0) === 1) return 'created';
+			const existing = await this.db
+				.prepare('SELECT 1 AS found FROM bot_request_ledger WHERE request_key=? AND attempt_no=0')
+				.bind(requestKey)
+				.first<{ found: number }>();
+			if (existing) return 'duplicate';
+			const actor = await this.db
+				.prepare("SELECT COUNT(*) AS count FROM bot_request_ledger WHERE day_utc=? AND actor_key=? AND record_kind='request'")
+				.bind(day, actorKey)
+				.first<{ count: number }>();
+			return Number(actor?.count ?? 0) >= limits.dailyRequestsPerActor ? 'actor_limited' : 'global_limited';
+		} catch {
+			return 'storage_error';
+		}
 	}
 
 	async reserveInference(requestKey: string, actorKey: string, attempt: number): Promise<ReservationResult> {
