@@ -217,6 +217,8 @@
 .question-related { display: flex; flex-wrap: wrap; gap: 8px; font-size: 12px; }
 .question-related a, .question-card-actions a { color: var(--accent-soft); }
 .question-state { flex: none; padding: 3px 8px; border: 1px solid var(--line-strong); color: var(--muted); font-size: 11px; }
-.question-state-open { color: var(--accent-soft); }
+.question-state-open { color: var(--integrated); }
 .question-card-actions { margin-top: 10px; justify-content: flex-start; }
 @media (max-width: 680px) { .questions-list { grid-template-columns: 1fr; } .questions-heading { align-items: flex-start; flex-direction: column; } .architecture-questions { padding: 16px; } }
+
+.architecture-questions[hidden] { display: none; }
