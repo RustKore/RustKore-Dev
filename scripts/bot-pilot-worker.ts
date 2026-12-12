@@ -7,7 +7,7 @@ import { WorkersAiProvider, WorkersAiProviderError } from '../src/bot/workers-ai
 import { deriveLedgerKey } from '../src/bot/contracts.js';
 import evaluation from '../docs/bot-ai-evaluation.json';
 import comparisonEvaluation from '../docs/bot-ai-model-comparison.json';
-import finalEvaluation from '../docs/bot-ai-final-evaluation-v1.json';
+import finalEvaluation from '../docs/bot-ai-final-evaluation-v2.json';
 
 const PILOT_MAX_CALLS = 20;
 const PILOT_MAX_NEURONS = 1_900;
@@ -17,7 +17,7 @@ const PILOT_ACTOR_M52 = '91000000000000002';
 const PILOT_ACTOR_M53 = '91000000000000003';
 const PILOT_ACTOR_M54 = '91000000000000004';
 const COMPARISON_RUN_ID = 'bot-m5-model-comparison-20261212';
-const FINAL_EVALUATION_RUN_ID = 'bot-m5-final-evaluation-v1-20261212';
+const FINAL_EVALUATION_RUN_ID = 'bot-m5-final-evaluation-v2-20261212';
 const COMPARISON_MAX_CALLS = 12;
 const COMPARISON_MAX_NEURONS = 1_662;
 const COMPARISON_CASE_IDS = new Set(comparisonEvaluation.cases.map((item) => item.id));
@@ -38,7 +38,8 @@ function json(data: unknown, status = 200) {
 	return Response.json(data, { status, headers: { 'cache-control': 'no-store' } });
 }
 
-function toEvidence(item: KnowledgeEvidence): PublicEvidence {
+function toEvidence(item: KnowledgeEvidence, labelLocalC4Fixture = false): PublicEvidence {
+	const localC4Fixture = labelLocalC4Fixture && item.source.type === 'architecture';
 	return {
 		citation: {
 			id: item.id,
@@ -48,7 +49,11 @@ function toEvidence(item: KnowledgeEvidence): PublicEvidence {
 			state: item.state,
 		},
 		excerpt: item.information,
-		limitations: item.limitations,
+		limitations: localC4Fixture
+			? [
+					'Local D1 migration fixture from migrations/0017_architecture_workspace.sql, not a live production snapshot; the public API link may differ. C4 does not prove source implementation or production availability.',
+				]
+			: item.limitations,
 		repository: item.source.repository,
 		revision: item.source.revision,
 	};
@@ -137,8 +142,11 @@ function requestFor(item: EvaluationItem, evidence: KnowledgeEvidence[]): BotReq
 	};
 }
 
-async function caseContext(item: EvaluationItem, evidence: KnowledgeEvidence[], model: BotModelId) {
-	const envelope = buildInferenceEnvelope(requestFor(item, evidence), evidence.map(toEvidence));
+async function caseContext(item: EvaluationItem, evidence: KnowledgeEvidence[], model: BotModelId, labelLocalC4Fixture = false) {
+	const envelope = buildInferenceEnvelope(
+		requestFor(item, evidence),
+		evidence.map((entry) => toEvidence(entry, labelLocalC4Fixture)),
+	);
 	if (!envelope) return null;
 	envelope.model = model;
 	const serializedMessages = JSON.stringify(envelope.messages);
@@ -193,7 +201,7 @@ async function handleCase(env: Env, caseId: string, expectedContextHash?: string
 			retrievalMs: resolved.retrievalMs,
 			totalMs: performance.now() - startedAt,
 		});
-	const context = await caseContext(item, resolved.evidence, model);
+	const context = await caseContext(item, resolved.evidence, model, finalEval);
 	if (!context) return json({ error: 'Context could not fit the BOT input budget' }, 422);
 	if ((comparison || finalEval) && (!expectedContextHash || expectedContextHash !== context.contextHash))
 		return json({ error: 'Frozen evaluation context changed; no inference was sent' }, 409);
@@ -503,7 +511,7 @@ export default {
 					item.locale,
 					item.evidenceMode === 'limited' ? item.expectedSourceIds : undefined,
 				);
-				const context = result.outcome === 'inference' ? await caseContext(item, result.evidence, finalEvaluation.model) : null;
+				const context = result.outcome === 'inference' ? await caseContext(item, result.evidence, finalEvaluation.model, true) : null;
 				const includedIds = new Set(context?.envelope.includedEvidenceIds ?? []);
 				cases.push({
 					caseId: item.id,
@@ -522,6 +530,12 @@ export default {
 							url: entry.source.url,
 							limitations: entry.limitations,
 							information: entry.information,
+							dataOrigin:
+								entry.source.type === 'architecture'
+									? 'local_d1_migration_fixture_not_live_production'
+									: 'pinned_public_repository_snapshot',
+							...(entry.source.type === 'architecture' ? { fixtureReference: 'migrations/0017_architecture_workspace.sql' } : {}),
+							revisionKind: entry.source.type === 'architecture' ? 'c4_element_revision' : 'git_commit',
 						})),
 					contextHash: context?.contextHash ?? null,
 					messages: context?.envelope.messages ?? null,

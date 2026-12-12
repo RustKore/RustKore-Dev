@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { createHash, randomBytes } from 'node:crypto';
 import evaluation from '../docs/bot-ai-evaluation.json' with { type: 'json' };
 import comparison from '../docs/bot-ai-model-comparison.json' with { type: 'json' };
-import finalEvaluation from '../docs/bot-ai-final-evaluation-v1.json' with { type: 'json' };
+import finalEvaluation from '../docs/bot-ai-final-evaluation-v2.json' with { type: 'json' };
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const MAX_CALLS = 20;
@@ -304,7 +304,7 @@ try {
 				createdAt: new Date().toISOString(),
 				model: selectedModel,
 				policyVersion: finalEvaluation.policyVersion,
-				manifest: 'docs/bot-ai-final-evaluation-v1.json',
+				manifest: 'docs/bot-ai-final-evaluation-v2.json',
 				contextsSha256: snapshotHash,
 				sourcePolicy: finalEvaluation.sourcePolicy,
 				acceptanceCriteria: finalEvaluation.acceptanceCriteria,

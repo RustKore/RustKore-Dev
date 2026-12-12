@@ -6,7 +6,7 @@ import { deriveLedgerKey } from '../src/bot/contracts.js';
 import { retrieveKnowledge, retrieveKnowledgeWithArchitecture, retrieveAfterDeterministicWithArchitecture } from '../src/bot/knowledge.js';
 import { buildInferenceEnvelope, type BotRequest } from '../src/bot/inference.js';
 import { WorkersAiProvider } from '../src/bot/workers-ai.js';
-import finalEvaluation from '../docs/bot-ai-final-evaluation-v1.json';
+import finalEvaluation from '../docs/bot-ai-final-evaluation-v2.json';
 
 const db = (env as { rustkore_db: D1Database }).rustkore_db;
 const hmacSecret = 'isolated-mock-pilot-secret-material-32-bytes';
@@ -150,7 +150,7 @@ describe('comparison harness HTTP endpoint with isolated D1 and simulated native
 		} as never;
 		const preflightResponse = await worker.fetch(new Request('http://127.0.0.1:8788/final-preflight'), envForFinal);
 		const preflight = (await preflightResponse.json()) as any;
-		expect(preflight).toMatchObject({ version: 1, policyVersion: 2, model: '@cf/openai/gpt-oss-20b' });
+		expect(preflight).toMatchObject({ version: 2, policyVersion: 2, model: '@cf/openai/gpt-oss-20b' });
 		expect(preflight.cases).toHaveLength(5);
 		const initialCalls = calls.length;
 		const expectedEvidence: Record<string, string[]> = {
@@ -172,6 +172,8 @@ describe('comparison harness HTTP endpoint with isolated D1 and simulated native
 					`${frozen.caseId}: ${ids.join(',')}`,
 				).toBe(true);
 			expect(frozen.evidence.every((evidence: any) => evidence.url.startsWith('https://'))).toBe(true);
+			if (frozen.caseId === 'character-movement' || frozen.caseId === 'yaml-navigation-config')
+				expect(JSON.stringify(frozen)).toMatch(/local D1 migration fixture/i);
 			expect(JSON.stringify(frozen)).not.toContain('Private Dxx sentinel');
 			expect(JSON.stringify(frozen)).not.toContain('Protected task title sentinel');
 			const response = await worker.fetch(
