@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { createHash, randomBytes } from 'node:crypto';
 import evaluation from '../docs/bot-ai-evaluation.json' with { type: 'json' };
 import comparison from '../docs/bot-ai-model-comparison.json' with { type: 'json' };
-import finalEvaluation from '../docs/bot-ai-final-evaluation-v2.json' with { type: 'json' };
+import finalEvaluation from '../docs/bot-ai-final-evaluation-v3.json' with { type: 'json' };
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const MAX_CALLS = 20;
@@ -33,6 +33,17 @@ let frozenFinalContexts = [];
 
 function digest(value) {
 	return createHash('sha256').update(value).digest('hex');
+}
+
+function snapshotDigest(contexts) {
+	const stableContexts = contexts.map((item) => {
+		const metrics = item.retrievalMetrics;
+		return {
+			...item,
+			retrievalMetrics: metrics ? Object.fromEntries(Object.entries(metrics).filter(([key]) => key !== 'elapsedMs')) : metrics,
+		};
+	});
+	return digest(JSON.stringify(stableContexts));
 }
 
 function requireGate(name, expected) {
@@ -290,7 +301,7 @@ try {
 			unsupportedConclusions: finalEvaluation.cases[index].unsupportedConclusions,
 			criteria: finalEvaluation.cases[index].criteria,
 		}));
-		const snapshotHash = await digest(JSON.stringify(frozenFinalContexts));
+		const snapshotHash = snapshotDigest(frozenFinalContexts);
 		if (mode === '--prepare-final-evaluation') {
 			try {
 				await readFile(finalContextsPath, 'utf8');
@@ -304,7 +315,7 @@ try {
 				createdAt: new Date().toISOString(),
 				model: selectedModel,
 				policyVersion: finalEvaluation.policyVersion,
-				manifest: 'docs/bot-ai-final-evaluation-v2.json',
+				manifest: 'docs/bot-ai-final-evaluation-v3.json',
 				contextsSha256: snapshotHash,
 				sourcePolicy: finalEvaluation.sourcePolicy,
 				acceptanceCriteria: finalEvaluation.acceptanceCriteria,

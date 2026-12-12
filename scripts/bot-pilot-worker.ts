@@ -7,7 +7,7 @@ import { WorkersAiProvider, WorkersAiProviderError } from '../src/bot/workers-ai
 import { deriveLedgerKey } from '../src/bot/contracts.js';
 import evaluation from '../docs/bot-ai-evaluation.json';
 import comparisonEvaluation from '../docs/bot-ai-model-comparison.json';
-import finalEvaluation from '../docs/bot-ai-final-evaluation-v2.json';
+import finalEvaluation from '../docs/bot-ai-final-evaluation-v3.json';
 
 const PILOT_MAX_CALLS = 20;
 const PILOT_MAX_NEURONS = 1_900;
@@ -17,7 +17,7 @@ const PILOT_ACTOR_M52 = '91000000000000002';
 const PILOT_ACTOR_M53 = '91000000000000003';
 const PILOT_ACTOR_M54 = '91000000000000004';
 const COMPARISON_RUN_ID = 'bot-m5-model-comparison-20261212';
-const FINAL_EVALUATION_RUN_ID = 'bot-m5-final-evaluation-v2-20261212';
+const FINAL_EVALUATION_RUN_ID = 'bot-m5-final-evaluation-v3-20261212';
 const COMPARISON_MAX_CALLS = 12;
 const COMPARISON_MAX_NEURONS = 1_662;
 const COMPARISON_CASE_IDS = new Set(comparisonEvaluation.cases.map((item) => item.id));
