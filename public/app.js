@@ -804,5 +804,3 @@ async function boot() {
  setupCompactSections(); handleLocation(); scheduleRefresh(refreshDelay);
 }
 boot();
-
-
