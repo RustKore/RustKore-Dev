@@ -2,8 +2,9 @@ import { applyD1Migrations, env } from 'cloudflare:test';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import botLedgerMigration from '../migrations/0041_bot_request_ledger.sql?raw';
 import botActorIndexMigration from '../migrations/0042_bot_request_actor_day_index.sql?raw';
-import { awaitWithinDeadline, handleDiscordInteraction } from '../src/bot/discord-http';
+import { awaitWithinDeadline, handleDiscordInteraction, validateAiAnswer } from '../src/bot/discord-http';
 import worker from '../src/index';
+import { retrieveKnowledge } from '../src/bot/knowledge';
 
 const db = (env as { rustkore_db: D1Database }).rustkore_db;
 const splitSql = (sql: string) =>
@@ -100,6 +101,20 @@ const runtime = (overrides: Record<string, unknown> = {}) => ({
 afterEach(() => vi.useRealTimers());
 
 describe('BOT-M3 signed Discord HTTP interactions', () => {
+	it('accepts only cited evidence IDs issued by the backend', () => {
+		const allowed = new Map([
+			['source-1', { id: 'source-1', label: 'Pinned source', url: 'https://github.com/RustKore/RustKore/blob/abc', state: 'planned' }],
+		]);
+		const answer = {
+			scope: 'in_scope' as const,
+			text: 'The roadmap marks this as planned.',
+			citations: ['source-1'],
+			usage: { inputTokens: 30, outputTokens: 8 },
+		};
+		expect(validateAiAnswer(answer, allowed)).toBe(true);
+		expect(validateAiAnswer({ ...answer, citations: ['invented-source'] }, allowed)).toBe(false);
+	});
+
 	it('answers PING when all conversation switches are disabled', async () => {
 		const request = await signedRequest({ id: String(++counter), application_id: appId, type: 1 });
 		const response = await handleDiscordInteraction(request, runtime({ BOT_ENABLED: 'false' }) as never);
@@ -133,6 +148,75 @@ describe('BOT-M3 signed Discord HTTP interactions', () => {
 					.first<any>()
 			).count,
 		).toBe(1);
+	});
+
+	it('defers only a knowledge-backed AI answer, then edits the original response once', async () => {
+		const selectedId = '1578496950393639003';
+		const body = payload({
+			token: 'synthetic-interaction-token',
+			data: {
+				type: 3,
+				name: 'Ask RustKore',
+				target_id: selectedId,
+				resolved: {
+					messages: {
+						[selectedId]: {
+							id: selectedId,
+							channel_id: channelId,
+							content: 'The RustKore pathfinding planner should support diagonal movement.',
+							author: { id: '1578496950393639004' },
+						},
+					},
+				},
+			},
+		});
+		expect(retrieveKnowledge('The RustKore pathfinding planner should support diagonal movement.').status).toBe('found');
+		let providerCalls = 0;
+		let edited: any;
+		const providerBinding = {
+			async run(_model: string, input: any) {
+				providerCalls++;
+				const supplied = JSON.parse(input.messages[1].content);
+				return {
+					choices: [
+						{
+							finish_reason: 'stop',
+							message: {
+								content: JSON.stringify({
+									text: 'Navigation is planned; the snapshot does not establish implementation.',
+									citations: [supplied.public_evidence[0].citation.id],
+								}),
+							},
+						},
+					],
+					usage: { prompt_tokens: 180, completion_tokens: 22 },
+				};
+			},
+		};
+		const fetchMock = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+			if (init?.method === 'PATCH') edited = JSON.parse(String(init.body));
+			return new Response(null, { status: 204 });
+		});
+		vi.stubGlobal('fetch', fetchMock);
+		const background: Promise<unknown>[] = [];
+		const reply = await handleDiscordInteraction(
+			await signedRequest(body),
+			runtime({ BOT_AI_ENABLED: 'true', AI: providerBinding }) as never,
+			{
+				waitUntil(task) {
+					background.push(task);
+				},
+			},
+		);
+		const deferredBody = await reply.json();
+		expect(deferredBody).toMatchObject({ type: 5, data: { allowed_mentions: { parse: [] } } });
+		expect(providerCalls).toBe(1);
+		await Promise.all(background);
+		expect(providerCalls).toBe(1);
+		expect(edited.content).toContain('Navigation is planned');
+		expect(edited.content).toContain('https://github.com/RustKore/RustKore');
+		expect(edited.allowed_mentions).toEqual({ parse: [] });
+		expect(fetchMock).toHaveBeenCalledTimes(1);
 	});
 
 	it('uses only the resolved selected message and refuses a bot-authored reference', async () => {
@@ -182,7 +266,7 @@ describe('BOT-M3 signed Discord HTTP interactions', () => {
 		const body = payload({
 			channel_id: threadId,
 			channel: { id: threadId, type: 11, parent_id: '1578604882296840242' },
-			locale: 'pt-BR',
+			locale: 'en-US',
 			data: { type: 1, name: 'ask', options: [{ type: 3, name: 'pergunta', value: 'Qual a finalidade do RustKore?' }] },
 		});
 		const reply = await handleDiscordInteraction(await signedRequest(body), runtime() as never);

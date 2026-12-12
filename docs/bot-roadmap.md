@@ -1,6 +1,6 @@
 # RustKore APP bot roadmap
 
-This roadmap records the approved sequence. BOT-M0 through BOT-M3 are complete locally; BOT-M4 is the current implementation scope. Later milestones are not implemented here.
+This roadmap records the approved sequence. BOT-M0 through BOT-M5 are complete locally on `codex/bot-m1-foundation`; BOT-M5 remains gated by the disabled BOT/AI switches and has not invoked the provider. BOT-M6 and later milestones are not implemented here.
 
 | Milestone | Scope                                                                           |
 | --------- | ------------------------------------------------------------------------------- |
@@ -110,3 +110,7 @@ The pinned inputs for this index are RustKore `4019e9d0a7292fc669bf8a56d9996291e
 4. Deterministic BOT-M2 results bypass retrieval where already sufficient; no inference is introduced in M4, and all three BOT kill switches remain disabled.
 5. A separate zero-additional-cost decision confirms current Cloudflare account plan, shared Workers AI allocation/use, effective spend ceiling, and provider/model limits before any BOT-M5 code can invoke inference.
 6. Tests and the project's type, lint, format, and Wrangler checks pass. No live inference, billing change, deploy, or remote database change is required to meet these entry criteria.
+
+### BOT-M5 implementation record
+
+BOT-M5 adds the native Workers AI adapter, strict structured-output validation, evidence-bounded context, atomic reservation/settlement integration, and a deferred Discord path that edits the original response. The binding is declared in Wrangler, but all three BOT switches remain `false`; no real inference, deploy, remote command registration, migration, or Discord message was performed. The provider contract, Free-plan assumptions, shared-quota risks, bounded pilot procedure, and BOT-M6 acceptance criteria are in [`docs/bot-ai.md`](bot-ai.md). The account's current plan and live shared usage could not be verified through the available read-only dashboard access; AI must remain disabled until that gate is independently confirmed. RustKore-DEV `origin/main` is ahead of the pinned BOT-M4 snapshot (`4875d44` vs `63e821e`); its architecture endpoint now requires a session, so BOT-M2's D1 visibility must be revisited before activation.

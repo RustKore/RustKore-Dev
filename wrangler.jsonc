@@ -60,6 +60,7 @@
 		"not_found_handling": "single-page-application",
 		"run_worker_first": ["/api/*", "/auth/*", "/mcp", "/health", "/setup", "/admin/*", "/terms", "/privacy"],
 	},
+	"ai": { "binding": "AI" },
 	"d1_databases": [
 		{
 			"binding": "rustkore_db",

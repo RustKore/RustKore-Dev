@@ -1,5 +1,5 @@
 import { applyD1Migrations, env } from 'cloudflare:test';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import botLedgerMigration from '../migrations/0041_bot_request_ledger.sql?raw';
 import botActorIndexMigration from '../migrations/0042_bot_request_actor_day_index.sql?raw';
 import { BotBudgetLedger } from '../src/bot/budget';
@@ -13,9 +13,10 @@ import {
 	type InferenceProvider,
 } from '../src/bot/inference';
 import { EventDeduplicator, RequestRateLimiter } from '../src/bot/limits';
-import { BotMetrics } from '../src/bot/metrics';
+import { BotMetrics, recordBotOperationalMetric } from '../src/bot/metrics';
 import { planRequest, validateAnswer, type BotAnswer } from '../src/bot/planner';
 import { recordFeedbackReaction, selectBotReaction, validateReaction } from '../src/bot/reactions';
+import { parseStructuredAnswer, WorkersAiProvider } from '../src/bot/workers-ai';
 
 const db = (env as { rustkore_db: D1Database }).rustkore_db;
 const migrationQueries = (sql: string) =>
@@ -144,6 +145,72 @@ describe('BOT-M1 request and policy contracts', () => {
 			},
 		};
 		expect((await simulated.infer(envelope!)).text).toBe('fixture');
+	});
+
+	it('adapts the native Workers AI contract and rejects malformed or unmetered answers', async () => {
+		const request = await normalized('How does pathfinding work in RustKore?');
+		const envelope = buildInferenceEnvelope(request, [
+			{
+				citation: { ...request.context.references[0], id: 'rustkore:docs/navigation', state: 'planned' },
+				excerpt: 'Navigation is planned.',
+			},
+		])!;
+		expect(envelope.reasoning_effort).toBe('low');
+		expect(envelope.max_tokens).toBe(800);
+		expect(envelope.stream).toBe(false);
+		let call: unknown[] = [];
+		const provider = new WorkersAiProvider({
+			async run(...args: unknown[]) {
+				call = args;
+				return {
+					choices: [
+						{
+							finish_reason: 'stop',
+							message: { content: '{"text":"The roadmap plans navigation.","citations":["rustkore:docs/navigation"]}' },
+						},
+					],
+					usage: { prompt_tokens: 120, completion_tokens: 14 },
+				};
+			},
+		});
+		const answer = await provider.infer(envelope);
+		expect(call[0]).toBe(BOT_BUDGET.modelId);
+		expect(call[1]).toMatchObject({ reasoning_effort: 'low', max_tokens: 800, tools: [], stream: false });
+		expect(call[2]).toHaveProperty('signal');
+		expect(answer).toMatchObject({
+			text: 'The roadmap plans navigation.',
+			citations: ['rustkore:docs/navigation'],
+			usage: { inputTokens: 120, outputTokens: 14 },
+		});
+		expect(parseStructuredAnswer('{"text":"ok","citations":[]}', { prompt_tokens: 3, completion_tokens: 2 })).toBeNull();
+		expect(
+			parseStructuredAnswer('{"text":"ok","citations":[],"url":"https://evil.example"}', { prompt_tokens: 3, completion_tokens: 2 }),
+		).toBeNull();
+		expect(parseStructuredAnswer('{"text":"ok","citations":[]}', { prompt_tokens: 4_001, completion_tokens: 2 })).toBeNull();
+		await expect(
+			new WorkersAiProvider({
+				async run() {
+					throw Object.assign(new Error('Workers AI 3036'), { code: 3036, status: 429 });
+				},
+			}).infer(envelope),
+		).rejects.toMatchObject({ failure: { code: '3036', httpStatus: 429, kind: 'not_started' } });
+		await expect(
+			new WorkersAiProvider({
+				async run() {
+					return { choices: [{ finish_reason: 'stop', message: { content: '{"text":"ok","citations":["rustkore:docs/navigation"]}' } }] };
+				},
+			}).infer(envelope),
+		).rejects.toMatchObject({ failure: { kind: 'uncertain' } });
+	});
+
+	it('emits only fixed metric fields without request or participant content', () => {
+		const log = vi.spyOn(console, 'info').mockImplementation(() => {});
+		recordBotOperationalMetric({ event: 'inference_reserved', estimateNeurons: 95, totalMs: 12 });
+		expect(log.mock.calls[0]?.[0]).toBe(
+			JSON.stringify({ component: 'rustkore_bot', event: 'inference_reserved', estimateNeurons: 95, totalMs: 12 }),
+		);
+		expect(log.mock.calls[0]?.[0]).not.toContain('private question');
+		log.mockRestore();
 	});
 
 	it('validates typed reactions and never turns participant ratings into inference', () => {

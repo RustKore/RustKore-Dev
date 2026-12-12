@@ -6,6 +6,7 @@ type Env = {
 	rustkore_db: D1Database;
 	ASSETS?: { fetch(request: Request): Promise<Response> };
 	API_RATE_LIMITER?: { limit(input: { key: string; delta?: number }): Promise<{ success: boolean }> };
+	AI?: { run(model: string, input: unknown, options?: { signal?: AbortSignal }): Promise<unknown> };
 	PRIVACY_TREATMENT_ENABLED?: string;
 	DISCORD_EVENT_DELIVERY_ENABLED?: string;
 	M4_COMMENT_SYNC_ENABLED?: string;
@@ -4853,7 +4854,7 @@ async function handleFetch(request: Request, env: Env, ctx?: ExecutionContext): 
 		);
 		return await completion;
 	}
-	if (url.pathname === DISCORD_INTERACTION_PATH) return handleDiscordInteraction(request, env);
+	if (url.pathname === DISCORD_INTERACTION_PATH) return handleDiscordInteraction(request, env, ctx);
 	if (url.pathname.startsWith('/api/')) {
 		try {
 			return await dashboardApi(request, env);

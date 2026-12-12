@@ -3,6 +3,17 @@ import { deriveLedgerKey, normalizeRequest, type AuthorizedContext } from './con
 import { BotBudgetLedger, type D1DatabaseLike } from './budget';
 import { RequestRateLimiter } from './limits';
 import { queryDeterministic, type BotQueryResult } from './queries';
+import { retrieveAfterDeterministic, type KnowledgeEvidence } from './knowledge';
+import {
+	buildInferenceEnvelope,
+	inferenceAllowed,
+	providerFailureDisposition,
+	usageNeurons,
+	type InferenceProvider,
+	type PublicEvidence,
+} from './inference';
+import { WorkersAiProvider, WorkersAiProviderError } from './workers-ai';
+import { recordBotOperationalMetric } from './metrics';
 
 export const DISCORD_INTERACTION_PATH = '/api/bot/interactions';
 export const DISCORD_BODY_LIMIT = 16 * 1024;
@@ -26,9 +37,13 @@ type Env = {
 	DISCORD_TASKS_FORUM_CHANNEL_ID?: string;
 	DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID?: string;
 	DISCORD_ISSUES_FORUM_CHANNEL_ID?: string;
+	AI?: { run(model: string, input: unknown, options?: { signal?: AbortSignal }): Promise<unknown> };
 };
 
-type InteractionResponse = { type: 1 } | { type: 4; data: { content: string; flags?: 64; allowed_mentions: { parse: [] } } };
+type InteractionResponse =
+	| { type: 1 }
+	| { type: 4; data: { content: string; flags?: 64; allowed_mentions: { parse: [] } } }
+	| { type: 5; data: { flags?: 64; allowed_mentions: { parse: [] } } };
 const response = (body: InteractionResponse, status = 200) => Response.json(body, { status, headers: { 'cache-control': 'no-store' } });
 const privateReply = (content: string) =>
 	response({ type: 4, data: { content: content.slice(0, MAX_REPLY_CHARS), flags: 64, allowed_mentions: { parse: [] } } });
@@ -135,8 +150,216 @@ function formattedQuery(result: BotQueryResult): string {
 function localeOf(payload: any) {
 	return typeof payload.locale === 'string' ? payload.locale : typeof payload.guild_locale === 'string' ? payload.guild_locale : 'en';
 }
+function localeForQuestion(question: string, fallback: string): string {
+	const text = question
+		.normalize('NFKD')
+		.replace(/[\u0300-\u036f]/g, '')
+		.toLowerCase();
+	if (/[ãõç]/i.test(question) || /\b(como|qual|quais|porque|projeto|funciona|devera|est[aá]|sao|entre|navegacao)\b/.test(text))
+		return 'pt-BR';
+	if (/\b(what|which|how|why|where|when|does|should|work|project|between|implemented|planned)\b/.test(text)) return 'en';
+	return fallback;
+}
 function messageFor(payload: any, pt: string, en: string) {
 	return localeOf(payload).toLowerCase().startsWith('pt') ? pt : en;
+}
+
+function evidenceCitation(evidence: KnowledgeEvidence) {
+	return {
+		id: evidence.id,
+		kind: evidence.source.type === 'roadmap' ? ('roadmap' as const) : ('repository_file' as const),
+		label:
+			`${evidence.source.repository === 'rustkore' ? 'RustKore' : 'RustKore-DEV'}: ${evidence.source.title}${evidence.source.section ? ` — ${evidence.source.section}` : ''}`.slice(
+				0,
+				160,
+			),
+		url: evidence.source.url,
+		state: evidence.state,
+	};
+}
+
+function knowledgeReply(payload: any, status: 'ambiguous' | 'none' | 'unavailable') {
+	if (status === 'unavailable')
+		return messageFor(
+			payload,
+			'A fonte está temporariamente indisponível. Tente novamente mais tarde.',
+			'The source is temporarily unavailable. Please try again later.',
+		);
+	if (status === 'ambiguous')
+		return messageFor(
+			payload,
+			'Não consegui identificar com segurança o aspecto do RustKore. Você pode especificar o componente ou comportamento?',
+			'I could not identify the RustKore aspect with confidence. Could you specify the component or behavior?',
+		);
+	return messageFor(
+		payload,
+		'Não encontrei evidências públicas suficientes para responder a essa pergunta.',
+		'I could not find enough public evidence to answer that question.',
+	);
+}
+
+function relatedSourcesReply(payload: any, evidence: KnowledgeEvidence[]) {
+	const links = evidence.slice(0, 3).map(evidenceCitation);
+	const languagePt = localeOf(payload).toLowerCase().startsWith('pt');
+	const text = languagePt
+		? 'Encontrei fontes relacionadas, mas não uma resposta objetiva que corresponda diretamente à pergunta.'
+		: 'I found related sources, but not a direct, deterministic answer to this question.';
+	return `${text}\n\n${links.map((item) => `[${item.label}](${item.url})`).join(' · ')}`.slice(0, MAX_REPLY_CHARS);
+}
+
+export function validateAiAnswer(
+	answer: Awaited<ReturnType<InferenceProvider['infer']>>,
+	allowed: Map<string, ReturnType<typeof evidenceCitation>>,
+) {
+	return (
+		answer.scope === 'in_scope' &&
+		typeof answer.text === 'string' &&
+		answer.text.trim().length > 0 &&
+		answer.text.length <= 1_600 &&
+		Array.isArray(answer.citations) &&
+		answer.citations.length > 0 &&
+		answer.citations.length <= 5 &&
+		answer.citations.every((id) => typeof id === 'string' && allowed.has(id)) &&
+		usageNeurons(answer.usage) !== null
+	);
+}
+
+function formatAiAnswer(
+	answer: Awaited<ReturnType<InferenceProvider['infer']>>,
+	allowed: Map<string, ReturnType<typeof evidenceCitation>>,
+) {
+	const citations = [...new Set(answer.citations)].map((id) => allowed.get(id)!).slice(0, 3);
+	const citationText = citations.map((item) => `[${item.label}](${item.url})`).join(' · ');
+	const textLimit = Math.max(0, MAX_REPLY_CHARS - (citationText ? citationText.length + 2 : 0));
+	return `${answer.text.trim().slice(0, textLimit)}${citationText ? `\n\n${citationText}` : ''}`;
+}
+
+type InteractionExecutionContext = { waitUntil(promise: Promise<unknown>): void };
+const webhookBase = (applicationId: string, token: string) =>
+	`https://discord.com/api/v10/webhooks/${encodeURIComponent(applicationId)}/${encodeURIComponent(token)}/messages/@original`;
+
+async function editOriginalResponse(payload: any, content: string): Promise<boolean> {
+	const token = payload.token;
+	if (typeof token !== 'string' || token.length < 1 || token.length > 256) return false;
+	try {
+		const result = await fetch(webhookBase(payload.application_id, token), {
+			method: 'PATCH',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ content: content.slice(0, MAX_REPLY_CHARS), allowed_mentions: { parse: [] } }),
+			signal: AbortSignal.timeout(4_000),
+		});
+		return result.ok;
+	} catch {
+		// The original reply may have expired or Discord may be unavailable; never retry a tokenized URL.
+		return false;
+	}
+}
+
+async function finishDeferredInference(input: {
+	payload: any;
+	ledger: BotBudgetLedger;
+	requestKey: string;
+	attempt: number;
+	estimateNeurons: number;
+	startedAt: number;
+	provider: InferenceProvider;
+	envelope: NonNullable<ReturnType<typeof buildInferenceEnvelope>>;
+	allowed: Map<string, ReturnType<typeof evidenceCitation>>;
+}): Promise<void> {
+	const { payload, ledger, requestKey, attempt, estimateNeurons, startedAt, provider, envelope, allowed } = input;
+	let responseEditAttempted = false;
+	const inferenceStartedAt = performance.now();
+	try {
+		const answer = await provider.infer(envelope);
+		const inferenceMs = performance.now() - inferenceStartedAt;
+		const actualNeurons = usageNeurons(answer.usage);
+		const settlement = await ledger.settle(requestKey, attempt, answer.usage);
+		if (settlement !== 'settled' || !validateAiAnswer(answer, allowed)) {
+			await ledger.markUncertain(requestKey, attempt, 'usage_unavailable').catch(() => {});
+			responseEditAttempted = true;
+			await editOriginalResponse(payload, knowledgeReply(payload, 'none'));
+			await ledger.finishRequest(requestKey, 'failed').catch(() => {});
+			if (settlement === 'settled' && actualNeurons !== null) {
+				recordBotOperationalMetric({
+					event: 'inference_failed',
+					reason: 'invalid_response',
+					inferenceMs,
+					reservedNeurons: estimateNeurons,
+					totalMs: performance.now() - startedAt,
+				});
+			} else {
+				recordBotOperationalMetric({
+					event: 'inference_uncertain',
+					inferenceMs,
+					reservedNeurons: estimateNeurons,
+					totalMs: performance.now() - startedAt,
+				});
+			}
+			return;
+		}
+		responseEditAttempted = true;
+		const delivered = await editOriginalResponse(payload, formatAiAnswer(answer, allowed));
+		await ledger.finishRequest(requestKey, delivered ? 'completed' : 'failed').catch(() => {});
+		if (delivered && actualNeurons !== null) {
+			recordBotOperationalMetric({
+				event: 'inference_completed',
+				inferenceMs,
+				estimatedNeurons: estimateNeurons,
+				actualNeurons,
+				totalMs: performance.now() - startedAt,
+			});
+		} else {
+			recordBotOperationalMetric({
+				event: 'inference_failed',
+				reason: 'delivery_failed',
+				inferenceMs,
+				reservedNeurons: estimateNeurons,
+				totalMs: performance.now() - startedAt,
+			});
+		}
+	} catch (error) {
+		const inferenceMs = performance.now() - inferenceStartedAt;
+		let failureReason: 'daily_limit' | 'temporary_limit' | 'provider_rejected' | 'provider_error' | 'invalid_response' = 'provider_error';
+		let uncertain = false;
+		if (error instanceof WorkersAiProviderError) {
+			if (error.failure.code === 'invalid_provider_response' || error.failure.code === 'invalid_model_answer')
+				failureReason = 'invalid_response';
+			const disposition = providerFailureDisposition(error.failure);
+			if (disposition === 'daily_limit') {
+				failureReason = 'daily_limit';
+				await ledger.markProviderLimited(requestKey, attempt).catch(() => {});
+			} else if (disposition === 'release') {
+				failureReason = 'provider_rejected';
+				await ledger.release(requestKey, attempt, 'provider_rejected').catch(() => {});
+			} else {
+				failureReason = disposition === 'temporary_limit' ? 'temporary_limit' : 'provider_error';
+				uncertain = disposition === 'uncertain' || disposition === 'temporary_limit';
+				await ledger.markUncertain(requestKey, attempt, 'provider_uncertain').catch(() => {});
+			}
+		} else {
+			uncertain = true;
+			await ledger.markUncertain(requestKey, attempt, 'provider_uncertain').catch(() => {});
+		}
+		if (!responseEditAttempted) {
+			responseEditAttempted = true;
+			await editOriginalResponse(payload, knowledgeReply(payload, 'unavailable'));
+		}
+		await ledger.finishRequest(requestKey, 'failed').catch(() => {});
+		if (uncertain)
+			recordBotOperationalMetric({
+				event: 'inference_uncertain',
+				inferenceMs,
+				reservedNeurons: estimateNeurons,
+				totalMs: performance.now() - startedAt,
+			});
+		recordBotOperationalMetric({
+			event: 'inference_failed',
+			reason: failureReason,
+			inferenceMs,
+			reservedNeurons: estimateNeurons,
+			totalMs: performance.now() - startedAt,
+		});
+	}
 }
 
 export async function awaitWithinDeadline<T>(task: Promise<T>, deadline: number): Promise<T> {
@@ -149,6 +372,20 @@ export async function awaitWithinDeadline<T>(task: Promise<T>, deadline: number)
 	]).finally(() => {
 		if (timer) clearTimeout(timer);
 	});
+}
+
+async function finishRequestWithinDeadline(
+	ledger: BotBudgetLedger,
+	requestKey: string,
+	status: 'completed' | 'rejected' | 'failed',
+	deadline: number,
+): Promise<void> {
+	const update = ledger.finishRequest(requestKey, status);
+	try {
+		await awaitWithinDeadline(update, deadline);
+	} catch {
+		void update.catch(() => {});
+	}
 }
 
 async function readBodyWithinLimit(
@@ -185,8 +422,9 @@ async function readBodyWithinLimit(
 	return { ok: true, body };
 }
 
-export async function handleDiscordInteraction(request: Request, env: Env): Promise<Response> {
+export async function handleDiscordInteraction(request: Request, env: Env, ctx?: InteractionExecutionContext): Promise<Response> {
 	const deadline = performance.now() + 2_700;
+	const startedAt = performance.now();
 	if (request.method !== 'POST') return new Response(null, { status: 405, headers: { allow: 'POST' } });
 	const contentType = (request.headers.get('content-type') ?? '').split(';', 1)[0].trim().toLowerCase();
 	if (contentType !== 'application/json') return new Response(null, { status: 415 });
@@ -197,8 +435,14 @@ export async function handleDiscordInteraction(request: Request, env: Env): Prom
 	const read = await readBodyWithinLimit(request, deadline);
 	if (!read.ok) return new Response(null, { status: read.status });
 	const bytes = read.body;
-	if (!env.DISCORD_APPLICATION_PUBLIC_KEY || !(await verifySignature(request, bytes, env.DISCORD_APPLICATION_PUBLIC_KEY)))
-		return new Response(null, { status: 401 });
+	if (!env.DISCORD_APPLICATION_PUBLIC_KEY) return new Response(null, { status: 401 });
+	let signatureValid = false;
+	try {
+		signatureValid = await awaitWithinDeadline(verifySignature(request, bytes, env.DISCORD_APPLICATION_PUBLIC_KEY), deadline);
+	} catch {
+		return new Response(null, { status: 408 });
+	}
+	if (!signatureValid) return new Response(null, { status: 401 });
 	let payload: any;
 	try {
 		payload = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes));
@@ -232,28 +476,42 @@ export async function handleDiscordInteraction(request: Request, env: Env): Prom
 				'I could not identify a supported question in this interaction. Use `/ask` to ask a specific question about the project.',
 			),
 		);
+	const responseLocale = localeForQuestion(command.question, localeOf(payload));
 	if (!env.BOT_ENABLED || !env.BOT_LEDGER_HMAC_SECRET || new TextEncoder().encode(env.BOT_LEDGER_HMAC_SECRET).byteLength < 32)
 		return privateReply(
 			messageFor(payload, 'O assistente está temporariamente indisponível.', 'The assistant is temporarily unavailable.'),
 		);
-	const normalized = await normalizeRequest(
-		{
-			requestId: payload.id,
-			transport: 'discord_http',
-			serverId: payload.guild_id,
-			channelId: payload.channel_id,
-			actorId: payload.member?.user?.id,
-			actorKind: payload.member?.user?.bot ? 'bot' : 'human',
-			text: command.question,
-			locale: localeOf(payload),
-			addressed: true,
-		},
-		command.context,
-		env.BOT_LEDGER_HMAC_SECRET,
-	);
+	let normalized: Awaited<ReturnType<typeof normalizeRequest>>;
+	try {
+		normalized = await awaitWithinDeadline(
+			normalizeRequest(
+				{
+					requestId: payload.id,
+					transport: 'discord_http',
+					serverId: payload.guild_id,
+					channelId: payload.channel_id,
+					actorId: payload.member?.user?.id,
+					actorKind: payload.member?.user?.bot ? 'bot' : 'human',
+					text: command.question,
+					locale: responseLocale,
+					addressed: true,
+				},
+				command.context,
+				env.BOT_LEDGER_HMAC_SECRET,
+			),
+			deadline,
+		);
+	} catch {
+		return new Response(null, { status: 408 });
+	}
 	if (!normalized.ok)
 		return privateReply(messageFor(payload, 'Não foi possível validar esta pergunta.', 'This question could not be validated.'));
-	const conversationKey = await deriveLedgerKey(env.BOT_LEDGER_HMAC_SECRET, 'actor', payload.channel_id);
+	let conversationKey: string;
+	try {
+		conversationKey = await awaitWithinDeadline(deriveLedgerKey(env.BOT_LEDGER_HMAC_SECRET, 'actor', payload.channel_id), deadline);
+	} catch {
+		return new Response(null, { status: 408 });
+	}
 	if (!limiter.admit(normalized.value.actorKey, conversationKey).allowed)
 		return privateReply(
 			messageFor(
@@ -262,23 +520,32 @@ export async function handleDiscordInteraction(request: Request, env: Env): Prom
 				'You have reached the temporary question limit. Try again shortly.',
 			),
 		);
-	if (
-		env.API_RATE_LIMITER &&
-		!(await env.API_RATE_LIMITER.limit({ key: `bot-interactions:${request.headers.get('cf-connecting-ip') ?? 'unknown'}` })).success
-	)
-		return privateReply(
-			messageFor(
-				payload,
-				'Este canal está recebendo muitas solicitações. Tente novamente em instantes.',
-				'This channel is receiving too many requests. Try again shortly.',
-			),
-		);
+	if (env.API_RATE_LIMITER) {
+		let rateLimitSuccess = false;
+		try {
+			rateLimitSuccess = (
+				await awaitWithinDeadline(
+					env.API_RATE_LIMITER.limit({ key: `bot-interactions:${request.headers.get('cf-connecting-ip') ?? 'unknown'}` }),
+					deadline,
+				)
+			).success;
+		} catch {
+			return privateReply(messageFor(payload, 'Este canal está temporariamente indisponível.', 'This channel is temporarily unavailable.'));
+		}
+		if (!rateLimitSuccess)
+			return privateReply(
+				messageFor(
+					payload,
+					'Este canal está recebendo muitas solicitações. Tente novamente em instantes.',
+					'This channel is receiving too many requests. Try again shortly.',
+				),
+			);
+	}
 	const ledger = new BotBudgetLedger(env.rustkore_db);
-	const admitted = await ledger.beginInteractionRequest(
-		normalized.value.requestKey,
-		normalized.value.actorKey,
-		readBotAdmissionLimits(env),
-	);
+	const admitted = await awaitWithinDeadline(
+		ledger.beginInteractionRequest(normalized.value.requestKey, normalized.value.actorKey, readBotAdmissionLimits(env)),
+		deadline,
+	).catch(() => 'storage_error' as const);
 	if (admitted === 'duplicate')
 		return privateReply(messageFor(payload, 'Esta interação já foi processada.', 'This interaction was already processed.'));
 	if (admitted !== 'created')
@@ -293,21 +560,125 @@ export async function handleDiscordInteraction(request: Request, env: Env): Prom
 		);
 	try {
 		if (!readBotKillSwitches(env).bot) {
-			await ledger.finishRequest(normalized.value.requestKey, 'rejected');
+			await finishRequestWithinDeadline(ledger, normalized.value.requestKey, 'rejected', deadline);
 			return privateReply(
 				messageFor(payload, 'O assistente está temporariamente indisponível.', 'The assistant is temporarily unavailable.'),
 			);
 		}
-		const result = await awaitWithinDeadline(
-			queryDeterministic(env.rustkore_db as D1Database, normalized.value.text, localeOf(payload)),
+		const deterministic = await awaitWithinDeadline(
+			queryDeterministic(env.rustkore_db as D1Database, normalized.value.text, responseLocale),
 			deadline,
 		);
-		await ledger.finishRequest(normalized.value.requestKey, 'completed');
-		if (result.status === 'answer' || result.status === 'stale')
+		const result =
+			deterministic.status === 'out_of_scope' && command.context.relationship === 'linked_project_artifact'
+				? { ...deterministic, status: 'ambiguous' as const, text: '' }
+				: deterministic;
+		if (result.status === 'answer' || result.status === 'stale') {
+			await finishRequestWithinDeadline(ledger, normalized.value.requestKey, 'completed', deadline);
+			recordBotOperationalMetric({ event: 'deterministic_answer', totalMs: performance.now() - startedAt });
 			return response({ type: 4, data: { content: formattedQuery(result), allowed_mentions: { parse: [] } } });
-		return privateReply(result.text);
+		}
+		const resolution = retrieveAfterDeterministic(normalized.value.text, result);
+		if (resolution.retrieval) {
+			recordBotOperationalMetric({
+				event: 'retrieval_completed',
+				retrievalMs: resolution.retrieval.metrics.elapsedMs,
+				evidenceCount: resolution.retrieval.evidence.length,
+				excerptChars: resolution.retrieval.metrics.excerptChars,
+			});
+		}
+		if (resolution.status !== 'evidence_available' || !inferenceAllowed(readBotKillSwitches(env)) || !env.AI || !ctx) {
+			await finishRequestWithinDeadline(ledger, normalized.value.requestKey, 'completed', deadline);
+			if (result.status === 'out_of_scope') {
+				recordBotOperationalMetric({ event: 'inference_avoided', reason: 'out_of_scope', totalMs: performance.now() - startedAt });
+				return privateReply(result.text);
+			}
+			if (result.status === 'unavailable') {
+				recordBotOperationalMetric({ event: 'inference_avoided', reason: 'source_unavailable', totalMs: performance.now() - startedAt });
+				return privateReply(knowledgeReply(payload, 'unavailable'));
+			}
+			if (resolution.status === 'evidence_available') {
+				recordBotOperationalMetric({ event: 'inference_avoided', reason: 'disabled', totalMs: performance.now() - startedAt });
+				return privateReply(relatedSourcesReply(payload, resolution.retrieval.evidence));
+			}
+			if (resolution.status === 'no_evidence') {
+				recordBotOperationalMetric({
+					event: 'retrieval_empty',
+					retrievalMs: resolution.retrieval.metrics.elapsedMs,
+					totalMs: performance.now() - startedAt,
+				});
+				recordBotOperationalMetric({
+					event: 'inference_avoided',
+					reason: result.status === 'ambiguous' ? 'ambiguous' : 'no_evidence',
+					totalMs: performance.now() - startedAt,
+				});
+			}
+			return privateReply(knowledgeReply(payload, result.status === 'ambiguous' ? 'ambiguous' : 'none'));
+		}
+		const evidence = resolution.retrieval.evidence;
+		const references = evidence.map(evidenceCitation);
+		const allowed = new Map(references.map((reference) => [reference.id, reference]));
+		const requestWithEvidence = { ...normalized.value, context: { ...normalized.value.context, references } };
+		const inferenceInput = buildInferenceEnvelope(
+			requestWithEvidence,
+			evidence.map((item): PublicEvidence => ({
+				citation: evidenceCitation(item),
+				excerpt: item.information,
+				repository: item.source.repository,
+				revision: item.source.revision,
+			})),
+		);
+		if (!inferenceInput) {
+			await finishRequestWithinDeadline(ledger, normalized.value.requestKey, 'completed', deadline);
+			recordBotOperationalMetric({ event: 'inference_avoided', reason: 'context_too_large', totalMs: performance.now() - startedAt });
+			return privateReply(knowledgeReply(payload, 'none'));
+		}
+		const reservation = await awaitWithinDeadline(
+			ledger.reserveInference(normalized.value.requestKey, normalized.value.actorKey, 1),
+			deadline,
+		).catch(() => ({ status: 'storage_error' as const }));
+		if (reservation.status !== 'reserved') {
+			await finishRequestWithinDeadline(ledger, normalized.value.requestKey, 'rejected', deadline);
+			const reason =
+				reservation.status === 'budget_exhausted'
+					? 'budget_exhausted'
+					: reservation.status === 'provider_limited'
+						? 'provider_limited'
+						: reservation.status === 'active_user'
+							? 'active_user'
+							: 'budget_denied';
+			recordBotOperationalMetric({ event: 'inference_avoided', reason, totalMs: performance.now() - startedAt });
+			return privateReply(messageFor(payload, 'Não foi possível elaborar a resposta agora.', 'I could not prepare an answer right now.'));
+		}
+		recordBotOperationalMetric({
+			event: 'inference_reserved',
+			estimateNeurons: reservation.estimate,
+			totalMs: performance.now() - startedAt,
+		});
+		const deferred = await awaitWithinDeadline(Promise.resolve(response({ type: 5, data: { allowed_mentions: { parse: [] } } })), deadline);
+		const provider: InferenceProvider = new WorkersAiProvider(env.AI);
+		try {
+			ctx.waitUntil(
+				finishDeferredInference({
+					payload,
+					ledger,
+					requestKey: normalized.value.requestKey,
+					attempt: 1,
+					estimateNeurons: reservation.estimate,
+					startedAt,
+					provider,
+					envelope: inferenceInput,
+					allowed,
+				}),
+			);
+		} catch {
+			await ledger.markUncertain(normalized.value.requestKey, 1, 'provider_uncertain').catch(() => {});
+			await ledger.finishRequest(normalized.value.requestKey, 'failed').catch(() => {});
+			return privateReply(messageFor(payload, 'Não foi possível iniciar o processamento.', 'Could not start processing.'));
+		}
+		return deferred;
 	} catch {
-		await ledger.finishRequest(normalized.value.requestKey, 'failed').catch(() => {});
+		await finishRequestWithinDeadline(ledger, normalized.value.requestKey, 'failed', deadline);
 		return privateReply(messageFor(payload, 'Não foi possível concluir a consulta agora.', 'The query could not be completed right now.'));
 	}
 }
