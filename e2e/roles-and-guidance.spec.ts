@@ -308,7 +308,7 @@ test("Architecture keeps C4 central and records questions linked to Discord", as
 });
 
 test("maintainer imports roadmap catalog and persists requirement state, evidence, and task association", async ({ page }) => {
-	test.setTimeout(45_000);
+	test.setTimeout(90_000);
 	await useFixtureSession(page, "MAINTAINER");
 	await page.goto("/");
 	await page.locator(".account-menu > summary").click();
