@@ -1,0 +1,253 @@
+import { BOT_BUDGET, maximumInferenceNeurons } from './config';
+import type { ProviderUsage } from './inference';
+
+export type D1DatabaseLike = Pick<D1Database, 'prepare' | 'batch'>;
+export type LedgerErrorCode =
+	'account_limited' | 'invalid_input' | 'request_timeout' | 'provider_rejected' | 'provider_uncertain' | 'usage_unavailable';
+export type ReservationResult =
+	| { status: 'reserved'; estimate: number }
+	| { status: 'duplicate' }
+	| { status: 'active_user' }
+	| { status: 'attempt_limit' }
+	| { status: 'budget_exhausted'; used: number }
+	| { status: 'provider_limited' }
+	| { status: 'request_not_active' }
+	| { status: 'storage_error' };
+
+export type BudgetSnapshot = {
+	dayUtc: string;
+	usedNeurons: number;
+	reservedNeurons: number;
+	availableNeurons: number;
+	providerLimited: boolean;
+};
+export type UtcClock = () => Date;
+
+export function utcDay(date: Date): string {
+	return date.toISOString().slice(0, 10);
+}
+
+export class BotBudgetLedger {
+	constructor(
+		private readonly db: D1DatabaseLike,
+		private readonly clock: UtcClock = () => new Date(),
+	) {}
+
+	async beginRequest(requestKey: string, actorKey: string): Promise<'created' | 'duplicate'> {
+		const now = Math.floor(this.clock().getTime() / 1_000),
+			day = utcDay(new Date(now * 1_000));
+		const results = await this.db.batch([
+			this.db
+				.prepare(
+					'DELETE FROM bot_request_ledger WHERE rowid IN (SELECT rowid FROM bot_request_ledger WHERE expires_at<=? ORDER BY expires_at LIMIT 16)',
+				)
+				.bind(now),
+			this.db
+				.prepare(
+					`INSERT OR IGNORE INTO bot_request_ledger(request_key,attempt_no,day_utc,actor_key,record_kind,status,estimated_neurons,actual_neurons,error_code,created_at,updated_at,expires_at)
+				VALUES(?,0,?,?,'request','processing',0,0,NULL,?,?,?)`,
+				)
+				.bind(requestKey, day, actorKey, now, now, now + BOT_BUDGET.ledgerRetentionDays * 86_400),
+		]);
+		return (results[1]?.meta.changes ?? 0) === 1 ? 'created' : 'duplicate';
+	}
+
+	async reserveInference(requestKey: string, actorKey: string, attempt: number): Promise<ReservationResult> {
+		if (!Number.isSafeInteger(attempt) || attempt < 1 || attempt > BOT_BUDGET.maxInferencesPerRequest) return { status: 'attempt_limit' };
+		const now = Math.floor(this.clock().getTime() / 1_000),
+			day = utcDay(new Date(now * 1_000)),
+			estimate = maximumInferenceNeurons();
+		try {
+			const result = await this.db
+				.prepare(
+					`INSERT INTO bot_request_ledger(request_key,attempt_no,day_utc,actor_key,record_kind,status,estimated_neurons,actual_neurons,error_code,created_at,updated_at,expires_at)
+				SELECT ?,? ,?,?,'inference','reserved',?,NULL,NULL,?,?,?
+				WHERE EXISTS(SELECT 1 FROM bot_request_ledger WHERE request_key=? AND attempt_no=0 AND actor_key=? AND status='processing')
+				AND NOT EXISTS(SELECT 1 FROM bot_request_ledger WHERE request_key=? AND record_kind='inference' AND attempt_no>=?)
+				AND (?=1 OR EXISTS(SELECT 1 FROM bot_request_ledger WHERE request_key=? AND attempt_no=? AND status IN ('settled','released')))
+				AND NOT EXISTS(SELECT 1 FROM bot_request_ledger WHERE day_utc=? AND status='provider_limited')
+				AND NOT EXISTS(SELECT 1 FROM bot_request_ledger WHERE day_utc=? AND actor_key=? AND record_kind='inference' AND status IN ('reserved','uncertain'))
+				AND COALESCE((SELECT SUM(CASE WHEN status IN ('reserved','uncertain') THEN estimated_neurons ELSE actual_neurons END)
+					FROM bot_request_ledger WHERE day_utc=? AND record_kind='inference' AND status IN ('reserved','uncertain','settled','settled_over_budget')),0)+?<=?
+				ON CONFLICT(request_key,attempt_no) DO NOTHING`,
+				)
+				.bind(
+					requestKey,
+					attempt,
+					day,
+					actorKey,
+					estimate,
+					now,
+					now,
+					now + BOT_BUDGET.ledgerRetentionDays * 86_400,
+					requestKey,
+					actorKey,
+					requestKey,
+					attempt,
+					attempt,
+					requestKey,
+					attempt - 1,
+					day,
+					day,
+					actorKey,
+					day,
+					estimate,
+					BOT_BUDGET.internalDailyNeurons,
+				)
+				.run();
+			if ((result.meta.changes ?? 0) === 1) return { status: 'reserved', estimate };
+			return this.explainReservationDenial(requestKey, actorKey, attempt, day);
+		} catch {
+			try {
+				return await this.explainReservationDenial(requestKey, actorKey, attempt, day);
+			} catch {
+				return { status: 'storage_error' };
+			}
+		}
+	}
+
+	private async explainReservationDenial(requestKey: string, actorKey: string, attempt: number, day: string): Promise<ReservationResult> {
+		const [provider, existing, active, snapshot, request] = await Promise.all([
+			this.db
+				.prepare("SELECT 1 AS found FROM bot_request_ledger WHERE day_utc=? AND status='provider_limited' LIMIT 1")
+				.bind(day)
+				.first<{ found: number }>(),
+			this.db
+				.prepare('SELECT status FROM bot_request_ledger WHERE request_key=? AND attempt_no=?')
+				.bind(requestKey, attempt)
+				.first<{ status: string }>(),
+			this.db
+				.prepare(
+					"SELECT 1 AS found FROM bot_request_ledger WHERE day_utc=? AND actor_key=? AND record_kind='inference' AND status IN ('reserved','uncertain') LIMIT 1",
+				)
+				.bind(day, actorKey)
+				.first<{ found: number }>(),
+			this.snapshot(day),
+			this.db
+				.prepare('SELECT actor_key,status FROM bot_request_ledger WHERE request_key=? AND attempt_no=0')
+				.bind(requestKey)
+				.first<{ actor_key: string; status: string }>(),
+		]);
+		if (provider) return { status: 'provider_limited' };
+		if (existing)
+			return existing.status === 'reserved' || existing.status === 'uncertain' ? { status: 'active_user' } : { status: 'attempt_limit' };
+		if (active) return { status: 'active_user' };
+		if (!request || request.actor_key !== actorKey || request.status !== 'processing') return { status: 'request_not_active' };
+		if (snapshot.usedNeurons + snapshot.reservedNeurons + maximumInferenceNeurons() > BOT_BUDGET.internalDailyNeurons)
+			return { status: 'budget_exhausted', used: snapshot.usedNeurons + snapshot.reservedNeurons };
+		return { status: 'attempt_limit' };
+	}
+
+	async settle(
+		requestKey: string,
+		attempt: number,
+		usage: ProviderUsage,
+	): Promise<'settled' | 'over_budget' | 'uncertain' | 'not_reserved'> {
+		if (
+			!Number.isSafeInteger(usage.inputTokens) ||
+			usage.inputTokens < 0 ||
+			usage.inputTokens > BOT_BUDGET.maxInputTokens ||
+			!Number.isSafeInteger(usage.outputTokens) ||
+			usage.outputTokens < 0 ||
+			usage.outputTokens > BOT_BUDGET.maxOutputTokens
+		) {
+			await this.markUncertain(requestKey, attempt, 'usage_unavailable');
+			return 'uncertain';
+		}
+		const actual = maximumInferenceNeurons(usage.inputTokens, usage.outputTokens);
+		const now = Math.floor(this.clock().getTime() / 1_000);
+		const updated = await this.db
+			.prepare(
+				`UPDATE bot_request_ledger SET actual_neurons=?,status='settled',updated_at=?
+			WHERE request_key=? AND attempt_no=? AND status='reserved'`,
+			)
+			.bind(actual, now, requestKey, attempt)
+			.run();
+		if ((updated.meta.changes ?? 0) !== 1) {
+			const current = await this.db
+				.prepare('SELECT status FROM bot_request_ledger WHERE request_key=? AND attempt_no=?')
+				.bind(requestKey, attempt)
+				.first<{ status: string }>();
+			return current?.status === 'settled' || current?.status === 'settled_over_budget' ? 'settled' : 'not_reserved';
+		}
+		const day = await this.db
+			.prepare('SELECT day_utc AS dayUtc FROM bot_request_ledger WHERE request_key=? AND attempt_no=?')
+			.bind(requestKey, attempt)
+			.first<{ dayUtc: string }>();
+		if (!day) return 'uncertain';
+		const snapshot = await this.snapshot(day.dayUtc);
+		if (actual > maximumInferenceNeurons() || snapshot.usedNeurons + snapshot.reservedNeurons > BOT_BUDGET.internalDailyNeurons) {
+			await this.db
+				.prepare(
+					"UPDATE bot_request_ledger SET status='settled_over_budget',error_code='usage_unavailable',updated_at=? WHERE request_key=? AND attempt_no=? AND status='settled'",
+				)
+				.bind(now, requestKey, attempt)
+				.run();
+			return 'over_budget';
+		}
+		return 'settled';
+	}
+
+	async release(requestKey: string, attempt: number, code: LedgerErrorCode): Promise<boolean> {
+		const now = Math.floor(this.clock().getTime() / 1_000);
+		const result = await this.db
+			.prepare(
+				"UPDATE bot_request_ledger SET status='released',error_code=?,updated_at=? WHERE request_key=? AND attempt_no=? AND status='reserved'",
+			)
+			.bind(code, now, requestKey, attempt)
+			.run();
+		return (result.meta.changes ?? 0) === 1;
+	}
+
+	async markUncertain(requestKey: string, attempt: number, code: LedgerErrorCode): Promise<boolean> {
+		const now = Math.floor(this.clock().getTime() / 1_000);
+		const result = await this.db
+			.prepare(
+				"UPDATE bot_request_ledger SET status='uncertain',error_code=?,updated_at=? WHERE request_key=? AND attempt_no=? AND status='reserved'",
+			)
+			.bind(code, now, requestKey, attempt)
+			.run();
+		return (result.meta.changes ?? 0) === 1;
+	}
+
+	async markProviderLimited(requestKey: string, attempt: number): Promise<boolean> {
+		const now = Math.floor(this.clock().getTime() / 1_000);
+		const result = await this.db
+			.prepare(
+				"UPDATE bot_request_ledger SET status='provider_limited',error_code='account_limited',updated_at=? WHERE request_key=? AND attempt_no=? AND status='reserved'",
+			)
+			.bind(now, requestKey, attempt)
+			.run();
+		return (result.meta.changes ?? 0) === 1;
+	}
+
+	async finishRequest(requestKey: string, status: 'completed' | 'rejected' | 'failed'): Promise<void> {
+		const now = Math.floor(this.clock().getTime() / 1_000);
+		await this.db
+			.prepare("UPDATE bot_request_ledger SET status=?,updated_at=? WHERE request_key=? AND attempt_no=0 AND status='processing'")
+			.bind(status, now, requestKey)
+			.run();
+	}
+
+	async snapshot(day = utcDay(this.clock())): Promise<BudgetSnapshot> {
+		const rows = await this.db
+			.prepare(
+				`SELECT
+			COALESCE(SUM(CASE WHEN status IN ('reserved','uncertain') THEN estimated_neurons ELSE 0 END),0) AS reservedNeurons,
+			COALESCE(SUM(CASE WHEN status IN ('settled','settled_over_budget') THEN actual_neurons ELSE 0 END),0) AS usedNeurons,
+			MAX(CASE WHEN status='provider_limited' THEN 1 ELSE 0 END) AS providerLimited
+			FROM bot_request_ledger WHERE day_utc=? AND record_kind='inference'`,
+			)
+			.bind(day)
+			.first<{ reservedNeurons: number; usedNeurons: number; providerLimited: number }>();
+		const reservedNeurons = Number(rows?.reservedNeurons ?? 0),
+			usedNeurons = Number(rows?.usedNeurons ?? 0);
+		return {
+			dayUtc: day,
+			usedNeurons,
+			reservedNeurons,
+			availableNeurons: Math.max(0, BOT_BUDGET.internalDailyNeurons - usedNeurons - reservedNeurons),
+			providerLimited: rows?.providerLimited === 1,
+		};
+	}
+}

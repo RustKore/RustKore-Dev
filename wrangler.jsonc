@@ -14,6 +14,9 @@
 	],
 	"triggers": { "crons": ["*/5 * * * *"] },
 	"vars": {
+		"BOT_ENABLED": "false",
+		"BOT_AI_ENABLED": "false",
+		"BOT_GATEWAY_ENABLED": "false",
 		"PRIVACY_TREATMENT_ENABLED": "false",
 		"DISCORD_EVENT_DELIVERY_ENABLED": "true",
 		"M4_COMMENT_SYNC_ENABLED": "false",

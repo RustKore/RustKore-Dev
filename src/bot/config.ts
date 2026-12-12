@@ -1,0 +1,45 @@
+export const BOT_BUDGET = Object.freeze({
+	internalDailyNeurons: 8_000,
+	reservedAccountMarginNeurons: 2_000,
+	accountFreeDailyNeurons: 10_000,
+	maxInputTokens: 4_000,
+	maxOutputTokens: 800,
+	maxInferencesPerRequest: 2,
+	maxConcurrentInferencesPerUser: 1,
+	ledgerRetentionDays: 30,
+	modelId: '@cf/openai/gpt-oss-20b',
+	inputNeuronsPerMillionTokens: 18_182,
+	outputNeuronsPerMillionTokens: 27_273,
+});
+
+export type BotKillSwitches = {
+	bot: boolean;
+	ai: boolean;
+	gateway: boolean;
+};
+
+/** Runtime switches are fail-closed: only the exact string "true" enables a mode. */
+export function readBotKillSwitches(env: { BOT_ENABLED?: string; BOT_AI_ENABLED?: string; BOT_GATEWAY_ENABLED?: string }): BotKillSwitches {
+	return {
+		bot: env.BOT_ENABLED === 'true',
+		ai: env.BOT_AI_ENABLED === 'true',
+		gateway: env.BOT_GATEWAY_ENABLED === 'true',
+	};
+}
+
+export function maximumInferenceNeurons(input: number = BOT_BUDGET.maxInputTokens, output: number = BOT_BUDGET.maxOutputTokens): number {
+	if (
+		!Number.isSafeInteger(input) ||
+		input < 0 ||
+		input > BOT_BUDGET.maxInputTokens ||
+		!Number.isSafeInteger(output) ||
+		output < 0 ||
+		output > BOT_BUDGET.maxOutputTokens
+	) {
+		throw new RangeError('Inference token limits are outside the BOT-M1 contract');
+	}
+	return (
+		Math.ceil((input * BOT_BUDGET.inputNeuronsPerMillionTokens) / 1_000_000) +
+		Math.ceil((output * BOT_BUDGET.outputNeuronsPerMillionTokens) / 1_000_000)
+	);
+}
