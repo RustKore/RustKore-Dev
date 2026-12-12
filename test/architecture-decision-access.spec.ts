@@ -2,6 +2,12 @@ import { describe, expect, it } from "vitest";
 import { decisionAccess } from "../public/architecture-decision-access.js";
 
 describe("architecture decision UI permissions", () => {
+	it("honors the server-reported authorship flag without a raw collaborator ID", () => {
+		const served = { id: "synthetic-served-decision", status: "discussion", visibility: "public", isAuthor: true };
+		expect(decisionAccess(served, { collaborate: true }, null).canEdit).toBe(true);
+		expect(decisionAccess({ ...served, isAuthor: false }, { collaborate: true }, null).canEdit).toBe(false);
+	});
+
 	it("limits proposal editing to its author or an authorized reviewer", () => {
 		const discussion = { id: "synthetic-public-decision", status: "discussion", visibility: "public", author_id: "author-1" };
 		expect(decisionAccess(discussion, { collaborate: true }, "author-1").canEdit).toBe(true);

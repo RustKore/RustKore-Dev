@@ -779,6 +779,7 @@ describe("persistent architecture workspace", () => {
 		const detail = await responseJson<any>(await webRequest(`/api/architecture/decisions/${created.id}`, "GET", author.session));
 		expect(detail.decision).not.toHaveProperty("author_id");
 		expect(detail.decision).not.toHaveProperty("owner_id");
+		expect(detail.decision.isAuthor).toBe(true);
 		if (detail.decision.status === "draft") {
 			const published = await webRequest(`/api/architecture/decisions/${created.id}`, "PATCH", author.session, { expectedRevision: detail.decision.revision, status: "discussion" });
 			expect(published.status).toBe(200);
