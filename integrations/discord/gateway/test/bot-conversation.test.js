@@ -103,7 +103,7 @@ test('keeps message chains isolated across topics even when both topics are auth
 	assert.equal(calls.answer.length, 1);
 });
 
-test('keeps context isolated between participants in the same channel', async () => {
+test('does not pass a known bot reply to the Worker without its author-bound context', async () => {
 	const { handler, calls } = createHandler();
 	const first = message({ content: `<@${ids.botId}> How long is my reservation?` });
 	await handler.handle(first);
@@ -111,11 +111,10 @@ test('keeps context isolated between participants in the same channel', async ()
 	const otherParticipant = message({ content: 'What if that expires?', message_reference: { message_id: assistantId } });
 	const referencedBotReply = { id: assistantId, channel_id: ids.channelId, guild_id: ids.guildId, author: { id: ids.botId, bot: true } };
 	assert.equal((await handler.handle(otherParticipant, referencedBotReply)).status, 'answered');
-	assert.equal(calls.answer.length, 2);
-	assert.deepEqual(calls.answer[1].context, []);
-	assert.equal(calls.answer[1].replyToMessageId, null);
-	assert.equal(calls.answer[1].content, 'What if that expires?');
-	assert.equal(handler.sessions.size, 2);
+	assert.equal(calls.answer.length, 1);
+	assert.match(calls.sends[1].body.content, /cannot recover the context/i);
+	assert.deepEqual(calls.sends[1].body.allowed_mentions, { parse: [] });
+	assert.equal(handler.sessions.size, 1);
 });
 
 test('drops failed Worker calls without posting or retrying a public reply', async () => {
@@ -131,7 +130,7 @@ test('drops failed Worker calls without posting or retrying a public reply', asy
 	assert.equal(calls, 1);
 });
 
-test('bounds context and expires the in-memory conversation without storing transcripts', async () => {
+test('bounds context and asks for clarification after an old bot reply loses its context', async () => {
 	let now = 1_000_000;
 	const { handler, calls } = createHandler({ now: () => now, maxSessions: 1, ttlMs: 1_000 });
 	const first = message();
@@ -144,12 +143,14 @@ test('bounds context and expires the in-memory conversation without storing tran
 	const followUp = message({
 		author: { id: sessionAuthorId, bot: false },
 		content: 'And this?',
+		guild_locale: 'pt-BR',
 		message_reference: { message_id: assistantId },
 	});
 	const expiredBotReply = { id: assistantId, channel_id: ids.channelId, guild_id: ids.guildId, author: { id: ids.botId, bot: true } };
 	assert.equal((await handler.handle(followUp, expiredBotReply)).status, 'answered');
-	assert.equal(calls.answer.length, 2);
-	assert.deepEqual(calls.answer[1].context, []);
+	assert.equal(calls.answer.length, 1);
+	assert.match(calls.sends[1].body.content, /Não consigo recuperar o contexto/);
+	assert.deepEqual(calls.sends[1].body.allowed_mentions, { parse: [] });
 });
 
 test('reactions are complementary and feedback never requests inference', async () => {

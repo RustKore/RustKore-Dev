@@ -23,6 +23,12 @@ export type KnowledgeEvidence = {
 	conflicts: string[];
 	/** Source-level semantic dependencies that must accompany this evidence when selected. */
 	requiredEvidenceIds?: string[];
+	/** Live metadata from the public C4 read model; kept separate from roadmap and source evidence. */
+	architecture?: {
+		definitionState: 'agreed' | 'proposed' | 'recommended' | 'hypothesis' | 'future' | 'unknown';
+		implementationState: 'not implemented' | 'in progress' | 'implemented' | 'unknown' | 'not applicable';
+		evidence: Array<{ label: string; url: string }>;
+	};
 	trustBoundary: 'untrusted_public_source';
 	executionAuthorized: false;
 };
@@ -609,6 +615,15 @@ export async function retrieveKnowledgeWithArchitecture(db: D1Database, question
 					: ['No public implementation evidence is attached to this element.']),
 			],
 			conflicts,
+			architecture: {
+				definitionState: ['agreed', 'proposed', 'recommended', 'hypothesis', 'future'].includes(definitionState)
+					? (definitionState as NonNullable<KnowledgeEvidence['architecture']>['definitionState'])
+					: 'unknown',
+				implementationState: ['not implemented', 'in progress', 'implemented', 'unknown', 'not applicable'].includes(recordedImplementation)
+					? (recordedImplementation as NonNullable<KnowledgeEvidence['architecture']>['implementationState'])
+					: 'unknown',
+				evidence: evidence.map((item: any) => ({ label: String(item.label), url: String(item.url) })),
+			},
 			requiredEvidenceIds: relatedStatic
 				.filter((entry) => entry.source.type === 'roadmap' || entry.source.type === 'code')
 				.map((entry) => entry.id),

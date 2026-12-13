@@ -124,6 +124,18 @@ export class BotConversationHandler {
 				? session.messages.slice(-3)
 				: [];
 		const content = data.content.replace(new RegExp(`<@!?${this.botId}>`, 'g'), '').trim();
+		if (replyToBot && !context.length) {
+			const portuguese = (data.guild_locale ?? data.locale ?? '').toLowerCase().startsWith('pt');
+			const clarification = portuguese
+				? 'Não consigo recuperar o contexto dessa resposta. Pode repetir a pergunta e mencionar o assunto?'
+				: 'I cannot recover the context for that reply. Please restate the question and include its subject.';
+			const sent = await this.sendMessage(data.channel_id, {
+				content: clarification,
+				message_reference: { message_id: data.id, channel_id: data.channel_id, guild_id: data.guild_id, fail_if_not_exists: true },
+				allowed_mentions: { parse: [] },
+			});
+			return { status: 'answered', messageId: SNOWFLAKE.test(sent?.id ?? '') ? sent.id : null, reaction: null };
+		}
 		if (!content && !context.length) return { status: 'ignored' };
 		const request = {
 			messageId: data.id,

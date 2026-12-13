@@ -149,7 +149,11 @@ export function composeSelectedEvidence(
 	const byId = new Map(evidence.map((item) => [item.id, item]));
 	const selected = selection.evidenceIds.map((id) => byId.get(id)).filter((item): item is SelectableEvidence => !!item);
 	const localized = composeLocalizedPresentation(selected, locale, question);
-	if (localized) {
+	const localizedCoversAll =
+		localized !== null &&
+		localized.evidenceIds.length === selected.length &&
+		selected.every((item) => localized.evidenceIds.includes(item.id));
+	if (localized && localizedCoversAll && localized.text.length <= MAX_REPLY_CHARS) {
 		const citations = localized.evidenceIds.map((id) => byId.get(id)).filter((item): item is SelectableEvidence => !!item);
 		return { status: localized.status, text: localized.text, citations };
 	}
@@ -168,33 +172,45 @@ export function composeSelectedEvidence(
 		return `**${item.source.title} — ${state}**\n${revision}${observed ? `; ${observed}` : ''}.${body}${limits}${conflicts}`;
 	});
 	const citations = selected;
-	const links = selected.map(
+	const referenceSources = [
+		...new Map(selected.filter((item) => safeReference(item.source.url)).map((item) => [item.source.url, item])).values(),
+	];
+	const links = referenceSources.map(
 		(item) => `[${item.source.repository === 'rustkore' ? 'RustKore' : 'RustKore-DEV'}: ${item.source.title}](${item.source.url})`,
 	);
 	const full = `${heading}\n\n${sections.join('\n\n')}\n\n${links.join(' · ')}`;
 	if (full.length > MAX_REPLY_CHARS) {
 		const fallback = composeLocalizedPresentation(selected, locale, question);
-		if (fallback?.status === 'answer' && fallback.text.length <= MAX_REPLY_CHARS) {
+		const fallbackCoversAll =
+			fallback !== null &&
+			fallback.evidenceIds.length === selected.length &&
+			selected.every((item) => fallback.evidenceIds.includes(item.id));
+		if (fallback?.status === 'answer' && fallbackCoversAll && fallback.text.length <= MAX_REPLY_CHARS) {
 			const citations = fallback.evidenceIds.map((id) => byId.get(id)).filter((item): item is SelectableEvidence => !!item);
 			return { status: 'answer', text: fallback.text, citations };
 		}
-		const fallbackSource = selected.find((item) => safeReference(item.source.url));
+		const compactLinks = referenceSources.map(
+			(item) => `[${item.source.repository === 'rustkore' ? 'RustKore' : 'RustKore-DEV'}: ${item.source.title}](${item.source.url})`,
+		);
+		const notice = (omitted: number) =>
+			pt
+				? `A resposta integral, incluindo qualificadores e referências, excede o limite seguro do Discord. Faça uma pergunta mais específica.${omitted ? ` ${omitted} referência(s) adicional(is) também não coube(ram).` : ''}`
+				: `The complete answer, including qualifiers and references, exceeds Discord's safe message limit. Please narrow the question.${omitted ? ` ${omitted} additional reference(s) also did not fit.` : ''}`;
+		let text = notice(compactLinks.length);
+		for (let count = compactLinks.length; count >= 0; count--) {
+			const candidate = `${notice(compactLinks.length - count)}${count ? `\n${compactLinks.slice(0, count).join(' · ')}` : ''}`;
+			if (candidate.length <= MAX_REPLY_CHARS) {
+				text = candidate;
+				break;
+			}
+		}
 		return {
 			status: 'insufficient',
-			text: pt
-				? `A fonte é longa demais para uma síntese segura; consulte o trecho original.\n${referencesOnly(fallbackSource ? [fallbackSource] : [])}`
-				: `The source is too long for a safe summary; consult the original passage.\n${referencesOnly(fallbackSource ? [fallbackSource] : [])}`,
-			citations: fallbackSource ? [fallbackSource] : [],
+			text,
+			citations: selected,
 		};
 	}
 	return { status: 'answer', text: full, citations };
-}
-
-function referencesOnly(items: KnowledgeEvidence[]): string {
-	return items
-		.filter((item) => safeReference(item.source.url))
-		.map((item) => `[${item.source.repository === 'rustkore' ? 'RustKore source' : 'RustKore-DEV source'}](${item.source.url})`)
-		.join(' · ');
 }
 
 function safeReference(url: string): boolean {

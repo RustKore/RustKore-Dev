@@ -18,7 +18,7 @@ import { recordBotOperationalMetric } from './metrics';
 export const DISCORD_INTERACTION_PATH = '/api/bot/interactions';
 export const DISCORD_BODY_LIMIT = 16 * 1024;
 const OFFICIAL_GUILD = '1578496950393639105';
-const DIRECT_CHANNELS = new Set(['1578496951165526028', '1578604376610709534']);
+const MAX_ALLOWED_BOT_CHANNELS = 50;
 const TIMESTAMP_WINDOW_SECONDS = 300;
 const MAX_REPLY_CHARS = 1_900;
 const limiter = new RequestRateLimiter({ perActor: 6, perConversation: 60, windowMs: 60_000, maxKeys: 10_000 });
@@ -52,12 +52,10 @@ type Env = {
 	BOT_GATEWAY_ENABLED?: string;
 	BOT_DAILY_REQUEST_LIMIT?: string;
 	BOT_DAILY_ACTOR_LIMIT?: string;
+	BOT_ALLOWED_CHANNEL_IDS?: string;
 	DISCORD_APPLICATION_ID?: string;
 	DISCORD_APPLICATION_PUBLIC_KEY?: string;
 	BOT_LEDGER_HMAC_SECRET?: string;
-	DISCORD_TASKS_FORUM_CHANNEL_ID?: string;
-	DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID?: string;
-	DISCORD_ISSUES_FORUM_CHANNEL_ID?: string;
 	AI?: { run(model: string, input: unknown, options?: { signal?: AbortSignal }): Promise<unknown> };
 };
 
@@ -70,6 +68,13 @@ const privateReply = (content: string) =>
 	response({ type: 4, data: { content: content.slice(0, MAX_REPLY_CHARS), flags: 64, allowed_mentions: { parse: [] } } });
 const hex = (value: string) => /^[0-9a-f]{128}$/i.test(value);
 const snowflake = (value: unknown): value is string => typeof value === 'string' && /^\d{17,20}$/.test(value);
+
+export function parseBotAllowedChannelIds(value: string | undefined): Set<string> | null {
+	if (value === undefined || value.trim() === '') return new Set();
+	const entries = value.split(',').map((entry) => entry.trim());
+	if (entries.length > MAX_ALLOWED_BOT_CHANNELS || entries.some((entry) => !snowflake(entry))) return null;
+	return new Set(entries);
+}
 
 async function verifySignature(request: Request, body: Uint8Array, publicKeyHex: string): Promise<boolean> {
 	const signatureHex = request.headers.get('X-Signature-Ed25519') ?? '';
@@ -94,13 +99,9 @@ function allowedConversation(payload: any, env: Env): boolean {
 	if (payload.guild_id !== OFFICIAL_GUILD || !snowflake(payload.channel_id)) return false;
 	const channel = payload.channel;
 	if (!channel || channel.id !== payload.channel_id || !Number.isInteger(channel.type)) return false;
-	if (channel.type === 0 && DIRECT_CHANNELS.has(channel.id)) return true;
-	const parents = new Set(
-		[env.DISCORD_TASKS_FORUM_CHANNEL_ID, env.DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID, env.DISCORD_ISSUES_FORUM_CHANNEL_ID].filter(Boolean),
-	);
-	if (channel.type === 15) return parents.has(channel.id);
-	if (channel.type !== 11 || !snowflake(channel.parent_id)) return false;
-	return parents.has(channel.parent_id);
+	if (![0, 11, 15].includes(channel.type)) return false;
+	const allowed = parseBotAllowedChannelIds(env.BOT_ALLOWED_CHANNEL_IDS);
+	return allowed !== null && allowed.has(channel.id);
 }
 
 function extractQuestion(payload: any): { question: string; context: AuthorizedContext } | null {

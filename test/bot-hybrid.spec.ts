@@ -131,11 +131,93 @@ describe('BOT-M6.1 constrained evidence selection', () => {
 		expect(answer.citations.map((item) => item.id)).toEqual(['heartbeat']);
 	});
 
+	it('does not let a localized renderer discard other selected facts or references', () => {
+		const heartbeat = evidence(
+			'rustkore_dev:src/index.ts:mcp-heartbeat-lifecycle',
+			'Heartbeat renewal needs a live lease and the same lease ID.',
+		);
+		const correlation = {
+			...evidence(
+				'rustkore_dev:integrations/discord/correlation.ts:correlation-marker-protocol',
+				'rk1 is serialized into the icon URL fragment.',
+			),
+			source: {
+				repository: 'rustkore_dev' as const,
+				path: 'integrations/discord/correlation.ts',
+				title: 'Discord correlation protocol',
+				section: 'rk1',
+				revision: 'abc123',
+				url: 'https://github.com/RustKore/RustKore-Dev/blob/abc123/integrations/discord/correlation.ts',
+				type: 'code' as const,
+			},
+			limitations: ['This implementation belongs to RustKore-DEV, not RustKore gameplay.'],
+		};
+		const answer = composeSelectedEvidence(
+			{ status: 'select', evidenceIds: [heartbeat.id, correlation.id] },
+			[heartbeat, correlation],
+			'en',
+			'Explain both the heartbeat and rk1 correlation.',
+		);
+		expect(answer.status).toBe('answer');
+		expect(answer.text).toContain(heartbeat.information);
+		expect(answer.text).toContain(correlation.information);
+		expect(answer.text).toContain(correlation.limitations[0]);
+		expect(answer.text).toContain('MCP heartbeat contract');
+		expect(answer.text).toContain('Discord correlation protocol');
+		expect(answer.citations.map((item) => item.id)).toEqual([heartbeat.id, correlation.id]);
+	});
+
+	it('composes selected evidence with its required factual companion and conflict metadata', () => {
+		const architecture = {
+			...evidence('c4:navigation', 'C4: planner returns a route or reason and does not send actions.', 'discussion'),
+			source: {
+				repository: 'rustkore_dev' as const,
+				path: '/api/architecture/model',
+				title: 'Public C4 architecture model',
+				section: 'Navigation',
+				revision: 'element-revision-3',
+				url: 'https://rustkore.dev/api/architecture/model',
+				type: 'architecture' as const,
+			},
+			architecture: { definitionState: 'recommended' as const, implementationState: 'not implemented' as const, evidence: [] },
+			requiredEvidenceIds: ['rustkore:docs/feature-roadmap.json:navigation.arrival-confirmation'],
+			conflicts: ['The architecture and roadmap record different lifecycle states.'],
+		};
+		const roadmap = {
+			...evidence(
+				'rustkore:docs/feature-roadmap.json:navigation.arrival-confirmation',
+				'Position remains server-confirmed until acknowledgment.',
+				'planned',
+			),
+			source: {
+				repository: 'rustkore' as const,
+				path: 'docs/feature-roadmap.json',
+				title: 'Arrival confirmation',
+				section: 'Navigation',
+				revision: 'def456',
+				url: 'https://github.com/RustKore/RustKore/blob/def456/docs/feature-roadmap.json',
+				type: 'roadmap' as const,
+			},
+			limitations: ['A roadmap requirement does not prove implementation.'],
+		};
+		const selection = validateEvidenceSelection({ status: 'select', indices: [0] }, [architecture, roadmap]);
+		expect(selection?.evidenceIds).toEqual([architecture.id, roadmap.id]);
+		const answer = composeSelectedEvidence(selection!, [architecture, roadmap], 'en', 'How does navigation movement work?');
+		expect(answer.status).toBe('answer');
+		expect(answer.citations.map((item) => item.id)).toEqual([architecture.id, roadmap.id]);
+		expect(answer.text).toContain('server observations show the current position reached the destination');
+		expect(answer.text).toContain(roadmap.limitations[0]);
+		expect(answer.text).toContain(architecture.conflicts[0]);
+		expect(answer.text).toContain('Arrival confirmation: planned (def456)');
+		expect(answer.text).toContain('C4: definition');
+	});
+
 	it('returns a localized insufficiency response instead of truncating required qualifiers', () => {
 		const source = evidence('long', 'x'.repeat(2_000));
 		const answer = composeSelectedEvidence({ status: 'select', evidenceIds: ['long'] }, [source], 'pt-BR');
 		expect(answer.status).toBe('insufficient');
-		expect(answer.text).toContain('consulte o trecho original');
+		expect(answer.text).toContain('excede o limite seguro do Discord');
+		expect(answer.text).toContain('Faça uma pergunta mais específica');
 	});
 
 	it('has explicit insufficiency and no free-generation fallback', () => {
@@ -331,7 +413,34 @@ describe('BOT-M6.1 constrained evidence selection', () => {
 		const answer = composeSelectedEvidence({ status: 'select', evidenceIds: ['long-unknown'] }, [source], 'en', 'Explain this source.');
 		expect(answer.status).toBe('insufficient');
 		expect(answer.text.length).toBeLessThanOrEqual(1_900);
-		expect(answer.text).toContain('consult the original passage');
+		expect(answer.text).toContain('exceeds Discord');
+		expect(answer.text).toContain('narrow the question');
 		expect(answer.citations).toHaveLength(1);
+	});
+
+	it('keeps every selected citation visible when a complete multi-evidence answer does not fit', () => {
+		const first = {
+			...evidence('primary', 'primary fact '.repeat(140)),
+			source: {
+				...evidence('primary', '').source,
+				title: 'Primary fact',
+				url: 'https://github.com/RustKore/RustKore-Dev/blob/abc123/src/primary.ts',
+			},
+		};
+		const second = {
+			...evidence('required', 'required qualifier '.repeat(140)),
+			source: {
+				...evidence('required', '').source,
+				title: 'Required qualifier',
+				url: 'https://github.com/RustKore/RustKore-Dev/blob/abc123/src/required.ts',
+			},
+		};
+		const answer = composeSelectedEvidence({ status: 'select', evidenceIds: [first.id, second.id] }, [first, second], 'en');
+		expect(answer.status).toBe('insufficient');
+		expect(answer.text.length).toBeLessThanOrEqual(1_900);
+		expect(answer.text).toContain('Primary fact');
+		expect(answer.text).toContain('Required qualifier');
+		expect(answer.text).toContain('exceeds Discord');
+		expect(answer.citations.map((item) => item.id)).toEqual(['primary', 'required']);
 	});
 });

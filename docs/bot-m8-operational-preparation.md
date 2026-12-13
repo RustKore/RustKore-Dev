@@ -7,7 +7,7 @@
 - O endpoint HTTP existente é `POST /api/bot/interactions`; o handler autentica Ed25519, valida payload, aplicação, guild/canal e limites, depois consulta o caminho determinístico. Ele não depende do Gateway.
 - O manifesto local contém somente `/ask` e `Ask RustKore`/`Perguntar ao RustKore`; a ferramenta local de planejamento detecta conflito e preserva comandos não relacionados. Nenhum comando está sendo registrado nesta etapa.
 - O endpoint público, o estado remoto dos comandos, os nomes remotos de secrets, o estado do D1 remoto e a existência de um servidor de teste não foram consultados. Permanecem desconhecidos.
-- A guild permitida atualmente é definida no código (`1578496950393639105`). Os canais diretos aceitos são `1578496951165526028` e `1578604376610709534`; fóruns e tópicos públicos usam as variáveis existentes `DISCORD_TASKS_FORUM_CHANNEL_ID`, `DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID` e `DISCORD_ISSUES_FORUM_CHANNEL_ID`. DM, canais privados e guilds externas são rejeitados.
+- A guild permitida permanece definida no código (`1578496950393639105`). `BOT_ALLOWED_CHANNEL_IDS` é uma allowlist explícita de IDs exatos, validada e vazia por padrão; a configuração atual não autoriza nenhum canal ao BOT. Nem `general`, nem `project-status`, nem fóruns/tópicos são herdados das variáveis de publicação existentes. Para um piloto futuro, configure somente o ID autorizado do canal de teste; threads e fóruns exigem IDs explicitamente autorizados. DM, canais privados e guilds externas são rejeitados.
 - A verificação da Migration 0043 foi reproduzida em D1 local descartável. Não há D1 remoto consultado nem alterado.
 
 ## Configuração exigida para uma futura fase HTTP determinística
@@ -17,6 +17,7 @@
 | `BOT_ENABLED`                    | Wrangler var             | Liga o assistente                                 | `false`; somente mudar numa versão ativada e autorizada                         |
 | `BOT_AI_ENABLED`                 | Wrangler var             | Liga o seletor híbrido                            | Manter `false` na primeira fase                                                 |
 | `BOT_GATEWAY_ENABLED`            | Wrangler var             | Liga o caminho Gateway                            | Manter `false`                                                                  |
+| `BOT_ALLOWED_CHANNEL_IDS`        | Wrangler var             | IDs exatos autorizados ao transporte HTTP         | Vazio; todos os destinos negados até configuração explícita                     |
 | `BOT_DAILY_REQUEST_LIMIT`        | Wrangler var             | Teto global de admissões                          | `250` no Wrangler; máximo validado pelo código: `500`                           |
 | `BOT_DAILY_ACTOR_LIMIT`          | Wrangler var             | Teto diário por usuário                           | `10` no Wrangler; máximo validado pelo código: `20`                             |
 | `DISCORD_APPLICATION_ID`         | Wrangler var             | Confere a aplicação Discord                       | Já declarado no Wrangler                                                        |
@@ -29,6 +30,8 @@ Os IDs acima são informação de configuração, não autenticação. A allowli
 ### Limite de destino desta versão
 
 O código atual aceita somente a guild oficial listada acima; não existe uma variável de guild de teste nem confirmação local de uma aplicação Discord sandbox. Portanto, não é possível declarar pronta uma ativação em servidor de teste sem introduzir mudança de configuração/código ou receber uma guild/canal de teste expressamente autorizados. Não altere a allowlist silenciosamente. Enquanto essa condição não for resolvida, qualquer uso no servidor oficial requer autorização explícita e canal público aprovado.
+
+Discord mantém um único Interactions Endpoint URL por aplicação. Configurá-lo encaminha todos os comandos registrados dessa aplicação para o novo endpoint. O Worker reconhece apenas `/ask` e o comando contextual do BOT; um `/architecture` já registrado continuará no inventário, mas será respondido como interação não suportada pelo Worker. Não configure o endpoint até que a compatibilidade do `/architecture` seja decidida; não remova nem sobrescreva seus registros.
 
 ## Procedimento preparado — não executar sem autorização de ativação
 

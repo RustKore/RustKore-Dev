@@ -1,9 +1,10 @@
 import { applyD1Migrations, env } from 'cloudflare:test';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 const sourceFiles = Object.entries(import.meta.glob<string>('../migrations/*.sql', { eager: true, query: '?raw', import: 'default' }));
-import { awaitWithinDeadline, handleDiscordInteraction, validateAiSelection } from '../src/bot/discord-http';
+import { awaitWithinDeadline, handleDiscordInteraction, parseBotAllowedChannelIds, validateAiSelection } from '../src/bot/discord-http';
 import worker from '../src/index';
-import { retrieveKnowledge } from '../src/bot/knowledge';
+import { retrieveKnowledge, retrieveKnowledgeWithArchitecture } from '../src/bot/knowledge';
+import { composeSelectedEvidence } from '../src/bot/hybrid';
 
 const db = (env as { rustkore_db: D1Database }).rustkore_db;
 function migrationQueries(source: string) {
@@ -98,6 +99,7 @@ const runtime = (overrides: Record<string, unknown> = {}) => ({
 	BOT_ENABLED: 'true',
 	BOT_AI_ENABLED: 'false',
 	BOT_GATEWAY_ENABLED: 'false',
+	BOT_ALLOWED_CHANNEL_IDS: channelId,
 	DISCORD_APPLICATION_ID: appId,
 	DISCORD_APPLICATION_PUBLIC_KEY: publicKeyHex,
 	BOT_LEDGER_HMAC_SECRET: secret,
@@ -343,7 +345,7 @@ describe('BOT-M3 signed Discord HTTP interactions', () => {
 			locale: 'en-US',
 			data: { type: 1, name: 'ask', options: [{ type: 3, name: 'pergunta', value: 'Qual a finalidade do RustKore?' }] },
 		});
-		const reply = await handleDiscordInteraction(await signedRequest(body), runtime() as never);
+		const reply = await handleDiscordInteraction(await signedRequest(body), runtime({ BOT_ALLOWED_CHANNEL_IDS: threadId }) as never);
 		const result = await reply.json<any>();
 		expect(result.data.content).toContain('projeto comunitário independente');
 		expect(result.data.flags).toBeUndefined();
@@ -353,6 +355,120 @@ describe('BOT-M3 signed Discord HTTP interactions', () => {
 		});
 		const refusal = await handleDiscordInteraction(await signedRequest(offTopic), runtime() as never);
 		expect((await refusal.json<any>()).data).toMatchObject({ flags: 64, content: expect.stringContaining('I can help with RustKore') });
+	});
+
+	it('requires explicit channel IDs and never inherits authorization from existing channels or forum parents', async () => {
+		const testChannel = '1580000000000000001';
+		expect([...parseBotAllowedChannelIds(undefined)!]).toEqual([]);
+		expect(parseBotAllowedChannelIds(`${testChannel}, 1580000000000000002`)).toEqual(new Set([testChannel, '1580000000000000002']));
+		expect(parseBotAllowedChannelIds(`${testChannel},invalid`)).toBeNull();
+		expect(parseBotAllowedChannelIds(`${testChannel},`)).toBeNull();
+
+		const permitted = payload({ channel_id: testChannel, channel: { id: testChannel, type: 0 } });
+		const answer = await handleDiscordInteraction(
+			await signedRequest(permitted),
+			runtime({ BOT_ALLOWED_CHANNEL_IDS: testChannel }) as never,
+		);
+		expect((await answer.json<any>()).data.content).toContain('RustKore');
+
+		const existingChannels = [
+			payload(),
+			payload({ channel_id: '1578604376610709534', channel: { id: '1578604376610709534', type: 0 } }),
+			payload({ channel_id: '1578604882296840242', channel: { id: '1578604882296840242', type: 15 } }),
+			payload({
+				channel_id: '1578604882296840243',
+				channel: { id: '1578604882296840243', type: 11, parent_id: '1578604882296840242' },
+			}),
+		];
+		for (const event of existingChannels) {
+			const denied = await handleDiscordInteraction(await signedRequest(event), runtime({ BOT_ALLOWED_CHANNEL_IDS: testChannel }) as never);
+			expect((await denied.json<any>()).data.flags).toBe(64);
+		}
+		const defaultDenied = await handleDiscordInteraction(await signedRequest(payload()), runtime({ BOT_ALLOWED_CHANNEL_IDS: '' }) as never);
+		expect((await defaultDenied.json<any>()).data.flags).toBe(64);
+		const malformedDenied = await handleDiscordInteraction(
+			await signedRequest(payload()),
+			runtime({ BOT_ALLOWED_CHANNEL_IDS: `${channelId},bad` }) as never,
+		);
+		expect((await malformedDenied.json<any>()).data.flags).toBe(64);
+	});
+
+	it('preserves existing /architecture registrations but responds privately as unsupported at this endpoint', async () => {
+		const architectureCommand = payload({ data: { type: 1, name: 'architecture', options: [] } });
+		const result = await handleDiscordInteraction(await signedRequest(architectureCommand), runtime() as never);
+		const body = await result.json<any>();
+		expect(body.type).toBe(4);
+		expect(body.data.flags).toBe(64);
+		expect(body.data.content).toContain('Use `/ask`');
+	});
+
+	it('renders movement from current local C4 metadata and keeps roadmap status separate', async () => {
+		await db.prepare("DELETE FROM architecture_evidence WHERE element_id='navigation'").run();
+		try {
+			await db
+				.prepare(
+					"UPDATE architecture_elements SET definition_state='proposed',implementation_state='not_implemented',revision=4 WHERE id='navigation'",
+				)
+				.run();
+			const first = await retrieveKnowledgeWithArchitecture(db, 'How is character movement arrival confirmed?');
+			const firstC4 = first.evidence.find((item) => item.id === 'c4:navigation')!;
+			const firstRoadmap = first.evidence.find((item) => item.id.endsWith('navigation.arrival-confirmation'))!;
+			const firstAnswer = composeSelectedEvidence(
+				{ status: 'select', evidenceIds: [firstC4.id, firstRoadmap.id] },
+				[firstC4, firstRoadmap],
+				'en',
+				'How is character movement arrival confirmed?',
+			);
+			expect(firstC4.architecture).toMatchObject({
+				definitionState: 'proposed',
+				implementationState: 'not implemented',
+				evidence: [],
+			});
+			expect(firstAnswer.text).toContain('definition proposed');
+			expect(firstAnswer.text).toContain('implementation not implemented');
+			expect(firstAnswer.text).toContain('revision element-revision-4');
+			expect(firstAnswer.text).toContain('no public implementation evidence attached');
+			expect(firstAnswer.text).toContain('Arrival confirmation: planned');
+
+			await db
+				.prepare(
+					"UPDATE architecture_elements SET definition_state='agreed',implementation_state='in_progress',revision=9 WHERE id='navigation'",
+				)
+				.run();
+			await db
+				.prepare(
+					"INSERT INTO architecture_evidence(id,element_id,label,url,description) VALUES('bot-test-navigation-evidence','navigation','Synthetic movement implementation evidence','https://github.com/RustKore/RustKore/blob/4019e9d0a7292fc669bf8a56d9996291ed05e117/src/lib.rs','synthetic fixture')",
+				)
+				.run();
+			const changed = await retrieveKnowledgeWithArchitecture(db, 'How is character movement arrival confirmed?');
+			const changedC4 = changed.evidence.find((item) => item.id === 'c4:navigation')!;
+			const changedRoadmap = changed.evidence.find((item) => item.id.endsWith('navigation.arrival-confirmation'))!;
+			const changedAnswer = composeSelectedEvidence(
+				{ status: 'select', evidenceIds: [changedC4.id, changedRoadmap.id] },
+				[changedC4, changedRoadmap],
+				'en',
+				'How is character movement arrival confirmed?',
+			);
+			expect(changedC4.architecture).toMatchObject({
+				definitionState: 'agreed',
+				implementationState: 'in progress',
+				evidence: [{ label: 'Synthetic movement implementation evidence' }],
+			});
+			expect(changedAnswer.text).toContain('definition agreed');
+			expect(changedAnswer.text).toContain('implementation in progress');
+			expect(changedAnswer.text).toContain('revision element-revision-9');
+			expect(changedAnswer.text).toContain('Synthetic movement implementation evidence');
+			expect(changedAnswer.text).toContain('Arrival confirmation: planned (4019e9d0a7292fc669bf8a56d9996291ed05e117)');
+			expect(changedAnswer.text).toContain('Arrival confirmation: planned');
+			expect(changedAnswer.text).not.toContain('no public implementation evidence attached');
+		} finally {
+			await db.prepare("DELETE FROM architecture_evidence WHERE id='bot-test-navigation-evidence'").run();
+			await db
+				.prepare(
+					"UPDATE architecture_elements SET definition_state='recommended',implementation_state='not_implemented',revision=1 WHERE id='navigation'",
+				)
+				.run();
+		}
 	});
 
 	it('rejects modified, invalid, stale, wrong-application, external-guild, DM, and private-thread requests', async () => {

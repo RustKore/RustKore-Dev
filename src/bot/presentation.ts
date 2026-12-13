@@ -18,7 +18,7 @@ function isPortuguese(locale: string): boolean {
 }
 
 function references(evidence: KnowledgeEvidence[], pt: boolean): string {
-	return evidence
+	return [...new Map(evidence.map((item) => [item.source.url, item])).values()]
 		.map((item) => `[${item.source.repository === 'rustkore' ? 'RustKore' : 'RustKore-DEV'}: ${item.source.title}](${item.source.url})`)
 		.join(' · ');
 }
@@ -52,6 +52,50 @@ function sourceFooter(evidence: KnowledgeEvidence[], pt: boolean): string {
 		.join('\n');
 }
 
+function architectureStatus(
+	value:
+		| NonNullable<KnowledgeEvidence['architecture']>['definitionState']
+		| NonNullable<KnowledgeEvidence['architecture']>['implementationState'],
+	pt: boolean,
+): string {
+	const values: Record<string, [string, string]> = {
+		agreed: ['acordado', 'agreed'],
+		proposed: ['proposto', 'proposed'],
+		recommended: ['recomendado', 'recommended'],
+		hypothesis: ['hipótese', 'hypothesis'],
+		future: ['futuro', 'future'],
+		'not implemented': ['não implementado', 'not implemented'],
+		'in progress': ['em andamento', 'in progress'],
+		implemented: ['implementado', 'implemented'],
+		unknown: ['desconhecido', 'unknown'],
+		'not applicable': ['não se aplica', 'not applicable'],
+	};
+	return values[value]?.[pt ? 0 : 1] ?? value;
+}
+
+function evidenceDetails(evidence: KnowledgeEvidence[], pt: boolean): string {
+	const lines: string[] = [];
+	for (const item of evidence) {
+		if (item.architecture) {
+			lines.push(
+				pt
+					? `C4: definição ${architectureStatus(item.architecture.definitionState, pt)}; implementação ${architectureStatus(item.architecture.implementationState, pt)}; revisão ${item.source.revision}; ${item.architecture.evidence.length ? `${item.architecture.evidence.length} evidência(s) pública(s) vinculada(s)` : 'nenhuma evidência pública de implementação vinculada'}.`
+					: `C4: definition ${architectureStatus(item.architecture.definitionState, pt)}; implementation ${architectureStatus(item.architecture.implementationState, pt)}; revision ${item.source.revision}; ${item.architecture.evidence.length ? `${item.architecture.evidence.length} public evidence link(s) attached` : 'no public implementation evidence attached'}.`,
+			);
+			for (const evidence of item.architecture.evidence) {
+				lines.push(`${pt ? 'Evidência pública' : 'Public evidence'}: [${evidence.label}](${evidence.url})`);
+			}
+		}
+		for (const limitation of item.limitations) lines.push(`${pt ? 'Limitação' : 'Limitation'}: ${limitation}`);
+		for (const conflict of item.conflicts) lines.push(`${pt ? 'Conflito entre fontes' : 'Source conflict'}: ${conflict}`);
+	}
+	return lines.join('\n');
+}
+
+function localizedTail(evidence: KnowledgeEvidence[], pt: boolean): string {
+	return [sourceFooter(evidence, pt), evidenceDetails(evidence, pt), references(evidence, pt)].filter(Boolean).join('\n');
+}
+
 function hasAny(value: string, terms: string[]): boolean {
 	return terms.some((term) => value.includes(term));
 }
@@ -70,7 +114,7 @@ export function composeLocalizedPresentation(
 	const byId = new Map(evidence.map((item) => [item.id, item]));
 
 	const heartbeat = byId.get(HEARTBEAT_ID);
-	if (heartbeat) {
+	if (heartbeat && evidence.length === 1) {
 		const asksAfterExpiry = hasAny(normalizedQuestion, [
 			'vence',
 			'venceu',
@@ -96,49 +140,68 @@ export function composeLocalizedPresentation(
 		return {
 			status: 'answer',
 			evidenceIds: [heartbeat.id],
-			text: `${body}\n${sourceFooter([heartbeat], pt)}\n${references([heartbeat], pt)}`,
+			text: `${body}\n${localizedTail([heartbeat], pt)}`,
 		};
 	}
 
 	const correlation = byId.get(RK1_ID);
-	if (correlation) {
+	if (correlation && evidence.length === 1) {
 		const body = pt
 			? '`Correlation` é o valor interno; `formatCorrelation` o serializa como `rk1.kind.entityType.entityId.revision.sourceId.event`, codificando entity/source IDs (inclusive pontos). `correlationIconUrl` coloca o marcador após `#` na URL estável do ícone Discord: é um fragmento, não JSON. A implementação é da integração Discord do RustKore-DEV, não uma funcionalidade de gameplay do RustKore.'
 			: '`Correlation` is the internal value; `formatCorrelation` serializes it as `rk1.kind.entityType.entityId.revision.sourceId.event`, encoding entity/source IDs (including dots). `correlationIconUrl` appends the marker after `#` in the stable Discord icon URL: it is a URL fragment, not JSON. This is RustKore-DEV Discord integration code, not a RustKore gameplay feature.';
 		return {
 			status: 'answer',
 			evidenceIds: [correlation.id],
-			text: `${body}\n${sourceFooter([correlation], pt)}\n${references([correlation], pt)}`,
+			text: `${body}\n${localizedTail([correlation], pt)}`,
 		};
 	}
 
 	const movement = byId.get(MOVEMENT_ID);
 	const navigation = byId.get(NAVIGATION_ID);
-	if (movement && navigation) {
+	if (movement && navigation?.architecture && evidence.length === 2 && new Set([movement.id, navigation.id]).size === evidence.length) {
+		const roadmapState = localizeKnowledgeState(movement.state, pt);
 		const body = pt
-			? 'A chegada só é confirmada por evidência do servidor de que a posição atual alcançou o destino ou a tolerância configurada; enviar o movimento não basta. No C4, Navigation tem definição “recommended” e implementação registrada como “not implemented” (snapshot element-revision-3), sem evidência pública de código anexada. O roadmap registra a confirmação de chegada como planejada (revisão 4019e9d0a7292fc669bf8a56d9996291ed05e117).'
-			: 'Arrival is confirmed only by server evidence that the current position reached the destination or configured tolerance; sending movement is not enough. In C4, Navigation is recorded as “recommended” with implementation “not implemented” (snapshot element-revision-3), with no public code evidence attached. The roadmap records arrival confirmation as planned (revision 4019e9d0a7292fc669bf8a56d9996291ed05e117).';
+			? `O roadmap registra como ${roadmapState} que a chegada só deve ser confirmada quando observações do servidor indicarem que a posição atual alcançou o destino ou a tolerância configurada; enviar movimento não basta.`
+			: `The roadmap records as ${roadmapState} that arrival should be confirmed only when server observations show the current position reached the destination or configured tolerance; sending movement is not enough.`;
 		const selected = [navigation, movement];
 		return {
 			status: 'answer',
 			evidenceIds: selected.map((item) => item.id),
-			text: `${body}\n${references(selected, pt)}`,
+			text: `${body}\n${localizedTail(selected, pt)}`,
 		};
 	}
 
 	const pathfinding = byId.get(PATHFINDING_ID);
-	if (pathfinding) {
+	if (pathfinding && evidence.length === 1) {
 		const body = pt
 			? 'O roadmap exige um caminho legal por células transitáveis e um resultado explícito de “sem rota” quando o objetivo é inalcançável. O trecho consultado não especifica o algoritmo. Esse estado planejado não determina se existe código atual.'
 			: 'The roadmap requires a legal path through walkable cells and an explicit no-route result when the goal is unreachable. The retrieved excerpt does not specify the algorithm. Its planned status does not establish whether current code exists.';
 		return {
 			status: 'insufficient',
 			evidenceIds: [pathfinding.id],
-			text: `${body}\n${sourceFooter([pathfinding], pt)}\n${references([pathfinding], pt)}`,
+			text: `${body}\n${localizedTail([pathfinding], pt)}`,
 		};
 	}
 
 	return null;
+}
+
+function localizeKnowledgeState(state: KnowledgeEvidence['state'], pt: boolean): string {
+	return pt
+		? {
+				implemented: 'implementado na revisão consultada',
+				defined: 'definido',
+				planned: 'planejado',
+				discussion: 'em discussão',
+				unknown: 'desconhecido',
+			}[state]
+		: {
+				implemented: 'implemented in the reviewed revision',
+				defined: 'defined',
+				planned: 'planned',
+				discussion: 'under discussion',
+				unknown: 'unknown',
+			}[state];
 }
 
 export function composePartialPresentation(evidence: KnowledgeEvidence[], locale: string): LocalizedPresentation | null {
