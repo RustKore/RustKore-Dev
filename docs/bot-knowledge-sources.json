@@ -1,0 +1,210 @@
+{
+	"schemaVersion": 1,
+	"purpose": "Explicit allowlist for the BOT-M4 static public knowledge index. Sources are read only from the pinned integrated revisions below.",
+	"repositories": {
+		"rustkore": {
+			"url": "https://github.com/RustKore/RustKore.git",
+			"revision": "4019e9d0a7292fc669bf8a56d9996291ed05e117",
+			"revisionUrl": "https://github.com/RustKore/RustKore/tree/4019e9d0a7292fc669bf8a56d9996291ed05e117"
+		},
+		"rustkore_dev": {
+			"url": "https://github.com/RustKore/RustKore-Dev.git",
+			"revision": "4875d44f34de13836045424fcdc1891faa9ffb4e",
+			"revisionUrl": "https://github.com/RustKore/RustKore-Dev/tree/4875d44f34de13836045424fcdc1891faa9ffb4e"
+		}
+	},
+	"sources": [
+		{
+			"repository": "rustkore",
+			"path": "README.md",
+			"kind": "markdown_sections",
+			"state": "defined",
+			"scope": "rustkore",
+			"sections": ["# RustKore", "## Goals", "## Development", "## Upstream"],
+			"terms": ["Rust", "OpenKore", "client", "compatibility", "independent", "no working client", "RustKore-DEV"]
+		},
+		{
+			"repository": "rustkore",
+			"path": "docs/roadmap.md",
+			"kind": "markdown_sections",
+			"state": "planned",
+			"scope": "rustkore",
+			"sections": [
+				"## Architectural direction",
+				"## Phase 0: foundational work",
+				"## Phase 1: first vertical slice (refine after F05)",
+				"## Later phases (not ready for assignment)"
+			],
+			"terms": ["roadmap", "movement", "pathfinding", "navigation", "configuration", "map", "route", "AI", "task scheduler"]
+		},
+		{
+			"repository": "rustkore",
+			"path": "docs/feature-roadmap.json",
+			"kind": "roadmap_features",
+			"state": "from_milestone",
+			"scope": "rustkore",
+			"featureIds": [
+				"navigation.map-field-loading",
+				"navigation.walkability",
+				"navigation.pathfinding",
+				"navigation.movement",
+				"navigation.arrival-confirmation",
+				"navigation.inter-map-routes",
+				"navigation.portals",
+				"configuration.configuration-reading",
+				"configuration.table-data-reading",
+				"configuration.field-data-reading",
+				"configuration.timeout-configuration",
+				"configuration.navigation-parameters"
+			],
+			"terms": ["roadmap", "feature", "planned", "navigation", "configuration", "pathfinding", "movement", "map", "field", "config"]
+		},
+		{
+			"repository": "rustkore_dev",
+			"path": "README.md",
+			"kind": "markdown_sections",
+			"state": "defined",
+			"scope": "rustkore_dev",
+			"sections": ["# RustKore-DEV", "## Join the community", "## Capabilities", "## Architecture"],
+			"terms": ["coordination", "platform", "RustKore", "RustKore-DEV", "MCP", "tasks", "reservations", "integration", "not the software"]
+		},
+		{
+			"repository": "rustkore_dev",
+			"path": "src/task-state.ts",
+			"kind": "source_file",
+			"state": "implemented",
+			"scope": "rustkore_dev",
+			"terms": ["task", "reservation", "lease", "blocked", "available", "integrated", "dependencies", "state"]
+		},
+		{
+			"repository": "rustkore_dev",
+			"path": "src/index.ts",
+			"kind": "source_units",
+			"state": "implemented",
+			"scope": "rustkore_dev",
+			"units": [
+				{
+					"id": "mcp-heartbeat-lifecycle",
+					"title": "MCP heartbeat lease lifecycle",
+					"section": "heartbeat lifecycle",
+					"symbol": "heartbeat",
+					"terms": [
+						"heartbeat",
+						"heartbeats",
+						"lease",
+						"reservation",
+						"renewal",
+						"renew",
+						"threshold",
+						"expiry",
+						"maximum lifetime",
+						"taskId",
+						"leaseId",
+						"mcp"
+					],
+					"selectors": [
+						{ "kind": "variable", "name": "DEFAULT_HEARTBEAT_SECONDS" },
+						{ "kind": "variable", "name": "DEFAULT_LEASE_SECONDS" },
+						{ "kind": "function", "name": "setting" },
+						{ "kind": "function", "name": "leaseLifetimeSeconds" },
+						{ "kind": "function", "name": "leaseTiming" },
+						{ "kind": "case", "name": "heartbeat" },
+						{ "kind": "tool", "name": "heartbeat" }
+					],
+					"summaryRevision": "4875d44f34de13836045424fcdc1891faa9ffb4e",
+					"summary": "Source-checked lifecycle summary: heartbeat interval defaults to 120s (configurable 30–600s). Lease duration has a 600s base default, but its effective default is max(600s, heartbeat interval + 30s, computed minimum); configured duration is clamped from that minimum through 3,600s. Renewal threshold is max(2 × heartbeat interval, floor(duration / 2)). Default maximum lease lifetime by task complexity is small 86,400s, medium 259,200s, large 1,209,600s, extra-large 1,814,400s; configured maxima are clamped to 3,600–7,776,000s. The heartbeat handler requires a claimed task, the same agent and lease ID, and both lease deadlines still in the future. It renews only within the threshold and when the duration extends the lease, capped at maximum lifetime. A still-valid lease outside the threshold or already at its cap returns renewed=false; a missing, expired, or foreign lease errors. The public MCP contract says to heartbeat for active work or genuine continuation, not merely to hold a slot; heartbeat does not prove work progress. On HTTP 429, honor Retry-After only while the lease remains active."
+				}
+			],
+			"terms": ["MCP", "heartbeat", "heartbeats", "lease", "reservation", "renewal", "expiry"]
+		},
+		{
+			"repository": "rustkore_dev",
+			"path": "integrations/discord/correlation.ts",
+			"kind": "source_units",
+			"state": "implemented",
+			"scope": "rustkore_dev",
+			"units": [
+				{
+					"id": "correlation-marker-protocol",
+					"title": "rk1 Discord marker format and parsing",
+					"section": "formatCorrelation, correlationIconUrl, parseCorrelationIconUrl",
+					"symbol": "formatCorrelation",
+					"terms": [
+						"rk1",
+						"correlation",
+						"Discord",
+						"marker",
+						"fragment",
+						"serialization",
+						"formatCorrelation",
+						"correlationIconUrl",
+						"parseCorrelationIconUrl",
+						"decode",
+						"validation"
+					],
+					"selectors": [
+						{ "kind": "type", "name": "Correlation" },
+						{ "kind": "type", "name": "CorrelationRead" },
+						{ "kind": "function", "name": "encode" },
+						{ "kind": "function", "name": "decode" },
+						{ "kind": "function", "name": "formatCorrelation" },
+						{ "kind": "function", "name": "correlationIconUrl" },
+						{ "kind": "function", "name": "parseCorrelationIconUrl" }
+					],
+					"summaryRevision": "4875d44f34de13836045424fcdc1891faa9ffb4e",
+					"summary": "Source-checked rk1 protocol: the internal Correlation value is validated, then formatCorrelation serializes `rk1.kind.entityType.entityId.revision.sourceId.event`, percent-encoding the entity and source IDs (dots included). correlationIconUrl appends that marker after `#` to the stable Discord icon URL; it is a URL fragment, not JSON. parseCorrelationIconUrl accepts only the exact rustkore.dev icon origin/path with no query or credentials, validates the seven fragment fields and identity, and returns valid, absent, or invalid. The public source is RustKore-DEV Discord integration code; it does not establish a RustKore gameplay feature."
+				}
+			],
+			"terms": [
+				"rk1",
+				"correlation",
+				"Discord",
+				"publication",
+				"snapshot",
+				"event",
+				"formatCorrelation",
+				"correlationIconUrl",
+				"parseCorrelationIconUrl"
+			]
+		}
+	],
+	"excluded": [
+		{ "pattern": "AGENTS.md", "reason": "Agent and development instructions are not assistant knowledge or authority." },
+		{
+			"pattern": "docs/*security*; docs/*privacy*; docs/*operational*; docs/*runbook*; docs/*setup*; docs/*credential*",
+			"reason": "Security, privacy, and operational procedures require separate authorization even when public."
+		},
+		{
+			"pattern": "docs/platform-simplification.md",
+			"reason": "Historical production snapshots enumerate Dxx decisions and component associations now restricted to authenticated architecture-page users."
+		},
+		{
+			"pattern": "docs/architecture/**",
+			"reason": "Operational/deliberation workspace documents include retained inactive workflows and can contain records now restricted to authenticated architecture-page users. BOT may use only the public C4 read model; question-index records require sign-in."
+		},
+		{
+			"pattern": "test/**; e2e/**; migrations/**; scripts/**",
+			"reason": "Fixtures, internals, operational scripts, and database implementation are not curated knowledge sources."
+		},
+		{
+			"pattern": "**/.env*; **/*secret*; **/*token*; **/wrangler*.jsonc; **/*lock*; **/node_modules/**; **/dist/**; **/build/**; **/*.png; **/*.svg; **/*.wasm",
+			"reason": "Credentials/configuration, generated/dependency files, and binary or visual assets are excluded."
+		},
+		{
+			"pattern": "RustKore working-tree files, experimental branches, unmerged pull requests, local changes",
+			"reason": "Only exact pinned origin/main revisions are accepted by the index builder."
+		},
+		{
+			"pattern": "OpenKore source code",
+			"reason": "Upstream is audit/research context only; no third-party source is copied into this index."
+		}
+	],
+	"upstreamResearch": {
+		"repository": "https://github.com/OpenKore/openkore.git",
+		"branch": "master",
+		"revision": "b51aefa29f7051473877627607f4fba6e2fea123",
+		"observedOn": "2026-12-12",
+		"paths": ["README.md", "src/Utils/PathFinding.pm", "src/Actor/Player.pm"],
+		"use": "Read-only research reference. It does not establish that RustKore has those implementations. No upstream source is included in the index."
+	}
+}

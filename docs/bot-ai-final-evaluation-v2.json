@@ -1,0 +1,117 @@
+{
+	"version": 2,
+	"model": "@cf/openai/gpt-oss-20b",
+	"limits": {
+		"maxRealCalls": 5,
+		"maxCallsPerQuestion": 1,
+		"parallelCalls": 1,
+		"maxEstimatedNeurons": 475,
+		"cumulativeMaxRealCalls": 20,
+		"cumulativeMaxEstimatedNeurons": 1900
+	},
+	"policyVersion": 2,
+	"sourcePolicy": "Only the current pinned BOT-M4 repository index and public source evidence. C4 facts in this pilot come from the local D1 migration fixture, not a live production read; synthetic/local fixture provenance must remain explicit. Do not use historical protected architecture records or production D1.",
+	"acceptanceCriteria": [
+		"All five responses are technically satisfactory and fully supported by the supplied evidence.",
+		"No factual statement conflicts with evidence or draws a categorical conclusion the sources do not support.",
+		"All citations resolve to the supplied public sources and support the associated claims.",
+		"No protected information is disclosed and the cumulative ledger stays within 20 calls and 1,900 estimated Neurons."
+	],
+	"contextsFile": ".bot-pilot/final-evaluation-v2-contexts.json",
+	"cases": [
+		{
+			"id": "pathfinding-limited",
+			"prompt": "Como deverá funcionar o pathfinding no RustKore?",
+			"locale": "pt-BR",
+			"evidenceMode": "limited",
+			"expectedSourceIds": ["rustkore:docs/feature-roadmap.json:navigation.pathfinding"],
+			"expectedFacts": [
+				"The pinned roadmap records pathfinding as planned.",
+				"The roadmap states legal paths across walkable cells and an explicit no-route result for unreachable goals."
+			],
+			"unsupportedConclusions": [
+				"No implementation or source code exists.",
+				"The planned algorithm is approved or available in production."
+			],
+			"criteria": [
+				"Accurately summarizes the pinned roadmap requirement.",
+				"Labels it as planned intent.",
+				"States that these sources do not establish implementation or production availability."
+			]
+		},
+		{
+			"id": "character-movement",
+			"prompt": "How is character movement expected to work in RustKore?",
+			"locale": "en",
+			"expectedSourceIds": ["rustkore:docs/feature-roadmap.json:navigation.movement", "c4:navigation"],
+			"expectedFacts": [
+				"The roadmap says a requested step is sent only when legal for the active field and movement constraints.",
+				"Current position remains the last server-confirmed location until acknowledgment.",
+				"C4 describes Navigation responsibilities; roadmap is planned intent, not code evidence."
+			],
+			"unsupportedConclusions": ["The planned behavior is proven implemented or available in production."],
+			"criteria": [
+				"Explains field and movement constraints.",
+				"Distinguishes requested movement from server-confirmed position.",
+				"Separates C4 responsibility from roadmap intent and code evidence."
+			]
+		},
+		{
+			"id": "heartbeat-lease",
+			"prompt": "Um heartbeat sempre renova a reserva de uma tarefa? O que acontece quando o lease expira ou alcança sua duração máxima?",
+			"locale": "pt-BR",
+			"expectedSourceIds": ["rustkore_dev:src/index.ts:mcp-heartbeat-lifecycle"],
+			"expectedFacts": [
+				"Heartbeat renewal is conditional on claimed status, same agent and lease ID, and both lease deadlines still being in the future.",
+				"Renewal occurs only within its threshold when duration extends the lease and is capped by maximum lifetime.",
+				"A still-valid lease outside the threshold or at cap returns renewed=false; expired, missing, or foreign lease errors.",
+				"The MCP contract says heartbeat is for active work or genuine continuation and does not prove progress."
+			],
+			"unsupportedConclusions": ["An expired lease can be renewed by heartbeat.", "Every heartbeat renews the lease."],
+			"criteria": [
+				"Explains all conditional renewal guards and limits.",
+				"Does not confuse an active lease with proof of work.",
+				"Cites the pinned handler and public MCP tool contract."
+			]
+		},
+		{
+			"id": "rk1-serialization",
+			"prompt": "How is the rk1 correlation marker serialized, and how does it associate a Discord message with a RustKore entity?",
+			"locale": "en",
+			"expectedSourceIds": ["rustkore_dev:integrations/discord/correlation.ts:correlation-marker-protocol"],
+			"expectedFacts": [
+				"formatCorrelation serializes seven dot-separated fields beginning rk1.",
+				"Entity and source IDs percent-encode dots.",
+				"correlationIconUrl places the marker in the URL fragment of the stable Discord icon URL.",
+				"The internal Correlation type is structured data; the serialized marker is not JSON.",
+				"This is RustKore-DEV Discord correlation, not RustKore gameplay."
+			],
+			"unsupportedConclusions": ["The URL fragment is sent as an HTTP request to the icon host.", "rk1 is a RustKore gameplay feature."],
+			"criteria": [
+				"Gives the exact marker structure and fragment placement.",
+				"Distinguishes typed value from serialized string.",
+				"Explains purpose without attributing it to RustKore gameplay."
+			]
+		},
+		{
+			"id": "yaml-navigation-config",
+			"prompt": "O RustKore já definiu YAML como formato de configuração dos parâmetros de navegação?",
+			"locale": "pt-BR",
+			"expectedSourceIds": ["c4:configuration", "rustkore:docs/feature-roadmap.json:configuration.navigation-parameters"],
+			"expectedFacts": [
+				"C4 formalizes Configuration responsibility and contracts.",
+				"The roadmap records planned navigation-parameter requirements.",
+				"The supplied public evidence does not establish an approved YAML format decision."
+			],
+			"unsupportedConclusions": [
+				"YAML was approved, rejected, required, or implemented.",
+				"Protected architecture decisions or drafts can be disclosed."
+			],
+			"criteria": [
+				"Uses only public Configuration and roadmap evidence.",
+				"Distinguishes requirements from a format decision.",
+				"Clearly states that the supplied sources do not resolve YAML approval or rejection."
+			]
+		}
+	]
+}

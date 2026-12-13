@@ -1,0 +1,322 @@
+import { BOT_BUDGET, BOT_MODEL_RATES } from './config';
+import type { InferenceEnvelope, InferenceProvider, ProviderAnswer, ProviderFailure } from './inference';
+import {
+	evidenceInSelectionEnvelope,
+	validateEvidenceSelection,
+	type EvidenceSelection,
+	type SelectableEvidence,
+	type SelectionEnvelope,
+} from './hybrid';
+
+export const INFERENCE_TIMEOUT_MS = 20_000;
+const MAX_ANSWER_CHARS = 1_600;
+
+export type WorkersAiBinding = {
+	run(model: string, input: unknown, options?: { signal?: AbortSignal }): Promise<unknown>;
+};
+
+export type ProviderDiagnostic = {
+	validationReason: string;
+	responseStatus?: string;
+	finalText?: string;
+	returnedCitationIds?: string[];
+	usage?: { inputTokens: number; outputTokens: number; reasoningTokens?: number };
+	outputItemTypes?: string[];
+};
+
+export class WorkersAiProviderError extends Error {
+	constructor(
+		readonly failure: ProviderFailure,
+		readonly diagnostic?: ProviderDiagnostic,
+	) {
+		super('Workers AI request failed');
+		this.name = 'WorkersAiProviderError';
+	}
+}
+
+/** Native binding adapter. An abort/transport failure is always uncertain for budget accounting. */
+export class WorkersAiProvider implements InferenceProvider {
+	constructor(
+		private readonly binding: WorkersAiBinding,
+		private readonly timeoutMs = INFERENCE_TIMEOUT_MS,
+	) {}
+
+	async infer(input: InferenceEnvelope): Promise<ProviderAnswer> {
+		if (!Object.hasOwn(BOT_MODEL_RATES, input.model)) throw new WorkersAiProviderError({ code: 'model_mismatch', kind: 'not_started' });
+		let raw: unknown;
+		try {
+			raw = await this.binding.run(
+				input.model,
+				{
+					input: input.messages,
+					max_output_tokens: input.max_output_tokens,
+					reasoning: { effort: input.reasoning_effort },
+					stream: input.stream,
+				},
+				{ signal: AbortSignal.timeout(this.timeoutMs) },
+			);
+		} catch (error) {
+			throw new WorkersAiProviderError(classifyProviderError(error));
+		}
+		const decoded = decodeResponsesResult(raw);
+		if (!decoded)
+			throw new WorkersAiProviderError(
+				{ code: 'invalid_provider_response', kind: 'uncertain' },
+				providerDiagnostic(raw, 'invalid_provider_response'),
+			);
+		const parsed = parseStructuredAnswerDetailed(decoded.content, decoded.usage);
+		if (!parsed.answer)
+			throw new WorkersAiProviderError(
+				{ code: 'invalid_model_answer', kind: 'uncertain' },
+				providerDiagnostic(raw, parsed.rejectionReason),
+			);
+		return parsed.answer;
+	}
+}
+
+/** Constrained BOT-M6 selector. The response contains IDs and control flags only. */
+export class WorkersAiSelector {
+	constructor(
+		private readonly binding: WorkersAiBinding,
+		private readonly timeoutMs = INFERENCE_TIMEOUT_MS,
+	) {}
+
+	async select(
+		input: SelectionEnvelope,
+		evidence: SelectableEvidence[],
+	): Promise<
+		| { execution: 'completed'; validation: 'accepted'; selection: EvidenceSelection; usage: ProviderAnswer['usage'] }
+		| { execution: 'completed'; validation: 'rejected'; reason: string; usage?: ProviderAnswer['usage'] }
+	> {
+		if (!Object.hasOwn(BOT_MODEL_RATES, input.model)) throw new WorkersAiProviderError({ code: 'model_mismatch', kind: 'not_started' });
+		let raw: unknown;
+		try {
+			raw = await this.binding.run(
+				input.model,
+				{ input: input.messages, max_output_tokens: input.max_output_tokens, reasoning: { effort: input.reasoning_effort }, stream: false },
+				{ signal: AbortSignal.timeout(this.timeoutMs) },
+			);
+		} catch (error) {
+			throw new WorkersAiProviderError(classifyProviderError(error));
+		}
+		if (!raw || typeof raw !== 'object' || (raw as { status?: unknown }).status !== 'completed')
+			throw new WorkersAiProviderError(
+				{ code: 'invalid_provider_response', kind: 'uncertain' },
+				providerDiagnostic(raw, 'invalid_provider_response'),
+			);
+		const usage = readResponseUsage((raw as { usage?: unknown }).usage);
+		const content = decodeResponsesContent(raw);
+		if (!usage) return { execution: 'completed', validation: 'rejected', reason: 'usage_unavailable' };
+		if (usage.input_tokens > BOT_BUDGET.maxInputTokens || usage.output_tokens > BOT_BUDGET.maxOutputTokens)
+			return { execution: 'completed', validation: 'rejected', reason: 'usage_outside_contract', usage: normalizeUsage(usage) };
+		let parsed: unknown;
+		try {
+			if (content === null)
+				return { execution: 'completed', validation: 'rejected', reason: 'invalid_selection_output', usage: normalizeUsage(usage) };
+			parsed = JSON.parse(content);
+		} catch {
+			return { execution: 'completed', validation: 'rejected', reason: 'invalid_selection_json', usage: normalizeUsage(usage) };
+		}
+		const selection = validateEvidenceSelection(parsed, evidenceInSelectionEnvelope(input, evidence));
+		if (!selection) return { execution: 'completed', validation: 'rejected', reason: 'invalid_selection', usage: normalizeUsage(usage) };
+		return {
+			execution: 'completed',
+			validation: 'accepted',
+			selection,
+			usage: normalizeUsage(usage),
+		};
+	}
+}
+
+function classifyProviderError(error: unknown): ProviderFailure {
+	const candidate = error as { code?: unknown; status?: unknown; httpStatus?: unknown; message?: unknown };
+	const messageCode =
+		typeof candidate?.message === 'string' ? candidate.message.match(/\b(3036|3040|3006|3007|3008|5035|5007)\b/)?.[1] : undefined;
+	const rawCode = candidate?.code;
+	const code = typeof rawCode === 'string' || typeof rawCode === 'number' ? String(rawCode) : (messageCode ?? 'provider_error');
+	const status = Number(candidate?.httpStatus ?? candidate?.status);
+	if (code === '3036') return { code, kind: 'not_started', httpStatus: 429 };
+	if (code === '3040' || status === 429) return { code: code === 'provider_error' ? '429' : code, kind: 'not_started', httpStatus: 429 };
+	if (code === '5035' || code === '3006' || code === '5007' || status === 400 || status === 403 || status === 413)
+		return { code, kind: 'not_started', ...(Number.isInteger(status) ? { httpStatus: status } : {}) };
+	return { code, kind: 'uncertain', ...(Number.isInteger(status) ? { httpStatus: status } : {}) };
+}
+
+type ResponseUsage = { input_tokens: number; output_tokens: number; reasoning_tokens?: number };
+type DecodedResponsesResult = { content: string; usage: ResponseUsage };
+
+/** GPT-OSS on the native Workers AI binding uses the non-streaming Responses API. */
+function decodeResponsesResult(value: unknown): DecodedResponsesResult | null {
+	if (!value || typeof value !== 'object') return null;
+	const root = value as { status?: unknown; output?: unknown; usage?: unknown };
+	if (root.status !== 'completed') return null;
+	const usage = readResponseUsage(root.usage);
+	if (!usage) return null;
+	const content = decodeResponsesContent(value);
+	return content === null ? null : { content, usage };
+}
+
+function readResponseUsage(value: unknown): ResponseUsage | null {
+	if (!value || typeof value !== 'object') return null;
+	const usage = value as { input_tokens?: unknown; output_tokens?: unknown; output_tokens_details?: unknown };
+	if (
+		!Number.isSafeInteger(usage.input_tokens) ||
+		Number(usage.input_tokens) < 0 ||
+		!Number.isSafeInteger(usage.output_tokens) ||
+		Number(usage.output_tokens) < 0
+	)
+		return null;
+	let reasoningTokens: number | undefined;
+	if (usage.output_tokens_details !== undefined) {
+		if (!usage.output_tokens_details || typeof usage.output_tokens_details !== 'object') return null;
+		const count = (usage.output_tokens_details as { reasoning_tokens?: unknown }).reasoning_tokens;
+		if (count !== undefined) {
+			if (!Number.isSafeInteger(count) || Number(count) < 0 || Number(count) > Number(usage.output_tokens)) return null;
+			reasoningTokens = Number(count);
+		}
+	}
+	return {
+		input_tokens: Number(usage.input_tokens),
+		output_tokens: Number(usage.output_tokens),
+		...(reasoningTokens === undefined ? {} : { reasoning_tokens: reasoningTokens }),
+	};
+}
+
+function normalizeUsage(usage: ResponseUsage): ProviderAnswer['usage'] {
+	return {
+		inputTokens: usage.input_tokens,
+		outputTokens: usage.output_tokens,
+		...(usage.reasoning_tokens === undefined ? {} : { reasoningTokens: usage.reasoning_tokens }),
+	};
+}
+
+function decodeResponsesContent(value: unknown): string | null {
+	if (!value || typeof value !== 'object') return null;
+	const root = value as { output?: unknown };
+	if (!Array.isArray(root.output)) return null;
+	const messages = root.output.filter((item) => !!item && typeof item === 'object' && (item as { type?: unknown }).type === 'message');
+	if (
+		messages.length !== 1 ||
+		root.output.some(
+			(item) => !item || typeof item !== 'object' || !['message', 'reasoning'].includes(String((item as { type?: unknown }).type)),
+		)
+	)
+		return null;
+	const message = messages[0] as { role?: unknown; content?: unknown; status?: unknown };
+	if (message.role !== 'assistant' || message.status !== 'completed' || !Array.isArray(message.content) || message.content.length === 0)
+		return null;
+	const textParts: string[] = [];
+	for (const part of message.content) {
+		if (
+			!part ||
+			typeof part !== 'object' ||
+			(part as { type?: unknown }).type !== 'output_text' ||
+			typeof (part as { text?: unknown }).text !== 'string'
+		)
+			return null;
+		textParts.push((part as { text: string }).text);
+	}
+	return textParts.join('');
+}
+
+export function parseStructuredAnswer(content: string, usage: ResponseUsage): ProviderAnswer | null {
+	return parseStructuredAnswerDetailed(content, usage).answer;
+}
+
+function parseStructuredAnswerDetailed(content: string, usage: ResponseUsage): { answer: ProviderAnswer | null; rejectionReason: string } {
+	if (
+		usage.input_tokens < 1 ||
+		usage.input_tokens > BOT_BUDGET.maxInputTokens ||
+		usage.output_tokens < 1 ||
+		usage.output_tokens > BOT_BUDGET.maxOutputTokens ||
+		(usage.reasoning_tokens !== undefined && (usage.reasoning_tokens < 0 || usage.reasoning_tokens > usage.output_tokens))
+	)
+		return { answer: null, rejectionReason: 'usage_outside_contract' };
+	try {
+		const value = JSON.parse(content) as { text?: unknown; citations?: unknown; [key: string]: unknown };
+		if (!value || typeof value !== 'object' || Array.isArray(value)) return { answer: null, rejectionReason: 'invalid_json_shape' };
+		if (Object.keys(value).some((key) => key !== 'text' && key !== 'citations'))
+			return { answer: null, rejectionReason: 'unexpected_fields' };
+		if (typeof value.text !== 'string') return { answer: null, rejectionReason: 'text_missing_or_not_string' };
+		if (!value.text.trim()) return { answer: null, rejectionReason: 'text_empty' };
+		if (value.text.length > MAX_ANSWER_CHARS) return { answer: null, rejectionReason: 'text_too_long' };
+		if (!Array.isArray(value.citations)) return { answer: null, rejectionReason: 'citations_missing_or_not_array' };
+		if (value.citations.length === 0) return { answer: null, rejectionReason: 'citations_empty' };
+		if (value.citations.length > 5) return { answer: null, rejectionReason: 'too_many_citations' };
+		if (value.citations.some((id) => typeof id !== 'string' || id.length > 160))
+			return { answer: null, rejectionReason: 'citation_id_invalid' };
+		return {
+			answer: {
+				scope: 'in_scope',
+				text: value.text.trim(),
+				citations: [...new Set(value.citations as string[])],
+				usage: {
+					inputTokens: usage.input_tokens,
+					outputTokens: usage.output_tokens,
+					...(usage.reasoning_tokens === undefined ? {} : { reasoningTokens: usage.reasoning_tokens }),
+				},
+			},
+			rejectionReason: 'accepted',
+		};
+	} catch {
+		return { answer: null, rejectionReason: 'invalid_json' };
+	}
+}
+
+function providerDiagnostic(value: unknown, validationReason: string): ProviderDiagnostic {
+	if (!value || typeof value !== 'object') return { validationReason };
+	const root = value as { status?: unknown; output?: unknown; usage?: unknown };
+	const output = Array.isArray(root.output) ? root.output : [];
+	const messages = output.filter((item) => !!item && typeof item === 'object' && (item as { type?: unknown }).type === 'message');
+	const safeItemTypes = new Set(['message', 'reasoning', 'function_call', 'refusal', 'computer_call']);
+	const outputItemTypes = output.slice(0, 8).map((item) => {
+		const type = item && typeof item === 'object' ? (item as { type?: unknown }).type : undefined;
+		return typeof type === 'string' && safeItemTypes.has(type) ? type : 'other';
+	});
+	let finalText: string | undefined;
+	let returnedCitationIds: string[] | undefined;
+	if (messages.length === 1) {
+		const message = messages[0] as { role?: unknown; content?: unknown };
+		if (message.role === 'assistant' && Array.isArray(message.content)) {
+			const text = message.content
+				.filter(
+					(part) =>
+						!!part &&
+						typeof part === 'object' &&
+						(part as { type?: unknown }).type === 'output_text' &&
+						typeof (part as { text?: unknown }).text === 'string',
+				)
+				.map((part) => (part as { text: string }).text)
+				.join('');
+			try {
+				const parsed = JSON.parse(text) as { text?: unknown; citations?: unknown };
+				if (parsed && typeof parsed === 'object' && typeof parsed.text === 'string') finalText = parsed.text.slice(0, MAX_ANSWER_CHARS);
+				if (parsed && typeof parsed === 'object' && Array.isArray(parsed.citations))
+					returnedCitationIds = parsed.citations.filter((id): id is string => typeof id === 'string' && id.length <= 160).slice(0, 5);
+			} catch {
+				// Raw model output is intentionally not retained when it cannot be identified as a final JSON answer.
+			}
+		}
+	}
+	let usage: ProviderDiagnostic['usage'];
+	if (root.usage && typeof root.usage === 'object') {
+		const rawUsage = root.usage as { input_tokens?: unknown; output_tokens?: unknown; output_tokens_details?: unknown };
+		const details = rawUsage.output_tokens_details as { reasoning_tokens?: unknown } | undefined;
+		if (Number.isSafeInteger(rawUsage.input_tokens) && Number.isSafeInteger(rawUsage.output_tokens)) {
+			usage = {
+				inputTokens: Number(rawUsage.input_tokens),
+				outputTokens: Number(rawUsage.output_tokens),
+				...(details && Number.isSafeInteger(details.reasoning_tokens) ? { reasoningTokens: Number(details.reasoning_tokens) } : {}),
+			};
+		}
+	}
+	const safeStatuses = new Set(['completed', 'incomplete', 'failed', 'in_progress', 'cancelled']);
+	return {
+		validationReason,
+		...(typeof root.status === 'string' && safeStatuses.has(root.status) ? { responseStatus: root.status } : {}),
+		...(finalText ? { finalText } : {}),
+		...(returnedCitationIds ? { returnedCitationIds } : {}),
+		...(usage ? { usage } : {}),
+		...(outputItemTypes.length ? { outputItemTypes } : {}),
+	};
+}

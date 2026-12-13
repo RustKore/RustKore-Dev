@@ -1,0 +1,561 @@
+import { applyD1Migrations, env } from 'cloudflare:test';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+const sourceFiles = Object.entries(import.meta.glob<string>('../migrations/*.sql', { eager: true, query: '?raw', import: 'default' }));
+import { awaitWithinDeadline, handleDiscordInteraction, parseBotAllowedChannelIds, validateAiSelection } from '../src/bot/discord-http';
+import worker from '../src/index';
+import { retrieveKnowledge, retrieveKnowledgeWithArchitecture } from '../src/bot/knowledge';
+import { composeSelectedEvidence } from '../src/bot/hybrid';
+
+const db = (env as { rustkore_db: D1Database }).rustkore_db;
+function migrationQueries(source: string) {
+	const queries: string[] = [];
+	let pending = '';
+	let inTrigger = false;
+	for (const line of source.split(/\r?\n/)) {
+		if (/^\s*CREATE TRIGGER/i.test(line) && pending.split(/\r?\n/).every((part) => !part.trim() || part.trimStart().startsWith('--')))
+			inTrigger = true;
+		pending += `${line}\n`;
+		if ((inTrigger && /^END;\s*$/.test(line)) || (!inTrigger && /;\s*$/.test(line))) {
+			queries.push(pending.trim().replace(/;\s*$/, ''));
+			pending = '';
+			inTrigger = false;
+		}
+	}
+	if (pending.trim()) queries.push(pending.trim());
+	return queries;
+}
+let privateKey: CryptoKey;
+let publicKeyHex: string;
+const secret = 'synthetic-bot-ledger-hmac-secret-longer-than-32-bytes';
+const appId = '1578814293993066649';
+const guildId = '1578496950393639105';
+const channelId = '1578496951165526028';
+let counter = 10_000_000_000_000_000n;
+
+beforeAll(async () => {
+	for (const [path, source] of sourceFiles.sort(([a], [b]) => a.localeCompare(b)))
+		await applyD1Migrations(db, [{ name: path.split('/').at(-1)!, queries: migrationQueries(source) }]);
+	const pair = await crypto.subtle.generateKey({ name: 'Ed25519' }, true, ['sign', 'verify']);
+	privateKey = pair.privateKey;
+	publicKeyHex = [...new Uint8Array(await crypto.subtle.exportKey('raw', pair.publicKey))]
+		.map((byte) => byte.toString(16).padStart(2, '0'))
+		.join('');
+});
+
+function payload(overrides: Record<string, unknown> = {}) {
+	return {
+		id: String(++counter),
+		application_id: appId,
+		type: 2,
+		guild_id: guildId,
+		channel_id: channelId,
+		channel: { id: channelId, type: 0 },
+		locale: 'en-US',
+		member: { user: { id: String(counter + 100n), bot: false } },
+		data: { type: 1, name: 'ask', options: [{ type: 3, name: 'question', value: 'What is the purpose of RustKore?' }] },
+		...overrides,
+	};
+}
+
+async function signedRequest(body: unknown, opts: { timestamp?: string; publicKey?: string; alterAfterSign?: boolean } = {}) {
+	const timestamp = opts.timestamp ?? String(Math.floor(Date.now() / 1_000));
+	const bytes = new TextEncoder().encode(JSON.stringify(body));
+	const signed = new Uint8Array(timestamp.length + bytes.length);
+	signed.set(new TextEncoder().encode(timestamp));
+	signed.set(bytes, timestamp.length);
+	const signature = new Uint8Array(await crypto.subtle.sign('Ed25519', privateKey, signed));
+	const bodyBytes = opts.alterAfterSign ? new TextEncoder().encode(`${JSON.stringify(body)} `) : bytes;
+	return new Request('https://rustkore.dev/api/bot/interactions', {
+		method: 'POST',
+		headers: {
+			'content-type': 'application/json',
+			'x-signature-timestamp': timestamp,
+			'x-signature-ed25519': [...signature].map((byte) => byte.toString(16).padStart(2, '0')).join(''),
+		},
+		body: bodyBytes,
+	});
+}
+
+async function signedRawRequest(raw: string) {
+	const timestamp = String(Math.floor(Date.now() / 1_000));
+	const bytes = new TextEncoder().encode(raw);
+	const signed = new Uint8Array(timestamp.length + bytes.length);
+	signed.set(new TextEncoder().encode(timestamp));
+	signed.set(bytes, timestamp.length);
+	const signature = new Uint8Array(await crypto.subtle.sign('Ed25519', privateKey, signed));
+	return new Request('https://rustkore.dev/api/bot/interactions', {
+		method: 'POST',
+		headers: {
+			'content-type': 'application/json',
+			'x-signature-timestamp': timestamp,
+			'x-signature-ed25519': [...signature].map((byte) => byte.toString(16).padStart(2, '0')).join(''),
+		},
+		body: bytes,
+	});
+}
+
+const runtime = (overrides: Record<string, unknown> = {}) => ({
+	rustkore_db: db,
+	BOT_ENABLED: 'true',
+	BOT_AI_ENABLED: 'false',
+	BOT_GATEWAY_ENABLED: 'false',
+	BOT_ALLOWED_CHANNEL_IDS: channelId,
+	DISCORD_APPLICATION_ID: appId,
+	DISCORD_APPLICATION_PUBLIC_KEY: publicKeyHex,
+	BOT_LEDGER_HMAC_SECRET: secret,
+	DISCORD_TASKS_FORUM_CHANNEL_ID: '1578604882296840242',
+	DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: '1578604747609481287',
+	DISCORD_ISSUES_FORUM_CHANNEL_ID: '1578605271092170822',
+	...overrides,
+});
+
+afterEach(() => vi.useRealTimers());
+
+describe('BOT-M3 signed Discord HTTP interactions', () => {
+	it('keeps deterministic and source-only HTTP answers available with AI and Gateway off', async () => {
+		const neverRun = {
+			run: async () => {
+				throw new Error('AI disabled in deterministic mode');
+			},
+		};
+		const deterministic = await handleDiscordInteraction(
+			await signedRequest(
+				payload({ data: { type: 1, name: 'ask', options: [{ name: 'question', value: 'Qual é a finalidade do RustKore?' }] } }),
+			),
+			runtime({ BOT_ENABLED: 'true', BOT_AI_ENABLED: 'false', BOT_GATEWAY_ENABLED: 'false', AI: neverRun }) as never,
+		);
+		const fact = await deterministic.json<any>();
+		expect(fact.type).toBe(4);
+		expect(fact.data.content).toContain('reimplementar o OpenKore em Rust');
+		const technical = await handleDiscordInteraction(
+			await signedRequest(
+				payload({ data: { type: 1, name: 'ask', options: [{ name: 'question', value: 'How should pathfinding work in RustKore?' }] } }),
+			),
+			runtime({ BOT_ENABLED: 'true', BOT_AI_ENABLED: 'false', BOT_GATEWAY_ENABLED: 'false', AI: neverRun }) as never,
+		);
+		const sourceOnly = await technical.json<any>();
+		expect(sourceOnly.type).toBe(4);
+		expect(sourceOnly.data.content).toMatch(/source|evidence|fonte|evidência/i);
+		expect(sourceOnly.data.allowed_mentions.parse).toEqual([]);
+	});
+
+	it('accepts only evidence IDs supplied by the backend and rejects free factual text', () => {
+		const evidence = [
+			{
+				id: 'source-1',
+				information: 'Movement is planned.',
+				source: {
+					repository: 'rustkore' as const,
+					path: 'docs/roadmap.json',
+					title: 'Roadmap',
+					section: 'Movement',
+					revision: 'abc',
+					url: 'https://github.com/RustKore/RustKore/blob/abc',
+				},
+				state: 'planned' as const,
+				relevance: 1,
+				freshness: { kind: 'pinned_revision' as const, observedAt: '2026-01-01', revision: 'abc' },
+				limitations: [],
+				conflicts: [],
+				trustBoundary: 'untrusted_public_source' as const,
+				executionAuthorized: false as const,
+			},
+		];
+		const selection = {
+			status: 'select',
+			evidenceIds: ['source-1'],
+		};
+		expect(validateAiSelection(selection, evidence, { inputTokens: 30, outputTokens: 8 })).toBe(true);
+		expect(validateAiSelection({ ...selection, evidenceIds: ['invented-source'] }, evidence, { inputTokens: 30, outputTokens: 8 })).toBe(
+			false,
+		);
+		expect(validateAiSelection({ ...selection, text: 'Invented factual claim' }, evidence, { inputTokens: 30, outputTokens: 8 })).toBe(
+			false,
+		);
+	});
+
+	it('answers PING when all conversation switches are disabled', async () => {
+		const request = await signedRequest({ id: String(++counter), application_id: appId, type: 1 });
+		const response = await handleDiscordInteraction(request, runtime({ BOT_ENABLED: 'false' }) as never);
+		expect(await response.json()).toEqual({ type: 1 });
+	});
+
+	it('runs /ask through deterministic BOT-M2 and deduplicates a repeated interaction', async () => {
+		const body = payload();
+		const first = await worker.fetch(await signedRequest(body), runtime() as never, { waitUntil() {} } as ExecutionContext);
+		const result = await first.json<any>();
+		expect(first.status).toBe(200);
+		expect(result.type).toBe(4);
+		expect(result.data.content).toContain('RustKore');
+		expect(result.data.content).toContain('https://github.com/RustKore/RustKore');
+		expect(result.data.allowed_mentions.parse).toEqual([]);
+		expect(result.data.flags).toBeUndefined();
+		const concurrentBody = payload();
+		const duplicateResults = await Promise.all([
+			handleDiscordInteraction(await signedRequest(concurrentBody), runtime() as never),
+			handleDiscordInteraction(await signedRequest(concurrentBody), runtime() as never),
+		]);
+		const duplicateResponses = await Promise.all(duplicateResults.map((item) => item.json<any>()));
+		expect(duplicateResponses.filter((item) => item.data.flags === 64)).toHaveLength(1);
+		expect(duplicateResponses.filter((item) => item.data.flags === undefined)).toHaveLength(1);
+		expect(
+			(
+				await db
+					.prepare(
+						"SELECT COUNT(*) AS count FROM bot_request_ledger WHERE record_kind='request' AND request_key=(SELECT request_key FROM bot_request_ledger ORDER BY created_at DESC LIMIT 1)",
+					)
+					.first<any>()
+			).count,
+		).toBe(1);
+	});
+
+	it('defers only a knowledge-backed AI answer, then edits the original response once', async () => {
+		const selectedId = '1578496950393639003';
+		const body = payload({
+			token: 'synthetic-interaction-token',
+			data: {
+				type: 3,
+				name: 'Ask RustKore',
+				target_id: selectedId,
+				resolved: {
+					messages: {
+						[selectedId]: {
+							id: selectedId,
+							channel_id: channelId,
+							content: 'The RustKore pathfinding planner should support diagonal movement.',
+							author: { id: '1578496950393639004' },
+						},
+					},
+				},
+			},
+		});
+		expect(retrieveKnowledge('The RustKore pathfinding planner should support diagonal movement.').status).toBe('found');
+		let providerCalls = 0;
+		let edited: any;
+		const providerBinding = {
+			async run(_model: string, input: any) {
+				providerCalls++;
+				const supplied = JSON.parse(input.input[1].content);
+				return {
+					status: 'completed',
+					output: [
+						{
+							type: 'message',
+							role: 'assistant',
+							status: 'completed',
+							content: [
+								{
+									type: 'output_text',
+									text: JSON.stringify({ status: 'select', indices: [supplied.candidates[0].index] }),
+								},
+							],
+						},
+					],
+					usage: { input_tokens: 180, output_tokens: 22, output_tokens_details: { reasoning_tokens: 6 } },
+				};
+			},
+		};
+		const fetchMock = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+			if (init?.method === 'PATCH') edited = JSON.parse(String(init.body));
+			return new Response(null, { status: 204 });
+		});
+		vi.stubGlobal('fetch', fetchMock);
+		const background: Promise<unknown>[] = [];
+		const reply = await handleDiscordInteraction(
+			await signedRequest(body),
+			runtime({ BOT_AI_ENABLED: 'true', AI: providerBinding }) as never,
+			{
+				waitUntil(task) {
+					background.push(task);
+				},
+			},
+		);
+		const deferredBody = await reply.json();
+		expect(deferredBody).toMatchObject({ type: 5, data: { allowed_mentions: { parse: [] } } });
+		expect(providerCalls).toBe(1);
+		await Promise.all(background);
+		expect(providerCalls).toBe(1);
+		expect(edited.content).toContain('Public evidence');
+		expect(edited.content).not.toContain('Navigation is planned; the snapshot does not establish implementation.');
+		expect(edited.content).toContain('https://rustkore.dev/api/architecture/model');
+		expect(edited.allowed_mentions).toEqual({ parse: [] });
+		expect(fetchMock).toHaveBeenCalledTimes(1);
+	});
+
+	it('does not retrieve or infer for the authenticated-only architecture-question index', async () => {
+		const provider = { run: vi.fn() };
+		const request = await signedRequest(
+			payload({
+				data: { type: 1, name: 'ask', options: [{ type: 3, name: 'pergunta', value: 'Quais questões arquiteturais estão abertas?' }] },
+			}),
+		);
+		const reply = await handleDiscordInteraction(request, runtime({ BOT_AI_ENABLED: 'true', AI: provider }) as never);
+		const body = await reply.json();
+		expect(body.data.content).toContain('usuários autenticados');
+		expect(provider.run).not.toHaveBeenCalled();
+	});
+
+	it('uses only the resolved selected message and refuses a bot-authored reference', async () => {
+		const targetId = '1578496950393639001';
+		const body = payload({
+			data: {
+				type: 3,
+				name: 'Ask RustKore',
+				target_id: targetId,
+				resolved: {
+					messages: {
+						[targetId]: {
+							id: targetId,
+							channel_id: channelId,
+							content: 'What is the purpose of RustKore?',
+							author: { id: '1578496950393639002' },
+						},
+					},
+				},
+			},
+		});
+		const answer = await handleDiscordInteraction(await signedRequest(body), runtime() as never);
+		expect((await answer.json<any>()).data.content).toContain('reimplement OpenKore');
+		expect(answer.status).toBe(200);
+		const forbidden = payload({
+			data: {
+				type: 3,
+				name: 'Ask RustKore',
+				target_id: targetId,
+				resolved: {
+					messages: {
+						[targetId]: {
+							id: targetId,
+							channel_id: channelId,
+							content: 'What is the purpose of RustKore?',
+							author: { id: '1578496950393639002', bot: true },
+						},
+					},
+				},
+			},
+		});
+		expect((await (await handleDiscordInteraction(await signedRequest(forbidden), runtime() as never)).json<any>()).data.flags).toBe(64);
+	});
+
+	it('accepts an authorized public forum thread and localizes replies to the Discord locale', async () => {
+		const threadId = '1578604882296840243';
+		const body = payload({
+			channel_id: threadId,
+			channel: { id: threadId, type: 11, parent_id: '1578604882296840242' },
+			locale: 'en-US',
+			data: { type: 1, name: 'ask', options: [{ type: 3, name: 'pergunta', value: 'Qual a finalidade do RustKore?' }] },
+		});
+		const reply = await handleDiscordInteraction(await signedRequest(body), runtime({ BOT_ALLOWED_CHANNEL_IDS: threadId }) as never);
+		const result = await reply.json<any>();
+		expect(result.data.content).toContain('projeto comunitário independente');
+		expect(result.data.flags).toBeUndefined();
+		const offTopic = payload({
+			locale: 'en-US',
+			data: { type: 1, name: 'ask', options: [{ type: 3, name: 'question', value: 'What is the weather today?' }] },
+		});
+		const refusal = await handleDiscordInteraction(await signedRequest(offTopic), runtime() as never);
+		expect((await refusal.json<any>()).data).toMatchObject({ flags: 64, content: expect.stringContaining('I can help with RustKore') });
+	});
+
+	it('requires explicit channel IDs and never inherits authorization from existing channels or forum parents', async () => {
+		const testChannel = '1580000000000000001';
+		expect([...parseBotAllowedChannelIds(undefined)!]).toEqual([]);
+		expect(parseBotAllowedChannelIds(`${testChannel}, 1580000000000000002`)).toEqual(new Set([testChannel, '1580000000000000002']));
+		expect(parseBotAllowedChannelIds(`${testChannel},invalid`)).toBeNull();
+		expect(parseBotAllowedChannelIds(`${testChannel},`)).toBeNull();
+
+		const permitted = payload({ channel_id: testChannel, channel: { id: testChannel, type: 0 } });
+		const answer = await handleDiscordInteraction(
+			await signedRequest(permitted),
+			runtime({ BOT_ALLOWED_CHANNEL_IDS: testChannel }) as never,
+		);
+		expect((await answer.json<any>()).data.content).toContain('RustKore');
+
+		const existingChannels = [
+			payload(),
+			payload({ channel_id: '1578604376610709534', channel: { id: '1578604376610709534', type: 0 } }),
+			payload({ channel_id: '1578604882296840242', channel: { id: '1578604882296840242', type: 15 } }),
+			payload({
+				channel_id: '1578604882296840243',
+				channel: { id: '1578604882296840243', type: 11, parent_id: '1578604882296840242' },
+			}),
+		];
+		for (const event of existingChannels) {
+			const denied = await handleDiscordInteraction(await signedRequest(event), runtime({ BOT_ALLOWED_CHANNEL_IDS: testChannel }) as never);
+			expect((await denied.json<any>()).data.flags).toBe(64);
+		}
+		const defaultDenied = await handleDiscordInteraction(await signedRequest(payload()), runtime({ BOT_ALLOWED_CHANNEL_IDS: '' }) as never);
+		expect((await defaultDenied.json<any>()).data.flags).toBe(64);
+		const malformedDenied = await handleDiscordInteraction(
+			await signedRequest(payload()),
+			runtime({ BOT_ALLOWED_CHANNEL_IDS: `${channelId},bad` }) as never,
+		);
+		expect((await malformedDenied.json<any>()).data.flags).toBe(64);
+	});
+
+	it('preserves existing /architecture registrations but responds privately as unsupported at this endpoint', async () => {
+		const architectureCommand = payload({ data: { type: 1, name: 'architecture', options: [] } });
+		const result = await handleDiscordInteraction(await signedRequest(architectureCommand), runtime() as never);
+		const body = await result.json<any>();
+		expect(body.type).toBe(4);
+		expect(body.data.flags).toBe(64);
+		expect(body.data.content).toContain('Use `/ask`');
+	});
+
+	it('renders movement from current local C4 metadata and keeps roadmap status separate', async () => {
+		await db.prepare("DELETE FROM architecture_evidence WHERE element_id='navigation'").run();
+		try {
+			await db
+				.prepare(
+					"UPDATE architecture_elements SET definition_state='proposed',implementation_state='not_implemented',revision=4 WHERE id='navigation'",
+				)
+				.run();
+			const first = await retrieveKnowledgeWithArchitecture(db, 'How is character movement arrival confirmed?');
+			const firstC4 = first.evidence.find((item) => item.id === 'c4:navigation')!;
+			const firstRoadmap = first.evidence.find((item) => item.id.endsWith('navigation.arrival-confirmation'))!;
+			const firstAnswer = composeSelectedEvidence(
+				{ status: 'select', evidenceIds: [firstC4.id, firstRoadmap.id] },
+				[firstC4, firstRoadmap],
+				'en',
+				'How is character movement arrival confirmed?',
+			);
+			expect(firstC4.architecture).toMatchObject({
+				definitionState: 'proposed',
+				implementationState: 'not implemented',
+				evidence: [],
+			});
+			expect(firstAnswer.text).toContain('definition proposed');
+			expect(firstAnswer.text).toContain('implementation not implemented');
+			expect(firstAnswer.text).toContain('revision element-revision-4');
+			expect(firstAnswer.text).toContain('no public implementation evidence attached');
+			expect(firstAnswer.text).toContain('Arrival confirmation: planned');
+
+			await db
+				.prepare(
+					"UPDATE architecture_elements SET definition_state='agreed',implementation_state='in_progress',revision=9 WHERE id='navigation'",
+				)
+				.run();
+			await db
+				.prepare(
+					"INSERT INTO architecture_evidence(id,element_id,label,url,description) VALUES('bot-test-navigation-evidence','navigation','Synthetic movement implementation evidence','https://github.com/RustKore/RustKore/blob/4019e9d0a7292fc669bf8a56d9996291ed05e117/src/lib.rs','synthetic fixture')",
+				)
+				.run();
+			const changed = await retrieveKnowledgeWithArchitecture(db, 'How is character movement arrival confirmed?');
+			const changedC4 = changed.evidence.find((item) => item.id === 'c4:navigation')!;
+			const changedRoadmap = changed.evidence.find((item) => item.id.endsWith('navigation.arrival-confirmation'))!;
+			const changedAnswer = composeSelectedEvidence(
+				{ status: 'select', evidenceIds: [changedC4.id, changedRoadmap.id] },
+				[changedC4, changedRoadmap],
+				'en',
+				'How is character movement arrival confirmed?',
+			);
+			expect(changedC4.architecture).toMatchObject({
+				definitionState: 'agreed',
+				implementationState: 'in progress',
+				evidence: [{ label: 'Synthetic movement implementation evidence' }],
+			});
+			expect(changedAnswer.text).toContain('definition agreed');
+			expect(changedAnswer.text).toContain('implementation in progress');
+			expect(changedAnswer.text).toContain('revision element-revision-9');
+			expect(changedAnswer.text).toContain('Synthetic movement implementation evidence');
+			expect(changedAnswer.text).toContain('Arrival confirmation: planned (4019e9d0a7292fc669bf8a56d9996291ed05e117)');
+			expect(changedAnswer.text).toContain('Arrival confirmation: planned');
+			expect(changedAnswer.text).not.toContain('no public implementation evidence attached');
+		} finally {
+			await db.prepare("DELETE FROM architecture_evidence WHERE id='bot-test-navigation-evidence'").run();
+			await db
+				.prepare(
+					"UPDATE architecture_elements SET definition_state='recommended',implementation_state='not_implemented',revision=1 WHERE id='navigation'",
+				)
+				.run();
+		}
+	});
+
+	it('rejects modified, invalid, stale, wrong-application, external-guild, DM, and private-thread requests', async () => {
+		const good = payload();
+		expect((await handleDiscordInteraction(await signedRequest(good, { alterAfterSign: true }), runtime() as never)).status).toBe(401);
+		const invalidSignature = await signedRequest(good);
+		invalidSignature.headers.set('x-signature-ed25519', '0'.repeat(128));
+		expect((await handleDiscordInteraction(invalidSignature, runtime() as never)).status).toBe(401);
+		expect(
+			(
+				await handleDiscordInteraction(
+					await signedRequest(good, { timestamp: String(Math.floor(Date.now() / 1_000) - 600) }),
+					runtime() as never,
+				)
+			).status,
+		).toBe(401);
+		expect(
+			(await handleDiscordInteraction(await signedRequest(payload({ application_id: '1578814293993066666' })), runtime() as never)).status,
+		).toBe(400);
+		for (const invalid of [
+			payload({ guild_id: '1578496950393639111' }),
+			payload({ guild_id: undefined }),
+			payload({ channel: { id: channelId, type: 12, parent_id: '1578604882296840242' } }),
+			payload({ channel_id: '1578605271092170801', channel: { id: '1578605271092170801', type: 11, parent_id: '1578605271092170820' } }),
+		]) {
+			const response = await handleDiscordInteraction(await signedRequest(invalid), runtime() as never);
+			expect(response.status).toBe(200);
+			expect((await response.json<any>()).data.flags).toBe(64);
+		}
+	});
+
+	it('rejects unknown commands and uses an ephemeral response when the shared rate limiter denies', async () => {
+		const unknown = payload({ data: { type: 1, name: 'unknown', options: [] } });
+		expect((await (await handleDiscordInteraction(await signedRequest(unknown), runtime() as never)).json<any>()).data.flags).toBe(64);
+		const throttled = payload();
+		const result = await handleDiscordInteraction(
+			await signedRequest(throttled),
+			runtime({
+				API_RATE_LIMITER: {
+					async limit() {
+						return { success: false };
+					},
+				},
+			}) as never,
+		);
+		expect((await result.json<any>()).data.flags).toBe(64);
+	});
+
+	it('enforces endpoint method, content type, body cap, and JSON shape', async () => {
+		expect((await handleDiscordInteraction(new Request('https://rustkore.dev/api/bot/interactions'), runtime() as never)).status).toBe(405);
+		expect(
+			(
+				await handleDiscordInteraction(
+					new Request('https://rustkore.dev/api/bot/interactions', {
+						method: 'POST',
+						headers: { 'content-type': 'text/plain' },
+						body: '{}',
+					}),
+					runtime() as never,
+				)
+			).status,
+		).toBe(415);
+		expect(
+			(
+				await handleDiscordInteraction(
+					new Request('https://rustkore.dev/api/bot/interactions', {
+						method: 'POST',
+						headers: { 'content-type': 'application/json' },
+						body: 'x'.repeat(16_385),
+					}),
+					runtime() as never,
+				)
+			).status,
+		).toBe(413);
+		expect((await handleDiscordInteraction(await signedRawRequest('{'), runtime() as never)).status).toBe(400);
+	});
+
+	it('returns on the explicit pre-acknowledgement deadline without retrying the query', async () => {
+		vi.useFakeTimers();
+		const pending = awaitWithinDeadline(new Promise<never>(() => {}), performance.now() + 50);
+		const assertion = expect(pending).rejects.toThrow('interaction_deadline');
+		await vi.advanceTimersByTimeAsync(50);
+		await assertion;
+	});
+
+	it('honors disabled conversation switch after authenticated validation', async () => {
+		const response = await handleDiscordInteraction(await signedRequest(payload()), runtime({ BOT_ENABLED: 'false' }) as never);
+		expect((await response.json<any>()).data.flags).toBe(64);
+	});
+});

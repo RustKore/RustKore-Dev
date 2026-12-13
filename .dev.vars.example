@@ -12,3 +12,11 @@ DISCORD_OAUTH_CALLBACK_URL=http://localhost:8787/auth/discord/callback
 
 # Formal Architecture Workspace proposal and comment sync APIs stay disabled by default.
 ARCHITECTURE_DELIBERATION_ENABLED=false
+
+# BOT Gateway remains disabled unless an isolated, authorized local test configures these values.
+BOT_ENABLED=false
+BOT_ALLOWED_CHANNEL_IDS=
+BOT_GATEWAY_ENABLED=false
+BOT_GATEWAY_HMAC_SECRET=replace-with-a-random-secret-of-at-least-32-bytes
+BOT_GATEWAY_SERVER_ID=
+BOT_GATEWAY_CHANNEL_IDS=

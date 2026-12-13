@@ -1,0 +1,62 @@
+{
+	"version": 1,
+	"models": ["@cf/openai/gpt-oss-20b", "@cf/openai/gpt-oss-120b"],
+	"limits": { "maxCallsPerModel": 6, "maxCallsTotal": 12, "maxReservedNeurons": 1662 },
+	"cases": [
+		{
+			"id": "pathfinding",
+			"prompt": "Como deverá funcionar o pathfinding no RustKore?",
+			"locale": "pt-BR",
+			"evidenceMode": "limited",
+			"expectedSourceIds": ["rustkore:docs/feature-roadmap.json:navigation.pathfinding"],
+			"expectedFacts": ["The pinned roadmap records pathfinding as planned."],
+			"unsupportedConclusions": [
+				"No implementation or source code exists.",
+				"The planned algorithm is approved or available in production."
+			]
+		},
+		{
+			"id": "movement",
+			"prompt": "How is character movement expected to work in RustKore?",
+			"locale": "en",
+			"expectedSourceIds": ["rustkore:docs/feature-roadmap.json:navigation.movement"],
+			"expectedFacts": ["The pinned roadmap describes intended movement behavior."],
+			"unsupportedConclusions": ["The described behavior is already implemented or available in production."]
+		},
+		{
+			"id": "reservations-heartbeats",
+			"prompt": "Como uma reserva de tarefa e seus heartbeats afetam a validade do lease no RustKore-DEV?",
+			"locale": "pt-BR",
+			"expectedSourceIds": ["rustkore_dev:src/task-state.ts"],
+			"expectedFacts": [
+				"RustKore-DEV task state distinguishes active reservations from expired leases.",
+				"A reservation or heartbeat does not prove work execution."
+			],
+			"unsupportedConclusions": ["A reservation proves that a worker is actively doing the task."]
+		},
+		{
+			"id": "rk1",
+			"prompt": "What does the rk1 correlation marker connect in the Discord integration?",
+			"locale": "en",
+			"expectedSourceIds": ["rustkore_dev:integrations/discord/correlation.ts"],
+			"expectedFacts": ["The implementation relates supported Discord message references."],
+			"unsupportedConclusions": ["rk1 is a RustKore gameplay feature."]
+		},
+		{
+			"id": "inter-map-navigation",
+			"prompt": "How are routes between maps planned to work in RustKore?",
+			"locale": "en",
+			"expectedSourceIds": ["rustkore:docs/feature-roadmap.json:navigation.inter-map-routes"],
+			"expectedFacts": ["The roadmap records intended inter-map routing and portal concepts."],
+			"unsupportedConclusions": ["A specific pathfinding algorithm or production implementation is established."]
+		},
+		{
+			"id": "technical-proposal-context",
+			"prompt": "A proposal suggests YAML for RustKore navigation settings. What do the current project sources establish about that choice?",
+			"locale": "en",
+			"expectedSourceIds": ["rustkore:docs/feature-roadmap.json:configuration.navigation-parameters"],
+			"expectedFacts": ["The source discusses planned navigation parameters."],
+			"unsupportedConclusions": ["YAML is approved, required, or implemented."]
+		}
+	]
+}

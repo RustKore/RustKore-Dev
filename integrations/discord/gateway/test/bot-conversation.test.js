@@ -1,0 +1,195 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { BotConversationHandler, BotGatewayWorkerClient, signBotRequest } from '../src/bot-conversation.js';
+
+const ids = {
+	guildId: '1578496950393639105',
+	channelId: '1578496951165526028',
+	otherChannel: '1578496951165526029',
+	botId: '1578814293993066649',
+	authorId: '1578496950393639111',
+};
+let nextId = 50_000_000_000_000_000n;
+let nextActorId = 60_000_000_000_000_000n;
+function message(overrides = {}) {
+	return {
+		id: String(++nextId),
+		guild_id: ids.guildId,
+		channel_id: ids.channelId,
+		type: 0,
+		content: `<@${ids.botId}> What is RustKore?`,
+		author: { id: String(++nextActorId), bot: false },
+		...overrides,
+	};
+}
+function createHandler(overrides = {}) {
+	const calls = { answer: [], sends: [], reactions: [] };
+	const handler = new BotConversationHandler({
+		...ids,
+		channelIds: new Set([ids.channelId]),
+		answer: async (event) => {
+			calls.answer.push(event);
+			return { status: 'answer', content: 'Public fact.', reaction: null };
+		},
+		sendMessage: async (channelId, body) => {
+			calls.sends.push({ channelId, body });
+			return { id: String(++nextId) };
+		},
+		addReaction: async (...values) => calls.reactions.push(values),
+		...overrides,
+	});
+	return { handler, calls };
+}
+
+test('responds only to direct mentions and posts an exact reply with mentions disabled', async () => {
+	const { handler, calls } = createHandler();
+	const event = message();
+	assert.equal((await handler.handle(event)).status, 'answered');
+	assert.equal(calls.answer.length, 1);
+	assert.equal(calls.answer[0].content, 'What is RustKore?');
+	assert.deepEqual(calls.sends[0].body.allowed_mentions, { parse: [] });
+	assert.equal(calls.sends[0].body.message_reference.message_id, event.id);
+});
+
+test('ignores bots, webhooks, other servers, unapproved channels, and ordinary discussion', async () => {
+	const { handler, calls } = createHandler();
+	assert.equal((await handler.handle(message({ author: { id: ids.authorId, bot: true } }))).status, 'ignored');
+	assert.equal((await handler.handle(message({ webhook_id: '1578496950393639122' }))).status, 'ignored');
+	assert.equal((await handler.handle(message({ guild_id: ids.otherChannel }))).status, 'ignored');
+	assert.equal((await handler.handle(message({ channel_id: ids.otherChannel }))).status, 'ignored');
+	assert.equal((await handler.handle(message({ content: 'A normal conversation.' }))).status, 'ignored');
+	assert.equal(calls.answer.length, 0);
+});
+
+test('deduplicates replayed Gateway events within the process', async () => {
+	const { handler, calls } = createHandler();
+	const event = message();
+	assert.equal((await handler.handle(event)).status, 'answered');
+	assert.equal((await handler.handle(event)).status, 'duplicate');
+	assert.equal(calls.answer.length, 1);
+	assert.equal(calls.sends.length, 1);
+});
+
+test('resolves a follow-up only through the direct reply chain to this bot', async () => {
+	const { handler, calls } = createHandler();
+	const first = message();
+	await handler.handle(first);
+	const sentBotMessage = calls.sends[0].body.message_reference.message_id ? String(nextId) : '';
+	const assistantId =
+		calls.sends[0] && handler.sessions.get(`${ids.guildId}:${ids.channelId}:${first.author.id}`).messages.at(-1).messageId;
+	assert.equal(assistantId, sentBotMessage);
+	const followUp = message({ author: first.author, content: 'What if that fails?', message_reference: { message_id: assistantId } });
+	const referenced = { id: assistantId, channel_id: ids.channelId, guild_id: ids.guildId, author: { id: ids.botId, bot: true } };
+	assert.equal((await handler.handle(followUp, referenced)).status, 'answered');
+	assert.equal(calls.answer.length, 2);
+	assert.match(calls.answer[1].context[0].content, /What is RustKore/);
+	assert.equal(calls.answer[1].replyToMessageId, assistantId);
+	const unrelated = message({ content: 'A question?', message_reference: { message_id: assistantId } });
+	const otherBot = { ...referenced, author: { id: '1578496950393639199', bot: true } };
+	assert.equal((await handler.handle(unrelated, otherBot)).status, 'ignored');
+});
+
+test('keeps message chains isolated across topics even when both topics are authorized', async () => {
+	const { handler, calls } = createHandler({ channelIds: new Set([ids.channelId, ids.otherChannel]) });
+	await handler.handle(message());
+	const assistantId = [...handler.sessions.values()][0].messages.at(-1).messageId;
+	const crossTopicReply = message({
+		channel_id: ids.otherChannel,
+		content: 'And what about this?',
+		message_reference: { message_id: assistantId },
+	});
+	const referenced = { id: assistantId, channel_id: ids.channelId, guild_id: ids.guildId, author: { id: ids.botId, bot: true } };
+	assert.equal((await handler.handle(crossTopicReply, referenced)).status, 'ignored');
+	assert.equal(calls.answer.length, 1);
+});
+
+test('does not pass a known bot reply to the Worker without its author-bound context', async () => {
+	const { handler, calls } = createHandler();
+	const first = message({ content: `<@${ids.botId}> How long is my reservation?` });
+	await handler.handle(first);
+	const assistantId = handler.sessions.get(`${ids.guildId}:${ids.channelId}:${first.author.id}`).messages.at(-1).messageId;
+	const otherParticipant = message({ content: 'What if that expires?', message_reference: { message_id: assistantId } });
+	const referencedBotReply = { id: assistantId, channel_id: ids.channelId, guild_id: ids.guildId, author: { id: ids.botId, bot: true } };
+	assert.equal((await handler.handle(otherParticipant, referencedBotReply)).status, 'answered');
+	assert.equal(calls.answer.length, 1);
+	assert.match(calls.sends[1].body.content, /cannot recover the context/i);
+	assert.deepEqual(calls.sends[1].body.allowed_mentions, { parse: [] });
+	assert.equal(handler.sessions.size, 1);
+});
+
+test('drops failed Worker calls without posting or retrying a public reply', async () => {
+	let calls = 0;
+	const { handler, calls: outgoing } = createHandler({
+		answer: async () => {
+			calls++;
+			throw new Error('simulated disconnect');
+		},
+	});
+	await assert.rejects(handler.handle(message()), /simulated disconnect/);
+	assert.equal(outgoing.sends.length, 0);
+	assert.equal(calls, 1);
+});
+
+test('bounds context and asks for clarification after an old bot reply loses its context', async () => {
+	let now = 1_000_000;
+	const { handler, calls } = createHandler({ now: () => now, maxSessions: 1, ttlMs: 1_000 });
+	const first = message();
+	await handler.handle(first);
+	assert.equal(handler.sessions.size, 1);
+	assert.equal(handler.db, undefined);
+	now += 1_001;
+	const assistantId = [...handler.sessions.values()][0].messages.at(-1).messageId;
+	const sessionAuthorId = [...handler.sessions.keys()][0].split(':').at(-1);
+	const followUp = message({
+		author: { id: sessionAuthorId, bot: false },
+		content: 'And this?',
+		guild_locale: 'pt-BR',
+		message_reference: { message_id: assistantId },
+	});
+	const expiredBotReply = { id: assistantId, channel_id: ids.channelId, guild_id: ids.guildId, author: { id: ids.botId, bot: true } };
+	assert.equal((await handler.handle(followUp, expiredBotReply)).status, 'answered');
+	assert.equal(calls.answer.length, 1);
+	assert.match(calls.sends[1].body.content, /Não consigo recuperar o contexto/);
+	assert.deepEqual(calls.sends[1].body.allowed_mentions, { parse: [] });
+});
+
+test('reactions are complementary and feedback never requests inference', async () => {
+	const { handler, calls } = createHandler({ answer: async () => ({ status: 'answer', content: 'Hello.', reaction: '👋' }) });
+	const event = message();
+	await handler.handle(event);
+	assert.equal(calls.reactions[0][2], '👋');
+	const botMessageId = [...handler.sessions.values()][0].messages.at(-1).messageId;
+	const feedback = handler.handleReaction({
+		guild_id: ids.guildId,
+		channel_id: ids.channelId,
+		message_id: botMessageId,
+		user_id: ids.authorId,
+		emoji: { name: '👍' },
+	});
+	assert.deepEqual(feedback, { messageId: botMessageId, feedback: '👍', triggerInference: false });
+});
+
+test('worker client signs bounded local requests without retrying', async () => {
+	const secret = 'test-only-secret-with-more-than-32-bytes-long';
+	const signed = signBotRequest(
+		'/api/internal/discord/bot/messages',
+		{ messageId: '1578496950393639123' },
+		secret,
+		Date.UTC(2026, 0, 1),
+		'00000000-0000-4000-8000-000000000001',
+	);
+	assert.match(signed.headers['x-rk-signature'], /^[0-9a-f]{64}$/);
+	let calls = 0;
+	const client = new BotGatewayWorkerClient({
+		baseUrl: 'http://localhost:8787',
+		secret,
+		fetcher: async (_url, init) => {
+			calls++;
+			assert.equal(init.method, 'POST');
+			assert.equal(init.redirect, 'manual');
+			return new Response(JSON.stringify({ status: 'answer', content: 'simulated', reaction: null }), { status: 200 });
+		},
+	});
+	assert.deepEqual(await client.answer({ messageId: '1578496950393639123' }), { status: 'answer', content: 'simulated', reaction: null });
+	assert.equal(calls, 1);
+});

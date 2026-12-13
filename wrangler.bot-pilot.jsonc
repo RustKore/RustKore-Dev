@@ -1,0 +1,21 @@
+{
+	"name": "rustkore-bot-pilot-local",
+	"main": "scripts/bot-pilot-worker.ts",
+	"compatibility_date": "2026-12-12",
+	"workers_dev": false,
+	"ai": { "binding": "AI", "remote": true },
+	"d1_databases": [
+		{
+			"binding": "rustkore_db",
+			"database_name": "rustkore-bot-pilot-disposable",
+			"database_id": "00000000-0000-0000-0000-000000000000",
+			"migrations_dir": "./migrations",
+		},
+	],
+	"vars": {
+		"BOT_PILOT_ENABLED": "false",
+		"BOT_ENABLED": "false",
+		"BOT_AI_ENABLED": "false",
+		"BOT_GATEWAY_ENABLED": "false",
+	},
+}

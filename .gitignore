@@ -165,6 +165,7 @@ dist
 .env*
 !.env.example
 .wrangler/
+.bot-pilot/
 artifacts/acceptance/
 .discord-lab/
 test-results/
