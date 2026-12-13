@@ -163,14 +163,15 @@ export function composeSelectedEvidence(
 	const sections = selected.map((item, index) => {
 		const state = localizeState(item.state, pt);
 		const revision = pt ? `Revisão ${item.source.revision}` : `Revision ${item.source.revision}`;
-		const observed =
-			item.freshness.kind === 'dynamic_d1'
+		const observed = item.freshness.observedAt
+			? item.freshness.kind === 'dynamic_d1'
 				? `${pt ? 'Consultado em' : 'Read at'} ${item.freshness.observedAt}`
-				: `${pt ? 'Snapshot observado em' : 'Snapshot observed at'} ${item.freshness.observedAt}`;
+				: `${pt ? 'Snapshot observado em' : 'Snapshot observed at'} ${item.freshness.observedAt}`
+			: '';
 		const limits = item.limitations.length ? `\n${pt ? 'Limitação' : 'Limitation'}: ${item.limitations.join(' ')}` : '';
 		const conflicts = item.conflicts.length ? `\n${pt ? 'Conflito entre fontes' : 'Source conflict'}: ${item.conflicts.join(' ')}` : '';
 		const body = selection.presentation === 'sources_only' ? '' : `\n${item.information}`;
-		return `${selection.presentation === 'steps' ? `${index + 1}. ` : ''}**${item.source.title} — ${state}**\n${revision}; ${observed}.${body}${limits}${conflicts}`;
+		return `${selection.presentation === 'steps' ? `${index + 1}. ` : ''}**${item.source.title} — ${state}**\n${revision}${observed ? `; ${observed}` : ''}.${body}${limits}${conflicts}`;
 	});
 	const citations = selected;
 	const links = selected.map(

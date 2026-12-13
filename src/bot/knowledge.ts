@@ -18,7 +18,7 @@ export type KnowledgeEvidence = {
 	};
 	state: KnowledgeState;
 	relevance: number;
-	freshness: { kind: 'pinned_revision' | 'dynamic_d1'; observedAt: string; revision: string };
+	freshness: { kind: 'pinned_revision' | 'dynamic_d1'; observedAt?: string; revision: string };
 	limitations: string[];
 	conflicts: string[];
 	/** Source-level semantic dependencies that must accompany this evidence when selected. */
@@ -600,7 +600,6 @@ export async function retrieveKnowledgeWithArchitecture(db: D1Database, question
 			relevance: Math.min(1, Math.round((points / 24) * 100) / 100),
 			freshness: {
 				kind: 'dynamic_d1',
-				observedAt: new Date().toISOString(),
 				revision: `element-revision-${Number(element.revision) || 0}`,
 			},
 			limitations: [

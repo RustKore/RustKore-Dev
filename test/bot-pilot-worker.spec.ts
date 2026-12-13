@@ -131,6 +131,9 @@ describe('BOT-M7 pilot calls the production hybrid Gateway flow', () => {
 		};
 		const preflightResponse = await worker.fetch(new Request('http://127.0.0.1:8788/m7-preflight'), runtime as never);
 		const preflight = await preflightResponse.json<any>();
+		const repeatedPreflightResponse = await worker.fetch(new Request('http://127.0.0.1:8788/m7-preflight'), runtime as never);
+		const repeatedPreflight = await repeatedPreflightResponse.json<any>();
+		expect(repeatedPreflight.cases.map((item: any) => item.contextHash)).toEqual(preflight.cases.map((item: any) => item.contextHash));
 		const architecture = await readPublicArchitectureModel(db, '', false, { elements: 500, relationships: 500 });
 		expect(architecture.elements.some((item) => item.id === 'navigation')).toBe(true);
 		const movementRetrieval = await retrieveKnowledgeWithArchitecture(

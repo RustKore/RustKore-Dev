@@ -28,7 +28,7 @@ const keyPath = resolve(pilotDir, 'ledger-key');
 const envPath = resolve(pilotDir, 'pilot.env');
 const comparisonContextsPath = resolve(pilotDir, 'comparison-contexts.json');
 const finalContextsPath = resolve(root, finalEvaluation.contextsFile);
-const botM7FreezePath = resolve(pilotDir, 'bot-m7-preflight-v6.json');
+const botM7FreezePath = resolve(pilotDir, 'bot-m7-preflight-v7.json');
 const configPath = resolve(root, 'wrangler.bot-pilot.jsonc');
 const mode = process.argv[2];
 const isM7Preparation = mode === '--m7-prepare';
@@ -49,9 +49,10 @@ function digest(value) {
 
 function snapshotDigest(contexts) {
 	const stableContexts = contexts.map((item) => {
+		const { elapsedMs: _caseElapsedMs, ...stableItem } = item;
 		const metrics = item.retrievalMetrics;
 		return {
-			...item,
+			...stableItem,
 			retrievalMetrics: metrics ? Object.fromEntries(Object.entries(metrics).filter(([key]) => key !== 'elapsedMs')) : metrics,
 		};
 	});
