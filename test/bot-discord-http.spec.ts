@@ -176,7 +176,10 @@ describe('BOT-M3 signed Discord HTTP interactions', () => {
 
 	it('answers PING when all conversation switches are disabled', async () => {
 		const request = await signedRequest({ id: String(++counter), application_id: appId, type: 1 });
-		const response = await handleDiscordInteraction(request, runtime({ BOT_ENABLED: 'false' }) as never);
+		const response = await handleDiscordInteraction(
+			request,
+			runtime({ BOT_ENABLED: 'false', BOT_AI_ENABLED: 'false', BOT_GATEWAY_ENABLED: 'false' }) as never,
+		);
 		expect(await response.json()).toEqual({ type: 1 });
 	});
 
@@ -554,8 +557,23 @@ describe('BOT-M3 signed Discord HTTP interactions', () => {
 		await assertion;
 	});
 
-	it('honors disabled conversation switch after authenticated validation', async () => {
-		const response = await handleDiscordInteraction(await signedRequest(payload()), runtime({ BOT_ENABLED: 'false' }) as never);
-		expect((await response.json<any>()).data.flags).toBe(64);
+	it('rejects disabled switch values before normalization, admission, and ledger access', async () => {
+		const disabledValues: Array<string | undefined> = [undefined, '', 'false', 'False', 'invalid'];
+		for (const BOT_ENABLED of disabledValues) {
+			const ledger = {
+				prepare: vi.fn(() => {
+					throw new Error('ledger must not be accessed while BOT is disabled');
+				}),
+			};
+			const response = await handleDiscordInteraction(
+				await signedRequest(payload()),
+				runtime({ BOT_ENABLED, rustkore_db: ledger }) as never,
+			);
+			const body = await response.json<any>();
+			expect(body.type).toBe(4);
+			expect(body.data.flags).toBe(64);
+			expect(body.data.content).toContain('temporarily unavailable');
+			expect(ledger.prepare).not.toHaveBeenCalled();
+		}
 	});
 });

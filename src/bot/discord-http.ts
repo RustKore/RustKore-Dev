@@ -496,7 +496,7 @@ export async function handleDiscordInteraction(request: Request, env: Env, ctx?:
 			),
 		);
 	const responseLocale = localeForQuestion(command.question, localeOf(payload));
-	if (!env.BOT_ENABLED || !env.BOT_LEDGER_HMAC_SECRET || new TextEncoder().encode(env.BOT_LEDGER_HMAC_SECRET).byteLength < 32)
+	if (!readBotKillSwitches(env).bot || !env.BOT_LEDGER_HMAC_SECRET || new TextEncoder().encode(env.BOT_LEDGER_HMAC_SECRET).byteLength < 32)
 		return privateReply(
 			messageFor(payload, 'O assistente está temporariamente indisponível.', 'The assistant is temporarily unavailable.'),
 		);
@@ -578,12 +578,6 @@ export async function handleDiscordInteraction(request: Request, env: Env, ctx?:
 					),
 		);
 	try {
-		if (!readBotKillSwitches(env).bot) {
-			await finishRequestWithinDeadline(ledger, normalized.value.requestKey, 'rejected', deadline);
-			return privateReply(
-				messageFor(payload, 'O assistente está temporariamente indisponível.', 'The assistant is temporarily unavailable.'),
-			);
-		}
 		const deterministic = await awaitWithinDeadline(
 			queryDeterministic(env.rustkore_db as D1Database, normalized.value.text, responseLocale),
 			deadline,
