@@ -14,20 +14,23 @@ export const BOT_BUDGET = Object.freeze({
 
 /** Experimental grounded generation limits. Existing selector limits stay unchanged. */
 export const BOT_GROUNDED_BUDGET = Object.freeze({
-	// GPT-OSS exposes a 128k window. 96k with high reasoning and maximum output
-	// keeps a two-call 120B turn below the existing 8,000-Neuron daily cap.
+	// The experimental path uses the native GLM binding; the large input ceiling
+	// preserves the expanded public-source retrieval while each reservation is
+	// still calculated from the serialized prompt actually sent.
+	modelId: '@cf/zai-org/glm-4.7-flash' as const,
 	maxInputTokens: 96_000,
-	maxOutputTokens: 3_200,
+	maxOutputTokens: 1_700,
 	maxModelCallsPerRequest: 2,
 	maxToolCallsPerRequest: 3,
 	maxPublicDataQueriesPerRequest: 1,
-	reasoningEffort: 'high' as const,
+	reasoningEffort: 'low' as const,
 	maxReplyChars: 1_900,
 });
 
 export const BOT_MODEL_RATES = Object.freeze({
 	'@cf/openai/gpt-oss-20b': { input: 18_182, output: 27_273 },
 	'@cf/openai/gpt-oss-120b': { input: 31_818, output: 68_182 },
+	'@cf/zai-org/glm-4.7-flash': { input: 5_500, output: 36_400 },
 });
 export type BotModelId = keyof typeof BOT_MODEL_RATES;
 

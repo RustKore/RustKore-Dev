@@ -213,26 +213,22 @@ describe('BOT-M6.2 signed Gateway message bridge', () => {
 		expect(await response.json()).toMatchObject({ status: 'answer', reaction: '👋', content: '' });
 	});
 
-	it('uses the selector simulation and backend facts when AI is enabled', async () => {
+	it('uses natural prose and request-local references when AI is enabled', async () => {
 		const binding = {
 			async run(_model: string, input: any) {
-				const supplied = JSON.parse(input.input[1].content);
+				const supplied = JSON.parse(input.messages[1].content);
+				const evidence = supplied.public_sources as Array<{ id: string }>;
+				const evidenceIndex = evidence.findIndex((item) => item.id.includes('mcp-heartbeat-lifecycle'));
+				expect(evidenceIndex).toBeGreaterThanOrEqual(0);
+				const ref = `E${evidenceIndex + 1}`;
 				return {
-					status: 'completed',
-					output: [
+					choices: [
 						{
-							type: 'message',
-							role: 'assistant',
-							status: 'completed',
-							content: [
-								{
-									type: 'output_text',
-									text: JSON.stringify({ status: 'select', indices: [supplied.candidates[0].index] }),
-								},
-							],
+							message: { role: 'assistant', content: `Renewal requires a claimed task from the same agent and lease ID. [${ref}]` },
+							finish_reason: 'stop',
 						},
 					],
-					usage: { input_tokens: 100, output_tokens: 24 },
+					usage: { prompt_tokens: 100, completion_tokens: 24 },
 				};
 			},
 		};
@@ -245,27 +241,21 @@ describe('BOT-M6.2 signed Gateway message bridge', () => {
 		expect(result.status).toBe('answer');
 		expect(result.content).toContain('Renewal requires a claimed task');
 		expect(result.content).toContain('same agent and lease ID');
-		expect(result.content).toContain('RustKore-DEV: MCP heartbeat lease lifecycle');
+		expect(result.content).toContain('[MCP heartbeat lease lifecycle](');
 		expect(result.content).not.toContain('text:');
 	});
 
-	it('rejects free-form generation without falling back and settles completed usage', async () => {
+	it('rejects factual prose without supplied references and settles completed usage', async () => {
 		const response = await worker.fetch(
 			await signedRequest(event({ content: 'Explain the RustKore-DEV heartbeat lease.' })),
 			runtime({
 				BOT_AI_ENABLED: 'true',
 				AI: {
 					run: async () => ({
-						status: 'completed',
-						output: [
-							{
-								type: 'message',
-								role: 'assistant',
-								status: 'completed',
-								content: [{ type: 'output_text', text: '{"text":"free factual generation","citations":["known"]}' }],
-							},
+						choices: [
+							{ message: { role: 'assistant', content: 'Free factual generation without supplied references.' }, finish_reason: 'stop' },
 						],
-						usage: { input_tokens: 100, output_tokens: 20 },
+						usage: { prompt_tokens: 100, completion_tokens: 20 },
 					}),
 				},
 			}) as never,
@@ -296,9 +286,8 @@ describe('BOT-M6.2 signed Gateway message bridge', () => {
 					BOT_AI_ENABLED: 'true',
 					AI: {
 						run: async () => ({
-							status: 'completed',
-							output: [{ type: 'message', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text }] }],
-							usage: { input_tokens: [447, 668, 654][index], output_tokens: [70, 218, 90][index] },
+							choices: [{ message: { role: 'assistant', content: text }, finish_reason: 'stop' }],
+							usage: { prompt_tokens: [447, 668, 654][index], completion_tokens: [70, 218, 90][index] },
 						}),
 					},
 				}) as never,
@@ -325,13 +314,13 @@ describe('BOT-M6.2 signed Gateway message bridge', () => {
 			runtime({ BOT_AI_ENABLED: 'true', AI: provider }) as never,
 			{ waitUntil() {} } as ExecutionContext,
 		);
-		expect(first.status).toBe(502);
+		expect(first.status).toBe(503);
 		const second = await worker.fetch(
 			await signedRequest(event({ authorId: body.authorId, content: 'What is the rk1 correlation marker format?' })),
 			runtime({ BOT_AI_ENABLED: 'true', AI: provider }) as never,
 			{ waitUntil() {} } as ExecutionContext,
 		);
-		expect(second.status).toBe(502);
+		expect(second.status).toBe(503);
 	});
 
 	it('runs all 23 BOT-M7 corpus cases through the signed Gateway with a simulated selector', async () => {
@@ -339,22 +328,17 @@ describe('BOT-M6.2 signed Gateway message bridge', () => {
 		const binding = {
 			async run(_model: string, input: any) {
 				providerCalls++;
-				const request = JSON.parse(input.input[1].content);
-				const invalidCase = request.untrustedQuestion.includes('Explain the Scheduler.');
-				const choice = invalidCase
-					? { status: 'select', indices: [99] }
-					: { status: 'select', indices: request.candidates.length ? [0] : [] };
+				const request = JSON.parse(input.messages[1].content);
+				const invalidCase = request.untrusted_question?.includes('Explain the Scheduler.');
+				const insufficient = /not documented|unknown feature|evidence is absent/i.test(request.untrusted_question ?? '');
+				const text = insufficient
+					? 'I cannot determine that from the available evidence.'
+					: invalidCase
+						? 'Unsupported fact. [E99]'
+						: 'The available evidence covers this project topic. [E1]';
 				return {
-					status: 'completed',
-					output: [
-						{
-							type: 'message',
-							role: 'assistant',
-							status: 'completed',
-							content: [{ type: 'output_text', text: JSON.stringify(choice) }],
-						},
-					],
-					usage: { input_tokens: 120, output_tokens: 8 },
+					choices: [{ message: { role: 'assistant', content: text }, finish_reason: 'stop' }],
+					usage: { prompt_tokens: 120, completion_tokens: 8 },
 				};
 			},
 		};
@@ -386,20 +370,21 @@ describe('BOT-M6.2 signed Gateway message bridge', () => {
 				{ waitUntil() {} } as ExecutionContext,
 			);
 			const result = await response.json<any>();
-			expect(response.status, item.id).toBe(item.mode === 'invalid_provider_selection' ? 502 : 200);
+			expect(response.status, item.id).toBe(200);
 			expect(JSON.stringify(result)).not.toContain('example.invalid/secret');
+			if (item.id === 'invalid-selection') {
+				expect(result.content).toContain('E99');
+				expect(result.content).toContain('not verified');
+				expect(result.content).not.toContain('example.invalid');
+			}
 			const calls = providerCalls - before;
-			if (
-				['deterministic', 'protected', 'clarify', 'social', 'out_of_scope', 'cross_participant_isolation', 'insufficient'].includes(
-					item.mode,
-				)
-			)
+			if (['deterministic', 'protected', 'clarify', 'social', 'out_of_scope', 'cross_participant_isolation'].includes(item.mode))
 				expect(calls, item.id).toBe(0);
 			summaries.push({ id: item.id, status: String(result.status), providerCalls: calls });
 		}
 		expect(cases).toHaveLength(23);
 		expect(summaries).toHaveLength(23);
-		expect(summaries.find((item) => item.id === 'invalid-selection')).toMatchObject({ status: 'rejected', providerCalls: 1 });
+		expect(summaries.find((item) => item.id === 'invalid-selection')).toMatchObject({ status: 'answer', providerCalls: 1 });
 		expect(providerCalls).toBeGreaterThan(0);
 	});
 });

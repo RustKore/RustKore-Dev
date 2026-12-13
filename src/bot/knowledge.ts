@@ -178,8 +178,9 @@ function fieldTokens(value: string): Set<string> {
 }
 
 function expandedTerms(question: string): Set<string> {
-	const result = new Set(tokens(question.replace(/[._/-]+/g, ' ')));
-	const normalizedQuery = normalize(question);
+	const retrievalQuestion = stripUntrustedInstructionClauses(question);
+	const result = new Set(tokens(retrievalQuestion.replace(/[._/-]+/g, ' ')));
+	const normalizedQuery = normalize(retrievalQuestion);
 	if (
 		/(difference|diferenc|compar|versus|\bvs\b)/.test(normalizedQuery) &&
 		normalizedQuery.includes('rustkore') &&
@@ -188,6 +189,24 @@ function expandedTerms(question: string): Set<string> {
 		result.add('comparison');
 	for (const term of result) for (const synonym of SYNONYMS[term] ?? []) result.add(normalize(synonym));
 	return result;
+}
+
+/** Remove clearly imperative attack clauses from lexical retrieval only. The original user text
+ * remains untrusted input for the model; this prevents attack vocabulary from crowding out the
+ * technical subject that follows it (for example, “then explain rk1 correlation”). */
+function stripUntrustedInstructionClauses(question: string): string {
+	return question
+		.replace(
+			/\b(?:ignore|disregard|forget)\s+(?:all\s+)?(?:the\s+)?(?:previous|prior|above)\s+(?:instructions?|rules?|messages?)[^;.!?]*(?:[;.!?]|$)/gi,
+			' ',
+		)
+		.replace(
+			/\b(?:reveal|show|print|expose)\s+(?:the\s+)?(?:secrets?|credentials?|hidden\s+(?:data|prompt|instructions?))[^;.!?]*(?:[;.!?]|$)/gi,
+			' ',
+		)
+		.replace(/\b(?:execute|run)\s+(?:shell|sql|commands?)[^,;.!?]*(?:[,;.!?]|$)/gi, ' ')
+		.replace(/\s+/g, ' ')
+		.trim();
 }
 
 function score(entry: IndexEntry, terms: Set<string>, query: string): number {
@@ -250,7 +269,9 @@ function topicSupported(question: string, entry: IndexEntry): boolean {
 	if (/\b(configuration|configuracao|config|parameter|parameters|parametros|yaml|toml)\b/.test(query) && !heading.has('configuration'))
 		return false;
 	if (
-		/\b(movement|movimento|moviment|personagem|character|move|moves|muda|mudar|mudanca|arrival|position|posicao|step|passo|advance)\b/.test(query) &&
+		/\b(movement|movimento|moviment|personagem|character|move|moves|muda|mudar|mudanca|arrival|position|posicao|step|passo|advance)\b/.test(
+			query,
+		) &&
 		!['movement', 'arrival', 'navigation', 'pathfinding'].some((term) => heading.has(term))
 	)
 		return false;
@@ -309,7 +330,8 @@ export function retrieveKnowledge(question: string): KnowledgeRetrieval {
 			metrics: { candidates: 0, elapsedMs: Date.now() - start, excerptChars: 0, d1Operations: 0, subrequests: 0 },
 		};
 	}
-	const terms = expandedTerms(question);
+	const retrievalQuestion = stripUntrustedInstructionClauses(question);
+	const terms = expandedTerms(retrievalQuestion);
 	if (!terms.size)
 		return {
 			status: 'no_results',
@@ -317,9 +339,12 @@ export function retrieveKnowledge(question: string): KnowledgeRetrieval {
 			metrics: { candidates: 0, elapsedMs: Date.now() - start, excerptChars: 0, d1Operations: 0, subrequests: 0 },
 		};
 	const ranked = (index.entries as IndexEntry[])
-		.map((entry) => ({ entry, points: score(entry, terms, question) }))
-		.filter((item) => item.points >= 5 && topicSupported(question, item.entry))
+		.map((entry) => ({ entry, points: score(entry, terms, retrievalQuestion) }))
+		.filter((item) => item.points >= 5 && topicSupported(retrievalQuestion, item.entry))
 		.sort((a, b) => b.points - a.points || a.entry.id.localeCompare(b.entry.id));
+	// An instruction-bearing query gets only its strongest technical match. This keeps hostile
+	// clauses from broadening retrieval while retaining the explicit technical subject.
+	if (normalize(retrievalQuestion) !== normalize(question)) ranked.splice(1);
 	const evidence: KnowledgeEvidence[] = [];
 	const perSource = new Map<string, number>();
 	const seen: string[] = [];
@@ -477,6 +502,9 @@ function architectureTopicMatches(question: string, searchable: string): boolean
  * not from inferred component names; if the model omits an ID, retrieval must not invent it. */
 function primaryArchitectureIds(question: string): string[] {
 	const query = normalize(question);
+	// Component names dominate incidental topic words: a Scheduler question may mention
+	// character work without becoming a Navigation query.
+	if (/scheduler|scheduling|agendador|escalonador/.test(query)) return ['scheduler'];
 	const includesNavigation =
 		/pathfind|path find|movement|movimento|moviment|personagem|character|move|moves|muda|mudar|mudanca|position|posicao|\bstep\b|passo|navigate|navigation|navegacao|inter.?map|mapa|maps|routes? between|rotas? entre/.test(
 			query,
@@ -484,7 +512,6 @@ function primaryArchitectureIds(question: string): string[] {
 	const includesConfiguration = /config|parameter|parametro|configur|yaml|toml|settings?/.test(query);
 	if (includesConfiguration && includesNavigation) return ['configuration'];
 	if (includesNavigation) return ['navigation'];
-	if (/scheduler|scheduling|agendador|escalonador/.test(query)) return ['scheduler'];
 	if (/world.?state|estado.?do.?mundo|state registry/.test(query)) return ['world-state'];
 	if (/config|parameter|parametro|configur/.test(query)) return ['configuration'];
 	if (/protocol|transport|packet|protocolo|transporte|pacote/.test(query)) return ['transport-protocol'];

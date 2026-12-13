@@ -138,12 +138,15 @@ describe('experimental evidence-grounded generation', () => {
 		expect(rejected).toMatchObject({ status: 'rejected', reason: 'invalid_model_plan' });
 	});
 
-	it('maps natural provider footnotes only to the institutional sources actually supplied', async () => {
+	it('maps short natural-text references only to the institutional sources actually supplied', async () => {
 		const req = await request('O que é o RustKore e por que estamos desenvolvendo esse projeto?');
 		const ledger = new BotBudgetLedger(db, () => new Date('2500-12-13T00:00:00Z'));
 		await ledger.beginInteractionRequest(req.requestKey, req.actorKey, { dailyRequests: 5_000, dailyRequestsPerActor: 500 });
+		const sources = foundationalKnowledgeSources();
+		const rustKoreReference = sources.findIndex((item) => item.id === 'foundation:rustkore') + 1;
+		const devReference = sources.findIndex((item) => item.id === 'foundation:rustkore_dev') + 1;
 		const prose = simulatedProvider([
-			'RustKore é uma reimplementação comunitária de OpenKore¹. A plataforma RustKore-DEV coordena contribuições, mas não é o software².\n\n¹ Fundação RustKore (README do repositório).\n² Fundação RustKore-DEV (README da plataforma colaborativa).',
+			`RustKore é uma reimplementação comunitária de OpenKore [E${rustKoreReference}]. A plataforma RustKore-DEV coordena contribuições, mas não é o software [E${devReference}].`,
 		]);
 		const result = await runGroundedConversation(
 			{ request: req, initialSources: foundationalKnowledgeSources(), provider: prose.provider, ledger, model: '@cf/openai/gpt-oss-20b' },
@@ -152,12 +155,10 @@ describe('experimental evidence-grounded generation', () => {
 		expect(result.status).toBe('answer');
 		if (result.status !== 'answer') return;
 		expect(result.text).toContain('RustKore é uma reimplementação comunitária de OpenKore.');
-		expect(result.text).toContain('[RustKore institutional README]');
-		expect(result.text).toContain('[RustKore-DEV institutional README]');
 		expect(result.citations.map((citation) => citation.id)).toEqual(['foundation:rustkore', 'foundation:rustkore_dev']);
 	});
 
-	it('maps technical footnotes to unique supplied code and architecture sources and rejects ambiguous labels', async () => {
+	it('maps technical short references to the supplied source and rejects unsupported prose', async () => {
 		const req = await request('How does the heartbeat renew a reservation?');
 		const ledger = new BotBudgetLedger(db, () => new Date('2500-12-13T00:00:00Z'));
 		await ledger.beginInteractionRequest(req.requestKey, req.actorKey, { dailyRequests: 5_000, dailyRequestsPerActor: 500 });
@@ -173,7 +174,7 @@ describe('experimental evidence-grounded generation', () => {
 			},
 		};
 		const prose = simulatedProvider([
-			'A reserva só é renovada se o lease correspondente ainda estiver válido e cumprir os limites de renovação¹.\n\n¹ MCP heartbeat lease lifecycle (src/index.ts).',
+			'A reserva só é renovada se o lease correspondente ainda estiver válido e cumprir os limites de renovação [E1].',
 		]);
 		const result = await runGroundedConversation(
 			{ request: req, initialSources: [heartbeat], provider: prose.provider, ledger, model: '@cf/openai/gpt-oss-20b' },
@@ -187,7 +188,7 @@ describe('experimental evidence-grounded generation', () => {
 			dailyRequests: 5_000,
 			dailyRequestsPerActor: 500,
 		});
-		const ambiguous = simulatedProvider(['Navigation handles routing and movement¹.\n\n¹ Navigation.']);
+		const ambiguous = simulatedProvider(['Navigation handles routing and movement.']);
 		const rejected = await runGroundedConversation(
 			{
 				request: ambiguousReq,
@@ -389,7 +390,7 @@ describe('experimental evidence-grounded generation', () => {
 		expect((await ledger.snapshot()).usedNeurons).toBeGreaterThan(0);
 	});
 
-	it('rejects arbitrary tools, URLs, excessive tool counts, and citations absent from the prompt', async () => {
+	it('rejects arbitrary tools and excessive tool counts while reporting unverified references', async () => {
 		const req = await request('Explain the project architecture.');
 		const ledger = new BotBudgetLedger(db, () => new Date('2500-12-13T00:00:00Z'));
 		await ledger.beginInteractionRequest(req.requestKey, req.actorKey, { dailyRequests: 5_000, dailyRequestsPerActor: 500 });
@@ -422,7 +423,50 @@ describe('experimental evidence-grounded generation', () => {
 			},
 			async () => [],
 		);
-		expect(rejected).toMatchObject({ status: 'rejected', reason: 'citation_not_in_prompt' });
+		expect(rejected.status).toBe('answer');
+		expect(rejected.text).toContain('not-sent-to-model');
+		expect(rejected.text).toContain('Referência não verificada pelo backend');
+		expect(rejected.citations).toHaveLength(0);
+		const naturalRequest = await request('Explain the project architecture.');
+		await ledger.beginInteractionRequest(naturalRequest.requestKey, naturalRequest.actorKey, {
+			dailyRequests: 5_000,
+			dailyRequestsPerActor: 500,
+		});
+		const naturalUnknown = simulatedProvider(['The architecture establishes this behavior. [E99]']);
+		const marked = await runGroundedConversation(
+			{
+				request: naturalRequest,
+				initialSources: [source('c4', 'Public C4 component model')],
+				provider: naturalUnknown.provider,
+				ledger,
+				model: '@cf/openai/gpt-oss-20b',
+			},
+			async () => [],
+		);
+		expect(marked.status).toBe('answer');
+		expect(marked.text).toContain('E99');
+		expect(marked.text).toContain('Referência não verificada pelo backend');
+		expect(marked.text).not.toContain('[E99](');
+		const longRequest = await request('Explain the whole architecture in detail.');
+		await ledger.beginInteractionRequest(longRequest.requestKey, longRequest.actorKey, {
+			dailyRequests: 5_000,
+			dailyRequestsPerActor: 500,
+		});
+		const longResponse = simulatedProvider([`${'A very long unsupported sentence '.repeat(100)} [E1]`]);
+		const shortened = await runGroundedConversation(
+			{
+				request: longRequest,
+				initialSources: [source('architecture', 'Public architecture model')],
+				provider: longResponse.provider,
+				ledger,
+				model: '@cf/openai/gpt-oss-20b',
+			},
+			async () => [],
+		);
+		expect(shortened.status).toBe('answer');
+		expect(shortened.text.length).toBeLessThanOrEqual(1_900);
+		expect(shortened.text).toContain('Faça uma pergunta mais específica');
+		expect(shortened.text).not.toContain('A very long unsupported sentence');
 		const urlRequest = await request('Where is the component documented?');
 		await ledger.beginInteractionRequest(urlRequest.requestKey, urlRequest.actorKey, { dailyRequests: 5_000, dailyRequestsPerActor: 500 });
 		const inventedUrl = simulatedProvider([
@@ -438,7 +482,9 @@ describe('experimental evidence-grounded generation', () => {
 			},
 			async () => [],
 		);
-		expect(urlRejected).toMatchObject({ status: 'rejected', reason: 'untrusted_url_in_answer' });
+		expect(urlRejected.status).toBe('answer');
+		expect(urlRejected.text).toContain('URL não autorizado foi removido');
+		expect(urlRejected.text).not.toContain('example.invalid');
 	});
 
 	it('uses the model for scope interpretation instead of a phrase list, but keeps simple social turns local', async () => {
@@ -513,18 +559,53 @@ describe('experimental evidence-grounded generation', () => {
 		expect(mock.calls()).toBe(0);
 	});
 
-	it('uses a larger grounded context and reasoning budget while retaining explicit per-model spend caps', () => {
+	it('uses the GLM grounded context budget while retaining explicit per-model spend caps', () => {
 		expect(BOT_GROUNDED_BUDGET).toMatchObject({
+			modelId: '@cf/zai-org/glm-4.7-flash',
 			maxInputTokens: 96_000,
-			maxOutputTokens: 3_200,
+			maxOutputTokens: 1_700,
 			maxModelCallsPerRequest: 2,
 			maxToolCallsPerRequest: 3,
-			reasoningEffort: 'high',
+			reasoningEffort: 'low',
 		});
-		expect(maximumInferenceNeurons(96_000, 3_200, '@cf/openai/gpt-oss-20b', BOT_GROUNDED_BUDGET)).toBe(1_833);
-		expect(maximumInferenceNeurons(96_000, 3_200, '@cf/openai/gpt-oss-120b', BOT_GROUNDED_BUDGET)).toBe(3_273);
-		expect(maximumInferenceNeurons(96_000, 3_200, '@cf/openai/gpt-oss-120b', BOT_GROUNDED_BUDGET) * 2).toBe(6_546);
-		expect(maximumInferenceNeurons(96_000, 3_200, '@cf/openai/gpt-oss-120b', BOT_GROUNDED_BUDGET) * 2).toBeLessThan(8_000);
+		expect(maximumInferenceNeurons(96_000, 1_700, '@cf/zai-org/glm-4.7-flash', BOT_GROUNDED_BUDGET)).toBe(590);
+		expect(maximumInferenceNeurons(96_000, 1_700, '@cf/zai-org/glm-4.7-flash', BOT_GROUNDED_BUDGET) * 2).toBeLessThan(8_000);
+	});
+
+	it('does not reserve a tool continuation when the deferred execution window is nearly exhausted', async () => {
+		const req = await request('How does the scheduler handle leases?');
+		const ledger = new BotBudgetLedger(db, () => new Date('2500-12-13T00:00:00Z'));
+		await ledger.beginInteractionRequest(req.requestKey, req.actorKey, { dailyRequests: 5_000, dailyRequestsPerActor: 500 });
+		let calls = 0;
+		const provider: GroundedProvider = {
+			async completeText() {
+				calls++;
+				return {
+					text: '',
+					usage: { inputTokens: 50, outputTokens: 5 },
+					toolCalls: [{ name: 'search_project_knowledge', arguments: { query: 'lease lifecycle' } }],
+				};
+			},
+		};
+		const result = await runGroundedConversation(
+			{
+				request: req,
+				initialSources: [],
+				provider,
+				ledger,
+				model: '@cf/zai-org/glm-4.7-flash',
+				executionDeadlineAt: performance.now() + 5_500,
+			},
+			async () => [source('lease-source', 'The public source describes the lease lifecycle.')],
+		);
+		const receipts = await db
+			.prepare("SELECT COUNT(*) AS count FROM bot_request_ledger WHERE request_key=? AND record_kind='inference'")
+			.bind(req.requestKey)
+			.first<{ count: number }>();
+		expect(result).toMatchObject({ status: 'insufficient', modelCalls: 1, toolCalls: 1 });
+		expect(result.citations).toHaveLength(1);
+		expect(calls).toBe(1);
+		expect(receipts?.count).toBe(1);
 	});
 
 	it('reserves each actual serialized context and the case output cap, and sends the frozen reasoning level', async () => {

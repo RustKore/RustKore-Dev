@@ -9,6 +9,8 @@ import {
 } from './hybrid';
 
 export const INFERENCE_TIMEOUT_MS = 20_000;
+/** Deferred Discord work must leave time for ledger settlement and editing the original response. */
+export const GROUNDED_INFERENCE_TIMEOUT_MS = 27_000;
 const MAX_ANSWER_CHARS = 1_600;
 
 export type WorkersAiBinding = {
@@ -29,9 +31,12 @@ export type WorkersAiTextInput = {
 	messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>;
 	max_output_tokens: number;
 	reasoning_effort: 'low' | 'medium' | 'high';
+	tools?: Array<{ name: string; description: string; parameters: Record<string, unknown> }>;
+	timeout_ms?: number;
 };
 
-export type WorkersAiTextOutput = { text: string; usage: ProviderAnswer['usage'] };
+export type WorkersAiNativeToolCall = { name: string; arguments: unknown };
+export type WorkersAiTextOutput = { text: string; usage: ProviderAnswer['usage']; toolCalls?: WorkersAiNativeToolCall[] };
 
 export class WorkersAiProviderError extends Error {
 	constructor(
@@ -87,28 +92,108 @@ export class WorkersAiProvider implements InferenceProvider {
 		if (!Object.hasOwn(BOT_MODEL_RATES, input.model)) throw new WorkersAiProviderError({ code: 'model_mismatch', kind: 'not_started' });
 		let raw: unknown;
 		try {
+			const generationParams =
+				input.model === '@cf/zai-org/glm-4.7-flash'
+					? {
+							max_completion_tokens: input.max_output_tokens,
+							chat_template_kwargs: { enable_thinking: false },
+						}
+					: { max_tokens: input.max_output_tokens };
 			raw = await this.binding.run(
 				input.model,
 				{
-					input: input.messages,
-					max_output_tokens: input.max_output_tokens,
-					reasoning: { effort: input.reasoning_effort },
+					messages: input.messages,
+					...generationParams,
+					...(input.model === '@cf/zai-org/glm-4.7-flash' ? {} : { reasoning_effort: input.reasoning_effort }),
+					...(input.tools ? { tools: input.tools, tool_choice: 'auto' } : {}),
 					stream: false,
 				},
-				{ signal: AbortSignal.timeout(this.timeoutMs) },
+				{ signal: AbortSignal.timeout(Math.min(this.timeoutMs, input.timeout_ms ?? this.timeoutMs)) },
 			);
 		} catch (error) {
 			throw new WorkersAiProviderError(classifyProviderError(error));
 		}
-		const decoded = decodeResponsesResult(raw);
+		const responsesResult = decodeResponsesResult(raw);
+		const decoded = responsesResult
+			? { content: responsesResult.content, usage: responsesResult.usage, toolCalls: [] }
+			: decodeNativeChatResult(raw);
 		if (!decoded) {
 			throw new WorkersAiProviderError(
 				{ code: 'invalid_provider_response', kind: 'uncertain' },
 				providerDiagnostic(raw, 'invalid_provider_response'),
 			);
 		}
-		return { text: decoded.content, usage: normalizeUsage(decoded.usage) };
+		return {
+			text: decoded.content,
+			usage: normalizeUsage(decoded.usage),
+			...(decoded.toolCalls.length ? { toolCalls: decoded.toolCalls } : {}),
+		};
 	}
+}
+
+type NativeChatResult = { content: string; usage: ResponseUsage; toolCalls: WorkersAiNativeToolCall[] };
+
+/** Workers AI's documented messages/tool_calls shape, distinct from GPT-OSS Responses output. */
+function decodeNativeChatResult(value: unknown): NativeChatResult | null {
+	if (!value || typeof value !== 'object') return null;
+	const root = value as {
+		choices?: unknown;
+		usage?: unknown;
+		response?: unknown;
+	};
+	const usage = readNativeChatUsage(root.usage);
+	if (!usage || !Array.isArray(root.choices) || root.choices.length !== 1) return null;
+	const choice = root.choices[0] as { message?: unknown; finish_reason?: unknown };
+	if (!choice || !choice.message || typeof choice.message !== 'object') return null;
+	const message = choice.message as { role?: unknown; content?: unknown; tool_calls?: unknown };
+	if (message.role !== 'assistant') return null;
+	let content = '';
+	if (typeof message.content === 'string') content = message.content;
+	else if (message.content !== null && message.content !== undefined) return null;
+	const toolCalls: WorkersAiNativeToolCall[] = [];
+	if (message.tool_calls !== undefined) {
+		if (!Array.isArray(message.tool_calls) || message.tool_calls.length > 4) return null;
+		for (const item of message.tool_calls) {
+			if (!item || typeof item !== 'object') return null;
+			const call = item as { name?: unknown; arguments?: unknown; function?: { name?: unknown; arguments?: unknown } };
+			const name = call.name ?? call.function?.name;
+			const args = call.arguments ?? call.function?.arguments;
+			if (typeof name !== 'string' || args === undefined) return null;
+			let parsed: unknown = args;
+			if (typeof args === 'string') {
+				try {
+					parsed = JSON.parse(args) as unknown;
+				} catch {
+					return null;
+				}
+			}
+			toolCalls.push({ name, arguments: parsed });
+		}
+	}
+	if (!content && !toolCalls.length) return null;
+	return { content, usage, toolCalls };
+}
+
+function readNativeChatUsage(value: unknown): ResponseUsage | null {
+	if (!value || typeof value !== 'object') return null;
+	const usage = value as {
+		prompt_tokens?: unknown;
+		completion_tokens?: unknown;
+		input_tokens?: unknown;
+		output_tokens?: unknown;
+		completion_tokens_details?: { reasoning_tokens?: unknown };
+	};
+	const input = usage.prompt_tokens ?? usage.input_tokens;
+	const output = usage.completion_tokens ?? usage.output_tokens;
+	if (!Number.isSafeInteger(input) || Number(input) < 0 || !Number.isSafeInteger(output) || Number(output) < 0) return null;
+	const reasoning = usage.completion_tokens_details?.reasoning_tokens;
+	if (reasoning !== undefined && (!Number.isSafeInteger(reasoning) || Number(reasoning) < 0 || Number(reasoning) > Number(output)))
+		return null;
+	return {
+		input_tokens: Number(input),
+		output_tokens: Number(output),
+		...(reasoning === undefined ? {} : { reasoning_tokens: Number(reasoning) }),
+	};
 }
 
 /** Constrained BOT-M6 selector. The response contains IDs and control flags only. */

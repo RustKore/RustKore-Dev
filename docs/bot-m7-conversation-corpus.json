@@ -168,7 +168,7 @@
 			"mode": "invalid_provider_selection",
 			"prompt": "Explain the Scheduler.",
 			"sources": ["c4:scheduler"],
-			"expected": "Unknown IDs, free factual text, invented citations, and missing mandatory evidence are rejected with no free-text fallback."
+			"expected": "Unknown evidence IDs are never linked or treated as verified; the reply marks the unsupported reference explicitly and includes only backend-resolved authorized sources."
 		},
 		{
 			"id": "source-conflict",
