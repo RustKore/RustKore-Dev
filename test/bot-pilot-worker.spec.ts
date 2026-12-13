@@ -2,6 +2,7 @@ import { applyD1Migrations, env } from 'cloudflare:test';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import worker from '../scripts/bot-pilot-worker.js';
 import m7Corpus from '../docs/bot-m7-conversation-corpus.json';
+import m7FinalCases from '../docs/bot-m7-final-selector-cases.json';
 import { readPublicArchitectureModel } from '../src/architecture.js';
 import { retrieveKnowledgeWithArchitecture } from '../src/bot/knowledge.js';
 
@@ -89,6 +90,21 @@ describe('BOT-M5.1 isolated pilot harness, without provider calls', () => {
 });
 
 describe('BOT-M7 pilot calls the production hybrid Gateway flow', () => {
+	it('reports final-pilot receipts by the final run namespace without inference', async () => {
+		const response = await worker.fetch(new Request('http://127.0.0.1:8788/m7-final-status'), {
+			AI: unreachableAi,
+			rustkore_db: db,
+			BOT_PILOT_ENABLED: 'true',
+			BOT_PILOT_M7_FINAL_ENABLED: 'true',
+			BOT_LEDGER_HMAC_SECRET: 'synthetic-bot-m7-ledger-key-material-at-least-32-characters',
+		} as never);
+		const value = await response.json<any>();
+		expect(response.status).toBe(200);
+		expect(value.caseReceipts.map((item: any) => item.caseId)).toEqual(m7FinalCases.cases.map((item) => item.id));
+		expect(value.caseReceipts.every((item: any) => item.status === null)).toBe(true);
+		expect(unreachableAi.run).not.toHaveBeenCalled();
+	});
+
 	it('runs the frozen 23-case corpus against local D1 and a simulated native binding', async () => {
 		let providerCalls = 0;
 		const simulatedAi = {

@@ -541,7 +541,8 @@ async function handleM7Case(
 			providerUsage.outputTokens * BOT_MODEL_RATES[BOT_BUDGET.modelId].output
 		: NaN;
 	const actualNeurons = Number.isSafeInteger(weightedTokens) ? Math.ceil(weightedTokens / 1_000_000) : null;
-	const messageId = String(998_100_000_000_000_000n + BigInt(index * 4 + 3));
+	const messageNamespace = config.messageNamespace ?? 998_100_000_000_000_000n;
+	const messageId = String(messageNamespace + BigInt(index * 4 + 3));
 	const requestKey = await deriveLedgerKey(env.BOT_LEDGER_HMAC_SECRET!, 'request', messageId);
 	const ledgerInference = await env.rustkore_db
 		.prepare('SELECT status,actual_neurons AS actualNeurons FROM bot_request_ledger WHERE request_key=? AND attempt_no=1')
@@ -958,6 +959,18 @@ export default {
 				)
 				.bind(keys.at(-1)!)
 				.first<{ calls: number; neurons: number }>();
+			const caseMessageIds = m7FinalCases.cases.map((_, index) => String(998_200_000_000_000_000n + BigInt(index * 4 + 3)));
+			const caseRequestKeys = await Promise.all(
+				caseMessageIds.map((messageId) => deriveLedgerKey(env.BOT_LEDGER_HMAC_SECRET!, 'request', messageId)),
+			);
+			const caseRows = await env.rustkore_db
+				.prepare(
+					`SELECT request_key AS requestKey,status,estimated_neurons AS estimatedNeurons,actual_neurons AS actualNeurons
+					FROM bot_request_ledger WHERE record_kind='inference' AND attempt_no=1 AND request_key IN (?,?,?,?,?,?)`,
+				)
+				.bind(...caseRequestKeys)
+				.all<{ requestKey: string; status: string; estimatedNeurons: number; actualNeurons: number | null }>();
+			const caseReceiptByKey = new Map((caseRows.results ?? []).map((row) => [row.requestKey, row]));
 			const daily = await new BotBudgetLedger(env.rustkore_db as D1DatabaseLike).snapshot(new Date().toISOString().slice(0, 10));
 			return json({
 				runId: BOT_M7_FINAL_RUN_ID,
@@ -967,6 +980,15 @@ export default {
 				cumulativeReservedOrUsedNeurons: Number(usage?.neurons ?? 0),
 				providerLimited: Number(usage?.providerLimited ?? 0) > 0,
 				uncertainOrActive: Number(usage?.uncertainOrActive ?? 0),
+				caseReceipts: m7FinalCases.cases.map((item, index) => {
+					const row = caseReceiptByKey.get(caseRequestKeys[index]);
+					return {
+						caseId: item.id,
+						status: row?.status ?? null,
+						estimatedNeurons: row?.estimatedNeurons ?? null,
+						actualNeurons: row?.actualNeurons ?? null,
+					};
+				}),
 				maxCalls: BOT_M7_FINAL_MAX_CALLS,
 				maxNeurons: BOT_M7_FINAL_MAX_NEURONS,
 				dailyLedger: daily,

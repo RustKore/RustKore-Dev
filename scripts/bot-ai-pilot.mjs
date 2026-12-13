@@ -499,6 +499,34 @@ try {
 				)
 					throw new Error(`Preserved BOT-M7 prefix differs at case ${index + 1}; do not retry or alter the snapshot.`);
 			}
+			if (isM7Final) {
+				if (!Array.isArray(status.caseReceipts))
+					throw new Error('Final pilot ledger does not expose per-case receipts; stop without retry.');
+				resumeRecords = resumeRecords.map((record) => {
+					if (record.result.providerCalls !== 1) return record;
+					const receipt = status.caseReceipts.find((item) => item.caseId === record.caseId);
+					if (!receipt) throw new Error(`Missing authoritative ledger receipt for ${record.caseId}; stop without retry.`);
+					if (
+						(receipt.status === 'settled' || receipt.status === 'settled_over_budget') &&
+						Number.isSafeInteger(receipt.actualNeurons) &&
+						receipt.actualNeurons === record.result.actualNeurons
+					)
+						return {
+							...record,
+							result: {
+								...record.result,
+								budgetSettlement: receipt.status === 'settled' ? 'settled' : 'over_budget',
+								ledgerActualNeurons: receipt.actualNeurons,
+							},
+						};
+					if ((receipt.status === 'uncertain' || receipt.status === 'reserved') && receipt.actualNeurons === null)
+						return {
+							...record,
+							result: { ...record.result, budgetSettlement: 'uncertain', ledgerActualNeurons: null },
+						};
+					throw new Error(`Ledger receipt for ${record.caseId} conflicts with its preserved result; stop without retry.`);
+				});
+			}
 		} else if (
 			status.calls !== 0 ||
 			status.reservedOrUsedNeurons !== 0 ||
