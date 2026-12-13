@@ -1,8 +1,8 @@
 # BOT-M7 — avaliação do seletor híbrido
 
-Data: 2026-12-13 UTC  
-Branch: `codex/bot-m1-foundation`  
-Base integrada: `87d558c`; preparação congelada: `6d4cbf8`; executor M7: `4d60dbe`  
+- Data: 2026-12-13 UTC
+- Branch: `codex/bot-m1-foundation`
+- Base integrada: `87d558c`; preparação congelada: `6d4cbf8`; executor M7: `4d60dbe`
 Resultado integral por caso: `.bot-pilot/results---m7-evaluation-2026-12-13T01-39-55.344Z-23.json` (arquivo local ignorado, modo 0600). O prefixo anterior continua preservado em `.bot-pilot/results---m7-evaluation-2026-12-13T01-28-09.484Z-4.json`.
 
 ## Condições financeiras e execução
