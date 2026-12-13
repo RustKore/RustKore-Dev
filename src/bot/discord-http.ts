@@ -9,7 +9,7 @@ import {
 	buildSelectionEnvelope,
 	composeSelectedEvidence,
 	evidenceInSelectionEnvelope,
-	validateEvidenceSelection,
+	type EvidenceSelection,
 	type SelectableEvidence,
 } from './hybrid';
 import { WorkersAiSelector, WorkersAiProviderError } from './workers-ai';
@@ -22,6 +22,27 @@ const DIRECT_CHANNELS = new Set(['1578496951165526028', '1578604376610709534']);
 const TIMESTAMP_WINDOW_SECONDS = 300;
 const MAX_REPLY_CHARS = 1_900;
 const limiter = new RequestRateLimiter({ perActor: 6, perConversation: 60, windowMs: 60_000, maxKeys: 10_000 });
+
+export function validateAiSelection(
+	selection: unknown,
+	evidence: SelectableEvidence[],
+	usage: { inputTokens: number; outputTokens: number },
+): selection is EvidenceSelection {
+	if (!selection || typeof selection !== 'object' || Array.isArray(selection)) return false;
+	const value = selection as { status?: unknown; evidenceIds?: unknown };
+	if (Object.keys(selection).length !== 2 || Object.keys(selection).some((key) => key !== 'status' && key !== 'evidenceIds')) return false;
+	if (!['select', 'insufficient', 'clarify', 'social'].includes(String(value.status)) || !Array.isArray(value.evidenceIds)) return false;
+	const ids = value.evidenceIds;
+	if (ids.length > 5 || ids.some((id) => typeof id !== 'string') || new Set(ids).size !== ids.length) return false;
+	const byId = new Map(evidence.map((item) => [item.id, item]));
+	if (ids.some((id) => !byId.has(id))) return false;
+	const selected = new Set(ids as string[]);
+	for (const id of selected) {
+		for (const required of byId.get(id)?.requiredEvidenceIds ?? []) if (!selected.has(required)) return false;
+	}
+	if (value.status === 'select' ? ids.length === 0 : ids.length !== 0) return false;
+	return usageNeurons(usage) !== null;
+}
 
 type Env = {
 	rustkore_db: D1DatabaseLike;
@@ -212,14 +233,6 @@ function relatedSourcesReply(payload: any, evidence: KnowledgeEvidence[]) {
 	return `${text}\n\n${links.map((item) => `[${item.label}](${item.url})`).join(' · ')}`.slice(0, MAX_REPLY_CHARS);
 }
 
-export function validateAiSelection(
-	selection: unknown,
-	evidence: SelectableEvidence[],
-	usage: { inputTokens: number; outputTokens: number },
-) {
-	return validateEvidenceSelection(selection, evidence) !== null && usageNeurons(usage) !== null;
-}
-
 type InteractionExecutionContext = { waitUntil(promise: Promise<unknown>): void };
 const webhookBase = (applicationId: string, token: string) =>
 	`https://discord.com/api/v10/webhooks/${encodeURIComponent(applicationId)}/${encodeURIComponent(token)}/messages/@original`;
@@ -258,15 +271,14 @@ async function finishDeferredInference(input: {
 	try {
 		const answer = await provider.select(envelope, evidence);
 		const inferenceMs = performance.now() - inferenceStartedAt;
-		const actualNeurons = usageNeurons(answer.usage);
-		const settlement = await ledger.settle(requestKey, attempt, answer.usage);
-		const composed = composeSelectedEvidence(answer.selection, evidence, payload.locale ?? payload.guild_locale ?? 'en');
-		if (settlement !== 'settled' || !validateAiSelection(answer.selection, evidence, answer.usage)) {
-			await ledger.markUncertain(requestKey, attempt, 'usage_unavailable').catch(() => {});
+		if (answer.validation === 'rejected') {
+			const settlement = answer.usage ? await ledger.settle(requestKey, attempt, answer.usage) : 'uncertain';
+			if (!answer.usage || (settlement !== 'settled' && settlement !== 'over_budget'))
+				await ledger.markUncertain(requestKey, attempt, 'usage_unavailable').catch(() => {});
 			responseEditAttempted = true;
 			await editOriginalResponse(payload, knowledgeReply(payload, 'none'));
 			await ledger.finishRequest(requestKey, 'failed').catch(() => {});
-			if (settlement === 'settled' && actualNeurons !== null) {
+			if (answer.usage && (settlement === 'settled' || settlement === 'over_budget')) {
 				recordBotOperationalMetric({
 					event: 'inference_failed',
 					reason: 'invalid_response',
@@ -284,6 +296,21 @@ async function finishDeferredInference(input: {
 			}
 			return;
 		}
+		const actualNeurons = usageNeurons(answer.usage);
+		const settlement = await ledger.settle(requestKey, attempt, answer.usage);
+		if (settlement !== 'settled' || actualNeurons === null) {
+			await ledger.markUncertain(requestKey, attempt, 'usage_unavailable').catch(() => {});
+			await ledger.finishRequest(requestKey, 'failed').catch(() => {});
+			await editOriginalResponse(payload, knowledgeReply(payload, 'none'));
+			recordBotOperationalMetric({
+				event: 'inference_uncertain',
+				inferenceMs,
+				reservedNeurons: estimateNeurons,
+				totalMs: performance.now() - startedAt,
+			});
+			return;
+		}
+		const composed = composeSelectedEvidence(answer.selection, evidence, payload.locale ?? payload.guild_locale ?? 'en');
 		responseEditAttempted = true;
 		const delivered = await editOriginalResponse(payload, composed.text);
 		await ledger.finishRequest(requestKey, delivered ? 'completed' : 'failed').catch(() => {});

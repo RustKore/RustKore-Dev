@@ -2,6 +2,7 @@ import { applyD1Migrations, env } from 'cloudflare:test';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import botLedgerMigration from '../migrations/0041_bot_request_ledger.sql?raw';
 import botActorIndexMigration from '../migrations/0042_bot_request_actor_day_index.sql?raw';
+import botCompletedUsageMigration from '../migrations/0043_bot_ledger_completed_usage_unknown.sql?raw';
 import { BotBudgetLedger } from '../src/bot/budget';
 import { BOT_ADMISSION, BOT_BUDGET, maximumInferenceNeurons, readBotAdmissionLimits, readBotKillSwitches } from '../src/bot/config';
 import { normalizeRequest } from '../src/bot/contracts';
@@ -40,6 +41,7 @@ beforeAll(async () => {
 	await applyD1Migrations(db, [
 		{ name: '0041_bot_request_ledger.sql', queries: migrationQueries(botLedgerMigration) },
 		{ name: '0042_bot_request_actor_day_index.sql', queries: migrationQueries(botActorIndexMigration) },
+		{ name: '0043_bot_ledger_completed_usage_unknown.sql', queries: migrationQueries(botCompletedUsageMigration) },
 	]);
 });
 
@@ -520,6 +522,26 @@ describe('BOT-M1 atomic D1 budget ledger', () => {
 		expect(await ledger.reserveInference(another, anotherActor, 1)).toMatchObject({ status: 'reserved' });
 	});
 
+	it('keeps completed unknown usage reserved financially but releases the per-user active inference guard', async () => {
+		const ledger = new BotBudgetLedger(db, () => new Date('2099-05-14T12:00:00Z'));
+		const actor = key(900_011);
+		const completed = nextRequest();
+		const next = nextRequest();
+		await ledger.beginRequest(completed, actor);
+		await ledger.beginRequest(next, actor);
+		expect(await ledger.reserveInference(completed, actor, 1)).toMatchObject({ status: 'reserved' });
+		// The provider's completed status is known, but usage metrics are absent.
+		expect(await ledger.markUncertain(completed, 1, 'usage_unavailable')).toBe(true);
+		await ledger.finishRequest(completed, 'failed');
+		expect(await ledger.reserveInference(next, actor, 1)).toMatchObject({ status: 'reserved' });
+		const unresolved = await db
+			.prepare("SELECT status,error_code FROM bot_request_ledger WHERE request_key=? AND record_kind='inference'")
+			.bind(completed)
+			.first<{ status: string; error_code: string }>();
+		expect(unresolved).toEqual({ status: 'uncertain', error_code: 'usage_unavailable' });
+		expect(await ledger.snapshot('2099-05-14')).toMatchObject({ reservedNeurons: 190, usedNeurons: 0 });
+	});
+
 	it('serializes same-user reservations, conserves uncertain estimates, and applies the 3036 circuit breaker', async () => {
 		const ledger = new BotBudgetLedger(db, () => new Date('2026-12-11T12:00:00Z'));
 		const secondInstance = new BotBudgetLedger(db, () => new Date('2026-12-11T12:00:00Z'));
@@ -575,7 +597,7 @@ describe('BOT-M1 atomic D1 budget ledger', () => {
 		expect(results.filter((value) => value.status === 'budget_exhausted')).toHaveLength(2);
 		expect(await ledger.snapshot('2026-12-13')).toMatchObject({ reservedNeurons: 7_980, availableNeurons: 20 });
 		const uncertainRequest = inputs.find((_, index) => results[index].status === 'reserved')!;
-		expect(await ledger.settle(uncertainRequest.request, 1, { inputTokens: 4_001, outputTokens: 1 })).toBe('uncertain');
-		expect(await ledger.snapshot('2026-12-13')).toMatchObject({ reservedNeurons: 7_980 });
+		expect(await ledger.settle(uncertainRequest.request, 1, { inputTokens: 4_001, outputTokens: 1 })).toBe('over_budget');
+		expect(await ledger.snapshot('2026-12-13')).toMatchObject({ reservedNeurons: 7_885, usedNeurons: 73 });
 	});
 });

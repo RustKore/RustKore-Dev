@@ -323,7 +323,10 @@ function addM7Result(totals, result, gatewayRoundTripMs) {
 		totals.inferenceLatencyMs += Number(result.inferenceMs ?? 0);
 		if (result.selectionWasValid !== true || result.response?.status !== 'answer') totals.providerFailures++;
 		if (result.selectionWasValid === false) totals.validationRejected++;
-		if (result.actualNeurons === null || result.selectionWasValid !== true) totals.uncertainReservations++;
+		const usageUncertain = result.budgetSettlement
+			? result.budgetSettlement === 'uncertain'
+			: result.actualNeurons === null || result.selectionWasValid !== true;
+		if (usageUncertain) totals.uncertainReservations++;
 	} else if (result.providerCalls === 0) {
 		totals.inferenceAvoided++;
 	}
@@ -439,7 +442,9 @@ try {
 		for (const record of resumeRecords) addM7Result(priorTotals, record.result, Number(record.gatewayRoundTripMs ?? 0));
 		const expectedLedgerNeurons = resumeRecords.reduce((sum, record) => {
 			if (record.result.providerCalls !== 1) return sum;
-			const unsettled = record.result.actualNeurons === null || record.result.selectionWasValid !== true;
+			const unsettled = record.result.budgetSettlement
+				? record.result.budgetSettlement === 'uncertain'
+				: record.result.actualNeurons === null || record.result.selectionWasValid !== true;
 			return sum + Number(unsettled ? (record.result.estimatedNeurons ?? 95) : record.result.actualNeurons);
 		}, 0);
 		const remainingCalls = Math.max(0, BOT_M7_MAX_CALLS - priorTotals.inferenceCalls);
@@ -516,7 +521,9 @@ try {
 				result.selectionWasValid === false &&
 				result.selectionAccepted === null &&
 				Number.isSafeInteger(result.actualNeurons) &&
-				result.response?.status === 'unavailable' &&
+				result.budgetSettlement === 'settled' &&
+				result.actualNeurons <= 95 &&
+				result.response?.status === 'rejected' &&
 				!postflight.providerLimited;
 			if (
 				(!response.ok && !safeRejectedSelection) ||

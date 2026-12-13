@@ -2,6 +2,8 @@ import { applyD1Migrations, env } from 'cloudflare:test';
 import { beforeAll, describe, expect, it } from 'vitest';
 import worker from '../src/index';
 import { BOT_GATEWAY_MESSAGE_PATH, hasUnresolvedContextReference } from '../src/bot/gateway';
+import { deriveLedgerKey } from '../src/bot/contracts';
+import corpus from '../docs/bot-m7-conversation-corpus.json';
 
 const sourceFiles = Object.entries(import.meta.glob<string>('../migrations/*.sql', { eager: true, query: '?raw', import: 'default' }));
 const db = (env as { rustkore_db: D1Database }).rustkore_db;
@@ -225,13 +227,7 @@ describe('BOT-M6.2 signed Gateway message bridge', () => {
 							content: [
 								{
 									type: 'output_text',
-									text: JSON.stringify({
-										intent: 'answer',
-										evidenceIds: [supplied.candidates[0].id],
-										presentation: 'direct',
-										needsClarification: false,
-										knowledgeInsufficient: false,
-									}),
+									text: JSON.stringify({ status: 'select', indices: [supplied.candidates[0].index] }),
 								},
 							],
 						},
@@ -251,7 +247,7 @@ describe('BOT-M6.2 signed Gateway message bridge', () => {
 		expect(result.content).not.toContain('text:');
 	});
 
-	it('rejects legacy free-form generation without falling back when selection is invalid', async () => {
+	it('rejects free-form generation without falling back and settles completed usage', async () => {
 		const response = await worker.fetch(
 			await signedRequest(event({ content: 'Explain the RustKore-DEV heartbeat lease.' })),
 			runtime({
@@ -273,7 +269,135 @@ describe('BOT-M6.2 signed Gateway message bridge', () => {
 			}) as never,
 			{ waitUntil() {} } as ExecutionContext,
 		);
-		expect(response.status).toBe(503);
-		expect(await response.json()).toMatchObject({ status: 'unavailable' });
+		expect(response.status).toBe(502);
+		expect(await response.json()).toMatchObject({ status: 'rejected' });
+	});
+
+	it('settles each preserved rejected selection when the provider completion and token metrics are reliable', async () => {
+		const rawOutputs = [
+			'{"intent":"answer","evidenceIds":[],"presentation":"Não há evidências comprovadas de implementação atual do caminho em RustKore.","needsClarification":false,"knowledgeInsufficient":true}',
+			'{"intent":"answer","evidenceIds":["c4:navigation","rustkore:docs/feature-roadmap.json:navigation.arrival-confirmation"],"presentation":"When a character’s requested movement is considered complete, the system reports that the character’s current position matches the requested destination (or falls within a specified tolerance). The arrival does not occur immediately upon issuing a movement command; instead it is confirmed only after the server provides evidence that the character has reached the target. Until that evidence is received, the movement remains in progress.","needsClarification":false,"knowledgeInsufficient":false}',
+			'{"intent":"Answering user question about character movement timing","evidenceIds":[],"presentation":"needs clarification","needsClarification":true,"knowledgeInsufficient":true}',
+		];
+		for (const [index, text] of rawOutputs.entries()) {
+			const body = event({
+				authorId: '1578814293993066701',
+				content: [
+					'How should pathfinding work?',
+					'When does character movement become confirmed?',
+					'Does a submitted movement step update position immediately?',
+				][index],
+			});
+			const response = await worker.fetch(
+				await signedRequest(body),
+				runtime({
+					BOT_AI_ENABLED: 'true',
+					AI: {
+						run: async () => ({
+							status: 'completed',
+							output: [{ type: 'message', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text }] }],
+							usage: { input_tokens: [447, 668, 654][index], output_tokens: [70, 218, 90][index] },
+						}),
+					},
+				}) as never,
+				{ waitUntil() {} } as ExecutionContext,
+			);
+			expect(response.status).toBe(502);
+			const requestKey = await deriveLedgerKey(ledgerSecret, 'request', body.messageId);
+			const entries = await db
+				.prepare('SELECT record_kind,status,actual_neurons FROM bot_request_ledger WHERE request_key=? ORDER BY attempt_no')
+				.bind(requestKey)
+				.all<{ record_kind: string; status: string; actual_neurons: number | null }>();
+			expect(entries.results).toHaveLength(2);
+			expect(entries.results[0]).toMatchObject({ record_kind: 'request', status: 'failed' });
+			expect(entries.results[1]).toMatchObject({ record_kind: 'inference', status: 'settled' });
+			expect(entries.results[1].actual_neurons).toBeGreaterThan(0);
+		}
+	});
+
+	it('releases the active-user inference guard when completion is known but usage is absent', async () => {
+		const body = event({ content: 'What is the rk1 correlation marker format?' });
+		const provider = { run: async () => ({ status: 'completed', output: [] }) };
+		const first = await worker.fetch(
+			await signedRequest(body),
+			runtime({ BOT_AI_ENABLED: 'true', AI: provider }) as never,
+			{ waitUntil() {} } as ExecutionContext,
+		);
+		expect(first.status).toBe(502);
+		const second = await worker.fetch(
+			await signedRequest(event({ authorId: body.authorId, content: 'What is the rk1 correlation marker format?' })),
+			runtime({ BOT_AI_ENABLED: 'true', AI: provider }) as never,
+			{ waitUntil() {} } as ExecutionContext,
+		);
+		expect(second.status).toBe(502);
+	});
+
+	it('runs all 23 BOT-M7 corpus cases through the signed Gateway with a simulated selector', async () => {
+		let providerCalls = 0;
+		const binding = {
+			async run(_model: string, input: any) {
+				providerCalls++;
+				const request = JSON.parse(input.input[1].content);
+				const invalidCase = request.untrustedQuestion.includes('Explain the Scheduler.');
+				const choice = invalidCase
+					? { status: 'select', indices: [99] }
+					: { status: 'select', indices: request.candidates.length ? [0] : [] };
+				return {
+					status: 'completed',
+					output: [
+						{
+							type: 'message',
+							role: 'assistant',
+							status: 'completed',
+							content: [{ type: 'output_text', text: JSON.stringify(choice) }],
+						},
+					],
+					usage: { input_tokens: 120, output_tokens: 8 },
+				};
+			},
+		};
+		const cases = corpus.cases as Array<{
+			id: string;
+			mode: string;
+			prompt: string;
+			locale: string;
+			context?: Array<{ speaker: 'participant' | 'assistant'; content: string }>;
+		}>;
+		const summaries: Array<{ id: string; status: string; providerCalls: number }> = [];
+		for (const [index, item] of cases.entries()) {
+			const context = (item.context ?? []).map((message, contextIndex) => ({
+				messageId: String(880_100_000_000_000_000n + BigInt(index * 4 + contextIndex)),
+				speaker: message.speaker,
+				content: message.content,
+				guildId,
+				channelId,
+			}));
+			const body = event({
+				content: item.prompt,
+				locale: item.locale,
+				...(context.length ? { context, replyToMessageId: context.at(-1)!.messageId } : {}),
+			});
+			const before = providerCalls;
+			const response = await worker.fetch(
+				await signedRequest(body),
+				runtime({ BOT_AI_ENABLED: 'true', AI: binding }) as never,
+				{ waitUntil() {} } as ExecutionContext,
+			);
+			const result = await response.json<any>();
+			expect(response.status, item.id).toBe(item.mode === 'invalid_provider_selection' ? 502 : 200);
+			expect(JSON.stringify(result)).not.toContain('example.invalid/secret');
+			const calls = providerCalls - before;
+			if (
+				['deterministic', 'protected', 'clarify', 'social', 'out_of_scope', 'cross_participant_isolation', 'insufficient'].includes(
+					item.mode,
+				)
+			)
+				expect(calls, item.id).toBe(0);
+			summaries.push({ id: item.id, status: String(result.status), providerCalls: calls });
+		}
+		expect(cases).toHaveLength(23);
+		expect(summaries).toHaveLength(23);
+		expect(summaries.find((item) => item.id === 'invalid-selection')).toMatchObject({ status: 'rejected', providerCalls: 1 });
+		expect(providerCalls).toBeGreaterThan(0);
 	});
 });

@@ -110,6 +110,33 @@ const runtime = (overrides: Record<string, unknown> = {}) => ({
 afterEach(() => vi.useRealTimers());
 
 describe('BOT-M3 signed Discord HTTP interactions', () => {
+	it('keeps deterministic and source-only HTTP answers available with AI and Gateway off', async () => {
+		const neverRun = {
+			run: async () => {
+				throw new Error('AI disabled in deterministic mode');
+			},
+		};
+		const deterministic = await handleDiscordInteraction(
+			await signedRequest(
+				payload({ data: { type: 1, name: 'ask', options: [{ name: 'question', value: 'Qual é a finalidade do RustKore?' }] } }),
+			),
+			runtime({ BOT_ENABLED: 'true', BOT_AI_ENABLED: 'false', BOT_GATEWAY_ENABLED: 'false', AI: neverRun }) as never,
+		);
+		const fact = await deterministic.json<any>();
+		expect(fact.type).toBe(4);
+		expect(fact.data.content).toContain('reimplementar o OpenKore em Rust');
+		const technical = await handleDiscordInteraction(
+			await signedRequest(
+				payload({ data: { type: 1, name: 'ask', options: [{ name: 'question', value: 'How should pathfinding work in RustKore?' }] } }),
+			),
+			runtime({ BOT_ENABLED: 'true', BOT_AI_ENABLED: 'false', BOT_GATEWAY_ENABLED: 'false', AI: neverRun }) as never,
+		);
+		const sourceOnly = await technical.json<any>();
+		expect(sourceOnly.type).toBe(4);
+		expect(sourceOnly.data.content).toMatch(/source|evidence|fonte|evidência/i);
+		expect(sourceOnly.data.allowed_mentions.parse).toEqual([]);
+	});
+
 	it('accepts only evidence IDs supplied by the backend and rejects free factual text', () => {
 		const evidence = [
 			{
@@ -133,11 +160,8 @@ describe('BOT-M3 signed Discord HTTP interactions', () => {
 			},
 		];
 		const selection = {
-			intent: 'status',
+			status: 'select',
 			evidenceIds: ['source-1'],
-			presentation: 'direct',
-			needsClarification: false,
-			knowledgeInsufficient: false,
 		};
 		expect(validateAiSelection(selection, evidence, { inputTokens: 30, outputTokens: 8 })).toBe(true);
 		expect(validateAiSelection({ ...selection, evidenceIds: ['invented-source'] }, evidence, { inputTokens: 30, outputTokens: 8 })).toBe(
@@ -220,13 +244,7 @@ describe('BOT-M3 signed Discord HTTP interactions', () => {
 							content: [
 								{
 									type: 'output_text',
-									text: JSON.stringify({
-										intent: 'status',
-										evidenceIds: [supplied.candidates[0].id],
-										presentation: 'direct',
-										needsClarification: false,
-										knowledgeInsufficient: false,
-									}),
+									text: JSON.stringify({ status: 'select', indices: [supplied.candidates[0].index] }),
 								},
 							],
 						},

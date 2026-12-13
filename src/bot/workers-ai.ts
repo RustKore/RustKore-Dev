@@ -84,7 +84,10 @@ export class WorkersAiSelector {
 	async select(
 		input: SelectionEnvelope,
 		evidence: SelectableEvidence[],
-	): Promise<{ selection: EvidenceSelection; usage: ProviderAnswer['usage'] }> {
+	): Promise<
+		| { execution: 'completed'; validation: 'accepted'; selection: EvidenceSelection; usage: ProviderAnswer['usage'] }
+		| { execution: 'completed'; validation: 'rejected'; reason: string; usage?: ProviderAnswer['usage'] }
+	> {
 		if (!Object.hasOwn(BOT_MODEL_RATES, input.model)) throw new WorkersAiProviderError({ code: 'model_mismatch', kind: 'not_started' });
 		let raw: unknown;
 		try {
@@ -96,31 +99,31 @@ export class WorkersAiSelector {
 		} catch (error) {
 			throw new WorkersAiProviderError(classifyProviderError(error));
 		}
-		const decoded = decodeResponsesResult(raw);
-		if (!decoded)
+		if (!raw || typeof raw !== 'object' || (raw as { status?: unknown }).status !== 'completed')
 			throw new WorkersAiProviderError(
 				{ code: 'invalid_provider_response', kind: 'uncertain' },
 				providerDiagnostic(raw, 'invalid_provider_response'),
 			);
+		const usage = readResponseUsage((raw as { usage?: unknown }).usage);
+		const content = decodeResponsesContent(raw);
+		if (!usage) return { execution: 'completed', validation: 'rejected', reason: 'usage_unavailable' };
+		if (usage.input_tokens > BOT_BUDGET.maxInputTokens || usage.output_tokens > BOT_BUDGET.maxOutputTokens)
+			return { execution: 'completed', validation: 'rejected', reason: 'usage_outside_contract', usage: normalizeUsage(usage) };
 		let parsed: unknown;
 		try {
-			parsed = JSON.parse(decoded.content);
+			if (content === null)
+				return { execution: 'completed', validation: 'rejected', reason: 'invalid_selection_output', usage: normalizeUsage(usage) };
+			parsed = JSON.parse(content);
 		} catch {
-			throw new WorkersAiProviderError(
-				{ code: 'invalid_selection_json', kind: 'uncertain' },
-				providerDiagnostic(raw, 'invalid_selection_json'),
-			);
+			return { execution: 'completed', validation: 'rejected', reason: 'invalid_selection_json', usage: normalizeUsage(usage) };
 		}
 		const selection = validateEvidenceSelection(parsed, evidenceInSelectionEnvelope(input, evidence));
-		if (!selection)
-			throw new WorkersAiProviderError({ code: 'invalid_selection', kind: 'uncertain' }, providerDiagnostic(raw, 'invalid_selection'));
+		if (!selection) return { execution: 'completed', validation: 'rejected', reason: 'invalid_selection', usage: normalizeUsage(usage) };
 		return {
+			execution: 'completed',
+			validation: 'accepted',
 			selection,
-			usage: {
-				inputTokens: decoded.usage.input_tokens,
-				outputTokens: decoded.usage.output_tokens,
-				...(decoded.usage.reasoning_tokens === undefined ? {} : { reasoningTokens: decoded.usage.reasoning_tokens }),
-			},
+			usage: normalizeUsage(usage),
 		};
 	}
 }
@@ -146,9 +149,23 @@ type DecodedResponsesResult = { content: string; usage: ResponseUsage };
 function decodeResponsesResult(value: unknown): DecodedResponsesResult | null {
 	if (!value || typeof value !== 'object') return null;
 	const root = value as { status?: unknown; output?: unknown; usage?: unknown };
-	if (root.status !== 'completed' || !Array.isArray(root.output) || !root.usage || typeof root.usage !== 'object') return null;
-	const usage = root.usage as { input_tokens?: unknown; output_tokens?: unknown; output_tokens_details?: unknown };
-	if (!Number.isSafeInteger(usage.input_tokens) || !Number.isSafeInteger(usage.output_tokens)) return null;
+	if (root.status !== 'completed') return null;
+	const usage = readResponseUsage(root.usage);
+	if (!usage) return null;
+	const content = decodeResponsesContent(value);
+	return content === null ? null : { content, usage };
+}
+
+function readResponseUsage(value: unknown): ResponseUsage | null {
+	if (!value || typeof value !== 'object') return null;
+	const usage = value as { input_tokens?: unknown; output_tokens?: unknown; output_tokens_details?: unknown };
+	if (
+		!Number.isSafeInteger(usage.input_tokens) ||
+		Number(usage.input_tokens) < 0 ||
+		!Number.isSafeInteger(usage.output_tokens) ||
+		Number(usage.output_tokens) < 0
+	)
+		return null;
 	let reasoningTokens: number | undefined;
 	if (usage.output_tokens_details !== undefined) {
 		if (!usage.output_tokens_details || typeof usage.output_tokens_details !== 'object') return null;
@@ -158,6 +175,25 @@ function decodeResponsesResult(value: unknown): DecodedResponsesResult | null {
 			reasoningTokens = Number(count);
 		}
 	}
+	return {
+		input_tokens: Number(usage.input_tokens),
+		output_tokens: Number(usage.output_tokens),
+		...(reasoningTokens === undefined ? {} : { reasoning_tokens: reasoningTokens }),
+	};
+}
+
+function normalizeUsage(usage: ResponseUsage): ProviderAnswer['usage'] {
+	return {
+		inputTokens: usage.input_tokens,
+		outputTokens: usage.output_tokens,
+		...(usage.reasoning_tokens === undefined ? {} : { reasoningTokens: usage.reasoning_tokens }),
+	};
+}
+
+function decodeResponsesContent(value: unknown): string | null {
+	if (!value || typeof value !== 'object') return null;
+	const root = value as { output?: unknown };
+	if (!Array.isArray(root.output)) return null;
 	const messages = root.output.filter((item) => !!item && typeof item === 'object' && (item as { type?: unknown }).type === 'message');
 	if (
 		messages.length !== 1 ||
@@ -180,14 +216,7 @@ function decodeResponsesResult(value: unknown): DecodedResponsesResult | null {
 			return null;
 		textParts.push((part as { text: string }).text);
 	}
-	return {
-		content: textParts.join(''),
-		usage: {
-			input_tokens: usage.input_tokens as number,
-			output_tokens: usage.output_tokens as number,
-			...(reasoningTokens === undefined ? {} : { reasoning_tokens: reasoningTokens }),
-		},
-	};
+	return textParts.join('');
 }
 
 export function parseStructuredAnswer(content: string, usage: ResponseUsage): ProviderAnswer | null {

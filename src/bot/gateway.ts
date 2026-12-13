@@ -324,6 +324,17 @@ export async function handleGatewayBotMessage(
 		}
 		try {
 			const result = await new WorkersAiSelector(env.AI).select(envelope, admittedEvidence);
+			if (result.validation === 'rejected') {
+				if (result.usage) {
+					const settled = await ledger.settle(normalized.value.requestKey, 1, result.usage);
+					if (settled !== 'settled' && settled !== 'over_budget')
+						await ledger.markUncertain(normalized.value.requestKey, 1, 'usage_unavailable').catch(() => {});
+				} else {
+					await ledger.markUncertain(normalized.value.requestKey, 1, 'usage_unavailable').catch(() => {});
+				}
+				await ledger.finishRequest(normalized.value.requestKey, 'failed').catch(() => {});
+				return json({ status: 'rejected' }, 502);
+			}
 			const settled = await ledger.settle(normalized.value.requestKey, 1, result.usage);
 			if (settled !== 'settled' || usageNeurons(result.usage) === null) {
 				await ledger.markUncertain(normalized.value.requestKey, 1, 'usage_unavailable').catch(() => {});

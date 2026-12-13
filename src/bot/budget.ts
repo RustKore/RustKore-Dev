@@ -1,4 +1,4 @@
-import { BOT_ADMISSION, BOT_BUDGET, maximumInferenceNeurons, type BotAdmissionLimits, type BotModelId } from './config';
+import { BOT_ADMISSION, BOT_BUDGET, BOT_MODEL_RATES, maximumInferenceNeurons, type BotAdmissionLimits, type BotModelId } from './config';
 import type { ProviderUsage } from './inference';
 
 export type D1DatabaseLike = Pick<D1Database, 'prepare' | 'batch'>;
@@ -144,7 +144,7 @@ export class BotBudgetLedger {
 				AND NOT EXISTS(SELECT 1 FROM bot_request_ledger WHERE request_key=? AND record_kind='inference' AND attempt_no>=?)
 				AND (?=1 OR EXISTS(SELECT 1 FROM bot_request_ledger WHERE request_key=? AND attempt_no=? AND status IN ('settled','released')))
 				AND NOT EXISTS(SELECT 1 FROM bot_request_ledger WHERE day_utc=? AND status='provider_limited')
-				AND NOT EXISTS(SELECT 1 FROM bot_request_ledger WHERE day_utc=? AND actor_key=? AND record_kind='inference' AND status IN ('reserved','uncertain'))
+				AND NOT EXISTS(SELECT 1 FROM bot_request_ledger WHERE day_utc=? AND actor_key=? AND record_kind='inference' AND (status='reserved' OR (status='uncertain' AND error_code IS NOT 'usage_unavailable')))
 				AND COALESCE((SELECT SUM(CASE WHEN status IN ('reserved','uncertain') THEN estimated_neurons ELSE actual_neurons END)
 					FROM bot_request_ledger WHERE day_utc=? AND record_kind='inference' AND status IN ('reserved','uncertain','settled','settled_over_budget')),0)+?<=?
 				AND (?=0 OR (SELECT COUNT(*) FROM bot_request_ledger WHERE actor_key IN (${cumulativeActorPlaceholders}) AND record_kind='inference')<?)
@@ -212,7 +212,7 @@ export class BotBudgetLedger {
 				.first<{ status: string }>(),
 			this.db
 				.prepare(
-					"SELECT 1 AS found FROM bot_request_ledger WHERE day_utc=? AND actor_key=? AND record_kind='inference' AND status IN ('reserved','uncertain') LIMIT 1",
+					"SELECT 1 AS found FROM bot_request_ledger WHERE day_utc=? AND actor_key=? AND record_kind='inference' AND (status='reserved' OR (status='uncertain' AND error_code IS NOT 'usage_unavailable')) LIMIT 1",
 				)
 				.bind(day, actorKey)
 				.first<{ found: number }>(),
@@ -246,15 +246,19 @@ export class BotBudgetLedger {
 		if (
 			!Number.isSafeInteger(usage.inputTokens) ||
 			usage.inputTokens < 0 ||
-			usage.inputTokens > BOT_BUDGET.maxInputTokens ||
 			!Number.isSafeInteger(usage.outputTokens) ||
-			usage.outputTokens < 0 ||
-			usage.outputTokens > BOT_BUDGET.maxOutputTokens
+			usage.outputTokens < 0
 		) {
 			await this.markUncertain(requestKey, attempt, 'usage_unavailable');
 			return 'uncertain';
 		}
-		const actual = maximumInferenceNeurons(usage.inputTokens, usage.outputTokens, model);
+		const rates = BOT_MODEL_RATES[model];
+		const weightedTokens = usage.inputTokens * rates.input + usage.outputTokens * rates.output;
+		if (!Number.isSafeInteger(weightedTokens)) {
+			await this.markUncertain(requestKey, attempt, 'usage_unavailable');
+			return 'uncertain';
+		}
+		const actual = Math.ceil(weightedTokens / 1_000_000);
 		const now = Math.floor(this.clock().getTime() / 1_000);
 		const updated = await this.db
 			.prepare(
@@ -277,12 +281,14 @@ export class BotBudgetLedger {
 		if (!day) return 'uncertain';
 		const snapshot = await this.snapshot(day.dayUtc);
 		if (
+			usage.inputTokens > BOT_BUDGET.maxInputTokens ||
+			usage.outputTokens > BOT_BUDGET.maxOutputTokens ||
 			actual > maximumInferenceNeurons(BOT_BUDGET.maxInputTokens, BOT_BUDGET.maxOutputTokens, model) ||
 			snapshot.usedNeurons + snapshot.reservedNeurons > BOT_BUDGET.internalDailyNeurons
 		) {
 			await this.db
 				.prepare(
-					"UPDATE bot_request_ledger SET status='settled_over_budget',error_code='usage_unavailable',updated_at=? WHERE request_key=? AND attempt_no=? AND status='settled'",
+					"UPDATE bot_request_ledger SET status='settled_over_budget',error_code=NULL,updated_at=? WHERE request_key=? AND attempt_no=? AND status='settled'",
 				)
 				.bind(now, requestKey, attempt)
 				.run();

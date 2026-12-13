@@ -428,11 +428,8 @@ async function handleM7Case(env: Env, caseId: string, contextHash: string) {
 				rejectedUnknownId:
 					validateEvidenceSelection(
 						{
-							intent: 'answer',
-							evidenceIds: ['not-supplied'],
-							presentation: 'direct',
-							needsClarification: false,
-							knowledgeInsufficient: false,
+							status: 'select',
+							indices: [inspected.candidates.length],
 						},
 						inspected.candidates as SelectableEvidence[],
 					) === null,
@@ -504,7 +501,25 @@ async function handleM7Case(env: Env, caseId: string, contextHash: string) {
 					...(Number.isSafeInteger(reasoningTokens) ? { reasoningTokens: Number(reasoningTokens) } : {}),
 				}
 			: null;
-	const actualNeurons = providerUsage ? usageNeurons(providerUsage) : null;
+	const weightedTokens = providerUsage
+		? providerUsage.inputTokens * BOT_MODEL_RATES[BOT_BUDGET.modelId].input +
+			providerUsage.outputTokens * BOT_MODEL_RATES[BOT_BUDGET.modelId].output
+		: NaN;
+	const actualNeurons = Number.isSafeInteger(weightedTokens) ? Math.ceil(weightedTokens / 1_000_000) : null;
+	const messageId = String(998_100_000_000_000_000n + BigInt(index * 4 + 3));
+	const requestKey = await deriveLedgerKey(env.BOT_LEDGER_HMAC_SECRET!, 'request', messageId);
+	const ledgerInference = await env.rustkore_db
+		.prepare('SELECT status,actual_neurons AS actualNeurons FROM bot_request_ledger WHERE request_key=? AND attempt_no=1')
+		.bind(requestKey)
+		.first<{ status: string; actualNeurons: number | null }>();
+	const budgetSettlement =
+		ledgerInference?.status === 'settled'
+			? 'settled'
+			: ledgerInference?.status === 'settled_over_budget'
+				? 'over_budget'
+				: ['uncertain', 'reserved'].includes(ledgerInference?.status ?? '')
+					? 'uncertain'
+					: (ledgerInference?.status ?? null);
 	return json({
 		...inspected,
 		response: { httpStatus: response?.status ?? 500, ...gatewayResult },
@@ -513,6 +528,8 @@ async function handleM7Case(env: Env, caseId: string, contextHash: string) {
 		providerInput,
 		providerOutputText: outputText,
 		providerUsage,
+		budgetSettlement,
+		ledgerActualNeurons: ledgerInference?.actualNeurons ?? null,
 		estimatedNeurons: providerCalls ? maximumInferenceNeurons(BOT_BUDGET.maxInputTokens, BOT_BUDGET.maxOutputTokens) : 0,
 		actualNeurons,
 		inferenceMs: providerLatencyMs,
