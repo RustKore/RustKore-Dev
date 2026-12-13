@@ -66,6 +66,58 @@ async function normalized(text = 'Como funciona o RustKore?') {
 }
 
 describe('BOT-M1 request and policy contracts', () => {
+	it('reapplies migration 0043 to prior ledger rows without deleting uncertain budget receipts', async () => {
+		const day = '2026-01-01';
+		const rows = [
+			{ key: key(80_001), actor: key(90_001), status: 'reserved', error: null },
+			{ key: key(80_002), actor: key(90_002), status: 'uncertain', error: 'provider_uncertain' },
+			{ key: key(80_003), actor: key(90_003), status: 'uncertain', error: 'usage_unavailable' },
+		];
+		await db
+			.prepare('DELETE FROM bot_request_ledger WHERE request_key IN (?,?,?)')
+			.bind(...rows.map((row) => row.key))
+			.run();
+		await db.batch(
+			rows.map((row) =>
+				db
+					.prepare(
+						"INSERT INTO bot_request_ledger(request_key,attempt_no,day_utc,actor_key,record_kind,status,estimated_neurons,error_code,created_at,updated_at,expires_at) VALUES(?,1,?,?,'inference',?,95,?,1,1,9999999999)",
+					)
+					.bind(row.key, day, row.actor, row.status, row.error),
+			),
+		);
+		await db.exec('DROP INDEX bot_request_ledger_active_actor');
+		await db.exec(
+			"CREATE UNIQUE INDEX bot_request_ledger_active_actor ON bot_request_ledger(day_utc,actor_key) WHERE record_kind='inference' AND status IN ('reserved','uncertain')",
+		);
+		await db.batch(migrationQueries(botCompletedUsageMigration).map((query) => db.prepare(query)));
+		const preserved = await db
+			.prepare(
+				'SELECT request_key,status,error_code,estimated_neurons,actual_neurons FROM bot_request_ledger WHERE request_key IN (?,?,?) ORDER BY request_key',
+			)
+			.bind(...rows.map((row) => row.key))
+			.all<{ request_key: string; status: string; error_code: string | null; estimated_neurons: number; actual_neurons: number | null }>();
+		expect(preserved.results).toEqual(
+			rows
+				.map((row) => ({
+					request_key: row.key,
+					status: row.status,
+					error_code: row.error,
+					estimated_neurons: 95,
+					actual_neurons: null,
+				}))
+				.sort((left, right) => left.request_key.localeCompare(right.request_key)),
+		);
+		const index = await db
+			.prepare("SELECT sql FROM sqlite_master WHERE type='index' AND name='bot_request_ledger_active_actor'")
+			.first<{ sql: string }>();
+		expect(index?.sql).toContain("status='reserved' OR (status='uncertain' AND error_code IS NOT 'usage_unavailable')");
+		await db
+			.prepare('DELETE FROM bot_request_ledger WHERE request_key IN (?,?,?)')
+			.bind(...rows.map((row) => row.key))
+			.run();
+	});
+
 	it('rejects malformed, non-human, oversized, mismatched, and private requests', async () => {
 		const base = {
 			requestId: '32345678901234567',
