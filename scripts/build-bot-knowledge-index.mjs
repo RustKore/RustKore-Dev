@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -8,6 +9,7 @@ import ts from 'typescript';
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const manifestPath = resolve(root, 'docs/bot-knowledge-sources.json');
 const outputPath = resolve(root, 'src/bot/knowledge-index.json');
+const catalogOutputPath = resolve(root, 'src/bot/public-source-catalog.json');
 const args = new Map();
 const booleanArgs = new Set(['--write', '--check', '--check-remote']);
 for (let i = 2; i < process.argv.length; i++) {
@@ -197,7 +199,8 @@ for (const source of manifest.sources) {
 		const catalog = JSON.parse(content);
 		const milestones = new Map(catalog.milestones.map((milestone) => [milestone.id, milestone]));
 		const features = new Map(catalog.features.map((feature) => [feature.id, feature]));
-		for (const id of source.featureIds) {
+		const selectedFeatureIds = source.featureIds === 'all' ? [...features.keys()].sort() : source.featureIds;
+		for (const id of selectedFeatureIds) {
 			const feature = features.get(id);
 			if (!feature) throw new Error(`Allowlisted feature ${id} is missing from the pinned catalog`);
 			const milestone = milestones.get(feature.milestoneId);
@@ -234,16 +237,81 @@ const artifact = {
 	generatedBy: 'scripts/build-bot-knowledge-index.mjs',
 	generatedFrom: sourceRevisions,
 	upstreamResearch: manifest.upstreamResearch,
-	limits: { maxQuestionChars: 1_000, maxResults: 5, maxPerSource: 2, maxExcerptChars: 1_200, maxTotalExcerptChars: 4_000 },
+	limits: { maxQuestionChars: 1_000, maxResults: 12, maxPerSource: 4, maxExcerptChars: 3_000, maxTotalExcerptChars: 12_000 },
 	entries,
 };
 const serialized = `${JSON.stringify(artifact, null, 2)}\n`;
+const catalogFiles = [];
+for (const selection of manifest.repositoryCatalog ?? []) {
+	const revision = sourceRevisions[selection.repository].sha;
+	for (const sourcePath of selection.paths) {
+		if (/^(?:docs\/architecture\/|docs\/platform-simplification|docs\/(?:security|privacy|operational|.*runbook)|AGENTS\.md|.*(?:\.env|secret|token|wrangler|package-lock|migrations\/|tests?\/))/i.test(sourcePath))
+			throw new Error(`Repository catalog path is excluded by policy: ${sourcePath}`);
+		const content = git(repoPaths[selection.repository], 'show', `${revision}:${sourcePath}`);
+		if (Buffer.byteLength(content) > 256_000) throw new Error(`Repository catalog file exceeds the build limit: ${sourcePath}`);
+		const sourceFile = ts.createSourceFile(sourcePath, content, ts.ScriptTarget.Latest, true);
+		const symbols = [];
+		if (sourcePath.toLowerCase().endsWith('.md')) {
+			const headings = [...content.matchAll(/^(#{1,6})\s+(.+?)\s*$/gm)];
+			for (let index = 0; index < headings.length; index++) {
+				const heading = headings[index];
+				const start = heading.index;
+				const level = heading[1].length;
+				let end = content.length;
+				for (let next = index + 1; next < headings.length; next++) {
+					if (headings[next][1].length <= level) {
+						end = headings[next].index;
+						break;
+					}
+				}
+				if (end - start <= 12_000)
+					symbols.push({ name: heading[2].trim(), kind: 'markdown_section', start, end });
+			}
+		}
+		for (const statement of sourceFile.statements) {
+			const modifiers = ts.canHaveModifiers(statement) ? ts.getModifiers(statement) ?? [] : [];
+			if (!modifiers.some((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword)) continue;
+			if (ts.isFunctionDeclaration(statement) && statement.name) {
+				symbols.push({ name: statement.name.text, kind: 'function', start: statement.getStart(sourceFile), end: statement.end });
+			} else if (ts.isClassDeclaration(statement) && statement.name) {
+				symbols.push({ name: statement.name.text, kind: 'class', start: statement.getStart(sourceFile), end: statement.end });
+			} else if (ts.isInterfaceDeclaration(statement) || ts.isTypeAliasDeclaration(statement) || ts.isEnumDeclaration(statement)) {
+				symbols.push({ name: statement.name.text, kind: 'type', start: statement.getStart(sourceFile), end: statement.end });
+			} else if (ts.isVariableStatement(statement)) {
+				for (const declaration of statement.declarationList.declarations) {
+					if (ts.isIdentifier(declaration.name) && (ts.isArrowFunction(declaration.initializer) || ts.isFunctionExpression(declaration.initializer)))
+						symbols.push({ name: declaration.name.text, kind: 'function', start: statement.getStart(sourceFile), end: statement.end });
+				}
+			}
+		}
+		const selected = [...new Map(symbols.filter((symbol) => symbol.end - symbol.start <= 12_000).map((symbol) => [symbol.name, symbol])).values()]
+			.sort((a, b) => a.name.localeCompare(b.name));
+		catalogFiles.push({
+			repository: selection.repository,
+			path: sourcePath,
+			revision,
+			state: manifest.sources.find((source) => source.repository === selection.repository && source.path === sourcePath)?.state ??
+				(sourcePath.endsWith('.md') ? 'defined' : 'implemented'),
+			type: sourcePath.endsWith('.md') ? (sourcePath.includes('roadmap') ? 'roadmap' : 'documentation') : 'code',
+			sizeBytes: Buffer.byteLength(content),
+			sha256: createHash('sha256').update(content).digest('hex'),
+			url: urlFor(selection.repository, revision, sourcePath),
+			symbols: selected,
+		});
+	}
+}
+catalogFiles.sort((a, b) => a.repository.localeCompare(b.repository) || a.path.localeCompare(b.path));
+const catalogSerialized = `${JSON.stringify({ schemaVersion: 1, generatedFrom: sourceRevisions, files: catalogFiles }, null, 2)}\n`;
 if (args.has('--write')) await writeFile(outputPath, serialized);
 else {
 	const current = await readFile(outputPath, 'utf8').catch(() => '');
 	if (current !== serialized)
 		throw new Error('Knowledge index is stale or differs from the reproducible output; run the documented --write command.');
+	const currentCatalog = await readFile(catalogOutputPath, 'utf8').catch(() => '');
+	if (currentCatalog !== catalogSerialized)
+		throw new Error('Public source catalog is stale or differs from the reproducible output; run the documented --write command.');
 }
+if (args.has('--write')) await writeFile(catalogOutputPath, catalogSerialized);
 process.stdout.write(
-	`${args.has('--check') ? 'checked' : 'wrote'} ${entries.length} entries; ${(Buffer.byteLength(serialized) / 1024).toFixed(1)} KiB\n`,
+	`${args.has('--check') ? 'checked' : 'wrote'} ${entries.length} knowledge entries and ${catalogFiles.length} public source files; ${(Buffer.byteLength(serialized) / 1024).toFixed(1)} KiB index, ${(Buffer.byteLength(catalogSerialized) / 1024).toFixed(1)} KiB source catalog\n`,
 );

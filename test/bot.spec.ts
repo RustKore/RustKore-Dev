@@ -392,6 +392,43 @@ describe('BOT-M1 request and policy contracts', () => {
 				},
 			}).infer(envelope),
 		).rejects.toMatchObject({ diagnostic: { validationReason: 'invalid_provider_response', outputItemTypes: ['other'] } });
+		await expect(
+			new WorkersAiProvider({
+				async run() {
+					return {
+						status: 'completed',
+						output: [
+							{ type: 'reasoning', summary: [] },
+							{
+								type: 'message',
+								role: 'assistant',
+								status: 'completed',
+								content: [
+									{
+										type: 'output_text',
+										text: JSON.stringify({
+											kind: 'answer',
+											status: 'answer',
+											answer: 'Contato dev@example.com e token Bearer abc.def.ghi',
+											citations: ['source-1'],
+										}),
+									},
+								],
+							},
+						],
+						usage: { input_tokens: 120, output_tokens: 20, output_tokens_details: { reasoning_tokens: 7 } },
+					};
+				},
+			}).infer(envelope),
+		).rejects.toMatchObject({
+			diagnostic: {
+				validationReason: 'unexpected_fields',
+				responseStatus: 'completed',
+				finalText: 'Contato [email redacted] e token Bearer [redacted]',
+				outputItemTypes: ['reasoning', 'message'],
+				usage: { inputTokens: 120, outputTokens: 20, reasoningTokens: 7 },
+			},
+		});
 		let selectedModel = '';
 		const selectedEnvelope = { ...envelope, model: '@cf/openai/gpt-oss-120b' as const };
 		await new WorkersAiProvider({

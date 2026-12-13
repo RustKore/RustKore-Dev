@@ -1,6 +1,7 @@
 import { applyD1Migrations, env } from 'cloudflare:test';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import worker from '../scripts/bot-pilot-worker.js';
+import groundedPilotWorker from '../scripts/bot-grounded-pilot-worker.js';
 import { queryDeterministic } from '../src/bot/queries.js';
 import { deriveLedgerKey } from '../src/bot/contracts.js';
 import { retrieveKnowledge, retrieveKnowledgeWithArchitecture, retrieveAfterDeterministicWithArchitecture } from '../src/bot/knowledge.js';
@@ -139,6 +140,84 @@ beforeAll(async () => {
 });
 
 describe('comparison harness HTTP endpoint with isolated D1 and simulated native AI binding', () => {
+	it('runs the grounded-generation proof through the local HTTP endpoint, native-binding mock, and preserved D1 ledger', async () => {
+		const groundedAi = {
+			run: vi.fn(async (model: string, input: any) => {
+				const userMessage = input.input.find((item: any) => item.role === 'user');
+				const userData = JSON.parse(userMessage.content);
+				const foundation = userData.public_sources.find((entry: any) => entry.id === 'foundation:rustkore');
+				expect(foundation).toBeDefined();
+				expect(model).toBe('@cf/openai/gpt-oss-20b');
+				return {
+					status: 'completed',
+					output: [
+						{
+							type: 'message',
+							role: 'assistant',
+							status: 'completed',
+							content: [
+								{
+									type: 'output_text',
+									text: JSON.stringify({
+										kind: 'answer',
+										status: 'answer',
+										answer:
+											'RustKore é uma reimplementação comunitária independente de OpenKore, criada para melhorar correção, desempenho, consumo de recursos e manutenção por meio de medições.',
+										citations: ['foundation:rustkore'],
+									}),
+								},
+							],
+						},
+					],
+					usage: { input_tokens: 6_000, output_tokens: 70, output_tokens_details: { reasoning_tokens: 12 } },
+				};
+			}),
+		};
+		const envForProof = {
+			AI: groundedAi,
+			rustkore_db: db,
+			BOT_GROUNDED_PILOT_ENABLED: 'true',
+			BOT_LEDGER_HMAC_SECRET: hmacSecret,
+		} as never;
+		const preflightResponse = await groundedPilotWorker.fetch(new Request('http://127.0.0.1:8791/prevalidate'), envForProof);
+		const preflight = (await preflightResponse.json()) as any;
+		const item = preflight.cases.find((candidate: any) => candidate.id === 'purpose');
+		expect(item.status).toBe('ready');
+		const response = await groundedPilotWorker.fetch(
+			new Request('http://127.0.0.1:8791/recovery-proof', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ caseId: item.id, contextHash: item.contextHash }),
+			}),
+			envForProof,
+		);
+		const result = (await response.json()) as any;
+		expect(response.status, JSON.stringify(result)).toBe(200);
+		expect(result, JSON.stringify(result)).toMatchObject({
+			caseId: 'purpose',
+			model: '@cf/openai/gpt-oss-20b',
+			outcome: { status: 'answer', modelCalls: 1 },
+			runTotals: { calls: 1 },
+			stop: false,
+		});
+		expect(result.outcome.text).toContain('RustKore é uma reimplementação comunitária independente de OpenKore');
+		expect(result.outcome.citations[0].url).toContain(
+			'github.com/RustKore/RustKore/blob/4019e9d0a7292fc669bf8a56d9996291ed05e117/README.md',
+		);
+		expect(result.receipts).toMatchObject([{ status: 'settled', actualNeurons: expect.any(Number) }]);
+		expect(groundedAi.run).toHaveBeenCalledTimes(1);
+		const replay = await groundedPilotWorker.fetch(
+			new Request('http://127.0.0.1:8791/recovery-proof', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ caseId: item.id, contextHash: item.contextHash }),
+			}),
+			envForProof,
+		);
+		expect(replay.status).toBe(429);
+		expect(groundedAi.run).toHaveBeenCalledTimes(1);
+	});
+
 	it('freezes and executes the five-case final evaluation with one model and preserved cumulative ledger limits', async () => {
 		const envForFinal = {
 			AI: mockAi,

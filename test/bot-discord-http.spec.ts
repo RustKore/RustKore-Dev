@@ -5,6 +5,7 @@ import { awaitWithinDeadline, handleDiscordInteraction, parseBotAllowedChannelId
 import worker from '../src/index';
 import { retrieveKnowledge, retrieveKnowledgeWithArchitecture } from '../src/bot/knowledge';
 import { composeSelectedEvidence } from '../src/bot/hybrid';
+import { collectInitialGroundedSources } from '../src/bot/grounded-generation';
 
 const db = (env as { rustkore_db: D1Database }).rustkore_db;
 function migrationQueries(source: string) {
@@ -112,6 +113,43 @@ const runtime = (overrides: Record<string, unknown> = {}) => ({
 afterEach(() => vi.useRealTimers());
 
 describe('BOT-M3 signed Discord HTTP interactions', () => {
+	it.each([
+		{
+			question: 'O que é o RustKore e por que estamos desenvolvendo?',
+			required: ['foundation:rustkore', 'foundation:rustkore_dev'],
+			facts: ['Rust reimplementation of [OpenKore]', 'platform coordinates contributions; it is not the software itself'],
+		},
+		{
+			question: 'Como deverá funcionar a movimentação de um personagem?',
+			required: ['c4:navigation', 'navigation.movement'],
+			facts: ['current position remains the last server-confirmed location', 'send confirmation and movement start do not prove arrival'],
+		},
+		{
+			question: 'O heartbeat consegue recuperar uma reserva expirada?',
+			required: ['mcp-heartbeat-lifecycle', 'mcp-heartbeat'],
+			facts: ['lease_until>unixepoch()', 'Lease is missing, expired', 'never bypass expiry'],
+		},
+		{
+			question: 'Qual a diferença entre RustKore e RustKore-DEV?',
+			required: ['foundation:rustkore', 'foundation:rustkore_dev'],
+			facts: ['Rust software', 'collaboration platform'],
+		},
+		{
+			question: 'Como funciona a integração do RustKore-DEV com Discord?',
+			required: ['Task event delivery', 'Message correlation contract'],
+			facts: ['outbox', 'Discord', 'M1 institutional publisher'],
+		},
+	])('prevalidates full public evidence for the functional proof: $question', async ({ question, required, facts }) => {
+		const prepared = await collectInitialGroundedSources(db, question, 'pt-BR');
+		const corpus = prepared.sources.map((item) => `${item.id}\n${item.text}`).join('\n\n');
+		for (const marker of required) expect(corpus.toLowerCase()).toContain(marker.toLowerCase());
+		for (const phrase of facts) expect(corpus.toLowerCase()).toContain(phrase.toLowerCase());
+		for (const item of prepared.sources) {
+			expect(item.provenance.revision).toMatch(/^(?:[a-f0-9]{40}|element-revision-\d+)$/);
+			expect(item.provenance.url).toMatch(/^https:\/\//);
+		}
+	});
+
 	it('keeps deterministic and source-only HTTP answers available with AI and Gateway off', async () => {
 		const neverRun = {
 			run: async () => {

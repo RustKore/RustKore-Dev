@@ -24,6 +24,15 @@ export type ProviderDiagnostic = {
 	outputItemTypes?: string[];
 };
 
+export type WorkersAiTextInput = {
+	model: keyof typeof BOT_MODEL_RATES;
+	messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>;
+	max_output_tokens: number;
+	reasoning_effort: 'low' | 'medium' | 'high';
+};
+
+export type WorkersAiTextOutput = { text: string; usage: ProviderAnswer['usage'] };
+
 export class WorkersAiProviderError extends Error {
 	constructor(
 		readonly failure: ProviderFailure,
@@ -71,6 +80,34 @@ export class WorkersAiProvider implements InferenceProvider {
 				providerDiagnostic(raw, parsed.rejectionReason),
 			);
 		return parsed.answer;
+	}
+
+	/** Experimental free-form grounded generation; raw text is returned for app-level validation. */
+	async completeText(input: WorkersAiTextInput): Promise<WorkersAiTextOutput> {
+		if (!Object.hasOwn(BOT_MODEL_RATES, input.model)) throw new WorkersAiProviderError({ code: 'model_mismatch', kind: 'not_started' });
+		let raw: unknown;
+		try {
+			raw = await this.binding.run(
+				input.model,
+				{
+					input: input.messages,
+					max_output_tokens: input.max_output_tokens,
+					reasoning: { effort: input.reasoning_effort },
+					stream: false,
+				},
+				{ signal: AbortSignal.timeout(this.timeoutMs) },
+			);
+		} catch (error) {
+			throw new WorkersAiProviderError(classifyProviderError(error));
+		}
+		const decoded = decodeResponsesResult(raw);
+		if (!decoded) {
+			throw new WorkersAiProviderError(
+				{ code: 'invalid_provider_response', kind: 'uncertain' },
+				providerDiagnostic(raw, 'invalid_provider_response'),
+			);
+		}
+		return { text: decoded.content, usage: normalizeUsage(decoded.usage) };
 	}
 }
 
@@ -289,8 +326,9 @@ function providerDiagnostic(value: unknown, validationReason: string): ProviderD
 				.map((part) => (part as { text: string }).text)
 				.join('');
 			try {
-				const parsed = JSON.parse(text) as { text?: unknown; citations?: unknown };
-				if (parsed && typeof parsed === 'object' && typeof parsed.text === 'string') finalText = parsed.text.slice(0, MAX_ANSWER_CHARS);
+				const parsed = JSON.parse(text) as { text?: unknown; answer?: unknown; citations?: unknown };
+				const candidateText = typeof parsed.answer === 'string' ? parsed.answer : parsed.text;
+				if (typeof candidateText === 'string') finalText = redactDiagnosticText(candidateText).slice(0, MAX_ANSWER_CHARS);
 				if (parsed && typeof parsed === 'object' && Array.isArray(parsed.citations))
 					returnedCitationIds = parsed.citations.filter((id): id is string => typeof id === 'string' && id.length <= 160).slice(0, 5);
 			} catch {
@@ -319,4 +357,12 @@ function providerDiagnostic(value: unknown, validationReason: string): ProviderD
 		...(usage ? { usage } : {}),
 		...(outputItemTypes.length ? { outputItemTypes } : {}),
 	};
+}
+
+function redactDiagnosticText(value: string): string {
+	return value
+		.replace(/Bearer\s+[^\s"']+/gi, 'Bearer [redacted]')
+		.replace(/https:\/\/discord(?:app)?\.com\/api\/webhooks\/\d+\/[^\s"']+/gi, '[Discord webhook URL redacted]')
+		.replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[email redacted]')
+		.replace(/(?:\+?\d[\d ().-]{7,}\d)/g, '[phone redacted]');
 }

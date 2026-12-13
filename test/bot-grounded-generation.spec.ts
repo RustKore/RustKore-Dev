@@ -1,0 +1,572 @@
+import { applyD1Migrations, env } from 'cloudflare:test';
+import { beforeAll, describe, expect, it } from 'vitest';
+import botLedgerMigration from '../migrations/0041_bot_request_ledger.sql?raw';
+import botActorIndexMigration from '../migrations/0042_bot_request_actor_day_index.sql?raw';
+import botCompletedUsageMigration from '../migrations/0043_bot_ledger_completed_usage_unknown.sql?raw';
+import { BotBudgetLedger } from '../src/bot/budget';
+import { BOT_GROUNDED_BUDGET, maximumInferenceNeurons } from '../src/bot/config';
+import { normalizeRequest } from '../src/bot/contracts';
+import {
+	createGroundedToolExecutor,
+	foundationalKnowledgeSources,
+	runGroundedConversation,
+	type GroundedProvider,
+	type GroundedSource,
+} from '../src/bot/grounded-generation';
+import type { WorkersAiTextInput } from '../src/bot/workers-ai';
+import { WorkersAiProviderError } from '../src/bot/workers-ai';
+import sourceCatalog from '../src/bot/public-source-catalog.json';
+
+const db = (env as { rustkore_db: D1Database }).rustkore_db;
+const migrationQueries = (sql: string) =>
+	sql
+		.split(';')
+		.map((query) => query.trim())
+		.filter(Boolean);
+let idCounter = BigInt(Date.now()) * 10_000n;
+const nextId = () => String(++idCounter);
+
+beforeAll(async () => {
+	await applyD1Migrations(db, [
+		{ name: '0041_bot_request_ledger.sql', queries: migrationQueries(botLedgerMigration) },
+		{ name: '0042_bot_request_actor_day_index.sql', queries: migrationQueries(botActorIndexMigration) },
+		{ name: '0043_bot_ledger_completed_usage_unknown.sql', queries: migrationQueries(botCompletedUsageMigration) },
+	]);
+});
+
+async function request(text: string, locale = 'pt-BR') {
+	const context = {
+		visibility: 'public_project' as const,
+		serverId: '12345678901234567',
+		channelId: '22345678901234567',
+		conversationId: '22345678901234567',
+		relationship: 'new_message' as const,
+		references: [],
+	};
+	const validated = await normalizeRequest(
+		{
+			requestId: nextId(),
+			transport: 'discord_http',
+			serverId: context.serverId,
+			channelId: context.channelId,
+			actorId: nextId(),
+			actorKind: 'human',
+			text,
+			locale,
+			addressed: true,
+		},
+		context,
+		'test-secret-that-is-longer-than-thirty-two-bytes',
+	);
+	if (!validated.ok) throw new Error(validated.error);
+	return validated.value;
+}
+
+function source(id: string, text: string, state = 'planned'): GroundedSource {
+	return {
+		id,
+		text,
+		state,
+		provenance: {
+			repository: 'rustkore',
+			path: 'docs/feature-roadmap.json',
+			title: 'Navigation roadmap',
+			revision: '4019e9d0a7292fc669bf8a56d9996291ed05e117',
+			url: 'https://github.com/RustKore/RustKore/blob/4019e9d0a7292fc669bf8a56d9996291ed05e117/docs/feature-roadmap.json',
+			type: 'roadmap',
+		},
+		limitations: ['Roadmap intent does not establish implementation or production availability.'],
+		freshness: 'pinned',
+	};
+}
+
+function simulatedProvider(outputs: string[], seen?: WorkersAiTextInput[]) {
+	let call = 0;
+	return {
+		provider: {
+			completeText: async (input) => {
+				seen?.push(input);
+				return { text: outputs[call++], usage: { inputTokens: 700, outputTokens: 180, reasoningTokens: 60 } };
+			},
+		} satisfies GroundedProvider,
+		calls: () => call,
+	};
+}
+
+describe('experimental evidence-grounded generation', () => {
+	it('always includes the two official README foundations without query matching', () => {
+		const sources = foundationalKnowledgeSources();
+		const rustkore = sources.find((item) => item.provenance.repository === 'rustkore')!;
+		const platform = sources.find((item) => item.provenance.repository === 'rustkore_dev')!;
+		expect(sources).toHaveLength(2);
+		expect(rustkore.text).toContain('independent, community-driven Rust reimplementation of [OpenKore]');
+		expect(rustkore.text).toContain('coordination service is [RustKore]');
+		expect(platform.text).toContain('This repository contains the RustKore collaboration platform');
+		expect(platform.provenance.revision).toBe('7152fef190dc0bc80c9bef142bfe5027bcb06631');
+	});
+
+	it('accepts citation-free insufficient and clarification states but still rejects uncited facts', async () => {
+		const req = await request('Which movement algorithm is implemented?');
+		const ledger = new BotBudgetLedger(db, () => new Date('2500-12-13T00:00:00Z'));
+		await ledger.beginInteractionRequest(req.requestKey, req.actorKey, { dailyRequests: 5_000, dailyRequestsPerActor: 500 });
+		const uncertain = simulatedProvider([
+			JSON.stringify({ kind: 'answer', status: 'insufficient', answer: 'O roadmap define requisitos, mas não determina o algoritmo.' }),
+		]);
+		const result = await runGroundedConversation(
+			{ request: req, initialSources: [], provider: uncertain.provider, ledger, model: '@cf/openai/gpt-oss-20b' },
+			async () => [],
+		);
+		expect(result).toMatchObject({
+			status: 'insufficient',
+			text: 'O roadmap define requisitos, mas não determina o algoritmo.',
+			citations: [],
+		});
+
+		const next = await request('Which algorithm does Navigation use?');
+		await ledger.beginInteractionRequest(next.requestKey, next.actorKey, { dailyRequests: 5_000, dailyRequestsPerActor: 500 });
+		const factual = simulatedProvider([JSON.stringify({ kind: 'answer', status: 'answer', answer: 'Navigation uses A*.', citations: [] })]);
+		const rejected = await runGroundedConversation(
+			{
+				request: next,
+				initialSources: [source('navigation', 'Roadmap requirements only.')],
+				provider: factual.provider,
+				ledger,
+				model: '@cf/openai/gpt-oss-20b',
+			},
+			async () => [],
+		);
+		expect(rejected).toMatchObject({ status: 'rejected', reason: 'invalid_model_plan' });
+	});
+
+	it('maps natural provider footnotes only to the institutional sources actually supplied', async () => {
+		const req = await request('O que é o RustKore e por que estamos desenvolvendo esse projeto?');
+		const ledger = new BotBudgetLedger(db, () => new Date('2500-12-13T00:00:00Z'));
+		await ledger.beginInteractionRequest(req.requestKey, req.actorKey, { dailyRequests: 5_000, dailyRequestsPerActor: 500 });
+		const prose = simulatedProvider([
+			'RustKore é uma reimplementação comunitária de OpenKore¹. A plataforma RustKore-DEV coordena contribuições, mas não é o software².\n\n¹ Fundação RustKore (README do repositório).\n² Fundação RustKore-DEV (README da plataforma colaborativa).',
+		]);
+		const result = await runGroundedConversation(
+			{ request: req, initialSources: foundationalKnowledgeSources(), provider: prose.provider, ledger, model: '@cf/openai/gpt-oss-20b' },
+			async () => [],
+		);
+		expect(result.status).toBe('answer');
+		if (result.status !== 'answer') return;
+		expect(result.text).toContain('RustKore é uma reimplementação comunitária de OpenKore.');
+		expect(result.text).toContain('[RustKore institutional README]');
+		expect(result.text).toContain('[RustKore-DEV institutional README]');
+		expect(result.citations.map((citation) => citation.id)).toEqual(['foundation:rustkore', 'foundation:rustkore_dev']);
+	});
+
+	it('maps technical footnotes to unique supplied code and architecture sources and rejects ambiguous labels', async () => {
+		const req = await request('How does the heartbeat renew a reservation?');
+		const ledger = new BotBudgetLedger(db, () => new Date('2500-12-13T00:00:00Z'));
+		await ledger.beginInteractionRequest(req.requestKey, req.actorKey, { dailyRequests: 5_000, dailyRequestsPerActor: 500 });
+		const heartbeat = {
+			...source('mcp-heartbeat-code', 'A live matching claim is renewed conditionally.'),
+			provenance: {
+				repository: 'rustkore_dev' as const,
+				path: 'src/index.ts',
+				title: 'MCP heartbeat lease lifecycle',
+				revision: '7152fef190dc0bc80c9bef142bfe5027bcb06631',
+				url: 'https://github.com/RustKore/RustKore-DEV/blob/7152fef190dc0bc80c9bef142bfe5027bcb06631/src/index.ts',
+				type: 'source',
+			},
+		};
+		const prose = simulatedProvider([
+			'A reserva só é renovada se o lease correspondente ainda estiver válido e cumprir os limites de renovação¹.\n\n¹ MCP heartbeat lease lifecycle (src/index.ts).',
+		]);
+		const result = await runGroundedConversation(
+			{ request: req, initialSources: [heartbeat], provider: prose.provider, ledger, model: '@cf/openai/gpt-oss-20b' },
+			async () => [],
+		);
+		expect(result.status).toBe('answer');
+		if (result.status === 'answer') expect(result.citations.map((citation) => citation.id)).toEqual(['mcp-heartbeat-code']);
+
+		const ambiguousReq = await request('What does Navigation do?');
+		await ledger.beginInteractionRequest(ambiguousReq.requestKey, ambiguousReq.actorKey, {
+			dailyRequests: 5_000,
+			dailyRequestsPerActor: 500,
+		});
+		const ambiguous = simulatedProvider(['Navigation handles routing and movement¹.\n\n¹ Navigation.']);
+		const rejected = await runGroundedConversation(
+			{
+				request: ambiguousReq,
+				initialSources: [source('c4:navigation', 'C4 component.'), source('roadmap:navigation', 'Roadmap requirements.')],
+				provider: ambiguous.provider,
+				ledger,
+				model: '@cf/openai/gpt-oss-20b',
+			},
+			async () => [],
+		);
+		expect(rejected).toMatchObject({ status: 'rejected', reason: 'invalid_model_plan' });
+	});
+
+	it('preserves diagnostics and settles completed provider usage when decoding fails', async () => {
+		const req = await request('Explain the platform integration.');
+		const ledger = new BotBudgetLedger(db, () => new Date('2500-12-13T00:00:00Z'));
+		await ledger.beginInteractionRequest(req.requestKey, req.actorKey, { dailyRequests: 5_000, dailyRequestsPerActor: 500 });
+		const diagnostic = {
+			validationReason: 'invalid_provider_response',
+			responseStatus: 'completed',
+			finalText: 'Safe extracted final text',
+			outputItemTypes: ['reasoning', 'message'],
+			usage: { inputTokens: 35, outputTokens: 12, reasoningTokens: 4 },
+		};
+		const result = await runGroundedConversation(
+			{
+				request: req,
+				initialSources: [source('integration', 'Public platform source')],
+				provider: {
+					completeText: async () => {
+						throw new WorkersAiProviderError({ code: 'invalid_provider_response', kind: 'uncertain' }, diagnostic);
+					},
+				},
+				ledger,
+				model: '@cf/openai/gpt-oss-20b',
+			},
+			async () => [],
+		);
+		expect(result).toMatchObject({
+			status: 'rejected',
+			reason: 'invalid_provider_response',
+			providerDiagnostic: diagnostic,
+			modelCalls: 1,
+		});
+		expect(await ledger.snapshot()).toMatchObject({ reservedNeurons: 0 });
+		expect((await ledger.snapshot()).usedNeurons).toBeGreaterThan(0);
+	});
+
+	it('reads only pinned catalog symbols and returns complete provenance', async () => {
+		const text = 'export function taskClaimEligibleSql() { return "public fixture"; }';
+		const bytes = new TextEncoder().encode(text);
+		const digest = await crypto.subtle.digest('SHA-256', bytes);
+		const sha256 = [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+		const fixtureCatalog = {
+			schemaVersion: 1,
+			generatedFrom: {},
+			files: [
+				{
+					repository: 'rustkore_dev',
+					path: 'src/task-state.ts',
+					revision: 'a'.repeat(40),
+					sizeBytes: bytes.byteLength,
+					sha256,
+					url: `https://github.com/RustKore/RustKore-Dev/blob/${'a'.repeat(40)}/src/task-state.ts`,
+					symbols: [{ name: 'taskClaimEligibleSql', kind: 'function', start: 0, end: text.length }],
+				},
+			],
+		} as typeof sourceCatalog;
+		const executor = createGroundedToolExecutor(
+			db,
+			'en',
+			async (input) => {
+				expect(String(input)).toContain(`/RustKore-Dev/${'a'.repeat(40)}/src/task-state.ts`);
+				return new Response(text);
+			},
+			fixtureCatalog,
+		);
+		const read = await executor({
+			name: 'read_public_repository_source',
+			repository: 'rustkore_dev',
+			path: 'src/task-state.ts',
+			symbol: 'taskClaimEligibleSql',
+		});
+		expect(read[0]).toMatchObject({
+			provenance: { repository: 'rustkore_dev', path: 'src/task-state.ts', revision: 'a'.repeat(40) },
+			freshness: 'pinned',
+		});
+		expect(read[0].text).toContain('public fixture');
+		await expect(
+			executor({ name: 'read_public_repository_source', repository: 'rustkore_dev', path: '../.env', symbol: 'TOKEN' }),
+		).rejects.toThrow('not in the pinned allowlist');
+		expect(JSON.stringify(sourceCatalog.files)).not.toContain('docs/architecture/');
+	});
+
+	it('uses the model to synthesize even when prior deterministic data is available', async () => {
+		const req = await request('Por que o RustKore existe?');
+		const ledger = new BotBudgetLedger(db, () => new Date('2500-12-13T00:00:00Z'));
+		expect(await ledger.beginInteractionRequest(req.requestKey, req.actorKey, { dailyRequests: 5_000, dailyRequestsPerActor: 500 })).toBe(
+			'created',
+		);
+		const mock = simulatedProvider([
+			JSON.stringify({
+				kind: 'answer',
+				status: 'answer',
+				answer: 'RustKore reimplementa o OpenKore em Rust como projeto comunitário, com objetivos próprios de manutenção e arquitetura.',
+				citations: ['project-purpose'],
+			}),
+		]);
+		const result = await runGroundedConversation(
+			{
+				request: req,
+				initialSources: [
+					source('project-purpose', 'The RustKore project is an independent community reimplementation of OpenKore in Rust.', 'defined'),
+				],
+				provider: mock.provider,
+				ledger,
+				model: '@cf/openai/gpt-oss-20b',
+			},
+			async () => [],
+		);
+		expect(result).toMatchObject({ status: 'answer', modelCalls: 1, toolCalls: 0 });
+		expect(result.text).toContain('RustKore reimplementa o OpenKore');
+		expect(result.text).toContain('https://github.com/RustKore/RustKore/blob/');
+		expect(mock.calls()).toBe(1);
+		expect((await ledger.snapshot()).usedNeurons).toBeGreaterThan(0);
+	});
+
+	it('preserves complete evidence units and redacts personal data before provider submission', async () => {
+		const req = await request('Explique este contrato e não envie para alice@example.com: <@12345678901234567>.');
+		const ledger = new BotBudgetLedger(db, () => new Date('2500-12-13T00:00:00Z'));
+		await ledger.beginInteractionRequest(req.requestKey, req.actorKey, { dailyRequests: 5_000, dailyRequestsPerActor: 500 });
+		const providerInputs: WorkersAiTextInput[] = [];
+		const mock = simulatedProvider(
+			[JSON.stringify({ kind: 'answer', status: 'answer', answer: 'O contrato define o comportamento.', citations: ['full-unit'] })],
+			providerInputs,
+		);
+		const completeEvidence = `${'x'.repeat(6_000)}\nThe final required qualifier is preserved.`;
+		const result = await runGroundedConversation(
+			{
+				request: req,
+				initialSources: [source('full-unit', completeEvidence, 'defined')],
+				provider: mock.provider,
+				ledger,
+				model: '@cf/openai/gpt-oss-20b',
+			},
+			async () => [],
+		);
+		const submitted = providerInputs[0].messages.map((message) => message.content).join('\n');
+		expect(result.status).toBe('answer');
+		expect(submitted).toContain('The final required qualifier is preserved.');
+		expect(submitted).toContain('[email]');
+		expect(submitted).toContain('[Discord mention]');
+		expect(submitted).not.toContain('alice@example.com');
+		expect(submitted).not.toContain('12345678901234567');
+	});
+
+	it('allows bounded multiple read-only lookups followed by a natural answer', async () => {
+		const req = await request('Quantos workers estão com reservas e como uma reserva é renovada?');
+		const ledger = new BotBudgetLedger(db, () => new Date('2500-12-13T00:00:00Z'));
+		await ledger.beginInteractionRequest(req.requestKey, req.actorKey, { dailyRequests: 5_000, dailyRequestsPerActor: 500 });
+		const mock = simulatedProvider([
+			JSON.stringify({
+				kind: 'tools',
+				calls: [
+					{ name: 'read_public_project_data', query: 'Quantos workers possuem reservas ativas?' },
+					{ name: 'search_project_knowledge', query: 'How does the MCP heartbeat renew a task reservation?', repository: 'rustkore_dev' },
+				],
+			}),
+			JSON.stringify({
+				kind: 'answer',
+				status: 'answer',
+				answer:
+					'A reserva é um lease temporário. O heartbeat só a renova quando a identidade e os prazos ainda são válidos; uma reserva expirada não pode ser reativada. A contagem atual depende do resultado público consultado.',
+				citations: ['heartbeat', 'reservations'],
+			}),
+		]);
+		const returned = [
+			source('reservations', '{"activeReservations":2,"distinctWorkers":2}', 'implemented'),
+			source(
+				'heartbeat',
+				'Renewal requires claimed task state, same agent and lease ID, both deadlines still in the future, threshold reached, and remaining maximum lease lifetime.',
+				'implemented',
+			),
+		];
+		const calls: string[] = [];
+		const result = await runGroundedConversation(
+			{ request: req, initialSources: [], provider: mock.provider, ledger, model: '@cf/openai/gpt-oss-120b' },
+			async (call) => {
+				calls.push(call.name);
+				return returned.filter((item) => (call.name === 'read_public_project_data' ? item.id === 'reservations' : item.id === 'heartbeat'));
+			},
+		);
+		expect(result).toMatchObject({ status: 'answer', modelCalls: 2, toolCalls: 2 });
+		expect(calls).toEqual(['read_public_project_data', 'search_project_knowledge']);
+		expect(result.text).toContain('reserva expirada não pode ser reativada');
+		expect(result.citations.map((item) => item.id)).toEqual(['heartbeat', 'reservations']);
+		expect(mock.calls()).toBe(2);
+		expect((await ledger.snapshot()).reservedNeurons).toBe(0);
+		expect((await ledger.snapshot()).usedNeurons).toBeGreaterThan(0);
+	});
+
+	it('rejects arbitrary tools, URLs, excessive tool counts, and citations absent from the prompt', async () => {
+		const req = await request('Explain the project architecture.');
+		const ledger = new BotBudgetLedger(db, () => new Date('2500-12-13T00:00:00Z'));
+		await ledger.beginInteractionRequest(req.requestKey, req.actorKey, { dailyRequests: 5_000, dailyRequestsPerActor: 500 });
+		const mock = simulatedProvider([JSON.stringify({ kind: 'tools', calls: [{ name: 'run_sql', query: 'SELECT * FROM secrets' }] })]);
+		const result = await runGroundedConversation(
+			{
+				request: req,
+				initialSources: [source('c4', 'Public C4 component model')],
+				provider: mock.provider,
+				ledger,
+				model: '@cf/openai/gpt-oss-20b',
+			},
+			async () => {
+				throw new Error('must not execute invalid tool');
+			},
+		);
+		expect(result).toMatchObject({ status: 'rejected', reason: 'invalid_tool_plan', modelCalls: 1, toolCalls: 0 });
+		const newRequest = await request('Explain the project architecture.');
+		await ledger.beginInteractionRequest(newRequest.requestKey, newRequest.actorKey, { dailyRequests: 5_000, dailyRequestsPerActor: 500 });
+		const invalidCitation = simulatedProvider([
+			JSON.stringify({ kind: 'answer', status: 'answer', answer: 'A claim.', citations: ['not-sent-to-model'] }),
+		]);
+		const rejected = await runGroundedConversation(
+			{
+				request: newRequest,
+				initialSources: [source('c4', 'Public C4 component model')],
+				provider: invalidCitation.provider,
+				ledger,
+				model: '@cf/openai/gpt-oss-20b',
+			},
+			async () => [],
+		);
+		expect(rejected).toMatchObject({ status: 'rejected', reason: 'citation_not_in_prompt' });
+		const urlRequest = await request('Where is the component documented?');
+		await ledger.beginInteractionRequest(urlRequest.requestKey, urlRequest.actorKey, { dailyRequests: 5_000, dailyRequestsPerActor: 500 });
+		const inventedUrl = simulatedProvider([
+			JSON.stringify({ kind: 'answer', status: 'answer', answer: 'See https://example.invalid/docs.', citations: ['c4'] }),
+		]);
+		const urlRejected = await runGroundedConversation(
+			{
+				request: urlRequest,
+				initialSources: [source('c4', 'Public C4 component model')],
+				provider: inventedUrl.provider,
+				ledger,
+				model: '@cf/openai/gpt-oss-20b',
+			},
+			async () => [],
+		);
+		expect(urlRejected).toMatchObject({ status: 'rejected', reason: 'untrusted_url_in_answer' });
+	});
+
+	it('uses the model for scope interpretation instead of a phrase list, but keeps simple social turns local', async () => {
+		const req = await request('What is the RustKore project purpose?');
+		const ledger = new BotBudgetLedger(db, () => new Date('2500-12-13T00:00:00Z'));
+		await ledger.beginInteractionRequest(req.requestKey, req.actorKey, { dailyRequests: 5_000, dailyRequestsPerActor: 500 });
+		const mock = simulatedProvider([
+			JSON.stringify({ kind: 'answer', status: 'answer', answer: 'RustKore is a community project.', citations: ['purpose'] }),
+			JSON.stringify({ kind: 'answer', status: 'out_of_scope', answer: 'outside project scope', citations: [] }),
+		]);
+		const answered = await runGroundedConversation(
+			{
+				request: req,
+				initialSources: [source('purpose', 'Independent community project')],
+				provider: mock.provider,
+				ledger,
+				model: '@cf/openai/gpt-oss-20b',
+			},
+			async () => [],
+		);
+		expect(answered.modelCalls).toBe(1);
+		const externalReq = await request('What is the weather in Lisbon?');
+		await ledger.beginInteractionRequest(externalReq.requestKey, externalReq.actorKey, {
+			dailyRequests: 5_000,
+			dailyRequestsPerActor: 500,
+		});
+		const external = await runGroundedConversation(
+			{
+				request: externalReq,
+				initialSources: [],
+				provider: mock.provider,
+				ledger,
+				model: '@cf/openai/gpt-oss-20b',
+			},
+			async () => [],
+		);
+		expect(external).toMatchObject({ status: 'out_of_scope', modelCalls: 1 });
+		expect(mock.calls()).toBe(2);
+		const greeting = await runGroundedConversation(
+			{ request: { ...req, text: 'Thanks!' }, initialSources: [], provider: mock.provider, ledger, model: '@cf/openai/gpt-oss-20b' },
+			async () => [],
+		);
+		expect(greeting).toMatchObject({ status: 'social', modelCalls: 0 });
+		expect(mock.calls()).toBe(2);
+	});
+
+	it('rejects context from another user, channel, or conversation before inference', async () => {
+		const req = await request('And how does it expire?');
+		const ledger = new BotBudgetLedger(db, () => new Date('2500-12-13T00:00:00Z'));
+		expect(await ledger.beginInteractionRequest(req.requestKey, req.actorKey, { dailyRequests: 5_000, dailyRequestsPerActor: 500 })).toBe(
+			'created',
+		);
+		const mock = simulatedProvider([JSON.stringify({ kind: 'answer', status: 'answer', answer: 'An answer.', citations: ['heartbeat'] })]);
+		const rejected = await runGroundedConversation(
+			{
+				request: req,
+				initialSources: [source('heartbeat', 'A lease expires at its deadline.')],
+				context: {
+					serverId: req.context.serverId,
+					channelId: req.context.channelId,
+					conversationId: req.context.conversationId,
+					actorKey: `${req.actorKey}-other-user`,
+					snippets: [{ relationship: 'reply', text: 'It means a task reservation lease.' }],
+				},
+				provider: mock.provider,
+				ledger,
+				model: '@cf/openai/gpt-oss-20b',
+			},
+			async () => [],
+		);
+		expect(rejected).toMatchObject({ status: 'rejected', reason: 'context_isolation_failed', modelCalls: 0 });
+		expect(mock.calls()).toBe(0);
+	});
+
+	it('uses a larger grounded context and reasoning budget while retaining explicit per-model spend caps', () => {
+		expect(BOT_GROUNDED_BUDGET).toMatchObject({
+			maxInputTokens: 96_000,
+			maxOutputTokens: 3_200,
+			maxModelCallsPerRequest: 2,
+			maxToolCallsPerRequest: 3,
+			reasoningEffort: 'high',
+		});
+		expect(maximumInferenceNeurons(96_000, 3_200, '@cf/openai/gpt-oss-20b', BOT_GROUNDED_BUDGET)).toBe(1_833);
+		expect(maximumInferenceNeurons(96_000, 3_200, '@cf/openai/gpt-oss-120b', BOT_GROUNDED_BUDGET)).toBe(3_273);
+		expect(maximumInferenceNeurons(96_000, 3_200, '@cf/openai/gpt-oss-120b', BOT_GROUNDED_BUDGET) * 2).toBe(6_546);
+		expect(maximumInferenceNeurons(96_000, 3_200, '@cf/openai/gpt-oss-120b', BOT_GROUNDED_BUDGET) * 2).toBeLessThan(8_000);
+	});
+
+	it('reserves each actual serialized context and the case output cap, and sends the frozen reasoning level', async () => {
+		const req = await request('Como a arquitetura descreve a movimentação?');
+		const ledger = new BotBudgetLedger(db, () => new Date('2500-12-13T00:00:00Z'));
+		await ledger.beginInteractionRequest(req.requestKey, req.actorKey, { dailyRequests: 5_000, dailyRequestsPerActor: 500 });
+		const seen: WorkersAiTextInput[] = [];
+		const mock = simulatedProvider(
+			[JSON.stringify({ kind: 'answer', status: 'answer', answer: 'A resposta fundamentada.', citations: ['movement'] })],
+			seen,
+		);
+		const sources = [source('movement', 'A posição só é confirmada por observação do servidor.')];
+		const result = await runGroundedConversation(
+			{
+				request: req,
+				initialSources: sources,
+				provider: mock.provider,
+				ledger,
+				model: '@cf/openai/gpt-oss-120b',
+				maxOutputTokens: 1_700,
+				reasoningEffort: 'high',
+			},
+			async () => [],
+		);
+		const serializedBytes = seen[0].messages.reduce((sum, message) => sum + new TextEncoder().encode(message.content).byteLength, 0);
+		const expectedReservation = maximumInferenceNeurons(serializedBytes + 512, 1_700, '@cf/openai/gpt-oss-120b', BOT_GROUNDED_BUDGET);
+		const receipt = await db
+			.prepare('SELECT estimated_neurons AS estimate FROM bot_request_ledger WHERE request_key=? AND attempt_no=1')
+			.bind(req.requestKey)
+			.first<{ estimate: number }>();
+		expect(result.status).toBe('answer');
+		expect(seen[0]).toMatchObject({ max_output_tokens: 1_700, reasoning_effort: 'high' });
+		expect(receipt?.estimate).toBe(expectedReservation);
+	});
+
+	it('reuses public knowledge and query functions without exposing protected architecture records', async () => {
+		const tools = createGroundedToolExecutor(db, 'en');
+		const purpose = await tools({ name: 'read_public_project_data', query: 'What is the purpose of RustKore?' });
+		expect(purpose.length).toBeGreaterThan(0);
+		expect(purpose.every((item) => item.provenance.repository === 'rustkore')).toBe(true);
+		const protectedQuestion = await tools({ name: 'read_public_project_data', query: 'What did D04 conclude?' });
+		expect(JSON.stringify(protectedQuestion).toLowerCase()).not.toContain('conclusion');
+		expect(JSON.stringify(protectedQuestion).toLowerCase()).toContain('authenticated');
+	});
+});

@@ -12,6 +12,19 @@ export const BOT_BUDGET = Object.freeze({
 	outputNeuronsPerMillionTokens: 27_273,
 });
 
+/** Experimental grounded generation limits. Existing selector limits stay unchanged. */
+export const BOT_GROUNDED_BUDGET = Object.freeze({
+	// GPT-OSS exposes a 128k window. 96k with high reasoning and maximum output
+	// keeps a two-call 120B turn below the existing 8,000-Neuron daily cap.
+	maxInputTokens: 96_000,
+	maxOutputTokens: 3_200,
+	maxModelCallsPerRequest: 2,
+	maxToolCallsPerRequest: 3,
+	maxPublicDataQueriesPerRequest: 1,
+	reasoningEffort: 'high' as const,
+	maxReplyChars: 1_900,
+});
+
 export const BOT_MODEL_RATES = Object.freeze({
 	'@cf/openai/gpt-oss-20b': { input: 18_182, output: 27_273 },
 	'@cf/openai/gpt-oss-120b': { input: 31_818, output: 68_182 },
@@ -21,8 +34,8 @@ export type BotModelId = keyof typeof BOT_MODEL_RATES;
 export const BOT_ADMISSION = Object.freeze({
 	defaultDailyRequests: 250,
 	maxDailyRequests: 500,
-	defaultDailyRequestsPerActor: 10,
-	maxDailyRequestsPerActor: 20,
+	defaultDailyRequestsPerActor: 40,
+	maxDailyRequestsPerActor: 100,
 });
 
 export type BotAdmissionLimits = { dailyRequests: number; dailyRequestsPerActor: number };
@@ -63,14 +76,15 @@ export function maximumInferenceNeurons(
 	input: number = BOT_BUDGET.maxInputTokens,
 	output: number = BOT_BUDGET.maxOutputTokens,
 	model: BotModelId = BOT_BUDGET.modelId,
+	limits: { maxInputTokens: number; maxOutputTokens: number } = BOT_BUDGET,
 ): number {
 	if (
 		!Number.isSafeInteger(input) ||
 		input < 0 ||
-		input > BOT_BUDGET.maxInputTokens ||
+		input > limits.maxInputTokens ||
 		!Number.isSafeInteger(output) ||
 		output < 0 ||
-		output > BOT_BUDGET.maxOutputTokens
+		output > limits.maxOutputTokens
 	) {
 		throw new RangeError('Inference token limits are outside the BOT-M1 contract');
 	}
