@@ -1,0 +1,24 @@
+{
+	"object": "chat.completion",
+	"model": "@cf/zai-org/glm-4.7-flash",
+	"choices": [
+		{
+			"index": 0,
+			"message": {
+				"role": "assistant",
+				"content": "Com base nas evidências fornecidas, aqui está a explicação clara sobre o projeto, seus objetivos e a distinção entre as suas partes.\n\n### O que é o RustKore?\n\nO RustKore é um projeto de software independente e comunitário que busca **reimplementar o OpenKore em Rust**.\n*   O OpenKore original é um cliente personalizado do jogo Ragnarok Online e um framework de automação.\n*   O RustKore funciona como uma alternativa moderna e nova para esse sistema. Atualmente, a arquitetura e o planejamento de compatibilidade estão em andamento, e **não existem clientes funcionais ainda** [E2].\n\n### Por que estamos desenvolvendo esse projeto? (Objetivos)\n\nO projeto foi iniciado com os seguintes objetivos claros [E2]:\n\n1.  **Preservação e Adaptação:** Deseja-se manter o comportamento familiar, as configurações e os formatos de dados do OpenKore original sempre que for prático.\n2.  **Melhoria Técnica:** O foco é melhorar a correção do código, o desempenho, o consumo de recursos e a manutenibilidade. As melhorias devem ser baseadas em medições, e não apenas em uma tradução mecânica do código antigo.\n3.  **Cross-Platform:** Suporte para macOS (incluindo Apple Silicon), Linux e Windows.\n4.  **Independência:** A lógica do jogo deve ser independente da interface do usuário,"
+			},
+			"finish_reason": "length"
+		}
+	],
+	"usage": {
+		"prompt_tokens": 1539,
+		"completion_tokens": 1500,
+		"total_tokens": 3039,
+		"prompt_tokens_details": {
+			"cached_tokens": 0
+		},
+		"neurons": 63.06450271606445
+	},
+	"metrics": null
+}

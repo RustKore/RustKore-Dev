@@ -10,6 +10,8 @@ import { GROUNDED_INFERENCE_TIMEOUT_MS, WorkersAiProvider } from './workers-ai';
 import {
 	collectInitialGroundedSources,
 	createGroundedToolExecutor,
+	GROUNDED_DISCORD_DELIVERY_RESERVE_MS,
+	GROUNDED_RUNTIME_SAFETY_MARGIN_MS,
 	runGroundedConversation,
 	type GroundedSource,
 } from './grounded-generation';
@@ -21,6 +23,8 @@ const OFFICIAL_GUILD = '1578496950393639105';
 const MAX_ALLOWED_BOT_CHANNELS = 50;
 const TIMESTAMP_WINDOW_SECONDS = 300;
 const MAX_REPLY_CHARS = 1_900;
+/** Leave half a second inside the Worker post-response execution ceiling. */
+const DEFERRED_GROUNDED_EXECUTION_MS = 29_500;
 const limiter = new RequestRateLimiter({ perActor: 6, perConversation: 60, windowMs: 60_000, maxKeys: 10_000 });
 
 export function validateAiSelection(
@@ -238,21 +242,34 @@ type InteractionExecutionContext = { waitUntil(promise: Promise<unknown>): void 
 const webhookBase = (applicationId: string, token: string) =>
 	`https://discord.com/api/v10/webhooks/${encodeURIComponent(applicationId)}/${encodeURIComponent(token)}/messages/@original`;
 
-async function editOriginalResponse(payload: any, content: string): Promise<boolean> {
+async function editOriginalResponse(payload: any, content: string, timeoutMs = GROUNDED_DISCORD_DELIVERY_RESERVE_MS): Promise<boolean> {
 	const token = payload.token;
-	if (typeof token !== 'string' || token.length < 1 || token.length > 256 || content.length > MAX_REPLY_CHARS) return false;
+	if (
+		typeof token !== 'string' ||
+		token.length < 1 ||
+		token.length > 256 ||
+		content.length > MAX_REPLY_CHARS ||
+		!Number.isFinite(timeoutMs) ||
+		timeoutMs < 1
+	)
+		return false;
 	try {
 		const result = await fetch(webhookBase(payload.application_id, token), {
 			method: 'PATCH',
 			headers: { 'content-type': 'application/json' },
 			body: JSON.stringify({ content, allowed_mentions: { parse: [] } }),
-			signal: AbortSignal.timeout(2_000),
+			signal: AbortSignal.timeout(Math.min(GROUNDED_DISCORD_DELIVERY_RESERVE_MS, Math.floor(timeoutMs))),
 		});
 		return result.ok;
 	} catch {
 		// The original reply may have expired or Discord may be unavailable; never retry a tokenized URL.
 		return false;
 	}
+}
+
+function reservedDeliveryWindowMs(deadlineAt: number): number {
+	const available = Math.floor(deadlineAt - performance.now() - GROUNDED_RUNTIME_SAFETY_MARGIN_MS);
+	return available >= GROUNDED_DISCORD_DELIVERY_RESERVE_MS ? GROUNDED_DISCORD_DELIVERY_RESERVE_MS : 0;
 }
 
 async function finishDeferredGrounded(input: {
@@ -264,9 +281,9 @@ async function finishDeferredGrounded(input: {
 	locale: string;
 	provider: WorkersAiProvider;
 	startedAt: number;
+	executionDeadlineAt: number;
 }): Promise<void> {
-	const { payload, ledger, db, request, initialSources, locale, provider, startedAt } = input;
-	const executionDeadlineAt = performance.now() + 29_000;
+	const { payload, ledger, db, request, initialSources, locale, provider, startedAt, executionDeadlineAt } = input;
 	try {
 		const outcome = await runGroundedConversation(
 			{
@@ -291,7 +308,11 @@ async function finishDeferredGrounded(input: {
 			},
 			createGroundedToolExecutor(db as D1Database, locale),
 		);
-		const delivered = await editOriginalResponse(payload, outcome.text || knowledgeReply(payload, 'unavailable'));
+		const deliveryWindow = reservedDeliveryWindowMs(executionDeadlineAt);
+		const delivered =
+			deliveryWindow > 0
+				? await editOriginalResponse(payload, outcome.text || knowledgeReply(payload, 'unavailable'), deliveryWindow)
+				: false;
 		if (outcome.status !== 'rejected') await ledger.finishRequest(request.requestKey, delivered ? 'completed' : 'failed').catch(() => {});
 		if (!delivered)
 			recordBotOperationalMetric({
@@ -303,7 +324,8 @@ async function finishDeferredGrounded(input: {
 			});
 	} catch {
 		await ledger.finishRequest(request.requestKey, 'failed').catch(() => {});
-		await editOriginalResponse(payload, knowledgeReply(payload, 'unavailable'));
+		const deliveryWindow = reservedDeliveryWindowMs(executionDeadlineAt);
+		if (deliveryWindow > 0) await editOriginalResponse(payload, knowledgeReply(payload, 'unavailable'), deliveryWindow);
 		recordBotOperationalMetric({
 			event: 'inference_failed',
 			reason: 'provider_error',
@@ -556,6 +578,10 @@ export async function handleDiscordInteraction(request: Request, env: Env, ctx?:
 				deadline,
 			);
 			const provider = new WorkersAiProvider(env.AI!, GROUNDED_INFERENCE_TIMEOUT_MS);
+			// The background deadline is anchored before waitUntil is scheduled. Each model
+			// call recalculates its timeout after D1 reservation and preserves time for ledger
+			// settlement, the Discord edit, and platform shutdown margin.
+			const executionDeadlineAt = performance.now() + DEFERRED_GROUNDED_EXECUTION_MS;
 			try {
 				ctx.waitUntil(
 					finishDeferredGrounded({
@@ -567,6 +593,7 @@ export async function handleDiscordInteraction(request: Request, env: Env, ctx?:
 						locale: responseLocale,
 						provider,
 						startedAt,
+						executionDeadlineAt,
 					}),
 				);
 			} catch {

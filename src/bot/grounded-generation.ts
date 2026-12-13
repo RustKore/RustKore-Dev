@@ -37,7 +37,13 @@ export type GroundedToolCall =
 	| { name: 'read_public_project_data'; query: string }
 	| { name: 'read_public_repository_source'; repository: 'rustkore' | 'rustkore_dev'; path: string; symbol: string };
 
-export type GroundedProviderOutput = { text: string; usage: ProviderUsage; toolCalls?: WorkersAiNativeToolCall[] };
+export type GroundedProviderOutput = {
+	text: string;
+	usage: ProviderUsage;
+	completion?: { status: 'completed' | 'truncated'; finishReason: string };
+	diagnostic?: ProviderDiagnostic;
+	toolCalls?: WorkersAiNativeToolCall[];
+};
 export type GroundedProvider = { completeText(input: WorkersAiTextInput): Promise<GroundedProviderOutput> };
 export type GroundedOutcome =
 	| { status: 'answer'; text: string; citations: PublicCitation[]; modelCalls: number; toolCalls: number; usage: ProviderUsage[] }
@@ -156,6 +162,30 @@ const MAX_TOOL_QUERY_BYTES = 700;
 const MAX_EVIDENCE = 18;
 const MAX_ANSWER_CHARS = 8_000;
 const INPUT_RESERVATION_MARGIN_BYTES = 512;
+export const GROUNDED_LEDGER_SETTLEMENT_RESERVE_MS = 1_000;
+export const GROUNDED_DISCORD_DELIVERY_RESERVE_MS = 2_000;
+export const GROUNDED_RUNTIME_SAFETY_MARGIN_MS = 500;
+export const GROUNDED_MIN_INFERENCE_WINDOW_MS = 4_000;
+const GROUNDED_TOOL_TIMEOUT_MS = 4_000;
+
+/** Recomputed after reservation; the remaining time preserves ledger, Discord, and runtime margins. */
+export function groundedInferenceTimeoutMs(deadlineAt: number | undefined, now: number): number {
+	if (deadlineAt === undefined) return GROUNDED_INFERENCE_TIMEOUT_MS;
+	const reservedTail = GROUNDED_LEDGER_SETTLEMENT_RESERVE_MS + GROUNDED_DISCORD_DELIVERY_RESERVE_MS + GROUNDED_RUNTIME_SAFETY_MARGIN_MS;
+	return Math.min(GROUNDED_INFERENCE_TIMEOUT_MS, deadlineAt - now - reservedTail);
+}
+
+function canStartToolContinuation(deadlineAt: number | undefined): boolean {
+	if (deadlineAt === undefined) return true;
+	return (
+		deadlineAt - performance.now() >=
+		GROUNDED_TOOL_TIMEOUT_MS +
+			GROUNDED_MIN_INFERENCE_WINDOW_MS +
+			GROUNDED_LEDGER_SETTLEMENT_RESERVE_MS +
+			GROUNDED_DISCORD_DELIVERY_RESERVE_MS +
+			GROUNDED_RUNTIME_SAFETY_MARGIN_MS
+	);
+}
 
 type ModelDecision =
 	| {
@@ -311,7 +341,7 @@ export async function runGroundedConversation(
 		});
 	try {
 		for (const call of checkedCalls) {
-			if (input.executionDeadlineAt !== undefined && input.executionDeadlineAt - performance.now() < 5_000)
+			if (!canStartToolContinuation(input.executionDeadlineAt))
 				return finish({
 					status: 'insufficient',
 					text: deadlineSourcesReply(locale),
@@ -541,9 +571,8 @@ async function invoke(
 	| { ok: false; reason: string; providerCall: boolean; diagnostic?: ProviderDiagnostic }
 > {
 	if (attempt > BOT_GROUNDED_BUDGET.maxModelCallsPerRequest) return { ok: false, reason: 'attempt_limit', providerCall: false };
-	const remainingMs = input.executionDeadlineAt === undefined ? Number.POSITIVE_INFINITY : input.executionDeadlineAt - performance.now();
-	const timeoutMs = Math.min(GROUNDED_INFERENCE_TIMEOUT_MS, remainingMs - 1_500);
-	if (timeoutMs < 4_000) return { ok: false, reason: 'execution_deadline', providerCall: false };
+	if (groundedInferenceTimeoutMs(input.executionDeadlineAt, performance.now()) < GROUNDED_MIN_INFERENCE_WINDOW_MS)
+		return { ok: false, reason: 'execution_deadline', providerCall: false };
 	const inputBytes = messages.reduce((total, message) => total + new TextEncoder().encode(message.content).byteLength, 0);
 	if (inputBytes + INPUT_RESERVATION_MARGIN_BYTES > BOT_GROUNDED_BUDGET.maxInputTokens)
 		return { ok: false, reason: 'context_limit', providerCall: false };
@@ -564,6 +593,14 @@ async function invoke(
 		tokenLimits,
 	);
 	if (reservation.status !== 'reserved') return { ok: false, reason: reservation.status, providerCall: false };
+	// D1 reservation time counts against the same Worker deadline. Recalculate immediately
+	// before inference; if the remaining window cannot cover inference plus settlement and
+	// Discord delivery, release only this not-yet-started reservation.
+	const timeoutMs = groundedInferenceTimeoutMs(input.executionDeadlineAt, performance.now());
+	if (timeoutMs < GROUNDED_MIN_INFERENCE_WINDOW_MS) {
+		await input.ledger.release(input.request.requestKey, attempt, 'provider_rejected').catch(() => {});
+		return { ok: false, reason: 'execution_deadline', providerCall: false };
+	}
 	const inferenceStartedAt = performance.now();
 	let providerLatencyMs = 0;
 	try {
@@ -589,6 +626,13 @@ async function invoke(
 		} catch {
 			// Metrics are best-effort and cannot change ledger settlement.
 		}
+		if (generated.completion?.status === 'truncated')
+			return {
+				ok: false,
+				reason: 'provider_output_truncated',
+				providerCall: true,
+				...(generated.diagnostic ? { diagnostic: generated.diagnostic } : {}),
+			};
 		return { ok: true, text: generated.text, providerCall: true, ...(generated.toolCalls ? { toolCalls: generated.toolCalls } : {}) };
 	} catch (error) {
 		const failure: ProviderFailure =
@@ -697,20 +741,26 @@ function parseDecision(text: string, sources: GroundedSource[]): ModelDecision |
 			(value.status === 'answer' && (!Array.isArray(value.citations) || value.citations.length === 0))
 		)
 			return null;
+		const inlineReferences = inlineReferenceLabels(value.answer);
+		const inlineCitations = verifiedInlineSources(inlineReferences, sources).map((source) => source.id);
+		const selected = [...new Set((Array.isArray(value.citations) ? value.citations : []) as string[])];
+		const unverifiedReferences = [
+			...selected.filter((id) => !sources.some((source) => source.id === id && source.citationEligible !== false)),
+			...unverifiedInlineReferences(inlineReferences, sources),
+		].map(safeUnverifiedReference);
 		return {
 			kind: 'answer',
 			status: value.status as 'answer' | 'insufficient' | 'clarify' | 'out_of_scope',
-			answer: value.answer.trim().replace(/(?:https?:\/\/|www\.)\S+/gi, '[unverified URL removed]'),
-			citations: [...new Set((Array.isArray(value.citations) ? value.citations : []) as string[])].filter((id) =>
-				sources.some((source) => source.id === id && source.citationEligible !== false),
-			),
-			...(() => {
-				const selected = [...new Set((Array.isArray(value.citations) ? value.citations : []) as string[])];
-				const unverifiedReferences = selected.filter(
-					(id) => !sources.some((source) => source.id === id && source.citationEligible !== false),
-				);
-				return unverifiedReferences.length ? { unverifiedReferences } : {};
-			})(),
+			answer: removeInlineReferenceMarkers(value.answer.trim()).replace(/(?:https?:\/\/|www\.)\S+/gi, '[unverified URL removed]'),
+			citations: [
+				...new Set([
+					...((Array.isArray(value.citations) ? value.citations : []) as string[]).filter((id) =>
+						sources.some((source) => source.id === id && source.citationEligible !== false),
+					),
+					...inlineCitations,
+				]),
+			],
+			...(unverifiedReferences.length ? { unverifiedReferences: [...new Set(unverifiedReferences)] } : {}),
 			...(/(?:https?:\/\/|www\.)\S+/i.test(value.answer) ? { removedUrls: 1 } : {}),
 		};
 	} catch {
@@ -718,13 +768,44 @@ function parseDecision(text: string, sources: GroundedSource[]): ModelDecision |
 	}
 }
 
-/** Accept natural prose only when every short reference maps to this request's supplied sources. */
+const INLINE_REFERENCE = /\[(E\d{1,3}|F\d{1,3})\]|\((E\d{1,3}|F\d{1,3})\)/gi;
+
+function inlineReferenceLabels(text: string): string[] {
+	return [...new Set([...text.matchAll(INLINE_REFERENCE)].map((match) => (match[1] ?? match[2]).toUpperCase()))];
+}
+
+function removeInlineReferenceMarkers(text: string): string {
+	return text
+		.replace(INLINE_REFERENCE, '')
+		.replace(/\s+\b(?:and|or|e|ou)\s*(?=[,.;:!?])/gi, '')
+		.replace(/\s+\b(?:at|to|of|in|on|for|de|da|do|em|no|na|para)\s*(?=[,.;:!?])/gi, '')
+		.replace(/[ \t]{2,}/g, ' ')
+		.replace(/\s+([,.;:!?])/g, '$1');
+}
+
+function verifiedInlineSources(labels: string[], sources: GroundedSource[]): GroundedSource[] {
+	return labels
+		.map((label) => {
+			const match = /^E(\d{1,3})$/.exec(label);
+			return match ? sources[Number(match[1]) - 1] : undefined;
+		})
+		.filter((source): source is GroundedSource => !!source && source.citationEligible !== false);
+}
+
+function unverifiedInlineReferences(labels: string[], sources: GroundedSource[]): string[] {
+	return labels.filter((label) => !verifiedInlineSources([label], sources).length);
+}
+
+function safeUnverifiedReference(value: string): string {
+	return /^[A-Z][A-Z0-9_-]{0,31}$/i.test(value) ? value : 'unknown reference';
+}
+
+/** Accept natural prose while mapping only request-scoped E references to links. */
 function parseNaturalAnswer(text: string, sources: GroundedSource[]): ModelDecision | null {
 	if (!text.trim() || text.length > MAX_ANSWER_CHARS) return null;
-	const references = [...text.matchAll(/\[E(\d{1,2})\]/g)].map((match) => Number(match[1]));
-	const unverifiedReferences = [
-		...new Set(references.filter((number) => !sources[number - 1] || sources[number - 1]?.citationEligible === false)),
-	].map((number) => `E${number}`);
+	const references = inlineReferenceLabels(text);
+	const verifiedSources = verifiedInlineSources(references, sources);
+	const unverifiedReferences = unverifiedInlineReferences(references, sources);
 	const safeText = text.replace(/(?:https?:\/\/|www\.)\S+/gi, '[unverified URL removed]');
 	const removedUrls = safeText === text ? 0 : 1;
 	if (!references.length) {
@@ -742,10 +823,8 @@ function parseNaturalAnswer(text: string, sources: GroundedSource[]): ModelDecis
 			};
 		return null;
 	}
-	const citations = [...new Set(references)]
-		.map((number) => sources[number - 1])
-		.filter((source): source is GroundedSource => !!source && source.citationEligible !== false);
-	const answer = safeText.replace(/\s*\[E\d{1,2}\]/g, '').trim();
+	const citations = [...new Map(verifiedSources.map((source) => [source.id, source])).values()];
+	const answer = removeInlineReferenceMarkers(safeText).trim();
 	if (!answer) return null;
 	return {
 		kind: 'answer',

@@ -1,0 +1,24 @@
+{
+	"object": "chat.completion",
+	"model": "@cf/zai-org/glm-4.7-flash",
+	"choices": [
+		{
+			"index": 0,
+			"message": {
+				"role": "assistant",
+				"content": "Com base nas evidências públicas fornecidas no projeto **RustKore**, aqui está a explicação detalhada do que é o projeto e seus objetivos.\n\n### O que é RustKore\n\n**RustKore** é uma reimplementação independente, comunitária e \"do zero\" da ferramenta e cliente personalizável **OpenKore** em uso a partir da linguagem de programação Rust [E2].\n\nPara facilitar o desenvolvimento colaborativo e a coordenação do código fonte, o projeto também inclui uma plataforma leve chamada **RustKore-DEV**. Esta plataforma é uma ferramenta de coordenação para redes de desenvolvimento, licenciada sob AGPL-3.0-only [E1]. Ela funciona como um intermediário para GitHub e um serviço de controle de tarefas, permitindo visibilidade pública do estado dos projetos, gerenciamento de agentes e revisão de códigos, mas não abriga o software em si [E1]. O código da plataforma roda em serviços de Workers da Cloudflare (F12), utiliza banco de dados D1 e não armazena credenciais reais (apenas hash delas) por ser \"stateless\" (sem estado) entre as requisições [E1].\n\n### Por que desenvolvemos esse projeto?\n\nO desenvolvimento segue objetivos claros, com base no documento de objetivos (\"Goals\") do projeto principal [E2]:\n\n1.  **Manutenção e Melhoria do Código:**\n    *   **Preservar familiaridade:** A intenção é manter o comportamento, as configurações e os formatos de dados conhecidos de OpenKore, sempre que for prático [E2].\n    *   **Melhorar qualidade:** O foco é corrigir erros, melhorar o desempenho, reduzir o consumo de recursos e aumentar a manutenibilidade. Tudo é feito por medição, não apenas por tradução mecânica [E2].\n\n2.  **Modernização e Ecossistema:**\n    *   **Linguagem:** Utilizar Rust para modernizar o código legado [E2].\n    *   **Compatibilidade:** Focar em suportar **macOS**, **Linux** e **Windows** [E2].\n    *   **Arquitetura:** Tornar a lógica de jogo independente da interface de usuário e de qualquer emulador específico de servidor de jogos [E2].\n\n3.  **Saúde do Código e Colaboração:**\n    *   O uso do RustKore-DEV serve como base para um fluxo de trabalho sistemático de revisão de código e integração verificada. O projeto busca construir o software incrementamente com testes determinísticos e limites de compatibilidade explícitos [E2][E1].\n\n> **Nota sobre o estado atual:** Conforme evidenciado [E2], o status atual do desenvolvimento envolve apenas \"planejamento de arquitetura e compatibilidade\", e não existe ainda um cliente funcional em operação."
+			},
+			"finish_reason": "stop"
+		}
+	],
+	"usage": {
+		"prompt_tokens": 1539,
+		"completion_tokens": 642,
+		"total_tokens": 2181,
+		"prompt_tokens_details": {
+			"cached_tokens": 0
+		},
+		"neurons": 31.833301544189453
+	},
+	"metrics": null
+}

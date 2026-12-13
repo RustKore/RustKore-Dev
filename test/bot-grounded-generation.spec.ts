@@ -3,6 +3,8 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import botLedgerMigration from '../migrations/0041_bot_request_ledger.sql?raw';
 import botActorIndexMigration from '../migrations/0042_bot_request_actor_day_index.sql?raw';
 import botCompletedUsageMigration from '../migrations/0043_bot_ledger_completed_usage_unknown.sql?raw';
+import glmCompleteChatCompletion from './fixtures/glm-4.7-flash-complete.chat-completion.json';
+import glmTruncatedChatCompletion from './fixtures/glm-4.7-flash-truncated.chat-completion.json';
 import { BotBudgetLedger } from '../src/bot/budget';
 import { BOT_GROUNDED_BUDGET, maximumInferenceNeurons } from '../src/bot/config';
 import { normalizeRequest } from '../src/bot/contracts';
@@ -10,11 +12,14 @@ import {
 	createGroundedToolExecutor,
 	foundationalKnowledgeSources,
 	runGroundedConversation,
+	groundedInferenceTimeoutMs,
+	GROUNDED_DISCORD_DELIVERY_RESERVE_MS,
+	GROUNDED_LEDGER_SETTLEMENT_RESERVE_MS,
+	GROUNDED_RUNTIME_SAFETY_MARGIN_MS,
 	type GroundedProvider,
 	type GroundedSource,
 } from '../src/bot/grounded-generation';
-import type { WorkersAiTextInput } from '../src/bot/workers-ai';
-import { WorkersAiProviderError } from '../src/bot/workers-ai';
+import { WorkersAiProvider, WorkersAiProviderError, type WorkersAiTextInput } from '../src/bot/workers-ai';
 import sourceCatalog from '../src/bot/public-source-catalog.json';
 
 const db = (env as { rustkore_db: D1Database }).rustkore_db;
@@ -156,6 +161,94 @@ describe('experimental evidence-grounded generation', () => {
 		if (result.status !== 'answer') return;
 		expect(result.text).toContain('RustKore é uma reimplementação comunitária de OpenKore.');
 		expect(result.citations.map((citation) => citation.id)).toEqual(['foundation:rustkore', 'foundation:rustkore_dev']);
+	});
+
+	it('uses the real completed GLM answer as a fixture and flags invented bracketed or parenthesized references', async () => {
+		const req = await request('O que é o RustKore e como ele difere da plataforma RustKore-DEV?');
+		const ledger = new BotBudgetLedger(db, () => new Date('2500-12-13T00:00:00Z'));
+		await ledger.beginInteractionRequest(req.requestKey, req.actorKey, { dailyRequests: 5_000, dailyRequestsPerActor: 500 });
+		const provider = new WorkersAiProvider({
+			async run() {
+				return glmCompleteChatCompletion;
+			},
+		});
+		const result = await runGroundedConversation(
+			{
+				request: req,
+				initialSources: [
+					source('institutional-dev', 'RustKore-DEV is the collaboration platform, separate from the software repository.'),
+					source('institutional-rustkore', 'Independent community-driven Rust reimplementation of OpenKore.'),
+				],
+				provider,
+				ledger,
+				model: '@cf/zai-org/glm-4.7-flash',
+			},
+			async () => [],
+		);
+		expect(result.status).toBe('answer');
+		if (result.status !== 'answer') return;
+		expect(result.citations.map((citation) => citation.id)).toEqual(['institutional-rustkore', 'institutional-dev']);
+		expect(result.text).not.toContain('[F12]');
+		expect(result.text).toContain('Referência não verificada pelo backend: F12.');
+	});
+
+	it('signals parenthesized and unknown E references without dropping the answer or valid citations', async () => {
+		const req = await request('Explain this public source.');
+		const ledger = new BotBudgetLedger(db, () => new Date('2500-12-13T00:00:00Z'));
+		await ledger.beginInteractionRequest(req.requestKey, req.actorKey, { dailyRequests: 5_000, dailyRequestsPerActor: 500 });
+		const answer = simulatedProvider(['The public component has a documented role (F12), with details at [E1] and [E99].']);
+		const result = await runGroundedConversation(
+			{
+				request: req,
+				initialSources: [source('component', 'The component has the stated role.')],
+				provider: answer.provider,
+				ledger,
+				model: '@cf/zai-org/glm-4.7-flash',
+			},
+			async () => [],
+		);
+		expect(result.status).toBe('answer');
+		if (result.status !== 'answer') return;
+		expect(result.text).toContain('The public component has a documented role, with details.');
+		expect(result.text).toContain('Referência não verificada pelo backend: F12, E99.');
+		expect(result.citations.map((citation) => citation.id)).toEqual(['component']);
+	});
+
+	it('settles actual usage from the raw truncated GLM Chat Completion fixture but never presents it as complete', async () => {
+		const req = await request('Explique o RustKore e a plataforma RustKore-DEV.');
+		const ledger = new BotBudgetLedger(db, () => new Date('2500-12-13T00:00:00Z'));
+		await ledger.beginInteractionRequest(req.requestKey, req.actorKey, { dailyRequests: 5_000, dailyRequestsPerActor: 500 });
+		const provider = new WorkersAiProvider({
+			async run() {
+				return glmTruncatedChatCompletion;
+			},
+		});
+		const result = await runGroundedConversation(
+			{
+				request: req,
+				initialSources: [source('institutional', 'Public foundational sources are supplied for this question.')],
+				provider,
+				ledger,
+				model: '@cf/zai-org/glm-4.7-flash',
+			},
+			async () => [],
+		);
+		expect(result).toMatchObject({
+			status: 'rejected',
+			reason: 'provider_output_truncated',
+			modelCalls: 1,
+			providerDiagnostic: {
+				responseFormat: 'chat_completions',
+				choiceCount: 1,
+				responseStatus: 'completed',
+				finishReason: 'length',
+				validationReason: 'provider_output_truncated',
+				usage: { inputTokens: 1_539, outputTokens: 1_500 },
+			},
+		});
+		expect(result.text).not.toContain('não existem clientes funcionais ainda');
+		expect(await ledger.snapshot()).toMatchObject({ reservedNeurons: 0 });
+		expect((await ledger.snapshot()).usedNeurons).toBeGreaterThan(0);
 	});
 
 	it('maps technical short references to the supplied source and rejects unsupported prose', async () => {
@@ -590,11 +683,11 @@ describe('experimental evidence-grounded generation', () => {
 		const result = await runGroundedConversation(
 			{
 				request: req,
-				initialSources: [],
+				initialSources: [source('lease-source', 'The public source describes the lease lifecycle.')],
 				provider,
 				ledger,
 				model: '@cf/zai-org/glm-4.7-flash',
-				executionDeadlineAt: performance.now() + 5_500,
+				executionDeadlineAt: performance.now() + 10_000,
 			},
 			async () => [source('lease-source', 'The public source describes the lease lifecycle.')],
 		);
@@ -602,10 +695,54 @@ describe('experimental evidence-grounded generation', () => {
 			.prepare("SELECT COUNT(*) AS count FROM bot_request_ledger WHERE request_key=? AND record_kind='inference'")
 			.bind(req.requestKey)
 			.first<{ count: number }>();
-		expect(result).toMatchObject({ status: 'insufficient', modelCalls: 1, toolCalls: 1 });
+		expect(result).toMatchObject({ status: 'insufficient', modelCalls: 1, toolCalls: 0 });
 		expect(result.citations).toHaveLength(1);
 		expect(calls).toBe(1);
 		expect(receipts?.count).toBe(1);
+	});
+
+	it('recalculates the inference window after D1 reservation and preserves explicit phase margins', () => {
+		const now = 10_000;
+		const tail = GROUNDED_LEDGER_SETTLEMENT_RESERVE_MS + GROUNDED_DISCORD_DELIVERY_RESERVE_MS + GROUNDED_RUNTIME_SAFETY_MARGIN_MS;
+		expect(groundedInferenceTimeoutMs(now + 29_500, now)).toBe(26_000);
+		expect(groundedInferenceTimeoutMs(now + 29_500, now + 200)).toBe(25_800);
+		expect(groundedInferenceTimeoutMs(now + tail + 3_999, now)).toBe(3_999);
+	});
+
+	it('releases a reservation if D1 work consumes the last safe inference margin', async () => {
+		const req = await request('Explain the public source.');
+		const ledger = new BotBudgetLedger(db, () => new Date('2500-12-13T00:00:00Z'));
+		await ledger.beginInteractionRequest(req.requestKey, req.actorKey, { dailyRequests: 5_000, dailyRequestsPerActor: 500 });
+		const reserve = ledger.reserveInference.bind(ledger);
+		ledger.reserveInference = async (...args: Parameters<BotBudgetLedger['reserveInference']>) => {
+			await new Promise((resolve) => setTimeout(resolve, 150));
+			return reserve(...args);
+		};
+		let calls = 0;
+		const provider: GroundedProvider = {
+			async completeText() {
+				calls++;
+				return { text: 'The answer [E1].', usage: { inputTokens: 20, outputTokens: 5 } };
+			},
+		};
+		const result = await runGroundedConversation(
+			{
+				request: req,
+				initialSources: [source('public', 'Public evidence.')],
+				provider,
+				ledger,
+				model: '@cf/zai-org/glm-4.7-flash',
+				executionDeadlineAt: performance.now() + 7_550,
+			},
+			async () => [],
+		);
+		const receipt = await db
+			.prepare("SELECT status FROM bot_request_ledger WHERE request_key=? AND attempt_no=1 AND record_kind='inference'")
+			.bind(req.requestKey)
+			.first<{ status: string }>();
+		expect(result).toMatchObject({ status: 'insufficient', modelCalls: 0 });
+		expect(calls).toBe(0);
+		expect(receipt?.status).toBe('released');
 	});
 
 	it('reserves each actual serialized context and the case output cap, and sends the frozen reasoning level', async () => {

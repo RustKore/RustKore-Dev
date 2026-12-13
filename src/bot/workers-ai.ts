@@ -19,7 +19,10 @@ export type WorkersAiBinding = {
 
 export type ProviderDiagnostic = {
 	validationReason: string;
+	responseFormat?: 'responses' | 'chat_completions';
 	responseStatus?: string;
+	finishReason?: string;
+	choiceCount?: number;
 	finalText?: string;
 	returnedCitationIds?: string[];
 	usage?: { inputTokens: number; outputTokens: number; reasoningTokens?: number };
@@ -36,7 +39,13 @@ export type WorkersAiTextInput = {
 };
 
 export type WorkersAiNativeToolCall = { name: string; arguments: unknown };
-export type WorkersAiTextOutput = { text: string; usage: ProviderAnswer['usage']; toolCalls?: WorkersAiNativeToolCall[] };
+export type WorkersAiTextOutput = {
+	text: string;
+	usage: ProviderAnswer['usage'];
+	completion?: { status: 'completed' | 'truncated'; finishReason: string };
+	diagnostic?: ProviderDiagnostic;
+	toolCalls?: WorkersAiNativeToolCall[];
+};
 
 export class WorkersAiProviderError extends Error {
 	constructor(
@@ -115,7 +124,12 @@ export class WorkersAiProvider implements InferenceProvider {
 		}
 		const responsesResult = decodeResponsesResult(raw);
 		const decoded = responsesResult
-			? { content: responsesResult.content, usage: responsesResult.usage, toolCalls: [] }
+			? {
+					content: responsesResult.content,
+					usage: responsesResult.usage,
+					toolCalls: [],
+					completion: { status: 'completed' as const, finishReason: 'completed' },
+				}
 			: decodeNativeChatResult(raw);
 		if (!decoded) {
 			throw new WorkersAiProviderError(
@@ -126,12 +140,21 @@ export class WorkersAiProvider implements InferenceProvider {
 		return {
 			text: decoded.content,
 			usage: normalizeUsage(decoded.usage),
+			completion: decoded.completion,
+			...(decoded.completion.status === 'truncated' ? { diagnostic: providerDiagnostic(raw, 'provider_output_truncated') } : {}),
 			...(decoded.toolCalls.length ? { toolCalls: decoded.toolCalls } : {}),
 		};
 	}
 }
 
-type NativeChatResult = { content: string; usage: ResponseUsage; toolCalls: WorkersAiNativeToolCall[] };
+type NativeChatResult = {
+	content: string;
+	usage: ResponseUsage;
+	toolCalls: WorkersAiNativeToolCall[];
+	completion: { status: 'completed' | 'truncated'; finishReason: string };
+};
+
+const CHAT_COMPLETION_FINISH_REASONS = new Set(['stop', 'length', 'tool_calls', 'content_filter', 'function_call']);
 
 /** Workers AI's documented messages/tool_calls shape, distinct from GPT-OSS Responses output. */
 function decodeNativeChatResult(value: unknown): NativeChatResult | null {
@@ -144,7 +167,14 @@ function decodeNativeChatResult(value: unknown): NativeChatResult | null {
 	const usage = readNativeChatUsage(root.usage);
 	if (!usage || !Array.isArray(root.choices) || root.choices.length !== 1) return null;
 	const choice = root.choices[0] as { message?: unknown; finish_reason?: unknown };
-	if (!choice || !choice.message || typeof choice.message !== 'object') return null;
+	if (
+		!choice ||
+		typeof choice.finish_reason !== 'string' ||
+		!CHAT_COMPLETION_FINISH_REASONS.has(choice.finish_reason) ||
+		!choice.message ||
+		typeof choice.message !== 'object'
+	)
+		return null;
 	const message = choice.message as { role?: unknown; content?: unknown; tool_calls?: unknown };
 	if (message.role !== 'assistant') return null;
 	let content = '';
@@ -170,8 +200,16 @@ function decodeNativeChatResult(value: unknown): NativeChatResult | null {
 			toolCalls.push({ name, arguments: parsed });
 		}
 	}
-	if (!content && !toolCalls.length) return null;
-	return { content, usage, toolCalls };
+	if (!content && !toolCalls.length && choice.finish_reason !== 'length') return null;
+	return {
+		content,
+		usage,
+		toolCalls,
+		completion: {
+			status: choice.finish_reason === 'length' ? 'truncated' : 'completed',
+			finishReason: choice.finish_reason,
+		},
+	};
 }
 
 function readNativeChatUsage(value: unknown): ResponseUsage | null {
@@ -387,8 +425,19 @@ function parseStructuredAnswerDetailed(content: string, usage: ResponseUsage): {
 
 function providerDiagnostic(value: unknown, validationReason: string): ProviderDiagnostic {
 	if (!value || typeof value !== 'object') return { validationReason };
-	const root = value as { status?: unknown; output?: unknown; usage?: unknown };
+	const root = value as { status?: unknown; output?: unknown; usage?: unknown; choices?: unknown };
 	const output = Array.isArray(root.output) ? root.output : [];
+	const choices = Array.isArray(root.choices) ? root.choices : [];
+	const choice =
+		choices.length === 1 && choices[0] && typeof choices[0] === 'object'
+			? (choices[0] as { message?: unknown; finish_reason?: unknown })
+			: undefined;
+	const chatFinishReason =
+		typeof choice?.finish_reason === 'string' && CHAT_COMPLETION_FINISH_REASONS.has(choice.finish_reason)
+			? choice.finish_reason
+			: undefined;
+	const chatMessage =
+		choice?.message && typeof choice.message === 'object' ? (choice.message as { role?: unknown; content?: unknown }) : undefined;
 	const messages = output.filter((item) => !!item && typeof item === 'object' && (item as { type?: unknown }).type === 'message');
 	const safeItemTypes = new Set(['message', 'reasoning', 'function_call', 'refusal', 'computer_call']);
 	const outputItemTypes = output.slice(0, 8).map((item) => {
@@ -397,6 +446,13 @@ function providerDiagnostic(value: unknown, validationReason: string): ProviderD
 	});
 	let finalText: string | undefined;
 	let returnedCitationIds: string[] | undefined;
+	if (chatMessage?.role === 'assistant' && typeof chatMessage.content === 'string') {
+		finalText = redactDiagnosticText(chatMessage.content).slice(0, MAX_ANSWER_CHARS);
+		returnedCitationIds = [...new Set([...chatMessage.content.matchAll(/\[(E\d{1,3})\]/gi)].map((match) => match[1].toUpperCase()))].slice(
+			0,
+			5,
+		);
+	}
 	if (messages.length === 1) {
 		const message = messages[0] as { role?: unknown; content?: unknown };
 		if (message.role === 'assistant' && Array.isArray(message.content)) {
@@ -422,7 +478,17 @@ function providerDiagnostic(value: unknown, validationReason: string): ProviderD
 		}
 	}
 	let usage: ProviderDiagnostic['usage'];
-	if (root.usage && typeof root.usage === 'object') {
+	if (root.usage && typeof root.usage === 'object' && choices.length) {
+		const nativeUsage = readNativeChatUsage(root.usage);
+		if (nativeUsage) {
+			usage = {
+				inputTokens: nativeUsage.input_tokens,
+				outputTokens: nativeUsage.output_tokens,
+				...(nativeUsage.reasoning_tokens === undefined ? {} : { reasoningTokens: nativeUsage.reasoning_tokens }),
+			};
+		}
+	}
+	if (!usage && root.usage && typeof root.usage === 'object') {
 		const rawUsage = root.usage as { input_tokens?: unknown; output_tokens?: unknown; output_tokens_details?: unknown };
 		const details = rawUsage.output_tokens_details as { reasoning_tokens?: unknown } | undefined;
 		if (Number.isSafeInteger(rawUsage.input_tokens) && Number.isSafeInteger(rawUsage.output_tokens)) {
@@ -436,7 +502,10 @@ function providerDiagnostic(value: unknown, validationReason: string): ProviderD
 	const safeStatuses = new Set(['completed', 'incomplete', 'failed', 'in_progress', 'cancelled']);
 	return {
 		validationReason,
-		...(typeof root.status === 'string' && safeStatuses.has(root.status) ? { responseStatus: root.status } : {}),
+		...(choices.length ? { responseFormat: 'chat_completions' as const } : output.length ? { responseFormat: 'responses' as const } : {}),
+		...(choices.length ? { choiceCount: choices.length } : {}),
+		...(chatFinishReason ? { finishReason: chatFinishReason, responseStatus: 'completed' } : {}),
+		...(!choices.length && typeof root.status === 'string' && safeStatuses.has(root.status) ? { responseStatus: root.status } : {}),
 		...(finalText ? { finalText } : {}),
 		...(returnedCitationIds ? { returnedCitationIds } : {}),
 		...(usage ? { usage } : {}),
