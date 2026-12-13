@@ -135,11 +135,203 @@ describe('BOT-M6.1 constrained evidence selection', () => {
 		const source = evidence('long', 'x'.repeat(2_000));
 		const answer = composeSelectedEvidence({ status: 'select', evidenceIds: ['long'] }, [source], 'pt-BR');
 		expect(answer.status).toBe('insufficient');
-		expect(answer.text).toContain('não as resumi');
+		expect(answer.text).toContain('consulte o trecho original');
 	});
 
 	it('has explicit insufficiency and no free-generation fallback', () => {
 		const source = evidence('known', 'A fact.');
 		expect(validateEvidenceSelection({ status: 'insufficient', indices: [] }, [source])).not.toBeNull();
+	});
+
+	it('replays the five frozen M7 selector outcomes through the product validator and composer', async () => {
+		const heartbeat = {
+			...evidence(
+				'rustkore_dev:src/index.ts:mcp-heartbeat-lifecycle',
+				'Source-checked lifecycle summary: same agent and lease ID; both deadlines must remain in the future. Renewal occurs only within threshold, extends the lease, and is capped at maximum lifetime. Expired, missing, or foreign leases fail. A heartbeat does not prove work progress.',
+			),
+			source: {
+				repository: 'rustkore_dev' as const,
+				path: 'src/index.ts',
+				title: 'MCP heartbeat lease lifecycle',
+				section: 'heartbeat lifecycle',
+				revision: '4875d44f34de13836045424fcdc1891faa9ffb4e',
+				url: 'https://github.com/RustKore/RustKore-Dev/blob/4875d44f34de13836045424fcdc1891faa9ffb4e/src/index.ts',
+				type: 'code' as const,
+			},
+		};
+		const correlation = {
+			...evidence(
+				'rustkore_dev:integrations/discord/correlation.ts:correlation-marker-protocol',
+				'Source-checked rk1 protocol: Correlation is validated, then formatCorrelation serializes `rk1.kind.entityType.entityId.revision.sourceId.event`, percent-encoding entity and source IDs. correlationIconUrl appends the marker after `#` to the stable Discord icon URL; it is a URL fragment, not JSON. This is platform Discord integration code, not RustKore gameplay.',
+			),
+			source: {
+				repository: 'rustkore_dev' as const,
+				path: 'integrations/discord/correlation.ts',
+				title: 'rk1 Discord marker format and parsing',
+				section: null,
+				revision: '4875d44f34de13836045424fcdc1891faa9ffb4e',
+				url: 'https://github.com/RustKore/RustKore-Dev/blob/4875d44f34de13836045424fcdc1891faa9ffb4e/integrations/discord/correlation.ts',
+				type: 'code' as const,
+			},
+		};
+		const navigation = {
+			...evidence(
+				'c4:navigation',
+				'Public C4 element: Navigation. Definition state recorded by C4: recommended. Implementation state recorded by C4: not implemented. Responsibilities: Progress monitor reports observed arrival. Contracts: sending confirmation and movement start do not prove arrival. No public implementation evidence is attached.',
+				'discussion',
+			),
+			requiredEvidenceIds: ['rustkore:docs/feature-roadmap.json:navigation.arrival-confirmation'],
+			source: {
+				repository: 'rustkore_dev' as const,
+				path: '/api/architecture/model',
+				title: 'Navigation',
+				section: null,
+				revision: 'element-revision-3',
+				url: 'https://rustkore.dev/api/architecture/model',
+				type: 'architecture' as const,
+			},
+		};
+		const movement = {
+			...evidence(
+				'rustkore:docs/feature-roadmap.json:navigation.arrival-confirmation',
+				'A task reports arrival only after server evidence places the character at the requested destination or within the explicitly configured tolerance; requesting movement is not arrival. Milestone state: planned.',
+				'planned',
+			),
+			source: {
+				repository: 'rustkore' as const,
+				path: 'docs/feature-roadmap.json',
+				title: 'Arrival confirmation',
+				section: 'navigation',
+				revision: '4019e9d0a7292fc669bf8a56d9996291ed05e117',
+				url: 'https://github.com/RustKore/RustKore/blob/4019e9d0a7292fc669bf8a56d9996291ed05e117/docs/feature-roadmap.json',
+				type: 'roadmap' as const,
+			},
+		};
+		const pathfinding = {
+			...evidence(
+				'rustkore:docs/feature-roadmap.json:navigation.pathfinding',
+				'Given a start and reachable goal on a field grid, routing returns a legal path through walkable cells; unreachable goals return an explicit no-route result. Milestone state: planned.',
+				'planned',
+			),
+			source: { ...movement.source, title: 'Pathfinding', section: 'navigation' },
+		};
+
+		const cases = [
+			{
+				id: 'heartbeat-conditions-pt',
+				question: 'Em quais condições um heartbeat renova o lease de uma tarefa, e quando ele não altera seu prazo?',
+				locale: 'pt-BR',
+				candidates: [heartbeat],
+				raw: { status: 'select', indices: [0] },
+				accepted: [heartbeat.id],
+			},
+			{
+				id: 'movement-confirmation-en',
+				question: 'After the client sends a movement step, what evidence lets it treat the new position as confirmed?',
+				locale: 'en',
+				candidates: [navigation, movement],
+				raw: { status: 'select', indices: [0] },
+				accepted: [navigation.id, movement.id],
+			},
+			{
+				id: 'rk1-transport-pt',
+				question: 'Onde a correlação rk1 é serializada e quais partes pertencem ao tipo interno, em vez do marcador transmitido?',
+				locale: 'pt-BR',
+				candidates: [correlation],
+				raw: { status: 'select', indices: [0] },
+				accepted: [correlation.id],
+			},
+			{
+				id: 'heartbeat-contextual-pt',
+				question:
+					'Participant: Como o heartbeat prolonga o lease da tarefa?\nAssistant: A resposta anterior explicou o lease.\nCurrent participant message: E essa renovação ainda pode ocorrer depois que o prazo vence?',
+				presentationQuestion: 'E essa renovação ainda pode ocorrer depois que o prazo vence?',
+				locale: 'pt-BR',
+				candidates: [heartbeat],
+				raw: { status: 'select', indices: [0] },
+				accepted: [heartbeat.id],
+			},
+			{
+				id: 'insufficient-pathfinding-algorithm-pt',
+				question: 'Qual algoritmo exato o RustKore usará para calcular o pathfinding?',
+				locale: 'pt-BR',
+				candidates: [pathfinding],
+				raw: { status: 'insufficient', indices: [] },
+				accepted: [],
+			},
+		];
+
+		for (const item of cases) {
+			const envelope = buildSelectionEnvelope({ text: item.question, locale: item.locale }, item.candidates);
+			expect(envelope, item.id).not.toBeNull();
+			if (!envelope) continue;
+			const provider = new WorkersAiSelector({
+				run: async () => ({
+					status: 'completed',
+					output: [
+						{
+							type: 'message',
+							role: 'assistant',
+							status: 'completed',
+							content: [{ type: 'output_text', text: JSON.stringify(item.raw) }],
+						},
+					],
+					usage: { input_tokens: 500, output_tokens: 30 },
+				}),
+			});
+			const providerResult = await provider.select(envelope, item.candidates);
+			expect(providerResult.validation, item.id).toBe('accepted');
+			if (providerResult.validation !== 'accepted') continue;
+			const checked = validateEvidenceSelection(item.raw, item.candidates);
+			expect(checked, item.id).not.toBeNull();
+			if (!checked) continue;
+			expect(checked.evidenceIds, item.id).toEqual(item.accepted);
+			expect(providerResult.selection).toEqual(checked);
+			const response = composeSelectedEvidence(checked, item.candidates, item.locale, item.presentationQuestion ?? item.question);
+			expect(response.text.length, item.id).toBeLessThanOrEqual(1_900);
+			expect(response.citations.length, item.id).toBeGreaterThan(0);
+			if (item.id === 'heartbeat-conditions-pt') {
+				expect(response.text).toContain('com os dois prazos ainda vigentes');
+				expect(response.text).toContain('não renova');
+				expect(response.text).toContain('não comprova progresso');
+				expect(response.text).toContain('não confirma disponibilidade em produção');
+				expect(response.text).not.toContain('Source-checked');
+			}
+			if (item.id === 'movement-confirmation-en') {
+				expect(response.text).toContain('server evidence');
+				expect(response.text).toContain('not implemented');
+				expect(response.text).toContain('planned');
+				expect(response.text).not.toContain('exceeds the reply limit');
+			}
+			if (item.id === 'rk1-transport-pt') {
+				expect(response.text).toContain('é um fragmento, não JSON');
+				expect(response.text).toContain('não uma funcionalidade de gameplay');
+			}
+			if (item.id === 'heartbeat-contextual-pt') {
+				expect(response.text).toContain('Não.');
+				expect(response.text.length).toBeLessThan(700);
+				expect(response.text).not.toContain('intervalo de heartbeat e metade da duração');
+			}
+			if (item.id === 'insufficient-pathfinding-algorithm-pt') {
+				expect(response.status).toBe('insufficient');
+				expect(response.text).toContain('não especifica o algoritmo');
+				expect(response.text).toContain('não determina se existe código atual');
+			}
+		}
+		const clarification = composeSelectedEvidence({ status: 'clarify', evidenceIds: [] }, [], 'en', 'What if that stops working?');
+		expect(clarification).toMatchObject({
+			status: 'clarify',
+			text: 'Which component or behavior would you like clarified?',
+			citations: [],
+		});
+	});
+
+	it('keeps an extreme unknown excerpt safe and cited instead of arbitrarily truncating it', () => {
+		const source = evidence('long-unknown', 'verified claim '.repeat(300));
+		const answer = composeSelectedEvidence({ status: 'select', evidenceIds: ['long-unknown'] }, [source], 'en', 'Explain this source.');
+		expect(answer.status).toBe('insufficient');
+		expect(answer.text.length).toBeLessThanOrEqual(1_900);
+		expect(answer.text).toContain('consult the original passage');
+		expect(answer.citations).toHaveLength(1);
 	});
 });

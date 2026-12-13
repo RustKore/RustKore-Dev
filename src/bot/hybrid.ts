@@ -2,6 +2,7 @@ import { BOT_POLICY } from './policy';
 import { BOT_BUDGET } from './config';
 import type { InferenceEnvelope, ProviderUsage } from './inference';
 import type { KnowledgeEvidence } from './knowledge';
+import { composeLocalizedPresentation, composePartialPresentation } from './presentation';
 
 export const SELECTION_STATUSES = ['select', 'insufficient', 'clarify', 'social'] as const;
 export type SelectionStatus = (typeof SELECTION_STATUSES)[number];
@@ -121,6 +122,7 @@ export function composeSelectedEvidence(
 	selection: EvidenceSelection,
 	evidence: SelectableEvidence[],
 	locale: string,
+	question = '',
 ): ComposedHybridAnswer {
 	const pt = locale.toLowerCase().startsWith('pt');
 	if (selection.status === 'social') return { status: 'social', text: '👋', citations: [] };
@@ -130,14 +132,27 @@ export function composeSelectedEvidence(
 			text: pt ? 'Qual componente ou comportamento você quer esclarecer?' : 'Which component or behavior would you like clarified?',
 			citations: [],
 		};
-	if (selection.status === 'insufficient' || !selection.evidenceIds.length)
+	if (selection.status === 'insufficient' || !selection.evidenceIds.length) {
+		const partial = composePartialPresentation(evidence, locale);
+		if (selection.status === 'insufficient' && partial?.status === 'insufficient') {
+			const citations = partial.evidenceIds
+				.map((id) => evidence.find((item) => item.id === id))
+				.filter((item): item is SelectableEvidence => !!item);
+			return { status: 'insufficient', text: partial.text, citations };
+		}
 		return {
 			status: 'insufficient',
 			text: pt ? 'Não encontrei evidências públicas suficientes para responder.' : 'I could not find enough public evidence to answer.',
 			citations: [],
 		};
+	}
 	const byId = new Map(evidence.map((item) => [item.id, item]));
 	const selected = selection.evidenceIds.map((id) => byId.get(id)).filter((item): item is SelectableEvidence => !!item);
+	const localized = composeLocalizedPresentation(selected, locale, question);
+	if (localized) {
+		const citations = localized.evidenceIds.map((id) => byId.get(id)).filter((item): item is SelectableEvidence => !!item);
+		return { status: localized.status, text: localized.text, citations };
+	}
 	const heading = pt ? 'Evidências públicas:' : 'Public evidence:';
 	const sections = selected.map((item, index) => {
 		const state = localizeState(item.state, pt);
@@ -157,15 +172,33 @@ export function composeSelectedEvidence(
 		(item) => `[${item.source.repository === 'rustkore' ? 'RustKore' : 'RustKore-DEV'}: ${item.source.title}](${item.source.url})`,
 	);
 	const full = `${heading}\n\n${sections.join('\n\n')}\n\n${links.join(' · ')}`;
-	if (full.length > MAX_REPLY_CHARS)
+	if (full.length > MAX_REPLY_CHARS) {
+		const fallback = composeLocalizedPresentation(selected, locale, question);
+		if (fallback?.status === 'answer' && fallback.text.length <= MAX_REPLY_CHARS) {
+			const citations = fallback.evidenceIds.map((id) => byId.get(id)).filter((item): item is SelectableEvidence => !!item);
+			return { status: 'answer', text: fallback.text, citations };
+		}
+		const fallbackSource = selected.find((item) => safeReference(item.source.url));
 		return {
 			status: 'insufficient',
 			text: pt
-				? 'As evidências selecionadas excedem o limite de resposta; não as resumi para evitar remover condições ou limitações.'
-				: 'The selected evidence exceeds the reply limit; it was not summarized to avoid dropping conditions or limitations.',
-			citations: [],
+				? `A fonte é longa demais para uma síntese segura; consulte o trecho original.\n${referencesOnly(fallbackSource ? [fallbackSource] : [])}`
+				: `The source is too long for a safe summary; consult the original passage.\n${referencesOnly(fallbackSource ? [fallbackSource] : [])}`,
+			citations: fallbackSource ? [fallbackSource] : [],
 		};
+	}
 	return { status: 'answer', text: full, citations };
+}
+
+function referencesOnly(items: KnowledgeEvidence[]): string {
+	return items
+		.filter((item) => safeReference(item.source.url))
+		.map((item) => `[${item.source.repository === 'rustkore' ? 'RustKore source' : 'RustKore-DEV source'}](${item.source.url})`)
+		.join(' · ');
+}
+
+function safeReference(url: string): boolean {
+	return url.length <= 600 && (url.startsWith('https://github.com/RustKore/') || url.startsWith('https://rustkore.dev/'));
 }
 
 function localizeState(state: KnowledgeEvidence['state'], pt: boolean): string {

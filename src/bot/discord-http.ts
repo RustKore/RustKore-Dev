@@ -264,8 +264,9 @@ async function finishDeferredInference(input: {
 	provider: WorkersAiSelector;
 	envelope: NonNullable<ReturnType<typeof buildSelectionEnvelope>>;
 	evidence: SelectableEvidence[];
+	question: string;
 }): Promise<void> {
-	const { payload, ledger, requestKey, attempt, estimateNeurons, startedAt, provider, envelope, evidence } = input;
+	const { payload, ledger, requestKey, attempt, estimateNeurons, startedAt, provider, envelope, evidence, question } = input;
 	let responseEditAttempted = false;
 	const inferenceStartedAt = performance.now();
 	try {
@@ -310,7 +311,7 @@ async function finishDeferredInference(input: {
 			});
 			return;
 		}
-		const composed = composeSelectedEvidence(answer.selection, evidence, payload.locale ?? payload.guild_locale ?? 'en');
+		const composed = composeSelectedEvidence(answer.selection, evidence, payload.locale ?? payload.guild_locale ?? 'en', question);
 		responseEditAttempted = true;
 		const delivered = await editOriginalResponse(payload, composed.text);
 		await ledger.finishRequest(requestKey, delivered ? 'completed' : 'failed').catch(() => {});
@@ -682,6 +683,7 @@ export async function handleDiscordInteraction(request: Request, env: Env, ctx?:
 					provider,
 					envelope: inferenceInput,
 					evidence: admittedEvidence,
+					question: command.question,
 				}),
 			);
 		} catch {

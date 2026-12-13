@@ -341,7 +341,7 @@ export async function handleGatewayBotMessage(
 				await ledger.finishRequest(normalized.value.requestKey, 'failed').catch(() => {});
 				return json({ status: 'unavailable' }, 503);
 			}
-			const composed = composeSelectedEvidence(result.selection, admittedEvidence, locale);
+			const composed = composeSelectedEvidence(result.selection, admittedEvidence, locale, event.content);
 			await ledger.finishRequest(normalized.value.requestKey, 'completed');
 			return json({ status: 'answer', content: composed.text, reaction: composed.status === 'insufficient' ? '⚠️' : null });
 		} catch (error) {

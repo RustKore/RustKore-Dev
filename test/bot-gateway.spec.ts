@@ -243,7 +243,9 @@ describe('BOT-M6.2 signed Gateway message bridge', () => {
 		);
 		const result = await response.json<any>();
 		expect(result.status).toBe('answer');
-		expect(result.content).toContain('Source-checked lifecycle summary');
+		expect(result.content).toContain('Renewal requires a claimed task');
+		expect(result.content).toContain('same agent and lease ID');
+		expect(result.content).toContain('RustKore-DEV: MCP heartbeat lease lifecycle');
 		expect(result.content).not.toContain('text:');
 	});
 
