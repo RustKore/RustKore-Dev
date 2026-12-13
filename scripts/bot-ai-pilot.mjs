@@ -603,6 +603,7 @@ try {
 				result.actualNeurons <= 95 &&
 				result.response?.status === 'rejected' &&
 				!postflight.providerLimited;
+			const expectedUncertainOrActive = baselineUncertain + totals.uncertainReservations;
 			if (
 				(!response.ok && !safeRejectedSelection) ||
 				result.providerCalls > 1 ||
@@ -612,7 +613,7 @@ try {
 					(postflight.cumulativeCalls > baselineCalls + activeM7MaxCalls ||
 						postflight.cumulativeReservedOrUsedNeurons > baselineNeurons + activeM7MaxNeurons)) ||
 				postflight.dailyLedger.providerLimited ||
-				postflight.uncertainOrActive !== totals.uncertainReservations ||
+				postflight.uncertainOrActive !== expectedUncertainOrActive ||
 				(result.providerCalls === 1 && result.actualNeurons === null)
 			)
 				throw new Error(`BOT-M7 stopped on ${item.caseId}. Do not retry; review ${resultsPath}`);
