@@ -180,7 +180,7 @@
 .decision-timeline li.done{border-color:var(--muted);color:var(--muted)}
 .decision-timeline li.current{border-color:var(--accent);color:var(--text);font-weight:650}
 .decision-next{margin:12px 0;padding:12px 14px;border:1px solid var(--line-strong);border-radius:var(--radius);background:var(--elevated)}
-.decision-next strong{display:block;margin-bottom:4px;color:var(--muted);font-size:11px;letter-spacing:.06em;text-transform:uppercase}
+.decision-next strong{display:block;margin-bottom:4px;color:var(--muted);font-size:12px;letter-spacing:.06em;text-transform:uppercase}
 .decision-next p{margin:0;font-size:14px}
 .decision-group{margin:12px 0 4px;color:var(--muted);font-size:12px;font-weight:650}
 @media(max-width:760px){.decision-timeline{grid-template-columns:repeat(2,minmax(0,1fr))}}
@@ -200,7 +200,7 @@
  .alternative-compare td::before{display:block;color:var(--text);font-weight:600;content:attr(data-label)}
 }
 
-.comment-kind{margin-left:8px;color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.05em}
+.comment-kind{margin-left:8px;color:var(--muted);font-size:12px;text-transform:uppercase;letter-spacing:.05em}
 .comment-resolved{display:block;margin-top:4px;color:var(--muted);font-size:12px}
 
 /* Formal deliberation remains stored but is deliberately absent from the active workspace. */
@@ -216,7 +216,7 @@
 .question-description, .question-conclusion { color: var(--muted); font-size: 13px; line-height: 1.55; white-space: pre-wrap; }
 .question-related { display: flex; flex-wrap: wrap; gap: 8px; font-size: 12px; }
 .question-related a, .question-card-actions a { color: var(--accent-soft); }
-.question-state { flex: none; padding: 3px 8px; border: 1px solid var(--line-strong); color: var(--muted); font-size: 11px; }
+.question-state { flex: none; padding: 3px 8px; border: 1px solid var(--line-strong); color: var(--muted); font-size: 12px; }
 .question-state-open { color: var(--integrated); }
 .question-card-actions { margin-top: 10px; justify-content: flex-start; }
 @media (max-width: 680px) { .questions-list { grid-template-columns: 1fr; } .questions-heading { align-items: flex-start; flex-direction: column; } .architecture-questions { padding: 16px; } }

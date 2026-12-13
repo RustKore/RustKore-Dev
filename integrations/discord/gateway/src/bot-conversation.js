@@ -116,7 +116,8 @@ export class BotConversationHandler {
 			!referencedMessage.webhook_id;
 		if (!direct && !replyToBot) return { status: 'ignored' };
 		this.#rememberSeen(data.id);
-		const key = `${data.guild_id}:${data.channel_id}`;
+		// Context is private to the participant's reply chain, even inside a public channel.
+		const key = `${data.guild_id}:${data.channel_id}:${data.author.id}`;
 		const session = this.sessions.get(key);
 		const context =
 			replyToBot && session && session.botMessageIds.has(referenceId) && this.now() - session.updatedAt <= this.ttlMs
@@ -167,8 +168,10 @@ export class BotConversationHandler {
 			data.member?.user?.bot === true
 		)
 			return null;
-		const key = `${data.guild_id}:${data.channel_id}`;
-		const session = this.sessions.get(key);
+		const channelPrefix = `${data.guild_id}:${data.channel_id}:`;
+		const session = [...this.sessions.entries()].find(
+			([key, value]) => key.startsWith(channelPrefix) && value.botMessageIds.has(data.message_id),
+		)?.[1];
 		if (!session || !session.botMessageIds.has(data.message_id) || !FEEDBACK_REACTIONS.has(data.emoji?.name)) return null;
 		return { messageId: data.message_id, feedback: data.emoji.name, triggerInference: false };
 	}

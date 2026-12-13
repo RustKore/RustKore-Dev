@@ -777,6 +777,9 @@ describe("persistent architecture workspace", () => {
 	async function linkedPublicDiscussion(author: { collaboratorId: string; session: { cookie: string; csrf: string } }, title: string, ids: { guild: string; forum: string; thread: string }) {
 		const created = await responseJson<any>(await webRequest("/api/architecture/decisions", "POST", author.session, { title, problem: "A synthetic bidirectional comment test", visibility: "public", alternatives: [{ title: "Test option" }] }));
 		const detail = await responseJson<any>(await webRequest(`/api/architecture/decisions/${created.id}`, "GET", author.session));
+		expect(detail.decision).not.toHaveProperty("author_id");
+		expect(detail.decision).not.toHaveProperty("owner_id");
+		expect(detail.decision.isAuthor).toBe(true);
 		if (detail.decision.status === "draft") {
 			const published = await webRequest(`/api/architecture/decisions/${created.id}`, "PATCH", author.session, { expectedRevision: detail.decision.revision, status: "discussion" });
 			expect(published.status).toBe(200);
@@ -2934,7 +2937,10 @@ describe("RustKore coordinator and stateless MCP", () => {
 		expect(tokenBurst.filter(response => response.status === 201)).toHaveLength(18);
 		expect(tokenBurst.filter(response => response.status === 409)).toHaveLength(2);
 		const replay = await worker.fetch(callbackRequest(), oauthEnv as any);
-		expect(replay.status).toBe(400);
+		expect(replay.status).toBe(303);
+		expect(new URL(replay.headers.get("location")!, "https://rustkore.test").searchParams.get("login")).toBe("failed");
+		const denied = await worker.fetch(new Request(`https://rustkore.test/auth/callback?error=access_denied&state=${encodeURIComponent(state)}`, { headers: { cookie: stateCookie } }), oauthEnv as any);
+		expect(new URL(denied.headers.get("location")!, "https://rustkore.test").searchParams.get("login")).toBe("cancelled");
 		const revoked = await worker.fetch(new Request(`https://rustkore.test/api/tokens/${issued.tokenId}`, { method: "DELETE", headers: { cookie: cookieHeader, origin: "https://rustkore.test", "content-type": "application/json", "x-csrf-token": csrf } }), oauthEnv as any);
 		expect((await json<any>(revoked)).revoked).toBe(true);
 		expect((await rpc(issued.token, "tools/list")).response.status).toBe(401);

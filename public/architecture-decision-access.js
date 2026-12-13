@@ -2,7 +2,8 @@ const editableStatuses = new Set(["draft", "discussion"]);
 
 export function decisionAccess(item, permissions = {}, collaboratorId = null) {
 	const status = item.workflowStatus || item.status || "discussion";
-	const isAuthor = Boolean(collaboratorId && item.author_id === collaboratorId);
+	// The server reports authorship for the current session; the raw collaborator ID is not published.
+	const isAuthor = item.isAuthor === true || Boolean(collaboratorId && item.author_id === collaboratorId);
 	const canCollaborate = Boolean(permissions.collaborate);
 	const canReview = Boolean(permissions.review);
 	const canReviewPrivateDraft = status === "draft" && item.visibility === "private" && canCollaborate && (isAuthor || canReview);

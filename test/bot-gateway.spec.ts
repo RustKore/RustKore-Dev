@@ -92,6 +92,17 @@ describe('BOT-M6.2 signed Gateway message bridge', () => {
 		expect(await duplicate.json()).toMatchObject({ status: 'duplicate' });
 	});
 
+	it('admits one D1 receipt when the same signed Discord event reaches concurrent Worker isolates', async () => {
+		const body = event();
+		const requests = await Promise.all([signedRequest(body), signedRequest(body)]);
+		const responses = await Promise.all(
+			requests.map((request) => worker.fetch(request, runtime() as never, { waitUntil() {} } as ExecutionContext)),
+		);
+		const statuses = await Promise.all(responses.map(async (response) => (await response.json<any>()).status));
+		expect(statuses.filter((status) => status === 'answer')).toHaveLength(1);
+		expect(statuses.filter((status) => status === 'duplicate')).toHaveLength(1);
+	});
+
 	it('rejects a mismatched body signature, stale timestamp, unauthorized channel, and cross-channel context', async () => {
 		const forged = await signedRequest(event());
 		const body = await forged.text();

@@ -75,9 +75,10 @@ test('resolves a follow-up only through the direct reply chain to this bot', asy
 	const first = message();
 	await handler.handle(first);
 	const sentBotMessage = calls.sends[0].body.message_reference.message_id ? String(nextId) : '';
-	const assistantId = calls.sends[0] && handler.sessions.get(`${ids.guildId}:${ids.channelId}`).messages.at(-1).messageId;
+	const assistantId =
+		calls.sends[0] && handler.sessions.get(`${ids.guildId}:${ids.channelId}:${first.author.id}`).messages.at(-1).messageId;
 	assert.equal(assistantId, sentBotMessage);
-	const followUp = message({ content: 'What if that fails?', message_reference: { message_id: assistantId } });
+	const followUp = message({ author: first.author, content: 'What if that fails?', message_reference: { message_id: assistantId } });
 	const referenced = { id: assistantId, channel_id: ids.channelId, guild_id: ids.guildId, author: { id: ids.botId, bot: true } };
 	assert.equal((await handler.handle(followUp, referenced)).status, 'answered');
 	assert.equal(calls.answer.length, 2);
@@ -91,7 +92,7 @@ test('resolves a follow-up only through the direct reply chain to this bot', asy
 test('keeps message chains isolated across topics even when both topics are authorized', async () => {
 	const { handler, calls } = createHandler({ channelIds: new Set([ids.channelId, ids.otherChannel]) });
 	await handler.handle(message());
-	const assistantId = handler.sessions.get(`${ids.guildId}:${ids.channelId}`).messages.at(-1).messageId;
+	const assistantId = [...handler.sessions.values()][0].messages.at(-1).messageId;
 	const crossTopicReply = message({
 		channel_id: ids.otherChannel,
 		content: 'And what about this?',
@@ -100,6 +101,21 @@ test('keeps message chains isolated across topics even when both topics are auth
 	const referenced = { id: assistantId, channel_id: ids.channelId, guild_id: ids.guildId, author: { id: ids.botId, bot: true } };
 	assert.equal((await handler.handle(crossTopicReply, referenced)).status, 'ignored');
 	assert.equal(calls.answer.length, 1);
+});
+
+test('keeps context isolated between participants in the same channel', async () => {
+	const { handler, calls } = createHandler();
+	const first = message({ content: `<@${ids.botId}> How long is my reservation?` });
+	await handler.handle(first);
+	const assistantId = handler.sessions.get(`${ids.guildId}:${ids.channelId}:${first.author.id}`).messages.at(-1).messageId;
+	const otherParticipant = message({ content: 'What if that expires?', message_reference: { message_id: assistantId } });
+	const referencedBotReply = { id: assistantId, channel_id: ids.channelId, guild_id: ids.guildId, author: { id: ids.botId, bot: true } };
+	assert.equal((await handler.handle(otherParticipant, referencedBotReply)).status, 'answered');
+	assert.equal(calls.answer.length, 2);
+	assert.deepEqual(calls.answer[1].context, []);
+	assert.equal(calls.answer[1].replyToMessageId, null);
+	assert.equal(calls.answer[1].content, 'What if that expires?');
+	assert.equal(handler.sessions.size, 2);
 });
 
 test('drops failed Worker calls without posting or retrying a public reply', async () => {
@@ -123,8 +139,13 @@ test('bounds context and expires the in-memory conversation without storing tran
 	assert.equal(handler.sessions.size, 1);
 	assert.equal(handler.db, undefined);
 	now += 1_001;
-	const assistantId = handler.sessions.get(`${ids.guildId}:${ids.channelId}`).messages.at(-1).messageId;
-	const followUp = message({ content: 'And this?', message_reference: { message_id: assistantId } });
+	const assistantId = [...handler.sessions.values()][0].messages.at(-1).messageId;
+	const sessionAuthorId = [...handler.sessions.keys()][0].split(':').at(-1);
+	const followUp = message({
+		author: { id: sessionAuthorId, bot: false },
+		content: 'And this?',
+		message_reference: { message_id: assistantId },
+	});
 	const expiredBotReply = { id: assistantId, channel_id: ids.channelId, guild_id: ids.guildId, author: { id: ids.botId, bot: true } };
 	assert.equal((await handler.handle(followUp, expiredBotReply)).status, 'answered');
 	assert.equal(calls.answer.length, 2);
@@ -136,7 +157,7 @@ test('reactions are complementary and feedback never requests inference', async 
 	const event = message();
 	await handler.handle(event);
 	assert.equal(calls.reactions[0][2], '👋');
-	const botMessageId = handler.sessions.get(`${ids.guildId}:${ids.channelId}`).messages.at(-1).messageId;
+	const botMessageId = [...handler.sessions.values()][0].messages.at(-1).messageId;
 	const feedback = handler.handleReaction({
 		guild_id: ids.guildId,
 		channel_id: ids.channelId,

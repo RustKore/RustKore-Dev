@@ -21,6 +21,11 @@ const list = (value: unknown, label: string, limit = 30): string[] => {
 	return [...new Set(value.map((item) => item.trim()))];
 };
 const parse = (value: unknown, fallback: unknown = []) => { try { return JSON.parse(String(value ?? "")); } catch { return fallback; } };
+// Internal collaborator IDs never leave the server; the approved snapshot and its hash stay visible as the audit record.
+const publicDecisionFields = (row: Record<string, unknown>) => {
+	const { author_id: _author, owner_id: _owner, ...visible } = row;
+	return visible;
+};
 const response = (data: unknown, status = 200) => Response.json(data, { status, headers: { "cache-control": "no-store" } });
 const isMutationConflict = (error: unknown) => error instanceof Error && (/NOT NULL constraint failed: architecture_history\.revision/.test(error.message) || /CHECK constraint failed: assertion_ok=1/.test(error.message));
 const officialDiscordTopic = (value: string) => {
@@ -375,7 +380,7 @@ const decisionMatch = path.match(/^\/api\/architecture\/decisions\/([^/]+)(?:\/(
 				db.prepare(`SELECT changes_json,expected_model_revision,applied_at FROM architecture_changes WHERE decision_id=?`).bind(decisionId).first<any>(),
 				db.prepare(`SELECT id,task_id,element_id,feature_id,link_kind FROM architecture_work_links WHERE decision_id=? ORDER BY created_at DESC`).bind(decisionId).all<any>(),
 			]);
-			return response({ commentSyncEnabled: commentSyncEnabled && d.visibility === "public" && d.status === "discussion", decision: { ...d, class: d.decision_class, question: d.problem, workflowStatus: d.status, state: d.state_note, evidence: parse(d.evidence_json), alternatives: alts.results.map((a: any) => ({ ...a, advantages: parse(a.advantages_json), disadvantages: parse(a.disadvantages_json), tradeoffs: parse(a.tradeoffs_json) })), elementIds: affected.results.map((x: any) => x.id), related: related.results, comments: comments.results, proposedChanges: change ? parse(change.changes_json) : null, expectedModelRevision: change?.expected_model_revision ?? null, appliedAt: change?.applied_at ?? null, tasks: links.results } });
+			return response({ commentSyncEnabled: commentSyncEnabled && d.visibility === "public" && d.status === "discussion", decision: { ...publicDecisionFields(d), isAuthor: Boolean(identity && d.author_id === identity.collaboratorId), class: d.decision_class, question: d.problem, workflowStatus: d.status, state: d.state_note, evidence: parse(d.evidence_json), alternatives: alts.results.map((a: any) => ({ ...a, advantages: parse(a.advantages_json), disadvantages: parse(a.disadvantages_json), tradeoffs: parse(a.tradeoffs_json) })), elementIds: affected.results.map((x: any) => x.id), related: related.results, comments: comments.results, proposedChanges: change ? parse(change.changes_json) : null, expectedModelRevision: change?.expected_model_revision ?? null, appliedAt: change?.applied_at ?? null, tasks: links.results } });
 		}
 		if (action === "history" && request.method === "GET") {
 			const d = await visibleDecision(decisionId); if (!d) return response({ error: "Decision not found" }, 404);
