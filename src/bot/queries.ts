@@ -219,17 +219,19 @@ export function recognizeBotIntent(question: string): IntentRecognition {
 	)
 		return { status: 'recognized', intent: 'reservation_summary' };
 	if (
-		has(text, /\b(architecture|arquitet\w*|c4|componentes?|components?)\b/) &&
-		has(
-			text,
-			/\b(open|opened|aberta|abertas|quest|question|discussion|discuss|decis|model|modelo|available|disponivel|components?|componentes?)\b/,
-		)
+		has(text, /\b(architecture|arquitet\w*|c4)\b/) &&
+		has(text, /\b(open|opened|aberta|abertas|quest|question|discussion|discuss|decis)\b/)
 	) {
 		return {
 			status: 'recognized',
-			intent: has(text, /\b(c4|model|modelo|componentes|components)\b/) ? 'architecture_model' : 'architecture_questions',
+			intent: 'architecture_questions',
 		};
 	}
+	if (
+		has(text, /\b(architecture|arquitet\w*|c4)\b/) &&
+		has(text, /\b(show|list|overview|describe|what is|mostre|liste|visao geral|descreva|o que e|available|availability|disponivel)\b/)
+	)
+		return { status: 'recognized', intent: 'architecture_model' };
 	if (
 		has(text, /\b(task|tasks|tarefa|tarefas)\b/) &&
 		!has(text, /\b(heartbeat|heartbeats|prove|proof|represented|representation|lease|leases)\b/) &&
@@ -250,6 +252,11 @@ export function recognizeBotIntent(question: string): IntentRecognition {
 			? { status: 'recognized', intent: 'task_detail', entity: id }
 			: { status: 'recognized', intent: 'task_status' };
 	}
+	if (
+		has(text, /\b(approv\w*|decid\w*|adopt\w*|selected|chosen|aprov\w*|decid\w*|escolh\w*)\b/) &&
+		has(text, /\b(yaml|configuration format|config format|formato de configuracao|formato de configuracao)\b/)
+	)
+		return { status: 'ambiguous' };
 	if (has(text, /\b(roadmap|feature roadmap|funcionalidades|marcos|milestones|planned features)\b/))
 		return { status: 'recognized', intent: 'roadmap' };
 	if (has(text, /\b(ranking|rank|top contributors|contribuidores)\b/)) return { status: 'recognized', intent: 'ranking' };
@@ -279,7 +286,12 @@ export function recognizeBotIntent(question: string): IntentRecognition {
 	)
 		return { status: 'recognized', intent: 'worker_guidance' };
 	if (has(text, /\b(mcp|commands?|comandos?)\b/)) return { status: 'recognized', intent: 'mcp_commands' };
-	if (has(text, /\b(purpose|purpose of|finalidade|objetivo|why rustkore|what is rustkore|o que e rustkore)\b/))
+	if (
+		has(
+			text,
+			/\b(purpose|purpose of|finalidade|objetivo|why rustkore|what is rustkore|o que e rustkore|why does (?:the )?rustkore (?:project )?exist|why did (?:the )?rustkore (?:project )?start)\b/,
+		)
+	)
 		return { status: 'recognized', intent: 'project_purpose' };
 	if (has(text, /\b(language|linguagem|rust|written in|desenvolvido em)\b/)) return { status: 'recognized', intent: 'project_language' };
 	if (
@@ -297,7 +309,12 @@ export function recognizeBotIntent(question: string): IntentRecognition {
 		has(text, /\b(discord|channels?|canais|community|comunidade|project|projeto|contribute|contribuir)\b/)
 	)
 		return { status: 'recognized', intent: 'project_participation' };
-	if (has(text, /\b(project status|estado do projeto|status do projeto|working client|cliente funcional|current state|situacao atual)\b/))
+	if (
+		has(
+			text,
+			/\b(project status|estado do projeto|status do projeto|working client|cliente funcional|current state|situacao atual|rustkore (?:client|software).{0,40}(?:available|released|working|functional|implemented)|(?:available|released|working|functional|implemented).{0,40}rustkore (?:client|software))\b/,
+		)
+	)
 		return { status: 'recognized', intent: 'project_status' };
 	// Unrecognized questions are ambiguous. Absence of project keywords is not proof of irrelevance.
 	return { status: 'ambiguous' };

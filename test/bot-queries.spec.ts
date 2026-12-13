@@ -150,6 +150,23 @@ afterAll(async () => {
 });
 
 describe('BOT-M2 deterministic intent recognition', () => {
+	it('recognizes paraphrased questions about RustKore client availability', () => {
+		expect(recognizeBotIntent('Is the RustKore client already available?')).toEqual({
+			status: 'recognized',
+			intent: 'project_status',
+		});
+	});
+
+	it('routes technical C4 component questions to retrieval instead of returning the entire model', () => {
+		expect(recognizeBotIntent('What responsibility does the Scheduler have in the C4 model?')).toEqual({ status: 'ambiguous' });
+		expect(recognizeBotIntent('How does that component handle failure?')).toEqual({ status: 'ambiguous' });
+		expect(recognizeBotIntent('O C4 ou o roadmap aprovou YAML para configurar navegação?')).toEqual({ status: 'ambiguous' });
+		expect(recognizeBotIntent('Why does the RustKore project exist?')).toMatchObject({
+			status: 'recognized',
+			intent: 'project_purpose',
+		});
+	});
+
 	it.each([
 		['Quantos workers estão ativos?', 'reservation_summary'],
 		['How many agents have active reservations?', 'reservation_summary'],

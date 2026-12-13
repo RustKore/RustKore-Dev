@@ -193,7 +193,7 @@ function topicSupported(question: string, entry: IndexEntry): boolean {
 	if (/\b(configuration|configuracao|config|parameter|parameters|parametros|yaml|toml)\b/.test(query) && !heading.has('configuration'))
 		return false;
 	if (
-		/\b(movement|movimento|arrival|position|advance)\b/.test(query) &&
+		/\b(movement|movimento|move|moves|muda|mudar|mudanca|arrival|position|posicao|step|passo|advance)\b/.test(query) &&
 		!['movement', 'arrival', 'navigation', 'pathfinding'].some((term) => heading.has(term))
 	)
 		return false;
@@ -320,7 +320,9 @@ function architectureInformation(element: any, relationships: any[], question: s
 	const lines: string[] = [];
 	let chars = 0;
 	const queryTerms = fieldTokens(question);
-	const movementQuestion = /movement|movimento|arrival|position|advance/.test(normalize(question));
+	const movementQuestion = /movement|movimento|move|moves|muda|mudar|mudanca|arrival|position|posicao|\bstep\b|passo|advance/.test(
+		normalize(question),
+	);
 	const routeQuestion = /inter.?map|maps? between|routes? between|mapa|portal|rotas? entre/.test(normalize(question));
 	if (movementQuestion) for (const term of ['step', 'observed', 'arrival', 'position', 'server']) queryTerms.add(term);
 	if (/\byaml\b/.test(normalize(question))) {
@@ -384,7 +386,7 @@ function architectureInformation(element: any, relationships: any[], question: s
 }
 
 function needsArchitectureLookup(question: string): boolean {
-	return /pathfinding|movement|movimento|navigation|navegacao|map|route|routing|scheduler|scheduling|world.?state|config|parameter|protocol|transport|packet|component|application|architecture|c4|arquitetura|componente|aplicacao|protocolo|transporte|configuracao/.test(
+	return /pathfinding|movement|movimento|move|moves|muda|mudar|mudanca|navigation|navegacao|map|route|routing|scheduler|scheduling|world.?state|config|parameter|protocol|transport|packet|component|application|architecture|c4|arquitetura|componente|aplicacao|protocolo|transporte|configuracao|position|posicao|\bstep\b|passo/.test(
 		normalize(question),
 	);
 }
@@ -394,7 +396,10 @@ function architectureTopicMatches(question: string, searchable: string): boolean
 	const source = normalize(searchable);
 	const families: Array<[RegExp, RegExp]> = [
 		[/pathfinding|caminho/, /pathfind|path find/],
-		[/movement|movimento|arrival|position|moviment/, /movement|arrival|position|moviment/],
+		[
+			/movement|movimento|move|moves|muda|mudar|mudanca|arrival|position|posicao|\bstep\b|passo|moviment/,
+			/movement|arrival|position|step|moviment/,
+		],
 		[/inter.?map|map|route|routing|navigation|navegacao|mapa|rotas?/, /map|route|portal|navigation|navegacao/],
 		[/scheduler|scheduling|agendador|escalonador/, /scheduler|scheduling|agendador|escalonador/],
 		[/world.?state|estado.?do.?mundo/, /world.?state|estado.?do.?mundo/],
@@ -416,7 +421,9 @@ function architectureTopicMatches(question: string, searchable: string): boolean
 function primaryArchitectureIds(question: string): string[] {
 	const query = normalize(question);
 	const includesNavigation =
-		/pathfind|path find|movement|movimento|navigate|navigation|navegacao|inter.?map|mapa|maps|routes? between|rotas? entre/.test(query);
+		/pathfind|path find|movement|movimento|move|moves|muda|mudar|mudanca|position|posicao|\bstep\b|passo|navigate|navigation|navegacao|inter.?map|mapa|maps|routes? between|rotas? entre/.test(
+			query,
+		);
 	const includesConfiguration = /config|parameter|parametro|configur|yaml|toml|settings?/.test(query);
 	if (includesConfiguration && includesNavigation) return ['configuration'];
 	if (includesNavigation) return ['navigation'];
@@ -451,8 +458,6 @@ export async function retrieveKnowledgeWithArchitecture(db: D1Database, question
 		: domainSpecificRustKoreQuestion
 			? staticResult.evidence.filter((entry) => entry.source.path !== 'src/task-state.ts')
 			: staticResult.evidence;
-	const selectedStatic = eligibleStatic.slice(0, 3);
-	const selectedStaticChars = selectedStatic.reduce((total, entry) => total + entry.information.length, 0);
 	const started = Date.now();
 	const terms = architectureTerms(question);
 	const directTerms = new Set(tokens(question.replace(/[._/-]+/g, ' ')));
@@ -468,6 +473,15 @@ export async function retrieveKnowledgeWithArchitecture(db: D1Database, question
 		if (points >= 3) elementPoints.set(String(element.id), points);
 	}
 	const presentPrimaryIds = primaryIds.filter((id) => elementById.has(id));
+	const staticCharacterBudget = Math.max(0, MAX_TOTAL_CHARS - (presentPrimaryIds.length ? MAX_EXCERPT_CHARS : 0));
+	const selectedStatic: KnowledgeEvidence[] = [];
+	let selectedStaticChars = 0;
+	const maxStaticResults = presentPrimaryIds.includes('navigation') ? 1 : 3;
+	for (const entry of eligibleStatic) {
+		if (selectedStatic.length >= maxStaticResults || selectedStaticChars + entry.information.length > staticCharacterBudget) continue;
+		selectedStatic.push(entry);
+		selectedStaticChars += entry.information.length;
+	}
 	// A directly named C4 component always ranks first. Add at most one adjacent component
 	// from an explicit relationship; never propagate a generic score through the whole graph.
 	const adjacentIds = new Set<string>();
@@ -527,8 +541,13 @@ export async function retrieveKnowledgeWithArchitecture(db: D1Database, question
 		});
 		const information = architectureInformation(element, relationships, question);
 		const bounded = information;
+		const directlyRequestedComponent = presentPrimaryIds.includes(id);
 		if (
-			isNearDuplicate(bounded, [...selectedStatic.map((entry) => entry.information), ...architecture.map((entry) => entry.information)]) ||
+			(!directlyRequestedComponent &&
+				isNearDuplicate(bounded, [
+					...selectedStatic.map((entry) => entry.information),
+					...architecture.map((entry) => entry.information),
+				])) ||
 			excerptChars + bounded.length > remainingChars
 		)
 			continue;

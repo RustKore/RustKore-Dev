@@ -1,7 +1,7 @@
 import { applyD1Migrations, env } from 'cloudflare:test';
 import { beforeAll, describe, expect, it } from 'vitest';
 import worker from '../src/index';
-import { BOT_GATEWAY_MESSAGE_PATH } from '../src/bot/gateway';
+import { BOT_GATEWAY_MESSAGE_PATH, hasUnresolvedContextReference } from '../src/bot/gateway';
 
 const sourceFiles = Object.entries(import.meta.glob<string>('../migrations/*.sql', { eager: true, query: '?raw', import: 'default' }));
 const db = (env as { rustkore_db: D1Database }).rustkore_db;
@@ -81,14 +81,22 @@ const runtime = (extra: Record<string, unknown> = {}) => ({
 });
 
 describe('BOT-M6.2 signed Gateway message bridge', () => {
+	it('asks to clarify leading unresolved references without blocking named technical questions', () => {
+		expect(hasUnresolvedContextReference('How does that component handle failure?', 0)).toBe(true);
+		expect(hasUnresolvedContextReference('What if that expires?', 0)).toBe(true);
+		expect(hasUnresolvedContextReference('What if that expires?', 2)).toBe(false);
+		expect(hasUnresolvedContextReference('What is the rk1 marker format and where is it carried?', 0)).toBe(false);
+	});
 	it('answers a public deterministic question and deduplicates by Discord message ID', async () => {
 		const body = event();
-		const first = await worker.fetch(await signedRequest(body), runtime() as never, { waitUntil() {} } as ExecutionContext);
+		const signed = await signedRequest(body);
+		const exactReplay = signed.clone();
+		const first = await worker.fetch(signed, runtime() as never, { waitUntil() {} } as ExecutionContext);
 		expect(first.status).toBe(200);
 		const result = await first.json<any>();
 		expect(result.status).toBe('answer');
 		expect(result.content).toContain('reimplement OpenKore');
-		const duplicate = await worker.fetch(await signedRequest(body), runtime() as never, { waitUntil() {} } as ExecutionContext);
+		const duplicate = await worker.fetch(exactReplay, runtime() as never, { waitUntil() {} } as ExecutionContext);
 		expect(await duplicate.json()).toMatchObject({ status: 'duplicate' });
 	});
 
@@ -101,6 +109,42 @@ describe('BOT-M6.2 signed Gateway message bridge', () => {
 		const statuses = await Promise.all(responses.map(async (response) => (await response.json<any>()).status));
 		expect(statuses.filter((status) => status === 'answer')).toHaveLength(1);
 		expect(statuses.filter((status) => status === 'duplicate')).toHaveLength(1);
+	});
+
+	it('replay with a fresh nonce remains a duplicate across Worker invocations', async () => {
+		const body = event();
+		const first = await worker.fetch(await signedRequest(body), runtime() as never, { waitUntil() {} } as ExecutionContext);
+		const replayWithDifferentNonce = await worker.fetch(
+			await signedRequest(body),
+			runtime() as never,
+			{ waitUntil() {} } as ExecutionContext,
+		);
+		expect(await first.json<any>()).toMatchObject({ status: 'answer' });
+		expect(await replayWithDifferentNonce.json()).toMatchObject({ status: 'duplicate' });
+	});
+
+	it('keeps an uncertain reservation after a provider failure and does not infer again on replay', async () => {
+		const body = event({ content: 'What is the rk1 correlation marker format?' });
+		let calls = 0;
+		const provider = {
+			async run() {
+				calls++;
+				throw new Error('simulated timeout after request dispatch');
+			},
+		};
+		const failed = await worker.fetch(
+			await signedRequest(body),
+			runtime({ BOT_AI_ENABLED: 'true', AI: provider }) as never,
+			{ waitUntil() {} } as ExecutionContext,
+		);
+		const replay = await worker.fetch(
+			await signedRequest(body),
+			runtime({ BOT_AI_ENABLED: 'true', AI: provider }) as never,
+			{ waitUntil() {} } as ExecutionContext,
+		);
+		expect(failed.status).toBe(503);
+		expect(await replay.json()).toMatchObject({ status: 'duplicate' });
+		expect(calls).toBe(1);
 	});
 
 	it('rejects a mismatched body signature, stale timestamp, unauthorized channel, and cross-channel context', async () => {

@@ -1,4 +1,4 @@
-import { BotBudgetLedger, type D1DatabaseLike } from './budget';
+import { BotBudgetLedger, type CumulativeInferenceCaps, type D1DatabaseLike } from './budget';
 import { readBotAdmissionLimits, readBotKillSwitches } from './config';
 import { normalizeRequest, type AuthorizedContext } from './contracts';
 import { composeSelectedEvidence, buildSelectionEnvelope, evidenceInSelectionEnvelope, type SelectableEvidence } from './hybrid';
@@ -158,6 +158,15 @@ function contextualQuestion(event: GatewayMessage) {
 		: event.content;
 }
 
+export function hasUnresolvedContextReference(question: string, contextMessageCount: number): boolean {
+	return (
+		contextMessageCount === 0 &&
+		/^\s*(?:(?:and|but)\s+)?(?:(?:what if|what about|how does|why does|is|does|can|could|e se|como|por que)\s+)?(that|this|it|those|these|there|isso|esse|essa|esses|essas|aquilo)\b/i.test(
+			question,
+		)
+	);
+}
+
 function localeForQuestion(question: string, fallback = 'en') {
 	const text = question
 		.normalize('NFKD')
@@ -173,7 +182,14 @@ function queryReply(result: Awaited<ReturnType<typeof queryDeterministic>>) {
 	return `${result.text}${links.length ? `\n\n${links.join(' · ')}` : ''}`.slice(0, 1_900);
 }
 
-export async function handleGatewayBotMessage(request: Request, env: GatewayEnv): Promise<Response | null> {
+export async function handleGatewayBotMessage(
+	request: Request,
+	env: GatewayEnv,
+	options: {
+		inferenceCaps?: CumulativeInferenceCaps;
+		restrictEvidence?: (evidence: SelectableEvidence[]) => SelectableEvidence[];
+	} = {},
+): Promise<Response | null> {
 	const url = new URL(request.url);
 	if (url.pathname !== BOT_GATEWAY_MESSAGE_PATH) return null;
 	if (request.method !== 'POST') return json({ status: 'rejected' }, 405);
@@ -254,6 +270,16 @@ export async function handleGatewayBotMessage(request: Request, env: GatewayEnv)
 			await ledger.finishRequest(normalized.value.requestKey, 'completed');
 			return json({ status: 'answer', content: deterministic.text, reaction: null });
 		}
+		if (hasUnresolvedContextReference(rawQuestion, event.context?.length ?? 0)) {
+			await ledger.finishRequest(normalized.value.requestKey, 'completed');
+			return json({
+				status: 'answer',
+				content: locale.toLowerCase().startsWith('pt')
+					? 'Qual componente ou comportamento você quer esclarecer?'
+					: 'Which component or behavior would you like clarified?',
+				reaction: '❓',
+			});
+		}
 		const retrieval = await retrieveAfterDeterministicWithArchitecture(env.rustkore_db as D1Database, rawQuestion, deterministic);
 		if (retrieval.status !== 'evidence_available') {
 			await ledger.finishRequest(normalized.value.requestKey, 'completed');
@@ -277,7 +303,8 @@ export async function handleGatewayBotMessage(request: Request, env: GatewayEnv)
 				reaction: '⚠️',
 			});
 		}
-		const evidence = retrieval.retrieval.evidence as SelectableEvidence[];
+		const retrievedEvidence = retrieval.retrieval.evidence as SelectableEvidence[];
+		const evidence = options.restrictEvidence ? options.restrictEvidence(retrievedEvidence) : retrievedEvidence;
 		const envelope = buildSelectionEnvelope(normalized.value, evidence);
 		if (!envelope) {
 			await ledger.finishRequest(normalized.value.requestKey, 'completed');
@@ -290,7 +317,7 @@ export async function handleGatewayBotMessage(request: Request, env: GatewayEnv)
 			});
 		}
 		const admittedEvidence = evidenceInSelectionEnvelope(envelope, evidence);
-		const reservation = await ledger.reserveInference(normalized.value.requestKey, normalized.value.actorKey, 1);
+		const reservation = await ledger.reserveInference(normalized.value.requestKey, normalized.value.actorKey, 1, options.inferenceCaps);
 		if (reservation.status !== 'reserved') {
 			await ledger.finishRequest(normalized.value.requestKey, 'rejected');
 			return json({ status: 'unavailable' }, 503);
