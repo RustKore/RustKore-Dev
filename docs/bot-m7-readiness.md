@@ -22,7 +22,7 @@ Public channel visibility is an operator-supplied allowlist, not inferred by cod
 
 `docs/bot-m7-conversation-corpus.json` contains 23 fixed cases with PT-BR and English prompts, expected routes, source IDs where known, unsupported conclusions, and a nine-dimension rubric. One C4 conflict case explicitly marks its contradictory implementation-state metadata as synthetic. The corpus check is unit-tested and performs no inference. Existing tests exercise the simulated end-to-end route; those tests establish contract behavior, not naturalness or model comprehension.
 
-Real model evaluation is **BLOCKED pending separate authorization and a new hybrid-aware runner**. The existing final pilot runner targets the historical free-text adapter and frozen five-case manifest, so it is not valid evidence for the current selector/composer design. A future hybrid run over the 12 model-eligible corpus cases has a conservative ceiling of 12 sequential calls × 95 Neurons = 1,140 estimated Neurons. At Cloudflare's published metered rate, that is about $0.01254 if billable; it is $0 only if the account remains Workers Free and the daily shared allocation is not exhausted. Account-level aggregate usage is not verified here. The previous pilot's cumulative ceiling and uncertain reservation must not be reset.
+The authorized hybrid evaluation is recorded in [`bot-m7-hybrid-evaluation.md`](bot-m7-hybrid-evaluation.md). It traversed all 23 cases but made only three real calls: all three selector responses were rejected and left 95-Neuron reservations uncertain. The other nine model-eligible cases were denied after per-actor uncertainty locks. The quality threshold was not met, so model quality remains a failure and BOT-M8 is not ready. Preserve the result snapshots and all three uncertain reservations; do not reset the pilot budget.
 
 ## BOT-M7.4 — resource assessment
 
@@ -53,17 +53,17 @@ Emergency order: set `BOT_GATEWAY_ENABLED=false` to stop resident message proces
 
 ## Status summary
 
-| Area                       | Status                | Basis                                                                                                          |
-| -------------------------- | --------------------- | -------------------------------------------------------------------------------------------------------------- |
-| M7.1 local integration     | PASS                  | Local merge commit includes `origin/main` PR #74; 552 Vitest and 63 Node tests plus static/config checks pass. |
-| M7.2 context privacy       | PASS after correction | Per-author session key and same-channel cross-user regression test.                                            |
-| M7.2 transport controls    | PASS locally          | Signed HTTP/gateway path tests, bounded payloads, allowlist and concurrent receipt regression pass.            |
-| M7.2 end-to-end safety     | PARTIAL               | Bounded local controls verified; Discord remote intent/configuration and production CPU/load remain untested.  |
-| M7.3 corpus                | PASS                  | Fixed JSON cases and unit checks; real model quality remains unmeasured.                                       |
-| M7.3 live model evaluation | BLOCKED               | Needs separate authorization, account-plan/usage review, and a selector-aware harness.                         |
-| M7.4 production efficiency | PARTIAL               | Local timings only; production Worker/D1 metrics unavailable in this task.                                     |
-| M7.5 free reliable hosting | FAIL                  | No option verified as both always-on reliable and $0 incremental; current Node Gateway remains simplest.       |
-| M7.6 operational readiness | PARTIAL               | Runbook and switches exist; activation criteria not met.                                                       |
+| Area                       | Status                | Basis                                                                                                                               |
+| -------------------------- | --------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| M7.1 local integration     | PASS                  | Local merge commit includes `origin/main` PR #74; 552 Vitest and 63 Node tests plus static/config checks pass.                      |
+| M7.2 context privacy       | PASS after correction | Per-author session key and same-channel cross-user regression test.                                                                 |
+| M7.2 transport controls    | PASS locally          | Signed HTTP/gateway path tests, bounded payloads, allowlist and concurrent receipt regression pass.                                 |
+| M7.2 end-to-end safety     | PARTIAL               | Bounded local controls verified; Discord remote intent/configuration and production CPU/load remain untested.                       |
+| M7.3 corpus                | PASS                  | Fixed JSON cases and unit checks; real model quality remains unmeasured.                                                            |
+| M7.3 live model evaluation | FAIL                  | Three real hybrid selector outputs were all rejected; nine additional model cases were blocked by uncertain per-actor reservations. |
+| M7.4 production efficiency | PARTIAL               | Local timings only; production Worker/D1 metrics unavailable in this task.                                                          |
+| M7.5 free reliable hosting | FAIL                  | No option verified as both always-on reliable and $0 incremental; current Node Gateway remains simplest.                            |
+| M7.6 operational readiness | PARTIAL               | Runbook and switches exist; activation criteria not met.                                                                            |
 
 ## Activation acceptance criteria
 
@@ -73,4 +73,4 @@ Emergency order: set `BOT_GATEWAY_ENABLED=false` to stop resident message proces
 4. Protected question records and identity fields are absent from retrieval and model input.
 5. Current account plan, aggregate Workers AI usage, Worker/D1 headroom, and no-charge path are independently verified immediately before any inference.
 6. Public channel, intent, minimum permissions, secret handling, and rollback are manually reviewed; production switches remain off until separate explicit activation approval.
-7. A hybrid-aware human-scored pilot passes its predeclared criteria without changing the corpus or policy mid-run.
+7. The selector contract is corrected and a new separately authorized, human-scored hybrid pilot passes its predeclared criteria without changing the corpus or policy mid-run; preserve all prior uncertain reservations.

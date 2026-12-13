@@ -34,6 +34,7 @@ const mode = process.argv[2];
 const isM7Preparation = mode === '--m7-prepare';
 const isM7Evaluation = mode === '--m7-evaluation';
 const isM7 = isM7Preparation || isM7Evaluation;
+const m7ResumeName = isM7Evaluation ? process.argv[3] : undefined;
 const isFinalEvaluation = mode === '--final-evaluation' || mode === '--prepare-final-evaluation';
 const selectedModel = isM7
 	? '@cf/openai/gpt-oss-20b'
@@ -237,6 +238,8 @@ if (
 		MODEL_RESERVATIONS[selectedModel] !== 95)
 )
 	throw new Error('Final evaluation manifest or model reservation does not satisfy its fixed ceilings.');
+if (m7ResumeName && (!/^results---m7-evaluation-[\wT.:-]+-\d+\.json$/.test(m7ResumeName) || m7ResumeName.includes('..')))
+	throw new Error('BOT-M7 resume requires the exact basename of a preserved local M7 result file.');
 if (mode === '--final-evaluation') {
 	requireGate('BOT_PILOT_FINAL_SNAPSHOT_REVIEWED', 'YES');
 	requireGate('BOT_PILOT_FINAL_CASES_REVIEWED', 'YES');
@@ -312,6 +315,26 @@ const totals = {
 	inferenceLatencyMs: 0,
 	gatewayRoundTripMs: 0,
 };
+function addM7Result(totals, result, gatewayRoundTripMs) {
+	if (result.providerCalls === 1) {
+		totals.inferenceCalls++;
+		totals.estimatedNeurons += Number(result.estimatedNeurons ?? 95);
+		totals.actualNeurons += Number(result.actualNeurons ?? 0);
+		totals.inferenceLatencyMs += Number(result.inferenceMs ?? 0);
+		if (result.selectionWasValid !== true || result.response?.status !== 'answer') totals.providerFailures++;
+		if (result.selectionWasValid === false) totals.validationRejected++;
+		if (result.actualNeurons === null || result.selectionWasValid !== true) totals.uncertainReservations++;
+	} else if (result.providerCalls === 0) {
+		totals.inferenceAvoided++;
+	}
+	if (result.response?.status === 'answer' && result.providerCalls === 0) totals.deterministicAnswers++;
+	if (result.response?.status === 'social') totals.socialReplies++;
+	if (result.response?.status === 'out_of_scope') totals.offScopeReplies++;
+	if (result.response?.status === 'no_evidence') totals.noEvidence++;
+	if (result.response?.status === 'protected') totals.protectedSkips++;
+	totals.totalLatencyMs += gatewayRoundTripMs;
+	totals.gatewayRoundTripMs += gatewayRoundTripMs;
+}
 const started = Date.now();
 let resultsPath;
 try {
@@ -382,14 +405,55 @@ try {
 		const statusResponse = await fetch(`${BASE}/m7-status`, { signal: AbortSignal.timeout(5_000) });
 		if (!statusResponse.ok) throw new Error('BOT-M7 ledger status could not be read; no inference was sent.');
 		const status = await statusResponse.json();
+		let resumeRecords = [];
+		if (m7ResumeName) {
+			const previous = JSON.parse(await readFile(resolve(pilotDir, m7ResumeName), 'utf8'));
+			if (
+				previous.phase !== '--m7-evaluation' ||
+				previous.model !== BOT_M7_MODEL ||
+				previous.records?.length < 1 ||
+				previous.records.length >= frozenFinalContexts.length
+			)
+				throw new Error('Preserved BOT-M7 result is not a resumable prefix.');
+			resumeRecords = previous.records;
+			for (const [index, record] of resumeRecords.entries()) {
+				const frozen = frozenFinalContexts[index];
+				if (
+					record.caseId !== frozen.caseId ||
+					record.prompt !== frozen.prompt ||
+					record.contextHash !== frozen.contextHash ||
+					record.result?.caseId !== frozen.caseId ||
+					![0, 1].includes(record.result?.providerCalls) ||
+					(record.result.providerCalls === 1 &&
+						(!Number.isSafeInteger(record.result.actualNeurons) ||
+							record.result.actualNeurons < 0 ||
+							record.result.actualNeurons > 95 ||
+							record.result.providerModel !== BOT_M7_MODEL))
+				)
+					throw new Error(`Preserved BOT-M7 prefix differs at case ${index + 1}; do not retry or alter the snapshot.`);
+			}
+		} else if (status.calls !== 0 || status.reservedOrUsedNeurons !== 0) {
+			throw new Error('BOT-M7 ledger already contains calls; use the explicit resume path, never reset it.');
+		}
+		const priorTotals = { ...totals };
+		for (const record of resumeRecords) addM7Result(priorTotals, record.result, Number(record.gatewayRoundTripMs ?? 0));
+		const expectedLedgerNeurons = resumeRecords.reduce((sum, record) => {
+			if (record.result.providerCalls !== 1) return sum;
+			const unsettled = record.result.actualNeurons === null || record.result.selectionWasValid !== true;
+			return sum + Number(unsettled ? (record.result.estimatedNeurons ?? 95) : record.result.actualNeurons);
+		}, 0);
+		const remainingCalls = Math.max(0, BOT_M7_MAX_CALLS - priorTotals.inferenceCalls);
+		const remainingReserve = remainingCalls * 95;
 		if (
-			status.calls !== 0 ||
-			status.reservedOrUsedNeurons !== 0 ||
+			status.calls !== priorTotals.inferenceCalls ||
+			status.reservedOrUsedNeurons !== expectedLedgerNeurons ||
 			status.providerLimited ||
-			status.uncertainOrActive !== 0 ||
+			status.uncertainOrActive !== priorTotals.uncertainReservations ||
 			status.dailyLedger.providerLimited ||
-			status.dailyLedger.availableNeurons < BOT_M7_MAX_NEURONS ||
-			Number(usageReview) + BOT_M7_MAX_NEURONS + BOT_M7_SAFETY_MARGIN > BOT_M7_FREE_NEURON_LIMIT
+			status.dailyLedger.availableNeurons < remainingReserve ||
+			Number(usageReview) + remainingReserve + BOT_M7_SAFETY_MARGIN > BOT_M7_FREE_NEURON_LIMIT ||
+			priorTotals.inferenceCalls > BOT_M7_MAX_CALLS ||
+			priorTotals.estimatedNeurons > BOT_M7_MAX_NEURONS
 		)
 			throw new Error('Preserved daily or BOT-M7 ledger state does not leave the authorized reserve. No inference was sent.');
 		if (
@@ -403,8 +467,10 @@ try {
 			(item) => item.route === 'hybrid_selection' && item.caseId !== 'invalid-selection',
 		).length;
 		if (eligibleCases > BOT_M7_MAX_CALLS) throw new Error('Frozen corpus exceeds the 12-call ceiling. No inference was sent.');
-		const resultRecords = [];
+		const resultRecords = [...resumeRecords];
+		Object.assign(totals, priorTotals);
 		for (const [index, item] of frozenFinalContexts.entries()) {
+			if (index < resumeRecords.length) continue;
 			const requestBody = { caseId: item.caseId, contextHash: item.contextHash };
 			const caseStarted = performance.now();
 			let response;
@@ -439,28 +505,26 @@ try {
 				selectionCorrectness: 'requires human rubric review; structural validity is not factual quality',
 			};
 			resultRecords.push(record);
-			if (result.providerCalls === 1) {
-				totals.inferenceCalls++;
-				totals.estimatedNeurons += Number(result.estimatedNeurons ?? 95);
-				totals.actualNeurons += Number(result.actualNeurons ?? 0);
-				totals.inferenceLatencyMs += Number(result.inferenceMs ?? 0);
-				if (result.selectionWasValid !== true || result.response?.status !== 'answer') totals.providerFailures++;
-				if (result.actualNeurons === null) totals.uncertainReservations++;
-			}
-			if (result.providerCalls === 0) totals.inferenceAvoided++;
-			totals.totalLatencyMs += gatewayRoundTripMs;
-			totals.gatewayRoundTripMs += gatewayRoundTripMs;
+			addM7Result(totals, result, gatewayRoundTripMs);
 			resultsPath = await save(resultRecords, totals);
 			const postflightResponse = await fetch(`${BASE}/m7-status`, { signal: AbortSignal.timeout(5_000) });
 			if (!postflightResponse.ok) throw new Error('BOT-M7 postflight ledger read failed; stop without retry.');
 			const postflight = await postflightResponse.json();
+			const safeRejectedSelection =
+				!response.ok &&
+				result.providerCalls === 1 &&
+				result.selectionWasValid === false &&
+				result.selectionAccepted === null &&
+				Number.isSafeInteger(result.actualNeurons) &&
+				result.response?.status === 'unavailable' &&
+				!postflight.providerLimited;
 			if (
-				!response.ok ||
+				(!response.ok && !safeRejectedSelection) ||
 				result.providerCalls > 1 ||
 				postflight.calls > BOT_M7_MAX_CALLS ||
 				postflight.reservedOrUsedNeurons > BOT_M7_MAX_NEURONS ||
 				postflight.dailyLedger.providerLimited ||
-				postflight.uncertainOrActive > 0 ||
+				postflight.uncertainOrActive !== totals.uncertainReservations ||
 				(result.providerCalls === 1 && result.actualNeurons === null)
 			)
 				throw new Error(`BOT-M7 stopped on ${item.caseId}. Do not retry; review ${resultsPath}`);
