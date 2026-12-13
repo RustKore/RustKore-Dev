@@ -14,6 +14,7 @@ import {
 	type SelectableEvidence,
 } from '../src/bot/hybrid.js';
 import m7Corpus from '../docs/bot-m7-conversation-corpus.json';
+import m7FinalCases from '../docs/bot-m7-final-selector-cases.json';
 import evaluation from '../docs/bot-ai-evaluation.json';
 import comparisonEvaluation from '../docs/bot-ai-model-comparison.json';
 import finalEvaluation from '../docs/bot-ai-final-evaluation-v3.json';
@@ -32,8 +33,12 @@ const COMPARISON_MAX_NEURONS = 1_662;
 const BOT_M7_RUN_ID = 'bot-m7-hybrid-validation-20261212';
 const BOT_M7_MAX_CALLS = 12;
 const BOT_M7_MAX_NEURONS = 1_140;
+const BOT_M7_FINAL_RUN_ID = 'bot-m7-final-selector-20261212';
+const BOT_M7_FINAL_MAX_CALLS = 6;
+const BOT_M7_FINAL_MAX_NEURONS = 570;
 const BOT_M7_GATEWAY_HMAC = 'synthetic-bot-m7-gateway-hmac-secret';
 const BOT_M7_ACTORS = ['92000000000000001', '92000000000000002', '92000000000000003'];
+const BOT_M7_FINAL_ACTOR = '93000000000000001';
 const COMPARISON_CASE_IDS = new Set(comparisonEvaluation.cases.map((item) => item.id));
 const PILOT_SERVER = '1578496950393639105';
 const PILOT_CHANNEL = '1578557443049521184';
@@ -45,6 +50,7 @@ type Env = {
 	BOT_PILOT_COMPARISON?: string;
 	BOT_PILOT_FINAL_EVALUATION?: string;
 	BOT_PILOT_M7_ENABLED?: string;
+	BOT_PILOT_M7_FINAL_ENABLED?: string;
 	BOT_LEDGER_HMAC_SECRET?: string;
 };
 let inFlight = false;
@@ -172,7 +178,14 @@ async function caseContext(item: EvaluationItem, evidence: KnowledgeEvidence[], 
 	};
 }
 
-type BotM7Case = (typeof m7Corpus.cases)[number];
+type BotM7Case = {
+	id: string;
+	prompt: string;
+	locale: string;
+	mode: string;
+	context?: Array<{ speaker: 'participant' | 'assistant'; content: string }>;
+	sources?: string[];
+};
 
 function m7ContextQuestion(item: BotM7Case): string {
 	return item.context?.length
@@ -367,8 +380,13 @@ function m7SelectionText(value: unknown): string | null {
 	return text && typeof (text as { text?: unknown }).text === 'string' ? (text as { text: string }).text : null;
 }
 
-async function m7SignedRequest(item: BotM7Case, index: number) {
-	const messageBase = 998_100_000_000_000_000n + BigInt(index * 4);
+async function m7SignedRequest(
+	item: BotM7Case,
+	index: number,
+	actors: string[] = BOT_M7_ACTORS,
+	messageNamespace = 998_100_000_000_000_000n,
+) {
+	const messageBase = messageNamespace + BigInt(index * 4);
 	const context = (item.context ?? []).map((message, contextIndex) => ({
 		messageId: String(messageBase + BigInt(contextIndex)),
 		speaker: message.speaker,
@@ -381,7 +399,7 @@ async function m7SignedRequest(item: BotM7Case, index: number) {
 		messageId,
 		guildId: PILOT_SERVER,
 		channelId: PILOT_CHANNEL,
-		authorId: BOT_M7_ACTORS[index % BOT_M7_ACTORS.length],
+		authorId: actors[index % actors.length],
 		content: item.prompt,
 		locale: item.locale,
 		...(context.length ? { replyToMessageId: context.at(-1)!.messageId, context } : {}),
@@ -410,8 +428,21 @@ async function m7SignedRequest(item: BotM7Case, index: number) {
 	});
 }
 
-async function handleM7Case(env: Env, caseId: string, contextHash: string) {
-	const cases = m7Corpus.cases as BotM7Case[];
+async function handleM7Case(
+	env: Env,
+	caseId: string,
+	contextHash: string,
+	config: {
+		cases?: BotM7Case[];
+		actors?: string[];
+		capActors?: string[];
+		messageNamespace?: bigint;
+		maxAttempts?: number;
+		maxNeurons?: number;
+	} = {},
+) {
+	const cases = config.cases ?? (m7Corpus.cases as BotM7Case[]);
+	const actors = config.actors ?? BOT_M7_ACTORS;
 	const index = cases.findIndex((item) => item.id === caseId);
 	if (index < 0) return json({ error: 'Unknown BOT-M7 case' }, 404);
 	const item = cases[index];
@@ -436,7 +467,7 @@ async function handleM7Case(env: Env, caseId: string, contextHash: string) {
 			},
 		});
 	const capsActorKeys = await Promise.all(
-		BOT_M7_ACTORS.filter((_, actorIndex) => actorIndex !== index % BOT_M7_ACTORS.length).map((actor) =>
+		(config.capActors ?? actors.filter((_, actorIndex) => actorIndex !== index % actors.length)).map((actor) =>
 			deriveLedgerKey(env.BOT_LEDGER_HMAC_SECRET!, 'actor', actor),
 		),
 	);
@@ -466,8 +497,12 @@ async function handleM7Case(env: Env, caseId: string, contextHash: string) {
 		BOT_GATEWAY_SERVER_ID: PILOT_SERVER,
 		BOT_GATEWAY_CHANNEL_IDS: PILOT_CHANNEL,
 	};
-	const response = await handleGatewayBotMessage(await m7SignedRequest(item, index), gatewayEnv, {
-		inferenceCaps: { maxAttempts: BOT_M7_MAX_CALLS, maxNeurons: BOT_M7_MAX_NEURONS, additionalActorKeys: capsActorKeys },
+	const response = await handleGatewayBotMessage(await m7SignedRequest(item, index, actors, config.messageNamespace), gatewayEnv, {
+		inferenceCaps: {
+			maxAttempts: config.maxAttempts ?? BOT_M7_MAX_CALLS,
+			maxNeurons: config.maxNeurons ?? BOT_M7_MAX_NEURONS,
+			additionalActorKeys: capsActorKeys,
+		},
 		...(item.mode === 'hybrid_limited'
 			? {
 					restrictEvidence: (evidence: SelectableEvidence[]) =>
@@ -848,7 +883,10 @@ export default {
 		if (env.BOT_PILOT_ENABLED !== 'true') return json({ error: 'Pilot disabled' }, 503);
 		if (request.method === 'GET' && url.pathname === '/health')
 			return json({ status: 'ok', model: env.BOT_PILOT_MODEL ?? BOT_BUDGET.modelId });
-		if (url.pathname.startsWith('/m7-') && env.BOT_PILOT_M7_ENABLED !== 'true') return json({ error: 'BOT-M7 pilot mode disabled' }, 503);
+		if (url.pathname.startsWith('/m7-final-') && env.BOT_PILOT_M7_FINAL_ENABLED !== 'true')
+			return json({ error: 'BOT-M7 final pilot mode disabled' }, 503);
+		if (url.pathname.startsWith('/m7-') && !url.pathname.startsWith('/m7-final-') && env.BOT_PILOT_M7_ENABLED !== 'true')
+			return json({ error: 'BOT-M7 pilot mode disabled' }, 503);
 		if (request.method === 'GET' && url.pathname === '/m7-preflight') {
 			const cases = await Promise.all((m7Corpus.cases as BotM7Case[]).map((item, index) => inspectM7Case(env, item, index)));
 			return json({
@@ -857,6 +895,17 @@ export default {
 				callCeiling: BOT_M7_MAX_CALLS,
 				neuronCeiling: BOT_M7_MAX_NEURONS,
 				callsRequiredByModes: cases.filter((item) => item.route === 'hybrid_selection' && item.caseId !== 'invalid-selection').length,
+				cases,
+			});
+		}
+		if (request.method === 'GET' && url.pathname === '/m7-final-preflight') {
+			const cases = await Promise.all((m7FinalCases.cases as BotM7Case[]).map((item, index) => inspectM7Case(env, item, index)));
+			return json({
+				version: m7FinalCases.version,
+				model: m7FinalCases.model,
+				callCeiling: BOT_M7_FINAL_MAX_CALLS,
+				neuronCeiling: BOT_M7_FINAL_MAX_NEURONS,
+				callsRequiredByRoutes: cases.filter((item) => item.route === 'hybrid_selection').length,
 				cases,
 			});
 		}
@@ -886,6 +935,43 @@ export default {
 				dailyLedger: daily,
 			});
 		}
+		if (request.method === 'GET' && url.pathname === '/m7-final-status') {
+			if (!env.BOT_LEDGER_HMAC_SECRET || env.BOT_LEDGER_HMAC_SECRET.length < 32)
+				return json({ error: 'Local pilot ledger key unavailable' }, 503);
+			const actors = [...BOT_M7_ACTORS, BOT_M7_FINAL_ACTOR];
+			const keys = await Promise.all(actors.map((actor) => deriveLedgerKey(env.BOT_LEDGER_HMAC_SECRET!, 'actor', actor)));
+			const usage = await env.rustkore_db
+				.prepare(
+					`SELECT COUNT(*) AS calls,
+					COALESCE(SUM(CASE WHEN status IN ('reserved','uncertain') THEN estimated_neurons ELSE COALESCE(actual_neurons,0) END),0) AS neurons,
+					MAX(CASE WHEN status='provider_limited' THEN 1 ELSE 0 END) AS providerLimited,
+					SUM(CASE WHEN status IN ('reserved','uncertain') THEN 1 ELSE 0 END) AS uncertainOrActive
+					FROM bot_request_ledger WHERE actor_key IN (?,?,?,?) AND record_kind='inference'`,
+				)
+				.bind(...keys)
+				.first<{ calls: number; neurons: number; providerLimited: number; uncertainOrActive: number }>();
+			const newRun = await env.rustkore_db
+				.prepare(
+					`SELECT COUNT(*) AS calls,
+					COALESCE(SUM(CASE WHEN status IN ('reserved','uncertain') THEN estimated_neurons ELSE COALESCE(actual_neurons,0) END),0) AS neurons
+					FROM bot_request_ledger WHERE actor_key=? AND record_kind='inference'`,
+				)
+				.bind(keys.at(-1)!)
+				.first<{ calls: number; neurons: number }>();
+			const daily = await new BotBudgetLedger(env.rustkore_db as D1DatabaseLike).snapshot(new Date().toISOString().slice(0, 10));
+			return json({
+				runId: BOT_M7_FINAL_RUN_ID,
+				calls: Number(newRun?.calls ?? 0),
+				reservedOrUsedNeurons: Number(newRun?.neurons ?? 0),
+				cumulativeCalls: Number(usage?.calls ?? 0),
+				cumulativeReservedOrUsedNeurons: Number(usage?.neurons ?? 0),
+				providerLimited: Number(usage?.providerLimited ?? 0) > 0,
+				uncertainOrActive: Number(usage?.uncertainOrActive ?? 0),
+				maxCalls: BOT_M7_FINAL_MAX_CALLS,
+				maxNeurons: BOT_M7_FINAL_MAX_NEURONS,
+				dailyLedger: daily,
+			});
+		}
 		if (request.method === 'POST' && url.pathname === '/m7-case') {
 			if ((request.headers.get('content-type') ?? '').split(';', 1)[0].trim().toLowerCase() !== 'application/json')
 				return json({ error: 'Content-Type: application/json is required' }, 415);
@@ -909,6 +995,37 @@ export default {
 			)
 				return json({ error: 'Invalid BOT-M7 case request' }, 400);
 			return handleM7Case(env, body.caseId, typeof body.contextHash === 'string' ? body.contextHash : '');
+		}
+		if (request.method === 'POST' && url.pathname === '/m7-final-case') {
+			if ((request.headers.get('content-type') ?? '').split(';', 1)[0].trim().toLowerCase() !== 'application/json')
+				return json({ error: 'Content-Type: application/json is required' }, 415);
+			const declaredLength = Number(request.headers.get('content-length'));
+			if (Number.isFinite(declaredLength) && declaredLength > 1_024) return json({ error: 'Invalid request size' }, 413);
+			let body: { caseId?: unknown; contextHash?: unknown };
+			try {
+				const raw = await request.text();
+				if (new TextEncoder().encode(raw).byteLength > 1_024) return json({ error: 'Invalid request size' }, 413);
+				body = JSON.parse(raw);
+			} catch {
+				return json({ error: 'Malformed request' }, 400);
+			}
+			if (
+				!body ||
+				typeof body !== 'object' ||
+				typeof body.caseId !== 'string' ||
+				(typeof body.contextHash !== 'string' && body.contextHash !== null) ||
+				(body.contextHash !== null && !/^[a-f0-9]{64}$/.test(body.contextHash)) ||
+				Object.keys(body).some((key) => !['caseId', 'contextHash'].includes(key))
+			)
+				return json({ error: 'Invalid BOT-M7 case request' }, 400);
+			return handleM7Case(env, body.caseId, typeof body.contextHash === 'string' ? body.contextHash : '', {
+				cases: m7FinalCases.cases as BotM7Case[],
+				actors: [BOT_M7_FINAL_ACTOR],
+				capActors: BOT_M7_ACTORS,
+				messageNamespace: 998_200_000_000_000_000n,
+				maxAttempts: 9,
+				maxNeurons: 855,
+			});
 		}
 		if (request.method === 'GET' && url.pathname === '/comparison-preflight') {
 			const cases = await Promise.all(

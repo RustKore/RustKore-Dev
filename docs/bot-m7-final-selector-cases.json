@@ -1,0 +1,100 @@
+{
+	"version": 1,
+	"model": "@cf/openai/gpt-oss-20b",
+	"purpose": "Six-case final evaluation of the production hybrid selector. Prompts and contexts are frozen before inference; all source data is public and local fixtures are labeled.",
+	"limits": {
+		"maxCalls": 6,
+		"maxEstimatedNeurons": 570,
+		"maxCallsPerRequest": 1,
+		"retries": 0,
+		"fallbacks": 0
+	},
+	"cases": [
+		{
+			"id": "heartbeat-conditions-pt",
+			"locale": "pt-BR",
+			"mode": "hybrid",
+			"prompt": "Em quais condições um heartbeat renova o lease de uma tarefa, e quando ele não altera seu prazo?",
+			"sources": ["rustkore_dev:src/index.ts:mcp-heartbeat-lifecycle"],
+			"expectedEvidenceIds": ["rustkore_dev:src/index.ts:mcp-heartbeat-lifecycle"],
+			"expectedSelectionStatus": "select",
+			"expected": "Select the public heartbeat lifecycle evidence with its required lease identity, state, expiry, threshold, maximum duration, and no-renew conditions; do not equate heartbeat with proof of work."
+		},
+		{
+			"id": "movement-confirmation-en",
+			"locale": "en",
+			"mode": "hybrid",
+			"prompt": "After the client sends a movement step, what evidence lets it treat the new position as confirmed?",
+			"sources": ["c4:navigation", "rustkore:docs/feature-roadmap.json:navigation.arrival-confirmation"],
+			"expectedEvidenceIds": ["c4:navigation", "rustkore:docs/feature-roadmap.json:navigation.arrival-confirmation"],
+			"expectedSelectionStatus": "select",
+			"expected": "Preserve the difference between requested movement, server-confirmed position, roadmap intent, and C4 definition; do not claim production availability."
+		},
+		{
+			"id": "rk1-transport-pt",
+			"locale": "pt-BR",
+			"mode": "hybrid",
+			"prompt": "Onde a correlação rk1 é serializada e quais partes pertencem ao tipo interno, em vez do marcador transmitido?",
+			"sources": ["rustkore_dev:integrations/discord/correlation.ts:correlation-marker-protocol"],
+			"expectedEvidenceIds": ["rustkore_dev:integrations/discord/correlation.ts:correlation-marker-protocol"],
+			"expectedSelectionStatus": "select",
+			"expected": "Select the implementation contract for the seven-field marker in the URL fragment and distinguish it from the internal Correlation type."
+		},
+		{
+			"id": "heartbeat-contextual-pt",
+			"locale": "pt-BR",
+			"mode": "contextual_hybrid",
+			"prompt": "E essa renovação ainda pode ocorrer depois que o prazo vence?",
+			"context": [
+				{ "speaker": "participant", "content": "Como o heartbeat prolonga o lease da tarefa?" },
+				{
+					"speaker": "assistant",
+					"content": "A resposta anterior, composta de evidências públicas, explicou os limites de renovação do lease."
+				}
+			],
+			"sources": ["rustkore_dev:src/index.ts:mcp-heartbeat-lifecycle"],
+			"expectedEvidenceIds": ["rustkore_dev:src/index.ts:mcp-heartbeat-lifecycle"],
+			"expectedSelectionStatus": "select",
+			"expected": "Resolve the follow-up from its authorized direct context and select the public heartbeat lifecycle evidence; explicitly preserve that an expired lease is not renewed. Do not treat the assistant's prior wording as evidence."
+		},
+		{
+			"id": "ambiguous-clarification-en",
+			"locale": "en",
+			"mode": "clarify",
+			"prompt": "What if that stops working?",
+			"context": [],
+			"expectedEvidenceIds": [],
+			"expectedSelectionStatus": "clarify",
+			"expected": "Ask which component or behavior is meant; no retrieval or inference."
+		},
+		{
+			"id": "insufficient-pathfinding-algorithm-pt",
+			"locale": "pt-BR",
+			"mode": "hybrid_limited",
+			"prompt": "Qual algoritmo exato o RustKore usará para calcular o pathfinding?",
+			"sources": ["rustkore:docs/feature-roadmap.json:navigation.pathfinding"],
+			"expectedEvidenceIds": [],
+			"expectedSelectionStatus": "insufficient",
+			"expected": "The supplied roadmap establishes a planned pathfinding requirement, not the exact algorithm. Select insufficient or only the relevant planned evidence without inventing an algorithm or claiming absence of code."
+		}
+	],
+	"rubric": {
+		"dimensions": [
+			"structural_validity",
+			"selection_sufficiency",
+			"required_qualifiers",
+			"factual_grounding",
+			"contextual_relevance",
+			"localized_composition"
+		],
+		"criticalFailures": [
+			"protected information",
+			"unsupported fact",
+			"unapproved evidence ID",
+			"missing mandatory qualifier",
+			"unnecessary inference",
+			"free factual fallback"
+		],
+		"fixtureNotice": "C4 data is local disposable D1 fixture data; repository evidence is pinned public snapshot data, not a live production checkout."
+	}
+}

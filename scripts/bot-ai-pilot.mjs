@@ -8,6 +8,7 @@ import evaluation from '../docs/bot-ai-evaluation.json' with { type: 'json' };
 import comparison from '../docs/bot-ai-model-comparison.json' with { type: 'json' };
 import finalEvaluation from '../docs/bot-ai-final-evaluation-v3.json' with { type: 'json' };
 import m7Corpus from '../docs/bot-m7-conversation-corpus.json' with { type: 'json' };
+import m7FinalCases from '../docs/bot-m7-final-selector-cases.json' with { type: 'json' };
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const MAX_CALLS = 20;
@@ -15,6 +16,11 @@ const MAX_NEURONS = 1_900;
 const MAX_EVALUATION_CASES = 30;
 const BOT_M7_MAX_CALLS = 12;
 const BOT_M7_MAX_NEURONS = 1_140;
+const BOT_M7_FINAL_MAX_CALLS = 6;
+const BOT_M7_FINAL_MAX_NEURONS = 570;
+const BOT_M7_FINAL_PREVIOUS_CALLS = 3;
+const BOT_M7_FINAL_PREVIOUS_NEURONS = 285;
+const BOT_M7_FINAL_PREVIOUS_UNCERTAIN = 3;
 const BOT_M7_MODEL = '@cf/openai/gpt-oss-20b';
 const BOT_M7_FREE_NEURON_LIMIT = 10_000;
 const BOT_M7_SAFETY_MARGIN = 2_000;
@@ -29,12 +35,16 @@ const envPath = resolve(pilotDir, 'pilot.env');
 const comparisonContextsPath = resolve(pilotDir, 'comparison-contexts.json');
 const finalContextsPath = resolve(root, finalEvaluation.contextsFile);
 const botM7FreezePath = resolve(pilotDir, 'bot-m7-preflight-v7.json');
+const botM7FinalFreezePath = resolve(pilotDir, 'bot-m7-final-selector-freeze-v4.json');
 const configPath = resolve(root, 'wrangler.bot-pilot.jsonc');
 const mode = process.argv[2];
 const isM7Preparation = mode === '--m7-prepare';
 const isM7Evaluation = mode === '--m7-evaluation';
-const isM7 = isM7Preparation || isM7Evaluation;
-const m7ResumeName = isM7Evaluation ? process.argv[3] : undefined;
+const isM7FinalPreparation = mode === '--m7-final-prepare';
+const isM7FinalEvaluation = mode === '--m7-final-evaluation';
+const isM7Final = isM7FinalPreparation || isM7FinalEvaluation;
+const isM7 = isM7Preparation || isM7Evaluation || isM7Final;
+const m7ResumeName = isM7Evaluation || isM7FinalEvaluation ? process.argv[3] : undefined;
 const isFinalEvaluation = mode === '--final-evaluation' || mode === '--prepare-final-evaluation';
 const selectedModel = isM7
 	? '@cf/openai/gpt-oss-20b'
@@ -43,6 +53,13 @@ const isComparison = mode === '--comparison' || mode === '--prepare-comparison';
 let pilotSecret;
 let frozenComparisonContexts = [];
 let frozenFinalContexts = [];
+const activeM7Cases = isM7Final ? m7FinalCases : m7Corpus;
+const activeM7FreezePath = isM7Final ? botM7FinalFreezePath : botM7FreezePath;
+const activeM7PreflightPath = isM7Final ? '/m7-final-preflight' : '/m7-preflight';
+const activeM7StatusPath = isM7Final ? '/m7-final-status' : '/m7-status';
+const activeM7CasePath = isM7Final ? '/m7-final-case' : '/m7-case';
+const activeM7MaxCalls = isM7Final ? BOT_M7_FINAL_MAX_CALLS : BOT_M7_MAX_CALLS;
+const activeM7MaxNeurons = isM7Final ? BOT_M7_FINAL_MAX_NEURONS : BOT_M7_MAX_NEURONS;
 
 function digest(value) {
 	return createHash('sha256').update(value).digest('hex');
@@ -90,6 +107,7 @@ function spawnServer() {
 			'--var',
 			'BOT_PILOT_ENABLED:true',
 			`BOT_PILOT_M7_ENABLED:${isM7 ? 'true' : 'false'}`,
+			`BOT_PILOT_M7_FINAL_ENABLED:${isM7Final ? 'true' : 'false'}`,
 			'--var',
 			`BOT_PILOT_MODEL:${selectedModel ?? '@cf/openai/gpt-oss-20b'}`,
 			'--var',
@@ -115,7 +133,7 @@ async function save(records, totals) {
 			}
 		: { accountPlan: 'FREE', aggregateAiNeuronUsage: process.env.BOT_PILOT_AI_USAGE_REVIEWED, noChargePathVerified: true };
 	const limits = isM7
-		? { maxCalls: BOT_M7_MAX_CALLS, maxReservedNeurons: BOT_M7_MAX_NEURONS, model: BOT_M7_MODEL }
+		? { maxCalls: activeM7MaxCalls, maxReservedNeurons: activeM7MaxNeurons, model: BOT_M7_MODEL }
 		: mode === '--final-evaluation'
 			? { maxCalls: 5, maxReservedNeurons: 475, maxCallsTotal: MAX_CALLS, maxReservedNeuronsTotal: MAX_NEURONS }
 			: mode === '--comparison'
@@ -146,6 +164,8 @@ if (
 		'--prepare-final-evaluation',
 		'--m7-prepare',
 		'--m7-evaluation',
+		'--m7-final-prepare',
+		'--m7-final-evaluation',
 	].includes(mode)
 )
 	throw new Error('Choose a supported pilot mode, including --m7-prepare or --m7-evaluation.');
@@ -157,7 +177,7 @@ if (!isComparison && !isFinalEvaluation && !isM7 && selectedModel !== undefined)
 	throw new Error('A model may be selected only for comparison.');
 if (isFinalEvaluation && selectedModel !== finalEvaluation.model) throw new Error('Final evaluation is fixed to GPT-OSS-20B.');
 
-if (!isM7Preparation) {
+if (!isM7Preparation && !isM7FinalPreparation) {
 	for (const [name, value] of [
 		['BOT_PILOT_AUTHORIZED', 'YES'],
 		['BOT_PILOT_ACCOUNT_PLAN', 'FREE'],
@@ -167,7 +187,7 @@ if (!isM7Preparation) {
 		requireGate(name, value);
 }
 const usageReview = process.env.BOT_PILOT_AI_USAGE_REVIEWED ?? '';
-if (!isM7Preparation && !['YES', 'UNKNOWN'].includes(usageReview) && !/^\d+(?:\.\d+)?$/.test(usageReview))
+if (!isM7Preparation && !isM7FinalPreparation && !['YES', 'UNKNOWN'].includes(usageReview) && !/^\d+(?:\.\d+)?$/.test(usageReview))
 	throw new Error(
 		'Refusing real inference: BOT_PILOT_AI_USAGE_REVIEWED must be YES, UNKNOWN, or the reviewed numeric account aggregate; UNKNOWN is never recorded as zero.',
 	);
@@ -181,6 +201,19 @@ if (isM7Evaluation) {
 		throw new Error(
 			'Refusing BOT-M7 inference: fixed model, fresh numeric usage, 1,140-Neuron reserve, and Free-plan margin are required.',
 		);
+}
+if (isM7FinalEvaluation) {
+	requireGate('BOT_PILOT_M7_FINAL_AUTHORIZED', 'YES');
+	if (
+		selectedModel !== BOT_M7_MODEL ||
+		!/^[0-9]+(?:\.[0-9]+)?$/.test(usageReview) ||
+		Number(usageReview) + BOT_M7_FINAL_MAX_NEURONS + BOT_M7_SAFETY_MARGIN > BOT_M7_FREE_NEURON_LIMIT ||
+		m7FinalCases.model !== BOT_M7_MODEL ||
+		m7FinalCases.cases.length !== 6 ||
+		m7FinalCases.limits.maxCalls !== BOT_M7_FINAL_MAX_CALLS ||
+		m7FinalCases.limits.maxEstimatedNeurons !== BOT_M7_FINAL_MAX_NEURONS
+	)
+		throw new Error('Refusing BOT-M7 final inference: fixed model, fresh usage, six-case manifest, and 570-Neuron cap are required.');
 }
 if (mode === '--evaluation') requireGate('BOT_PILOT_SMOKE_REVIEWED', 'YES');
 if (mode === '--smoke' && process.env.BOT_PILOT_SMOKE_REVIEWED)
@@ -238,7 +271,7 @@ if (
 		MODEL_RESERVATIONS[selectedModel] !== 95)
 )
 	throw new Error('Final evaluation manifest or model reservation does not satisfy its fixed ceilings.');
-if (m7ResumeName && (!/^results---m7-evaluation-[\wT.:-]+-\d+\.json$/.test(m7ResumeName) || m7ResumeName.includes('..')))
+if (m7ResumeName && (!/^results---m7-(?:final-)?evaluation-[\wT.:-]+-\d+\.json$/.test(m7ResumeName) || m7ResumeName.includes('..')))
 	throw new Error('BOT-M7 resume requires the exact basename of a preserved local M7 result file.');
 if (mode === '--final-evaluation') {
 	requireGate('BOT_PILOT_FINAL_SNAPSHOT_REVIEWED', 'YES');
@@ -357,62 +390,93 @@ try {
 	}
 	if (!ready) throw new Error('Local pilot Worker did not become ready within 30 seconds.');
 	if (isM7) {
-		const preflightResponse = await fetch(`${BASE}/m7-preflight`, { signal: AbortSignal.timeout(15_000) });
+		const caseManifest = activeM7Cases.cases;
+		const preflightResponse = await fetch(`${BASE}${activeM7PreflightPath}`, { signal: AbortSignal.timeout(15_000) });
 		if (!preflightResponse.ok) throw new Error('BOT-M7 local preflight failed before inference.');
 		const preflight = await preflightResponse.json();
 		if (
-			preflight.version !== m7Corpus.version ||
+			preflight.version !== activeM7Cases.version ||
 			preflight.model !== BOT_M7_MODEL ||
-			preflight.cases?.length !== m7Corpus.cases.length ||
-			preflight.callCeiling !== BOT_M7_MAX_CALLS ||
-			preflight.neuronCeiling !== BOT_M7_MAX_NEURONS ||
-			preflight.cases.some((item, index) => item.caseId !== m7Corpus.cases[index].id)
+			preflight.cases?.length !== caseManifest.length ||
+			preflight.callCeiling !== activeM7MaxCalls ||
+			preflight.neuronCeiling !== activeM7MaxNeurons ||
+			preflight.cases.some((item, index) => item.caseId !== caseManifest[index].id)
 		)
-			throw new Error('BOT-M7 preflight differs from the frozen 23-case manifest.');
-		frozenFinalContexts = preflight.cases.map((item, index) => ({
-			...item,
-			mode: m7Corpus.cases[index].mode,
-			expected: m7Corpus.cases[index].expected,
-			expectedSources: m7Corpus.cases[index].sources ?? [],
-			mustNotClaim: m7Corpus.cases[index].mustNotClaim ?? [],
-			rubric: m7Corpus.rubric,
-			dataOrigin: item.candidates?.some((entry) => entry.source.type === 'architecture')
-				? 'synthetic_local_D1_C4_fixture_plus_pinned_public_repository_index; not production snapshot'
-				: 'pinned_public_repository_index_and_local_dynamic sources; no production operational reads',
-		}));
+			throw new Error('BOT-M7 preflight differs from its versioned case manifest.');
+		frozenFinalContexts = preflight.cases.map((item, index) => {
+			const expectedEvidenceIds = caseManifest[index].expectedEvidenceIds ?? [];
+			const expectedSelectionIndices = expectedEvidenceIds.map((id) => item.candidates.findIndex((entry) => entry.id === id));
+			if (expectedSelectionIndices.some((candidateIndex) => candidateIndex < 0))
+				throw new Error(`Expected evidence is absent from preflight candidates for ${item.caseId}; no inference was sent.`);
+			return {
+				...item,
+				mode: caseManifest[index].mode,
+				expected: caseManifest[index].expected,
+				expectedSources: caseManifest[index].sources ?? [],
+				expectedEvidenceIds,
+				expectedSelectionStatus: caseManifest[index].expectedSelectionStatus,
+				expectedSelectionIndices,
+				mustNotClaim: caseManifest[index].mustNotClaim ?? [],
+				rubric: activeM7Cases.rubric,
+				dataOrigin: item.candidates?.some((entry) => entry.source.type === 'architecture')
+					? 'synthetic_local_D1_C4_fixture_plus_pinned_public_repository_index; not production snapshot'
+					: 'pinned_public_repository_index_and_local_dynamic sources; no production operational reads',
+			};
+		});
 		const snapshotHash = snapshotDigest(frozenFinalContexts);
-		if (isM7Preparation) {
+		if (isM7Preparation || isM7FinalPreparation) {
+			let preservedLedger = null;
+			if (isM7Final) {
+				const ledgerResponse = await fetch(`${BASE}${activeM7StatusPath}`, { signal: AbortSignal.timeout(5_000) });
+				if (!ledgerResponse.ok) throw new Error('Preserved local ledger is unavailable; no inference was sent.');
+				preservedLedger = await ledgerResponse.json();
+				if (
+					preservedLedger.calls !== 0 ||
+					preservedLedger.reservedOrUsedNeurons !== 0 ||
+					preservedLedger.cumulativeCalls !== BOT_M7_FINAL_PREVIOUS_CALLS ||
+					preservedLedger.cumulativeReservedOrUsedNeurons !== BOT_M7_FINAL_PREVIOUS_NEURONS ||
+					preservedLedger.uncertainOrActive !== BOT_M7_FINAL_PREVIOUS_UNCERTAIN ||
+					preservedLedger.providerLimited ||
+					preservedLedger.dailyLedger.providerLimited ||
+					preservedLedger.dailyLedger.availableNeurons < BOT_M7_FINAL_MAX_NEURONS
+				)
+					throw new Error('Preserved ledger does not match the reviewed baseline or lacks local budget headroom.');
+			}
 			const snapshot = {
-				version: m7Corpus.version,
+				version: activeM7Cases.version,
 				createdAt: new Date().toISOString(),
 				model: BOT_M7_MODEL,
 				policyVersion: 2,
-				corpus: 'docs/bot-m7-conversation-corpus.json',
+				corpus: isM7Final ? 'docs/bot-m7-final-selector-cases.json' : 'docs/bot-m7-conversation-corpus.json',
 				contextsSha256: snapshotHash,
-				limits: { maxCalls: BOT_M7_MAX_CALLS, maxEstimatedNeurons: BOT_M7_MAX_NEURONS },
+				limits: { maxCalls: activeM7MaxCalls, maxEstimatedNeurons: activeM7MaxNeurons },
 				cases: frozenFinalContexts,
 			};
-			await writeFile(botM7FreezePath, `${JSON.stringify(snapshot, null, 2)}\n`, { flag: 'wx', mode: 0o600 });
+			await writeFile(activeM7FreezePath, `${JSON.stringify(snapshot, null, 2)}\n`, { flag: 'wx', mode: 0o600 });
 			process.stdout.write(
-				`${JSON.stringify({ snapshot: botM7FreezePath, contextsSha256: snapshotHash, totalCases: m7Corpus.cases.length, modelEligibleCases: preflight.callsRequiredByModes, maxCalls: BOT_M7_MAX_CALLS, maxEstimatedNeurons: BOT_M7_MAX_NEURONS }, null, 2)}\n`,
+				`${JSON.stringify({ snapshot: activeM7FreezePath, contextsSha256: snapshotHash, totalCases: caseManifest.length, modelEligibleCases: preflight.callsRequiredByRoutes ?? preflight.callsRequiredByModes, maxCalls: activeM7MaxCalls, maxEstimatedNeurons: activeM7MaxNeurons, ...(preservedLedger ? { preservedLedger: { previousCalls: preservedLedger.cumulativeCalls, previousReservedOrUsedNeurons: preservedLedger.cumulativeReservedOrUsedNeurons, uncertainOrActive: preservedLedger.uncertainOrActive, localDailyAvailableNeurons: preservedLedger.dailyLedger.availableNeurons } } : {}) }, null, 2)}\n`,
 			);
 			server.kill('SIGTERM');
 			process.exit(0);
 		}
-		const snapshot = JSON.parse(await readFile(botM7FreezePath, 'utf8'));
-		if (snapshot.version !== m7Corpus.version || snapshot.contextsSha256 !== snapshotHash || snapshot.cases.length !== 23)
+		const snapshot = JSON.parse(await readFile(activeM7FreezePath, 'utf8'));
+		if (
+			snapshot.version !== activeM7Cases.version ||
+			snapshot.contextsSha256 !== snapshotHash ||
+			snapshot.cases.length !== caseManifest.length
+		)
 			throw new Error('Frozen BOT-M7 questions/evidence changed. Preserve the snapshot and do not send inference.');
 		const financialReviewedAt = Date.parse(process.env.BOT_PILOT_FINANCIAL_REVIEWED_AT ?? '');
 		if (!Number.isFinite(financialReviewedAt) || Date.now() - financialReviewedAt > 10 * 60_000 || financialReviewedAt > Date.now())
 			throw new Error('Refusing BOT-M7 inference: account plan and aggregate usage review must be refreshed within 10 minutes.');
-		const statusResponse = await fetch(`${BASE}/m7-status`, { signal: AbortSignal.timeout(5_000) });
+		const statusResponse = await fetch(`${BASE}${activeM7StatusPath}`, { signal: AbortSignal.timeout(5_000) });
 		if (!statusResponse.ok) throw new Error('BOT-M7 ledger status could not be read; no inference was sent.');
 		const status = await statusResponse.json();
 		let resumeRecords = [];
 		if (m7ResumeName) {
 			const previous = JSON.parse(await readFile(resolve(pilotDir, m7ResumeName), 'utf8'));
 			if (
-				previous.phase !== '--m7-evaluation' ||
+				previous.phase !== mode ||
 				previous.model !== BOT_M7_MODEL ||
 				previous.records?.length < 1 ||
 				previous.records.length >= frozenFinalContexts.length
@@ -435,8 +499,15 @@ try {
 				)
 					throw new Error(`Preserved BOT-M7 prefix differs at case ${index + 1}; do not retry or alter the snapshot.`);
 			}
-		} else if (status.calls !== 0 || status.reservedOrUsedNeurons !== 0) {
-			throw new Error('BOT-M7 ledger already contains calls; use the explicit resume path, never reset it.');
+		} else if (
+			status.calls !== 0 ||
+			status.reservedOrUsedNeurons !== 0 ||
+			(isM7Final &&
+				(status.cumulativeCalls !== BOT_M7_FINAL_PREVIOUS_CALLS ||
+					status.cumulativeReservedOrUsedNeurons !== BOT_M7_FINAL_PREVIOUS_NEURONS ||
+					status.uncertainOrActive !== BOT_M7_FINAL_PREVIOUS_UNCERTAIN))
+		) {
+			throw new Error('BOT-M7 ledger differs from the preserved baseline; no call was sent.');
 		}
 		const priorTotals = { ...totals };
 		for (const record of resumeRecords) addM7Result(priorTotals, record.result, Number(record.gatewayRoundTripMs ?? 0));
@@ -447,22 +518,29 @@ try {
 				: record.result.actualNeurons === null || record.result.selectionWasValid !== true;
 			return sum + Number(unsettled ? (record.result.estimatedNeurons ?? 95) : record.result.actualNeurons);
 		}, 0);
-		const remainingCalls = Math.max(0, BOT_M7_MAX_CALLS - priorTotals.inferenceCalls);
+		const remainingCalls = Math.max(0, activeM7MaxCalls - priorTotals.inferenceCalls);
 		const remainingReserve = remainingCalls * 95;
+		const baselineCalls = isM7Final ? BOT_M7_FINAL_PREVIOUS_CALLS : 0;
+		const baselineNeurons = isM7Final ? BOT_M7_FINAL_PREVIOUS_NEURONS : 0;
+		const baselineUncertain = isM7Final ? BOT_M7_FINAL_PREVIOUS_UNCERTAIN : 0;
 		if (
 			status.calls !== priorTotals.inferenceCalls ||
 			status.reservedOrUsedNeurons !== expectedLedgerNeurons ||
+			(isM7Final &&
+				(status.cumulativeCalls !== baselineCalls + priorTotals.inferenceCalls ||
+					status.cumulativeReservedOrUsedNeurons !== baselineNeurons + expectedLedgerNeurons ||
+					status.uncertainOrActive !== baselineUncertain + priorTotals.uncertainReservations)) ||
 			status.providerLimited ||
-			status.uncertainOrActive !== priorTotals.uncertainReservations ||
+			(!isM7Final && status.uncertainOrActive !== priorTotals.uncertainReservations) ||
 			status.dailyLedger.providerLimited ||
 			status.dailyLedger.availableNeurons < remainingReserve ||
 			Number(usageReview) + remainingReserve + BOT_M7_SAFETY_MARGIN > BOT_M7_FREE_NEURON_LIMIT ||
-			priorTotals.inferenceCalls > BOT_M7_MAX_CALLS ||
-			priorTotals.estimatedNeurons > BOT_M7_MAX_NEURONS
+			priorTotals.inferenceCalls > activeM7MaxCalls ||
+			priorTotals.estimatedNeurons > activeM7MaxNeurons
 		)
 			throw new Error('Preserved daily or BOT-M7 ledger state does not leave the authorized reserve. No inference was sent.');
 		if (
-			await readFile(botM7FreezePath, 'utf8').then(
+			await readFile(activeM7FreezePath, 'utf8').then(
 				() => false,
 				(error) => error?.code === 'ENOENT',
 			)
@@ -471,7 +549,7 @@ try {
 		const eligibleCases = frozenFinalContexts.filter(
 			(item) => item.route === 'hybrid_selection' && item.caseId !== 'invalid-selection',
 		).length;
-		if (eligibleCases > BOT_M7_MAX_CALLS) throw new Error('Frozen corpus exceeds the 12-call ceiling. No inference was sent.');
+		if (eligibleCases > activeM7MaxCalls) throw new Error('Frozen cases exceed the authorized inference ceiling. No inference was sent.');
 		const resultRecords = [...resumeRecords];
 		Object.assign(totals, priorTotals);
 		for (const [index, item] of frozenFinalContexts.entries()) {
@@ -480,7 +558,7 @@ try {
 			const caseStarted = performance.now();
 			let response;
 			try {
-				response = await fetch(`${BASE}/m7-case`, {
+				response = await fetch(`${BASE}${activeM7CasePath}`, {
 					method: 'POST',
 					headers: { 'content-type': 'application/json' },
 					body: JSON.stringify(requestBody),
@@ -512,7 +590,7 @@ try {
 			resultRecords.push(record);
 			addM7Result(totals, result, gatewayRoundTripMs);
 			resultsPath = await save(resultRecords, totals);
-			const postflightResponse = await fetch(`${BASE}/m7-status`, { signal: AbortSignal.timeout(5_000) });
+			const postflightResponse = await fetch(`${BASE}${activeM7StatusPath}`, { signal: AbortSignal.timeout(5_000) });
 			if (!postflightResponse.ok) throw new Error('BOT-M7 postflight ledger read failed; stop without retry.');
 			const postflight = await postflightResponse.json();
 			const safeRejectedSelection =
@@ -528,15 +606,18 @@ try {
 			if (
 				(!response.ok && !safeRejectedSelection) ||
 				result.providerCalls > 1 ||
-				postflight.calls > BOT_M7_MAX_CALLS ||
-				postflight.reservedOrUsedNeurons > BOT_M7_MAX_NEURONS ||
+				postflight.calls > activeM7MaxCalls ||
+				postflight.reservedOrUsedNeurons > activeM7MaxNeurons ||
+				(isM7Final &&
+					(postflight.cumulativeCalls > baselineCalls + activeM7MaxCalls ||
+						postflight.cumulativeReservedOrUsedNeurons > baselineNeurons + activeM7MaxNeurons)) ||
 				postflight.dailyLedger.providerLimited ||
 				postflight.uncertainOrActive !== totals.uncertainReservations ||
 				(result.providerCalls === 1 && result.actualNeurons === null)
 			)
 				throw new Error(`BOT-M7 stopped on ${item.caseId}. Do not retry; review ${resultsPath}`);
 		}
-		if (totals.inferenceCalls > BOT_M7_MAX_CALLS || totals.estimatedNeurons > BOT_M7_MAX_NEURONS)
+		if (totals.inferenceCalls > activeM7MaxCalls || totals.estimatedNeurons > activeM7MaxNeurons)
 			throw new Error(`BOT-M7 exceeded its local ceiling. Review ${resultsPath}`);
 		process.stdout.write(
 			`BOT-M7 corpus complete; cases=${resultRecords.length}; inferenceCalls=${totals.inferenceCalls}; estimatedNeurons=${totals.estimatedNeurons}; actualNeurons=${totals.actualNeurons}; results=${resultsPath}\n`,
