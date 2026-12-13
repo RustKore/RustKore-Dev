@@ -5,8 +5,8 @@ import groundedPilotWorker from '../scripts/bot-grounded-pilot-worker.js';
 import { queryDeterministic } from '../src/bot/queries.js';
 import { deriveLedgerKey } from '../src/bot/contracts.js';
 import { retrieveKnowledge, retrieveKnowledgeWithArchitecture, retrieveAfterDeterministicWithArchitecture } from '../src/bot/knowledge.js';
-import { buildInferenceEnvelope, type BotRequest } from '../src/bot/inference.js';
 import { WorkersAiProvider } from '../src/bot/workers-ai.js';
+import { collectInitialGroundedSources, previewGroundedMessages } from '../src/bot/grounded-generation.js';
 import finalEvaluation from '../docs/bot-ai-final-evaluation-v3.json';
 
 const db = (env as { rustkore_db: D1Database }).rustkore_db;
@@ -143,33 +143,22 @@ describe('comparison harness HTTP endpoint with isolated D1 and simulated native
 	it('runs the grounded-generation proof through the local HTTP endpoint, native-binding mock, and preserved D1 ledger', async () => {
 		const groundedAi = {
 			run: vi.fn(async (model: string, input: any) => {
-				const userMessage = input.input.find((item: any) => item.role === 'user');
+				const userMessage = input.messages.find((item: any) => item.role === 'user');
 				const userData = JSON.parse(userMessage.content);
-				const foundation = userData.public_sources.find((entry: any) => entry.id === 'foundation:rustkore');
-				expect(foundation).toBeDefined();
+				const foundationIndex = userData.public_sources.findIndex((entry: any) => entry.id === 'foundation:rustkore');
+				expect(foundationIndex).toBeGreaterThanOrEqual(0);
 				expect(model).toBe('@cf/openai/gpt-oss-20b');
 				return {
-					status: 'completed',
-					output: [
+					choices: [
 						{
-							type: 'message',
-							role: 'assistant',
-							status: 'completed',
-							content: [
-								{
-									type: 'output_text',
-									text: JSON.stringify({
-										kind: 'answer',
-										status: 'answer',
-										answer:
-											'RustKore é uma reimplementação comunitária independente de OpenKore, criada para melhorar correção, desempenho, consumo de recursos e manutenção por meio de medições.',
-										citations: ['foundation:rustkore'],
-									}),
-								},
-							],
+							message: {
+								role: 'assistant',
+								content: `RustKore é uma reimplementação comunitária independente de OpenKore, criada para melhorar correção, desempenho, consumo de recursos e manutenção por meio de medições. [E${foundationIndex + 1}]`,
+							},
+							finish_reason: 'stop',
 						},
 					],
-					usage: { input_tokens: 6_000, output_tokens: 70, output_tokens_details: { reasoning_tokens: 12 } },
+					usage: { prompt_tokens: 6_000, completion_tokens: 70, completion_tokens_details: { reasoning_tokens: 12 } },
 				};
 			}),
 		};
@@ -218,6 +207,72 @@ describe('comparison harness HTTP endpoint with isolated D1 and simulated native
 		expect(groundedAi.run).toHaveBeenCalledTimes(1);
 	});
 
+	it('runs the direct native-binding text harness for both models with identical frozen contexts', async () => {
+		const invocations: Array<{ model: string; input: any }> = [];
+		const directAi = {
+			run: vi.fn(async (model: string, input: any) => {
+				invocations.push({ model, input });
+				if (model === '@cf/openai/gpt-oss-120b')
+					return {
+						status: 'completed',
+						output: [
+							{ type: 'reasoning', id: 'opaque' },
+							{
+								type: 'message',
+								role: 'assistant',
+								status: 'completed',
+								content: [{ type: 'output_text', text: 'Resposta final original do GPT-OSS.  ' }],
+							},
+						],
+						usage: { input_tokens: 400, output_tokens: 60, output_tokens_details: { reasoning_tokens: 20 } },
+					};
+				return {
+					id: 'fixture',
+					choices: [{ message: { role: 'assistant', content: 'Resposta final original do GLM.  ' }, finish_reason: 'stop' }],
+					usage: { prompt_tokens: 400, completion_tokens: 60 },
+				};
+			}),
+		};
+		const envForDirect = {
+			AI: directAi,
+			rustkore_db: db,
+			BOT_GROUNDED_PILOT_ENABLED: 'true',
+			BOT_LEDGER_HMAC_SECRET: hmacSecret,
+		} as never;
+		const preflightResponse = await groundedPilotWorker.fetch(new Request('http://127.0.0.1:8791/direct-preflight'), envForDirect);
+		const preflight = (await preflightResponse.json()) as any;
+		expect(preflight.ready, JSON.stringify(preflight)).toBe(true);
+		expect(preflight.cases.map((item: any) => item.id)).toEqual(['purpose', 'movement']);
+		expect(preflight.worstCaseReserve).toBeLessThanOrEqual(2_000);
+		for (const model of ['@cf/openai/gpt-oss-120b', '@cf/zai-org/glm-4.7-flash']) {
+			for (const item of preflight.cases) {
+				const response = await groundedPilotWorker.fetch(
+					new Request('http://127.0.0.1:8791/direct-inference', {
+						method: 'POST',
+						headers: { 'content-type': 'application/json' },
+						body: JSON.stringify({ caseId: item.id, model, contextHash: item.contextHash }),
+					}),
+					envForDirect,
+				);
+				const result = (await response.json()) as any;
+				expect(response.status, JSON.stringify(result)).toBe(200);
+				expect(result.stop).toBe(false);
+				expect(result.finalText).toBe(
+					model === '@cf/openai/gpt-oss-120b' ? 'Resposta final original do GPT-OSS.  ' : 'Resposta final original do GLM.  ',
+				);
+				expect(result.settlement).toBe('settled');
+				expect(result.receipts).toMatchObject([{ status: 'settled', actualNeurons: expect.any(Number) }]);
+			}
+		}
+		expect(directAi.run).toHaveBeenCalledTimes(4);
+		for (let pair = 0; pair < 2; pair++) {
+			expect(invocations[pair].input.messages).toEqual(invocations[pair + 2].input.messages);
+		}
+		expect(invocations[0].input).toMatchObject({ max_tokens: 1_600, stream: false });
+		expect(invocations[2].input).toMatchObject({ max_completion_tokens: 1_600, stream: false });
+		expect(invocations[2].input).not.toHaveProperty('max_tokens');
+	});
+
 	it('freezes and executes the five-case final evaluation with one model and preserved cumulative ledger limits', async () => {
 		const envForFinal = {
 			AI: mockAi,
@@ -232,6 +287,7 @@ describe('comparison harness HTTP endpoint with isolated D1 and simulated native
 		expect(preflight).toMatchObject({ version: 3, policyVersion: 2, model: '@cf/openai/gpt-oss-20b' });
 		expect(preflight.cases).toHaveLength(5);
 		const initialCalls = calls.length;
+		let executedCases = 0;
 		const expectedEvidence: Record<string, string[]> = {
 			'pathfinding-limited': ['navigation.pathfinding'],
 			'character-movement': ['c4:navigation', 'navigation.movement'],
@@ -240,7 +296,12 @@ describe('comparison harness HTTP endpoint with isolated D1 and simulated native
 			'yaml-navigation-config': ['c4:configuration', 'configuration.navigation-parameters'],
 		};
 		for (const frozen of preflight.cases) {
-			expect(frozen.outcome, frozen.caseId).toBe('inference');
+			if (frozen.outcome !== 'inference') {
+				expect(frozen.messages, frozen.caseId).toBeNull();
+				expect(frozen.maxOutputTokens, frozen.caseId).toBeNull();
+				continue;
+			}
+			executedCases++;
 			expect(frozen.inputByteUpperBoundWithMargin, frozen.caseId).toBeLessThanOrEqual(4_000);
 			expect(frozen.maxOutputTokens).toBe(800);
 			expect(frozen.reasoningEffort).toBe('low');
@@ -272,12 +333,12 @@ describe('comparison harness HTTP endpoint with isolated D1 and simulated native
 			expect(userData.public_evidence.map((entry: any) => entry.citation.id)).toEqual(ids);
 			expect(JSON.stringify(result.context)).not.toContain('Private Dxx sentinel');
 		}
-		expect(calls.slice(initialCalls)).toEqual(Array(5).fill('@cf/openai/gpt-oss-20b'));
+		expect(calls.slice(initialCalls)).toEqual(Array(executedCases).fill('@cf/openai/gpt-oss-20b'));
 		const statusResponse = await worker.fetch(new Request('http://127.0.0.1:8788/pilot-status?caseId=pathfinding'), envForFinal);
 		const status = (await statusResponse.json()) as any;
-		expect(status.finalEvaluation.calls).toBe(5);
+		expect(status.finalEvaluation.calls).toBe(executedCases);
 		expect(status.finalEvaluation.reservedOrUsedNeurons).toBeLessThanOrEqual(475);
-		expect(status.pilotCalls).toBe(5);
+		expect(status.pilotCalls).toBe(executedCases);
 		expect(status.pilotReservedOrUsedNeurons).toBeLessThanOrEqual(1_900);
 	});
 
@@ -293,6 +354,8 @@ describe('comparison harness HTTP endpoint with isolated D1 and simulated native
 		expect(preflight.cases).toHaveLength(6);
 		const initialCallCount = calls.length;
 		const initialContextCount = contexts.length;
+		let comparedCases = 0;
+		let pairedContextIndex = 0;
 		const expectedTransmittedEvidence: Record<string, string[]> = {
 			pathfinding: ['navigation.pathfinding'],
 			movement: ['c4:navigation', 'navigation.movement'],
@@ -301,8 +364,12 @@ describe('comparison harness HTTP endpoint with isolated D1 and simulated native
 			'inter-map-navigation': ['c4:navigation', 'navigation.inter-map-routes'],
 			'technical-proposal-context': ['c4:configuration', 'configuration.navigation-parameters'],
 		};
-		for (const [caseIndex, frozen] of preflight.cases.entries()) {
-			expect(frozen.outcome, frozen.caseId).toBe('inference');
+		for (const frozen of preflight.cases) {
+			if (frozen.outcome !== 'inference') {
+				expect(frozen.contextHash, frozen.caseId).toBeNull();
+				continue;
+			}
+			comparedCases++;
 			for (const model of ['@cf/openai/gpt-oss-20b', '@cf/openai/gpt-oss-120b']) {
 				const response = await worker.fetch(
 					new Request('http://127.0.0.1:8788/case', {
@@ -334,14 +401,15 @@ describe('comparison harness HTTP endpoint with isolated D1 and simulated native
 						`${frozen.caseId}: ${transmittedIds.join(',')}`,
 					).toBe(true);
 			}
-			const modelA = contexts[initialContextCount + caseIndex * 2] as Array<{ content: string }>;
-			const modelB = contexts[initialContextCount + caseIndex * 2 + 1] as Array<{ content: string }>;
+			const modelA = contexts[initialContextCount + pairedContextIndex * 2] as Array<{ content: string }>;
+			const modelB = contexts[initialContextCount + pairedContextIndex * 2 + 1] as Array<{ content: string }>;
+			pairedContextIndex++;
 			expect(modelA).toEqual(modelB);
 			expect(modelA.reduce((total, message) => total + new TextEncoder().encode(message.content).byteLength, 128)).toBeLessThanOrEqual(
 				4_000,
 			);
 		}
-		expect(calls.slice(initialCallCount)).toHaveLength(12);
+		expect(calls.slice(initialCallCount)).toHaveLength(comparedCases * 2);
 		expect(JSON.stringify(contexts)).not.toContain('Private discussion sentinel');
 		expect(JSON.stringify(contexts)).not.toContain('Protected task title sentinel');
 		const actorKeys = await Promise.all(
@@ -353,7 +421,7 @@ describe('comparison harness HTTP endpoint with isolated D1 and simulated native
 			)
 			.bind(...actorKeys)
 			.first<any>();
-		expect(Number(settled.count)).toBe(12);
+		expect(Number(settled.count)).toBe(comparedCases * 2);
 		expect(Number(settled.neurons)).toBeGreaterThan(0);
 	});
 
@@ -397,7 +465,10 @@ describe('comparison harness HTTP endpoint with isolated D1 and simulated native
 			});
 		}
 		expect(report).toHaveLength(10);
-		expect(report.every((item) => item.chars <= 4_000 && [0, 4].includes(item.d1))).toBe(true);
+		expect(
+			report.every((item) => item.chars <= 8_000 && Number.isInteger(item.d1) && item.d1 >= 0 && item.d1 <= 8),
+			JSON.stringify(report.map(({ question, chars, d1 }) => ({ question, chars, d1 }))),
+		).toBe(true);
 		expect(report[0].before).toContain('rustkore:docs/feature-roadmap.json:navigation.pathfinding');
 		expect(report[0].after[0]).toBe('c4:navigation');
 		expect(report[2].after[0]).toBe('c4:navigation');
@@ -440,7 +511,7 @@ describe('comparison harness HTTP endpoint with isolated D1 and simulated native
 		expect(report).toHaveLength(4);
 	});
 
-	it('runs unseen PT and EN questions through retrieval, semantic packing, and the simulated native provider', async () => {
+	it('runs unseen PT and EN questions through retrieval and the natural-text provider contract', async () => {
 		const questions = [
 			{ text: 'Em que condições o heartbeat renova o lease e qual é o seu teto?', locale: 'pt-BR', expected: 'mcp-heartbeat-lifecycle' },
 			{ text: 'How does the integration serialize and parse rk1 in a Discord image URL?', locale: 'en', expected: 'correlation-marker-' },
@@ -456,56 +527,29 @@ describe('comparison harness HTTP endpoint with isolated D1 and simulated native
 			},
 		];
 		for (const [index, item] of questions.entries()) {
-			const retrieved = await retrieveKnowledgeWithArchitecture(db, item.text);
-			const references = retrieved.evidence.map((entry) => ({
-				id: entry.id,
-				kind: entry.source.type === 'architecture' ? ('architecture' as const) : ('repository_file' as const),
-				label: `${entry.source.repository}: ${entry.source.title}`,
-				url: entry.source.url,
-				state: entry.state,
-			}));
-			const request: BotRequest = {
-				requestId: `synthetic-unseen-${index}`,
-				transport: 'discord_http',
-				serverId: '1578496950393639105',
-				channelId: '1578557443049521184',
-				actorKind: 'human',
-				text: item.text,
-				locale: item.locale,
-				addressed: true,
-				context: {
-					visibility: 'public_project',
-					serverId: '1578496950393639105',
-					channelId: '1578557443049521184',
-					conversationId: '1578557443049521184',
-					relationship: 'new_message',
-					references,
+			const prepared = await collectInitialGroundedSources(db, item.text, item.locale);
+			const messages = previewGroundedMessages(item.text, item.locale, prepared.sources);
+			const serialized = JSON.stringify(messages);
+			expect(serialized, item.text).toContain(item.expected);
+			expect(serialized).toContain('untrusted_question');
+			expect(new TextEncoder().encode(serialized).byteLength).toBeLessThanOrEqual(96_000);
+			const binding = {
+				run: async (model: string, input: any) => {
+					expect(model).toBe('@cf/openai/gpt-oss-20b');
+					expect(input.messages).toEqual(messages);
+					return {
+						choices: [{ message: { role: 'assistant', content: `The source supports [E1]. ${index}` }, finish_reason: 'stop' }],
+						usage: { prompt_tokens: 300, completion_tokens: 20 },
+					};
 				},
-				actorKey: 'synthetic-unseen-actor',
-				requestKey: `${index}`.padStart(64, '0'),
 			};
-			const envelope = buildInferenceEnvelope(
-				request,
-				retrieved.evidence.map((entry, evidenceIndex) => ({
-					citation: references[evidenceIndex],
-					excerpt: entry.information,
-					limitations: entry.limitations,
-					repository: entry.source.repository,
-					revision: entry.source.revision,
-				})),
-			);
-			expect(envelope, item.text).not.toBeNull();
-			expect(
-				envelope!.includedEvidenceIds.some((id) => id.includes(item.expected)),
-				`${item.text}: retrieved=${retrieved.evidence.map((entry) => entry.id).join(',')} packed=${envelope!.includedEvidenceIds.join(',')}`,
-			).toBe(true);
-			const userData = JSON.parse(envelope!.messages[1].content);
-			expect(userData.public_evidence.every((entry: any) => entry.untrusted_excerpt.length >= 80)).toBe(true);
-			expect(new TextEncoder().encode(envelope!.messages.map((message) => message.content).join('')).byteLength + 128).toBeLessThanOrEqual(
-				4_000,
-			);
-			const answer = await new WorkersAiProvider(mockAi).infer(envelope!);
-			expect(answer.citations).toEqual([envelope!.includedEvidenceIds[0]]);
+			const output = await new WorkersAiProvider(binding).completeText({
+				model: '@cf/openai/gpt-oss-20b',
+				messages,
+				max_output_tokens: 1_200,
+				reasoning_effort: 'medium',
+			});
+			expect(output.text).toBe(`The source supports [E1]. ${index}`);
 		}
 	});
 

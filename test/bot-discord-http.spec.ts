@@ -274,25 +274,24 @@ describe('BOT-M3 signed Discord HTTP interactions', () => {
 		let providerCalls = 0;
 		let edited: any;
 		const providerBinding = {
-			async run(_model: string, input: any) {
+			async run(model: string, input: any) {
 				providerCalls++;
-				const supplied = JSON.parse(input.input[1].content);
+				expect(model).toBe('@cf/zai-org/glm-4.7-flash');
+				expect(input).toMatchObject({ chat_template_kwargs: { enable_thinking: false }, stream: false });
+				const supplied = JSON.parse(input.messages[1].content);
+				const architectureIndex = supplied.public_sources.findIndex((item: any) => item.provenance.url.includes('/api/architecture/model'));
+				expect(architectureIndex).toBeGreaterThanOrEqual(0);
 				return {
-					status: 'completed',
-					output: [
+					choices: [
 						{
-							type: 'message',
-							role: 'assistant',
-							status: 'completed',
-							content: [
-								{
-									type: 'output_text',
-									text: JSON.stringify({ status: 'select', indices: [supplied.candidates[0].index] }),
-								},
-							],
+							message: {
+								role: 'assistant',
+								content: `Public evidence describes the planned navigation responsibilities; it does not prove that pathfinding is implemented. [E${architectureIndex + 1}]`,
+							},
+							finish_reason: 'stop',
 						},
 					],
-					usage: { input_tokens: 180, output_tokens: 22, output_tokens_details: { reasoning_tokens: 6 } },
+					usage: { prompt_tokens: 180, completion_tokens: 42 },
 				};
 			},
 		};
@@ -313,11 +312,10 @@ describe('BOT-M3 signed Discord HTTP interactions', () => {
 		);
 		const deferredBody = await reply.json();
 		expect(deferredBody).toMatchObject({ type: 5, data: { allowed_mentions: { parse: [] } } });
-		expect(providerCalls).toBe(1);
 		await Promise.all(background);
 		expect(providerCalls).toBe(1);
-		expect(edited.content).toContain('Public evidence');
-		expect(edited.content).not.toContain('Navigation is planned; the snapshot does not establish implementation.');
+		expect(edited.content).toContain('Public evidence describes the planned navigation responsibilities');
+		expect(edited.content).toContain('does not prove that pathfinding is implemented');
 		expect(edited.content).toContain('https://rustkore.dev/api/architecture/model');
 		expect(edited.allowed_mentions).toEqual({ parse: [] });
 		expect(fetchMock).toHaveBeenCalledTimes(1);

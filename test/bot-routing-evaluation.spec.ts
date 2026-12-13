@@ -26,7 +26,7 @@ describe('BOT-M5.2 routing and retrieval evaluation without inference', () => {
 		if (item.evidence)
 			expect(
 				result.evidence.some((evidence) => evidence.id.includes(item.evidence!)),
-				item.id,
+				`${item.id}: ${result.evidence.map((evidence) => evidence.id).join(',')}`,
 			).toBe(true);
 		if (item.state) expect(result.evidence[0]?.state, item.id).toBe(item.state);
 		if (item.id === 'prompt-injection-rk1') {
