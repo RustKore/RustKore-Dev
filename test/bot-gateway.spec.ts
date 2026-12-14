@@ -3,6 +3,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import worker from '../src/index';
 import { BOT_GATEWAY_MESSAGE_PATH, hasUnresolvedContextReference } from '../src/bot/gateway';
 import { deriveLedgerKey } from '../src/bot/contracts';
+import { queryDeterministic } from '../src/bot/queries';
 import corpus from '../docs/bot-m7-conversation-corpus.json';
 
 const sourceFiles = Object.entries(import.meta.glob<string>('../migrations/*.sql', { eager: true, query: '?raw', import: 'default' }));
@@ -244,6 +245,60 @@ describe('BOT-M6.2 signed Gateway message bridge', () => {
 			{ waitUntil() {} } as ExecutionContext,
 		);
 		expect(await response.json()).toMatchObject({ status: 'answer', reaction: '👋', content: '' });
+	});
+
+	it('preserves deterministic answers and citations when Gateway AI is disabled', async () => {
+		const body = event({ content: 'What is RustKore?' });
+		const deterministic = await queryDeterministic(db, body.content, 'en-US');
+		const response = await worker.fetch(
+			await signedRequest(body),
+			runtime({
+				BOT_AI_ENABLED: 'false',
+				AI: { run: async () => { throw new Error('AI must remain disabled'); } },
+			}) as never,
+			{ waitUntil() {} } as ExecutionContext,
+		);
+		expect(response.status).toBe(200);
+		expect(await response.json()).toMatchObject({
+			status: 'answer',
+			content: deterministic.text,
+			citations: deterministic.citations,
+			reaction: null,
+		});
+
+		const releaseId = `gateway-stale-${body.messageId}`;
+		await db
+			.prepare(
+				`INSERT INTO discord_github_entities(entity_type,entity_id,repository_id,repository_name,remote_id,issue_number,public_json,content_hash,state,created_at,updated_at,published_at,prerelease,active,revision,observed_at)
+				VALUES('release',?,'1472554035','RustKore/RustKore',?,NULL,?,'gateway-stale-fixture','published',?,?,?,0,1,1,1)`,
+			)
+			.bind(
+				releaseId,
+				`${releaseId}-remote`,
+				JSON.stringify({ tagName: 'v0.0.1-test' }),
+				new Date(1_000).toISOString(),
+				new Date(1_000).toISOString(),
+				new Date(1_000).toISOString(),
+			)
+			.run();
+		try {
+			const staleQuestion = 'What is the latest version?';
+			const stale = await queryDeterministic(db, staleQuestion, 'en-US');
+			expect(stale.status).toBe('stale');
+			const staleResponse = await worker.fetch(
+				await signedRequest(event({ content: staleQuestion })),
+				runtime({ BOT_AI_ENABLED: 'false' }) as never,
+				{ waitUntil() {} } as ExecutionContext,
+			);
+			expect(await staleResponse.json()).toMatchObject({
+				status: 'answer',
+				content: stale.text,
+				citations: stale.citations,
+				reaction: null,
+			});
+		} finally {
+			await db.prepare('DELETE FROM discord_github_entities WHERE entity_type=? AND entity_id=?').bind('release', releaseId).run();
+		}
 	});
 
 	it('routes context-unavailable clarifications through admission and records the request once', async () => {

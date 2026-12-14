@@ -312,6 +312,14 @@ export async function handleGatewayBotMessage(
 		}
 		if (!readBotKillSwitches(env).ai || !env.AI) {
 			await ledger.finishRequest(normalized.value.requestKey, 'completed');
+			if (deterministic.status === 'answer' || deterministic.status === 'stale') {
+				return json({
+					status: 'answer',
+					content: deterministic.text,
+					citations: deterministic.citations,
+					reaction: null,
+				});
+			}
 			return json({
 				status: 'answer',
 				content: locale.toLowerCase().startsWith('pt')
