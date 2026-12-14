@@ -148,6 +148,19 @@ describe('BOT-M1 request and policy contracts', () => {
 		expect(index?.sql).toContain('ON bot_request_ledger(actor_key)');
 		expect(index?.sql).toContain("status='reserved'");
 		expect(index?.sql).not.toContain("status='uncertain'");
+		const cooldownPlan = await db
+			.prepare(
+				`EXPLAIN QUERY PLAN SELECT 1 AS found FROM bot_request_ledger
+				 WHERE actor_key=? AND record_kind='inference' AND status='uncertain' AND error_code IS NOT 'usage_unavailable'
+				 AND updated_at > ? - CASE (SELECT COUNT(*) FROM bot_request_ledger
+					 WHERE actor_key=? AND record_kind='inference' AND status='uncertain' AND error_code IS NOT 'usage_unavailable' AND updated_at > ? - 86400)
+					 WHEN 1 THEN 300 WHEN 2 THEN 600 WHEN 3 THEN 1200 ELSE 3600 END LIMIT 1`,
+			)
+			.bind(key(90_004), 1_800_000_000, key(90_004), 1_800_000_000)
+			.all<{ detail: string }>();
+		expect(
+			cooldownPlan.results.map((row) => row.detail).filter((detail) => detail.includes('bot_request_ledger_uncertain_actor_updated')),
+		).toHaveLength(2);
 		await db
 			.prepare('DELETE FROM bot_request_ledger WHERE request_key IN (?,?,?)')
 			.bind(...rows.map((row) => row.key))
