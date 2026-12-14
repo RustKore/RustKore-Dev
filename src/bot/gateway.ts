@@ -2,7 +2,7 @@ import { BotBudgetLedger, type CumulativeInferenceCaps, type D1DatabaseLike } fr
 import { BOT_GROUNDED_BUDGET, readBotAdmissionLimits, readBotKillSwitches } from './config';
 import { normalizeRequest, type AuthorizedContext } from './contracts';
 import { collectInitialGroundedSources, createGroundedToolExecutor, runGroundedConversation } from './grounded-generation';
-import { queryDeterministic } from './queries';
+import { queryDeterministic, type BotQueryResult } from './queries';
 import { providerFailureDisposition } from './inference';
 import { GROUNDED_INFERENCE_TIMEOUT_MS, WorkersAiProvider, WorkersAiProviderError } from './workers-ai';
 import { selectBotReaction } from './reactions';
@@ -13,6 +13,7 @@ const MAX_CONTEXT_MESSAGES = 8;
 const MAX_CONTEXT_MESSAGE_CHARS = 2_000;
 const MAX_CONTEXT_MESSAGE_BYTES = 4_000;
 const MAX_CONTEXT_TOTAL_BYTES = 12_000;
+const MAX_GATEWAY_REPLY_CHARS = 1_900;
 const SNOWFLAKE = /^\d{17,20}$/;
 
 type GatewayEnv = {
@@ -45,6 +46,24 @@ type GatewayMessage = {
 
 function json(body: unknown, status = 200) {
 	return Response.json(body, { status, headers: { 'cache-control': 'no-store' } });
+}
+
+function deterministicReplyText(result: BotQueryResult): string {
+	const links: string[] = [];
+	for (const citation of result.citations.slice(0, 3)) {
+		let url: URL;
+		try {
+			url = new URL(citation.url);
+		} catch {
+			continue;
+		}
+		if (url.protocol !== 'https:') continue;
+		const label = citation.label.replace(/[\[\]\r\n]/g, ' ').slice(0, 120);
+		const link = `[${label}](${url.href.replace(/\)/g, '%29')})`;
+		const candidate = `${result.text}\n\n${[...links, link].join(' · ')}`;
+		if (candidate.length <= MAX_GATEWAY_REPLY_CHARS) links.push(link);
+	}
+	return links.length ? `${result.text}\n\n${links.join(' · ')}` : result.text;
 }
 
 function equalBytes(a: Uint8Array, b: Uint8Array) {
@@ -315,7 +334,7 @@ export async function handleGatewayBotMessage(
 			if (deterministic.status === 'answer' || deterministic.status === 'stale') {
 				return json({
 					status: 'answer',
-					content: deterministic.text,
+					content: deterministicReplyText(deterministic),
 					citations: deterministic.citations,
 					reaction: null,
 				});

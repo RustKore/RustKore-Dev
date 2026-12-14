@@ -455,8 +455,9 @@ export function createGroundedToolExecutor(
 			const discovered = searchPublicSourceCatalog(call.query, call.repository, catalog);
 			const sourceReads: GroundedSource[] = [];
 			for (const candidate of options.includeDiscoveredSourceReads === false ? [] : discovered.slice(0, 2)) {
-				const [, repository, path, symbol] = candidate.id.split(':', 4);
-				if ((repository !== 'rustkore' && repository !== 'rustkore_dev') || !path || !symbol || repositoryReads >= 2) continue;
+				const [prefix, repository, path, ...symbolParts] = candidate.id.split(':');
+				const symbol = symbolParts.join(':');
+				if (prefix !== 'catalog' || (repository !== 'rustkore' && repository !== 'rustkore_dev') || !path || !symbol || repositoryReads >= 2) continue;
 				repositoryReads++;
 				try {
 					sourceReads.push(

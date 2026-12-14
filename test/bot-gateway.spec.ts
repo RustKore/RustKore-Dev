@@ -261,7 +261,7 @@ describe('BOT-M6.2 signed Gateway message bridge', () => {
 		expect(response.status).toBe(200);
 		expect(await response.json()).toMatchObject({
 			status: 'answer',
-			content: deterministic.text,
+			content: `${deterministic.text}\n\n[${deterministic.citations[0].label}](${deterministic.citations[0].url})`,
 			citations: deterministic.citations,
 			reaction: null,
 		});
@@ -292,7 +292,7 @@ describe('BOT-M6.2 signed Gateway message bridge', () => {
 			);
 			expect(await staleResponse.json()).toMatchObject({
 				status: 'answer',
-				content: stale.text,
+			content: `${stale.text}\n\n[${stale.citations[0].label}](${stale.citations[0].url})`,
 				citations: stale.citations,
 				reaction: null,
 			});

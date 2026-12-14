@@ -409,6 +409,40 @@ describe('experimental evidence-grounded generation', () => {
 		expect(results.some((item) => item.id.startsWith('catalog:'))).toBe(true);
 	});
 
+	it('reads discovered Markdown headings without truncating colons in the symbol name', async () => {
+		const text = '# Phase 0: foundational work\nThis heading is available from the pinned public source.';
+		const bytes = new TextEncoder().encode(`${text}\n`);
+		const digest = await crypto.subtle.digest('SHA-256', bytes);
+		const sha256 = [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+		const revision = 'c'.repeat(40);
+		const fixtureCatalog = {
+			schemaVersion: 1,
+			generatedFrom: {},
+			files: [
+				{
+					repository: 'rustkore',
+					path: 'docs/roadmap.md',
+					revision,
+					state: 'planned',
+					type: 'documentation',
+					sizeBytes: bytes.byteLength,
+					sha256,
+					url: `https://github.com/RustKore/RustKore/blob/${revision}/docs/roadmap.md`,
+					symbols: [{ name: 'Phase 0: foundational work', kind: 'heading', start: 0, end: text.length }],
+				},
+			],
+		} as typeof sourceCatalog;
+		const executor = createGroundedToolExecutor(db, 'en', async (input) => {
+			expect(String(input)).toContain(`/RustKore/${revision}/docs/roadmap.md`);
+			return new Response(bytes);
+		}, fixtureCatalog);
+		const results = await executor({ name: 'search_project_knowledge', query: 'Phase 0 foundational work', repository: 'rustkore' });
+		expect(results.find((item) => item.id.startsWith(`source:rustkore:docs/roadmap.md:Phase 0: foundational work:${revision}`))).toMatchObject({
+			text,
+			provenance: { repository: 'rustkore', path: 'docs/roadmap.md', revision, title: 'heading Phase 0: foundational work' },
+		});
+	});
+
 	it('passes discovered code into the final synthesis within the existing two-call limit', async () => {
 		const req = await request('Explain how taskClaimEligibleSql handles a reservation.');
 		const ledger = new BotBudgetLedger(db, () => new Date('2500-12-13T00:00:00Z'));
