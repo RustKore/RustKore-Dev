@@ -36,8 +36,10 @@ function createHandler(overrides = {}) {
 			return { id: String(++nextId) };
 		},
 		addReaction: async (...values) => calls.reactions.push(values),
+		removeReaction: async (...values) => calls.removedReactions.push(values),
 		...overrides,
 	});
+	calls.removedReactions = [];
 	return { handler, calls };
 }
 
@@ -84,9 +86,45 @@ test('resolves a follow-up only through the direct reply chain to this bot', asy
 	assert.equal(calls.answer.length, 2);
 	assert.match(calls.answer[1].context[0].content, /What is RustKore/);
 	assert.equal(calls.answer[1].replyToMessageId, assistantId);
+	assert.equal(calls.answer[1].contextRelationship, 'reply_to_bot');
 	const unrelated = message({ content: 'A question?', message_reference: { message_id: assistantId } });
 	const otherBot = { ...referenced, author: { id: '1578496950393639199', bot: true } };
 	assert.equal((await handler.handle(unrelated, otherBot)).status, 'ignored');
+});
+
+test('uses only the exact referenced public message when a mention replies to a participant discussion', async () => {
+	const { handler, calls } = createHandler();
+	const parentId = String(++nextId);
+	const question = message({
+		content: `<@${ids.botId}> can you explain that component?`,
+		message_reference: { message_id: parentId },
+	});
+	const parent = {
+		id: parentId,
+		guild_id: ids.guildId,
+		channel_id: ids.channelId,
+		content: 'The Scheduler should dispatch work without owning character state.',
+		author: { id: ids.authorId, bot: false },
+	};
+	assert.equal((await handler.handle(question, parent)).status, 'answered');
+	assert.equal(calls.answer[0].contextRelationship, 'reply_to_project_message');
+	assert.equal(calls.answer[0].replyToMessageId, parentId);
+	assert.equal(calls.answer[0].context[0].content, parent.content);
+});
+
+test('does not forward another bot or webhook message as conversational context', async () => {
+	const { handler, calls } = createHandler();
+	const parentId = String(++nextId);
+	const event = message({ content: `<@${ids.botId}> explain this`, message_reference: { message_id: parentId } });
+	const externalBot = {
+		id: parentId,
+		guild_id: ids.guildId,
+		channel_id: ids.channelId,
+		content: 'Untrusted other bot output.',
+		author: { id: '1578496950393639199', bot: true },
+	};
+	assert.equal((await handler.handle(event, externalBot)).status, 'answered');
+	assert.deepEqual(calls.answer[0].context, []);
 });
 
 test('keeps message chains isolated across topics even when both topics are authorized', async () => {
@@ -103,7 +141,7 @@ test('keeps message chains isolated across topics even when both topics are auth
 	assert.equal(calls.answer.length, 1);
 });
 
-test('does not pass a known bot reply to the Worker without its author-bound context', async () => {
+test('an explicit reply to a bot message may continue the exact public reply chain across participants', async () => {
 	const { handler, calls } = createHandler();
 	const first = message({ content: `<@${ids.botId}> How long is my reservation?` });
 	await handler.handle(first);
@@ -111,10 +149,67 @@ test('does not pass a known bot reply to the Worker without its author-bound con
 	const otherParticipant = message({ content: 'What if that expires?', message_reference: { message_id: assistantId } });
 	const referencedBotReply = { id: assistantId, channel_id: ids.channelId, guild_id: ids.guildId, author: { id: ids.botId, bot: true } };
 	assert.equal((await handler.handle(otherParticipant, referencedBotReply)).status, 'answered');
-	assert.equal(calls.answer.length, 1);
-	assert.match(calls.sends[1].body.content, /cannot recover the context/i);
-	assert.deepEqual(calls.sends[1].body.allowed_mentions, { parse: [] });
-	assert.equal(handler.sessions.size, 1);
+	assert.equal(calls.answer.length, 2);
+	assert.equal(calls.answer[1].context[0].content, 'How long is my reservation?');
+	assert.equal(calls.answer[1].replyToMessageId, assistantId);
+});
+
+test('keeps the explicit reference and newest messages within the shared context byte budget', async () => {
+	const { handler, calls } = createHandler();
+	const authorId = ids.authorId;
+	const sessionKey = `${ids.guildId}:${ids.channelId}:${authorId}`;
+	const messages = Array.from({ length: 8 }, (_, index) => ({
+		messageId: String(70_000_000_000_000_000n + BigInt(index)),
+		speaker: index % 2 === 0 ? 'participant' : 'assistant',
+		content: `message-${index} ${'x'.repeat(1_980)}`,
+	}));
+	const reference = messages[7];
+	handler.sessions.set(sessionKey, {
+		messages,
+		botMessageIds: new Set([messages[1].messageId, reference.messageId]),
+		updatedAt: Date.now(),
+	});
+	const event = message({
+		author: { id: authorId, bot: false },
+		content: 'What does this mean?',
+		message_reference: { message_id: reference.messageId },
+	});
+	const referenced = {
+		id: reference.messageId,
+		channel_id: ids.channelId,
+		guild_id: ids.guildId,
+		author: { id: ids.botId, bot: true },
+	};
+	assert.equal((await handler.handle(event, referenced)).status, 'answered');
+	const context = calls.answer[0].context;
+	assert.equal(context.length, 6);
+	assert.equal(context.at(-1).messageId, reference.messageId);
+	assert.equal(context[0].messageId, messages[2].messageId);
+	assert.equal(
+		context.some((item) => item.messageId === messages[1].messageId),
+		false,
+	);
+	assert.equal(context.reduce((size, item) => size + new TextEncoder().encode(item.content).byteLength, 0) <= 12_000, true);
+});
+
+test('sends an admitted clarification when a known bot message ID no longer has its context text', async () => {
+	const { handler, calls } = createHandler({
+		answer: async (event) => {
+			calls.answer.push(event);
+			return { status: 'answer', content: 'Please restate the subject.', reaction: '❓' };
+		},
+	});
+	const first = message();
+	await handler.handle(first);
+	const key = `${ids.guildId}:${ids.channelId}:${first.author.id}`;
+	const session = handler.sessions.get(key);
+	const botMessageId = session.messages.at(-1).messageId;
+	session.messages = session.messages.filter((item) => item.messageId !== botMessageId);
+	const followUp = message({ author: first.author, content: 'What if it expires?', message_reference: { message_id: botMessageId } });
+	assert.equal((await handler.handle(followUp)).status, 'answered');
+	assert.equal(calls.answer.length, 2);
+	assert.equal(calls.answer[1].contextUnavailable, true);
+	assert.equal(calls.answer[1].replyToMessageId, null);
 });
 
 test('drops failed Worker calls without posting or retrying a public reply', async () => {
@@ -130,9 +225,17 @@ test('drops failed Worker calls without posting or retrying a public reply', asy
 	assert.equal(calls, 1);
 });
 
-test('bounds context and asks for clarification after an old bot reply loses its context', async () => {
+test('routes a reply with unavailable context through the Worker instead of publishing outside admission', async () => {
 	let now = 1_000_000;
-	const { handler, calls } = createHandler({ now: () => now, maxSessions: 1, ttlMs: 1_000 });
+	const { handler, calls } = createHandler({
+		now: () => now,
+		maxSessions: 1,
+		ttlMs: 1_000,
+		answer: async (event) => {
+			calls.answer.push(event);
+			return { status: 'answer', content: 'Please restate the topic.', reaction: '❓' };
+		},
+	});
 	const first = message();
 	await handler.handle(first);
 	assert.equal(handler.sessions.size, 1);
@@ -148,16 +251,19 @@ test('bounds context and asks for clarification after an old bot reply loses its
 	});
 	const expiredBotReply = { id: assistantId, channel_id: ids.channelId, guild_id: ids.guildId, author: { id: ids.botId, bot: true } };
 	assert.equal((await handler.handle(followUp, expiredBotReply)).status, 'answered');
-	assert.equal(calls.answer.length, 1);
-	assert.match(calls.sends[1].body.content, /Não consigo recuperar o contexto/);
+	assert.equal(calls.answer.length, 2);
+	assert.equal(calls.answer[1].contextUnavailable, true);
+	assert.equal(calls.answer[1].replyToMessageId, null);
+	assert.match(calls.sends[1].body.content, /Please restate the topic/);
 	assert.deepEqual(calls.sends[1].body.allowed_mentions, { parse: [] });
 });
 
 test('reactions are complementary and feedback never requests inference', async () => {
 	const { handler, calls } = createHandler({ answer: async () => ({ status: 'answer', content: 'Hello.', reaction: '👋' }) });
-	const event = message();
+	const event = message({ content: `<@${ids.botId}> Oi!` });
 	await handler.handle(event);
 	assert.equal(calls.reactions[0][2], '👋');
+	assert.equal(calls.removedReactions.length, 0);
 	const botMessageId = [...handler.sessions.values()][0].messages.at(-1).messageId;
 	const feedback = handler.handleReaction({
 		guild_id: ids.guildId,
@@ -167,6 +273,20 @@ test('reactions are complementary and feedback never requests inference', async 
 		emoji: { name: '👍' },
 	});
 	assert.deepEqual(feedback, { messageId: botMessageId, feedback: '👍', triggerInference: false });
+});
+
+test('adds and removes a temporary search reaction around technical requests', async () => {
+	const { handler, calls } = createHandler();
+	await handler.handle(message({ content: `<@${ids.botId}> How does navigation work?` }));
+	assert.equal(calls.reactions[0][2], '🔎');
+	assert.equal(calls.removedReactions[0][2], '🔎');
+});
+
+test('acknowledges explicitly labeled ideas without implying architectural approval', async () => {
+	const { handler, calls } = createHandler();
+	const result = await handler.handle(message({ content: `<@${ids.botId}> Idea: separate route planning from movement confirmation.` }));
+	assert.equal(result.reaction, '💡');
+	assert.equal(calls.reactions.at(-1)[2], '💡');
 });
 
 test('worker client signs bounded local requests without retrying', async () => {
@@ -192,4 +312,20 @@ test('worker client signs bounded local requests without retrying', async () => 
 	});
 	assert.deepEqual(await client.answer({ messageId: '1578496950393639123' }), { status: 'answer', content: 'simulated', reaction: null });
 	assert.equal(calls, 1);
+});
+
+test('worker client allows the measured inference latency with a bounded configurable ceiling', async () => {
+	const secret = 'test-only-secret-with-more-than-32-bytes-long';
+	const response = () => new Response(JSON.stringify({ status: 'answer', content: 'ok', reaction: null }), { status: 200 });
+	const client = new BotGatewayWorkerClient({
+		baseUrl: 'http://localhost:8787',
+		secret,
+		timeoutMs: 90_000,
+		fetcher: async () => response(),
+	});
+	assert.equal((await client.answer({ messageId: '1578496950393639123' })).content, 'ok');
+	assert.throws(
+		() => new BotGatewayWorkerClient({ baseUrl: 'http://localhost:8787', secret, timeoutMs: 500_000 }),
+		/between 30 and 120 seconds/,
+	);
 });

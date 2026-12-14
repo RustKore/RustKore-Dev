@@ -3,6 +3,14 @@ import { createHmac, randomUUID } from 'node:crypto';
 const SNOWFLAKE = /^\d{17,20}$/;
 const ALLOWED_REACTIONS = new Set(['👋', '👍', '🤝', '🫡', '💡', '👀', '🔎', '⏳', '✅', '❌', '⚠️', '❓']);
 const FEEDBACK_REACTIONS = new Set(['👍', '👎', '❌', '🔄', '📚', '🔍']);
+const MAX_CONTEXT_MESSAGES = 8;
+const MAX_CONTEXT_MESSAGE_CHARS = 2_000;
+const MAX_CONTEXT_MESSAGE_BYTES = 4_000;
+const MAX_CONTEXT_TOTAL_BYTES = 12_000;
+const SIMPLE_SOCIAL =
+	/^(?:[\s.,!?¡¿~*_`-]*)(?:oi|olá|ola|bom dia|boa tarde|boa noite|hello|hi|hey|thanks|thank you|obrigad[oa]|valeu)(?:[\s.,!?¡¿~*_`-]*)$/i;
+const EXPLICIT_IDEA =
+	/^\s*(?:💡\s*)?(?:idea|suggestion|my idea is|i suggest|i propose|ideia|sugestão|sugestao|minha ideia é|sugiro|proponho)\s*[:—-]/i;
 
 export function signBotRequest(path, body, secret, nowMs = Date.now(), nonce = randomUUID()) {
 	const timestamp = Math.floor(nowMs / 1000).toString();
@@ -20,7 +28,7 @@ export function signBotRequest(path, body, secret, nowMs = Date.now(), nonce = r
 }
 
 export class BotGatewayWorkerClient {
-	constructor({ baseUrl, secret, fetcher = fetch, timeoutMs = 25_000 }) {
+	constructor({ baseUrl, secret, fetcher = fetch, timeoutMs = 90_000 }) {
 		this.baseUrl = new URL(baseUrl);
 		if (this.baseUrl.username || this.baseUrl.password || this.baseUrl.search || this.baseUrl.hash || this.baseUrl.pathname !== '/')
 			throw new Error('Bot Worker URL must be an HTTPS origin without embedded credentials or path');
@@ -29,6 +37,8 @@ export class BotGatewayWorkerClient {
 		if (!secret || Buffer.byteLength(secret) < 32) throw new Error('Bot Gateway HMAC secret must contain at least 32 bytes');
 		this.secret = secret;
 		this.fetcher = fetcher;
+		if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 30_000 || timeoutMs > 120_000)
+			throw new Error('Bot Gateway Worker timeout must be between 30 and 120 seconds');
 		this.timeoutMs = timeoutMs;
 	}
 
@@ -85,7 +95,18 @@ function mentionsBot(content, botId) {
 }
 
 export class BotConversationHandler {
-	constructor({ guildId, channelIds, botId, answer, sendMessage, addReaction, now = Date.now, maxSessions = 100, ttlMs = 10 * 60_000 }) {
+	constructor({
+		guildId,
+		channelIds,
+		botId,
+		answer,
+		sendMessage,
+		addReaction,
+		removeReaction = async () => {},
+		now = Date.now,
+		maxSessions = 100,
+		ttlMs = 15 * 60_000,
+	}) {
 		if (!SNOWFLAKE.test(guildId ?? '') || !SNOWFLAKE.test(botId ?? '') || !(channelIds instanceof Set) || !channelIds.size)
 			throw new Error('Bot Gateway requires an explicit guild, bot identity, and channel allowlist');
 		this.guildId = guildId;
@@ -94,6 +115,7 @@ export class BotConversationHandler {
 		this.answer = answer;
 		this.sendMessage = sendMessage;
 		this.addReaction = addReaction;
+		this.removeReaction = removeReaction;
 		this.now = now;
 		this.maxSessions = maxSessions;
 		this.ttlMs = ttlMs;
@@ -107,49 +129,79 @@ export class BotConversationHandler {
 		if (this.seen.has(data.id)) return { status: 'duplicate' };
 		const direct = mentionsBot(data.content, this.botId);
 		const referenceId = data.message_reference?.message_id;
-		const replyToBot =
-			!!referenceId &&
+		const matchingSession = SNOWFLAKE.test(referenceId ?? '')
+			? [...this.sessions.entries()].find(
+					([sessionKey, value]) => sessionKey.startsWith(`${data.guild_id}:${data.channel_id}:`) && value.botMessageIds.has(referenceId),
+				)?.[1]
+			: null;
+		const referenceMatches =
+			SNOWFLAKE.test(referenceId ?? '') &&
 			referencedMessage?.id === referenceId &&
 			referencedMessage.channel_id === data.channel_id &&
 			(!referencedMessage.guild_id || referencedMessage.guild_id === data.guild_id) &&
-			referencedMessage.author?.id === this.botId &&
 			!referencedMessage.webhook_id;
+		const replyToBot = (referenceMatches && referencedMessage.author?.id === this.botId) || (!referencedMessage && !!matchingSession);
+		const replyToParticipant =
+			referenceMatches &&
+			referencedMessage.author?.id !== this.botId &&
+			referencedMessage.author?.bot !== true &&
+			referencedMessage.author?.system !== true;
 		if (!direct && !replyToBot) return { status: 'ignored' };
 		this.#rememberSeen(data.id);
 		// Context is private to the participant's reply chain, even inside a public channel.
 		const key = `${data.guild_id}:${data.channel_id}:${data.author.id}`;
 		const session = this.sessions.get(key);
+		const linkedSession = replyToBot && matchingSession && this.now() - matchingSession.updatedAt <= this.ttlMs ? matchingSession : null;
+		const referencedContent = typeof referencedMessage?.content === 'string' ? referencedMessage.content.trim() : '';
+		const linkedReferenceIndex = linkedSession?.messages.findIndex((item) => item.messageId === referenceId) ?? -1;
 		const context =
-			replyToBot && session && session.botMessageIds.has(referenceId) && this.now() - session.updatedAt <= this.ttlMs
-				? session.messages.slice(-3)
-				: [];
+			replyToBot && linkedSession && linkedReferenceIndex >= 0
+				? linkedSession.messages.slice(Math.max(0, linkedReferenceIndex - MAX_CONTEXT_MESSAGES + 1), linkedReferenceIndex + 1)
+				: (replyToBot || replyToParticipant) && referencedContent
+					? [
+							{
+								messageId: referenceId,
+								speaker: replyToBot ? 'assistant' : 'participant',
+								content: referencedContent.slice(0, MAX_CONTEXT_MESSAGE_CHARS),
+							},
+						]
+					: [];
+		const requiredReferenceId = replyToBot || replyToParticipant ? referenceId : null;
+		const boundedContext = this.#boundContext(context, requiredReferenceId);
 		const content = data.content.replace(new RegExp(`<@!?${this.botId}>`, 'g'), '').trim();
-		if (replyToBot && !context.length) {
-			const portuguese = (data.guild_locale ?? data.locale ?? '').toLowerCase().startsWith('pt');
-			const clarification = portuguese
-				? 'Não consigo recuperar o contexto dessa resposta. Pode repetir a pergunta e mencionar o assunto?'
-				: 'I cannot recover the context for that reply. Please restate the question and include its subject.';
-			const sent = await this.sendMessage(data.channel_id, {
-				content: clarification,
-				message_reference: { message_id: data.id, channel_id: data.channel_id, guild_id: data.guild_id, fail_if_not_exists: true },
-				allowed_mentions: { parse: [] },
-			});
-			return { status: 'answered', messageId: SNOWFLAKE.test(sent?.id ?? '') ? sent.id : null, reaction: null };
-		}
-		if (!content && !context.length) return { status: 'ignored' };
+		const contextUnavailable = replyToBot && !boundedContext.length;
+		if (!content && !boundedContext.length && !contextUnavailable) return { status: 'ignored' };
 		const request = {
 			messageId: data.id,
 			guildId: data.guild_id,
 			channelId: data.channel_id,
 			authorId: data.author.id,
-			content: content || 'Please continue the referenced technical discussion.',
+			content:
+				content ||
+				(contextUnavailable ? 'The referenced discussion context is unavailable.' : 'Please continue the referenced technical discussion.'),
 			locale: data.guild_locale ?? data.locale ?? 'en',
-			replyToMessageId: replyToBot && context.length ? referenceId : null,
-			context: context.map((item) => ({ ...item, guildId: data.guild_id, channelId: data.channel_id })),
+			replyToMessageId: boundedContext.some((item) => item.messageId === referenceId) ? referenceId : null,
+			contextRelationship: contextUnavailable
+				? 'unknown'
+				: replyToBot
+					? 'reply_to_bot'
+					: replyToParticipant
+						? 'reply_to_project_message'
+						: 'new_message',
+			contextUnavailable,
+			context: boundedContext.map((item) => ({ ...item, guildId: data.guild_id, channelId: data.channel_id })),
 		};
-		const result = await this.answer(request);
+		const temporaryReaction = !SIMPLE_SOCIAL.test(content) && !contextUnavailable ? '🔎' : null;
+		if (temporaryReaction) await this.#safeReact(data.channel_id, data.id, temporaryReaction);
+		let result;
+		try {
+			result = await this.answer(request);
+		} finally {
+			if (temporaryReaction) await this.#safeRemoveReaction(data.channel_id, data.id, temporaryReaction);
+		}
 		if (result.status !== 'answer') return { status: result.status };
-		if (result.reaction) await this.#safeReact(data.channel_id, data.id, result.reaction);
+		const finalReaction = result.reaction ?? (EXPLICIT_IDEA.test(content) ? '💡' : null);
+		if (finalReaction) await this.#safeReact(data.channel_id, data.id, finalReaction);
 		let sent = null;
 		if (result.content)
 			sent = await this.sendMessage(data.channel_id, {
@@ -158,17 +210,45 @@ export class BotConversationHandler {
 				allowed_mentions: { parse: [] },
 			});
 		if (sent && SNOWFLAKE.test(sent.id ?? '')) {
-			const messages = [
-				...context,
-				{ messageId: data.id, speaker: 'participant', content: content.slice(0, 300) },
-				{ messageId: sent.id, speaker: 'assistant', content: result.content.slice(0, 300) },
-			].slice(-3);
-			const botMessageIds = new Set([...(replyToBot ? (session?.botMessageIds ?? []) : []), sent.id]);
+			const messages = this.#boundContext([
+				...boundedContext,
+				...(content ? [{ messageId: data.id, speaker: 'participant', content }] : []),
+				{ messageId: sent.id, speaker: 'assistant', content: result.content },
+			]);
+			const priorBotIds = [...(linkedSession?.botMessageIds ?? session?.botMessageIds ?? [])].slice(-63);
+			const botMessageIds = new Set([...priorBotIds, sent.id]);
 			this.sessions.delete(key);
 			this.sessions.set(key, { messages, botMessageIds, updatedAt: this.now() });
 			while (this.sessions.size > this.maxSessions) this.sessions.delete(this.sessions.keys().next().value);
 		}
-		return { status: 'answered', messageId: sent?.id ?? null, reaction: result.reaction ?? null };
+		return { status: 'answered', messageId: sent?.id ?? null, reaction: finalReaction };
+	}
+
+	#boundContext(messages, requiredMessageId = null) {
+		const candidates = messages
+			.map((message, index) => ({ ...message, index, content: boundContextText(message.content) }))
+			.filter((message) => !!message.content);
+		const required = requiredMessageId ? candidates.find((message) => message.messageId === requiredMessageId) : null;
+		if (requiredMessageId && !required) return [];
+		const selected = required ? [required] : [];
+		let totalBytes = 0;
+		if (required) totalBytes += new TextEncoder().encode(required.content).byteLength;
+		for (const message of candidates.slice().reverse()) {
+			if (
+				message === required ||
+				selected.length >= MAX_CONTEXT_MESSAGES ||
+				!SNOWFLAKE.test(message.messageId ?? '') ||
+				!['participant', 'assistant'].includes(message.speaker)
+			)
+				continue;
+			const bytes = new TextEncoder().encode(message.content).byteLength;
+			if (bytes > MAX_CONTEXT_MESSAGE_BYTES || totalBytes + bytes > MAX_CONTEXT_TOTAL_BYTES) continue;
+			selected.push(message);
+			totalBytes += bytes;
+		}
+		return selected
+			.sort((left, right) => left.index - right.index)
+			.map(({ messageId, speaker, content }) => ({ messageId, speaker, content }));
 	}
 
 	handleReaction(data) {
@@ -201,4 +281,27 @@ export class BotConversationHandler {
 			/* A reaction is optional; reply delivery remains independent. */
 		}
 	}
+
+	async #safeRemoveReaction(channelId, messageId, emoji) {
+		try {
+			await this.removeReaction(channelId, messageId, emoji);
+		} catch {
+			/* A temporary reaction must never affect the answer path. */
+		}
+	}
+}
+
+function boundContextText(value) {
+	if (typeof value !== 'string') return '';
+	let content = '';
+	let bytes = 0;
+	let characters = 0;
+	for (const character of value) {
+		const characterBytes = new TextEncoder().encode(character).byteLength;
+		if (characters + character.length > MAX_CONTEXT_MESSAGE_CHARS || bytes + characterBytes > MAX_CONTEXT_MESSAGE_BYTES) break;
+		content += character;
+		characters += character.length;
+		bytes += characterBytes;
+	}
+	return content;
 }

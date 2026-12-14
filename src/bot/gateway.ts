@@ -1,17 +1,19 @@
 import { BotBudgetLedger, type CumulativeInferenceCaps, type D1DatabaseLike } from './budget';
-import { readBotAdmissionLimits, readBotKillSwitches } from './config';
+import { BOT_GROUNDED_BUDGET, readBotAdmissionLimits, readBotKillSwitches } from './config';
 import { normalizeRequest, type AuthorizedContext } from './contracts';
-import { composeSelectedEvidence, buildSelectionEnvelope, evidenceInSelectionEnvelope, type SelectableEvidence } from './hybrid';
-import { retrieveAfterDeterministicWithArchitecture } from './knowledge';
-import { queryDeterministic } from './queries';
-import { WorkersAiProviderError, WorkersAiSelector } from './workers-ai';
-import { providerFailureDisposition, usageNeurons } from './inference';
+import { collectInitialGroundedSources, createGroundedToolExecutor, runGroundedConversation } from './grounded-generation';
+import { queryDeterministic, type BotQueryResult } from './queries';
+import { providerFailureDisposition } from './inference';
+import { GROUNDED_INFERENCE_TIMEOUT_MS, WorkersAiProvider, WorkersAiProviderError } from './workers-ai';
 import { selectBotReaction } from './reactions';
 
 export const BOT_GATEWAY_MESSAGE_PATH = '/api/internal/discord/bot/messages';
 const MAX_BODY_BYTES = 24 * 1024;
-const MAX_CONTEXT_MESSAGES = 3;
-const MAX_CONTEXT_CHARS = 1_000;
+const MAX_CONTEXT_MESSAGES = 8;
+const MAX_CONTEXT_MESSAGE_CHARS = 2_000;
+const MAX_CONTEXT_MESSAGE_BYTES = 4_000;
+const MAX_CONTEXT_TOTAL_BYTES = 12_000;
+const MAX_GATEWAY_REPLY_CHARS = 1_900;
 const SNOWFLAKE = /^\d{17,20}$/;
 
 type GatewayEnv = {
@@ -37,11 +39,31 @@ type GatewayMessage = {
 	content: string;
 	locale?: string;
 	replyToMessageId?: string | null;
+	contextRelationship?: 'new_message' | 'reply_to_bot' | 'reply_to_project_message' | 'unknown';
+	contextUnavailable?: boolean;
 	context?: Array<{ messageId: string; speaker: 'participant' | 'assistant'; content: string }>;
 };
 
 function json(body: unknown, status = 200) {
 	return Response.json(body, { status, headers: { 'cache-control': 'no-store' } });
+}
+
+function deterministicReplyText(result: BotQueryResult): string {
+	const links: string[] = [];
+	for (const citation of result.citations.slice(0, 3)) {
+		let url: URL;
+		try {
+			url = new URL(citation.url);
+		} catch {
+			continue;
+		}
+		if (url.protocol !== 'https:') continue;
+		const label = citation.label.replace(/[\[\]\r\n]/g, ' ').slice(0, 120);
+		const link = `[${label}](${url.href.replace(/\)/g, '%29')})`;
+		const candidate = `${result.text}\n\n${[...links, link].join(' · ')}`;
+		if (candidate.length <= MAX_GATEWAY_REPLY_CHARS) links.push(link);
+	}
+	return links.length ? `${result.text}\n\n${links.join(' · ')}` : result.text;
 }
 
 function equalBytes(a: Uint8Array, b: Uint8Array) {
@@ -103,7 +125,19 @@ function parseMessage(value: unknown): GatewayMessage | null {
 	const item = value as Record<string, unknown>;
 	if (
 		Object.keys(item).some(
-			(key) => !['messageId', 'guildId', 'channelId', 'authorId', 'content', 'locale', 'replyToMessageId', 'context'].includes(key),
+			(key) =>
+				![
+					'messageId',
+					'guildId',
+					'channelId',
+					'authorId',
+					'content',
+					'locale',
+					'replyToMessageId',
+					'contextRelationship',
+					'contextUnavailable',
+					'context',
+				].includes(key),
 		)
 	)
 		return null;
@@ -118,6 +152,12 @@ function parseMessage(value: unknown): GatewayMessage | null {
 		return null;
 	if (item.locale !== undefined && (typeof item.locale !== 'string' || item.locale.length > 32)) return null;
 	if (
+		item.contextRelationship !== undefined &&
+		!['new_message', 'reply_to_bot', 'reply_to_project_message', 'unknown'].includes(String(item.contextRelationship))
+	)
+		return null;
+	if (item.contextUnavailable !== undefined && typeof item.contextUnavailable !== 'boolean') return null;
+	if (
 		item.replyToMessageId !== undefined &&
 		item.replyToMessageId !== null &&
 		(typeof item.replyToMessageId !== 'string' || !SNOWFLAKE.test(item.replyToMessageId))
@@ -126,7 +166,8 @@ function parseMessage(value: unknown): GatewayMessage | null {
 	if (item.context !== undefined && (!Array.isArray(item.context) || item.context.length > MAX_CONTEXT_MESSAGES)) return null;
 	const context = (item.context ?? []) as unknown[];
 	if (context.length && !item.replyToMessageId) return null;
-	let totalContextChars = 0;
+	if (item.contextUnavailable === true && (context.length || item.replyToMessageId)) return null;
+	let totalContextBytes = 0;
 	for (const entry of context) {
 		if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return null;
 		const message = entry as Record<string, unknown>;
@@ -134,10 +175,15 @@ function parseMessage(value: unknown): GatewayMessage | null {
 		if (typeof message.messageId !== 'string' || !SNOWFLAKE.test(message.messageId)) return null;
 		if (message.guildId !== item.guildId || message.channelId !== item.channelId) return null;
 		if (message.speaker !== 'participant' && message.speaker !== 'assistant') return null;
-		if (typeof message.content !== 'string' || message.content.length > MAX_CONTEXT_CHARS) return null;
-		totalContextChars += message.content.length;
+		if (
+			typeof message.content !== 'string' ||
+			message.content.length > MAX_CONTEXT_MESSAGE_CHARS ||
+			new TextEncoder().encode(message.content).byteLength > MAX_CONTEXT_MESSAGE_BYTES
+		)
+			return null;
+		totalContextBytes += new TextEncoder().encode(message.content).byteLength;
 	}
-	if (totalContextChars > MAX_CONTEXT_CHARS) return null;
+	if (totalContextBytes > MAX_CONTEXT_TOTAL_BYTES) return null;
 	if (item.replyToMessageId && !context.some((entry) => (entry as Record<string, unknown>).messageId === item.replyToMessageId))
 		return null;
 	return item as unknown as GatewayMessage;
@@ -177,17 +223,11 @@ function localeForQuestion(question: string, fallback = 'en') {
 	return fallback;
 }
 
-function queryReply(result: Awaited<ReturnType<typeof queryDeterministic>>) {
-	const links = result.citations.slice(0, 3).map((item) => `[${item.label}](${item.url})`);
-	return `${result.text}${links.length ? `\n\n${links.join(' · ')}` : ''}`.slice(0, 1_900);
-}
-
 export async function handleGatewayBotMessage(
 	request: Request,
 	env: GatewayEnv,
 	options: {
 		inferenceCaps?: CumulativeInferenceCaps;
-		restrictEvidence?: (evidence: SelectableEvidence[]) => SelectableEvidence[];
 	} = {},
 ): Promise<Response | null> {
 	const url = new URL(request.url);
@@ -215,7 +255,9 @@ export async function handleGatewayBotMessage(
 		serverId: event.guildId,
 		channelId: event.channelId,
 		conversationId: event.channelId,
-		relationship: event.replyToMessageId ? 'reply_to_bot' : 'new_message',
+		relationship: event.contextUnavailable
+			? 'unknown'
+			: (event.contextRelationship ?? (event.replyToMessageId ? 'reply_to_bot' : 'new_message')),
 		references: event.replyToMessageId
 			? [
 					{
@@ -235,7 +277,7 @@ export async function handleGatewayBotMessage(
 			channelId: event.channelId,
 			actorId: event.authorId,
 			actorKind: 'human',
-			text: rawQuestion,
+			text: event.content,
 			locale: localeForQuestion(rawQuestion, event.locale ?? 'en'),
 			addressed: true,
 		},
@@ -253,11 +295,18 @@ export async function handleGatewayBotMessage(
 	if (admission === 'duplicate') return json({ status: 'duplicate' });
 	if (admission !== 'created') return json({ status: 'unavailable' }, 503);
 	try {
-		const deterministic = await queryDeterministic(env.rustkore_db as D1Database, event.content, normalized.value.locale);
-		if (deterministic.status === 'answer' || deterministic.status === 'stale') {
+		if (event.contextUnavailable) {
 			await ledger.finishRequest(normalized.value.requestKey, 'completed');
-			return json({ status: 'answer', content: queryReply(deterministic), reaction: null });
+			const portuguese = locale.toLowerCase().startsWith('pt');
+			return json({
+				status: 'answer',
+				content: portuguese
+					? 'Não tenho o contexto dessa conversa disponível. Pode repetir o assunto ou responder à mensagem relevante?'
+					: 'I do not have that conversation context available. Please restate the topic or reply to the relevant message.',
+				reaction: '❓',
+			});
 		}
+		const deterministic = await queryDeterministic(env.rustkore_db as D1Database, event.content, normalized.value.locale);
 		if (deterministic.status === 'social') {
 			await ledger.finishRequest(normalized.value.requestKey, 'completed');
 			return json({
@@ -266,7 +315,7 @@ export async function handleGatewayBotMessage(
 				reaction: selectBotReaction(deterministic.text === '👋' ? 'greeting' : 'acknowledgement'),
 			});
 		}
-		if (deterministic.status === 'out_of_scope' || deterministic.status === 'unavailable') {
+		if (deterministic.status === 'unavailable' || (deterministic.status === 'out_of_scope' && !event.replyToMessageId)) {
 			await ledger.finishRequest(normalized.value.requestKey, 'completed');
 			return json({ status: 'answer', content: deterministic.text, reaction: null });
 		}
@@ -280,21 +329,16 @@ export async function handleGatewayBotMessage(
 				reaction: '❓',
 			});
 		}
-		const retrieval = await retrieveAfterDeterministicWithArchitecture(env.rustkore_db as D1Database, rawQuestion, deterministic);
-		if (retrieval.status !== 'evidence_available') {
-			await ledger.finishRequest(normalized.value.requestKey, 'completed');
-			const content =
-				deterministic.status === 'ambiguous'
-					? locale.toLowerCase().startsWith('pt')
-						? 'Qual componente ou comportamento você quer esclarecer?'
-						: 'Which component or behavior would you like clarified?'
-					: locale.toLowerCase().startsWith('pt')
-						? 'Não encontrei evidências públicas suficientes para responder.'
-						: 'I could not find enough public evidence to answer.';
-			return json({ status: 'answer', content, reaction: deterministic.status === 'ambiguous' ? '❓' : '⚠️' });
-		}
 		if (!readBotKillSwitches(env).ai || !env.AI) {
 			await ledger.finishRequest(normalized.value.requestKey, 'completed');
+			if (deterministic.status === 'answer' || deterministic.status === 'stale') {
+				return json({
+					status: 'answer',
+					content: deterministicReplyText(deterministic),
+					citations: deterministic.citations,
+					reaction: null,
+				});
+			}
 			return json({
 				status: 'answer',
 				content: locale.toLowerCase().startsWith('pt')
@@ -303,47 +347,38 @@ export async function handleGatewayBotMessage(
 				reaction: '⚠️',
 			});
 		}
-		const retrievedEvidence = retrieval.retrieval.evidence as SelectableEvidence[];
-		const evidence = options.restrictEvidence ? options.restrictEvidence(retrievedEvidence) : retrievedEvidence;
-		const envelope = buildSelectionEnvelope(normalized.value, evidence);
-		if (!envelope) {
-			await ledger.finishRequest(normalized.value.requestKey, 'completed');
-			return json({
-				status: 'answer',
-				content: locale.toLowerCase().startsWith('pt')
-					? 'Não consigo responder sem remover limitações importantes das fontes.'
-					: 'I cannot answer without dropping important source limitations.',
-				reaction: '⚠️',
-			});
-		}
-		const admittedEvidence = evidenceInSelectionEnvelope(envelope, evidence);
-		const reservation = await ledger.reserveInference(normalized.value.requestKey, normalized.value.actorKey, 1, options.inferenceCaps);
-		if (reservation.status !== 'reserved') {
-			await ledger.finishRequest(normalized.value.requestKey, 'rejected');
-			return json({ status: 'unavailable' }, 503);
-		}
 		try {
-			const result = await new WorkersAiSelector(env.AI).select(envelope, admittedEvidence);
-			if (result.validation === 'rejected') {
-				if (result.usage) {
-					const settled = await ledger.settle(normalized.value.requestKey, 1, result.usage);
-					if (settled !== 'settled' && settled !== 'over_budget')
-						await ledger.markUncertain(normalized.value.requestKey, 1, 'usage_unavailable').catch(() => {});
-				} else {
-					await ledger.markUncertain(normalized.value.requestKey, 1, 'usage_unavailable').catch(() => {});
-				}
-				await ledger.finishRequest(normalized.value.requestKey, 'failed').catch(() => {});
-				return json({ status: 'rejected' }, 502);
+			const prepared = await collectInitialGroundedSources(env.rustkore_db as D1Database, rawQuestion, locale, deterministic);
+			const result = await runGroundedConversation(
+				{
+					request: normalized.value,
+					initialSources: prepared.sources,
+					context: event.context?.length
+						? {
+								serverId: event.guildId,
+								channelId: event.channelId,
+								conversationId: event.channelId,
+								actorKey: normalized.value.actorKey,
+								snippets: event.context.map((item) => ({
+									messageId: item.messageId,
+									relationship: item.speaker === 'assistant' ? 'assistant_reply' : 'participant_context',
+									text: item.content,
+								})),
+							}
+						: undefined,
+					provider: new WorkersAiProvider(env.AI, GROUNDED_INFERENCE_TIMEOUT_MS),
+					ledger,
+					model: BOT_GROUNDED_BUDGET.modelId,
+					cumulativeCaps: options.inferenceCaps,
+				},
+				createGroundedToolExecutor(env.rustkore_db as D1Database, locale),
+			);
+			if (result.status === 'rejected') {
+				const contentRejected = ['invalid_model_plan', 'invalid_tool_plan', 'invalid_final_answer'].includes(result.reason);
+				return json({ status: contentRejected ? 'rejected' : 'unavailable' }, contentRejected ? 502 : 503);
 			}
-			const settled = await ledger.settle(normalized.value.requestKey, 1, result.usage);
-			if (settled !== 'settled' || usageNeurons(result.usage) === null) {
-				await ledger.markUncertain(normalized.value.requestKey, 1, 'usage_unavailable').catch(() => {});
-				await ledger.finishRequest(normalized.value.requestKey, 'failed').catch(() => {});
-				return json({ status: 'unavailable' }, 503);
-			}
-			const composed = composeSelectedEvidence(result.selection, admittedEvidence, locale, event.content);
-			await ledger.finishRequest(normalized.value.requestKey, 'completed');
-			return json({ status: 'answer', content: composed.text, reaction: composed.status === 'insufficient' ? '⚠️' : null });
+			const reaction = result.status === 'clarify' ? '❓' : result.status === 'insufficient' ? '⚠️' : null;
+			return json({ status: 'answer', content: result.text, citations: result.citations, reaction });
 		} catch (error) {
 			if (error instanceof WorkersAiProviderError) {
 				const disposition = providerFailureDisposition(error.failure);

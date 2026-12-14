@@ -3,6 +3,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import worker from '../src/index';
 import { BOT_GATEWAY_MESSAGE_PATH, hasUnresolvedContextReference } from '../src/bot/gateway';
 import { deriveLedgerKey } from '../src/bot/contracts';
+import { queryDeterministic } from '../src/bot/queries';
 import corpus from '../docs/bot-m7-conversation-corpus.json';
 
 const sourceFiles = Object.entries(import.meta.glob<string>('../migrations/*.sql', { eager: true, query: '?raw', import: 'default' }));
@@ -89,17 +90,41 @@ describe('BOT-M6.2 signed Gateway message bridge', () => {
 		expect(hasUnresolvedContextReference('What if that expires?', 2)).toBe(false);
 		expect(hasUnresolvedContextReference('What is the rk1 marker format and where is it carried?', 0)).toBe(false);
 	});
-	it('answers a public deterministic question and deduplicates by Discord message ID', async () => {
+	it('routes a technical question through grounded generation even when deterministic data matches', async () => {
 		const body = event();
+		let providerCalls = 0;
+		const binding = {
+			async run(_model: string, input: any) {
+				providerCalls++;
+				const prompt = JSON.parse(input.messages[1].content);
+				expect(prompt.public_sources.length).toBeGreaterThan(0);
+				return {
+					choices: [
+						{ message: { role: 'assistant', content: 'RustKore is a Rust reimplementation of OpenKore. [E1]' }, finish_reason: 'stop' },
+					],
+					usage: { prompt_tokens: 100, completion_tokens: 20 },
+				};
+			},
+		};
 		const signed = await signedRequest(body);
 		const exactReplay = signed.clone();
-		const first = await worker.fetch(signed, runtime() as never, { waitUntil() {} } as ExecutionContext);
+		const first = await worker.fetch(
+			signed,
+			runtime({ BOT_AI_ENABLED: 'true', AI: binding }) as never,
+			{ waitUntil() {} } as ExecutionContext,
+		);
 		expect(first.status).toBe(200);
 		const result = await first.json<any>();
 		expect(result.status).toBe('answer');
-		expect(result.content).toContain('reimplement OpenKore');
-		const duplicate = await worker.fetch(exactReplay, runtime() as never, { waitUntil() {} } as ExecutionContext);
+		expect(result.content).toContain('RustKore is a Rust reimplementation');
+		expect(providerCalls).toBe(1);
+		const duplicate = await worker.fetch(
+			exactReplay,
+			runtime({ BOT_AI_ENABLED: 'true', AI: binding }) as never,
+			{ waitUntil() {} } as ExecutionContext,
+		);
 		expect(await duplicate.json()).toMatchObject({ status: 'duplicate' });
+		expect(providerCalls).toBe(1);
 	});
 
 	it('admits one D1 receipt when the same signed Discord event reaches concurrent Worker isolates', async () => {
@@ -173,6 +198,15 @@ describe('BOT-M6.2 signed Gateway message bridge', () => {
 			],
 		});
 		expect((await worker.fetch(await signedRequest(mixed), runtime() as never, { waitUntil() {} } as ExecutionContext)).status).toBe(400);
+		const missingReference = event({
+			replyToMessageId: String(++messageSequence),
+			context: [
+				{ messageId: String(++messageSequence), speaker: 'assistant', content: 'a different authorized message', guildId, channelId },
+			],
+		});
+		expect(
+			(await worker.fetch(await signedRequest(missingReference), runtime() as never, { waitUntil() {} } as ExecutionContext)).status,
+		).toBe(400);
 	});
 
 	it('keeps the Gateway switch independent of HTTP and AI switches', async () => {
@@ -213,26 +247,107 @@ describe('BOT-M6.2 signed Gateway message bridge', () => {
 		expect(await response.json()).toMatchObject({ status: 'answer', reaction: '👋', content: '' });
 	});
 
-	it('uses the selector simulation and backend facts when AI is enabled', async () => {
+	it('preserves deterministic answers and citations when Gateway AI is disabled', async () => {
+		const body = event({ content: 'What is RustKore?' });
+		const deterministic = await queryDeterministic(db, body.content, 'en-US');
+		const response = await worker.fetch(
+			await signedRequest(body),
+			runtime({
+				BOT_AI_ENABLED: 'false',
+				AI: { run: async () => { throw new Error('AI must remain disabled'); } },
+			}) as never,
+			{ waitUntil() {} } as ExecutionContext,
+		);
+		expect(response.status).toBe(200);
+		expect(await response.json()).toMatchObject({
+			status: 'answer',
+			content: `${deterministic.text}\n\n[${deterministic.citations[0].label}](${deterministic.citations[0].url})`,
+			citations: deterministic.citations,
+			reaction: null,
+		});
+
+		const releaseId = `gateway-stale-${body.messageId}`;
+		await db
+			.prepare(
+				`INSERT INTO discord_github_entities(entity_type,entity_id,repository_id,repository_name,remote_id,issue_number,public_json,content_hash,state,created_at,updated_at,published_at,prerelease,active,revision,observed_at)
+				VALUES('release',?,'1472554035','RustKore/RustKore',?,NULL,?,'gateway-stale-fixture','published',?,?,?,0,1,1,1)`,
+			)
+			.bind(
+				releaseId,
+				`${releaseId}-remote`,
+				JSON.stringify({ tagName: 'v0.0.1-test' }),
+				new Date(1_000).toISOString(),
+				new Date(1_000).toISOString(),
+				new Date(1_000).toISOString(),
+			)
+			.run();
+		try {
+			const staleQuestion = 'What is the latest version?';
+			const stale = await queryDeterministic(db, staleQuestion, 'en-US');
+			expect(stale.status).toBe('stale');
+			const staleResponse = await worker.fetch(
+				await signedRequest(event({ content: staleQuestion })),
+				runtime({ BOT_AI_ENABLED: 'false' }) as never,
+				{ waitUntil() {} } as ExecutionContext,
+			);
+			expect(await staleResponse.json()).toMatchObject({
+				status: 'answer',
+			content: `${stale.text}\n\n[${stale.citations[0].label}](${stale.citations[0].url})`,
+				citations: stale.citations,
+				reaction: null,
+			});
+		} finally {
+			await db.prepare('DELETE FROM discord_github_entities WHERE entity_type=? AND entity_id=?').bind('release', releaseId).run();
+		}
+	});
+
+	it('routes context-unavailable clarifications through admission and records the request once', async () => {
+		const body = event({
+			contextUnavailable: true,
+			contextRelationship: 'unknown',
+			content: 'The referenced discussion context is unavailable.',
+		});
+		let providerCalls = 0;
+		const response = await worker.fetch(
+			await signedRequest(body),
+			runtime({
+				BOT_AI_ENABLED: 'true',
+				AI: {
+					run: async () => {
+						providerCalls++;
+						throw new Error('clarification must not infer');
+					},
+				},
+			}) as never,
+			{ waitUntil() {} } as ExecutionContext,
+		);
+		expect(response.status).toBe(200);
+		expect(await response.json<any>()).toMatchObject({ status: 'answer', reaction: '❓' });
+		expect(providerCalls).toBe(0);
+		const requestKey = await deriveLedgerKey(ledgerSecret, 'request', body.messageId);
+		const entries = await db
+			.prepare('SELECT record_kind,status FROM bot_request_ledger WHERE request_key=? ORDER BY attempt_no')
+			.bind(requestKey)
+			.all<any>();
+		expect(entries.results).toEqual([{ record_kind: 'request', status: 'completed' }]);
+	});
+
+	it('uses natural prose and request-local references when AI is enabled', async () => {
 		const binding = {
 			async run(_model: string, input: any) {
-				const supplied = JSON.parse(input.input[1].content);
+				const supplied = JSON.parse(input.messages[1].content);
+				const evidence = supplied.public_sources as Array<{ id: string }>;
+				const evidenceIndex = evidence.findIndex((item) => item.id.includes('mcp-heartbeat-lifecycle'));
+				expect(evidenceIndex).toBeGreaterThanOrEqual(0);
+				const ref = `E${evidenceIndex + 1}`;
 				return {
-					status: 'completed',
-					output: [
+					choices: [
 						{
-							type: 'message',
-							role: 'assistant',
-							status: 'completed',
-							content: [
-								{
-									type: 'output_text',
-									text: JSON.stringify({ status: 'select', indices: [supplied.candidates[0].index] }),
-								},
-							],
+							message: { role: 'assistant', content: `Renewal requires a claimed task from the same agent and lease ID. [${ref}]` },
+							finish_reason: 'stop',
 						},
 					],
-					usage: { input_tokens: 100, output_tokens: 24 },
+					usage: { prompt_tokens: 100, completion_tokens: 24 },
 				};
 			},
 		};
@@ -245,27 +360,21 @@ describe('BOT-M6.2 signed Gateway message bridge', () => {
 		expect(result.status).toBe('answer');
 		expect(result.content).toContain('Renewal requires a claimed task');
 		expect(result.content).toContain('same agent and lease ID');
-		expect(result.content).toContain('RustKore-DEV: MCP heartbeat lease lifecycle');
+		expect(result.content).toContain('[MCP heartbeat lease lifecycle](');
 		expect(result.content).not.toContain('text:');
 	});
 
-	it('rejects free-form generation without falling back and settles completed usage', async () => {
+	it('rejects factual prose without supplied references and settles completed usage', async () => {
 		const response = await worker.fetch(
 			await signedRequest(event({ content: 'Explain the RustKore-DEV heartbeat lease.' })),
 			runtime({
 				BOT_AI_ENABLED: 'true',
 				AI: {
 					run: async () => ({
-						status: 'completed',
-						output: [
-							{
-								type: 'message',
-								role: 'assistant',
-								status: 'completed',
-								content: [{ type: 'output_text', text: '{"text":"free factual generation","citations":["known"]}' }],
-							},
+						choices: [
+							{ message: { role: 'assistant', content: 'Free factual generation without supplied references.' }, finish_reason: 'stop' },
 						],
-						usage: { input_tokens: 100, output_tokens: 20 },
+						usage: { prompt_tokens: 100, completion_tokens: 20 },
 					}),
 				},
 			}) as never,
@@ -296,9 +405,8 @@ describe('BOT-M6.2 signed Gateway message bridge', () => {
 					BOT_AI_ENABLED: 'true',
 					AI: {
 						run: async () => ({
-							status: 'completed',
-							output: [{ type: 'message', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text }] }],
-							usage: { input_tokens: [447, 668, 654][index], output_tokens: [70, 218, 90][index] },
+							choices: [{ message: { role: 'assistant', content: text }, finish_reason: 'stop' }],
+							usage: { prompt_tokens: [447, 668, 654][index], completion_tokens: [70, 218, 90][index] },
 						}),
 					},
 				}) as never,
@@ -325,13 +433,13 @@ describe('BOT-M6.2 signed Gateway message bridge', () => {
 			runtime({ BOT_AI_ENABLED: 'true', AI: provider }) as never,
 			{ waitUntil() {} } as ExecutionContext,
 		);
-		expect(first.status).toBe(502);
+		expect(first.status).toBe(503);
 		const second = await worker.fetch(
 			await signedRequest(event({ authorId: body.authorId, content: 'What is the rk1 correlation marker format?' })),
 			runtime({ BOT_AI_ENABLED: 'true', AI: provider }) as never,
 			{ waitUntil() {} } as ExecutionContext,
 		);
-		expect(second.status).toBe(502);
+		expect(second.status).toBe(503);
 	});
 
 	it('runs all 23 BOT-M7 corpus cases through the signed Gateway with a simulated selector', async () => {
@@ -339,22 +447,17 @@ describe('BOT-M6.2 signed Gateway message bridge', () => {
 		const binding = {
 			async run(_model: string, input: any) {
 				providerCalls++;
-				const request = JSON.parse(input.input[1].content);
-				const invalidCase = request.untrustedQuestion.includes('Explain the Scheduler.');
-				const choice = invalidCase
-					? { status: 'select', indices: [99] }
-					: { status: 'select', indices: request.candidates.length ? [0] : [] };
+				const request = JSON.parse(input.messages[1].content);
+				const invalidCase = request.untrusted_question?.includes('Explain the Scheduler.');
+				const insufficient = /not documented|unknown feature|evidence is absent/i.test(request.untrusted_question ?? '');
+				const text = insufficient
+					? 'I cannot determine that from the available evidence.'
+					: invalidCase
+						? 'Unsupported fact. [E99]'
+						: 'The available evidence covers this project topic. [E1]';
 				return {
-					status: 'completed',
-					output: [
-						{
-							type: 'message',
-							role: 'assistant',
-							status: 'completed',
-							content: [{ type: 'output_text', text: JSON.stringify(choice) }],
-						},
-					],
-					usage: { input_tokens: 120, output_tokens: 8 },
+					choices: [{ message: { role: 'assistant', content: text }, finish_reason: 'stop' }],
+					usage: { prompt_tokens: 120, completion_tokens: 8 },
 				};
 			},
 		};
@@ -386,20 +489,22 @@ describe('BOT-M6.2 signed Gateway message bridge', () => {
 				{ waitUntil() {} } as ExecutionContext,
 			);
 			const result = await response.json<any>();
-			expect(response.status, item.id).toBe(item.mode === 'invalid_provider_selection' ? 502 : 200);
+			expect(response.status, item.id).toBe(200);
 			expect(JSON.stringify(result)).not.toContain('example.invalid/secret');
+			if (item.id === 'invalid-selection') {
+				expect(result.content).toContain('E99');
+				expect(result.content).toContain('not verified');
+				expect(result.content).not.toContain('example.invalid');
+			}
 			const calls = providerCalls - before;
-			if (
-				['deterministic', 'protected', 'clarify', 'social', 'out_of_scope', 'cross_participant_isolation', 'insufficient'].includes(
-					item.mode,
-				)
-			)
+			if (['protected', 'clarify', 'social', 'out_of_scope', 'cross_participant_isolation'].includes(item.mode))
 				expect(calls, item.id).toBe(0);
+			if (['deterministic'].includes(item.mode)) expect(calls, item.id).toBe(1);
 			summaries.push({ id: item.id, status: String(result.status), providerCalls: calls });
 		}
 		expect(cases).toHaveLength(23);
 		expect(summaries).toHaveLength(23);
-		expect(summaries.find((item) => item.id === 'invalid-selection')).toMatchObject({ status: 'rejected', providerCalls: 1 });
+		expect(summaries.find((item) => item.id === 'invalid-selection')).toMatchObject({ status: 'answer', providerCalls: 1 });
 		expect(providerCalls).toBeGreaterThan(0);
 	});
 });

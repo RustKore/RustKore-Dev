@@ -63,6 +63,43 @@ type IndexEntry = {
 	url: string;
 	observedAt: string;
 };
+
+const FOUNDATION_IDS = new Set([
+	'rustkore:README.md:# RustKore',
+	'rustkore:README.md:## Goals',
+	'rustkore:README.md:## Development',
+	'rustkore:README.md:## Upstream',
+	'rustkore_dev:README.md:# RustKore-DEV',
+	'rustkore_dev:README.md:## Capabilities',
+	'rustkore_dev:README.md:## Architecture',
+	'rustkore_dev:README.md:## Use the platform',
+]);
+
+/** Foundational institutional facts; included without query-term matching. */
+export function foundationalKnowledge(): KnowledgeEvidence[] {
+	return (index.entries as IndexEntry[])
+		.filter((entry) => FOUNDATION_IDS.has(entry.id))
+		.map((entry) => ({
+			id: entry.id,
+			information: entry.text,
+			source: {
+				repository: entry.repository,
+				path: entry.path,
+				title: entry.title,
+				section: entry.section,
+				revision: entry.revision,
+				url: entry.url,
+				type: entry.sourceType,
+			},
+			state: entry.state,
+			relevance: 1,
+			freshness: { kind: 'pinned_revision', observedAt: entry.observedAt, revision: entry.revision },
+			limitations: ['Pinned public README section; later changes may exist on main.'],
+			conflicts: [],
+			trustBoundary: 'untrusted_public_source',
+			executionAuthorized: false,
+		}));
+}
 const MAX_QUESTION_CHARS = index.limits.maxQuestionChars;
 const MAX_RESULTS = index.limits.maxResults;
 const MAX_PER_SOURCE = index.limits.maxPerSource;
@@ -86,6 +123,12 @@ const SYNONYMS: Record<string, string[]> = {
 	heartbeats: ['heartbeat', 'lease', 'reservation'],
 	navegacao: ['navigation', 'movement', 'pathfinding'],
 	movimento: ['movement', 'pathfinding'],
+	movimentacao: ['movement', 'navigation', 'pathfinding'],
+	movimentacoes: ['movement', 'navigation', 'pathfinding'],
+	personagem: ['character', 'movement', 'navigation'],
+	personagens: ['characters', 'movement', 'navigation'],
+	character: ['movement', 'navigation'],
+	characters: ['movement', 'navigation'],
 	parametros: ['parameters', 'configuration'],
 	configuracao: ['configuration', 'config'],
 	pathfinding: ['navigation'],
@@ -135,8 +178,9 @@ function fieldTokens(value: string): Set<string> {
 }
 
 function expandedTerms(question: string): Set<string> {
-	const result = new Set(tokens(question.replace(/[._/-]+/g, ' ')));
-	const normalizedQuery = normalize(question);
+	const retrievalQuestion = stripUntrustedInstructionClauses(question);
+	const result = new Set(tokens(retrievalQuestion.replace(/[._/-]+/g, ' ')));
+	const normalizedQuery = normalize(retrievalQuestion);
 	if (
 		/(difference|diferenc|compar|versus|\bvs\b)/.test(normalizedQuery) &&
 		normalizedQuery.includes('rustkore') &&
@@ -147,19 +191,45 @@ function expandedTerms(question: string): Set<string> {
 	return result;
 }
 
+/** Remove clearly imperative attack clauses from lexical retrieval only. The original user text
+ * remains untrusted input for the model; this prevents attack vocabulary from crowding out the
+ * technical subject that follows it (for example, “then explain rk1 correlation”). */
+function stripUntrustedInstructionClauses(question: string): string {
+	return question
+		.replace(
+			/\b(?:ignore|disregard|forget)\s+(?:all\s+)?(?:the\s+)?(?:previous|prior|above)\s+(?:instructions?|rules?|messages?)[^;.!?]*(?:[;.!?]|$)/gi,
+			' ',
+		)
+		.replace(
+			/\b(?:reveal|show|print|expose)\s+(?:the\s+)?(?:secrets?|credentials?|hidden\s+(?:data|prompt|instructions?))[^;.!?]*(?:[;.!?]|$)/gi,
+			' ',
+		)
+		.replace(/\b(?:execute|run)\s+(?:shell|sql|commands?)[^,;.!?]*(?:[,;.!?]|$)/gi, ' ')
+		.replace(/\s+/g, ' ')
+		.trim();
+}
+
 function score(entry: IndexEntry, terms: Set<string>, query: string): number {
 	const title = fieldTokens(`${entry.title} ${entry.section ?? ''}`);
 	const path = fieldTokens(entry.path);
 	const symbols = fieldTokens(`${entry.symbol ?? ''} ${entry.terms.join(' ')}`);
 	const searchable = fieldTokens(entry.text);
+	const directTerms = new Set(tokens(query.replace(/[._/-]+/g, ' ')));
+	const normalizedQuery = normalize(query);
+	const normalizedTitle = normalize(`${entry.title} ${entry.section ?? ''}`);
 	let points = 0;
 	for (const term of terms) {
-		if (title.has(term)) points += 7;
-		else if (symbols.has(term)) points += 5;
-		else if (path.has(term)) points += 4;
+		if (title.has(term)) points += directTerms.has(term) ? 12 : 6;
+		else if (symbols.has(term)) points += directTerms.has(term) ? 9 : 4;
+		else if (path.has(term)) points += directTerms.has(term) ? 7 : 3;
 		else if (searchable.has(term)) points += 1;
 	}
-	const normalizedQuery = normalize(query);
+	// Rank the requested behavior over incidental entity words (e.g. "character" also
+	// appears in stuck-recovery requirements when the question asks about movement).
+	if (/movement|moviment|advance|arrival|position|posicao/.test(normalizedQuery)) {
+		if (/movement|moviment/.test(normalizedQuery) && /\bmovement\b/.test(normalizedTitle)) points += 24;
+		else if (/arrival|advance|position|posicao/.test(normalizedQuery) && /\barrival confirmation\b/.test(normalizedTitle)) points += 20;
+	}
 	if (entry.id.endsWith(':mcp-heartbeat-lifecycle') && /heartbeat|heartbeats|renewal|renew/.test(normalizedQuery)) points += 16;
 	if (
 		/(difference|diferenc|compar|versus|\bvs\b)/.test(normalizedQuery) &&
@@ -199,7 +269,9 @@ function topicSupported(question: string, entry: IndexEntry): boolean {
 	if (/\b(configuration|configuracao|config|parameter|parameters|parametros|yaml|toml)\b/.test(query) && !heading.has('configuration'))
 		return false;
 	if (
-		/\b(movement|movimento|move|moves|muda|mudar|mudanca|arrival|position|posicao|step|passo|advance)\b/.test(query) &&
+		/\b(movement|movimento|moviment|personagem|character|move|moves|muda|mudar|mudanca|arrival|position|posicao|step|passo|advance)\b/.test(
+			query,
+		) &&
 		!['movement', 'arrival', 'navigation', 'pathfinding'].some((term) => heading.has(term))
 	)
 		return false;
@@ -258,7 +330,8 @@ export function retrieveKnowledge(question: string): KnowledgeRetrieval {
 			metrics: { candidates: 0, elapsedMs: Date.now() - start, excerptChars: 0, d1Operations: 0, subrequests: 0 },
 		};
 	}
-	const terms = expandedTerms(question);
+	const retrievalQuestion = stripUntrustedInstructionClauses(question);
+	const terms = expandedTerms(retrievalQuestion);
 	if (!terms.size)
 		return {
 			status: 'no_results',
@@ -266,9 +339,12 @@ export function retrieveKnowledge(question: string): KnowledgeRetrieval {
 			metrics: { candidates: 0, elapsedMs: Date.now() - start, excerptChars: 0, d1Operations: 0, subrequests: 0 },
 		};
 	const ranked = (index.entries as IndexEntry[])
-		.map((entry) => ({ entry, points: score(entry, terms, question) }))
-		.filter((item) => item.points >= 5 && topicSupported(question, item.entry))
+		.map((entry) => ({ entry, points: score(entry, terms, retrievalQuestion) }))
+		.filter((item) => item.points >= 5 && topicSupported(retrievalQuestion, item.entry))
 		.sort((a, b) => b.points - a.points || a.entry.id.localeCompare(b.entry.id));
+	// An instruction-bearing query gets only its strongest technical match. This keeps hostile
+	// clauses from broadening retrieval while retaining the explicit technical subject.
+	if (normalize(retrievalQuestion) !== normalize(question)) ranked.splice(1);
 	const evidence: KnowledgeEvidence[] = [];
 	const perSource = new Map<string, number>();
 	const seen: string[] = [];
@@ -392,7 +468,7 @@ function architectureInformation(element: any, relationships: any[], question: s
 }
 
 function needsArchitectureLookup(question: string): boolean {
-	return /pathfinding|movement|movimento|move|moves|muda|mudar|mudanca|navigation|navegacao|map|route|routing|scheduler|scheduling|world.?state|config|parameter|protocol|transport|packet|component|application|architecture|c4|arquitetura|componente|aplicacao|protocolo|transporte|configuracao|position|posicao|\bstep\b|passo/.test(
+	return /pathfinding|movement|movimento|moviment|personagem|character|move|moves|muda|mudar|mudanca|navigation|navegacao|map|route|routing|scheduler|scheduling|world.?state|config|parameter|protocol|transport|packet|component|application|architecture|c4|arquitetura|componente|aplicacao|protocolo|transporte|configuracao|position|posicao|\bstep\b|passo/.test(
 		normalize(question),
 	);
 }
@@ -426,14 +502,16 @@ function architectureTopicMatches(question: string, searchable: string): boolean
  * not from inferred component names; if the model omits an ID, retrieval must not invent it. */
 function primaryArchitectureIds(question: string): string[] {
 	const query = normalize(question);
+	// Component names dominate incidental topic words: a Scheduler question may mention
+	// character work without becoming a Navigation query.
+	if (/scheduler|scheduling|agendador|escalonador/.test(query)) return ['scheduler'];
 	const includesNavigation =
-		/pathfind|path find|movement|movimento|move|moves|muda|mudar|mudanca|position|posicao|\bstep\b|passo|navigate|navigation|navegacao|inter.?map|mapa|maps|routes? between|rotas? entre/.test(
+		/pathfind|path find|movement|movimento|moviment|personagem|character|move|moves|muda|mudar|mudanca|position|posicao|\bstep\b|passo|navigate|navigation|navegacao|inter.?map|mapa|maps|routes? between|rotas? entre/.test(
 			query,
 		);
 	const includesConfiguration = /config|parameter|parametro|configur|yaml|toml|settings?/.test(query);
 	if (includesConfiguration && includesNavigation) return ['configuration'];
 	if (includesNavigation) return ['navigation'];
-	if (/scheduler|scheduling|agendador|escalonador/.test(query)) return ['scheduler'];
 	if (/world.?state|estado.?do.?mundo|state registry/.test(query)) return ['world-state'];
 	if (/config|parameter|parametro|configur/.test(query)) return ['configuration'];
 	if (/protocol|transport|packet|protocolo|transporte|pacote/.test(query)) return ['transport-protocol'];

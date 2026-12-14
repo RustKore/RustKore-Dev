@@ -19,7 +19,7 @@
 | `BOT_GATEWAY_ENABLED`            | Wrangler var             | Liga o caminho Gateway                            | Manter `false`                                                                  |
 | `BOT_ALLOWED_CHANNEL_IDS`        | Wrangler var             | IDs exatos autorizados ao transporte HTTP         | Vazio; todos os destinos negados até configuração explícita                     |
 | `BOT_DAILY_REQUEST_LIMIT`        | Wrangler var             | Teto global de admissões                          | `250` no Wrangler; máximo validado pelo código: `500`                           |
-| `BOT_DAILY_ACTOR_LIMIT`          | Wrangler var             | Teto diário por usuário                           | `10` no Wrangler; máximo validado pelo código: `20`                             |
+| `BOT_DAILY_ACTOR_LIMIT`          | Wrangler var             | Teto diário por usuário                           | `40` no Wrangler; máximo validado pelo código: `100`                            |
 | `DISCORD_APPLICATION_ID`         | Wrangler var             | Confere a aplicação Discord                       | Já declarado no Wrangler                                                        |
 | `DISCORD_APPLICATION_PUBLIC_KEY` | Wrangler var não secreta | Verificação Ed25519                               | Não declarado no Wrangler; precisa ser fornecido antes de aceitar interações    |
 | `BOT_LEDGER_HMAC_SECRET`         | Workers secret           | Chaves pseudonimizadas do ledger; mínimo 32 bytes | Obrigatório e distinto do segredo M4/Gateway; não lido nem alterado nesta etapa |

@@ -45,6 +45,16 @@ export type BotOperationalMetric =
 			reasoningTokens?: number;
 			totalMs: number;
 	  }
+	| {
+			event: 'grounded_inference_completed';
+			inferenceMs: number;
+			reservedNeurons: number;
+			actualNeurons: number | null;
+			inputTokens: number;
+			outputTokens: number;
+			reasoningTokens?: number;
+			totalMs: number;
+	  }
 	| { event: 'inference_uncertain'; inferenceMs: number; reservedNeurons: number; totalMs: number }
 	| {
 			event: 'inference_failed';

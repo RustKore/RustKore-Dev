@@ -1061,7 +1061,7 @@ export default {
 					const context = result.outcome === 'inference' ? await caseContext(item, result.evidence, BOT_BUDGET.modelId) : null;
 					return {
 						caseId: item.id,
-						outcome: result.outcome,
+						outcome: result.outcome === 'inference' && !context ? 'context_unavailable' : result.outcome,
 						evidence: result.evidence.map((entry) => ({
 							id: entry.id,
 							path: entry.source.path,
@@ -1105,7 +1105,7 @@ export default {
 					caseId: item.id,
 					prompt: item.prompt,
 					locale: item.locale,
-					outcome: result.outcome,
+					outcome: result.outcome === 'inference' && !context ? 'context_unavailable' : result.outcome,
 					deterministicStatus: result.deterministic.status,
 					evidence: result.evidence
 						.filter((entry) => includedIds.has(entry.id))

@@ -1,18 +1,20 @@
-import { readBotAdmissionLimits, readBotKillSwitches } from './config';
-import { deriveLedgerKey, normalizeRequest, type AuthorizedContext } from './contracts';
+import { BOT_GROUNDED_BUDGET, readBotAdmissionLimits, readBotKillSwitches } from './config';
+import { deriveLedgerKey, normalizeRequest, type AuthorizedContext, type BotRequest } from './contracts';
 import { BotBudgetLedger, type D1DatabaseLike } from './budget';
 import { RequestRateLimiter } from './limits';
 import { queryDeterministic, type BotQueryResult } from './queries';
 import { retrieveAfterDeterministicWithArchitecture, type KnowledgeEvidence } from './knowledge';
-import { inferenceAllowed, providerFailureDisposition, usageNeurons } from './inference';
+import { inferenceAllowed, usageNeurons } from './inference';
+import { type EvidenceSelection, type SelectableEvidence } from './hybrid';
+import { GROUNDED_INFERENCE_TIMEOUT_MS, WorkersAiProvider } from './workers-ai';
 import {
-	buildSelectionEnvelope,
-	composeSelectedEvidence,
-	evidenceInSelectionEnvelope,
-	type EvidenceSelection,
-	type SelectableEvidence,
-} from './hybrid';
-import { WorkersAiSelector, WorkersAiProviderError } from './workers-ai';
+	collectInitialGroundedSources,
+	createGroundedToolExecutor,
+	GROUNDED_DISCORD_DELIVERY_RESERVE_MS,
+	GROUNDED_RUNTIME_SAFETY_MARGIN_MS,
+	runGroundedConversation,
+	type GroundedSource,
+} from './grounded-generation';
 import { recordBotOperationalMetric } from './metrics';
 
 export const DISCORD_INTERACTION_PATH = '/api/bot/interactions';
@@ -21,6 +23,8 @@ const OFFICIAL_GUILD = '1578496950393639105';
 const MAX_ALLOWED_BOT_CHANNELS = 50;
 const TIMESTAMP_WINDOW_SECONDS = 300;
 const MAX_REPLY_CHARS = 1_900;
+/** Leave half a second inside the Worker post-response execution ceiling. */
+const DEFERRED_GROUNDED_EXECUTION_MS = 29_500;
 const limiter = new RequestRateLimiter({ perActor: 6, perConversation: 60, windowMs: 60_000, maxKeys: 10_000 });
 
 export function validateAiSelection(
@@ -238,15 +242,23 @@ type InteractionExecutionContext = { waitUntil(promise: Promise<unknown>): void 
 const webhookBase = (applicationId: string, token: string) =>
 	`https://discord.com/api/v10/webhooks/${encodeURIComponent(applicationId)}/${encodeURIComponent(token)}/messages/@original`;
 
-async function editOriginalResponse(payload: any, content: string): Promise<boolean> {
+async function editOriginalResponse(payload: any, content: string, timeoutMs = GROUNDED_DISCORD_DELIVERY_RESERVE_MS): Promise<boolean> {
 	const token = payload.token;
-	if (typeof token !== 'string' || token.length < 1 || token.length > 256) return false;
+	if (
+		typeof token !== 'string' ||
+		token.length < 1 ||
+		token.length > 256 ||
+		content.length > MAX_REPLY_CHARS ||
+		!Number.isFinite(timeoutMs) ||
+		timeoutMs < 1
+	)
+		return false;
 	try {
 		const result = await fetch(webhookBase(payload.application_id, token), {
 			method: 'PATCH',
 			headers: { 'content-type': 'application/json' },
-			body: JSON.stringify({ content: content.slice(0, MAX_REPLY_CHARS), allowed_mentions: { parse: [] } }),
-			signal: AbortSignal.timeout(4_000),
+			body: JSON.stringify({ content, allowed_mentions: { parse: [] } }),
+			signal: AbortSignal.timeout(Math.min(GROUNDED_DISCORD_DELIVERY_RESERVE_MS, Math.floor(timeoutMs))),
 		});
 		return result.ok;
 	} catch {
@@ -255,127 +267,71 @@ async function editOriginalResponse(payload: any, content: string): Promise<bool
 	}
 }
 
-async function finishDeferredInference(input: {
+function reservedDeliveryWindowMs(deadlineAt: number): number {
+	const available = Math.floor(deadlineAt - performance.now() - GROUNDED_RUNTIME_SAFETY_MARGIN_MS);
+	return available >= GROUNDED_DISCORD_DELIVERY_RESERVE_MS ? GROUNDED_DISCORD_DELIVERY_RESERVE_MS : 0;
+}
+
+async function finishDeferredGrounded(input: {
 	payload: any;
 	ledger: BotBudgetLedger;
-	requestKey: string;
-	attempt: number;
-	estimateNeurons: number;
+	db: D1DatabaseLike;
+	request: BotRequest;
+	initialSources: GroundedSource[];
+	locale: string;
+	provider: WorkersAiProvider;
 	startedAt: number;
-	provider: WorkersAiSelector;
-	envelope: NonNullable<ReturnType<typeof buildSelectionEnvelope>>;
-	evidence: SelectableEvidence[];
-	question: string;
+	executionDeadlineAt: number;
 }): Promise<void> {
-	const { payload, ledger, requestKey, attempt, estimateNeurons, startedAt, provider, envelope, evidence, question } = input;
-	let responseEditAttempted = false;
-	const inferenceStartedAt = performance.now();
+	const { payload, ledger, db, request, initialSources, locale, provider, startedAt, executionDeadlineAt } = input;
 	try {
-		const answer = await provider.select(envelope, evidence);
-		const inferenceMs = performance.now() - inferenceStartedAt;
-		if (answer.validation === 'rejected') {
-			const settlement = answer.usage ? await ledger.settle(requestKey, attempt, answer.usage) : 'uncertain';
-			if (!answer.usage || (settlement !== 'settled' && settlement !== 'over_budget'))
-				await ledger.markUncertain(requestKey, attempt, 'usage_unavailable').catch(() => {});
-			responseEditAttempted = true;
-			await editOriginalResponse(payload, knowledgeReply(payload, 'none'));
-			await ledger.finishRequest(requestKey, 'failed').catch(() => {});
-			if (answer.usage && (settlement === 'settled' || settlement === 'over_budget')) {
-				recordBotOperationalMetric({
-					event: 'inference_failed',
-					reason: 'invalid_response',
-					inferenceMs,
-					reservedNeurons: estimateNeurons,
-					totalMs: performance.now() - startedAt,
-				});
-			} else {
-				recordBotOperationalMetric({
-					event: 'inference_uncertain',
-					inferenceMs,
-					reservedNeurons: estimateNeurons,
-					totalMs: performance.now() - startedAt,
-				});
-			}
-			return;
-		}
-		const actualNeurons = usageNeurons(answer.usage);
-		const settlement = await ledger.settle(requestKey, attempt, answer.usage);
-		if (settlement !== 'settled' || actualNeurons === null) {
-			await ledger.markUncertain(requestKey, attempt, 'usage_unavailable').catch(() => {});
-			await ledger.finishRequest(requestKey, 'failed').catch(() => {});
-			await editOriginalResponse(payload, knowledgeReply(payload, 'none'));
-			recordBotOperationalMetric({
-				event: 'inference_uncertain',
-				inferenceMs,
-				reservedNeurons: estimateNeurons,
-				totalMs: performance.now() - startedAt,
-			});
-			return;
-		}
-		const composed = composeSelectedEvidence(answer.selection, evidence, payload.locale ?? payload.guild_locale ?? 'en', question);
-		responseEditAttempted = true;
-		const delivered = await editOriginalResponse(payload, composed.text);
-		await ledger.finishRequest(requestKey, delivered ? 'completed' : 'failed').catch(() => {});
-		if (delivered && actualNeurons !== null) {
-			recordBotOperationalMetric({
-				event: 'inference_completed',
-				inferenceMs,
-				estimatedNeurons: estimateNeurons,
-				actualNeurons,
-				inputTokens: answer.usage.inputTokens,
-				outputTokens: answer.usage.outputTokens,
-				...(answer.usage.reasoningTokens === undefined ? {} : { reasoningTokens: answer.usage.reasoningTokens }),
-				totalMs: performance.now() - startedAt,
-			});
-		} else {
+		const outcome = await runGroundedConversation(
+			{
+				request,
+				initialSources,
+				provider,
+				ledger,
+				model: BOT_GROUNDED_BUDGET.modelId,
+				maxOutputTokens: BOT_GROUNDED_BUDGET.maxOutputTokens,
+				executionDeadlineAt,
+				finalizeRequest: false,
+				onInferenceCompleted: ({ inferenceMs, reservedNeurons, actualNeurons, usage }) =>
+					recordBotOperationalMetric({
+						event: 'grounded_inference_completed',
+						inferenceMs,
+						reservedNeurons,
+						actualNeurons,
+						inputTokens: usage.inputTokens,
+						outputTokens: usage.outputTokens,
+						...(usage.reasoningTokens === undefined ? {} : { reasoningTokens: usage.reasoningTokens }),
+						totalMs: performance.now() - startedAt,
+					}),
+			},
+			createGroundedToolExecutor(db as D1Database, locale),
+		);
+		const deliveryWindow = reservedDeliveryWindowMs(executionDeadlineAt);
+		const delivered =
+			deliveryWindow > 0
+				? await editOriginalResponse(payload, outcome.text || knowledgeReply(payload, 'unavailable'), deliveryWindow)
+				: false;
+		await ledger.finishRequest(request.requestKey, delivered && outcome.status !== 'rejected' ? 'completed' : 'failed').catch(() => {});
+		if (!delivered)
 			recordBotOperationalMetric({
 				event: 'inference_failed',
 				reason: 'delivery_failed',
-				inferenceMs,
-				reservedNeurons: estimateNeurons,
+				inferenceMs: 0,
+				reservedNeurons: 0,
 				totalMs: performance.now() - startedAt,
 			});
-		}
-	} catch (error) {
-		const inferenceMs = performance.now() - inferenceStartedAt;
-		let failureReason: 'daily_limit' | 'temporary_limit' | 'provider_rejected' | 'provider_error' | 'invalid_response' = 'provider_error';
-		let uncertain = false;
-		if (error instanceof WorkersAiProviderError) {
-			if (error.failure.code === 'invalid_provider_response' || error.failure.code === 'invalid_model_answer')
-				failureReason = 'invalid_response';
-			const disposition = providerFailureDisposition(error.failure);
-			if (disposition === 'daily_limit') {
-				failureReason = 'daily_limit';
-				await ledger.markProviderLimited(requestKey, attempt).catch(() => {});
-			} else if (disposition === 'release') {
-				failureReason = 'provider_rejected';
-				await ledger.release(requestKey, attempt, 'provider_rejected').catch(() => {});
-			} else {
-				failureReason = disposition === 'temporary_limit' ? 'temporary_limit' : 'provider_error';
-				uncertain = disposition === 'uncertain' || disposition === 'temporary_limit';
-				await ledger.markUncertain(requestKey, attempt, 'provider_uncertain').catch(() => {});
-			}
-		} else {
-			uncertain = true;
-			await ledger.markUncertain(requestKey, attempt, 'provider_uncertain').catch(() => {});
-		}
-		if (!responseEditAttempted) {
-			responseEditAttempted = true;
-			await editOriginalResponse(payload, knowledgeReply(payload, 'unavailable'));
-		}
-		await ledger.finishRequest(requestKey, 'failed').catch(() => {});
-		if (uncertain)
-			recordBotOperationalMetric({
-				event: 'inference_uncertain',
-				inferenceMs,
-				reservedNeurons: estimateNeurons,
-				totalMs: performance.now() - startedAt,
-			});
+	} catch {
+		await ledger.finishRequest(request.requestKey, 'failed').catch(() => {});
+		const deliveryWindow = reservedDeliveryWindowMs(executionDeadlineAt);
+		if (deliveryWindow > 0) await editOriginalResponse(payload, knowledgeReply(payload, 'unavailable'), deliveryWindow);
 		recordBotOperationalMetric({
 			event: 'inference_failed',
-			reason: failureReason,
-			inferenceMs,
-			reservedNeurons: estimateNeurons,
+			reason: 'provider_error',
+			inferenceMs: 0,
+			reservedNeurons: 0,
 			totalMs: performance.now() - startedAt,
 		});
 	}
@@ -586,7 +542,8 @@ export async function handleDiscordInteraction(request: Request, env: Env, ctx?:
 			deterministic.status === 'out_of_scope' && command.context.relationship === 'linked_project_artifact'
 				? { ...deterministic, status: 'ambiguous' as const, text: '' }
 				: deterministic;
-		if (result.status === 'answer' || result.status === 'stale') {
+		const aiEnabled = inferenceAllowed(readBotKillSwitches(env)) && !!env.AI && !!ctx;
+		if ((result.status === 'answer' || result.status === 'stale') && !aiEnabled) {
 			await finishRequestWithinDeadline(ledger, normalized.value.requestKey, 'completed', deadline);
 			recordBotOperationalMetric({ event: 'deterministic_answer', totalMs: performance.now() - startedAt });
 			return response({ type: 4, data: { content: formattedQuery(result), allowed_mentions: { parse: [] } } });
@@ -600,6 +557,52 @@ export async function handleDiscordInteraction(request: Request, env: Env, ctx?:
 			await finishRequestWithinDeadline(ledger, normalized.value.requestKey, 'completed', deadline);
 			return privateReply(result.text);
 		}
+		if (result.status === 'out_of_scope') {
+			await finishRequestWithinDeadline(ledger, normalized.value.requestKey, 'completed', deadline);
+			recordBotOperationalMetric({ event: 'inference_avoided', reason: 'out_of_scope', totalMs: performance.now() - startedAt });
+			return privateReply(result.text);
+		}
+		if (aiEnabled) {
+			const retrievalStartedAt = performance.now();
+			const prepared = await awaitWithinDeadline(
+				collectInitialGroundedSources(env.rustkore_db as D1Database, normalized.value.text, responseLocale, result),
+				deadline,
+			);
+			recordBotOperationalMetric({
+				event: 'retrieval_completed',
+				retrievalMs: performance.now() - retrievalStartedAt,
+				evidenceCount: prepared.sources.length,
+				excerptChars: prepared.sources.reduce((count, source) => count + source.text.length, 0),
+			});
+			const deferred = await awaitWithinDeadline(
+				Promise.resolve(response({ type: 5, data: { allowed_mentions: { parse: [] } } })),
+				deadline,
+			);
+			const provider = new WorkersAiProvider(env.AI!, GROUNDED_INFERENCE_TIMEOUT_MS);
+			// The background deadline is anchored before waitUntil is scheduled. Each model
+			// call recalculates its timeout after D1 reservation and preserves time for ledger
+			// settlement, the Discord edit, and platform shutdown margin.
+			const executionDeadlineAt = performance.now() + DEFERRED_GROUNDED_EXECUTION_MS;
+			try {
+				ctx.waitUntil(
+					finishDeferredGrounded({
+						payload,
+						ledger,
+						db: env.rustkore_db,
+						request: normalized.value,
+						initialSources: prepared.sources,
+						locale: responseLocale,
+						provider,
+						startedAt,
+						executionDeadlineAt,
+					}),
+				);
+			} catch {
+				await ledger.finishRequest(normalized.value.requestKey, 'failed').catch(() => {});
+				return privateReply(messageFor(payload, 'Não foi possível iniciar a resposta.', 'Could not start the response.'));
+			}
+			return deferred;
+		}
 		const resolution = await retrieveAfterDeterministicWithArchitecture(env.rustkore_db as D1Database, normalized.value.text, result);
 		if (resolution.retrieval) {
 			recordBotOperationalMetric({
@@ -609,16 +612,8 @@ export async function handleDiscordInteraction(request: Request, env: Env, ctx?:
 				excerptChars: resolution.retrieval.metrics.excerptChars,
 			});
 		}
-		if (resolution.status !== 'evidence_available' || !inferenceAllowed(readBotKillSwitches(env)) || !env.AI || !ctx) {
+		if (resolution.status !== 'evidence_available') {
 			await finishRequestWithinDeadline(ledger, normalized.value.requestKey, 'completed', deadline);
-			if (result.status === 'out_of_scope') {
-				recordBotOperationalMetric({ event: 'inference_avoided', reason: 'out_of_scope', totalMs: performance.now() - startedAt });
-				return privateReply(result.text);
-			}
-			if (resolution.status === 'evidence_available') {
-				recordBotOperationalMetric({ event: 'inference_avoided', reason: 'disabled', totalMs: performance.now() - startedAt });
-				return privateReply(relatedSourcesReply(payload, resolution.retrieval.evidence));
-			}
 			if (resolution.status === 'no_evidence') {
 				recordBotOperationalMetric({
 					event: 'retrieval_empty',
@@ -633,60 +628,9 @@ export async function handleDiscordInteraction(request: Request, env: Env, ctx?:
 			}
 			return privateReply(knowledgeReply(payload, result.status === 'ambiguous' ? 'ambiguous' : 'none'));
 		}
-		const evidence = resolution.retrieval.evidence;
-		const selectionEvidence = evidence as SelectableEvidence[];
-		const inferenceInput = buildSelectionEnvelope(normalized.value, selectionEvidence);
-		if (!inferenceInput) {
-			await finishRequestWithinDeadline(ledger, normalized.value.requestKey, 'completed', deadline);
-			recordBotOperationalMetric({ event: 'inference_avoided', reason: 'context_too_large', totalMs: performance.now() - startedAt });
-			return privateReply(knowledgeReply(payload, 'none'));
-		}
-		const admittedEvidence = evidenceInSelectionEnvelope(inferenceInput, selectionEvidence);
-		const reservation = await awaitWithinDeadline(
-			ledger.reserveInference(normalized.value.requestKey, normalized.value.actorKey, 1),
-			deadline,
-		).catch(() => ({ status: 'storage_error' as const }));
-		if (reservation.status !== 'reserved') {
-			await finishRequestWithinDeadline(ledger, normalized.value.requestKey, 'rejected', deadline);
-			const reason =
-				reservation.status === 'budget_exhausted'
-					? 'budget_exhausted'
-					: reservation.status === 'provider_limited'
-						? 'provider_limited'
-						: reservation.status === 'active_user'
-							? 'active_user'
-							: 'budget_denied';
-			recordBotOperationalMetric({ event: 'inference_avoided', reason, totalMs: performance.now() - startedAt });
-			return privateReply(messageFor(payload, 'Não foi possível elaborar a resposta agora.', 'I could not prepare an answer right now.'));
-		}
-		recordBotOperationalMetric({
-			event: 'inference_reserved',
-			estimateNeurons: reservation.estimate,
-			totalMs: performance.now() - startedAt,
-		});
-		const deferred = await awaitWithinDeadline(Promise.resolve(response({ type: 5, data: { allowed_mentions: { parse: [] } } })), deadline);
-		const provider = new WorkersAiSelector(env.AI);
-		try {
-			ctx.waitUntil(
-				finishDeferredInference({
-					payload,
-					ledger,
-					requestKey: normalized.value.requestKey,
-					attempt: 1,
-					estimateNeurons: reservation.estimate,
-					startedAt,
-					provider,
-					envelope: inferenceInput,
-					evidence: admittedEvidence,
-					question: command.question,
-				}),
-			);
-		} catch {
-			await ledger.markUncertain(normalized.value.requestKey, 1, 'provider_uncertain').catch(() => {});
-			await ledger.finishRequest(normalized.value.requestKey, 'failed').catch(() => {});
-			return privateReply(messageFor(payload, 'Não foi possível iniciar o processamento.', 'Could not start processing.'));
-		}
-		return deferred;
+		await finishRequestWithinDeadline(ledger, normalized.value.requestKey, 'completed', deadline);
+		recordBotOperationalMetric({ event: 'inference_avoided', reason: 'disabled', totalMs: performance.now() - startedAt });
+		return privateReply(relatedSourcesReply(payload, resolution.retrieval.evidence));
 	} catch {
 		await finishRequestWithinDeadline(ledger, normalized.value.requestKey, 'failed', deadline);
 		return privateReply(messageFor(payload, 'Não foi possível concluir a consulta agora.', 'The query could not be completed right now.'));

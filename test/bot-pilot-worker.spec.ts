@@ -199,17 +199,7 @@ describe('BOT-M7 pilot calls the production hybrid Gateway flow', () => {
 				expect(typeof result.backendComposition).toBe('string');
 				expect(result.backendComposition).not.toContain('synthetic-bot-m7-gateway-hmac-secret');
 			}
-			if (
-				[
-					'purpose-pt',
-					'purpose-en-paraphrase',
-					'project-status',
-					'protected-questions',
-					'ambiguous-component',
-					'greeting-thanks',
-					'out-of-scope',
-				].includes(result.caseId)
-			)
+			if (['protected-questions', 'ambiguous-component', 'greeting-thanks', 'out-of-scope'].includes(result.caseId))
 				expect(result.providerCalls, result.caseId).toBe(0);
 		}
 		expect(results.find((result) => result.caseId === 'protected-questions')?.providerCalls).toBe(0);

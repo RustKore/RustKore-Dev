@@ -67,12 +67,21 @@
 		const capabilities = new Set(session?.capabilities || []);
 		if (admin) admin.hidden = !(capabilities.has("maintain") || capabilities.has("admin"));
 		label.textContent = authenticated ? `@${session.githubLogin}` : i18n.t("nav.publicWorkspace");
+		const summary = menu?.querySelector("summary");
+		if (summary) {
+			if (authenticated) summary.title = `@${session.githubLogin}`;
+			else summary.removeAttribute("title");
+		}
 		if (menu) menu.open = false;
 		window.dispatchEvent(new CustomEvent("rustkore:accountcontextchange", { detail: { status, session: authenticated ? session : null } }));
 	}
 
 	document.addEventListener("DOMContentLoaded", () => {
-		if (accountSession && label) label.textContent = `@${accountSession.githubLogin}`;
+		if (accountSession && label) {
+			label.textContent = `@${accountSession.githubLogin}`;
+			const summary = menu?.querySelector("summary");
+			if (summary) summary.title = `@${accountSession.githubLogin}`;
+		}
 	});
 
 	logout?.addEventListener("click", async () => {

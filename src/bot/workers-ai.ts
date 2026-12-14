@@ -9,6 +9,8 @@ import {
 } from './hybrid';
 
 export const INFERENCE_TIMEOUT_MS = 20_000;
+/** Deferred Discord work must leave time for ledger settlement and editing the original response. */
+export const GROUNDED_INFERENCE_TIMEOUT_MS = 27_000;
 const MAX_ANSWER_CHARS = 1_600;
 
 export type WorkersAiBinding = {
@@ -17,11 +19,32 @@ export type WorkersAiBinding = {
 
 export type ProviderDiagnostic = {
 	validationReason: string;
+	responseFormat?: 'responses' | 'chat_completions';
 	responseStatus?: string;
+	finishReason?: string;
+	choiceCount?: number;
 	finalText?: string;
 	returnedCitationIds?: string[];
 	usage?: { inputTokens: number; outputTokens: number; reasoningTokens?: number };
 	outputItemTypes?: string[];
+};
+
+export type WorkersAiTextInput = {
+	model: keyof typeof BOT_MODEL_RATES;
+	messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>;
+	max_output_tokens: number;
+	reasoning_effort: 'low' | 'medium' | 'high';
+	tools?: Array<{ name: string; description: string; parameters: Record<string, unknown> }>;
+	timeout_ms?: number;
+};
+
+export type WorkersAiNativeToolCall = { name: string; arguments: unknown };
+export type WorkersAiTextOutput = {
+	text: string;
+	usage: ProviderAnswer['usage'];
+	completion?: { status: 'completed' | 'truncated'; finishReason: string };
+	diagnostic?: ProviderDiagnostic;
+	toolCalls?: WorkersAiNativeToolCall[];
 };
 
 export class WorkersAiProviderError extends Error {
@@ -72,6 +95,146 @@ export class WorkersAiProvider implements InferenceProvider {
 			);
 		return parsed.answer;
 	}
+
+	/** Experimental free-form grounded generation; raw text is returned for app-level validation. */
+	async completeText(input: WorkersAiTextInput): Promise<WorkersAiTextOutput> {
+		if (!Object.hasOwn(BOT_MODEL_RATES, input.model)) throw new WorkersAiProviderError({ code: 'model_mismatch', kind: 'not_started' });
+		let raw: unknown;
+		try {
+			const nativeTools = input.tools?.map((tool) =>
+				input.model === '@cf/zai-org/glm-4.7-flash' ? { type: 'function', function: tool } : tool,
+			);
+			const generationParams =
+				input.model === '@cf/zai-org/glm-4.7-flash'
+					? {
+							max_completion_tokens: input.max_output_tokens,
+							chat_template_kwargs: { enable_thinking: false },
+						}
+					: { max_tokens: input.max_output_tokens };
+			raw = await this.binding.run(
+				input.model,
+				{
+					messages: input.messages,
+					...generationParams,
+					...(input.model === '@cf/zai-org/glm-4.7-flash' ? {} : { reasoning_effort: input.reasoning_effort }),
+					...(nativeTools ? { tools: nativeTools, tool_choice: 'auto' } : {}),
+					stream: false,
+				},
+				{ signal: AbortSignal.timeout(Math.min(this.timeoutMs, input.timeout_ms ?? this.timeoutMs)) },
+			);
+		} catch (error) {
+			throw new WorkersAiProviderError(classifyProviderError(error));
+		}
+		const responsesResult = decodeResponsesResult(raw);
+		const decoded = responsesResult
+			? {
+					content: responsesResult.content,
+					usage: responsesResult.usage,
+					toolCalls: [],
+					completion: { status: 'completed' as const, finishReason: 'completed' },
+				}
+			: decodeNativeChatResult(raw);
+		if (!decoded) {
+			throw new WorkersAiProviderError(
+				{ code: 'invalid_provider_response', kind: 'uncertain' },
+				providerDiagnostic(raw, 'invalid_provider_response'),
+			);
+		}
+		return {
+			text: decoded.content,
+			usage: normalizeUsage(decoded.usage),
+			completion: decoded.completion,
+			...(decoded.completion.status === 'truncated' ? { diagnostic: providerDiagnostic(raw, 'provider_output_truncated') } : {}),
+			...(decoded.toolCalls.length ? { toolCalls: decoded.toolCalls } : {}),
+		};
+	}
+}
+
+type NativeChatResult = {
+	content: string;
+	usage: ResponseUsage;
+	toolCalls: WorkersAiNativeToolCall[];
+	completion: { status: 'completed' | 'truncated'; finishReason: string };
+};
+
+const CHAT_COMPLETION_FINISH_REASONS = new Set(['stop', 'length', 'tool_calls', 'content_filter', 'function_call']);
+
+/** Workers AI's documented messages/tool_calls shape, distinct from GPT-OSS Responses output. */
+function decodeNativeChatResult(value: unknown): NativeChatResult | null {
+	if (!value || typeof value !== 'object') return null;
+	const root = value as {
+		choices?: unknown;
+		usage?: unknown;
+		response?: unknown;
+	};
+	const usage = readNativeChatUsage(root.usage);
+	if (!usage || !Array.isArray(root.choices) || root.choices.length !== 1) return null;
+	const choice = root.choices[0] as { message?: unknown; finish_reason?: unknown };
+	if (
+		!choice ||
+		typeof choice.finish_reason !== 'string' ||
+		!CHAT_COMPLETION_FINISH_REASONS.has(choice.finish_reason) ||
+		!choice.message ||
+		typeof choice.message !== 'object'
+	)
+		return null;
+	const message = choice.message as { role?: unknown; content?: unknown; tool_calls?: unknown };
+	if (message.role !== 'assistant') return null;
+	let content = '';
+	if (typeof message.content === 'string') content = message.content;
+	else if (message.content !== null && message.content !== undefined) return null;
+	const toolCalls: WorkersAiNativeToolCall[] = [];
+	if (message.tool_calls !== undefined) {
+		if (!Array.isArray(message.tool_calls) || message.tool_calls.length > 4) return null;
+		for (const item of message.tool_calls) {
+			if (!item || typeof item !== 'object') return null;
+			const call = item as { name?: unknown; arguments?: unknown; function?: { name?: unknown; arguments?: unknown } };
+			const name = call.name ?? call.function?.name;
+			const args = call.arguments ?? call.function?.arguments;
+			if (typeof name !== 'string' || args === undefined) return null;
+			let parsed: unknown = args;
+			if (typeof args === 'string') {
+				try {
+					parsed = JSON.parse(args) as unknown;
+				} catch {
+					return null;
+				}
+			}
+			toolCalls.push({ name, arguments: parsed });
+		}
+	}
+	if (!content && !toolCalls.length && choice.finish_reason !== 'length') return null;
+	return {
+		content,
+		usage,
+		toolCalls,
+		completion: {
+			status: choice.finish_reason === 'length' ? 'truncated' : 'completed',
+			finishReason: choice.finish_reason,
+		},
+	};
+}
+
+function readNativeChatUsage(value: unknown): ResponseUsage | null {
+	if (!value || typeof value !== 'object') return null;
+	const usage = value as {
+		prompt_tokens?: unknown;
+		completion_tokens?: unknown;
+		input_tokens?: unknown;
+		output_tokens?: unknown;
+		completion_tokens_details?: { reasoning_tokens?: unknown };
+	};
+	const input = usage.prompt_tokens ?? usage.input_tokens;
+	const output = usage.completion_tokens ?? usage.output_tokens;
+	if (!Number.isSafeInteger(input) || Number(input) < 0 || !Number.isSafeInteger(output) || Number(output) < 0) return null;
+	const reasoning = usage.completion_tokens_details?.reasoning_tokens;
+	if (reasoning !== undefined && (!Number.isSafeInteger(reasoning) || Number(reasoning) < 0 || Number(reasoning) > Number(output)))
+		return null;
+	return {
+		input_tokens: Number(input),
+		output_tokens: Number(output),
+		...(reasoning === undefined ? {} : { reasoning_tokens: Number(reasoning) }),
+	};
 }
 
 /** Constrained BOT-M6 selector. The response contains IDs and control flags only. */
@@ -265,8 +428,19 @@ function parseStructuredAnswerDetailed(content: string, usage: ResponseUsage): {
 
 function providerDiagnostic(value: unknown, validationReason: string): ProviderDiagnostic {
 	if (!value || typeof value !== 'object') return { validationReason };
-	const root = value as { status?: unknown; output?: unknown; usage?: unknown };
+	const root = value as { status?: unknown; output?: unknown; usage?: unknown; choices?: unknown };
 	const output = Array.isArray(root.output) ? root.output : [];
+	const choices = Array.isArray(root.choices) ? root.choices : [];
+	const choice =
+		choices.length === 1 && choices[0] && typeof choices[0] === 'object'
+			? (choices[0] as { message?: unknown; finish_reason?: unknown })
+			: undefined;
+	const chatFinishReason =
+		typeof choice?.finish_reason === 'string' && CHAT_COMPLETION_FINISH_REASONS.has(choice.finish_reason)
+			? choice.finish_reason
+			: undefined;
+	const chatMessage =
+		choice?.message && typeof choice.message === 'object' ? (choice.message as { role?: unknown; content?: unknown }) : undefined;
 	const messages = output.filter((item) => !!item && typeof item === 'object' && (item as { type?: unknown }).type === 'message');
 	const safeItemTypes = new Set(['message', 'reasoning', 'function_call', 'refusal', 'computer_call']);
 	const outputItemTypes = output.slice(0, 8).map((item) => {
@@ -275,6 +449,13 @@ function providerDiagnostic(value: unknown, validationReason: string): ProviderD
 	});
 	let finalText: string | undefined;
 	let returnedCitationIds: string[] | undefined;
+	if (chatMessage?.role === 'assistant' && typeof chatMessage.content === 'string') {
+		finalText = redactDiagnosticText(chatMessage.content).slice(0, MAX_ANSWER_CHARS);
+		returnedCitationIds = [...new Set([...chatMessage.content.matchAll(/\[(E\d{1,3})\]/gi)].map((match) => match[1].toUpperCase()))].slice(
+			0,
+			5,
+		);
+	}
 	if (messages.length === 1) {
 		const message = messages[0] as { role?: unknown; content?: unknown };
 		if (message.role === 'assistant' && Array.isArray(message.content)) {
@@ -289,8 +470,9 @@ function providerDiagnostic(value: unknown, validationReason: string): ProviderD
 				.map((part) => (part as { text: string }).text)
 				.join('');
 			try {
-				const parsed = JSON.parse(text) as { text?: unknown; citations?: unknown };
-				if (parsed && typeof parsed === 'object' && typeof parsed.text === 'string') finalText = parsed.text.slice(0, MAX_ANSWER_CHARS);
+				const parsed = JSON.parse(text) as { text?: unknown; answer?: unknown; citations?: unknown };
+				const candidateText = typeof parsed.answer === 'string' ? parsed.answer : parsed.text;
+				if (typeof candidateText === 'string') finalText = redactDiagnosticText(candidateText).slice(0, MAX_ANSWER_CHARS);
 				if (parsed && typeof parsed === 'object' && Array.isArray(parsed.citations))
 					returnedCitationIds = parsed.citations.filter((id): id is string => typeof id === 'string' && id.length <= 160).slice(0, 5);
 			} catch {
@@ -299,7 +481,17 @@ function providerDiagnostic(value: unknown, validationReason: string): ProviderD
 		}
 	}
 	let usage: ProviderDiagnostic['usage'];
-	if (root.usage && typeof root.usage === 'object') {
+	if (root.usage && typeof root.usage === 'object' && choices.length) {
+		const nativeUsage = readNativeChatUsage(root.usage);
+		if (nativeUsage) {
+			usage = {
+				inputTokens: nativeUsage.input_tokens,
+				outputTokens: nativeUsage.output_tokens,
+				...(nativeUsage.reasoning_tokens === undefined ? {} : { reasoningTokens: nativeUsage.reasoning_tokens }),
+			};
+		}
+	}
+	if (!usage && root.usage && typeof root.usage === 'object') {
 		const rawUsage = root.usage as { input_tokens?: unknown; output_tokens?: unknown; output_tokens_details?: unknown };
 		const details = rawUsage.output_tokens_details as { reasoning_tokens?: unknown } | undefined;
 		if (Number.isSafeInteger(rawUsage.input_tokens) && Number.isSafeInteger(rawUsage.output_tokens)) {
@@ -313,10 +505,21 @@ function providerDiagnostic(value: unknown, validationReason: string): ProviderD
 	const safeStatuses = new Set(['completed', 'incomplete', 'failed', 'in_progress', 'cancelled']);
 	return {
 		validationReason,
-		...(typeof root.status === 'string' && safeStatuses.has(root.status) ? { responseStatus: root.status } : {}),
+		...(choices.length ? { responseFormat: 'chat_completions' as const } : output.length ? { responseFormat: 'responses' as const } : {}),
+		...(choices.length ? { choiceCount: choices.length } : {}),
+		...(chatFinishReason ? { finishReason: chatFinishReason, responseStatus: 'completed' } : {}),
+		...(!choices.length && typeof root.status === 'string' && safeStatuses.has(root.status) ? { responseStatus: root.status } : {}),
 		...(finalText ? { finalText } : {}),
 		...(returnedCitationIds ? { returnedCitationIds } : {}),
 		...(usage ? { usage } : {}),
 		...(outputItemTypes.length ? { outputItemTypes } : {}),
 	};
+}
+
+function redactDiagnosticText(value: string): string {
+	return value
+		.replace(/Bearer\s+[^\s"']+/gi, 'Bearer [redacted]')
+		.replace(/https:\/\/discord(?:app)?\.com\/api\/webhooks\/\d+\/[^\s"']+/gi, '[Discord webhook URL redacted]')
+		.replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[email redacted]')
+		.replace(/(?:\+?\d[\d ().-]{7,}\d)/g, '[phone redacted]');
 }

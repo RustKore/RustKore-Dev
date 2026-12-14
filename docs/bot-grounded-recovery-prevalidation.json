@@ -1,0 +1,74 @@
+{
+	"version": 1,
+	"run": "bot-grounded-recovery-proof-20261213",
+	"limits": {
+		"maxCalls": 3,
+		"maxReservedNeurons": 1500,
+		"model": "@cf/openai/gpt-oss-20b",
+		"runCaseIds": ["purpose", "movement", "heartbeat"]
+	},
+	"cases": [
+		{
+			"id": "purpose",
+			"question": "O que é o RustKore e por que estamos desenvolvendo esse projeto?",
+			"locale": "pt-BR",
+			"requiredSourceIds": ["foundation:rustkore", "foundation:rustkore_dev"],
+			"requiredText": [
+				"independent, community-driven Rust reimplementation",
+				"improve correctness, performance, resource consumption and maintainability through measurement",
+				"The platform coordinates contributions; it is not the software itself"
+			],
+			"reasoningEffort": "medium",
+			"maxOutputTokens": 1600
+		},
+		{
+			"id": "movement",
+			"question": "Como deverá funcionar a movimentação de um personagem?",
+			"locale": "pt-BR",
+			"requiredSourceIds": ["c4:navigation", "rustkore:docs/feature-roadmap.json:navigation.movement"],
+			"requiredText": [
+				"server-confirmed location",
+				"position changes only after acknowledgment",
+				"send confirmation and movement start do not prove arrival",
+				"implementation state recorded by C4"
+			],
+			"reasoningEffort": "high",
+			"maxOutputTokens": 1800
+		},
+		{
+			"id": "heartbeat",
+			"question": "O heartbeat consegue recuperar uma reserva expirada?",
+			"locale": "pt-BR",
+			"requiredSourceIds": ["rustkore_dev:src/index.ts:mcp-heartbeat-lifecycle", "rustkore_dev:src/mcp-tools.ts:mcp-heartbeat"],
+			"requiredText": [
+				"lease_until>unixepoch()",
+				"lease_id=?",
+				"Lease is missing, expired, or belongs to another agent",
+				"Heartbeats do not prove development progress"
+			],
+			"reasoningEffort": "high",
+			"maxOutputTokens": 1800
+		},
+		{
+			"id": "identity",
+			"question": "Qual é a diferença entre RustKore e RustKore-DEV?",
+			"locale": "pt-BR",
+			"requiredSourceIds": ["foundation:rustkore", "foundation:rustkore_dev"],
+			"requiredText": [
+				"This repository contains the RustKore collaboration platform",
+				"it is not the software itself",
+				"this repository contains the software, not the coordination infrastructure"
+			]
+		},
+		{
+			"id": "discord",
+			"question": "Como funciona a integração entre RustKore-DEV e Discord?",
+			"locale": "pt-BR",
+			"requiredSourceIds": [
+				"rustkore_dev:integrations/discord/README.md:## Task event delivery (M3.1 + M3.2)",
+				"rustkore_dev:integrations/discord/README.md:## Message correlation contract"
+			],
+			"requiredText": ["discord_event_outbox", "does not change the M1 institutional publisher", "rk1"]
+		}
+	]
+}

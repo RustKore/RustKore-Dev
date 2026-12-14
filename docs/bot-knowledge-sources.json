@@ -9,8 +9,8 @@
 		},
 		"rustkore_dev": {
 			"url": "https://github.com/RustKore/RustKore-Dev.git",
-			"revision": "4875d44f34de13836045424fcdc1891faa9ffb4e",
-			"revisionUrl": "https://github.com/RustKore/RustKore-Dev/tree/4875d44f34de13836045424fcdc1891faa9ffb4e"
+			"revision": "7152fef190dc0bc80c9bef142bfe5027bcb06631",
+			"revisionUrl": "https://github.com/RustKore/RustKore-Dev/tree/7152fef190dc0bc80c9bef142bfe5027bcb06631"
 		}
 	},
 	"sources": [
@@ -43,20 +43,7 @@
 			"kind": "roadmap_features",
 			"state": "from_milestone",
 			"scope": "rustkore",
-			"featureIds": [
-				"navigation.map-field-loading",
-				"navigation.walkability",
-				"navigation.pathfinding",
-				"navigation.movement",
-				"navigation.arrival-confirmation",
-				"navigation.inter-map-routes",
-				"navigation.portals",
-				"configuration.configuration-reading",
-				"configuration.table-data-reading",
-				"configuration.field-data-reading",
-				"configuration.timeout-configuration",
-				"configuration.navigation-parameters"
-			],
+			"featureIds": "all",
 			"terms": ["roadmap", "feature", "planned", "navigation", "configuration", "pathfinding", "movement", "map", "field", "config"]
 		},
 		{
@@ -67,6 +54,142 @@
 			"scope": "rustkore_dev",
 			"sections": ["# RustKore-DEV", "## Join the community", "## Capabilities", "## Architecture"],
 			"terms": ["coordination", "platform", "RustKore", "RustKore-DEV", "MCP", "tasks", "reservations", "integration", "not the software"]
+		},
+		{
+			"repository": "rustkore_dev",
+			"path": "integrations/discord/README.md",
+			"kind": "markdown_sections",
+			"state": "implemented",
+			"scope": "rustkore_dev",
+			"sections": ["## Safety defaults", "## Message correlation contract", "## Task event delivery (M3.1 + M3.2)"],
+			"terms": ["Discord", "platform", "publisher", "task events", "outbox", "MCP", "correlation", "rk1", "disabled", "delivery"]
+		},
+		{
+			"repository": "rustkore_dev",
+			"path": "src/mcp-tools.ts",
+			"kind": "source_units",
+			"state": "implemented",
+			"scope": "rustkore_dev",
+			"terms": ["MCP", "tools", "commands", "task lifecycle", "heartbeat", "read-only", "mutating"],
+			"units": [
+				{
+					"id": "mcp-list_tasks",
+					"title": "Public MCP contract: list_tasks",
+					"section": "list_tasks",
+					"symbol": "list_tasks",
+					"terms": ["MCP", "list_tasks", "task lifecycle", "public contract"],
+					"selectors": [
+						{
+							"kind": "tool",
+							"name": "list_tasks"
+						}
+					]
+				},
+				{
+					"id": "mcp-claim_task",
+					"title": "Public MCP contract: claim_task",
+					"section": "claim_task",
+					"symbol": "claim_task",
+					"terms": ["MCP", "claim_task", "task lifecycle", "public contract"],
+					"selectors": [
+						{
+							"kind": "tool",
+							"name": "claim_task"
+						}
+					]
+				},
+				{
+					"id": "mcp-get_task",
+					"title": "Public MCP contract: get_task",
+					"section": "get_task",
+					"symbol": "get_task",
+					"terms": ["MCP", "get_task", "task lifecycle", "public contract"],
+					"selectors": [
+						{
+							"kind": "tool",
+							"name": "get_task"
+						}
+					]
+				},
+				{
+					"id": "mcp-heartbeat",
+					"title": "Public MCP contract: heartbeat",
+					"section": "heartbeat",
+					"symbol": "heartbeat",
+					"terms": ["MCP", "heartbeat", "task lifecycle", "public contract"],
+					"selectors": [
+						{
+							"kind": "tool",
+							"name": "heartbeat"
+						}
+					]
+				},
+				{
+					"id": "mcp-release_task",
+					"title": "Public MCP contract: release_task",
+					"section": "release_task",
+					"symbol": "release_task",
+					"terms": ["MCP", "release_task", "task lifecycle", "public contract"],
+					"selectors": [
+						{
+							"kind": "tool",
+							"name": "release_task"
+						}
+					]
+				},
+				{
+					"id": "mcp-submit_task",
+					"title": "Public MCP contract: submit_task",
+					"section": "submit_task",
+					"symbol": "submit_task",
+					"terms": ["MCP", "submit_task", "task lifecycle", "public contract"],
+					"selectors": [
+						{
+							"kind": "tool",
+							"name": "submit_task"
+						}
+					]
+				},
+				{
+					"id": "mcp-get_progress",
+					"title": "Public MCP contract: get_progress",
+					"section": "get_progress",
+					"symbol": "get_progress",
+					"terms": ["MCP", "get_progress", "task lifecycle", "public contract"],
+					"selectors": [
+						{
+							"kind": "tool",
+							"name": "get_progress"
+						}
+					]
+				},
+				{
+					"id": "mcp-get_activity",
+					"title": "Public MCP contract: get_activity",
+					"section": "get_activity",
+					"symbol": "get_activity",
+					"terms": ["MCP", "get_activity", "task lifecycle", "public contract"],
+					"selectors": [
+						{
+							"kind": "tool",
+							"name": "get_activity"
+						}
+					]
+				},
+				{
+					"id": "mcp-get_project_context",
+					"title": "Public MCP contract: get_project_context",
+					"section": "get_project_context",
+					"symbol": "get_project_context",
+					"terms": ["MCP", "get_project_context", "task lifecycle", "public contract"],
+					"selectors": [
+						{
+							"kind": "tool",
+							"name": "get_project_context"
+						}
+					]
+				}
+			]
 		},
 		{
 			"repository": "rustkore_dev",
@@ -103,16 +226,35 @@
 						"mcp"
 					],
 					"selectors": [
-						{ "kind": "variable", "name": "DEFAULT_HEARTBEAT_SECONDS" },
-						{ "kind": "variable", "name": "DEFAULT_LEASE_SECONDS" },
-						{ "kind": "function", "name": "setting" },
-						{ "kind": "function", "name": "leaseLifetimeSeconds" },
-						{ "kind": "function", "name": "leaseTiming" },
-						{ "kind": "case", "name": "heartbeat" },
-						{ "kind": "tool", "name": "heartbeat" }
-					],
-					"summaryRevision": "4875d44f34de13836045424fcdc1891faa9ffb4e",
-					"summary": "Source-checked lifecycle summary: heartbeat interval defaults to 120s (configurable 30–600s). Lease duration has a 600s base default, but its effective default is max(600s, heartbeat interval + 30s, computed minimum); configured duration is clamped from that minimum through 3,600s. Renewal threshold is max(2 × heartbeat interval, floor(duration / 2)). Default maximum lease lifetime by task complexity is small 86,400s, medium 259,200s, large 1,209,600s, extra-large 1,814,400s; configured maxima are clamped to 3,600–7,776,000s. The heartbeat handler requires a claimed task, the same agent and lease ID, and both lease deadlines still in the future. It renews only within the threshold and when the duration extends the lease, capped at maximum lifetime. A still-valid lease outside the threshold or already at its cap returns renewed=false; a missing, expired, or foreign lease errors. The public MCP contract says to heartbeat for active work or genuine continuation, not merely to hold a slot; heartbeat does not prove work progress. On HTTP 429, honor Retry-After only while the lease remains active."
+						{
+							"kind": "variable",
+							"name": "DEFAULT_HEARTBEAT_SECONDS"
+						},
+						{
+							"kind": "variable",
+							"name": "DEFAULT_LEASE_SECONDS"
+						},
+						{
+							"kind": "function",
+							"name": "setting"
+						},
+						{
+							"kind": "function",
+							"name": "leaseLifetimeSeconds"
+						},
+						{
+							"kind": "function",
+							"name": "leaseTiming"
+						},
+						{
+							"kind": "case",
+							"name": "heartbeat"
+						},
+						{
+							"kind": "tool",
+							"name": "heartbeat"
+						}
+					]
 				}
 			],
 			"terms": ["MCP", "heartbeat", "heartbeats", "lease", "reservation", "renewal", "expiry"]
@@ -143,15 +285,36 @@
 						"validation"
 					],
 					"selectors": [
-						{ "kind": "type", "name": "Correlation" },
-						{ "kind": "type", "name": "CorrelationRead" },
-						{ "kind": "function", "name": "encode" },
-						{ "kind": "function", "name": "decode" },
-						{ "kind": "function", "name": "formatCorrelation" },
-						{ "kind": "function", "name": "correlationIconUrl" },
-						{ "kind": "function", "name": "parseCorrelationIconUrl" }
+						{
+							"kind": "type",
+							"name": "Correlation"
+						},
+						{
+							"kind": "type",
+							"name": "CorrelationRead"
+						},
+						{
+							"kind": "function",
+							"name": "encode"
+						},
+						{
+							"kind": "function",
+							"name": "decode"
+						},
+						{
+							"kind": "function",
+							"name": "formatCorrelation"
+						},
+						{
+							"kind": "function",
+							"name": "correlationIconUrl"
+						},
+						{
+							"kind": "function",
+							"name": "parseCorrelationIconUrl"
+						}
 					],
-					"summaryRevision": "4875d44f34de13836045424fcdc1891faa9ffb4e",
+					"summaryRevision": "7152fef190dc0bc80c9bef142bfe5027bcb06631",
 					"summary": "Source-checked rk1 protocol: the internal Correlation value is validated, then formatCorrelation serializes `rk1.kind.entityType.entityId.revision.sourceId.event`, percent-encoding the entity and source IDs (dots included). correlationIconUrl appends that marker after `#` to the stable Discord icon URL; it is a URL fragment, not JSON. parseCorrelationIconUrl accepts only the exact rustkore.dev icon origin/path with no query or credentials, validates the seven fragment fields and identity, and returns valid, absent, or invalid. The public source is RustKore-DEV Discord integration code; it does not establish a RustKore gameplay feature."
 				}
 			],
@@ -169,7 +332,10 @@
 		}
 	],
 	"excluded": [
-		{ "pattern": "AGENTS.md", "reason": "Agent and development instructions are not assistant knowledge or authority." },
+		{
+			"pattern": "AGENTS.md",
+			"reason": "Agent and development instructions are not assistant knowledge or authority."
+		},
 		{
 			"pattern": "docs/*security*; docs/*privacy*; docs/*operational*; docs/*runbook*; docs/*setup*; docs/*credential*",
 			"reason": "Security, privacy, and operational procedures require separate authorization even when public."
@@ -206,5 +372,24 @@
 		"observedOn": "2026-12-12",
 		"paths": ["README.md", "src/Utils/PathFinding.pm", "src/Actor/Player.pm"],
 		"use": "Read-only research reference. It does not establish that RustKore has those implementations. No upstream source is included in the index."
-	}
+	},
+	"repositoryCatalog": [
+		{
+			"repository": "rustkore",
+			"paths": ["README.md", "docs/roadmap.md", "docs/feature-roadmap.md"]
+		},
+		{
+			"repository": "rustkore_dev",
+			"paths": [
+				"README.md",
+				"integrations/discord/README.md",
+				"integrations/discord/client.ts",
+				"integrations/discord/correlation.ts",
+				"src/architecture.ts",
+				"src/mcp-tools.ts",
+				"src/public-read.ts",
+				"src/task-state.ts"
+			]
+		}
+	]
 }

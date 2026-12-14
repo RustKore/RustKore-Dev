@@ -272,11 +272,13 @@ async function start() {
 	if (botConversationEnabled) {
 		const botServerId = process.env.BOT_GATEWAY_SERVER_ID;
 		const botId = process.env.DISCORD_APPLICATION_ID;
-		const botChannelIds = (process.env.BOT_GATEWAY_CHANNEL_IDS ?? '').split(',').map((value) => value.trim()).filter((value) => /^\d{17,20}$/.test(value));
+		const botChannelIds = (process.env.BOT_GATEWAY_CHANNEL_IDS ?? '').split(',').map((value) => value.trim()).filter(Boolean);
 		const botWorkerUrl = process.env.BOT_GATEWAY_WORKER_URL;
 		const botSecret = process.env.BOT_GATEWAY_HMAC_SECRET;
-		if (!botServerId || !botId || !botChannelIds.length || !botWorkerUrl || !botSecret) throw new Error('Bot Gateway is enabled but its explicit guild, channel allowlist, Worker URL, or HMAC secret is missing');
-		const botWorker = new BotGatewayWorkerClient({ baseUrl: botWorkerUrl, secret: botSecret });
+		if (!snowflake.test(botServerId ?? '') || !snowflake.test(botId ?? '') || !botChannelIds.length || botChannelIds.length > 50 || botChannelIds.some((id) => !snowflake.test(id)) || new Set(botChannelIds).size !== botChannelIds.length || !botWorkerUrl || !botSecret)
+			throw new Error('Bot Gateway is enabled but its explicit guild, channel allowlist, Worker URL, or HMAC secret is invalid or missing');
+		const botWorkerTimeoutMs = numberEnv(process.env.BOT_GATEWAY_WORKER_TIMEOUT_MS, 90_000, 30_000, 120_000);
+		const botWorker = new BotGatewayWorkerClient({ baseUrl: botWorkerUrl, secret: botSecret, timeoutMs: botWorkerTimeoutMs });
 		botHandler = new BotConversationHandler({
 			guildId: botServerId,
 			channelIds: new Set(botChannelIds),
@@ -284,6 +286,7 @@ async function start() {
 			answer: (event) => botWorker.answer(event),
 			sendMessage: (channelId, body) => rest.post(`/channels/${channelId}/messages`, { body }),
 			addReaction: (channelId, messageId, emoji) => rest.put(`/channels/${channelId}/messages/${messageId}/reactions/${encodeURIComponent(emoji)}/@me`),
+			removeReaction: (channelId, messageId, emoji) => rest.delete(`/channels/${channelId}/messages/${messageId}/reactions/${encodeURIComponent(emoji)}/@me`),
 		});
 	}
 	let startingWithResume = false;

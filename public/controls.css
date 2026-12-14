@@ -127,4 +127,4 @@ details:not(.account-menu)[open] > summary::before {
   .has-nav-toggle .site-header nav.is-open a { min-height: 44px; }
 }
 
-#account-label{min-width:0;overflow-wrap:anywhere;white-space:normal}
+#account-label{min-width:0;overflow:hidden;overflow-wrap:normal;text-overflow:ellipsis;white-space:nowrap}

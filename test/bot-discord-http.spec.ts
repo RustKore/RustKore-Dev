@@ -5,6 +5,8 @@ import { awaitWithinDeadline, handleDiscordInteraction, parseBotAllowedChannelId
 import worker from '../src/index';
 import { retrieveKnowledge, retrieveKnowledgeWithArchitecture } from '../src/bot/knowledge';
 import { composeSelectedEvidence } from '../src/bot/hybrid';
+import { collectInitialGroundedSources } from '../src/bot/grounded-generation';
+import { deriveLedgerKey } from '../src/bot/contracts';
 
 const db = (env as { rustkore_db: D1Database }).rustkore_db;
 function migrationQueries(source: string) {
@@ -112,6 +114,43 @@ const runtime = (overrides: Record<string, unknown> = {}) => ({
 afterEach(() => vi.useRealTimers());
 
 describe('BOT-M3 signed Discord HTTP interactions', () => {
+	it.each([
+		{
+			question: 'O que é o RustKore e por que estamos desenvolvendo?',
+			required: ['foundation:rustkore', 'foundation:rustkore_dev'],
+			facts: ['Rust reimplementation of [OpenKore]', 'platform coordinates contributions; it is not the software itself'],
+		},
+		{
+			question: 'Como deverá funcionar a movimentação de um personagem?',
+			required: ['c4:navigation', 'navigation.movement'],
+			facts: ['current position remains the last server-confirmed location', 'send confirmation and movement start do not prove arrival'],
+		},
+		{
+			question: 'O heartbeat consegue recuperar uma reserva expirada?',
+			required: ['mcp-heartbeat-lifecycle', 'mcp-heartbeat'],
+			facts: ['lease_until>unixepoch()', 'Lease is missing, expired', 'never bypass expiry'],
+		},
+		{
+			question: 'Qual a diferença entre RustKore e RustKore-DEV?',
+			required: ['foundation:rustkore', 'foundation:rustkore_dev'],
+			facts: ['Rust software', 'collaboration platform'],
+		},
+		{
+			question: 'Como funciona a integração do RustKore-DEV com Discord?',
+			required: ['Task event delivery', 'Message correlation contract'],
+			facts: ['outbox', 'Discord', 'M1 institutional publisher'],
+		},
+	])('prevalidates full public evidence for the functional proof: $question', async ({ question, required, facts }) => {
+		const prepared = await collectInitialGroundedSources(db, question, 'pt-BR');
+		const corpus = prepared.sources.map((item) => `${item.id}\n${item.text}`).join('\n\n');
+		for (const marker of required) expect(corpus.toLowerCase()).toContain(marker.toLowerCase());
+		for (const phrase of facts) expect(corpus.toLowerCase()).toContain(phrase.toLowerCase());
+		for (const item of prepared.sources) {
+			expect(item.provenance.revision).toMatch(/^(?:[a-f0-9]{40}|element-revision-\d+)$/);
+			expect(item.provenance.url).toMatch(/^https:\/\//);
+		}
+	});
+
 	it('keeps deterministic and source-only HTTP answers available with AI and Gateway off', async () => {
 		const neverRun = {
 			run: async () => {
@@ -212,7 +251,10 @@ describe('BOT-M3 signed Discord HTTP interactions', () => {
 		).toBe(1);
 	});
 
-	it('defers only a knowledge-backed AI answer, then edits the original response once', async () => {
+	it.each([
+		{ patchStatus: 204, expectedStatus: 'completed' },
+		{ patchStatus: 500, expectedStatus: 'failed' },
+	])('finalizes the HTTP receipt after Discord delivery (PATCH $patchStatus)', async ({ patchStatus, expectedStatus }) => {
 		const selectedId = '1578496950393639003';
 		const body = payload({
 			token: 'synthetic-interaction-token',
@@ -236,31 +278,30 @@ describe('BOT-M3 signed Discord HTTP interactions', () => {
 		let providerCalls = 0;
 		let edited: any;
 		const providerBinding = {
-			async run(_model: string, input: any) {
+			async run(model: string, input: any) {
 				providerCalls++;
-				const supplied = JSON.parse(input.input[1].content);
+				expect(model).toBe('@cf/zai-org/glm-4.7-flash');
+				expect(input).toMatchObject({ chat_template_kwargs: { enable_thinking: false }, stream: false });
+				const supplied = JSON.parse(input.messages[1].content);
+				const architectureIndex = supplied.public_sources.findIndex((item: any) => item.provenance.url.includes('/api/architecture/model'));
+				expect(architectureIndex).toBeGreaterThanOrEqual(0);
 				return {
-					status: 'completed',
-					output: [
+					choices: [
 						{
-							type: 'message',
-							role: 'assistant',
-							status: 'completed',
-							content: [
-								{
-									type: 'output_text',
-									text: JSON.stringify({ status: 'select', indices: [supplied.candidates[0].index] }),
-								},
-							],
+							message: {
+								role: 'assistant',
+								content: `Public evidence describes the planned navigation responsibilities; it does not prove that pathfinding is implemented. [E${architectureIndex + 1}]`,
+							},
+							finish_reason: 'stop',
 						},
 					],
-					usage: { input_tokens: 180, output_tokens: 22, output_tokens_details: { reasoning_tokens: 6 } },
+					usage: { prompt_tokens: 180, completion_tokens: 42 },
 				};
 			},
 		};
 		const fetchMock = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
 			if (init?.method === 'PATCH') edited = JSON.parse(String(init.body));
-			return new Response(null, { status: 204 });
+			return new Response(null, { status: patchStatus });
 		});
 		vi.stubGlobal('fetch', fetchMock);
 		const background: Promise<unknown>[] = [];
@@ -275,14 +316,21 @@ describe('BOT-M3 signed Discord HTTP interactions', () => {
 		);
 		const deferredBody = await reply.json();
 		expect(deferredBody).toMatchObject({ type: 5, data: { allowed_mentions: { parse: [] } } });
-		expect(providerCalls).toBe(1);
 		await Promise.all(background);
 		expect(providerCalls).toBe(1);
-		expect(edited.content).toContain('Public evidence');
-		expect(edited.content).not.toContain('Navigation is planned; the snapshot does not establish implementation.');
-		expect(edited.content).toContain('https://rustkore.dev/api/architecture/model');
-		expect(edited.allowed_mentions).toEqual({ parse: [] });
+		if (patchStatus === 204) {
+			expect(edited.content).toContain('Public evidence describes the planned navigation responsibilities');
+			expect(edited.content).toContain('does not prove that pathfinding is implemented');
+			expect(edited.content).toContain('https://rustkore.dev/api/architecture/model');
+			expect(edited.allowed_mentions).toEqual({ parse: [] });
+		}
 		expect(fetchMock).toHaveBeenCalledTimes(1);
+		const requestKey = await deriveLedgerKey(secret, 'request', body.id);
+		const receipt = await db
+			.prepare("SELECT status FROM bot_request_ledger WHERE record_kind='request' AND attempt_no=0 AND request_key=?")
+			.bind(requestKey)
+			.first<{ status: string }>();
+		expect(receipt?.status).toBe(expectedStatus);
 	});
 
 	it('does not retrieve or infer for the authenticated-only architecture-question index', async () => {

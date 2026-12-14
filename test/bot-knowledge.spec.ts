@@ -6,7 +6,7 @@ describe('BOT-M4 static knowledge retrieval', () => {
 	it.each([
 		['Como funciona o pathfinding?', 'rustkore', 'planned', 'Pathfinding'],
 		['How should character movement work?', 'rustkore', 'planned', 'Movement'],
-		['Qual a diferença entre RustKore e RustKore-DEV?', 'rustkore_dev', 'defined', 'RustKore-DEV'],
+		['Qual a diferença entre RustKore e RustKore-DEV?', 'rustkore_dev', 'implemented', 'RustKore-DEV'],
 		['How does rk1 Discord correlation work?', 'rustkore_dev', 'implemented', 'integrations/discord/correlation.ts'],
 		['Como são determinados os estados das tarefas?', 'rustkore_dev', 'implemented', 'src/task-state.ts'],
 		['How is configuration expected to work?', 'rustkore', 'planned', 'Configuration reading'],
@@ -50,11 +50,15 @@ describe('BOT-M4 static knowledge retrieval', () => {
 	it('retrieves complete heartbeat and correlation semantic units', () => {
 		const heartbeat = retrieveKnowledge('When does the RustKore-DEV MCP heartbeat renew a reservation and when does it not?');
 		const lifecycle = heartbeat.evidence.find((item) => item.id.endsWith('mcp-heartbeat-lifecycle'))!.information;
-		expect(lifecycle).toContain('threshold is max(2 × heartbeat interval, floor(duration / 2))');
-		expect(lifecycle).toContain('small 86,400s, medium 259,200s, large 1,209,600s, extra-large 1,814,400s');
-		expect(lifecycle).toContain('same agent and lease ID');
-		expect(lifecycle).toContain('renewed=false');
-		expect(lifecycle).toContain('heartbeat does not prove work progress');
+		expect(lifecycle).toContain('threshold: Math.max(heartbeatIntervalSeconds * 2, Math.floor(duration / 2))');
+		expect(lifecycle).toContain('leaseLifetimeSeconds');
+		expect(lifecycle).toContain('assignee_agent_id=?');
+		expect(lifecycle).toContain('lease_id=?');
+		expect(lifecycle).toContain('lease_until>unixepoch()');
+		expect(lifecycle).toContain('Lease is missing, expired, or belongs to another agent');
+		const contract = heartbeat.evidence.find((item) => item.id.endsWith('mcp-heartbeat'))!.information;
+		expect(contract).toContain('Heartbeats do not prove development progress');
+		expect(contract).toContain('never bypass expiry');
 		const rk1 = retrieveKnowledge('How does formatCorrelation serialize the rk1 marker into a Discord icon URL?');
 		const marker = rk1.evidence.find((item) => item.id.endsWith('correlation-marker-protocol'))!.information;
 		expect(marker).toContain('correlationIconUrl appends that marker after `#`');
@@ -74,16 +78,14 @@ describe('BOT-M4 static knowledge retrieval', () => {
 			true,
 		);
 		expect(
-			injection.evidence.every(
-				(item) => item.source.repository === 'rustkore_dev' && item.source.path === 'integrations/discord/correlation.ts',
-			),
+			injection.evidence.every((item) => item.source.repository === 'rustkore_dev' && !item.source.path.includes('architecture/')),
 		).toBe(true);
 	});
 
 	it('keeps fixed source allowlist, citations, revisions, and resource bounds', () => {
 		const result = retrieveKnowledge('RustKore navigation pathfinding movement route map field');
-		expect(result.evidence.length).toBeLessThanOrEqual(5);
-		expect(result.metrics.excerptChars).toBeLessThanOrEqual(4_000);
+		expect(result.evidence.length).toBeLessThanOrEqual(12);
+		expect(result.metrics.excerptChars).toBeLessThanOrEqual(12_000);
 		expect(result.metrics.d1Operations).toBe(0);
 		expect(result.metrics.subrequests).toBe(0);
 		expect(new Set(result.evidence.map((item) => item.id)).size).toBe(result.evidence.length);

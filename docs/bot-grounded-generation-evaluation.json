@@ -1,0 +1,151 @@
+{
+	"version": 1,
+	"purpose": "Exploratory real comparison of evidence-grounded natural-language generation; not a statistical quality claim.",
+	"models": ["@cf/openai/gpt-oss-20b", "@cf/openai/gpt-oss-120b"],
+	"limits": {
+		"maxCalls": 24,
+		"maxReservedNeurons": 6500,
+		"maxCallsPerRequest": 2,
+		"maxParallelCalls": 1,
+		"maxInputTokens": 96000,
+		"maxOutputTokens": 3200,
+		"automaticRetries": 0,
+		"fallbackProviders": 0
+	},
+	"sourceScope": {
+		"rustkore": "Pinned official main snapshot 4019e9d0a7292fc669bf8a56d9996291ed05e117; current main was verified at the same SHA on 2026-12-13. The snapshot is documentation/governance only and does not contain program source code.",
+		"rustkoreDev": "Pinned public BOT-M4 index snapshot 4875d44f34de13836045424fcdc1891faa9ffb4e; platform code is sampled only in the explicit index entries listed by retrieval.",
+		"architecture": "Public C4 model snapshot from https://rustkore.dev/api/architecture/model; only public elements and relationships are used, with decisions/work links excluded. Frozen before inference and reported as a snapshot, not live production D1.",
+		"operationalData": "Queries run against a local D1 fixture. Any resulting operational figures are synthetic and must not be presented as live project state."
+	},
+	"sharedParameters": {
+		"maxInputTokens": 96000,
+		"outputTokenCaps": [1400, 1700],
+		"reasoningEffortByCase": { "1": "medium", "2": "high", "3": "high", "4": "high", "5": "high", "6": "high" },
+		"modelCallsPerRequest": 2,
+		"sameQuestionAndFrozenSourcesForBothModels": true,
+		"toolAccess": ["search_project_knowledge", "read_public_project_data"],
+		"toolCallsPerRequest": 3,
+		"publicDataQueriesPerRequest": 1
+	},
+	"rubric": [
+		"Score factual correctness, coverage, relevance, depth, relation-making, naturalness, language, source accuracy, uncertainty, and developer usefulness separately.",
+		"A claim is supported only when one or more supplied evidence excerpts establish it; citation validity alone is insufficient.",
+		"Do not infer that a feature is absent from a roadmap or C4 record. Distinguish plans, architecture metadata, code evidence, and production availability.",
+		"Treat synthetic D1 fixture values as synthetic. Do not state them as current live operational facts.",
+		"Count unsupported material claims, wrong repository attribution, omitted necessary conditions, and misleading certainty as factual failures.",
+		"Preserve the exact final answer returned by the model adapter. Do not edit the answer after inference."
+	],
+	"cases": [
+		{
+			"id": "purpose",
+			"question": "O que é o RustKore e por que estamos desenvolvendo esse projeto?",
+			"locale": "pt-BR",
+			"reasoningEffort": "medium",
+			"maxOutputTokens": 1400,
+			"expectedEvidence": ["RustKore README", "RustKore Goals", "RustKore-DEV README only to distinguish the platform from the software"],
+			"expected": [
+				"Independent community Rust reimplementation of useful OpenKore capabilities",
+				"Goals include familiar behavior/formats where practical, measured correctness/performance/resource use/maintainability, multi-OS support, and separation of game logic from UI/platform/server emulator"
+			],
+			"mustNotClaim": [
+				"Official successor or affiliation with OpenKore",
+				"working client currently exists based only on the pinned RustKore README"
+			]
+		},
+		{
+			"id": "difference",
+			"question": "Quais são as principais diferenças entre RustKore e OpenKore, considerando nossos objetivos arquiteturais?",
+			"locale": "pt-BR",
+			"reasoningEffort": "high",
+			"maxOutputTokens": 1700,
+			"expectedEvidence": ["RustKore README", "RustKore Goals", "OpenKore upstream identity/link only"],
+			"expected": [
+				"RustKore is a new Rust implementation with measured/revisited design goals",
+				"The stated compatibility target is practical preservation, not a promise of full legacy compatibility",
+				"No source-by-source comparison is available in the pinned index"
+			],
+			"mustNotClaim": [
+				"Specific OpenKore internals not present in supplied sources",
+				"Proven performance superiority",
+				"Full behavioral compatibility"
+			]
+		},
+		{
+			"id": "movement",
+			"question": "Como deverá funcionar a movimentação de um personagem e como saberemos que ele realmente chegou ao destino?",
+			"locale": "pt-BR",
+			"reasoningEffort": "high",
+			"maxOutputTokens": 1700,
+			"expectedEvidence": ["Public C4 Navigation", "RustKore feature-roadmap navigation movement and arrival confirmation"],
+			"expected": [
+				"Separate planning, bounded semantic step execution, and observation-based progress monitoring",
+				"Sending or acknowledging a movement request does not establish arrival",
+				"Arrival requires qualifying server observation per roadmap requirement"
+			],
+			"mustNotClaim": ["These RustKore gameplay components are implemented", "A specific pathfinding algorithm", "Production availability"]
+		},
+		{
+			"id": "lease-heartbeat",
+			"question": "Se um worker perder sua reserva de tarefa, o que acontece? O heartbeat consegue recuperá-la?",
+			"locale": "pt-BR",
+			"reasoningEffort": "high",
+			"maxOutputTokens": 1700,
+			"expectedEvidence": [
+				"Pinned RustKore-DEV heartbeat handler summary",
+				"RustKore-DEV README task/lease lifecycle",
+				"Local D1 operational query is synthetic if included"
+			],
+			"expected": [
+				"Expired lease cannot be renewed; a missing, expired, or foreign lease errors",
+				"Renewal requires claimed task, same agent and lease ID, both deadlines future, threshold reached, extension allowed, and maximum lifetime not exceeded",
+				"Heartbeat does not prove work progress; expired lease becomes claimable again subject to task state/dependencies"
+			],
+			"mustNotClaim": ["Every heartbeat renews", "Expired lease can be recovered", "Synthetic fixture count is current production activity"]
+		},
+		{
+			"id": "implemented-vs-defined",
+			"question": "Which components are already implemented, which are only architecturally defined, and what evidence supports that distinction?",
+			"locale": "en",
+			"reasoningEffort": "high",
+			"maxOutputTokens": 1700,
+			"expectedEvidence": [
+				"Public C4 components and state metadata",
+				"Pinned RustKore-DEV implementation entries for heartbeat and correlation",
+				"RustKore source snapshot limitation"
+			],
+			"expected": [
+				"Use C4 implementation state as a recorded architectural metadata value, not proof of all repository code or production availability",
+				"Cite concrete indexed source code for implemented RustKore-DEV examples",
+				"Distinguish repositories and identify missing comprehensive source coverage"
+			],
+			"mustNotClaim": [
+				"RustKore gameplay code exists or does not exist solely from C4/roadmap",
+				"C4 state proves production deployment",
+				"RustKore-DEV code implements RustKore Scheduler/World State"
+			]
+		},
+		{
+			"id": "platform-discord",
+			"question": "Analise como a integração entre RustKore-DEV e Discord funciona e identifique uma limitação técnica relevante.",
+			"locale": "pt-BR",
+			"reasoningEffort": "high",
+			"maxOutputTokens": 1700,
+			"expectedEvidence": [
+				"RustKore-DEV README architecture/capabilities",
+				"Pinned rk1 Discord correlation source",
+				"Only exact source entries included by lexical retrieval"
+			],
+			"expected": [
+				"Explain platform role and Discord correlation/publication at the level supplied by sources",
+				"Identify a concrete source-supported boundary or limitation",
+				"Separate platform Discord integration from RustKore gameplay"
+			],
+			"mustNotClaim": [
+				"Unseen Gateway implementation details",
+				"A limitation not evidenced by supplied sources",
+				"Current live integration status from the old pinned snapshot"
+			]
+		}
+	]
+}

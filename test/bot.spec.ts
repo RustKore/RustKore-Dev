@@ -392,6 +392,43 @@ describe('BOT-M1 request and policy contracts', () => {
 				},
 			}).infer(envelope),
 		).rejects.toMatchObject({ diagnostic: { validationReason: 'invalid_provider_response', outputItemTypes: ['other'] } });
+		await expect(
+			new WorkersAiProvider({
+				async run() {
+					return {
+						status: 'completed',
+						output: [
+							{ type: 'reasoning', summary: [] },
+							{
+								type: 'message',
+								role: 'assistant',
+								status: 'completed',
+								content: [
+									{
+										type: 'output_text',
+										text: JSON.stringify({
+											kind: 'answer',
+											status: 'answer',
+											answer: 'Contato dev@example.com e token Bearer abc.def.ghi',
+											citations: ['source-1'],
+										}),
+									},
+								],
+							},
+						],
+						usage: { input_tokens: 120, output_tokens: 20, output_tokens_details: { reasoning_tokens: 7 } },
+					};
+				},
+			}).infer(envelope),
+		).rejects.toMatchObject({
+			diagnostic: {
+				validationReason: 'unexpected_fields',
+				responseStatus: 'completed',
+				finalText: 'Contato [email redacted] e token Bearer [redacted]',
+				outputItemTypes: ['reasoning', 'message'],
+				usage: { inputTokens: 120, outputTokens: 20, reasoningTokens: 7 },
+			},
+		});
 		let selectedModel = '';
 		const selectedEnvelope = { ...envelope, model: '@cf/openai/gpt-oss-120b' as const };
 		await new WorkersAiProvider({
@@ -412,6 +449,97 @@ describe('BOT-M1 request and policy contracts', () => {
 			},
 		}).infer(selectedEnvelope);
 		expect(selectedModel).toBe('@cf/openai/gpt-oss-120b');
+	});
+
+	it('uses each model native text-generation token parameter and preserves final prose', async () => {
+		for (const model of ['@cf/openai/gpt-oss-120b', '@cf/zai-org/glm-4.7-flash'] as const) {
+			let received: Record<string, unknown> | null = null;
+			const finalText = 'Resposta final original, com pontuação e espaços.  ';
+			const provider = new WorkersAiProvider({
+				async run(_model, input) {
+					received = input as Record<string, unknown>;
+					return model === '@cf/zai-org/glm-4.7-flash'
+						? {
+								choices: [{ message: { role: 'assistant', content: finalText }, finish_reason: 'stop' }],
+								usage: { prompt_tokens: 42, completion_tokens: 9 },
+							}
+						: {
+								status: 'completed',
+								output: [
+									{ type: 'reasoning', id: 'not-response-text' },
+									{ type: 'message', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: finalText }] },
+								],
+								usage: { input_tokens: 42, output_tokens: 9, output_tokens_details: { reasoning_tokens: 4 } },
+							};
+				},
+			});
+			const result = await provider.completeText({
+				model,
+				messages: [{ role: 'user', content: 'Question and identical evidence.' }],
+				max_output_tokens: 1_200,
+				reasoning_effort: 'medium',
+			});
+			expect(result.text).toBe(finalText);
+			expect(received).toMatchObject({ messages: [{ role: 'user' }], stream: false });
+			if (model === '@cf/zai-org/glm-4.7-flash') {
+				expect(received).toHaveProperty('max_completion_tokens', 1_200);
+				expect(received).toMatchObject({ chat_template_kwargs: { enable_thinking: false } });
+				expect(received).not.toHaveProperty('max_tokens');
+				expect(received).not.toHaveProperty('reasoning_effort');
+			} else {
+				expect(received).toHaveProperty('max_tokens', 1_200);
+				expect(received).toHaveProperty('reasoning_effort', 'medium');
+				expect(received).not.toHaveProperty('max_completion_tokens');
+				expect(result.usage.reasoningTokens).toBe(4);
+			}
+		}
+	});
+
+	it('serializes grounded tools in the native GLM function-tool request format', async () => {
+		let received: Record<string, unknown> | null = null;
+		const tool = {
+			name: 'search_project_knowledge',
+			description: 'Search authorized public project sources.',
+			parameters: {
+				type: 'object',
+				properties: { query: { type: 'string' } },
+				required: ['query'],
+				additionalProperties: false,
+			},
+		};
+		const provider = new WorkersAiProvider({
+			async run(_model, input) {
+				received = input as Record<string, unknown>;
+				return {
+					choices: [
+						{
+							message: {
+								role: 'assistant',
+								content: null,
+								tool_calls: [
+									{ id: 'call-1', type: 'function', function: { name: tool.name, arguments: '{"query":"navigation arrival"}' } },
+								],
+							},
+							finish_reason: 'tool_calls',
+						},
+					],
+					usage: { prompt_tokens: 42, completion_tokens: 9 },
+				};
+			},
+		});
+		const output = await provider.completeText({
+			model: '@cf/zai-org/glm-4.7-flash',
+			messages: [{ role: 'user', content: 'How is arrival confirmed?' }],
+			max_output_tokens: 800,
+			reasoning_effort: 'low',
+			tools: [tool],
+		});
+		expect(received).toMatchObject({
+			tools: [{ type: 'function', function: tool }],
+			tool_choice: 'auto',
+			stream: false,
+		});
+		expect(output.toolCalls).toEqual([{ name: tool.name, arguments: { query: 'navigation arrival' } }]);
 	});
 
 	it('atomically enforces cumulative pilot caps across UTC days and competing reservations', async () => {
