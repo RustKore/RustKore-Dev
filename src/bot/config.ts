@@ -21,10 +21,13 @@ export const BOT_GROUNDED_BUDGET = Object.freeze({
 	maxInputTokens: 96_000,
 	maxOutputTokens: 1_700,
 	maxModelCallsPerRequest: 2,
-	maxToolCallsPerRequest: 3,
+	// Bounded complementary lookups within the existing two-inference ceiling.
+	maxToolCallsPerRequest: 6,
 	maxPublicDataQueriesPerRequest: 1,
 	reasoningEffort: 'low' as const,
 	maxReplyChars: 1_900,
+	// The conversational Gateway splits longer answers into Discord-safe messages.
+	maxGatewayReplyChars: 8_000,
 });
 
 export const BOT_MODEL_RATES = Object.freeze({

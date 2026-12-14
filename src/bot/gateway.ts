@@ -232,21 +232,22 @@ export async function handleGatewayBotMessage(
 ): Promise<Response | null> {
 	const url = new URL(request.url);
 	if (url.pathname !== BOT_GATEWAY_MESSAGE_PATH) return null;
-	if (request.method !== 'POST') return json({ status: 'rejected' }, 405);
+	if (request.method !== 'POST') return json({ status: 'rejected', stage: 'request_validation', code: 'method_not_allowed' }, 405);
 	if ((request.headers.get('content-type') ?? '').split(';', 1)[0].trim().toLowerCase() !== 'application/json')
-		return json({ status: 'rejected' }, 415);
+		return json({ status: 'rejected', stage: 'request_validation', code: 'unsupported_content_type' }, 415);
 	const raw = await readBody(request);
-	if (raw === null) return json({ status: 'rejected' }, 413);
+	if (raw === null) return json({ status: 'rejected', stage: 'request_validation', code: 'request_too_large' }, 413);
 	if (!env.BOT_GATEWAY_HMAC_SECRET || new TextEncoder().encode(env.BOT_GATEWAY_HMAC_SECRET).length < 32)
-		return json({ status: 'unavailable' }, 503);
-	if (!(await authenticated(request, raw, env.BOT_GATEWAY_HMAC_SECRET))) return json({ status: 'rejected' }, 401);
+		return json({ status: 'unavailable', stage: 'authentication', code: 'gateway_auth_unavailable' }, 503);
+	if (!(await authenticated(request, raw, env.BOT_GATEWAY_HMAC_SECRET)))
+		return json({ status: 'rejected', stage: 'authentication', code: 'hmac_rejected' }, 401);
 	let event: GatewayMessage | null;
 	try {
 		event = parseMessage(JSON.parse(raw));
 	} catch {
 		event = null;
 	}
-	if (!event) return json({ status: 'rejected' }, 400);
+	if (!event) return json({ status: 'rejected', stage: 'request_validation', code: 'invalid_gateway_message' }, 400);
 	if (!readBotKillSwitches(env).bot || !readBotKillSwitches(env).gateway) return json({ status: 'ignored' });
 	if (!authorizedChannel(env, event) || !env.BOT_LEDGER_HMAC_SECRET) return json({ status: 'ignored' });
 	const rawQuestion = contextualQuestion(event);
@@ -284,7 +285,7 @@ export async function handleGatewayBotMessage(
 		context,
 		env.BOT_LEDGER_HMAC_SECRET,
 	);
-	if (!normalized.ok) return json({ status: 'rejected' }, 400);
+	if (!normalized.ok) return json({ status: 'rejected', stage: 'request_validation', code: 'invalid_gateway_message' }, 400);
 	const locale = normalized.value.locale ?? 'en';
 	const ledger = new BotBudgetLedger(env.rustkore_db);
 	const admission = await ledger.beginInteractionRequest(
@@ -293,7 +294,11 @@ export async function handleGatewayBotMessage(
 		readBotAdmissionLimits(env),
 	);
 	if (admission === 'duplicate') return json({ status: 'duplicate' });
-	if (admission !== 'created') return json({ status: 'unavailable' }, 503);
+	if (admission !== 'created') {
+		const reason = safeAdmissionReason(admission);
+		return json({ status: 'unavailable', stage: 'admission', code: 'request_not_admitted', reason }, 503);
+	}
+	const admitted = true;
 	try {
 		if (event.contextUnavailable) {
 			await ledger.finishRequest(normalized.value.requestKey, 'completed');
@@ -369,18 +374,64 @@ export async function handleGatewayBotMessage(
 					provider: new WorkersAiProvider(env.AI, GROUNDED_INFERENCE_TIMEOUT_MS),
 					ledger,
 					model: BOT_GROUNDED_BUDGET.modelId,
+					maxReplyChars: BOT_GROUNDED_BUDGET.maxGatewayReplyChars,
 					cumulativeCaps: options.inferenceCaps,
 				},
 				createGroundedToolExecutor(env.rustkore_db as D1Database, locale),
 			);
 			if (result.status === 'rejected') {
-				const contentRejected = ['invalid_model_plan', 'invalid_tool_plan', 'invalid_final_answer'].includes(result.reason);
-				return json({ status: contentRejected ? 'rejected' : 'unavailable' }, contentRejected ? 502 : 503);
+				const contentRejected = [
+					'invalid_model_plan',
+					'invalid_tool_plan',
+					'invalid_final_answer',
+					'citation_not_in_prompt',
+					'answer_without_verified_reference',
+				].includes(result.reason);
+				const inferenceReservationRejected = INFERENCE_RESERVATION_REASONS.has(result.reason);
+				const responseStatus = contentRejected ? 502 : 503;
+				const stage = contentRejected
+					? 'inference_validation'
+					: inferenceReservationRejected
+						? 'inference_reservation'
+						: 'grounded_generation';
+				const code = contentRejected
+					? 'inference_validation_rejected'
+					: inferenceReservationRejected
+						? 'inference_not_reserved'
+						: 'grounded_generation_failed';
+				const reason = safeGroundedFailureReason(result.reason);
+				console.warn('bot_grounded_generation_rejected', {
+					stage,
+					code,
+					reason,
+					httpStatus: responseStatus,
+				});
+				return json(
+					{
+						status: contentRejected ? 'rejected' : 'unavailable',
+						admitted,
+						stage,
+						code,
+						reason,
+					},
+					responseStatus,
+				);
 			}
 			const reaction = result.status === 'clarify' ? '❓' : result.status === 'insufficient' ? '⚠️' : null;
+			console.info('bot_grounded_generation_completed', {
+				stage: 'response_validation',
+				code: 'grounded_answer_accepted',
+				outcome: result.status,
+				modelCalls: result.modelCalls,
+				toolCalls: result.toolCalls,
+				citationCount: result.citations.length,
+				httpStatus: 200,
+			});
 			return json({ status: 'answer', content: result.text, citations: result.citations, reaction });
 		} catch (error) {
+			let providerReason = 'unknown';
 			if (error instanceof WorkersAiProviderError) {
+				providerReason = safeGroundedFailureReason(error.failure.code);
 				const disposition = providerFailureDisposition(error.failure);
 				if (disposition === 'daily_limit') {
 					await ledger.markProviderLimited(normalized.value.requestKey, 1).catch(() => {});
@@ -391,10 +442,90 @@ export async function handleGatewayBotMessage(
 				}
 			}
 			await ledger.finishRequest(normalized.value.requestKey, 'failed').catch(() => {});
-			return json({ status: 'unavailable' }, 503);
+			console.warn('bot_inference_failed', {
+				stage: 'inference',
+				code: 'provider_request_failed',
+				reason: error instanceof WorkersAiProviderError ? safeGroundedFailureReason(error.failure.code) : 'unknown',
+				httpStatus: 503,
+			});
+			return json({ status: 'unavailable', admitted, stage: 'inference', code: 'provider_request_failed', reason: providerReason }, 503);
 		}
 	} catch {
 		await ledger.finishRequest(normalized.value.requestKey, 'failed').catch(() => {});
-		return json({ status: 'unavailable' }, 503);
+		return json({ status: 'unavailable', admitted, stage: 'worker_processing', code: 'conversation_processing_failed' }, 503);
 	}
 }
+
+const GROUNDED_FAILURE_REASONS = new Set([
+	'invalid_model_plan',
+	'invalid_tool_plan',
+	'invalid_final_answer',
+	'context_isolation_failed',
+	'context_reference_missing',
+	'invalid_output_budget',
+	'attempt_limit',
+	'execution_deadline',
+	'context_limit',
+	'read_only_tool_failed',
+	'citation_not_in_prompt',
+	'answer_without_verified_reference',
+	'inference_not_reserved',
+	'active_user',
+	'uncertain_cooldown',
+	'attempt_limit',
+	'budget_exhausted',
+	'provider_limited',
+	'request_not_active',
+	'storage_error',
+	'duplicate',
+	'not_reserved',
+	'daily_limit',
+	'temporary_limit',
+	'provider_rejected',
+	'provider_uncertain',
+	'provider_output_truncated',
+	'usage_unavailable',
+	'usage_outside_contract',
+	'reservation_failed',
+	'model_mismatch',
+	'invalid_provider_response',
+	'invalid_model_answer',
+	'provider_error',
+	'429',
+	'3036',
+	'3040',
+	'3006',
+	'3007',
+	'3008',
+	'5035',
+	'5007',
+]);
+
+function safeGroundedFailureReason(reason: string): string {
+	return GROUNDED_FAILURE_REASONS.has(reason) ? reason : 'unknown';
+}
+
+const ADMISSION_FAILURE_REASONS = new Set([
+	'active_user',
+	'attempt_limit',
+	'budget_exhausted',
+	'actor_limited',
+	'global_limited',
+	'storage_error',
+]);
+
+function safeAdmissionReason(reason: string): string {
+	return ADMISSION_FAILURE_REASONS.has(reason) ? reason : 'unknown';
+}
+
+const INFERENCE_RESERVATION_REASONS = new Set([
+	'active_user',
+	'uncertain_cooldown',
+	'attempt_limit',
+	'budget_exhausted',
+	'provider_limited',
+	'request_not_active',
+	'storage_error',
+	'duplicate',
+	'not_reserved',
+]);

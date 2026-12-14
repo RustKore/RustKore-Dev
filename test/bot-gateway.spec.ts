@@ -1,5 +1,5 @@
 import { applyD1Migrations, env } from 'cloudflare:test';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import worker from '../src/index';
 import { BOT_GATEWAY_MESSAGE_PATH, hasUnresolvedContextReference } from '../src/bot/gateway';
 import { deriveLedgerKey } from '../src/bot/contracts';
@@ -92,6 +92,7 @@ describe('BOT-M6.2 signed Gateway message bridge', () => {
 	});
 	it('routes a technical question through grounded generation even when deterministic data matches', async () => {
 		const body = event();
+		const info = vi.spyOn(console, 'info').mockImplementation(() => {});
 		let providerCalls = 0;
 		const binding = {
 			async run(_model: string, input: any) {
@@ -106,25 +107,137 @@ describe('BOT-M6.2 signed Gateway message bridge', () => {
 				};
 			},
 		};
-		const signed = await signedRequest(body);
-		const exactReplay = signed.clone();
+		try {
+			const signed = await signedRequest(body);
+			const exactReplay = signed.clone();
+			const first = await worker.fetch(
+				signed,
+				runtime({ BOT_AI_ENABLED: 'true', AI: binding }) as never,
+				{ waitUntil() {} } as ExecutionContext,
+			);
+			expect(first.status).toBe(200);
+			const result = await first.json<any>();
+			expect(result.status).toBe('answer');
+			expect(result.content).toContain('RustKore is a Rust reimplementation');
+			expect(providerCalls).toBe(1);
+			expect(info).toHaveBeenCalledWith('bot_grounded_generation_completed', {
+				stage: 'response_validation',
+				code: 'grounded_answer_accepted',
+				outcome: 'answer',
+				modelCalls: 1,
+				toolCalls: 0,
+				citationCount: 1,
+				httpStatus: 200,
+			});
+			expect(JSON.stringify(info.mock.calls).includes(result.content)).toBe(false);
+			const duplicate = await worker.fetch(
+				exactReplay,
+				runtime({ BOT_AI_ENABLED: 'true', AI: binding }) as never,
+				{ waitUntil() {} } as ExecutionContext,
+			);
+			expect(await duplicate.json()).toMatchObject({ status: 'duplicate' });
+			expect(providerCalls).toBe(1);
+		} finally {
+			info.mockRestore();
+		}
+	});
+
+	it('returns a safe admitted validation reason after inference when the model answer fails validation', async () => {
+		const body = event({ content: 'How is the reservation state represented?' });
+		const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		let providerCalls = 0;
+		const binding = {
+			async run() {
+				providerCalls++;
+				return {
+					choices: [
+						{
+							message: {
+								role: 'assistant',
+								content: JSON.stringify({ kind: 'answer', status: 'answer', answer: 'Unsupported factual claim.', citations: [] }),
+							},
+							finish_reason: 'stop',
+						},
+					],
+					usage: { prompt_tokens: 120, completion_tokens: 15 },
+				};
+			},
+		};
+		try {
+			const response = await worker.fetch(
+				await signedRequest(body),
+				runtime({ BOT_AI_ENABLED: 'true', AI: binding }) as never,
+				{ waitUntil() {} } as ExecutionContext,
+			);
+			expect(response.status).toBe(502);
+			expect(await response.json()).toMatchObject({
+				status: 'rejected',
+				admitted: true,
+				stage: 'inference_validation',
+				code: 'inference_validation_rejected',
+				reason: 'invalid_model_plan',
+			});
+			expect(providerCalls).toBe(1);
+			expect(warning).toHaveBeenCalledTimes(1);
+			expect(warning).toHaveBeenCalledWith('bot_grounded_generation_rejected', {
+				stage: 'inference_validation',
+				code: 'inference_validation_rejected',
+				reason: 'invalid_model_plan',
+				httpStatus: 502,
+			});
+			expect(JSON.stringify(warning.mock.calls).includes(body.content)).toBe(false);
+		} finally {
+			warning.mockRestore();
+		}
+	});
+
+	it('reports the uncertain-execution safety window without starting or retrying another inference', async () => {
+		const firstBody = event({ content: 'What does the request ledger track?' });
+		let firstCalls = 0;
+		const failedProvider = {
+			async run() {
+				firstCalls++;
+				throw new Error('synthetic provider timeout');
+			},
+		};
 		const first = await worker.fetch(
-			signed,
-			runtime({ BOT_AI_ENABLED: 'true', AI: binding }) as never,
+			await signedRequest(firstBody),
+			runtime({ BOT_AI_ENABLED: 'true', AI: failedProvider }) as never,
 			{ waitUntil() {} } as ExecutionContext,
 		);
-		expect(first.status).toBe(200);
-		const result = await first.json<any>();
-		expect(result.status).toBe('answer');
-		expect(result.content).toContain('RustKore is a Rust reimplementation');
-		expect(providerCalls).toBe(1);
-		const duplicate = await worker.fetch(
-			exactReplay,
-			runtime({ BOT_AI_ENABLED: 'true', AI: binding }) as never,
+		expect(first.status).toBe(503);
+		expect(firstCalls).toBe(1);
+
+		const secondBody = event({ authorId: firstBody.authorId, content: 'What does the request ledger store?' });
+		let secondCalls = 0;
+		const second = await worker.fetch(
+			await signedRequest(secondBody),
+			runtime({
+				BOT_AI_ENABLED: 'true',
+				AI: {
+					run: async () => {
+						secondCalls++;
+						throw new Error('must not infer while an earlier attempt is uncertain');
+					},
+				},
+			}) as never,
 			{ waitUntil() {} } as ExecutionContext,
 		);
-		expect(await duplicate.json()).toMatchObject({ status: 'duplicate' });
-		expect(providerCalls).toBe(1);
+		expect(second.status).toBe(503);
+		expect(await second.json()).toMatchObject({
+			status: 'unavailable',
+			admitted: true,
+			stage: 'inference_reservation',
+			code: 'inference_not_reserved',
+			reason: 'uncertain_cooldown',
+		});
+		expect(secondCalls).toBe(0);
+		const requestKey = await deriveLedgerKey(ledgerSecret, 'request', secondBody.messageId);
+		const entries = await db
+			.prepare('SELECT record_kind,status FROM bot_request_ledger WHERE request_key=? ORDER BY attempt_no')
+			.bind(requestKey)
+			.all<any>();
+		expect(entries.results).toEqual([{ record_kind: 'request', status: 'failed' }]);
 	});
 
 	it('admits one D1 receipt when the same signed Discord event reaches concurrent Worker isolates', async () => {
@@ -254,7 +367,11 @@ describe('BOT-M6.2 signed Gateway message bridge', () => {
 			await signedRequest(body),
 			runtime({
 				BOT_AI_ENABLED: 'false',
-				AI: { run: async () => { throw new Error('AI must remain disabled'); } },
+				AI: {
+					run: async () => {
+						throw new Error('AI must remain disabled');
+					},
+				},
 			}) as never,
 			{ waitUntil() {} } as ExecutionContext,
 		);
@@ -292,7 +409,7 @@ describe('BOT-M6.2 signed Gateway message bridge', () => {
 			);
 			expect(await staleResponse.json()).toMatchObject({
 				status: 'answer',
-			content: `${stale.text}\n\n[${stale.citations[0].label}](${stale.citations[0].url})`,
+				content: `${stale.text}\n\n[${stale.citations[0].label}](${stale.citations[0].url})`,
 				citations: stale.citations,
 				reaction: null,
 			});

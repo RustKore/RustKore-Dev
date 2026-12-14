@@ -3,6 +3,7 @@ import { beforeAll, describe, expect, it, vi } from 'vitest';
 import botLedgerMigration from '../migrations/0041_bot_request_ledger.sql?raw';
 import botActorIndexMigration from '../migrations/0042_bot_request_actor_day_index.sql?raw';
 import botCompletedUsageMigration from '../migrations/0043_bot_ledger_completed_usage_unknown.sql?raw';
+import botUncertainConcurrencyMigration from '../migrations/0044_bot_uncertain_concurrency_cooldown.sql?raw';
 import { BotBudgetLedger } from '../src/bot/budget';
 import { BOT_ADMISSION, BOT_BUDGET, maximumInferenceNeurons, readBotAdmissionLimits, readBotKillSwitches } from '../src/bot/config';
 import { normalizeRequest } from '../src/bot/contracts';
@@ -42,6 +43,7 @@ beforeAll(async () => {
 		{ name: '0041_bot_request_ledger.sql', queries: migrationQueries(botLedgerMigration) },
 		{ name: '0042_bot_request_actor_day_index.sql', queries: migrationQueries(botActorIndexMigration) },
 		{ name: '0043_bot_ledger_completed_usage_unknown.sql', queries: migrationQueries(botCompletedUsageMigration) },
+		{ name: '0044_bot_uncertain_concurrency_cooldown.sql', queries: migrationQueries(botUncertainConcurrencyMigration) },
 	]);
 });
 
@@ -66,7 +68,43 @@ async function normalized(text = 'Como funciona o RustKore?') {
 }
 
 describe('BOT-M1 request and policy contracts', () => {
-	it('reapplies migration 0043 to prior ledger rows without deleting uncertain budget receipts', async () => {
+	it('keeps uncertain reservations financially intact while applying progressive concurrency cooldowns', async () => {
+		let clock = new Date('2026-12-20T12:00:00Z');
+		const ledger = new BotBudgetLedger(db, () => new Date(clock));
+		const actor = key(881_001);
+		const first = nextRequest();
+		const second = nextRequest();
+		const third = nextRequest();
+		for (const request of [first, second, third]) expect(await ledger.beginInteractionRequest(request, actor)).toBe('created');
+
+		expect(await ledger.reserveInference(first, actor, 1)).toMatchObject({ status: 'reserved' });
+		expect(await ledger.markUncertain(first, 1, 'provider_uncertain')).toBe(true);
+		const firstReceipt = await db
+			.prepare(
+				"SELECT status,error_code,estimated_neurons,updated_at FROM bot_request_ledger WHERE request_key=? AND record_kind='inference'",
+			)
+			.bind(first)
+			.first<{ status: string; error_code: string; estimated_neurons: number; updated_at: number }>();
+		expect(await ledger.reserveInference(second, actor, 1)).toEqual({ status: 'uncertain_cooldown' });
+
+		clock = new Date(clock.getTime() + 301_000);
+		expect(await ledger.reserveInference(second, actor, 1)).toMatchObject({ status: 'reserved' });
+		expect(await ledger.markUncertain(second, 1, 'provider_uncertain')).toBe(true);
+		expect(await ledger.reserveInference(third, actor, 1)).toEqual({ status: 'uncertain_cooldown' });
+
+		clock = new Date(clock.getTime() + 601_000);
+		expect(await ledger.reserveInference(third, actor, 1)).toMatchObject({ status: 'reserved' });
+		const after = await db
+			.prepare(
+				"SELECT status,error_code,estimated_neurons,updated_at FROM bot_request_ledger WHERE request_key=? AND record_kind='inference'",
+			)
+			.bind(first)
+			.first<{ status: string; error_code: string; estimated_neurons: number; updated_at: number }>();
+		expect(after).toEqual(firstReceipt);
+		expect(await ledger.snapshot('2026-12-20')).toMatchObject({ reservedNeurons: 3 * (firstReceipt?.estimated_neurons ?? 0) });
+	});
+
+	it('applies migration 0044 without deleting or changing uncertain budget receipts', async () => {
 		const day = '2026-01-01';
 		const rows = [
 			{ key: key(80_001), actor: key(90_001), status: 'reserved', error: null },
@@ -86,11 +124,7 @@ describe('BOT-M1 request and policy contracts', () => {
 					.bind(row.key, day, row.actor, row.status, row.error),
 			),
 		);
-		await db.exec('DROP INDEX bot_request_ledger_active_actor');
-		await db.exec(
-			"CREATE UNIQUE INDEX bot_request_ledger_active_actor ON bot_request_ledger(day_utc,actor_key) WHERE record_kind='inference' AND status IN ('reserved','uncertain')",
-		);
-		await db.batch(migrationQueries(botCompletedUsageMigration).map((query) => db.prepare(query)));
+		await db.batch(migrationQueries(botUncertainConcurrencyMigration).map((query) => db.prepare(query)));
 		const preserved = await db
 			.prepare(
 				'SELECT request_key,status,error_code,estimated_neurons,actual_neurons FROM bot_request_ledger WHERE request_key IN (?,?,?) ORDER BY request_key',
@@ -111,7 +145,9 @@ describe('BOT-M1 request and policy contracts', () => {
 		const index = await db
 			.prepare("SELECT sql FROM sqlite_master WHERE type='index' AND name='bot_request_ledger_active_actor'")
 			.first<{ sql: string }>();
-		expect(index?.sql).toContain("status='reserved' OR (status='uncertain' AND error_code IS NOT 'usage_unavailable')");
+		expect(index?.sql).toContain('ON bot_request_ledger(actor_key)');
+		expect(index?.sql).toContain("status='reserved'");
+		expect(index?.sql).not.toContain("status='uncertain'");
 		await db
 			.prepare('DELETE FROM bot_request_ledger WHERE request_key IN (?,?,?)')
 			.bind(...rows.map((row) => row.key))
@@ -745,21 +781,27 @@ describe('BOT-M1 atomic D1 budget ledger', () => {
 		const ledger = new BotBudgetLedger(db, () => now);
 		const actor = key(920_001),
 			request = nextRequest();
+		const requestKeys = [request, ...Array.from({ length: 20 }, () => nextRequest())];
 		await ledger.beginRequest(request, actor);
 		expect(await ledger.reserveInference(request, key(920_002), 1)).toEqual({ status: 'request_not_active' });
-		for (let i = 0; i < 20; i++) await ledger.beginRequest(nextRequest(), key(930_000 + i));
+		for (let i = 0; i < 20; i++) await ledger.beginRequest(requestKeys[i + 1], key(930_000 + i));
 		now = new Date('2026-12-01T12:00:01Z');
 		const fresh = nextRequest();
+		requestKeys.push(fresh);
 		await ledger.beginRequest(fresh, key(940_000));
 		const oldReceipts = await db
-			.prepare('SELECT COUNT(*) AS count FROM bot_request_ledger WHERE created_at<?')
-			.bind(Math.floor(Date.parse('2026-11-02T00:00:00Z') / 1_000).toString())
+			.prepare(
+				`SELECT COUNT(*) AS count FROM bot_request_ledger WHERE created_at<? AND request_key IN (${requestKeys.map(() => '?').join(',')})`,
+			)
+			.bind(Math.floor(Date.parse('2026-11-02T00:00:00Z') / 1_000).toString(), ...requestKeys)
 			.first<{ count: number }>();
 		expect(oldReceipts?.count).toBe(5);
 		await ledger.beginRequest(nextRequest(), key(940_001));
 		const remaining = await db
-			.prepare('SELECT COUNT(*) AS count FROM bot_request_ledger WHERE created_at<?')
-			.bind(Math.floor(Date.parse('2026-11-02T00:00:00Z') / 1_000).toString())
+			.prepare(
+				`SELECT COUNT(*) AS count FROM bot_request_ledger WHERE created_at<? AND request_key IN (${requestKeys.map(() => '?').join(',')})`,
+			)
+			.bind(Math.floor(Date.parse('2026-11-02T00:00:00Z') / 1_000).toString(), ...requestKeys)
 			.first<{ count: number }>();
 		expect(remaining?.count).toBe(0);
 	});
