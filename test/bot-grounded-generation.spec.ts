@@ -332,7 +332,7 @@ describe('experimental evidence-grounded generation', () => {
 
 	it('reads only pinned catalog symbols and returns complete provenance', async () => {
 		const text = 'export function taskClaimEligibleSql() { return "public fixture"; }';
-		const bytes = new TextEncoder().encode(text);
+		const bytes = new TextEncoder().encode(`${text}\n`);
 		const digest = await crypto.subtle.digest('SHA-256', bytes);
 		const sha256 = [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
 		const fixtureCatalog = {
@@ -355,7 +355,7 @@ describe('experimental evidence-grounded generation', () => {
 			'en',
 			async (input) => {
 				expect(String(input)).toContain(`/RustKore-Dev/${'a'.repeat(40)}/src/task-state.ts`);
-				return new Response(text);
+				return new Response(bytes);
 			},
 			fixtureCatalog,
 		);
@@ -374,6 +374,103 @@ describe('experimental evidence-grounded generation', () => {
 			executor({ name: 'read_public_repository_source', repository: 'rustkore_dev', path: '../.env', symbol: 'TOKEN' }),
 		).rejects.toThrow('not in the pinned allowlist');
 		expect(JSON.stringify(sourceCatalog.files)).not.toContain('docs/architecture/');
+	});
+
+	it('search returns pinned code discovered by the catalog before final synthesis', async () => {
+		const text = 'export function taskClaimEligibleSql() { return "discovered source bytes"; }';
+		const bytes = new TextEncoder().encode(`${text}\n`);
+		const digest = await crypto.subtle.digest('SHA-256', bytes);
+		const sha256 = [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+		const fixtureCatalog = {
+			schemaVersion: 1,
+			generatedFrom: {},
+			files: [
+				{
+					repository: 'rustkore_dev',
+					path: 'src/task-state.ts',
+					revision: 'b'.repeat(40),
+					state: 'implemented',
+					type: 'code',
+					sizeBytes: bytes.byteLength,
+					sha256,
+					url: `https://github.com/RustKore/RustKore-Dev/blob/${'b'.repeat(40)}/src/task-state.ts`,
+					symbols: [{ name: 'taskClaimEligibleSql', kind: 'function', start: 0, end: text.length }],
+				},
+			],
+		} as typeof sourceCatalog;
+		const executor = createGroundedToolExecutor(db, 'en', async () => new Response(bytes), fixtureCatalog);
+		const results = await executor({
+			name: 'search_project_knowledge',
+			query: 'taskClaimEligibleSql',
+			repository: 'rustkore_dev',
+		});
+		expect(results.some((item) => item.id.startsWith('source:rustkore_dev:src/task-state.ts:taskClaimEligibleSql:'))).toBe(true);
+		expect(results.some((item) => item.text.includes('discovered source bytes'))).toBe(true);
+		expect(results.some((item) => item.id.startsWith('catalog:'))).toBe(true);
+	});
+
+	it('passes discovered code into the final synthesis within the existing two-call limit', async () => {
+		const req = await request('Explain how taskClaimEligibleSql handles a reservation.');
+		const ledger = new BotBudgetLedger(db, () => new Date('2500-12-13T00:00:00Z'));
+		await ledger.beginInteractionRequest(req.requestKey, req.actorKey, { dailyRequests: 5_000, dailyRequestsPerActor: 500 });
+		const codeText = 'export function taskClaimEligibleSql() { return "the discovered pinned implementation"; }';
+		const codeBytes = new TextEncoder().encode(`${codeText}\n`);
+		const digest = await crypto.subtle.digest('SHA-256', codeBytes);
+		const sha256 = [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+		const fixtureCatalog = {
+			schemaVersion: 1,
+			generatedFrom: {},
+			files: [
+				{
+					repository: 'rustkore_dev',
+					path: 'src/task-state.ts',
+					revision: 'c'.repeat(40),
+					state: 'implemented',
+					type: 'code',
+					sizeBytes: codeBytes.byteLength,
+					sha256,
+					url: `https://github.com/RustKore/RustKore-Dev/blob/${'c'.repeat(40)}/src/task-state.ts`,
+					symbols: [{ name: 'taskClaimEligibleSql', kind: 'function', start: 0, end: codeText.length }],
+				},
+			],
+		} as typeof sourceCatalog;
+		const providerInputs: WorkersAiTextInput[] = [];
+		let providerCalls = 0;
+		const provider: GroundedProvider = {
+			async completeText(input) {
+				providerInputs.push(input);
+				providerCalls++;
+				return providerCalls === 1
+					? {
+							text: '',
+							usage: { inputTokens: 80, outputTokens: 12 },
+							toolCalls: [{ name: 'search_project_knowledge', arguments: { query: 'taskClaimEligibleSql' } }],
+						}
+					: {
+							text: JSON.stringify({
+								kind: 'answer',
+								status: 'answer',
+								answer: 'The source defines a reservation eligibility condition. [E1]',
+								citations: ['E1'],
+							}),
+							usage: { inputTokens: 120, outputTokens: 32 },
+						};
+			},
+		};
+		const executor = createGroundedToolExecutor(db, 'en', async () => new Response(codeBytes), fixtureCatalog);
+		const result = await runGroundedConversation(
+			{
+				request: req,
+				initialSources: [source('initial', 'The public project source catalog exposes a source symbol.')],
+				provider,
+				ledger,
+				model: '@cf/zai-org/glm-4.7-flash',
+			},
+			executor,
+		);
+		expect(result).toMatchObject({ status: 'answer', modelCalls: 2, toolCalls: 1 });
+		expect(providerInputs[1].messages[1].content).toContain('the discovered pinned implementation');
+		expect(providerCalls).toBe(2);
 	});
 
 	it('uses the model to synthesize even when prior deterministic data is available', async () => {
@@ -650,6 +747,102 @@ describe('experimental evidence-grounded generation', () => {
 		);
 		expect(rejected).toMatchObject({ status: 'rejected', reason: 'context_isolation_failed', modelCalls: 0 });
 		expect(mock.calls()).toBe(0);
+	});
+
+	it('keeps the explicitly referenced message and newest context, and rejects a missing required reference', async () => {
+		const baseRequest = await request('And what does this imply?');
+		const snippets = Array.from({ length: 8 }, (_, index) => ({
+			messageId: String(720_000_000_000_000_000n + BigInt(index)),
+			relationship: index % 2 ? 'assistant_reply' : 'participant_context',
+			text: `context-${index} ${'x'.repeat(1_990)}`,
+		}));
+		const reference = snippets[1];
+		const req = {
+			...baseRequest,
+			context: {
+				...baseRequest.context,
+				relationship: 'reply_to_bot' as const,
+				references: [
+					{
+						id: reference.messageId,
+						kind: 'discord_correlation' as const,
+						label: 'Direct message reference',
+						url: `https://discord.com/channels/${baseRequest.context.serverId}/${baseRequest.context.channelId}/${reference.messageId}`,
+					},
+				],
+			},
+		};
+		const ledger = new BotBudgetLedger(db, () => new Date('2500-12-13T00:00:00Z'));
+		await ledger.beginInteractionRequest(req.requestKey, req.actorKey, { dailyRequests: 5_000, dailyRequestsPerActor: 500 });
+		const providerInputs: WorkersAiTextInput[] = [];
+		const mock = simulatedProvider(
+			[JSON.stringify({ kind: 'answer', status: 'answer', answer: 'The evidence supports this explanation. [E1]', citations: ['E1'] })],
+			providerInputs,
+		);
+		const result = await runGroundedConversation(
+			{
+				request: req,
+				initialSources: [source('c4', 'Public evidence for the referenced discussion.')],
+				context: {
+					serverId: req.context.serverId,
+					channelId: req.context.channelId,
+					conversationId: req.context.conversationId,
+					actorKey: req.actorKey,
+					snippets,
+				},
+				provider: mock.provider,
+				ledger,
+				model: '@cf/zai-org/glm-4.7-flash',
+			},
+			async () => [],
+		);
+		expect(result.status).toBe('answer');
+		const authorizedContext = JSON.parse(providerInputs[0].messages[1].content).authorized_context as Array<{ text: string }>;
+		expect(authorizedContext).toHaveLength(6);
+		expect(authorizedContext.map((item) => item.text)).toEqual([
+			snippets[1].text,
+			snippets[3].text,
+			snippets[4].text,
+			snippets[5].text,
+			snippets[6].text,
+			snippets[7].text,
+		]);
+		expect(authorizedContext.reduce((size, item) => size + new TextEncoder().encode(item.text).byteLength, 0)).toBeLessThanOrEqual(12_000);
+
+		const missingReferenceRequest = await request('And what does this imply?');
+		const missingReq = {
+			...missingReferenceRequest,
+			context: {
+				...missingReferenceRequest.context,
+				relationship: 'reply_to_bot' as const,
+				references: req.context.references,
+			},
+		};
+		const missingLedger = new BotBudgetLedger(db, () => new Date('2500-12-13T00:00:00Z'));
+		await missingLedger.beginInteractionRequest(missingReq.requestKey, missingReq.actorKey, {
+			dailyRequests: 5_000,
+			dailyRequestsPerActor: 500,
+		});
+		const neverCalled = simulatedProvider([]);
+		const missing = await runGroundedConversation(
+			{
+				request: missingReq,
+				initialSources: [source('c4', 'Public evidence.')],
+				context: {
+					serverId: missingReq.context.serverId,
+					channelId: missingReq.context.channelId,
+					conversationId: missingReq.context.conversationId,
+					actorKey: missingReq.actorKey,
+					snippets: [{ messageId: String(799_999_999_999_999_999n), relationship: 'assistant_reply', text: 'wrong parent' }],
+				},
+				provider: neverCalled.provider,
+				ledger: missingLedger,
+				model: '@cf/zai-org/glm-4.7-flash',
+			},
+			async () => [],
+		);
+		expect(missing).toMatchObject({ status: 'rejected', reason: 'context_isolation_failed', modelCalls: 0 });
+		expect(neverCalled.calls()).toBe(0);
 	});
 
 	it('uses the GLM grounded context budget while retaining explicit per-model spend caps', () => {

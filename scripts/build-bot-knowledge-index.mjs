@@ -29,6 +29,10 @@ function git(repo, ...gitArgs) {
 	return execFileSync('git', ['-C', repo, ...gitArgs], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trimEnd();
 }
 
+function gitBytes(repo, ...gitArgs) {
+	return execFileSync('git', ['-C', repo, ...gitArgs], { stdio: ['ignore', 'pipe', 'pipe'] });
+}
+
 for (const [name, repo] of Object.entries(repoPaths)) {
 	const expected = manifest.repositories[name];
 	const remote = git(repo, 'remote', 'get-url', 'origin')
@@ -245,10 +249,16 @@ const catalogFiles = [];
 for (const selection of manifest.repositoryCatalog ?? []) {
 	const revision = sourceRevisions[selection.repository].sha;
 	for (const sourcePath of selection.paths) {
-		if (/^(?:docs\/architecture\/|docs\/platform-simplification|docs\/(?:security|privacy|operational|.*runbook)|AGENTS\.md|.*(?:\.env|secret|token|wrangler|package-lock|migrations\/|tests?\/))/i.test(sourcePath))
+		if (
+			/^(?:docs\/architecture\/|docs\/platform-simplification|docs\/(?:security|privacy|operational|.*runbook)|AGENTS\.md|.*(?:\.env|secret|token|wrangler|package-lock|migrations\/|tests?\/))/i.test(
+				sourcePath,
+			)
+		)
 			throw new Error(`Repository catalog path is excluded by policy: ${sourcePath}`);
-		const content = git(repoPaths[selection.repository], 'show', `${revision}:${sourcePath}`);
-		if (Buffer.byteLength(content) > 256_000) throw new Error(`Repository catalog file exceeds the build limit: ${sourcePath}`);
+		const contentBytes = gitBytes(repoPaths[selection.repository], 'show', `${revision}:${sourcePath}`);
+		const content = contentBytes.toString('utf8');
+		if (!Buffer.from(content, 'utf8').equals(contentBytes)) throw new Error(`Repository catalog file is not valid UTF-8: ${sourcePath}`);
+		if (contentBytes.byteLength > 256_000) throw new Error(`Repository catalog file exceeds the build limit: ${sourcePath}`);
 		const sourceFile = ts.createSourceFile(sourcePath, content, ts.ScriptTarget.Latest, true);
 		const symbols = [];
 		if (sourcePath.toLowerCase().endsWith('.md')) {
@@ -264,12 +274,11 @@ for (const selection of manifest.repositoryCatalog ?? []) {
 						break;
 					}
 				}
-				if (end - start <= 12_000)
-					symbols.push({ name: heading[2].trim(), kind: 'markdown_section', start, end });
+				if (end - start <= 12_000) symbols.push({ name: heading[2].trim(), kind: 'markdown_section', start, end });
 			}
 		}
 		for (const statement of sourceFile.statements) {
-			const modifiers = ts.canHaveModifiers(statement) ? ts.getModifiers(statement) ?? [] : [];
+			const modifiers = ts.canHaveModifiers(statement) ? (ts.getModifiers(statement) ?? []) : [];
 			if (!modifiers.some((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword)) continue;
 			if (ts.isFunctionDeclaration(statement) && statement.name) {
 				symbols.push({ name: statement.name.text, kind: 'function', start: statement.getStart(sourceFile), end: statement.end });
@@ -279,22 +288,27 @@ for (const selection of manifest.repositoryCatalog ?? []) {
 				symbols.push({ name: statement.name.text, kind: 'type', start: statement.getStart(sourceFile), end: statement.end });
 			} else if (ts.isVariableStatement(statement)) {
 				for (const declaration of statement.declarationList.declarations) {
-					if (ts.isIdentifier(declaration.name) && (ts.isArrowFunction(declaration.initializer) || ts.isFunctionExpression(declaration.initializer)))
+					if (
+						ts.isIdentifier(declaration.name) &&
+						(ts.isArrowFunction(declaration.initializer) || ts.isFunctionExpression(declaration.initializer))
+					)
 						symbols.push({ name: declaration.name.text, kind: 'function', start: statement.getStart(sourceFile), end: statement.end });
 				}
 			}
 		}
-		const selected = [...new Map(symbols.filter((symbol) => symbol.end - symbol.start <= 12_000).map((symbol) => [symbol.name, symbol])).values()]
-			.sort((a, b) => a.name.localeCompare(b.name));
+		const selected = [
+			...new Map(symbols.filter((symbol) => symbol.end - symbol.start <= 12_000).map((symbol) => [symbol.name, symbol])).values(),
+		].sort((a, b) => a.name.localeCompare(b.name));
 		catalogFiles.push({
 			repository: selection.repository,
 			path: sourcePath,
 			revision,
-			state: manifest.sources.find((source) => source.repository === selection.repository && source.path === sourcePath)?.state ??
+			state:
+				manifest.sources.find((source) => source.repository === selection.repository && source.path === sourcePath)?.state ??
 				(sourcePath.endsWith('.md') ? 'defined' : 'implemented'),
 			type: sourcePath.endsWith('.md') ? (sourcePath.includes('roadmap') ? 'roadmap' : 'documentation') : 'code',
-			sizeBytes: Buffer.byteLength(content),
-			sha256: createHash('sha256').update(content).digest('hex'),
+			sizeBytes: contentBytes.byteLength,
+			sha256: createHash('sha256').update(contentBytes).digest('hex'),
 			url: urlFor(selection.repository, revision, sourcePath),
 			symbols: selected,
 		});

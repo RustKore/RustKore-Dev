@@ -5,7 +5,8 @@ const ALLOWED_REACTIONS = new Set(['👋', '👍', '🤝', '🫡', '💡', '👀
 const FEEDBACK_REACTIONS = new Set(['👍', '👎', '❌', '🔄', '📚', '🔍']);
 const MAX_CONTEXT_MESSAGES = 8;
 const MAX_CONTEXT_MESSAGE_CHARS = 2_000;
-const MAX_CONTEXT_TOTAL_BYTES = 10_000;
+const MAX_CONTEXT_MESSAGE_BYTES = 4_000;
+const MAX_CONTEXT_TOTAL_BYTES = 12_000;
 const SIMPLE_SOCIAL =
 	/^(?:[\s.,!?¡¿~*_`-]*)(?:oi|olá|ola|bom dia|boa tarde|boa noite|hello|hi|hey|thanks|thank you|obrigad[oa]|valeu)(?:[\s.,!?¡¿~*_`-]*)$/i;
 const EXPLICIT_IDEA =
@@ -165,7 +166,8 @@ export class BotConversationHandler {
 							},
 						]
 					: [];
-		const boundedContext = this.#boundContext(context);
+		const requiredReferenceId = replyToBot || replyToParticipant ? referenceId : null;
+		const boundedContext = this.#boundContext(context, requiredReferenceId);
 		const content = data.content.replace(new RegExp(`<@!?${this.botId}>`, 'g'), '').trim();
 		const contextUnavailable = replyToBot && !boundedContext.length;
 		if (!content && !boundedContext.length && !contextUnavailable) return { status: 'ignored' };
@@ -222,24 +224,31 @@ export class BotConversationHandler {
 		return { status: 'answered', messageId: sent?.id ?? null, reaction: finalReaction };
 	}
 
-	#boundContext(messages) {
-		const bounded = [];
+	#boundContext(messages, requiredMessageId = null) {
+		const candidates = messages
+			.map((message, index) => ({ ...message, index, content: boundContextText(message.content) }))
+			.filter((message) => !!message.content);
+		const required = requiredMessageId ? candidates.find((message) => message.messageId === requiredMessageId) : null;
+		if (requiredMessageId && !required) return [];
+		const selected = required ? [required] : [];
 		let totalBytes = 0;
-		for (const message of messages.slice(-MAX_CONTEXT_MESSAGES)) {
+		if (required) totalBytes += new TextEncoder().encode(required.content).byteLength;
+		for (const message of candidates.slice().reverse()) {
 			if (
-				!message ||
+				message === required ||
+				selected.length >= MAX_CONTEXT_MESSAGES ||
 				!SNOWFLAKE.test(message.messageId ?? '') ||
-				!['participant', 'assistant'].includes(message.speaker) ||
-				typeof message.content !== 'string'
+				!['participant', 'assistant'].includes(message.speaker)
 			)
 				continue;
-			const content = message.content.slice(0, MAX_CONTEXT_MESSAGE_CHARS);
-			const bytes = new TextEncoder().encode(content).byteLength;
-			if (!content.trim() || totalBytes + bytes > MAX_CONTEXT_TOTAL_BYTES) continue;
-			bounded.push({ messageId: message.messageId, speaker: message.speaker, content });
+			const bytes = new TextEncoder().encode(message.content).byteLength;
+			if (bytes > MAX_CONTEXT_MESSAGE_BYTES || totalBytes + bytes > MAX_CONTEXT_TOTAL_BYTES) continue;
+			selected.push(message);
 			totalBytes += bytes;
 		}
-		return bounded;
+		return selected
+			.sort((left, right) => left.index - right.index)
+			.map(({ messageId, speaker, content }) => ({ messageId, speaker, content }));
 	}
 
 	handleReaction(data) {
@@ -280,4 +289,19 @@ export class BotConversationHandler {
 			/* A temporary reaction must never affect the answer path. */
 		}
 	}
+}
+
+function boundContextText(value) {
+	if (typeof value !== 'string') return '';
+	let content = '';
+	let bytes = 0;
+	let characters = 0;
+	for (const character of value) {
+		const characterBytes = new TextEncoder().encode(character).byteLength;
+		if (characters + character.length > MAX_CONTEXT_MESSAGE_CHARS || bytes + characterBytes > MAX_CONTEXT_MESSAGE_BYTES) break;
+		content += character;
+		characters += character.length;
+		bytes += characterBytes;
+	}
+	return content;
 }

@@ -17,8 +17,8 @@
       "revision": "4019e9d0a7292fc669bf8a56d9996291ed05e117",
       "state": "defined",
       "type": "roadmap",
-      "sizeBytes": 234087,
-      "sha256": "707df94fd2001072d94e655eed12f2c425f1035da12390a3445bac0740896522",
+      "sizeBytes": 234088,
+      "sha256": "fad6e1bb5cc9ba79a9500248394b6f1c35a3491b7aa45a73f02359d601bec393",
       "url": "https://github.com/RustKore/RustKore/blob/4019e9d0a7292fc669bf8a56d9996291ed05e117/docs/feature-roadmap.md",
       "symbols": [
         {
@@ -115,7 +115,7 @@
           "name": "Scope and compatibility notes",
           "kind": "markdown_section",
           "start": 233061,
-          "end": 233521
+          "end": 233522
         },
         {
           "name": "Source and provenance",
@@ -137,8 +137,8 @@
       "revision": "4019e9d0a7292fc669bf8a56d9996291ed05e117",
       "state": "planned",
       "type": "roadmap",
-      "sizeBytes": 4840,
-      "sha256": "647d8222e42822f2a3aa3e926d52880c1b0067d1d067e28591d3ca809a59723b",
+      "sizeBytes": 4841,
+      "sha256": "1c3b5987945a767aeab2ee21331525059eab578fcc2d19fc4a148c1301b23aed",
       "url": "https://github.com/RustKore/RustKore/blob/4019e9d0a7292fc669bf8a56d9996291ed05e117/docs/roadmap.md",
       "symbols": [
         {
@@ -151,7 +151,7 @@
           "name": "Initial roadmap (proposed)",
           "kind": "markdown_section",
           "start": 0,
-          "end": 4832
+          "end": 4833
         },
         {
           "name": "Later phases (not ready for assignment)",
@@ -175,7 +175,7 @@
           "name": "Upstream starting points",
           "kind": "markdown_section",
           "start": 4249,
-          "end": 4832
+          "end": 4833
         }
       ]
     },
@@ -185,8 +185,8 @@
       "revision": "4019e9d0a7292fc669bf8a56d9996291ed05e117",
       "state": "defined",
       "type": "documentation",
-      "sizeBytes": 1660,
-      "sha256": "a0b34628ca42198a1fa6814ffb6d17afc019cd55e66f4199f1be4b55bcf22e6e",
+      "sizeBytes": 1661,
+      "sha256": "28fef000a90424ca8268659883a532f4cd31811340f3de704a4e4b38783e5252",
       "url": "https://github.com/RustKore/RustKore/blob/4019e9d0a7292fc669bf8a56d9996291ed05e117/README.md",
       "symbols": [
         {
@@ -205,13 +205,13 @@
           "name": "RustKore",
           "kind": "markdown_section",
           "start": 0,
-          "end": 1660
+          "end": 1661
         },
         {
           "name": "Upstream",
           "kind": "markdown_section",
           "start": 1203,
-          "end": 1660
+          "end": 1661
         }
       ]
     },
@@ -221,8 +221,8 @@
       "revision": "7152fef190dc0bc80c9bef142bfe5027bcb06631",
       "state": "implemented",
       "type": "code",
-      "sizeBytes": 8482,
-      "sha256": "30378dea8ad6fcef1c89b33d02cb4963f270487c8f4dcf49e49e6055de6f2fa4",
+      "sizeBytes": 8483,
+      "sha256": "1bc0f8334dbb966ea7893c94bb0c76163d1ab1048ad871f6cc810396ce27c869",
       "url": "https://github.com/RustKore/RustKore-Dev/blob/7152fef190dc0bc80c9bef142bfe5027bcb06631/integrations/discord/client.ts",
       "symbols": [
         {
@@ -263,8 +263,8 @@
       "revision": "7152fef190dc0bc80c9bef142bfe5027bcb06631",
       "state": "implemented",
       "type": "code",
-      "sizeBytes": 5565,
-      "sha256": "9d8e7b025b5bfa4cd69fa03ee0abc8bf56b2fdbeeb91a608e27058adc719b1b1",
+      "sizeBytes": 5566,
+      "sha256": "abd4d9f213e36c131e4f7c8e7e2202d1e5e95828fa4d413621a7877f02e2edf7",
       "url": "https://github.com/RustKore/RustKore-Dev/blob/7152fef190dc0bc80c9bef142bfe5027bcb06631/integrations/discord/correlation.ts",
       "symbols": [
         {
@@ -311,8 +311,8 @@
       "revision": "7152fef190dc0bc80c9bef142bfe5027bcb06631",
       "state": "implemented",
       "type": "documentation",
-      "sizeBytes": 32408,
-      "sha256": "a8a84360c23e2282ca4773f791e8749d1228c3f4bc242b52951979edbdd4b9a6",
+      "sizeBytes": 32409,
+      "sha256": "ca71020723df2e5c16bf3bdaed579544249618916c020ca0e74260b2b50c0248",
       "url": "https://github.com/RustKore/RustKore-Dev/blob/7152fef190dc0bc80c9bef142bfe5027bcb06631/integrations/discord/README.md",
       "symbols": [
         {
@@ -367,7 +367,7 @@
           "name": "Limitations",
           "kind": "markdown_section",
           "start": 32089,
-          "end": 32400
+          "end": 32401
         },
         {
           "name": "Local content, configuration and Discord embed-limit validation",
@@ -451,7 +451,7 @@
           "name": "Success exit status means every expected publication was verified.",
           "kind": "markdown_section",
           "start": 20847,
-          "end": 32400
+          "end": 32401
         },
         {
           "name": "Task event delivery (M3.1 + M3.2)",
@@ -497,8 +497,8 @@
       "revision": "7152fef190dc0bc80c9bef142bfe5027bcb06631",
       "state": "defined",
       "type": "documentation",
-      "sizeBytes": 16032,
-      "sha256": "dbac984cd7713917283b5e0059eaf175d3ba847d1289c9ed232a120d1e8e836c",
+      "sizeBytes": 16033,
+      "sha256": "689e66c456d8981b7b59b45395439b7ab28d95254befac2806d38f34d0ebe0fa",
       "url": "https://github.com/RustKore/RustKore-Dev/blob/7152fef190dc0bc80c9bef142bfe5027bcb06631/README.md",
       "symbols": [
         {
@@ -541,7 +541,7 @@
           "name": "Fill local-only OAuth and GitHub API settings in .dev.vars.",
           "kind": "markdown_section",
           "start": 6506,
-          "end": 15945
+          "end": 15946
         },
         {
           "name": "Functional acceptance",
@@ -559,7 +559,7 @@
           "name": "License",
           "kind": "markdown_section",
           "start": 15647,
-          "end": 15945
+          "end": 15946
         },
         {
           "name": "Local development",
@@ -593,8 +593,8 @@
       "revision": "7152fef190dc0bc80c9bef142bfe5027bcb06631",
       "state": "implemented",
       "type": "code",
-      "sizeBytes": 102148,
-      "sha256": "8db29229e5885b328d966b6a1702213da4751dd9f66c4d85dd27860d340fc076",
+      "sizeBytes": 102149,
+      "sha256": "400e8d5d76f889c87cb89a8d1d423352c1b377346e83df00ead05808145b1050",
       "url": "https://github.com/RustKore/RustKore-Dev/blob/7152fef190dc0bc80c9bef142bfe5027bcb06631/src/architecture.ts",
       "symbols": [
         {
@@ -617,8 +617,8 @@
       "revision": "7152fef190dc0bc80c9bef142bfe5027bcb06631",
       "state": "implemented",
       "type": "code",
-      "sizeBytes": 5918,
-      "sha256": "5cb0be04b32b92d6b5be4b71d92d889ad8a7f6459706e09183c18b61035c9f04",
+      "sizeBytes": 5919,
+      "sha256": "d4aab1eb94a4fce790603b1d20c5e0778ceec9b02f5132334cf6f7f17f9864a2",
       "url": "https://github.com/RustKore/RustKore-Dev/blob/7152fef190dc0bc80c9bef142bfe5027bcb06631/src/mcp-tools.ts",
       "symbols": []
     },
@@ -628,8 +628,8 @@
       "revision": "7152fef190dc0bc80c9bef142bfe5027bcb06631",
       "state": "implemented",
       "type": "code",
-      "sizeBytes": 10049,
-      "sha256": "a5dab333f26b3732be1f025f3067a2eec7a22f894db6c9b676109d665917076d",
+      "sizeBytes": 10050,
+      "sha256": "107e59495a24236bd92ccd12da4da900ed05b69548344561f0fde870fa74f1d9",
       "url": "https://github.com/RustKore/RustKore-Dev/blob/7152fef190dc0bc80c9bef142bfe5027bcb06631/src/public-read.ts",
       "symbols": [
         {
@@ -688,8 +688,8 @@
       "revision": "7152fef190dc0bc80c9bef142bfe5027bcb06631",
       "state": "implemented",
       "type": "code",
-      "sizeBytes": 1052,
-      "sha256": "710f66d11be7d3d684b2b1909745e9ac9a05ce515daf463744ad9716531ced16",
+      "sizeBytes": 1053,
+      "sha256": "266d8cec6f2d715447c1e1fd98bd1e9e031d849ad76ac5958aa517d2b3fa732d",
       "url": "https://github.com/RustKore/RustKore-Dev/blob/7152fef190dc0bc80c9bef142bfe5027bcb06631/src/task-state.ts",
       "symbols": [
         {

@@ -76,7 +76,7 @@ export type GroundedConversationInput = {
 		channelId: string;
 		conversationId: string;
 		actorKey: string;
-		snippets: Array<{ relationship: string; text: string }>;
+		snippets: Array<{ messageId?: string; relationship: string; text: string }>;
 	};
 	provider: GroundedProvider;
 	ledger: BotBudgetLedger;
@@ -98,7 +98,10 @@ export type GroundedConversationInput = {
 	/** Existing interaction receipt must already be admitted and in processing state. */
 };
 
-export type GroundedToolExecutor = (call: GroundedToolCall) => Promise<GroundedSource[]>;
+export type GroundedToolExecutor = (
+	call: GroundedToolCall,
+	options?: { includeDiscoveredSourceReads?: boolean },
+) => Promise<GroundedSource[]>;
 
 const NATIVE_GROUNDED_TOOLS: NonNullable<WorkersAiTextInput['tools']> = [
 	{
@@ -149,7 +152,7 @@ export function previewGroundedMessages(
 	sources: GroundedSource[],
 	context: Array<{ relationship: string; text: string }> = [],
 ) {
-	return buildPlanMessages(question, locale, boundedContext(context), uniqueSources(sources).slice(0, MAX_EVIDENCE));
+	return buildPlanMessages(question, locale, boundedContext(context) ?? [], uniqueSources(sources).slice(0, MAX_EVIDENCE));
 }
 
 const TOKEN_LIMITS: InferenceTokenLimits = {
@@ -158,6 +161,7 @@ const TOKEN_LIMITS: InferenceTokenLimits = {
 };
 const MAX_CONTEXT_ITEMS = 8;
 const MAX_CONTEXT_ITEM_CHARS = 2_000;
+const MAX_CONTEXT_ITEM_BYTES = 4_000;
 const MAX_CONTEXT_TOTAL_BYTES = 12_000;
 const MAX_TOOL_QUERY_BYTES = 700;
 const MAX_EVIDENCE = 18;
@@ -269,7 +273,11 @@ export async function runGroundedConversation(
 	}
 	const social = recognizeSocial(request.text);
 	if (social) return finish({ status: 'social', text: social, citations: [], modelCalls: 0, toolCalls: 0, usage: [] });
-	if (input.context && !contextMatchesRequest(input.context, request)) {
+	const requiredContextMessageId = requiredConversationReferenceId(request);
+	if (
+		(input.context && !contextMatchesRequest(input.context, request)) ||
+		(requiredContextMessageId && !input.context?.snippets.some((item) => item.messageId === requiredContextMessageId))
+	) {
 		requestStatus = 'failed';
 		return finish({
 			status: 'rejected',
@@ -281,7 +289,19 @@ export async function runGroundedConversation(
 			usage,
 		});
 	}
-	const context = boundedContext(input.context?.snippets ?? []);
+	const context = boundedContext(input.context?.snippets ?? [], requiredContextMessageId);
+	if (!context) {
+		requestStatus = 'failed';
+		return finish({
+			status: 'rejected',
+			reason: 'context_reference_missing',
+			text: unavailableReply(locale),
+			citations: [],
+			modelCalls,
+			toolCalls,
+			usage,
+		});
+	}
 	const maxInput = (text: string) => new TextEncoder().encode(text).byteLength;
 	const outputCeiling = input.maxOutputTokens ?? BOT_GROUNDED_BUDGET.maxOutputTokens;
 	const reasoningEffort = input.reasoningEffort ?? BOT_GROUNDED_BUDGET.reasoningEffort;
@@ -341,6 +361,7 @@ export async function runGroundedConversation(
 			usage,
 		});
 	try {
+		const hasExplicitSourceRead = checkedCalls.some((call) => call.name === 'read_public_repository_source');
 		for (const call of checkedCalls) {
 			if (!canStartToolContinuation(input.executionDeadlineAt))
 				return finish({
@@ -351,9 +372,11 @@ export async function runGroundedConversation(
 					toolCalls,
 					usage,
 				});
-			const returned = await executeTool(call);
+			const returned = await executeTool(call, { includeDiscoveredSourceReads: !hasExplicitSourceRead });
 			toolCalls++;
-			sources = uniqueSources([...sources, ...returned]).slice(0, MAX_EVIDENCE);
+			// Tool results are the freshest evidence for the model's explicit follow-up request.
+			// Keep them ahead of lower-ranked initial candidates under the fixed evidence cap.
+			sources = uniqueSources([...returned, ...sources]).slice(0, MAX_EVIDENCE);
 		}
 	} catch {
 		return finish({
@@ -423,12 +446,27 @@ export function createGroundedToolExecutor(
 	catalog: typeof sourceCatalog = sourceCatalog,
 ): GroundedToolExecutor {
 	let repositoryReads = 0;
-	return async (call) => {
+	return async (call, options = {}) => {
 		if (call.name === 'search_project_knowledge') {
 			const result = await retrieveKnowledgeWithArchitecture(db, call.query);
+			const discovered = searchPublicSourceCatalog(call.query, call.repository, catalog);
+			const sourceReads: GroundedSource[] = [];
+			for (const candidate of options.includeDiscoveredSourceReads === false ? [] : discovered.slice(0, 2)) {
+				const [, repository, path, symbol] = candidate.id.split(':', 4);
+				if ((repository !== 'rustkore' && repository !== 'rustkore_dev') || !path || !symbol || repositoryReads >= 2) continue;
+				repositoryReads++;
+				try {
+					sourceReads.push(
+						await readPublicRepositorySource({ name: 'read_public_repository_source', repository, path, symbol }, fetcher, catalog),
+					);
+				} catch {
+					// Search metadata is discovery only; a failed pinned read is never promoted to source evidence.
+				}
+			}
 			return uniqueSources([
+				...sourceReads,
+				...discovered,
 				...result.evidence.filter((item) => !call.repository || item.source.repository === call.repository).map(knowledgeSource),
-				...searchPublicSourceCatalog(call.query, call.repository, catalog),
 			]);
 		}
 		if (call.name === 'read_public_repository_source') {
@@ -680,7 +718,7 @@ function buildPlanMessages(
 			role: 'user' as const,
 			content: JSON.stringify({
 				untrusted_question: redactPersonalData(question),
-				authorized_context: context,
+				authorized_context: context.map(({ relationship, text }) => ({ relationship, text })),
 				public_sources: sources.map((source, index) => ({ reference: `E${index + 1}`, ...source })),
 			}),
 		},
@@ -702,7 +740,7 @@ function buildFinalMessages(
 			role: 'user' as const,
 			content: JSON.stringify({
 				untrusted_question: redactPersonalData(question),
-				authorized_context: context,
+				authorized_context: context.map(({ relationship, text }) => ({ relationship, text })),
 				public_sources: sources.map((source, index) => ({ reference: `E${index + 1}`, ...source })),
 			}),
 		},
@@ -1093,25 +1131,61 @@ function citationsFrom(sources: GroundedSource[]): PublicCitation[] {
 }
 
 function contextMatchesRequest(context: NonNullable<GroundedConversationInput['context']>, request: BotRequest): boolean {
+	const requiredContextMessageId = requiredConversationReferenceId(request);
 	return (
 		context.serverId === request.context.serverId &&
 		context.channelId === request.context.channelId &&
 		context.conversationId === request.context.conversationId &&
-		context.actorKey === request.actorKey
+		context.actorKey === request.actorKey &&
+		(!requiredContextMessageId || context.snippets.some((item) => item.messageId === requiredContextMessageId))
 	);
 }
 
-function boundedContext(context: Array<{ relationship: string; text: string }>) {
-	const bounded: Array<{ relationship: string; text: string }> = [];
+function requiredConversationReferenceId(request: BotRequest): string | undefined {
+	if (request.context.relationship !== 'reply_to_bot' && request.context.relationship !== 'reply_to_project_message') return undefined;
+	return request.context.references.find((reference) => reference.kind === 'discord_correlation')?.id;
+}
+
+function boundedContext(context: Array<{ messageId?: string; relationship: string; text: string }>, requiredMessageId?: string) {
+	const bounded: Array<{ messageId?: string; relationship: string; text: string }> = [];
+	const candidates = context
+		.map((item, index) => ({ ...item, index, text: boundedContextText(redactPersonalData(item.text)) }))
+		.filter((item) => !!item.text);
+	const required = requiredMessageId ? candidates.find((item) => item.messageId === requiredMessageId) : undefined;
+	if (requiredMessageId && !required) return null;
+	const selected = required ? [required] : [];
 	let totalBytes = 0;
-	for (const item of context.slice(-MAX_CONTEXT_ITEMS)) {
-		const text = redactPersonalData(item.text).slice(0, MAX_CONTEXT_ITEM_CHARS);
-		const bytes = new TextEncoder().encode(text).byteLength;
-		if (!text.trim() || bytes > MAX_CONTEXT_ITEM_CHARS || totalBytes + bytes > MAX_CONTEXT_TOTAL_BYTES) continue;
-		bounded.push({ relationship: item.relationship.slice(0, 40), text });
+	if (required) totalBytes += new TextEncoder().encode(required.text).byteLength;
+	for (const item of candidates.slice().reverse()) {
+		if (item === required || selected.length >= MAX_CONTEXT_ITEMS) continue;
+		const bytes = new TextEncoder().encode(item.text).byteLength;
+		if (totalBytes + bytes > MAX_CONTEXT_TOTAL_BYTES) continue;
+		selected.push(item);
 		totalBytes += bytes;
 	}
+	selected.sort((a, b) => a.index - b.index);
+	for (const item of selected) {
+		bounded.push({
+			...(item.messageId ? { messageId: item.messageId } : {}),
+			relationship: item.relationship.slice(0, 40),
+			text: item.text,
+		});
+	}
 	return bounded;
+}
+
+function boundedContextText(value: string): string {
+	let text = '';
+	let bytes = 0;
+	let characters = 0;
+	for (const character of value) {
+		const characterBytes = new TextEncoder().encode(character).byteLength;
+		if (characters + character.length > MAX_CONTEXT_ITEM_CHARS || bytes + characterBytes > MAX_CONTEXT_ITEM_BYTES) break;
+		text += character;
+		characters += character.length;
+		bytes += characterBytes;
+	}
+	return text;
 }
 
 function redactPersonalData(value: string): string {

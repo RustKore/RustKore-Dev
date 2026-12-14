@@ -11,7 +11,8 @@ export const BOT_GATEWAY_MESSAGE_PATH = '/api/internal/discord/bot/messages';
 const MAX_BODY_BYTES = 24 * 1024;
 const MAX_CONTEXT_MESSAGES = 8;
 const MAX_CONTEXT_MESSAGE_CHARS = 2_000;
-const MAX_CONTEXT_TOTAL_CHARS = 8_000;
+const MAX_CONTEXT_MESSAGE_BYTES = 4_000;
+const MAX_CONTEXT_TOTAL_BYTES = 12_000;
 const SNOWFLAKE = /^\d{17,20}$/;
 
 type GatewayEnv = {
@@ -147,7 +148,7 @@ function parseMessage(value: unknown): GatewayMessage | null {
 	const context = (item.context ?? []) as unknown[];
 	if (context.length && !item.replyToMessageId) return null;
 	if (item.contextUnavailable === true && (context.length || item.replyToMessageId)) return null;
-	let totalContextChars = 0;
+	let totalContextBytes = 0;
 	for (const entry of context) {
 		if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return null;
 		const message = entry as Record<string, unknown>;
@@ -155,10 +156,15 @@ function parseMessage(value: unknown): GatewayMessage | null {
 		if (typeof message.messageId !== 'string' || !SNOWFLAKE.test(message.messageId)) return null;
 		if (message.guildId !== item.guildId || message.channelId !== item.channelId) return null;
 		if (message.speaker !== 'participant' && message.speaker !== 'assistant') return null;
-		if (typeof message.content !== 'string' || message.content.length > MAX_CONTEXT_MESSAGE_CHARS) return null;
-		totalContextChars += message.content.length;
+		if (
+			typeof message.content !== 'string' ||
+			message.content.length > MAX_CONTEXT_MESSAGE_CHARS ||
+			new TextEncoder().encode(message.content).byteLength > MAX_CONTEXT_MESSAGE_BYTES
+		)
+			return null;
+		totalContextBytes += new TextEncoder().encode(message.content).byteLength;
 	}
-	if (totalContextChars > MAX_CONTEXT_TOTAL_CHARS) return null;
+	if (totalContextBytes > MAX_CONTEXT_TOTAL_BYTES) return null;
 	if (item.replyToMessageId && !context.some((entry) => (entry as Record<string, unknown>).messageId === item.replyToMessageId))
 		return null;
 	return item as unknown as GatewayMessage;
@@ -327,6 +333,7 @@ export async function handleGatewayBotMessage(
 								conversationId: event.channelId,
 								actorKey: normalized.value.actorKey,
 								snippets: event.context.map((item) => ({
+									messageId: item.messageId,
 									relationship: item.speaker === 'assistant' ? 'assistant_reply' : 'participant_context',
 									text: item.content,
 								})),

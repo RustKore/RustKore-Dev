@@ -154,6 +154,44 @@ test('an explicit reply to a bot message may continue the exact public reply cha
 	assert.equal(calls.answer[1].replyToMessageId, assistantId);
 });
 
+test('keeps the explicit reference and newest messages within the shared context byte budget', async () => {
+	const { handler, calls } = createHandler();
+	const authorId = ids.authorId;
+	const sessionKey = `${ids.guildId}:${ids.channelId}:${authorId}`;
+	const messages = Array.from({ length: 8 }, (_, index) => ({
+		messageId: String(70_000_000_000_000_000n + BigInt(index)),
+		speaker: index % 2 === 0 ? 'participant' : 'assistant',
+		content: `message-${index} ${'x'.repeat(1_980)}`,
+	}));
+	const reference = messages[7];
+	handler.sessions.set(sessionKey, {
+		messages,
+		botMessageIds: new Set([messages[1].messageId, reference.messageId]),
+		updatedAt: Date.now(),
+	});
+	const event = message({
+		author: { id: authorId, bot: false },
+		content: 'What does this mean?',
+		message_reference: { message_id: reference.messageId },
+	});
+	const referenced = {
+		id: reference.messageId,
+		channel_id: ids.channelId,
+		guild_id: ids.guildId,
+		author: { id: ids.botId, bot: true },
+	};
+	assert.equal((await handler.handle(event, referenced)).status, 'answered');
+	const context = calls.answer[0].context;
+	assert.equal(context.length, 6);
+	assert.equal(context.at(-1).messageId, reference.messageId);
+	assert.equal(context[0].messageId, messages[2].messageId);
+	assert.equal(
+		context.some((item) => item.messageId === messages[1].messageId),
+		false,
+	);
+	assert.equal(context.reduce((size, item) => size + new TextEncoder().encode(item.content).byteLength, 0) <= 12_000, true);
+});
+
 test('sends an admitted clarification when a known bot message ID no longer has its context text', async () => {
 	const { handler, calls } = createHandler({
 		answer: async (event) => {

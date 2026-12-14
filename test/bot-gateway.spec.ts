@@ -197,6 +197,15 @@ describe('BOT-M6.2 signed Gateway message bridge', () => {
 			],
 		});
 		expect((await worker.fetch(await signedRequest(mixed), runtime() as never, { waitUntil() {} } as ExecutionContext)).status).toBe(400);
+		const missingReference = event({
+			replyToMessageId: String(++messageSequence),
+			context: [
+				{ messageId: String(++messageSequence), speaker: 'assistant', content: 'a different authorized message', guildId, channelId },
+			],
+		});
+		expect(
+			(await worker.fetch(await signedRequest(missingReference), runtime() as never, { waitUntil() {} } as ExecutionContext)).status,
+		).toBe(400);
 	});
 
 	it('keeps the Gateway switch independent of HTTP and AI switches', async () => {
