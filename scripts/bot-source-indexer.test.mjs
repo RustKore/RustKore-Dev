@@ -38,6 +38,18 @@ test('indexes Perl packages and subroutines independently of the TypeScript pars
 	assert.ok(result.symbols.some((symbol) => symbol.name === 'process' && symbol.kind === 'subroutine'));
 });
 
+test('gives repeated symbols unique catalog names while preserving each source span', () => {
+	const source = `sub getClientDist { return 'first'; }\nsub getClientDist { return 'second'; }\n`;
+	const result = indexRepositorySource(source, 'src/Utils.pm');
+	const matches = result.symbols.filter((symbol) => symbol.name.startsWith('getClientDist@'));
+	assert.equal(matches.length, 2);
+	assert.equal(new Set(matches.map((symbol) => symbol.name)).size, 2);
+	assert.deepEqual(
+		matches.map((symbol) => source.slice(symbol.start, symbol.end).trim()),
+		["sub getClientDist { return 'first'; }", "sub getClientDist { return 'second'; }"],
+	);
+});
+
 test('indexes XS declarations, native functions, and include relationships', () => {
 	const result = indexRepositorySource(
 		`#include "algorithm.h"\nMODULE = XSTools PACKAGE = PathFinding\nint find_route(int start) { return start; }\nBOOT:\n  initialize();\n`,

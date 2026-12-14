@@ -235,10 +235,15 @@ export function indexRepositorySource(content, path) {
 	const deduplicated = [...new Map(symbols.map((symbol) => [`${symbol.name}:${symbol.start}`, symbol])).values()].sort(
 		(left, right) => left.start - right.start || left.name.localeCompare(right.name),
 	);
+	const nameCounts = new Map();
+	for (const symbol of deduplicated) nameCounts.set(symbol.name, (nameCounts.get(symbol.name) ?? 0) + 1);
+	const addressable = deduplicated.map((symbol) =>
+		nameCounts.get(symbol.name) > 1 ? { ...symbol, name: `${symbol.name}@${symbol.lineStart}:${symbol.start}` } : symbol,
+	);
 	if (!deduplicated.length && content.length > 0) add('__file__', 'file', 0, Math.min(content.length, MAX_SYMBOL_CHARS));
 	return {
 		language,
-		symbols: deduplicated.length ? deduplicated : symbols,
+		symbols: addressable.length ? addressable : symbols,
 		references: [...references].filter((value) => value && value.length <= 240).sort(),
 	};
 }

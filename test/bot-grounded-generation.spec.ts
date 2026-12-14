@@ -132,6 +132,7 @@ describe('experimental evidence-grounded generation', () => {
 		).toBe(true);
 		expect(sourceCatalog.files.some((file) => file.repository === 'rustkore' && file.path === 'README.md')).toBe(true);
 		expect(sourceCatalog.files.every((file) => !Object.hasOwn(file, 'content') && !Object.hasOwn(file, 'text'))).toBe(true);
+		expect(sourceCatalog.files.every((file) => new Set(file.symbols.map((symbol) => symbol.name)).size === file.symbols.length)).toBe(true);
 	});
 
 	it('discovers and reads a schema-v3 catalog symbol before final synthesis within two model calls', async () => {
@@ -186,6 +187,38 @@ describe('experimental evidence-grounded generation', () => {
 		expect(finalSynthesisInput).toContain('sub iterate {');
 		expect(finalSynthesisInput).toContain('processWipeOldActors');
 		expect(result.citations.map((item) => item.id)).toContain(`source:openkore:src/AI/CoreLogic.pm:iterate:${file.revision}`);
+	});
+
+	it('reads the requested occurrence when a file has repeated symbol names', async () => {
+		const catalog = structuredClone(sourceCatalog);
+		const file = catalog.files.find((item) => item.repository === 'openkore' && item.path === 'src/Utils.pm')!;
+		const symbols = file.symbols.filter((item) => item.name.startsWith('getClientDist@'));
+		expect(symbols).toHaveLength(2);
+		const sourceText = "sub getClientDist { return 'first'; }\nsub getClientDist { return 'second'; }\n";
+		const secondStart = sourceText.indexOf('sub getClientDist', sourceText.indexOf('sub getClientDist') + 1);
+		const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(sourceText));
+		file.sizeBytes = new TextEncoder().encode(sourceText).byteLength;
+		file.sha256 = [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+		for (const symbol of symbols) {
+			symbol.start = symbol.name === symbols[0].name ? 0 : secondStart;
+			symbol.end = sourceText.indexOf('\n', symbol.start);
+		}
+		const executor = createGroundedToolExecutor(
+			db,
+			'pt-BR',
+			async () => new Response(sourceText, { headers: { 'content-length': String(file.sizeBytes) } }),
+			catalog,
+		);
+		const result = await executor({
+			name: 'read_public_repository_source',
+			repository: 'openkore',
+			path: 'src/Utils.pm',
+			symbol: symbols[1].name,
+		});
+		expect(result).toHaveLength(1);
+		expect(result[0].id).toContain(symbols[1].name);
+		expect(result[0].text).toContain("sub getClientDist { return 'second'; }");
+		expect(result[0].text).not.toContain("sub getClientDist { return 'first'; }");
 	});
 
 	it('always includes the two official README foundations without query matching', () => {
