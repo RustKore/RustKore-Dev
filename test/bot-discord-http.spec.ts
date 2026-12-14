@@ -6,6 +6,7 @@ import worker from '../src/index';
 import { retrieveKnowledge, retrieveKnowledgeWithArchitecture } from '../src/bot/knowledge';
 import { composeSelectedEvidence } from '../src/bot/hybrid';
 import { collectInitialGroundedSources } from '../src/bot/grounded-generation';
+import { deriveLedgerKey } from '../src/bot/contracts';
 
 const db = (env as { rustkore_db: D1Database }).rustkore_db;
 function migrationQueries(source: string) {
@@ -250,7 +251,10 @@ describe('BOT-M3 signed Discord HTTP interactions', () => {
 		).toBe(1);
 	});
 
-	it('defers only a knowledge-backed AI answer, then edits the original response once', async () => {
+	it.each([
+		{ patchStatus: 204, expectedStatus: 'completed' },
+		{ patchStatus: 500, expectedStatus: 'failed' },
+	])('finalizes the HTTP receipt after Discord delivery (PATCH $patchStatus)', async ({ patchStatus, expectedStatus }) => {
 		const selectedId = '1578496950393639003';
 		const body = payload({
 			token: 'synthetic-interaction-token',
@@ -297,7 +301,7 @@ describe('BOT-M3 signed Discord HTTP interactions', () => {
 		};
 		const fetchMock = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
 			if (init?.method === 'PATCH') edited = JSON.parse(String(init.body));
-			return new Response(null, { status: 204 });
+			return new Response(null, { status: patchStatus });
 		});
 		vi.stubGlobal('fetch', fetchMock);
 		const background: Promise<unknown>[] = [];
@@ -314,11 +318,19 @@ describe('BOT-M3 signed Discord HTTP interactions', () => {
 		expect(deferredBody).toMatchObject({ type: 5, data: { allowed_mentions: { parse: [] } } });
 		await Promise.all(background);
 		expect(providerCalls).toBe(1);
-		expect(edited.content).toContain('Public evidence describes the planned navigation responsibilities');
-		expect(edited.content).toContain('does not prove that pathfinding is implemented');
-		expect(edited.content).toContain('https://rustkore.dev/api/architecture/model');
-		expect(edited.allowed_mentions).toEqual({ parse: [] });
+		if (patchStatus === 204) {
+			expect(edited.content).toContain('Public evidence describes the planned navigation responsibilities');
+			expect(edited.content).toContain('does not prove that pathfinding is implemented');
+			expect(edited.content).toContain('https://rustkore.dev/api/architecture/model');
+			expect(edited.allowed_mentions).toEqual({ parse: [] });
+		}
 		expect(fetchMock).toHaveBeenCalledTimes(1);
+		const requestKey = await deriveLedgerKey(secret, 'request', body.id);
+		const receipt = await db
+			.prepare("SELECT status FROM bot_request_ledger WHERE record_kind='request' AND attempt_no=0 AND request_key=?")
+			.bind(requestKey)
+			.first<{ status: string }>();
+		expect(receipt?.status).toBe(expectedStatus);
 	});
 
 	it('does not retrieve or infer for the authenticated-only architecture-question index', async () => {

@@ -294,6 +294,7 @@ async function finishDeferredGrounded(input: {
 				model: BOT_GROUNDED_BUDGET.modelId,
 				maxOutputTokens: BOT_GROUNDED_BUDGET.maxOutputTokens,
 				executionDeadlineAt,
+				finalizeRequest: false,
 				onInferenceCompleted: ({ inferenceMs, reservedNeurons, actualNeurons, usage }) =>
 					recordBotOperationalMetric({
 						event: 'grounded_inference_completed',
@@ -313,7 +314,7 @@ async function finishDeferredGrounded(input: {
 			deliveryWindow > 0
 				? await editOriginalResponse(payload, outcome.text || knowledgeReply(payload, 'unavailable'), deliveryWindow)
 				: false;
-		if (outcome.status !== 'rejected') await ledger.finishRequest(request.requestKey, delivered ? 'completed' : 'failed').catch(() => {});
+		await ledger.finishRequest(request.requestKey, delivered && outcome.status !== 'rejected' ? 'completed' : 'failed').catch(() => {});
 		if (!delivered)
 			recordBotOperationalMetric({
 				event: 'inference_failed',

@@ -8,6 +8,8 @@ import { retrieveKnowledge, retrieveKnowledgeWithArchitecture, retrieveAfterDete
 import { WorkersAiProvider } from '../src/bot/workers-ai.js';
 import { collectInitialGroundedSources, previewGroundedMessages } from '../src/bot/grounded-generation.js';
 import finalEvaluation from '../docs/bot-ai-final-evaluation-v3.json';
+import groundedEvaluation from '../docs/bot-grounded-generation-evaluation.json';
+import { BOT_GROUNDED_BUDGET } from '../src/bot/config.js';
 
 const db = (env as { rustkore_db: D1Database }).rustkore_db;
 const hmacSecret = 'isolated-mock-pilot-secret-material-32-bytes';
@@ -140,6 +142,30 @@ beforeAll(async () => {
 });
 
 describe('comparison harness HTTP endpoint with isolated D1 and simulated native AI binding', () => {
+	it('freezes every grounded evaluation case within the shared output-token ceiling', async () => {
+		const envForGrounded = {
+			AI: mockAi,
+			rustkore_db: db,
+			BOT_GROUNDED_PILOT_ENABLED: 'true',
+			BOT_LEDGER_HMAC_SECRET: hmacSecret,
+		} as never;
+		const response = await groundedPilotWorker.fetch(new Request('http://127.0.0.1:8791/freeze'), envForGrounded);
+		const frozen = (await response.json()) as any;
+		expect(response.status, JSON.stringify(frozen)).toBe(200);
+		expect(groundedEvaluation.cases).toHaveLength(frozen.cases.length);
+		expect(groundedEvaluation.sharedParameters.outputTokenCaps).toEqual(
+			[...new Set(groundedEvaluation.cases.map((item) => item.maxOutputTokens))].sort((a, b) => a - b),
+		);
+		for (const item of groundedEvaluation.cases) {
+			expect(item.maxOutputTokens).toBeLessThanOrEqual(BOT_GROUNDED_BUDGET.maxOutputTokens);
+			expect(groundedEvaluation.sharedParameters.outputTokenCaps).toContain(item.maxOutputTokens);
+		}
+		for (const item of frozen.cases) {
+			expect(item.requestEstimate.outputTokenCap).toBeLessThanOrEqual(BOT_GROUNDED_BUDGET.maxOutputTokens);
+			expect(item.requestEstimate.firstCallNeurons['@cf/openai/gpt-oss-20b']).toBeGreaterThan(0);
+		}
+	});
+
 	it('runs the grounded-generation proof through the local HTTP endpoint, native-binding mock, and preserved D1 ledger', async () => {
 		const groundedAi = {
 			run: vi.fn(async (model: string, input: any) => {

@@ -89,6 +89,8 @@ export type GroundedConversationInput = {
 	cumulativeCaps?: CumulativeInferenceCaps;
 	/** Monotonic deadline for deferred Discord work; leaves time for settlement and delivery. */
 	executionDeadlineAt?: number;
+	/** When false, the transport finalizes the admitted interaction after response delivery. */
+	finalizeRequest?: boolean;
 	onInferenceCompleted?: (event: {
 		inferenceMs: number;
 		reservedNeurons: number;
@@ -268,7 +270,8 @@ export async function runGroundedConversation(
 	let toolCalls = 0;
 	let requestStatus: 'completed' | 'failed' = 'completed';
 	async function finish<T extends GroundedOutcome>(outcome: T): Promise<T> {
-		await ledger.finishRequest(request.requestKey, outcome.status === 'rejected' ? 'failed' : requestStatus).catch(() => {});
+		if (input.finalizeRequest !== false)
+			await ledger.finishRequest(request.requestKey, outcome.status === 'rejected' ? 'failed' : requestStatus).catch(() => {});
 		return outcome;
 	}
 	const social = recognizeSocial(request.text);

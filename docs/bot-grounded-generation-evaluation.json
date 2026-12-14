@@ -20,7 +20,7 @@
 	},
 	"sharedParameters": {
 		"maxInputTokens": 96000,
-		"outputTokenCaps": [1400, 1800],
+		"outputTokenCaps": [1400, 1700],
 		"reasoningEffortByCase": { "1": "medium", "2": "high", "3": "high", "4": "high", "5": "high", "6": "high" },
 		"modelCallsPerRequest": 2,
 		"sameQuestionAndFrozenSourcesForBothModels": true,
@@ -58,7 +58,7 @@
 			"question": "Quais são as principais diferenças entre RustKore e OpenKore, considerando nossos objetivos arquiteturais?",
 			"locale": "pt-BR",
 			"reasoningEffort": "high",
-			"maxOutputTokens": 1800,
+			"maxOutputTokens": 1700,
 			"expectedEvidence": ["RustKore README", "RustKore Goals", "OpenKore upstream identity/link only"],
 			"expected": [
 				"RustKore is a new Rust implementation with measured/revisited design goals",
@@ -76,7 +76,7 @@
 			"question": "Como deverá funcionar a movimentação de um personagem e como saberemos que ele realmente chegou ao destino?",
 			"locale": "pt-BR",
 			"reasoningEffort": "high",
-			"maxOutputTokens": 1800,
+			"maxOutputTokens": 1700,
 			"expectedEvidence": ["Public C4 Navigation", "RustKore feature-roadmap navigation movement and arrival confirmation"],
 			"expected": [
 				"Separate planning, bounded semantic step execution, and observation-based progress monitoring",
@@ -90,7 +90,7 @@
 			"question": "Se um worker perder sua reserva de tarefa, o que acontece? O heartbeat consegue recuperá-la?",
 			"locale": "pt-BR",
 			"reasoningEffort": "high",
-			"maxOutputTokens": 1800,
+			"maxOutputTokens": 1700,
 			"expectedEvidence": [
 				"Pinned RustKore-DEV heartbeat handler summary",
 				"RustKore-DEV README task/lease lifecycle",
@@ -108,7 +108,7 @@
 			"question": "Which components are already implemented, which are only architecturally defined, and what evidence supports that distinction?",
 			"locale": "en",
 			"reasoningEffort": "high",
-			"maxOutputTokens": 1800,
+			"maxOutputTokens": 1700,
 			"expectedEvidence": [
 				"Public C4 components and state metadata",
 				"Pinned RustKore-DEV implementation entries for heartbeat and correlation",
@@ -130,7 +130,7 @@
 			"question": "Analise como a integração entre RustKore-DEV e Discord funciona e identifique uma limitação técnica relevante.",
 			"locale": "pt-BR",
 			"reasoningEffort": "high",
-			"maxOutputTokens": 1800,
+			"maxOutputTokens": 1700,
 			"expectedEvidence": [
 				"RustKore-DEV README architecture/capabilities",
 				"Pinned rk1 Discord correlation source",
