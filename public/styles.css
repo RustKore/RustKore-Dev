@@ -57,7 +57,8 @@ button, input, select, textarea { font-size: inherit; }
 .language-control { display: inline-flex; align-items: center; gap: 8px; }
 .language-control select { min-height: var(--header-control-height); max-width: 142px; padding: 5px 9px; border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--surface); color: var(--muted); font-size: 12px; }
 .account-menu { position: relative; }
-.account-menu > summary { display: inline-flex; min-height: var(--header-control-height); align-items: center; gap: 9px; padding: 0 10px; border: 1px solid var(--line); border-radius: var(--radius); color: var(--muted); cursor: pointer; font-size: 12px; list-style: none; }
+.account-menu > summary { box-sizing: border-box; display: inline-flex; width: 176px; min-height: var(--header-control-height); align-items: center; justify-content: space-between; gap: 9px; padding: 0 10px; border: 1px solid var(--line); border-radius: var(--radius); color: var(--muted); cursor: pointer; font-size: 12px; list-style: none; }
+.account-menu > summary > span:first-child { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .account-menu > summary::-webkit-details-marker { display: none; }
 .account-menu > summary:hover, .account-menu[open] > summary { border-color: var(--line-strong); color: var(--text); }
 .account-menu-content { position: absolute; z-index: 30; top: calc(100% + 8px); right: 0; display: grid; min-width: 196px; gap: 5px; padding: 8px; border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--elevated); box-shadow: 0 12px 32px #0008; }
@@ -500,8 +501,7 @@ input::placeholder, textarea::placeholder { color: #7c828a; opacity: 1; }
   html { --site-header-anchor-offset: 104px; }
   .site-header { flex-wrap: wrap; gap: 0 14px; padding: 9px 18px 7px; }
   .brand, .account-actions { min-height: 38px; }
-  .account-menu > summary { max-width: 150px; }
-  .account-menu > summary > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .account-menu > summary { width: 150px; }
   .site-header nav { order: 3; width: 100%; justify-content: flex-start; overflow-x: auto; border-top: 1px solid var(--line); scrollbar-width: thin; }
   .site-header nav a { min-height: 42px; flex: none; padding: 0 10px; }
   .site-header nav a:first-child { margin-left: -8px; }
@@ -511,8 +511,7 @@ input::placeholder, textarea::placeholder { color: #7c828a; opacity: 1; }
   .site-header { position: sticky; flex-wrap: wrap; justify-content: space-between; gap: 0 14px; padding: 9px 16px 7px; }
   .brand { min-height: 38px; }
   .account-actions { min-height: 38px; }
-  .account-menu > summary { max-width: 150px; }
-  .account-menu > summary > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .account-menu > summary { width: 150px; }
   .site-header nav { order: 3; width: 100%; justify-content: flex-start; overflow-x: auto; border-top: 1px solid var(--line); scrollbar-width: thin; }
   .site-header nav a { min-height: 42px; flex: none; padding: 0 10px; }
   .site-header nav a:first-child { margin-left: -8px; }
@@ -589,7 +588,7 @@ input::placeholder, textarea::placeholder { color: #7c828a; opacity: 1; }
   .site-header nav a, .site-header nav a:first-child { min-width: 0; min-height: 38px; justify-content: center; margin: 0; padding: 3px 2px; font-size: 12px; line-height: 1.15; text-align: center; white-space: normal; }
   .brand { font-size: 15px; }
   .language-control select { max-width: 116px; min-height: var(--header-control-height); font-size: 12px; }
-  .account-menu > summary { min-height: var(--header-control-height); max-width: 126px; padding: 0 7px; font-size: 12px; }
+  .account-menu > summary { width: 126px; min-height: var(--header-control-height); padding: 0 7px; font-size: 12px; }
   .button-small { min-height: 36px; padding: 0 9px; font-size: 12px; }
   .page-shell, .site-footer { width: min(100% - 24px, var(--content)); }
   h1 { font-size: 34px; }

@@ -21,8 +21,9 @@ function loadShell(pathname: string, hash = "", session: any = null, status = se
 	const header = { querySelectorAll: () => anchors, getBoundingClientRect: () => ({ height: headerHeight }) };
   const nodes = new Map<string, any>([
     [".site-header", header], ["#login-link", { hidden: false }], ["#account-nav", { hidden: true }], ["#admin-nav", { hidden: true }],
-    ["#logout-button", { hidden: true, addEventListener() {} }], ["#account-label", { textContent: "" }], [".account-menu", { open: true }]
+    ["#logout-button", { hidden: true, addEventListener() {} }], ["#account-label", { textContent: "" }], [".account-menu", { open: true, querySelector: () => summary }]
   ]);
+	const summary = { title: "", removeAttribute(name: string) { if (name === "title") this.title = ""; } };
 	const rootStyles = new Map<string, string>();
 	const document = { documentElement: { style: { setProperty: (key: string, value: string) => rootStyles.set(key, value) } }, querySelector: (selector: string) => nodes.get(selector) ?? null, addEventListener: (type: string, listener: () => void) => { if (type === "DOMContentLoaded") domReady = listener; } };
 	const events: any[] = [];
@@ -39,7 +40,7 @@ function loadShell(pathname: string, hash = "", session: any = null, status = se
 		if (priorResizeObserver === undefined) delete (globalThis as any).ResizeObserver;
 		else (globalThis as any).ResizeObserver = priorResizeObserver;
 	}
-	return { anchors, rootStyles, events, get observedHeader() { return observedHeader; }, resize: () => resize?.(), domReady: () => domReady?.(), accountLabel: nodes.get("#account-label"), adminNav: nodes.get("#admin-nav"), setHeaderHeight: (height: number) => { headerHeight = height; } };
+  return { anchors, rootStyles, events, get observedHeader() { return observedHeader; }, resize: () => resize?.(), domReady: () => domReady?.(), accountLabel: nodes.get("#account-label"), accountSummary: summary, adminNav: nodes.get("#admin-nav"), setHeaderHeight: (height: number) => { headerHeight = height; } };
 }
 
 describe("shared site navigation", () => {
@@ -64,6 +65,7 @@ describe("shared site navigation", () => {
 		await Promise.resolve();
 		await Promise.resolve();
 		expect(shell.adminNav.hidden).toBe(hidden);
+		expect(shell.accountSummary.title).toBe("@fixture");
 	});
 
 	it("tracks the sticky header height for fragment navigation as responsive rows change", () => {
@@ -91,6 +93,7 @@ describe("shared site navigation", () => {
 		shell.accountLabel.textContent = "Public workspace";
 		shell.domReady();
 		expect(shell.accountLabel.textContent).toBe("@contributor");
+		expect(shell.accountSummary.title).toBe("@contributor");
 	});
 
 	it.each(["visitor", "unavailable"]) ("preserves the %s session state for contextual guidance", async (status) => {

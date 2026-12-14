@@ -54,7 +54,20 @@ describe("shared control indicators", () => {
 	});
 
 	it("restores the authenticated account label after static translations apply", () => {
-		expect(siteShellScript).toMatch(/document\.addEventListener\("DOMContentLoaded",\s*\(\) => \{\s*if \(accountSession && label\) label\.textContent = `@\$\{accountSession\.githubLogin\}`;\s*\}\);/);
+		expect(siteShellScript).toMatch(/document\.addEventListener\("DOMContentLoaded",\s*\(\) => \{\s*if \(accountSession && label\)\s*\{\s*label\.textContent = `@\$\{accountSession\.githubLogin\}`;\s*const summary = menu\?\.querySelector\("summary"\);\s*if \(summary\) summary\.title = `@\$\{accountSession\.githubLogin\}`;\s*\}\s*\}\);/);
+	});
+
+	it("keeps the account menu width fixed across authentication labels and responsive sizes", async () => {
+		const [stylesResponse, controlsResponse] = await Promise.all([
+			(env as any).ASSETS.fetch(new Request("https://rustkore.test/styles.css")),
+			(env as any).ASSETS.fetch(new Request("https://rustkore.test/controls.css")),
+		]);
+		const [stylesSource, controlsSource] = await Promise.all([stylesResponse.text(), controlsResponse.text()]);
+		expect(stylesSource).toMatch(/\.account-menu > summary\s*\{[^}]*width:\s*176px/);
+		expect(stylesSource).toMatch(/@media \(min-width: 901px\) and \(max-width: 1100px\) \{[^}]*\}[^]*?\.account-menu > summary\s*\{\s*width:\s*150px;/);
+		expect(stylesSource).toMatch(/@media \(max-width: 900px\) \{[^}]*\}[^]*?\.account-menu > summary\s*\{\s*width:\s*150px;/);
+		expect(stylesSource).toMatch(/@media \(max-width: 420px\) \{[^}]*\}[^]*?\.account-menu > summary\s*\{\s*width:\s*126px;/);
+		expect(controlsSource).toContain("#account-label{min-width:0;overflow:hidden;overflow-wrap:normal;text-overflow:ellipsis;white-space:nowrap}");
 	});
 
 	it("keeps Guidance available and retryable when its topic catalog fails to load", () => {
