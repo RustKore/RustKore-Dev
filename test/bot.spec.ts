@@ -495,6 +495,53 @@ describe('BOT-M1 request and policy contracts', () => {
 		}
 	});
 
+	it('serializes grounded tools in the native GLM function-tool request format', async () => {
+		let received: Record<string, unknown> | null = null;
+		const tool = {
+			name: 'search_project_knowledge',
+			description: 'Search authorized public project sources.',
+			parameters: {
+				type: 'object',
+				properties: { query: { type: 'string' } },
+				required: ['query'],
+				additionalProperties: false,
+			},
+		};
+		const provider = new WorkersAiProvider({
+			async run(_model, input) {
+				received = input as Record<string, unknown>;
+				return {
+					choices: [
+						{
+							message: {
+								role: 'assistant',
+								content: null,
+								tool_calls: [
+									{ id: 'call-1', type: 'function', function: { name: tool.name, arguments: '{"query":"navigation arrival"}' } },
+								],
+							},
+							finish_reason: 'tool_calls',
+						},
+					],
+					usage: { prompt_tokens: 42, completion_tokens: 9 },
+				};
+			},
+		});
+		const output = await provider.completeText({
+			model: '@cf/zai-org/glm-4.7-flash',
+			messages: [{ role: 'user', content: 'How is arrival confirmed?' }],
+			max_output_tokens: 800,
+			reasoning_effort: 'low',
+			tools: [tool],
+		});
+		expect(received).toMatchObject({
+			tools: [{ type: 'function', function: tool }],
+			tool_choice: 'auto',
+			stream: false,
+		});
+		expect(output.toolCalls).toEqual([{ name: tool.name, arguments: { query: 'navigation arrival' } }]);
+	});
+
 	it('atomically enforces cumulative pilot caps across UTC days and competing reservations', async () => {
 		let clock = new Date('2026-12-12T23:59:59.000Z');
 		const ledger = new BotBudgetLedger(db, () => new Date(clock));

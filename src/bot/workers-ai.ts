@@ -101,6 +101,9 @@ export class WorkersAiProvider implements InferenceProvider {
 		if (!Object.hasOwn(BOT_MODEL_RATES, input.model)) throw new WorkersAiProviderError({ code: 'model_mismatch', kind: 'not_started' });
 		let raw: unknown;
 		try {
+			const nativeTools = input.tools?.map((tool) =>
+				input.model === '@cf/zai-org/glm-4.7-flash' ? { type: 'function', function: tool } : tool,
+			);
 			const generationParams =
 				input.model === '@cf/zai-org/glm-4.7-flash'
 					? {
@@ -114,7 +117,7 @@ export class WorkersAiProvider implements InferenceProvider {
 					messages: input.messages,
 					...generationParams,
 					...(input.model === '@cf/zai-org/glm-4.7-flash' ? {} : { reasoning_effort: input.reasoning_effort }),
-					...(input.tools ? { tools: input.tools, tool_choice: 'auto' } : {}),
+					...(nativeTools ? { tools: nativeTools, tool_choice: 'auto' } : {}),
 					stream: false,
 				},
 				{ signal: AbortSignal.timeout(Math.min(this.timeoutMs, input.timeout_ms ?? this.timeoutMs)) },
