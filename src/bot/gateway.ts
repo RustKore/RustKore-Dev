@@ -9,8 +9,9 @@ import { selectBotReaction } from './reactions';
 
 export const BOT_GATEWAY_MESSAGE_PATH = '/api/internal/discord/bot/messages';
 const MAX_BODY_BYTES = 24 * 1024;
-const MAX_CONTEXT_MESSAGES = 3;
-const MAX_CONTEXT_CHARS = 1_000;
+const MAX_CONTEXT_MESSAGES = 8;
+const MAX_CONTEXT_MESSAGE_CHARS = 2_000;
+const MAX_CONTEXT_TOTAL_CHARS = 8_000;
 const SNOWFLAKE = /^\d{17,20}$/;
 
 type GatewayEnv = {
@@ -36,6 +37,8 @@ type GatewayMessage = {
 	content: string;
 	locale?: string;
 	replyToMessageId?: string | null;
+	contextRelationship?: 'new_message' | 'reply_to_bot' | 'reply_to_project_message' | 'unknown';
+	contextUnavailable?: boolean;
 	context?: Array<{ messageId: string; speaker: 'participant' | 'assistant'; content: string }>;
 };
 
@@ -102,7 +105,19 @@ function parseMessage(value: unknown): GatewayMessage | null {
 	const item = value as Record<string, unknown>;
 	if (
 		Object.keys(item).some(
-			(key) => !['messageId', 'guildId', 'channelId', 'authorId', 'content', 'locale', 'replyToMessageId', 'context'].includes(key),
+			(key) =>
+				![
+					'messageId',
+					'guildId',
+					'channelId',
+					'authorId',
+					'content',
+					'locale',
+					'replyToMessageId',
+					'contextRelationship',
+					'contextUnavailable',
+					'context',
+				].includes(key),
 		)
 	)
 		return null;
@@ -117,6 +132,12 @@ function parseMessage(value: unknown): GatewayMessage | null {
 		return null;
 	if (item.locale !== undefined && (typeof item.locale !== 'string' || item.locale.length > 32)) return null;
 	if (
+		item.contextRelationship !== undefined &&
+		!['new_message', 'reply_to_bot', 'reply_to_project_message', 'unknown'].includes(String(item.contextRelationship))
+	)
+		return null;
+	if (item.contextUnavailable !== undefined && typeof item.contextUnavailable !== 'boolean') return null;
+	if (
 		item.replyToMessageId !== undefined &&
 		item.replyToMessageId !== null &&
 		(typeof item.replyToMessageId !== 'string' || !SNOWFLAKE.test(item.replyToMessageId))
@@ -125,6 +146,7 @@ function parseMessage(value: unknown): GatewayMessage | null {
 	if (item.context !== undefined && (!Array.isArray(item.context) || item.context.length > MAX_CONTEXT_MESSAGES)) return null;
 	const context = (item.context ?? []) as unknown[];
 	if (context.length && !item.replyToMessageId) return null;
+	if (item.contextUnavailable === true && (context.length || item.replyToMessageId)) return null;
 	let totalContextChars = 0;
 	for (const entry of context) {
 		if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return null;
@@ -133,10 +155,10 @@ function parseMessage(value: unknown): GatewayMessage | null {
 		if (typeof message.messageId !== 'string' || !SNOWFLAKE.test(message.messageId)) return null;
 		if (message.guildId !== item.guildId || message.channelId !== item.channelId) return null;
 		if (message.speaker !== 'participant' && message.speaker !== 'assistant') return null;
-		if (typeof message.content !== 'string' || message.content.length > MAX_CONTEXT_CHARS) return null;
+		if (typeof message.content !== 'string' || message.content.length > MAX_CONTEXT_MESSAGE_CHARS) return null;
 		totalContextChars += message.content.length;
 	}
-	if (totalContextChars > MAX_CONTEXT_CHARS) return null;
+	if (totalContextChars > MAX_CONTEXT_TOTAL_CHARS) return null;
 	if (item.replyToMessageId && !context.some((entry) => (entry as Record<string, unknown>).messageId === item.replyToMessageId))
 		return null;
 	return item as unknown as GatewayMessage;
@@ -176,11 +198,6 @@ function localeForQuestion(question: string, fallback = 'en') {
 	return fallback;
 }
 
-function queryReply(result: Awaited<ReturnType<typeof queryDeterministic>>) {
-	const links = result.citations.slice(0, 3).map((item) => `[${item.label}](${item.url})`);
-	return `${result.text}${links.length ? `\n\n${links.join(' · ')}` : ''}`.slice(0, 1_900);
-}
-
 export async function handleGatewayBotMessage(
 	request: Request,
 	env: GatewayEnv,
@@ -213,7 +230,9 @@ export async function handleGatewayBotMessage(
 		serverId: event.guildId,
 		channelId: event.channelId,
 		conversationId: event.channelId,
-		relationship: event.replyToMessageId ? 'reply_to_bot' : 'new_message',
+		relationship: event.contextUnavailable
+			? 'unknown'
+			: (event.contextRelationship ?? (event.replyToMessageId ? 'reply_to_bot' : 'new_message')),
 		references: event.replyToMessageId
 			? [
 					{
@@ -233,7 +252,7 @@ export async function handleGatewayBotMessage(
 			channelId: event.channelId,
 			actorId: event.authorId,
 			actorKind: 'human',
-			text: rawQuestion,
+			text: event.content,
 			locale: localeForQuestion(rawQuestion, event.locale ?? 'en'),
 			addressed: true,
 		},
@@ -251,11 +270,18 @@ export async function handleGatewayBotMessage(
 	if (admission === 'duplicate') return json({ status: 'duplicate' });
 	if (admission !== 'created') return json({ status: 'unavailable' }, 503);
 	try {
-		const deterministic = await queryDeterministic(env.rustkore_db as D1Database, event.content, normalized.value.locale);
-		if (deterministic.status === 'answer' || deterministic.status === 'stale') {
+		if (event.contextUnavailable) {
 			await ledger.finishRequest(normalized.value.requestKey, 'completed');
-			return json({ status: 'answer', content: queryReply(deterministic), reaction: null });
+			const portuguese = locale.toLowerCase().startsWith('pt');
+			return json({
+				status: 'answer',
+				content: portuguese
+					? 'Não tenho o contexto dessa conversa disponível. Pode repetir o assunto ou responder à mensagem relevante?'
+					: 'I do not have that conversation context available. Please restate the topic or reply to the relevant message.',
+				reaction: '❓',
+			});
 		}
+		const deterministic = await queryDeterministic(env.rustkore_db as D1Database, event.content, normalized.value.locale);
 		if (deterministic.status === 'social') {
 			await ledger.finishRequest(normalized.value.requestKey, 'completed');
 			return json({
@@ -264,7 +290,7 @@ export async function handleGatewayBotMessage(
 				reaction: selectBotReaction(deterministic.text === '👋' ? 'greeting' : 'acknowledgement'),
 			});
 		}
-		if (deterministic.status === 'out_of_scope' || deterministic.status === 'unavailable') {
+		if (deterministic.status === 'unavailable' || (deterministic.status === 'out_of_scope' && !event.replyToMessageId)) {
 			await ledger.finishRequest(normalized.value.requestKey, 'completed');
 			return json({ status: 'answer', content: deterministic.text, reaction: null });
 		}
@@ -289,7 +315,7 @@ export async function handleGatewayBotMessage(
 			});
 		}
 		try {
-			const prepared = await collectInitialGroundedSources(env.rustkore_db as D1Database, rawQuestion, locale);
+			const prepared = await collectInitialGroundedSources(env.rustkore_db as D1Database, rawQuestion, locale, deterministic);
 			const result = await runGroundedConversation(
 				{
 					request: normalized.value,

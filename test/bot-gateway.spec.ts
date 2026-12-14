@@ -89,17 +89,41 @@ describe('BOT-M6.2 signed Gateway message bridge', () => {
 		expect(hasUnresolvedContextReference('What if that expires?', 2)).toBe(false);
 		expect(hasUnresolvedContextReference('What is the rk1 marker format and where is it carried?', 0)).toBe(false);
 	});
-	it('answers a public deterministic question and deduplicates by Discord message ID', async () => {
+	it('routes a technical question through grounded generation even when deterministic data matches', async () => {
 		const body = event();
+		let providerCalls = 0;
+		const binding = {
+			async run(_model: string, input: any) {
+				providerCalls++;
+				const prompt = JSON.parse(input.messages[1].content);
+				expect(prompt.public_sources.length).toBeGreaterThan(0);
+				return {
+					choices: [
+						{ message: { role: 'assistant', content: 'RustKore is a Rust reimplementation of OpenKore. [E1]' }, finish_reason: 'stop' },
+					],
+					usage: { prompt_tokens: 100, completion_tokens: 20 },
+				};
+			},
+		};
 		const signed = await signedRequest(body);
 		const exactReplay = signed.clone();
-		const first = await worker.fetch(signed, runtime() as never, { waitUntil() {} } as ExecutionContext);
+		const first = await worker.fetch(
+			signed,
+			runtime({ BOT_AI_ENABLED: 'true', AI: binding }) as never,
+			{ waitUntil() {} } as ExecutionContext,
+		);
 		expect(first.status).toBe(200);
 		const result = await first.json<any>();
 		expect(result.status).toBe('answer');
-		expect(result.content).toContain('reimplement OpenKore');
-		const duplicate = await worker.fetch(exactReplay, runtime() as never, { waitUntil() {} } as ExecutionContext);
+		expect(result.content).toContain('RustKore is a Rust reimplementation');
+		expect(providerCalls).toBe(1);
+		const duplicate = await worker.fetch(
+			exactReplay,
+			runtime({ BOT_AI_ENABLED: 'true', AI: binding }) as never,
+			{ waitUntil() {} } as ExecutionContext,
+		);
 		expect(await duplicate.json()).toMatchObject({ status: 'duplicate' });
+		expect(providerCalls).toBe(1);
 	});
 
 	it('admits one D1 receipt when the same signed Discord event reaches concurrent Worker isolates', async () => {
@@ -211,6 +235,37 @@ describe('BOT-M6.2 signed Gateway message bridge', () => {
 			{ waitUntil() {} } as ExecutionContext,
 		);
 		expect(await response.json()).toMatchObject({ status: 'answer', reaction: '👋', content: '' });
+	});
+
+	it('routes context-unavailable clarifications through admission and records the request once', async () => {
+		const body = event({
+			contextUnavailable: true,
+			contextRelationship: 'unknown',
+			content: 'The referenced discussion context is unavailable.',
+		});
+		let providerCalls = 0;
+		const response = await worker.fetch(
+			await signedRequest(body),
+			runtime({
+				BOT_AI_ENABLED: 'true',
+				AI: {
+					run: async () => {
+						providerCalls++;
+						throw new Error('clarification must not infer');
+					},
+				},
+			}) as never,
+			{ waitUntil() {} } as ExecutionContext,
+		);
+		expect(response.status).toBe(200);
+		expect(await response.json<any>()).toMatchObject({ status: 'answer', reaction: '❓' });
+		expect(providerCalls).toBe(0);
+		const requestKey = await deriveLedgerKey(ledgerSecret, 'request', body.messageId);
+		const entries = await db
+			.prepare('SELECT record_kind,status FROM bot_request_ledger WHERE request_key=? ORDER BY attempt_no')
+			.bind(requestKey)
+			.all<any>();
+		expect(entries.results).toEqual([{ record_kind: 'request', status: 'completed' }]);
 	});
 
 	it('uses natural prose and request-local references when AI is enabled', async () => {
@@ -378,8 +433,9 @@ describe('BOT-M6.2 signed Gateway message bridge', () => {
 				expect(result.content).not.toContain('example.invalid');
 			}
 			const calls = providerCalls - before;
-			if (['deterministic', 'protected', 'clarify', 'social', 'out_of_scope', 'cross_participant_isolation'].includes(item.mode))
+			if (['protected', 'clarify', 'social', 'out_of_scope', 'cross_participant_isolation'].includes(item.mode))
 				expect(calls, item.id).toBe(0);
+			if (['deterministic'].includes(item.mode)) expect(calls, item.id).toBe(1);
 			summaries.push({ id: item.id, status: String(result.status), providerCalls: calls });
 		}
 		expect(cases).toHaveLength(23);

@@ -156,8 +156,9 @@ const TOKEN_LIMITS: InferenceTokenLimits = {
 	maxInputTokens: BOT_GROUNDED_BUDGET.maxInputTokens,
 	maxOutputTokens: BOT_GROUNDED_BUDGET.maxOutputTokens,
 };
-const MAX_CONTEXT_ITEMS = 4;
-const MAX_CONTEXT_ITEM_CHARS = 700;
+const MAX_CONTEXT_ITEMS = 8;
+const MAX_CONTEXT_ITEM_CHARS = 2_000;
+const MAX_CONTEXT_TOTAL_BYTES = 12_000;
 const MAX_TOOL_QUERY_BYTES = 700;
 const MAX_EVIDENCE = 18;
 const MAX_ANSWER_CHARS = 8_000;
@@ -1101,10 +1102,16 @@ function contextMatchesRequest(context: NonNullable<GroundedConversationInput['c
 }
 
 function boundedContext(context: Array<{ relationship: string; text: string }>) {
-	return context
-		.slice(-MAX_CONTEXT_ITEMS)
-		.map((item) => ({ relationship: item.relationship.slice(0, 40), text: redactPersonalData(item.text) }))
-		.filter((item) => new TextEncoder().encode(item.text).byteLength <= MAX_CONTEXT_ITEM_CHARS);
+	const bounded: Array<{ relationship: string; text: string }> = [];
+	let totalBytes = 0;
+	for (const item of context.slice(-MAX_CONTEXT_ITEMS)) {
+		const text = redactPersonalData(item.text).slice(0, MAX_CONTEXT_ITEM_CHARS);
+		const bytes = new TextEncoder().encode(text).byteLength;
+		if (!text.trim() || bytes > MAX_CONTEXT_ITEM_CHARS || totalBytes + bytes > MAX_CONTEXT_TOTAL_BYTES) continue;
+		bounded.push({ relationship: item.relationship.slice(0, 40), text });
+		totalBytes += bytes;
+	}
+	return bounded;
 }
 
 function redactPersonalData(value: string): string {
