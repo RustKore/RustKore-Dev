@@ -12,7 +12,7 @@
 	"routes": [{ "pattern": "rustkore.dev", "custom_domain": true }],
 	"triggers": { "crons": ["*/5 * * * *"] },
 	"vars": {
-		"BOT_ENABLED": "false",
+		"BOT_ENABLED": "true",
 		"BOT_AI_ENABLED": "false",
 		"BOT_GATEWAY_ENABLED": "false",
 		"BOT_ALLOWED_CHANNEL_IDS": "1581705193479741594",
