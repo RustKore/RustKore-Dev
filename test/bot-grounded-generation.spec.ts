@@ -134,6 +134,60 @@ describe('experimental evidence-grounded generation', () => {
 		expect(sourceCatalog.files.every((file) => !Object.hasOwn(file, 'content') && !Object.hasOwn(file, 'text'))).toBe(true);
 	});
 
+	it('discovers and reads a schema-v3 catalog symbol before final synthesis within two model calls', async () => {
+		const req = await request('Como funciona o símbolo iterate do OpenKore?');
+		const ledger = new BotBudgetLedger(db, () => new Date('2500-12-13T00:00:00Z'));
+		await ledger.beginInteractionRequest(req.requestKey, req.actorKey, { dailyRequests: 5_000, dailyRequestsPerActor: 500 });
+		const catalog = structuredClone(sourceCatalog);
+		const file = catalog.files.find((item) => item.repository === 'openkore' && item.path === 'src/AI/CoreLogic.pm')!;
+		const symbol = file.symbols.find((item) => item.name === 'iterate')!;
+		const sourceText = 'sub iterate {\n\treturn processWipeOldActors();\n}\n';
+		const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(sourceText));
+		file.sizeBytes = new TextEncoder().encode(sourceText).byteLength;
+		file.sha256 = [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+		symbol.start = 0;
+		symbol.end = sourceText.length;
+		symbol.lineStart = 1;
+		symbol.lineEnd = 3;
+		const providerInputs: WorkersAiTextInput[] = [];
+		const mock = simulatedProvider(
+			[
+				JSON.stringify({
+					kind: 'tools',
+					calls: [{ name: 'search_project_knowledge', query: 'AI::CoreLogic iterate', repository: 'openkore' }],
+				}),
+				JSON.stringify({
+					kind: 'answer',
+					status: 'answer',
+					answer: 'O ciclo iterate chama etapas como processWipeOldActors.',
+					citations: [`source:openkore:src/AI/CoreLogic.pm:iterate:${file.revision}`],
+				}),
+			],
+			providerInputs,
+		);
+		const fetched: string[] = [];
+		const executeTool = createGroundedToolExecutor(
+			db,
+			'pt-BR',
+			async (input) => {
+				fetched.push(String(input));
+				return new Response(sourceText, { headers: { 'content-length': String(new TextEncoder().encode(sourceText).byteLength) } });
+			},
+			catalog,
+		);
+		const result = await runGroundedConversation(
+			{ request: req, initialSources: [], provider: mock.provider, ledger, model: '@cf/zai-org/glm-4.7-flash' },
+			executeTool,
+		);
+		expect(result).toMatchObject({ status: 'answer', modelCalls: 2, toolCalls: 1 });
+		expect(mock.calls()).toBe(2);
+		expect(fetched).toContain(`https://raw.githubusercontent.com/OpenKore/openkore/${file.revision}/src/AI/CoreLogic.pm`);
+		const finalSynthesisInput = providerInputs[1].messages.map((message) => message.content).join('\n');
+		expect(finalSynthesisInput).toContain('sub iterate {');
+		expect(finalSynthesisInput).toContain('processWipeOldActors');
+		expect(result.citations.map((item) => item.id)).toContain(`source:openkore:src/AI/CoreLogic.pm:iterate:${file.revision}`);
+	});
+
 	it('always includes the two official README foundations without query matching', () => {
 		const sources = foundationalKnowledgeSources();
 		const rustkore = sources.find((item) => item.provenance.repository === 'rustkore')!;

@@ -527,7 +527,6 @@ type CatalogFile = {
 	referenceTerms?: string[];
 };
 type CatalogLookup = {
-	indexStride: number;
 	symbolExact: Record<string, number[]>;
 	symbolPrefix: Record<string, number[]>;
 	fileExact: Record<string, number[]>;
@@ -571,6 +570,7 @@ function searchIndexedSourceCatalog(
 	lookup: CatalogLookup,
 ): GroundedSource[] {
 	const files = catalog.files as CatalogFile[];
+	const indexStride = catalog.indexStride;
 	const scores = new Map<number, number>();
 	const postingsFor = (index: Record<string, number[]>, term: string) => (Object.hasOwn(index, term) ? index[term] : undefined);
 	const setScore = (target: Map<number, number>, id: number, score: number) => {
@@ -581,7 +581,7 @@ function searchIndexedSourceCatalog(
 		let visited = 0;
 		for (const id of postings) {
 			if (visited >= 1_024) break;
-			const fileIndex = Math.floor(id / lookup.indexStride);
+			const fileIndex = Math.floor(id / indexStride);
 			const file = files[fileIndex];
 			if (!file || (repository && file.repository !== repository)) continue;
 			setScore(target, id, score);
@@ -598,11 +598,11 @@ function searchIndexedSourceCatalog(
 			if (!file || (repository && file.repository !== repository)) continue;
 			visitedFiles++;
 			if (!file.symbols.length) {
-				setScore(target, fileIndex * lookup.indexStride + lookup.indexStride - 1, score);
+				setScore(target, fileIndex * indexStride + indexStride - 1, score);
 				continue;
 			}
 			for (let symbolIndex = 0; symbolIndex < Math.min(file.symbols.length, 64) && visitedSymbols < 2_048; symbolIndex++) {
-				setScore(target, fileIndex * lookup.indexStride + symbolIndex, score);
+				setScore(target, fileIndex * indexStride + symbolIndex, score);
 				visitedSymbols++;
 			}
 		}
@@ -619,8 +619,8 @@ function searchIndexedSourceCatalog(
 	}
 	const ranked = [...scores]
 		.map(([id, score]) => {
-			const fileIndex = Math.floor(id / lookup.indexStride);
-			const symbolIndex = id % lookup.indexStride;
+			const fileIndex = Math.floor(id / indexStride);
+			const symbolIndex = id % indexStride;
 			const file = files[fileIndex];
 			if (!file) return null;
 			const symbol = file.symbols[symbolIndex] ?? {
