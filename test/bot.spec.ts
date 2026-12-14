@@ -4,6 +4,7 @@ import botLedgerMigration from '../migrations/0041_bot_request_ledger.sql?raw';
 import botActorIndexMigration from '../migrations/0042_bot_request_actor_day_index.sql?raw';
 import botCompletedUsageMigration from '../migrations/0043_bot_ledger_completed_usage_unknown.sql?raw';
 import botUncertainConcurrencyMigration from '../migrations/0044_bot_uncertain_concurrency_cooldown.sql?raw';
+import botUncertainActorUpdatedIndexMigration from '../migrations/0045_bot_uncertain_actor_updated_index.sql?raw';
 import { BotBudgetLedger } from '../src/bot/budget';
 import { BOT_ADMISSION, BOT_BUDGET, maximumInferenceNeurons, readBotAdmissionLimits, readBotKillSwitches } from '../src/bot/config';
 import { normalizeRequest } from '../src/bot/contracts';
@@ -44,6 +45,7 @@ beforeAll(async () => {
 		{ name: '0042_bot_request_actor_day_index.sql', queries: migrationQueries(botActorIndexMigration) },
 		{ name: '0043_bot_ledger_completed_usage_unknown.sql', queries: migrationQueries(botCompletedUsageMigration) },
 		{ name: '0044_bot_uncertain_concurrency_cooldown.sql', queries: migrationQueries(botUncertainConcurrencyMigration) },
+		{ name: '0045_bot_uncertain_actor_updated_index.sql', queries: migrationQueries(botUncertainActorUpdatedIndexMigration) },
 	]);
 });
 
@@ -148,6 +150,44 @@ describe('BOT-M1 request and policy contracts', () => {
 		expect(index?.sql).toContain('ON bot_request_ledger(actor_key)');
 		expect(index?.sql).toContain("status='reserved'");
 		expect(index?.sql).not.toContain("status='uncertain'");
+		await db
+			.prepare('DELETE FROM bot_request_ledger WHERE request_key IN (?,?,?)')
+			.bind(...rows.map((row) => row.key))
+			.run();
+	});
+
+	it('installs migration 0045 on a fresh ledger and upgrades an existing 0044 ledger without changing receipts', async () => {
+		const indexName = 'bot_request_ledger_uncertain_actor_updated';
+		const installed = await db
+			.prepare("SELECT sql FROM sqlite_master WHERE type='index' AND name=?")
+			.bind(indexName)
+			.first<{ sql: string }>();
+		expect(installed?.sql).toContain('ON bot_request_ledger(actor_key,updated_at)');
+		expect(installed?.sql).toContain("status='uncertain'");
+
+		// Emulate production at the original, already-applied migration 0044.
+		await db.prepare(`DROP INDEX ${indexName}`).run();
+		const requestKey = key(80_004);
+		const actorKey = key(90_004);
+		await db
+			.prepare(
+				"INSERT INTO bot_request_ledger(request_key,attempt_no,day_utc,actor_key,record_kind,status,estimated_neurons,error_code,created_at,updated_at,expires_at) VALUES(?,1,'2026-01-01',?,'inference','uncertain',95,'provider_uncertain',1,1,9999999999)",
+			)
+			.bind(requestKey, actorKey)
+			.run();
+		const before = await db
+			.prepare('SELECT request_key,status,error_code,estimated_neurons,actual_neurons FROM bot_request_ledger WHERE request_key=?')
+			.bind(requestKey)
+			.first();
+
+		await db.batch(migrationQueries(botUncertainActorUpdatedIndexMigration).map((query) => db.prepare(query)));
+		await db.batch(migrationQueries(botUncertainActorUpdatedIndexMigration).map((query) => db.prepare(query)));
+		const after = await db
+			.prepare('SELECT request_key,status,error_code,estimated_neurons,actual_neurons FROM bot_request_ledger WHERE request_key=?')
+			.bind(requestKey)
+			.first();
+		expect(after).toEqual(before);
+
 		const cooldownPlan = await db
 			.prepare(
 				`EXPLAIN QUERY PLAN SELECT 1 AS found FROM bot_request_ledger
@@ -156,15 +196,10 @@ describe('BOT-M1 request and policy contracts', () => {
 					 WHERE actor_key=? AND record_kind='inference' AND status='uncertain' AND error_code IS NOT 'usage_unavailable' AND updated_at > ? - 86400)
 					 WHEN 1 THEN 300 WHEN 2 THEN 600 WHEN 3 THEN 1200 ELSE 3600 END LIMIT 1`,
 			)
-			.bind(key(90_004), 1_800_000_000, key(90_004), 1_800_000_000)
+			.bind(actorKey, 1_800_000_000, actorKey, 1_800_000_000)
 			.all<{ detail: string }>();
-		expect(
-			cooldownPlan.results.map((row) => row.detail).filter((detail) => detail.includes('bot_request_ledger_uncertain_actor_updated')),
-		).toHaveLength(2);
-		await db
-			.prepare('DELETE FROM bot_request_ledger WHERE request_key IN (?,?,?)')
-			.bind(...rows.map((row) => row.key))
-			.run();
+		expect(cooldownPlan.results.map((row) => row.detail).filter((detail) => detail.includes(indexName))).toHaveLength(2);
+		await db.prepare('DELETE FROM bot_request_ledger WHERE request_key=?').bind(requestKey).run();
 	});
 
 	it('rejects malformed, non-human, oversized, mismatched, and private requests', async () => {
