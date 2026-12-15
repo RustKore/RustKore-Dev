@@ -57,3 +57,22 @@ Suggested public announcement after publication and approval
 > RustKore Desktop is being planned as a post-MVP, modular native interface for session operation and supervision. The proposal uses the shared semantic Application API and read-only state projections. It keeps headless operation independent and leaves toolkit, physical topology and advanced extensions open for evaluation. The product specification and the relevant architecture discussions will carry the reviewed scope and remaining questions. Feedback on workflows, accessibility and resource budgets is welcome.
 
 Attach the verified published specification and existing public discussion links when available. This text is a draft. It does not approve D18, a toolkit or any closure unit.
+
+## Existing closure units to preserve
+
+The candidate baseline identifies the following units. Confirm their live revisions and evidence before any authorized update. The Desktop addendum must preserve each unit's original scope and release gate.
+
+| Decision | Existing unit keys | Desktop review boundary |
+| --- | --- | --- |
+| D18 | cli-baseline | Retain the CLI baseline. Review the Desktop direction separately without closing the CLI unit |
+| D17, D13, D58 | application-api, session-state, readiness-baseline, inventory-readiness | UI-03 uses approved semantic contracts; UI-04 respects inventory readiness |
+| D05, D57, D47 | operation-baseline, send-boundary, control-modes | UI-03 controls use the same authority and outcomes |
+| D10, D26 | bounded-runtime, diagnostics-baseline | Validate presentation load and diagnostics independently |
+| D09, D30 | session-topology, engineering-contracts | No physical topology or external ABI is selected |
+| D25, D28, D34 | secret-storage, initial-targets, target-homologation, public-distribution | Layout storage excludes secrets. Platform and distribution qualification remain separate |
+| D55, D19 | visual-config, reload | UI-E2 requires schema and reload review |
+| D21, D37 | license, minimum-data, logistics-data | Review toolkit and asset provenance for the applicable scope |
+| D16, D36 | extension-system, security-baseline | UI-E4 requires its own threat and capability evidence |
+| D29, D56, D61 | performance-baseline, performance-acceptance, config-usability, acceptance-foundation, acceptance-prototype, acceptance-alpha, acceptance-mvp | Set Desktop-specific budgets and usability evidence without changing MVP gates |
+
+Unit keys above are grouped by decision in the listed order. Candidate baseline units remain pending until the authorized workflow records sufficient evidence. No Desktop-only unit is a prerequisite for the headless milestones.
