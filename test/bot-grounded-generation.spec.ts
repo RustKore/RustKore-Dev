@@ -136,6 +136,67 @@ describe('experimental evidence-grounded generation', () => {
 		expect((await ledger.snapshot()).usedNeurons).toBeGreaterThan(0);
 	});
 
+	it('keeps read evidence ahead of duplicate discovery metadata and the evidence cap', async () => {
+		const req = await request('Explique a rotina.');
+		const ledger = new BotBudgetLedger(db, () => new Date('2500-12-13T00:00:00Z'));
+		await ledger.beginInteractionRequest(req.requestKey, req.actorKey, { dailyRequests: 5_000, dailyRequestsPerActor: 500 });
+		const code = source('repo:openkore:src/AI/CoreLogic.pm:1', '1: sub actualRoutine', 'upstream_implemented');
+		code.provenance = {
+			...code.provenance,
+			repository: 'openkore',
+			path: 'src/AI/CoreLogic.pm',
+			revision: 'd'.repeat(40),
+			url: `https://github.com/OpenKore/openkore/blob/${'d'.repeat(40)}/src/AI/CoreLogic.pm#L1`,
+		};
+		const discovery = { ...code, text: 'File path: src/AI/CoreLogic.pm', citationEligible: false };
+		const metadata = Array.from({ length: 20 }, (_, index) => ({
+			...discovery,
+			id: `discovery-${index}`,
+		}));
+		const seen: WorkersAiTextInput[] = [];
+		const provider: GroundedProvider = {
+			completeText: async (input) => {
+				seen.push(input);
+				return {
+					text: JSON.stringify({ kind: 'answer', status: 'answer', answer: 'A rotina é actualRoutine.', citations: [code.id] }),
+					usage: { inputTokens: 700, outputTokens: 120 },
+				};
+			},
+		};
+		const planning = await runGroundedConversation(
+			{
+				request: req,
+				initialSources: [],
+				provider: {
+					completeText: async () => ({
+						text: '',
+						toolCalls: [{ name: 'read_repository_file', arguments: { repository: 'openkore', path: 'src/AI/CoreLogic.pm' } }],
+						usage: { inputTokens: 700, outputTokens: 120 },
+					}),
+				},
+				ledger,
+				model: '@cf/zai-org/glm-4.7-flash',
+				deferRepositoryTools: true,
+			},
+			async () => [],
+		);
+		expect(planning.status).toBe('tool_request');
+		const result = await runGroundedConversation(
+			{
+				request: req,
+				initialSources: [],
+				provider,
+				ledger,
+				model: '@cf/zai-org/glm-4.7-flash',
+				externalToolResults: [discovery, ...metadata, code],
+				externalToolCallCount: 2,
+			},
+			async () => [],
+		);
+		expect(result).toMatchObject({ status: 'answer' });
+		expect(seen[0].messages.map((message) => message.content).join('\n')).toContain('sub actualRoutine');
+	});
+
 	it('ships pinned discovery metadata for three repositories without embedding source text', () => {
 		expect(sourceCatalog.schemaVersion).toBe(3);
 		expect(sourceCatalog.lookup.symbolExact.iterate.length).toBeGreaterThan(0);

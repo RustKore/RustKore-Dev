@@ -19,7 +19,8 @@ test('searches, locates, and reads real code from an authorized local working co
 		execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/OpenKore/openkore.git'], { cwd: root });
 		execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'add', '.'], { cwd: root });
 		execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'fixture'], { cwd: root });
-		const tools = new LocalRepositoryTools({ roots: { openkore: root } });
+		const revision = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim();
+		const tools = new LocalRepositoryTools({ roots: { openkore: root }, confirmRevision: async () => revision });
 		const hits = await tools.execute({ name: 'search_repository_code', repository: 'openkore', query: 'iterate' });
 		assert.equal(hits.length, 1);
 		assert.match(hits[0].text, /sub iterate/);
@@ -49,6 +50,14 @@ test('searches, locates, and reads real code from an authorized local working co
 		assert.equal(sanitized[0].text.includes('test-secret-value-not-real'), false);
 		assert.match(sanitized[0].text, /\[redacted\]/);
 		await assert.rejects(tools.execute({ name: 'read_repository_file', repository: 'openkore', path: '.env' }));
+		await writeFile(join(root, 'src', 'AI.pm'), 'unpublished change\n');
+		await writeFile(join(root, 'src', 'unpublished.pm'), 'unpublished secret\n');
+		const original = await tools.execute({ name: 'read_repository_file', repository: 'openkore', path: 'src/AI.pm', lineCount: 1 });
+		assert.match(original[0].text, /sub iterate/);
+		await assert.rejects(tools.execute({ name: 'read_repository_file', repository: 'openkore', path: 'src/unpublished.pm' }));
+		assert.deepEqual(await tools.execute({ name: 'search_repository_code', repository: 'openkore', query: 'unpublished' }), []);
+		assert.deepEqual(await tools.execute({ name: 'search_repository_code', repository: 'openkore', query: '--help' }), []);
+		assert.deepEqual(await tools.execute({ name: 'find_repository_files', repository: 'openkore', query: 'unpublished' }), []);
 	} finally {
 		await rm(root, { recursive: true, force: true });
 	}
@@ -65,7 +74,8 @@ test('rejects path traversal, symlinks outside the clone, unsupported files, and
 		execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/RustKore/RustKore.git'], { cwd: root });
 		execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'add', 'safe.rs'], { cwd: root });
 		execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'fixture'], { cwd: root });
-		const tools = new LocalRepositoryTools({ roots: { rustkore: root } });
+		const revision = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim();
+		const tools = new LocalRepositoryTools({ roots: { rustkore: root }, confirmRevision: async () => revision });
 		await assert.rejects(tools.execute({ name: 'read_repository_file', repository: 'rustkore', path: '../secret.rs' }));
 		await assert.rejects(tools.execute({ name: 'read_repository_file', repository: 'rustkore', path: 'linked.rs' }));
 		assert.equal(validateRepositoryToolCall({ name: 'read_repository_file', repository: 'rustkore', path: '../secret.rs' }), false);

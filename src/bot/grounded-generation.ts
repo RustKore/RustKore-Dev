@@ -333,7 +333,11 @@ export async function runGroundedConversation(
 ): Promise<GroundedOutcome> {
 	const { request, ledger } = input;
 	const locale = request.locale ?? 'en';
-	let sources = uniqueSources([...(input.externalToolResults ?? []), ...input.initialSources]).slice(0, MAX_EVIDENCE);
+	let sources = uniqueSources(
+		[...(input.externalToolResults ?? []), ...input.initialSources].sort(
+			(a, b) => Number(b.citationEligible !== false) - Number(a.citationEligible !== false),
+		),
+	).slice(0, MAX_EVIDENCE);
 	const usage: ProviderUsage[] = [];
 	let modelCalls = 0;
 	let toolCalls = 0;

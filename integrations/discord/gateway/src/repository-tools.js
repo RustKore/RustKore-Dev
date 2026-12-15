@@ -1,8 +1,7 @@
 import { createHash } from 'node:crypto';
 import { execFile as execFileCallback } from 'node:child_process';
-import { readFile, realpath } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { extname, isAbsolute, relative, resolve, sep } from 'node:path';
+import { extname, resolve } from 'node:path';
 import { promisify } from 'node:util';
 
 const execFile = promisify(execFileCallback);
@@ -70,7 +69,7 @@ const EXCLUDED_SEGMENTS = new Set([
 const SENSITIVE_NAME = /(?:^|[._-])(env|secret|credential|token|private|key)(?:[._-]|$)|\.(?:pem|p12|pfx|key)$/i;
 const MAX_QUERY_CHARS = 200;
 const MAX_SEARCH_HITS = 16;
-const MAX_FILE_RESULTS = 30;
+const MAX_FILE_RESULTS = 16;
 const MAX_READ_LINES = 180;
 const MAX_READ_BYTES = 18_000;
 const MAX_SEARCH_OUTPUT_BYTES = 96_000;
@@ -80,6 +79,7 @@ function isAllowedPath(path) {
 	const normalized = path.replaceAll('\\', '/');
 	if (
 		!normalized ||
+		/[\\\x00-\x1f\x7f:]/.test(path) ||
 		normalized.startsWith('/') ||
 		normalized.split('/').some((segment) => !segment || segment === '.' || segment === '..' || segment.startsWith('.'))
 	)
@@ -109,7 +109,7 @@ function sourceRecord(repository, path, revision, lineStart, text, citationEligi
 			url: `https://github.com/${meta.owner}/${meta.name}/blob/${revision}/${path}#L${line}`,
 			type: 'repository_file',
 		},
-		limitations: ['Retrieved directly from the local repository working copy.'],
+		limitations: ['Retrieved from the confirmed public repository revision.'],
 		freshness: 'live',
 		citationEligible,
 		contentSha256: createHash('sha256').update(boundedText).digest('hex'),
@@ -144,10 +144,39 @@ function matchesAuthorizedRemote(value, expected) {
 	}
 }
 
+// Resolve only the public default branch through the unauthenticated GitHub API.
+// A local clone must already contain that exact commit; unpushed commits are never used.
+async function confirmPublicRevision(meta) {
+	const response = await fetch(`https://api.github.com/repos/${meta.upstream}`, {
+		headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'RustKore-Gateway' },
+		signal: AbortSignal.timeout(5000),
+	});
+	if (!response.ok) throw new Error('Public repository unavailable');
+	const repository = await response.json();
+	if (
+		repository.private !== false ||
+		repository.visibility !== 'public' ||
+		typeof repository.default_branch !== 'string' ||
+		String(repository.full_name).toLowerCase() !== meta.upstream.toLowerCase()
+	)
+		throw new Error('Repository is not confirmed public');
+	const commitResponse = await fetch(
+		`https://api.github.com/repos/${meta.upstream}/commits/${encodeURIComponent(repository.default_branch)}`,
+		{
+			headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'RustKore-Gateway' },
+			signal: AbortSignal.timeout(5000),
+		},
+	);
+	if (!commitResponse.ok) throw new Error('Public revision unavailable');
+	const { sha } = await commitResponse.json();
+	if (typeof sha !== 'string' || !/^[0-9a-f]{40}$/i.test(sha)) throw new Error('Invalid public revision');
+	return sha;
+}
+
 export class LocalRepositoryTools {
-	constructor({ roots = {}, exec = execFile, searchBin = process.env.BOT_REPOSITORY_SEARCH_BIN ?? 'rg' } = {}) {
+	constructor({ roots = {}, exec = execFile, confirmRevision = confirmPublicRevision } = {}) {
 		this.exec = exec;
-		this.searchBin = searchBin;
+		this.confirmRevision = confirmRevision;
 		this.roots = Object.fromEntries(
 			Object.entries(REPOSITORIES).map(([key, meta]) => [
 				key,
@@ -180,7 +209,8 @@ export class LocalRepositoryTools {
 			if (matchesAuthorizedRemote(remoteUrl, meta.upstream)) authorizedRemote = true;
 		}
 		if (!authorizedRemote) throw new Error('Repository origin is not authorized');
-		const revision = (await this.exec('git', ['rev-parse', 'HEAD'], { cwd: root, timeout: 2_000, maxBuffer: 8_192 })).stdout.trim();
+		const revision = await this.confirmRevision(meta);
+		await this.exec('git', ['--no-replace-objects', 'cat-file', '-e', `${revision}^{commit}`], { cwd: root, timeout: 2_000, maxBuffer: 8_192 });
 		if (!/^[0-9a-f]{40,64}$/i.test(revision)) throw new Error('Repository revision unavailable');
 		return { root, revision };
 	}
@@ -190,68 +220,33 @@ export class LocalRepositoryTools {
 			typeof call.query !== 'string' ||
 			!call.query.trim() ||
 			call.query.length > MAX_QUERY_CHARS ||
-			new TextEncoder().encode(call.query).byteLength > 700
+			new TextEncoder().encode(call.query).byteLength > 700 ||
+			/[\r\n\x00]/.test(call.query)
 		)
 			throw new Error('Invalid repository search query');
-		const repositories = call.repository ? [call.repository] : Object.keys(REPOSITORIES);
 		const results = [];
-		for (const repository of repositories) {
+		for (const repository of call.repository ? [call.repository] : Object.keys(REPOSITORIES)) {
 			const { root, revision } = await this.#root(repository);
-			const term = call.query.trim();
-			{
-				let stdout = '';
-				try {
-					({ stdout } = await this.exec(
-						this.searchBin,
-						[
-							'--json',
-							'--smart-case',
-							'--fixed-strings',
-							'--max-count',
-							'3',
-							'--sort',
-							'path',
-							'--max-columns',
-							'320',
-							'--max-columns-preview',
-							'--glob',
-							'!**/.*/**',
-							'--glob',
-							'!**/*.{env,pem,key,p12,pfx}',
-							'--glob',
-							'*.{pl,pm,pmc,xs,h,c,cc,cpp,rs,ts,tsx,js,mjs,cjs,json,yaml,yml,toml,md,txt}',
-							term,
-							'.',
-						],
-						{ cwd: root, timeout: 8_000, maxBuffer: MAX_SEARCH_OUTPUT_BYTES },
-					));
-				} catch (error) {
-					if (error?.code !== 1 && error?.code !== 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') throw new Error('Repository search failed');
-					stdout = error?.stdout ?? '';
-				}
-				for (const line of stdout.split('\n')) {
-					if (!line || results.length >= MAX_SEARCH_HITS) break;
-					let event;
-					try {
-						event = JSON.parse(line);
-					} catch {
-						continue;
-					}
-					if (event.type !== 'match') continue;
-					const path = String(event.data?.path?.text ?? '')
-						.replace(/^\.\//, '')
-						.replaceAll('\\', '/');
-					if (!isAllowedPath(path)) continue;
-					const lineNumber = event.data?.line_number;
-					const excerpt = String(event.data?.lines?.text ?? '')
-						.trimEnd()
-						.slice(0, 320);
-					if (!Number.isSafeInteger(lineNumber) || !excerpt) continue;
-					results.push(sourceRecord(repository, path, revision, lineNumber, `L${lineNumber}: ${excerpt}`));
-				}
-				if (results.length >= MAX_SEARCH_HITS) break;
+			let stdout = '';
+			try {
+				// -e makes even a leading dash literal text; search only the confirmed commit tree.
+				({ stdout } = await this.exec('git', ['--no-replace-objects', 'grep', '-n', '-I', '-F', '--max-count=3', '-e', call.query.trim(), revision, '--'], {
+					cwd: root,
+					timeout: 8_000,
+					maxBuffer: MAX_SEARCH_OUTPUT_BYTES,
+				}));
+			} catch (error) {
+				if (error?.code !== 1 && error?.code !== 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') throw new Error('Repository search failed');
+				stdout = error?.stdout ?? '';
 			}
-			if (results.length >= MAX_SEARCH_HITS) break;
+			for (const line of stdout.split('\n')) {
+				const match = line.match(/^([0-9a-f]{40,64}):(.+?):(\d+):(.*)$/);
+				if (!match || match[1] !== revision || !isAllowedPath(match[2])) continue;
+				const number = Number(match[3]);
+				if (!Number.isSafeInteger(number) || number < 1 || !match[4]) continue;
+				results.push(sourceRecord(repository, match[2], revision, number, `L${number}: ${match[4].slice(0, 320)}`));
+				if (results.length >= MAX_SEARCH_HITS) return results;
+			}
 		}
 		return results;
 	}
@@ -259,32 +254,18 @@ export class LocalRepositoryTools {
 	async #find(call) {
 		if (typeof call.query !== 'string' || !call.query.trim() || call.query.length > MAX_QUERY_CHARS)
 			throw new Error('Invalid file search query');
-		const repositories = call.repository ? [call.repository] : Object.keys(REPOSITORIES);
 		const results = [];
-		for (const repository of repositories) {
+		for (const repository of call.repository ? [call.repository] : Object.keys(REPOSITORIES)) {
 			const { root, revision } = await this.#root(repository);
-			let stdout = '';
-			try {
-				({ stdout } = await this.exec(
-					this.searchBin,
-					[
-						'--files',
-						'--hidden',
-						'--glob',
-						'!**/.*/**',
-						'--glob',
-						'!**/{node_modules,target,dist,coverage,.wrangler,data,vendor,build}/**',
-						'.',
-					],
-					{ cwd: root, timeout: 8_000, maxBuffer: 2_000_000 },
-				));
-			} catch (error) {
-				if (error?.code !== 1) throw new Error('Repository file listing failed');
-			}
-			const query = call.query.toLocaleLowerCase();
-			for (const candidate of stdout.split('\n')) {
-				const path = candidate.replace(/^\.\//, '').replaceAll('\\', '/');
-				if (!path || !isAllowedPath(path) || !path.toLocaleLowerCase().includes(query)) continue;
+			const { stdout } = await this.exec('git', ['--no-replace-objects', 'ls-tree', '-rz', '--full-tree', revision], {
+				cwd: root,
+				timeout: 8_000,
+				maxBuffer: 8_000_000,
+			});
+			for (const entry of stdout.split('\0')) {
+				const match = entry.match(/^100(?:644|755) blob [0-9a-f]+\t(.+)$/s);
+				const path = match?.[1];
+				if (!path || !isAllowedPath(path) || !path.toLowerCase().includes(call.query.trim().toLowerCase())) continue;
 				results.push(sourceRecord(repository, path, revision, 1, `File path: ${path}`, false));
 				if (results.length >= MAX_FILE_RESULTS) return results;
 			}
@@ -306,16 +287,23 @@ export class LocalRepositoryTools {
 		)
 			throw new Error('Invalid repository line range');
 		const { root, revision } = await this.#root(call.repository);
-		const absolute = resolve(root, call.path);
-		const rootReal = await realpath(root);
-		const absoluteReal = await realpath(absolute);
-		const rel = relative(rootReal, absoluteReal);
-		if (rel.startsWith(`..${sep}`) || rel === '..' || isAbsolute(rel)) throw new Error('Repository path escaped root');
-		const bytes = await readFile(absoluteReal);
-		if (bytes.byteLength > MAX_SOURCE_FILE_BYTES) throw new Error('Repository file exceeds read limit');
-		const content = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-		const lines = content.split(/\r?\n/);
-		const excerpt = lines
+		// Require a regular tracked blob: never follow symlinks or read the working tree.
+		const { stdout: listing } = await this.exec('git', ['--no-replace-objects', 'ls-tree', '-z', revision, '--', `:(literal)${call.path}`], {
+			cwd: root,
+			timeout: 2_000,
+			maxBuffer: 8_192,
+		});
+		const match = listing.match(/^100(?:644|755) blob ([0-9a-f]+)\t([^\0]+)\0$/);
+		if (!match || match[2] !== call.path) throw new Error('Repository file is not a published regular file');
+		const { stdout: sizeText } = await this.exec('git', ['--no-replace-objects', 'cat-file', '-s', match[1]], { cwd: root, timeout: 2_000, maxBuffer: 128 });
+		if (Number(sizeText.trim()) > MAX_SOURCE_FILE_BYTES) throw new Error('Repository file exceeds read limit');
+		const { stdout: content } = await this.exec('git', ['--no-replace-objects', 'cat-file', 'blob', match[1]], {
+			cwd: root,
+			timeout: 8_000,
+			maxBuffer: MAX_SOURCE_FILE_BYTES + 1,
+		});
+		const excerpt = content
+			.split(/\r?\n/)
 			.slice(lineStart - 1, lineStart - 1 + lineCount)
 			.map((line, index) => `${lineStart + index}: ${line}`)
 			.join('\n')
