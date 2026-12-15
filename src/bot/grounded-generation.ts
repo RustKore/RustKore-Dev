@@ -116,7 +116,7 @@ export type GroundedConversationInput = {
 
 export type GroundedToolExecutor = ((
 	call: GroundedToolCall,
-	options?: { includeDiscoveredSourceReads?: boolean },
+	options?: { includeDiscoveredSourceReads?: boolean; deadlineAt?: number },
 ) => Promise<GroundedSource[]>) & {
 	/** Initial indexed discovery shares the same bounded source-read counter as model tools. */
 	searchInitial?: (query: string, readCode: boolean) => Promise<GroundedSource[]>;
@@ -491,6 +491,11 @@ export async function runGroundedConversation(
 	}
 	try {
 		const hasExplicitSourceRead = checkedCalls.some((call) => call.name === 'read_public_repository_source');
+		const toolDeadlineAt = Math.min(
+			performance.now() + GROUNDED_TOOL_TIMEOUT_MS,
+			input.executionDeadlineAt === undefined ? Infinity : input.executionDeadlineAt - GROUNDED_MIN_INFERENCE_WINDOW_MS -
+				GROUNDED_LEDGER_SETTLEMENT_RESERVE_MS - GROUNDED_DISCORD_DELIVERY_RESERVE_MS - GROUNDED_RUNTIME_SAFETY_MARGIN_MS,
+		);
 		for (const call of checkedCalls) {
 			if (!canStartToolContinuation(input.executionDeadlineAt))
 				return finish({
@@ -501,7 +506,7 @@ export async function runGroundedConversation(
 					toolCalls,
 					usage,
 				});
-			const returned = await executeTool(call, { includeDiscoveredSourceReads: !hasExplicitSourceRead });
+			const returned = await executeTool(call, { includeDiscoveredSourceReads: !hasExplicitSourceRead, deadlineAt: toolDeadlineAt });
 			toolCalls++;
 			// Keep verified excerpts ahead of discovery metadata under the fixed evidence cap.
 			// Complementary searches can each return metadata, but none may evict source text
@@ -643,7 +648,7 @@ export function createGroundedToolExecutor(
 			return [await readPublicRepositorySource(call, fetcher, catalog)];
 		}
 		if (call.name === 'search_repository_code' || call.name === 'find_repository_files' || call.name === 'read_repository_file')
-			return readHttpRepositorySources(call, fetcher);
+			return readHttpRepositorySources(call, fetcher, options.deadlineAt);
 		const result = await queryDeterministic(db, call.query, locale);
 		return querySource(result);
 	};
@@ -655,12 +660,21 @@ export function createGroundedToolExecutor(
 async function readHttpRepositorySources(
 	call: Extract<GroundedToolCall, { name: 'search_repository_code' | 'find_repository_files' | 'read_repository_file' }>,
 	fetcher: typeof fetch,
+	deadlineAt = performance.now() + GROUNDED_TOOL_TIMEOUT_MS,
 ): Promise<GroundedSource[]> {
 	const owners = { openkore: 'OpenKore/openkore', rustkore: 'RustKore/RustKore', rustkore_dev: 'RustKore/RustKore-Dev' };
 	const repositories = call.repository ? [call.repository] : (Object.keys(owners) as Array<keyof typeof owners>);
 	const results: GroundedSource[] = [];
-	const signal = () => AbortSignal.timeout(GROUNDED_TOOL_TIMEOUT_MS);
+	// One deadline covers metadata, all repositories, and response bodies.
+	const remaining = () => Math.floor(deadlineAt - performance.now());
+	const signal = () => {
+		const ms = remaining();
+		if (ms < 1) throw new Error('Repository tool deadline reached');
+		return AbortSignal.timeout(ms);
+	};
 	for (const repository of repositories) {
+		if (remaining() < 1) break;
+		try {
 		const owner = owners[repository];
 		const headers = { Accept: 'application/vnd.github+json', 'User-Agent': 'RustKore-Worker' };
 		const infoResponse = await fetcher(`https://api.github.com/repos/${owner}`, { headers, signal: signal() });
@@ -707,16 +721,25 @@ async function readHttpRepositorySources(
 		const candidates = files.filter((entry) => /\.(?:pm|pl|xs|rs|ts|tsx|js|mjs|c|cc|cpp|h)$/i.test(entry.path))
 			.sort((a, b) => Number(matchesPath(b.path)) - Number(matchesPath(a.path))).slice(0, 24);
 		for (const entry of candidates) {
-			if (results.length >= 4) break;
-			const raw = await fetcher(`https://raw.githubusercontent.com/${owner}/${sha}/${entry.path.split('/').map(encodeURIComponent).join('/')}`, { signal: signal(), redirect: 'error' });
-			if (!raw.ok) continue;
+			if (results.length >= 4 || remaining() < 1) break;
 			let content: string;
-			try { content = await readBoundedPublicText(raw, 1_048_576); } catch { continue; }
+			try {
+				const raw = await fetcher(`https://raw.githubusercontent.com/${owner}/${sha}/${entry.path.split('/').map(encodeURIComponent).join('/')}`, { signal: signal(), redirect: 'error' });
+				if (!raw.ok) continue;
+				content = await readBoundedPublicText(raw, 1_048_576);
+			} catch {
+				if (remaining() < 1) break;
+				continue;
+			}
 			const lines = content.split(/\r?\n/);
 			const index = lines.findIndex((line) => terms.some((term) => line.toLowerCase().includes(term)));
 			if (index < 0) continue;
 			const start = Math.max(0, index - 8);
 			results.push(record(entry.path, start + 1, lines.slice(start, index + 24).join('\n').slice(0, 8_000), true));
+		}
+		} catch (error) {
+			if (remaining() < 1) break;
+			throw error;
 		}
 	}
 	return results;

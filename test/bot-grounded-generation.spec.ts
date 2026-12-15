@@ -217,6 +217,15 @@ describe('experimental evidence-grounded generation', () => {
 		expect(new TextEncoder().encode(seen[0].messages.map((message) => message.content).join('\n')).byteLength + 512).toBeLessThanOrEqual(96_000);
 	});
 
+	it('stops HTTP repository retrieval when the shared tool deadline expires', async () => {
+		let calls = 0;
+		const fetcher: typeof fetch = async () => { calls++; return new Response(); };
+		const execute = createGroundedToolExecutor(db, 'pt-BR', fetcher);
+		const results = await execute({ name: 'search_repository_code', repository: 'openkore', query: 'iterate' }, { deadlineAt: performance.now() - 1 });
+		expect(results).toEqual([]);
+		expect(calls).toBe(0);
+	});
+
 	it('reads public pinned code for HTTP interactions without the Gateway', async () => {
 		const sha = 'a'.repeat(40);
 		const urls: string[] = [];
