@@ -393,6 +393,7 @@ export async function runGroundedConversation(
 		});
 	if (input.externalToolResults) {
 		toolCalls = input.externalToolCallCount ?? input.externalToolResults.length;
+		sources = fitFinalSources(request.text, locale, context, sources);
 		const finalPrompt = buildFinalMessages(request.text, locale, context, sources);
 		if (maxInput(finalPrompt.map((message) => message.content).join('\n')) + INPUT_RESERVATION_MARGIN_BYTES > TOKEN_LIMITS.maxInputTokens)
 			return finish({ status: 'insufficient', text: insufficientReply(locale), citations: citationsFrom(sources), modelCalls, toolCalls, usage });
@@ -421,7 +422,7 @@ export async function runGroundedConversation(
 		usage,
 		outputCeiling,
 		reasoningEffort,
-		input.deferRepositoryTools ? NATIVE_GROUNDED_TOOLS : NATIVE_GROUNDED_TOOLS.filter((tool) => !['search_repository_code', 'find_repository_files', 'read_repository_file'].includes(tool.name)),
+		NATIVE_GROUNDED_TOOLS,
 	);
 	if (first.providerCall) modelCalls++;
 	if (!first.ok) {
@@ -523,6 +524,7 @@ export async function runGroundedConversation(
 		});
 	}
 
+	sources = fitFinalSources(request.text, locale, context, sources);
 	const finalPrompt = buildFinalMessages(request.text, locale, context, sources);
 	if (maxInput(finalPrompt.map((message) => message.content).join('\n')) + INPUT_RESERVATION_MARGIN_BYTES > TOKEN_LIMITS.maxInputTokens)
 		return finish({
@@ -641,11 +643,95 @@ export function createGroundedToolExecutor(
 			return [await readPublicRepositorySource(call, fetcher, catalog)];
 		}
 		if (call.name === 'search_repository_code' || call.name === 'find_repository_files' || call.name === 'read_repository_file')
-			throw new Error('Repository tools must be executed by the authenticated Gateway');
+			return readHttpRepositorySources(call, fetcher);
 		const result = await queryDeterministic(db, call.query, locale);
 		return querySource(result);
 	};
 	return Object.assign(execute, { searchInitial });
+}
+
+// The Discord HTTP transport has no local Gateway. Read only from the public
+// default branch of the same three allowlisted repositories, pinned to its commit.
+async function readHttpRepositorySources(
+	call: Extract<GroundedToolCall, { name: 'search_repository_code' | 'find_repository_files' | 'read_repository_file' }>,
+	fetcher: typeof fetch,
+): Promise<GroundedSource[]> {
+	const owners = { openkore: 'OpenKore/openkore', rustkore: 'RustKore/RustKore', rustkore_dev: 'RustKore/RustKore-Dev' };
+	const repositories = call.repository ? [call.repository] : (Object.keys(owners) as Array<keyof typeof owners>);
+	const results: GroundedSource[] = [];
+	const signal = () => AbortSignal.timeout(GROUNDED_TOOL_TIMEOUT_MS);
+	for (const repository of repositories) {
+		const owner = owners[repository];
+		const headers = { Accept: 'application/vnd.github+json', 'User-Agent': 'RustKore-Worker' };
+		const infoResponse = await fetcher(`https://api.github.com/repos/${owner}`, { headers, signal: signal() });
+		if (!infoResponse.ok) throw new Error('Public repository unavailable');
+		const info = await infoResponse.json() as { private?: boolean; visibility?: string; full_name?: string; default_branch?: string };
+		if (info.private !== false || info.visibility !== 'public' || info.full_name?.toLowerCase() !== owner.toLowerCase() || !info.default_branch)
+			throw new Error('Repository is not public');
+		const commitResponse = await fetcher(`https://api.github.com/repos/${owner}/commits/${encodeURIComponent(info.default_branch)}`, { headers, signal: signal() });
+		if (!commitResponse.ok) throw new Error('Public revision unavailable');
+		const { sha } = await commitResponse.json() as { sha?: string };
+		if (!sha || !/^[0-9a-f]{40}$/.test(sha)) throw new Error('Invalid public revision');
+		const allowed = (path: string) => path.length <= 512 && !path.split('/').some((part) => !part || part.startsWith('.') || ['node_modules', 'target', 'dist', 'data', 'vendor', 'build'].includes(part.toLowerCase()) || /(?:secret|credential|token|private|password)/i.test(part)) &&
+			/\.(?:pm|pl|xs|rs|ts|tsx|js|mjs|c|cc|cpp|h|md|toml|json|yaml|yml|txt)$/i.test(path) && !/[\\\x00-\x1f:]/.test(path);
+		const record = (path: string, line: number, text: string, eligible: boolean): GroundedSource => ({
+			id: `repo:${repository}:${path}:${line}`, text, state: repository === 'openkore' ? 'upstream_implemented' : 'unknown',
+			provenance: { repository, path, title: `${repository}: ${path}`, revision: sha,
+				url: `https://github.com/${owner}/blob/${sha}/${path}#L${line}`, type: 'repository_file' },
+			limitations: ['Public repository revision.'], freshness: 'live', citationEligible: eligible,
+		});
+		if (call.name === 'read_repository_file') {
+			if (!allowed(call.path)) throw new Error('Invalid repository path');
+			const response = await fetcher(`https://raw.githubusercontent.com/${owner}/${sha}/${call.path.split('/').map(encodeURIComponent).join('/')}`, { signal: signal(), redirect: 'error' });
+			if (!response.ok) throw new Error('Public source unavailable');
+			const content = await readBoundedPublicText(response, 1_048_576);
+			const start = call.startLine ?? 1;
+			const excerpt = content.split(/\r?\n/).slice(start - 1, start - 1 + (call.lineCount ?? 180)).map((line, index) => `${start + index}: ${line}`).join('\n').slice(0, 12_000);
+			if (excerpt) results.push(record(call.path, start, excerpt, true));
+			continue;
+		}
+		const response = await fetcher(`https://api.github.com/repos/${owner}/git/trees/${sha}?recursive=1`, { headers, signal: signal() });
+		if (!response.ok) throw new Error('Public tree unavailable');
+		const tree = JSON.parse(await readBoundedPublicText(response, 8_000_000)) as { tree?: Array<{ path: string; type: string; mode: string }> };
+		const terms = call.query.toLowerCase().match(/[a-z0-9_]{2,}/g) ?? [];
+		for (const entry of tree.tree ?? []) {
+			if (entry.type !== 'blob' || !['100644', '100755'].includes(entry.mode) || !allowed(entry.path)) continue;
+			if (!terms.some((term) => entry.path.toLowerCase().includes(term))) continue;
+			if (call.name === 'search_repository_code' && results.length < 2) {
+				const raw = await fetcher(`https://raw.githubusercontent.com/${owner}/${sha}/${entry.path.split('/').map(encodeURIComponent).join('/')}`, { signal: signal(), redirect: 'error' });
+				if (raw.ok) {
+					const content = await readBoundedPublicText(raw, 1_048_576);
+					const lines = content.split(/\r?\n/);
+					const index = lines.findIndex((line) => terms.some((term) => line.toLowerCase().includes(term)));
+					if (index >= 0) {
+						const excerpt = lines.slice(Math.max(0, index - 8), index + 24).join('\n').slice(0, 8_000);
+						results.push(record(entry.path, Math.max(0, index - 8) + 1, excerpt, true));
+						continue;
+					}
+				}
+			}
+			results.push(record(entry.path, 1, `File path: ${entry.path}`, false));
+			if (results.length >= 8) return results;
+		}
+	}
+	return results;
+}
+
+async function readBoundedPublicText(response: Response, maxBytes: number): Promise<string> {
+	const reader = response.body?.getReader();
+	if (!reader) throw new Error('Public source unavailable');
+	const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false });
+	let size = 0, text = '';
+	try {
+		while (true) {
+			const { done, value } = await reader.read();
+			if (done) break;
+			size += value.byteLength;
+			if (size > maxBytes) { await reader.cancel(); throw new Error('Public source exceeds limit'); }
+			text += decoder.decode(value, { stream: true });
+		}
+		return text + decoder.decode();
+	} finally { reader.releaseLock(); }
 }
 
 /** Extract identifiers and names that can be checked against the authorized catalog. */
@@ -1094,6 +1180,30 @@ function buildPlanMessages(
 			}),
 		},
 	];
+}
+
+// Fit evidence against the serialized prompt, including context and system instructions.
+function fitFinalSources(question: string, locale: string, context: Array<{ relationship: string; text: string }>, sources: GroundedSource[]): GroundedSource[] {
+	const encoder = new TextEncoder();
+	const fits = (items: GroundedSource[]) => encoder.encode(buildFinalMessages(question, locale, context, items).map((message) => message.content).join('\n')).byteLength + INPUT_RESERVATION_MARGIN_BYTES <= TOKEN_LIMITS.maxInputTokens;
+	const fitted: GroundedSource[] = [];
+	for (const source of sources) {
+		if (fits([...fitted, source])) {
+			fitted.push(source);
+			continue;
+		}
+		// Keep a complete source when possible, otherwise retain a bounded prefix.
+		const chars = Array.from(source.text);
+		let low = 0, high = chars.length;
+		while (low < high) {
+			const middle = Math.ceil((low + high) / 2);
+			if (fits([...fitted, { ...source, text: chars.slice(0, middle).join('') }])) low = middle;
+			else high = middle - 1;
+		}
+		if (low > 0) fitted.push({ ...source, text: chars.slice(0, low).join('') });
+		break;
+	}
+	return fitted;
 }
 
 function buildFinalMessages(

@@ -193,7 +193,7 @@ export function signBotRequest(path, body, secret, nowMs = Date.now(), nonce = r
 
 // Match the Worker limit across all tool groups, including platform results.
 export function boundToolResults(groups) {
-	let remaining = 96_000;
+	let remaining = 64_000;
 	const bounded = groups.map(() => []);
 	const entries = groups.flatMap((group, groupIndex) => group.slice(0, 16).map((source) => ({ source, groupIndex })));
 	entries.sort((a, b) => Number(b.source.citationEligible !== false) - Number(a.source.citationEligible !== false));
