@@ -87,3 +87,15 @@ Deletion is represented as a canonical tombstone and an idempotency receipt. The
 | Existing local machine                                                                                                      |                                                    $0 incremental hosting charge | Useful for development, but uptime, power, networking and disk reliability depend on the operator’s machine and connection. |
 
 Prices are list prices observed 2026-12-10 and may vary by region, VAT, bandwidth, disk, and account terms. Oracle documents the free A1 allocation and possible reclamation of idle instances; Render’s 512 MiB worker price is calculated from its posted $0.00016/min rate. No provider or plan is selected or purchased. A single Gateway process remains a single point of failure; measure the connected workload before choosing a host or size.
+
+
+## Repository access in Compose
+
+The conversation tools use read-only Git clones mounted at `/repositories/openkore`,
+`/repositories/rustkore`, and `/repositories/rustkore-dev`. Compose defaults to
+`~/Documents/GitHub/{openkore,RustKore,RustKore-DEV}` on the host. Set
+`BOT_REPOSITORY_OPENKORE_HOST_PATH`, `BOT_REPOSITORY_RUSTKORE_HOST_PATH`, and
+`BOT_REPOSITORY_RUSTKORE_DEV_HOST_PATH` to override those locations. Mount complete
+clones with their Git objects available. Update the clones on the host to the public
+default branch before use. The Gateway confirms the public revision and reads its
+Git objects. A missing revision causes the tool to fail closed.

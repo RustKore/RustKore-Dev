@@ -1,14 +1,14 @@
 import { BotBudgetLedger, type CumulativeInferenceCaps, type D1DatabaseLike } from './budget';
 import { BOT_GROUNDED_BUDGET, readBotAdmissionLimits, readBotKillSwitches } from './config';
-import { normalizeRequest, type AuthorizedContext } from './contracts';
-import { collectInitialGroundedSources, createGroundedToolExecutor, runGroundedConversation } from './grounded-generation';
+import { normalizeRequest, type AuthorizedContext, type BotRequest } from './contracts';
+import { collectInitialGroundedSources, createGroundedToolExecutor, runGroundedConversation, type GroundedSource, type GroundedToolCall } from './grounded-generation';
 import { queryDeterministic, type BotQueryResult } from './queries';
 import { providerFailureDisposition } from './inference';
 import { GROUNDED_INFERENCE_TIMEOUT_MS, WorkersAiProvider, WorkersAiProviderError } from './workers-ai';
 import { selectBotReaction } from './reactions';
 
 export const BOT_GATEWAY_MESSAGE_PATH = '/api/internal/discord/bot/messages';
-const MAX_BODY_BYTES = 24 * 1024;
+const MAX_BODY_BYTES = 160 * 1024;
 const MAX_CONTEXT_MESSAGES = 8;
 const MAX_CONTEXT_MESSAGE_CHARS = 2_000;
 const MAX_CONTEXT_MESSAGE_BYTES = 4_000;
@@ -42,6 +42,7 @@ type GatewayMessage = {
 	contextRelationship?: 'new_message' | 'reply_to_bot' | 'reply_to_project_message' | 'unknown';
 	contextUnavailable?: boolean;
 	context?: Array<{ messageId: string; speaker: 'participant' | 'assistant'; content: string }>;
+	toolContinuation?: { token: string; calls: GroundedToolCall[]; results: GroundedSource[][]; failure?: 'repository_tool_failed' };
 };
 
 function json(body: unknown, status = 200) {
@@ -137,6 +138,7 @@ function parseMessage(value: unknown): GatewayMessage | null {
 					'contextRelationship',
 					'contextUnavailable',
 					'context',
+					'toolContinuation',
 				].includes(key),
 		)
 	)
@@ -186,6 +188,16 @@ function parseMessage(value: unknown): GatewayMessage | null {
 	if (totalContextBytes > MAX_CONTEXT_TOTAL_BYTES) return null;
 	if (item.replyToMessageId && !context.some((entry) => (entry as Record<string, unknown>).messageId === item.replyToMessageId))
 		return null;
+	if (item.toolContinuation !== undefined) {
+		if (!item.toolContinuation || typeof item.toolContinuation !== 'object' || Array.isArray(item.toolContinuation)) return null;
+		const continuation = item.toolContinuation as Record<string, unknown>;
+		if (Object.keys(continuation).some((key) => !['token', 'calls', 'results', 'failure'].includes(key)) ||
+			typeof continuation.token !== 'string' || continuation.token.length > 2_048 ||
+			!Array.isArray(continuation.calls) || continuation.calls.length < 1 || continuation.calls.length > BOT_GROUNDED_BUDGET.maxToolCallsPerRequest ||
+			!Array.isArray(continuation.results) || continuation.results.length !== continuation.calls.length ||
+			(continuation.failure !== undefined && continuation.failure !== 'repository_tool_failed') ||
+			continuation.results.some((group) => !Array.isArray(group) || group.length > 16)) return null;
+	}
 	return item as unknown as GatewayMessage;
 }
 
@@ -202,6 +214,188 @@ function contextualQuestion(event: GatewayMessage) {
 	return context.length
 		? `${context.map((item) => `${item.speaker === 'assistant' ? 'Assistant' : 'Participant'}: ${item.content}`).join('\n')}\nCurrent participant message: ${event.content}`
 		: event.content;
+}
+
+async function digestHex(value: string): Promise<string> {
+	const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value)));
+	return [...digest].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+function encodeBase64Url(value: Uint8Array): string {
+	let binary = '';
+	for (const byte of value) binary += String.fromCharCode(byte);
+	return btoa(binary).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
+}
+
+function decodeBase64Url(value: string): Uint8Array | null {
+	if (!/^[A-Za-z0-9_-]+$/.test(value)) return null;
+	try {
+		const base64 = value.replaceAll('-', '+').replaceAll('_', '/') + '='.repeat((4 - value.length % 4) % 4);
+		return Uint8Array.from(atob(base64), (character) => character.charCodeAt(0));
+	} catch { return null; }
+}
+
+async function eventDigest(event: GatewayMessage): Promise<string> {
+	return digestHex(JSON.stringify({
+		messageId: event.messageId, guildId: event.guildId, channelId: event.channelId, authorId: event.authorId,
+		content: event.content, locale: event.locale, replyToMessageId: event.replyToMessageId ?? null,
+		contextRelationship: event.contextRelationship ?? null, contextUnavailable: event.contextUnavailable ?? false,
+		context: event.context ?? [],
+	}));
+}
+
+async function createToolContinuationToken(secret: string, event: GatewayMessage, requestKey: string, actorKey: string, calls: GroundedToolCall[]): Promise<string> {
+	const payload = encodeBase64Url(new TextEncoder().encode(JSON.stringify({
+		version: 1, requestKey, actorKey, eventDigest: await eventDigest(event), callsDigest: await digestHex(JSON.stringify(calls)),
+		expiresAt: Date.now() + 240_000,
+	})));
+	const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+	const signature = new Uint8Array(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(`rustkore-gateway-tools-v1\0${payload}`)));
+	return `${payload}.${encodeBase64Url(signature)}`;
+}
+
+async function verifyToolContinuation(secret: string, event: GatewayMessage, requestKey: string, actorKey: string): Promise<boolean> {
+	const continuation = event.toolContinuation;
+	if (!continuation) return false;
+	const [payload, signatureText, extra] = continuation.token.split('.');
+	if (!payload || !signatureText || extra !== undefined) return false;
+	const signature = decodeBase64Url(signatureText);
+	const bytes = decodeBase64Url(payload);
+	if (!signature || !bytes) return false;
+	try {
+		const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+		const expected = new Uint8Array(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(`rustkore-gateway-tools-v1\0${payload}`)));
+		if (!equalBytes(expected, signature)) return false;
+		const claims = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)) as Record<string, unknown>;
+		return claims.version === 1 && claims.requestKey === requestKey && claims.actorKey === actorKey &&
+			claims.eventDigest === await eventDigest(event) && claims.callsDigest === await digestHex(JSON.stringify(continuation.calls)) &&
+			typeof claims.expiresAt === 'number' && claims.expiresAt >= Date.now() && claims.expiresAt <= Date.now() + 240_000;
+	} catch { return false; }
+}
+
+const GATEWAY_REPOSITORIES = {
+	openkore: { owner: 'OpenKore', name: 'openkore' }, rustkore: { owner: 'RustKore', name: 'RustKore' }, rustkore_dev: { owner: 'RustKore', name: 'RustKore-Dev' },
+} as const;
+
+async function validateGatewaySourceGroups(calls: GroundedToolCall[], groups: unknown): Promise<GroundedSource[][] | null> {
+	if (!Array.isArray(groups) || groups.length !== calls.length) return null;
+	const all: GroundedSource[][] = [];
+	let totalBytes = 0;
+	for (let index = 0; index < calls.length; index++) {
+		const group = groups[index];
+		if (!Array.isArray(group) || group.length > 16) return null;
+		const checked: GroundedSource[] = [];
+		for (const item of group) {
+			if (!item || typeof item !== 'object' || Array.isArray(item)) return null;
+			const source = item as Record<string, unknown>;
+			if (!['search_repository_code', 'find_repository_files', 'read_repository_file'].includes(calls[index].name)) {
+				if (typeof source.id !== 'string' || typeof source.text !== 'string' || source.text.length > 18_000 || !source.provenance || typeof source.provenance !== 'object') return null;
+				totalBytes += new TextEncoder().encode(source.text).byteLength;
+				if (totalBytes > 96_000) return null;
+				checked.push(source as unknown as GroundedSource);
+				continue;
+			}
+			const provenance = source.provenance as Record<string, unknown> | null;
+			if (typeof source.text !== 'string' || !source.text || source.text.length > 18_000 || !provenance ||
+				!['openkore', 'rustkore', 'rustkore_dev'].includes(String(provenance.repository)) ||
+				typeof provenance.path !== 'string' || provenance.path.length > 512 || provenance.path.startsWith('/') ||
+				provenance.path.split('/').some((part) => part === '..' || part.startsWith('.')) ||
+				typeof provenance.revision !== 'string' || !/^[0-9a-f]{40,64}$/i.test(provenance.revision) ||
+				typeof provenance.url !== 'string' || typeof provenance.title !== 'string' || typeof provenance.type !== 'string' ||
+				typeof source.id !== 'string' || typeof source.contentSha256 !== 'string' || !/^[0-9a-f]{64}$/i.test(source.contentSha256) ||
+				(calls[index].name !== 'find_repository_files' && source.citationEligible !== true) || typeof source.citationEligible !== 'boolean' || source.freshness !== 'live' || typeof source.state !== 'string' || !Array.isArray(source.limitations)) return null;
+			const repository = provenance.repository as keyof typeof GATEWAY_REPOSITORIES;
+			const call = calls[index];
+			if (call.name === 'read_repository_file' && (call.repository !== repository || call.path !== provenance.path)) return null;
+			if (call.name !== 'read_repository_file' && call.name !== 'read_public_project_data' && call.repository && call.repository !== repository) return null;
+			const meta = GATEWAY_REPOSITORIES[repository];
+			let url: URL;
+			try { url = new URL(provenance.url); } catch { return null; }
+			const prefix = `/${meta.owner}/${meta.name}/blob/${provenance.revision}/`;
+			if (url.protocol !== 'https:' || url.hostname !== 'github.com' || url.username || url.password ||
+				!url.pathname.startsWith(prefix) || decodeURIComponent(url.pathname.slice(prefix.length)) !== provenance.path ||
+				!/^#L\d+$/.test(url.hash) || !source.id.startsWith(`repo:${repository}:${provenance.path}:`)) return null;
+			if (await digestHex(source.text) !== source.contentSha256) return null;
+			totalBytes += new TextEncoder().encode(source.text).byteLength;
+			if (totalBytes > 96_000) return null;
+			checked.push({
+				id: source.id, text: source.text, state: source.state,
+				provenance: { repository, path: provenance.path, title: provenance.title, revision: provenance.revision, url: provenance.url, type: provenance.type },
+				limitations: source.limitations.filter((item): item is string => typeof item === 'string').slice(0, 4),
+				freshness: 'live', citationEligible: source.citationEligible === true,
+			});
+		}
+		all.push(checked);
+	}
+	return all;
+}
+
+async function continueGatewayToolPlan(
+	event: GatewayMessage,
+	request: BotRequest,
+	env: GatewayEnv,
+	ledger: BotBudgetLedger,
+	inferenceCaps?: CumulativeInferenceCaps,
+): Promise<Response> {
+	const continuation = event.toolContinuation!;
+	const tokenSecret = env.BOT_LEDGER_HMAC_SECRET ?? '';
+	const calls = continuation.calls;
+	if (!await verifyToolContinuation(tokenSecret, event, request.requestKey, request.actorKey)) {
+		await ledger.finishRequest(request.requestKey, 'failed').catch(() => {});
+		return json({ status: 'rejected', admitted: true, stage: 'inference_validation', code: 'invalid_tool_continuation', reason: 'invalid_tool_continuation' }, 400);
+	}
+	if (continuation.failure === 'repository_tool_failed') {
+		await ledger.finishRequest(request.requestKey, 'failed').catch(() => {});
+		return json({ status: 'unavailable', admitted: true, stage: 'grounded_generation', code: 'grounded_generation_failed', reason: 'read_only_tool_failed' }, 503);
+	}
+	const groups = await validateGatewaySourceGroups(calls, continuation.results);
+	if (!groups) {
+		await ledger.finishRequest(request.requestKey, 'failed').catch(() => {});
+		return json({ status: 'rejected', admitted: true, stage: 'inference_validation', code: 'invalid_tool_result', reason: 'invalid_tool_result' }, 400);
+	}
+	if (!readBotKillSwitches(env).bot || !readBotKillSwitches(env).gateway || !readBotKillSwitches(env).ai || !env.AI) {
+		await ledger.finishRequest(request.requestKey, 'failed').catch(() => {});
+		return json({ status: 'unavailable', admitted: true, stage: 'worker_processing', code: 'conversation_processing_failed' }, 503);
+	}
+	try {
+		const locale = request.locale ?? 'en';
+		const rawQuestion = contextualQuestion(event);
+		const deterministic = await queryDeterministic(env.rustkore_db as D1Database, event.content, locale);
+		const prepared = await collectInitialGroundedSources(env.rustkore_db as D1Database, rawQuestion, locale, deterministic);
+		const context = event.context?.length ? {
+			serverId: event.guildId, channelId: event.channelId, conversationId: event.channelId, actorKey: request.actorKey,
+			snippets: event.context.map((item) => ({ messageId: item.messageId, relationship: item.speaker === 'assistant' ? 'assistant_reply' : 'participant_context', text: item.content })),
+		} : undefined;
+		const result = await runGroundedConversation({
+			request, initialSources: prepared.sources, context, provider: new WorkersAiProvider(env.AI, GROUNDED_INFERENCE_TIMEOUT_MS),
+			ledger, model: BOT_GROUNDED_BUDGET.modelId, maxReplyChars: BOT_GROUNDED_BUDGET.maxGatewayReplyChars,
+			cumulativeCaps: inferenceCaps, externalToolResults: groups
+				.map((group, index) => ({ group, call: calls[index] }))
+				.sort((a, b) => Number(b.call.name === 'read_repository_file') - Number(a.call.name === 'read_repository_file'))
+				.flatMap(({ group }) => group),
+			externalToolCallCount: calls.length,
+		}, createGroundedToolExecutor(env.rustkore_db as D1Database, locale));
+		if (result.status === 'rejected') {
+			const contentRejected = CONTENT_VALIDATION_REASONS.has(result.reason);
+			const inferenceReservationRejected = INFERENCE_RESERVATION_REASONS.has(result.reason);
+			const stage = contentRejected ? 'inference_validation' : inferenceReservationRejected ? 'inference_reservation' : 'grounded_generation';
+			const code = contentRejected ? 'inference_validation_rejected' : inferenceReservationRejected ? 'inference_not_reserved' : 'grounded_generation_failed';
+			const reason = safeGroundedFailureReason(result.reason);
+			console.warn('bot_grounded_generation_rejected', { stage, code, reason, modelCalls: result.modelCalls, toolCalls: result.toolCalls, httpStatus: contentRejected ? 502 : 503 });
+			return json({ status: contentRejected ? 'rejected' : 'unavailable', admitted: true, stage, code, reason }, contentRejected ? 502 : 503);
+		}
+		if (result.status === 'tool_request') {
+			await ledger.finishRequest(request.requestKey, 'failed').catch(() => {});
+			return json({ status: 'rejected', admitted: true, stage: 'inference_validation', code: 'invalid_tool_continuation', reason: 'invalid_tool_continuation' }, 502);
+		}
+		console.info('bot_grounded_generation_completed', { stage: 'response_validation', code: 'grounded_answer_accepted', outcome: result.status, modelCalls: result.modelCalls, toolCalls: result.toolCalls, citationCount: result.citations.length, httpStatus: 200 });
+		return json({ status: 'answer', content: result.text, citations: result.citations, reaction: result.status === 'clarify' ? '❓' : result.status === 'insufficient' ? '⚠️' : null });
+	} catch (error) {
+		await ledger.finishRequest(request.requestKey, 'failed').catch(() => {});
+		const reason = error instanceof WorkersAiProviderError ? safeGroundedFailureReason(error.failure.code) : 'unknown';
+		console.warn('bot_gateway_tool_continuation_failed', { stage: 'inference', code: 'provider_request_failed', reason, httpStatus: 503 });
+		return json({ status: 'unavailable', admitted: true, stage: 'inference', code: 'provider_request_failed', reason }, 503);
+	}
 }
 
 export function hasUnresolvedContextReference(question: string, contextMessageCount: number): boolean {
@@ -293,6 +487,7 @@ export async function handleGatewayBotMessage(
 	if (!normalized.ok) return json({ status: 'rejected', stage: 'request_validation', code: 'invalid_gateway_message' }, 400);
 	const locale = normalized.value.locale ?? 'en';
 	const ledger = new BotBudgetLedger(env.rustkore_db);
+	if (event.toolContinuation) return continueGatewayToolPlan(event, normalized.value, env, ledger, options.inferenceCaps);
 	const admission = await ledger.beginInteractionRequest(
 		normalized.value.requestKey,
 		normalized.value.actorKey,
@@ -382,9 +577,21 @@ export async function handleGatewayBotMessage(
 					model: BOT_GROUNDED_BUDGET.modelId,
 					maxReplyChars: BOT_GROUNDED_BUDGET.maxGatewayReplyChars,
 					cumulativeCaps: options.inferenceCaps,
+					deferRepositoryTools: true,
 				},
 				toolExecutor,
 			);
+			if (result.status === 'tool_request') {
+				const continuationToken = await createToolContinuationToken(
+					env.BOT_LEDGER_HMAC_SECRET,
+					event,
+					normalized.value.requestKey,
+					normalized.value.actorKey,
+					result.calls,
+				);
+				console.info('bot_repository_tools_requested', { stage: 'grounded_generation', code: 'repository_tool_plan_accepted', toolCalls: result.calls.length, modelCalls: result.modelCalls });
+				return json({ status: 'tool_request', continuationToken, calls: result.calls, completedResults: result.completedResults });
+			}
 			if (result.status === 'rejected') {
 				const contentRejected = CONTENT_VALIDATION_REASONS.has(result.reason);
 				const inferenceReservationRejected = INFERENCE_RESERVATION_REASONS.has(result.reason);

@@ -100,6 +100,155 @@ function simulatedProvider(outputs: string[], seen?: WorkersAiTextInput[]) {
 }
 
 describe('experimental evidence-grounded generation', () => {
+	it('returns verified-repository tools to the Gateway and resumes on exactly the second inference', async () => {
+		const req = await request('Como funciona o ciclo principal do OpenKore?');
+		const ledger = new BotBudgetLedger(db, () => new Date('2500-12-13T00:00:00Z'));
+		await ledger.beginInteractionRequest(req.requestKey, req.actorKey, { dailyRequests: 5_000, dailyRequestsPerActor: 500 });
+		const code = source('repo:openkore:src/AI/CoreLogic.pm:50', '50: sub iterate {\n51:   processTask();\n52: }', 'upstream_implemented');
+		code.provenance = {
+			repository: 'openkore', path: 'src/AI/CoreLogic.pm', title: 'OpenKore: src/AI/CoreLogic.pm',
+			revision: 'd'.repeat(40), url: `https://github.com/OpenKore/openkore/blob/${'d'.repeat(40)}/src/AI/CoreLogic.pm#L50`, type: 'repository_file_excerpt',
+		};
+		const seen: WorkersAiTextInput[] = [];
+		let providerCall = 0;
+		const provider: GroundedProvider = { completeText: async (input) => {
+			seen.push(input);
+			providerCall++;
+			return providerCall === 1
+				? { text: '', toolCalls: [{ name: 'search_repository_code', arguments: { query: 'iterate', repository: 'openkore' } }], usage: { inputTokens: 700, outputTokens: 160 } }
+				: { text: JSON.stringify({ kind: 'answer', status: 'answer', answer: 'O ciclo principal percorre as tarefas por `iterate`.', citations: [code.id] }), usage: { inputTokens: 900, outputTokens: 120 } };
+		} };
+		const planned = await runGroundedConversation(
+			{ request: req, initialSources: [], provider, ledger, model: '@cf/zai-org/glm-4.7-flash', deferRepositoryTools: true },
+			async () => [],
+		);
+		expect(planned).toMatchObject({ status: 'tool_request', modelCalls: 1, calls: [{ name: 'search_repository_code', repository: 'openkore', query: 'iterate' }] });
+		expect((await ledger.snapshot()).reservedNeurons).toBe(0);
+		const continued = await runGroundedConversation(
+			{ request: req, initialSources: [], provider, ledger, model: '@cf/zai-org/glm-4.7-flash', externalToolResults: [code], externalToolCallCount: 1 },
+			async () => [],
+		);
+		expect(continued).toMatchObject({ status: 'answer', modelCalls: 1, toolCalls: 1 });
+		expect(continued.status === 'answer' && continued.text).toContain('ciclo principal');
+		expect(providerCall).toBe(2);
+		expect(seen[0].tools?.map((tool) => tool.name)).toContain('search_repository_code');
+		expect(seen[1].messages.map((message) => message.content).join('\n')).toContain('processTask');
+		expect((await ledger.snapshot()).usedNeurons).toBeGreaterThan(0);
+	});
+
+	it('keeps read evidence ahead of duplicate discovery metadata and the evidence cap', async () => {
+		const req = await request('Explique a rotina.');
+		const ledger = new BotBudgetLedger(db, () => new Date('2500-12-13T00:00:00Z'));
+		await ledger.beginInteractionRequest(req.requestKey, req.actorKey, { dailyRequests: 5_000, dailyRequestsPerActor: 500 });
+		const code = source('repo:openkore:src/AI/CoreLogic.pm:1', '1: sub actualRoutine', 'upstream_implemented');
+		code.provenance = {
+			...code.provenance,
+			repository: 'openkore',
+			path: 'src/AI/CoreLogic.pm',
+			revision: 'd'.repeat(40),
+			url: `https://github.com/OpenKore/openkore/blob/${'d'.repeat(40)}/src/AI/CoreLogic.pm#L1`,
+		};
+		const discovery = { ...code, text: 'File path: src/AI/CoreLogic.pm', citationEligible: false };
+		const metadata = Array.from({ length: 20 }, (_, index) => ({
+			...discovery,
+			id: `discovery-${index}`,
+		}));
+		const seen: WorkersAiTextInput[] = [];
+		const provider: GroundedProvider = {
+			completeText: async (input) => {
+				seen.push(input);
+				return {
+					text: JSON.stringify({ kind: 'answer', status: 'answer', answer: 'A rotina é actualRoutine.', citations: [code.id] }),
+					usage: { inputTokens: 700, outputTokens: 120 },
+				};
+			},
+		};
+		const planning = await runGroundedConversation(
+			{
+				request: req,
+				initialSources: [],
+				provider: {
+					completeText: async () => ({
+						text: '',
+						toolCalls: [{ name: 'read_repository_file', arguments: { repository: 'openkore', path: 'src/AI/CoreLogic.pm' } }],
+						usage: { inputTokens: 700, outputTokens: 120 },
+					}),
+				},
+				ledger,
+				model: '@cf/zai-org/glm-4.7-flash',
+				deferRepositoryTools: true,
+			},
+			async () => [],
+		);
+		expect(planning.status).toBe('tool_request');
+		const result = await runGroundedConversation(
+			{
+				request: req,
+				initialSources: [],
+				provider,
+				ledger,
+				model: '@cf/zai-org/glm-4.7-flash',
+				externalToolResults: [{ ...code, text: '1: sub actualRoutine' }, discovery, ...metadata, { ...code, text: '1: sub actualRoutine { processAction() }' }],
+				externalToolCallCount: 2,
+			},
+			async () => [],
+		);
+		expect(result).toMatchObject({ status: 'answer' });
+		expect(seen[0].messages.map((message) => message.content).join('\n')).toContain('processAction()');
+	});
+
+	it('fits evidence to the complete synthesis prompt', async () => {
+		const req = await request('Explique a rotina.');
+		const ledger = new BotBudgetLedger(db, () => new Date('2500-12-13T00:00:00Z'));
+		await ledger.beginInteractionRequest(req.requestKey, req.actorKey, { dailyRequests: 5_000, dailyRequestsPerActor: 500 });
+		const planning = await runGroundedConversation({
+			request: req, initialSources: [], ledger, model: '@cf/zai-org/glm-4.7-flash', deferRepositoryTools: true,
+			provider: { completeText: async () => ({ text: '', toolCalls: [{ name: 'search_repository_code', arguments: { query: 'routine' } }], usage: { inputTokens: 700, outputTokens: 120 } }) },
+		}, async () => []);
+		expect(planning.status).toBe('tool_request');
+		const seen: WorkersAiTextInput[] = [];
+		const provider: GroundedProvider = { completeText: async (input) => {
+			seen.push(input);
+			return { text: JSON.stringify({ kind: 'answer', status: 'answer', answer: 'A rotina processa ações.', citations: ['source-0'] }), usage: { inputTokens: 700, outputTokens: 120 } };
+		} };
+		const evidence = Array.from({ length: 6 }, (_, index) => source(`source-${index}`, 'ação '.repeat(3_600)));
+		const result = await runGroundedConversation({ request: req, initialSources: [], externalToolResults: evidence, provider, ledger, model: '@cf/zai-org/glm-4.7-flash' }, async () => []);
+		expect(result.status).toBe('answer');
+		expect(new TextEncoder().encode(seen[0].messages.map((message) => message.content).join('\n')).byteLength + 512).toBeLessThanOrEqual(96_000);
+	});
+
+	it('stops HTTP repository retrieval when the shared tool deadline expires', async () => {
+		let calls = 0;
+		const fetcher: typeof fetch = async () => { calls++; return new Response(); };
+		const execute = createGroundedToolExecutor(db, 'pt-BR', fetcher);
+		const results = await execute({ name: 'search_repository_code', repository: 'openkore', query: 'iterate' }, { deadlineAt: performance.now() - 1 });
+		expect(results).toEqual([]);
+		expect(calls).toBe(0);
+	});
+
+	it('reads public pinned code for HTTP interactions without the Gateway', async () => {
+		const sha = 'a'.repeat(40);
+		const urls: string[] = [];
+		const fetcher: typeof fetch = async (input) => {
+			const url = String(input);
+			urls.push(url);
+			if (url.endsWith('/repos/OpenKore/openkore')) return Response.json({ private: false, visibility: 'public', full_name: 'OpenKore/openkore', default_branch: 'master' });
+			if (url.endsWith('/commits/master')) return Response.json({ sha });
+			if (url.includes('/git/trees/')) return Response.json({ tree: [{ path: 'src/AI.pm', type: 'blob', mode: '100644' }] });
+			if (new URL(url).hostname === 'raw.githubusercontent.com') return new Response('sub iterate { return 1; }');
+			throw new Error('Unexpected URL');
+		};
+		const execute = createGroundedToolExecutor(db, 'pt-BR', fetcher);
+		const found = await execute({ name: 'search_repository_code', repository: 'openkore', query: 'iterate' });
+		expect(found[0].text).toContain('sub iterate');
+		const discovered = await execute({ name: 'find_repository_files', repository: 'openkore', query: 'AI.pm' });
+		expect(discovered.some((item) => item.citationEligible && item.text.includes('sub iterate'))).toBe(true);
+		const read = await execute({ name: 'read_repository_file', repository: 'openkore', path: 'src/AI.pm' });
+		expect(read[0].provenance.revision).toBe(sha);
+		expect(urls.some((url) => { const parsed = new URL(url); return parsed.hostname === 'raw.githubusercontent.com' && parsed.pathname === `/OpenKore/openkore/${sha}/src/AI.pm`; })).toBe(true);
+		await expect(execute({ name: 'read_repository_file', repository: 'openkore', path: '../private.rs' })).rejects.toThrow();
+	});
+
 	it('ships pinned discovery metadata for three repositories without embedding source text', () => {
 		expect(sourceCatalog.schemaVersion).toBe(3);
 		expect(sourceCatalog.lookup.symbolExact.iterate.length).toBeGreaterThan(0);
