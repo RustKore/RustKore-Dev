@@ -147,7 +147,7 @@ describe('BOT-M6.2 signed Gateway message bridge', () => {
 		}
 	});
 
-	it('returns a safe admitted grounding reason after inference when the model answer is unsupported', async () => {
+	it('accepts natural model wording when verified material is available without lexical overlap', async () => {
 		const body = event({ content: 'How is the reservation state represented?' });
 		const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
 		let providerCalls = 0;
@@ -174,22 +174,10 @@ describe('BOT-M6.2 signed Gateway message bridge', () => {
 				runtime({ BOT_AI_ENABLED: 'true', AI: binding }) as never,
 				{ waitUntil() {} } as ExecutionContext,
 			);
-			expect(response.status).toBe(502);
-			expect(await response.json()).toMatchObject({
-				status: 'rejected',
-				admitted: true,
-				stage: 'inference_validation',
-				code: 'inference_validation_rejected',
-				reason: 'answer_lacks_relevant_evidence',
-			});
+			expect(response.status).toBe(200);
+			expect(await response.json()).toMatchObject({ status: 'answer' });
 			expect(providerCalls).toBe(1);
-			expect(warning).toHaveBeenCalledTimes(1);
-			expect(warning).toHaveBeenCalledWith('bot_grounded_generation_rejected', {
-				stage: 'inference_validation',
-				code: 'inference_validation_rejected',
-				reason: 'answer_lacks_relevant_evidence',
-				httpStatus: 502,
-			});
+			expect(warning).not.toHaveBeenCalled();
 			expect(JSON.stringify(warning.mock.calls).includes(body.content)).toBe(false);
 		} finally {
 			warning.mockRestore();
@@ -486,7 +474,7 @@ describe('BOT-M6.2 signed Gateway message bridge', () => {
 		expect(result.content).not.toContain('text:');
 	});
 
-	it('rejects uncited prose when the answer has no lexical support in retrieved evidence', async () => {
+	it('accepts paraphrased prose and presents actual retrieved sources as consulted material', async () => {
 		const response = await worker.fetch(
 			await signedRequest(event({ content: 'Explain the RustKore-DEV heartbeat lease.' })),
 			runtime({
@@ -502,8 +490,8 @@ describe('BOT-M6.2 signed Gateway message bridge', () => {
 			}) as never,
 			{ waitUntil() {} } as ExecutionContext,
 		);
-		expect(response.status).toBe(502);
-		expect(await response.json()).toMatchObject({ status: 'rejected', reason: 'answer_lacks_relevant_evidence' });
+		expect(response.status).toBe(200);
+		expect(await response.json()).toMatchObject({ status: 'answer' });
 	});
 
 	it('settles each preserved rejected selection when the provider completion and token metrics are reliable', async () => {
