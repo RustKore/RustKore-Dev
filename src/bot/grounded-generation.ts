@@ -386,9 +386,14 @@ export async function runGroundedConversation(
 				});
 			const returned = await executeTool(call, { includeDiscoveredSourceReads: !hasExplicitSourceRead });
 			toolCalls++;
-			// Tool results are the freshest evidence for the model's explicit follow-up request.
-			// Keep them ahead of lower-ranked initial candidates under the fixed evidence cap.
-			sources = uniqueSources([...returned, ...sources]).slice(0, MAX_EVIDENCE);
+			// Keep verified excerpts ahead of discovery metadata under the fixed evidence cap.
+			// Complementary searches can each return metadata, but none may evict source text
+			// that has already been fetched and hash-verified for final synthesis.
+			const mergedSources = uniqueSources([...returned, ...sources]);
+			sources = [
+				...mergedSources.filter((source) => source.citationEligible !== false),
+				...mergedSources.filter((source) => source.citationEligible === false),
+			].slice(0, MAX_EVIDENCE);
 		}
 	} catch {
 		return finish({

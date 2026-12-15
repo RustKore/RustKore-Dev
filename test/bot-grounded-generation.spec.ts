@@ -895,35 +895,108 @@ describe('experimental evidence-grounded generation', () => {
 		const req = await request('Como se conectam as responsabilidades de AI, rede, atores e inventário?');
 		const ledger = new BotBudgetLedger(db, () => new Date('2500-12-13T00:00:00Z'));
 		await ledger.beginInteractionRequest(req.requestKey, req.actorKey, { dailyRequests: 5_000, dailyRequestsPerActor: 500 });
-		const calls = [
-			['AI::CoreLogic iterate', 'openkore'],
-			['AI::Attack process', 'openkore'],
-			['Network ClientReceive receive packet', 'openkore'],
-			['ActorList update actor', 'openkore'],
-			['InventoryList Inventory', 'openkore'],
-			['Plugins hooks', 'openkore'],
-		].map(([query, repository]) => ({ name: 'search_project_knowledge', query, repository }));
-		const mock = simulatedProvider([
-			JSON.stringify({ kind: 'tools', calls }),
-			JSON.stringify({
-				kind: 'answer',
-				status: 'answer',
-				answer: 'A AI orquestra decisões; a camada de rede recebe eventos que atualizam atores e inventário.',
-				citations: ['evidence'],
-			}),
-		]);
+		const revision = 'e'.repeat(40);
+		const groups = ['alpha', 'bravo', 'charlie', 'delta', 'echo', 'foxtrot'];
+		const files = await Promise.all(
+			groups.flatMap((group) =>
+				Array.from({ length: 4 }, (_, index) => ({ group, index })).map(async ({ group, index }) => {
+					const path = `src/${group}/${group}-module-${index + 1}.ts`;
+					const symbol = `${group}Module${index + 1}`;
+					const body = `export function ${symbol}() { return '${group} verified source ${index + 1}'; }`;
+					const bytes = new TextEncoder().encode(`${body}\n`);
+					const digest = await crypto.subtle.digest('SHA-256', bytes);
+					const sha256 = [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+					return {
+						repository: 'rustkore_dev',
+						path,
+						symbol,
+						body,
+						bytes,
+						file: {
+							repository: 'rustkore_dev',
+							path,
+							revision,
+							state: 'implemented',
+							type: 'code',
+							language: 'typescript',
+							readable: true,
+							sizeBytes: bytes.byteLength,
+							sha256,
+							url: `https://github.com/RustKore/RustKore-Dev/blob/${revision}/${path}`,
+							searchTerms: [group, 'module'],
+							symbols: [
+								{
+									name: symbol,
+									kind: 'function',
+									start: 0,
+									end: body.length,
+									lineStart: 1,
+									lineEnd: 1,
+									searchTerms: [group, 'module'],
+								},
+							],
+							references: [],
+							referenceTerms: [],
+						},
+					};
+				}),
+			),
+		);
+		const fixtureCatalog = {
+			schemaVersion: 2,
+			generatedFrom: {},
+			files: files.map(({ file }) => file),
+		} as typeof sourceCatalog;
+		const providerInputs: WorkersAiTextInput[] = [];
+		const provider: GroundedProvider = {
+			async completeText(input) {
+				providerInputs.push(input);
+				if (providerInputs.length === 1)
+					return {
+						text: '',
+						usage: { inputTokens: 80, outputTokens: 12 },
+						toolCalls: groups.map((query) => ({
+							name: 'search_project_knowledge',
+							arguments: { query, repository: 'rustkore_dev' },
+						})),
+					};
+				const finalContext = JSON.parse(input.messages[1].content) as {
+					public_sources: Array<{ reference: string; id: string; citationEligible?: boolean }>;
+				};
+				const verifiedSources = finalContext.public_sources.filter((item) => item.id.startsWith('source:'));
+				return {
+					text: JSON.stringify({
+						kind: 'answer',
+						status: 'answer',
+						answer: 'Os trechos verificados foram preservados após as buscas complementares. [E1]',
+						citations: verifiedSources.map((item) => item.id),
+					}),
+					usage: { inputTokens: 120, outputTokens: 32 },
+				};
+			},
+		};
+		const executor = createGroundedToolExecutor(
+			db,
+			'en',
+			async (input) => {
+				const file = files.find((candidate) => String(input).endsWith(`/${candidate.path}`));
+				return file ? new Response(file.bytes) : new Response(null, { status: 404 });
+			},
+			fixtureCatalog,
+		);
 		const result = await runGroundedConversation(
-			{ request: req, initialSources: [], provider: mock.provider, ledger, model: '@cf/zai-org/glm-4.7-flash' },
-			async () => [
-				source(
-					'evidence',
-					'The source modules connect AI, network packet processing, actor state, and inventory updates.',
-					'upstream_implemented',
-				),
-			],
+			{ request: req, initialSources: [], provider, ledger, model: '@cf/zai-org/glm-4.7-flash' },
+			executor,
 		);
 		expect(result).toMatchObject({ status: 'answer', modelCalls: 2, toolCalls: 6 });
-		expect(mock.calls()).toBe(2);
+		expect(providerInputs).toHaveLength(2);
+		const finalContext = JSON.parse(providerInputs[1].messages[1].content) as {
+			public_sources: Array<{ id: string; text: string; citationEligible?: boolean }>;
+		};
+		const retainedVerified = finalContext.public_sources.filter((item) => item.id.startsWith('source:'));
+		expect(retainedVerified).toHaveLength(4);
+		for (const file of files.filter((candidate) => candidate.path.startsWith('src/alpha/')))
+			expect(retainedVerified.some((item) => item.text.includes(file.body))).toBe(true);
 	});
 
 	it('rejects arbitrary tools and excessive tool counts while reporting unverified references', async () => {
