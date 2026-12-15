@@ -173,10 +173,29 @@ async function confirmPublicRevision(meta) {
 	return sha;
 }
 
+// Share in-flight confirmations as well as successful revisions. Failed requests
+// are evicted immediately so a transient failure cannot poison the cache.
+export function cachedPublicRevisions(confirm, { now = Date.now, ttlMs = 15 * 60_000 } = {}) {
+	const entries = new Map();
+	return async (meta) => {
+		const key = meta.upstream;
+		const existing = entries.get(key);
+		if (existing && existing.expiresAt > now()) return existing.promise;
+		const entry = { expiresAt: now() + ttlMs, promise: Promise.resolve().then(() => confirm(meta)) };
+		entries.set(key, entry);
+		try {
+			return await entry.promise;
+		} catch (error) {
+			if (entries.get(key) === entry) entries.delete(key);
+			throw error;
+		}
+	};
+}
+
 export class LocalRepositoryTools {
 	constructor({ roots = {}, exec = execFile, confirmRevision = confirmPublicRevision } = {}) {
 		this.exec = exec;
-		this.confirmRevision = confirmRevision;
+		this.confirmRevision = cachedPublicRevisions(confirmRevision);
 		this.roots = Object.fromEntries(
 			Object.entries(REPOSITORIES).map(([key, meta]) => [
 				key,

@@ -694,24 +694,29 @@ async function readHttpRepositorySources(
 		if (!response.ok) throw new Error('Public tree unavailable');
 		const tree = JSON.parse(await readBoundedPublicText(response, 8_000_000)) as { tree?: Array<{ path: string; type: string; mode: string }> };
 		const terms = call.query.toLowerCase().match(/[a-z0-9_]{2,}/g) ?? [];
-		for (const entry of tree.tree ?? []) {
-			if (entry.type !== 'blob' || !['100644', '100755'].includes(entry.mode) || !allowed(entry.path)) continue;
-			if (!terms.some((term) => entry.path.toLowerCase().includes(term))) continue;
-			if (call.name === 'search_repository_code' && results.length < 2) {
-				const raw = await fetcher(`https://raw.githubusercontent.com/${owner}/${sha}/${entry.path.split('/').map(encodeURIComponent).join('/')}`, { signal: signal(), redirect: 'error' });
-				if (raw.ok) {
-					const content = await readBoundedPublicText(raw, 1_048_576);
-					const lines = content.split(/\r?\n/);
-					const index = lines.findIndex((line) => terms.some((term) => line.toLowerCase().includes(term)));
-					if (index >= 0) {
-						const excerpt = lines.slice(Math.max(0, index - 8), index + 24).join('\n').slice(0, 8_000);
-						results.push(record(entry.path, Math.max(0, index - 8) + 1, excerpt, true));
-						continue;
-					}
-				}
-			}
-			results.push(record(entry.path, 1, `File path: ${entry.path}`, false));
-			if (results.length >= 8) return results;
+		if (!terms.length) continue;
+		const files = (tree.tree ?? []).filter((entry) => entry.type === 'blob' && ['100644', '100755'].includes(entry.mode) && allowed(entry.path));
+		const matchesPath = (path: string) => terms.some((term) => path.toLowerCase().includes(term));
+		if (call.name === 'find_repository_files') {
+			for (const entry of files.filter((entry) => matchesPath(entry.path)).slice(0, 8 - results.length))
+				results.push(record(entry.path, 1, `File path: ${entry.path}`, false));
+			continue;
+		}
+		// Prefer matching paths, then inspect a bounded sample of source files
+		// independently of their names. GitHub's code search requires authentication.
+		const candidates = files.filter((entry) => /\.(?:pm|pl|xs|rs|ts|tsx|js|mjs|c|cc|cpp|h)$/i.test(entry.path))
+			.sort((a, b) => Number(matchesPath(b.path)) - Number(matchesPath(a.path))).slice(0, 24);
+		for (const entry of candidates) {
+			if (results.length >= 4) break;
+			const raw = await fetcher(`https://raw.githubusercontent.com/${owner}/${sha}/${entry.path.split('/').map(encodeURIComponent).join('/')}`, { signal: signal(), redirect: 'error' });
+			if (!raw.ok) continue;
+			let content: string;
+			try { content = await readBoundedPublicText(raw, 1_048_576); } catch { continue; }
+			const lines = content.split(/\r?\n/);
+			const index = lines.findIndex((line) => terms.some((term) => line.toLowerCase().includes(term)));
+			if (index < 0) continue;
+			const start = Math.max(0, index - 8);
+			results.push(record(entry.path, start + 1, lines.slice(start, index + 24).join('\n').slice(0, 8_000), true));
 		}
 	}
 	return results;

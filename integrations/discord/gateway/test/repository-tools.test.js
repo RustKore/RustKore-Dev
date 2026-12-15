@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { LocalRepositoryTools, validateRepositoryToolCall } from '../src/repository-tools.js';
+import { cachedPublicRevisions, LocalRepositoryTools, validateRepositoryToolCall } from '../src/repository-tools.js';
 
 test('searches, locates, and reads real code from an authorized local working copy', async () => {
 	const root = await mkdtemp(join(tmpdir(), 'rustkore-repository-tools-'));
@@ -86,4 +86,22 @@ test('rejects path traversal, symlinks outside the clone, unsupported files, and
 		await rm(root, { recursive: true, force: true });
 		await rm(outside, { recursive: true, force: true });
 	}
+});
+
+
+test('shares public revision confirmations and expires or evicts them', async () => {
+	let time = 0;
+	let calls = 0;
+	const confirm = cachedPublicRevisions(async () => {
+		calls++;
+		if (calls === 2) throw new Error('unavailable');
+		return 'revision-' + calls;
+	}, { now: () => time, ttlMs: 100 });
+	const repo = { upstream: 'OpenKore/openkore' };
+	assert.deepEqual(await Promise.all([confirm(repo), confirm(repo)]), ['revision-1', 'revision-1']);
+	assert.equal(await confirm(repo), 'revision-1');
+	time = 101;
+	await assert.rejects(confirm(repo));
+	assert.equal(await confirm(repo), 'revision-3');
+	assert.equal(calls, 3);
 });
