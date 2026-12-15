@@ -714,6 +714,37 @@ describe("persistent architecture workspace", () => {
       contractRef: "test", reason: "Unauthorized contract change"
     })).status).toBe(403);
   });
+  it("rejects a submission when a contract is revoked during GitHub verification", async () => {
+    const ownerId = (await db.prepare("SELECT id FROM collaborators WHERE github_user_id=99999").first<any>()).id;
+    const session = await createWebSession(ownerId);
+    const workerIdentity = await credential("Contract verification race", "collaborator", "contract-verification-race");
+    await db.prepare("UPDATE tasks SET priority=0 WHERE status='open'").run();
+    const task = await addTask("Contract verification race " + crypto.randomUUID(), 100);
+    const contract = { decisionId: "D04", closureKey: "audit-" + crypto.randomUUID(), contractVersion: "v1", reason: "Synthetic regression" };
+    const contractEndpoint = "/api/admin/release-contracts";
+    expect((await webRequest(contractEndpoint, "POST", session, { ...contract, action: "create_contract", contractRef: "fixture:contract" })).status).toBe(200);
+    expect((await webRequest(contractEndpoint, "POST", session, { ...contract, action: "review_contract", state: "approved", expectedRevision: 1, evidenceRef: "fixture:review" })).status).toBe(200);
+    expect((await webRequest("/api/admin/tasks/release-requirements", "POST", session, { ...contract, action: "add_requirement", taskId: task.id })).status).toBe(200);
+    const claim = await tool(workerIdentity.token, "claim_task");
+    expect(claim.output.task.id).toBe(task.id);
+    let started!: () => void, resume!: () => void;
+    const entered = new Promise<void>(resolve => { started = resolve; }), gate = new Promise<void>(resolve => { resume = resolve; });
+    const delayedEnv = { ...runtimeEnv, github_api: { async fetch(request: Request) {
+      if (new URL(request.url).pathname.includes("/commits/")) { started(); await gate; }
+      return runtimeEnv.github_api.fetch(request);
+    } } };
+    const lease = { taskId: task.id, leaseId: claim.output.task.leaseId };
+    const submission = tool(workerIdentity.token, "submit_task", { ...lease, commitSha: workerIdentity.commitSha, pullRequestUrl: workerIdentity.pullRequestUrl, summary: "Synthetic race" }, 1, delayedEnv);
+    await entered;
+    try {
+      expect((await webRequest(contractEndpoint, "POST", session, { ...contract, action: "review_contract", state: "revoked", expectedRevision: 2 })).status).toBe(200);
+    } finally { resume(); }
+    expect((await submission).body.result.isError).toBe(true);
+    expect(Number((await db.prepare("SELECT COUNT(*) AS n FROM submissions WHERE task_id=?").bind(task.id).first<any>()).n)).toBe(0);
+    expect((await tool(workerIdentity.token, "heartbeat", lease)).output.stopRequested).toBe(true);
+    await tool(workerIdentity.token, "release_task", lease);
+    await db.prepare("UPDATE tasks SET priority=0 WHERE id=?").bind(task.id).run();
+  });
   it("serializes a claim racing a new hard hold", async () => {
     const maintainer = await webMember("release-claim-race-" + crypto.randomUUID(), "Maintainers");
     const workerIdentity = await credential("Claim race fixture", "collaborator", "claim-race-fixture");
