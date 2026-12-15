@@ -1,3 +1,4 @@
+import { taskClaimEligibleSql } from "../src/task-state";
 import { applyD1Migrations, env } from "cloudflare:test";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import worker from "../src/index";
@@ -690,6 +691,7 @@ describe("persistent architecture workspace", () => {
     const publicText = await publicDetail.text();
     expect(publicText).not.toContain("Synthetic restricted fixture");
     expect(publicText).toContain('"state":"blocked"');
+    expect(JSON.parse(publicText).releaseReasons).toContainEqual(expect.objectContaining({ type: "restricted", severity: "hard" }));
     await db.batch([
       db.prepare("INSERT INTO roadmap_feature_tasks(id,feature_id,task_id,scenario,linked_by,linked_at) VALUES(?,'networking.authentication',?,'actual',?,unixepoch())")
         .bind(crypto.randomUUID(), task.id, maintainer.collaboratorId),
@@ -711,6 +713,61 @@ describe("persistent architecture workspace", () => {
       action: "create_contract", decisionId: "D01", closureKey: "test", contractVersion: "v1",
       contractRef: "test", reason: "Unauthorized contract change"
     })).status).toBe(403);
+  });
+  it("serializes a claim racing a new hard hold", async () => {
+    const maintainer = await webMember("release-claim-race-" + crypto.randomUUID(), "Maintainers");
+    const workerIdentity = await credential("Claim race fixture", "collaborator", "claim-race-fixture");
+    await db.prepare("UPDATE tasks SET priority=0 WHERE status='open'").run();
+    const task = await addTask("Claim race " + crypto.randomUUID(), 100);
+    const [claim, hold] = await Promise.all([
+      tool(workerIdentity.token, "claim_task"),
+      webRequest("/api/admin/tasks/release-requirements", "POST", maintainer.session, {
+        action: "create_hold", taskId: task.id, kind: "operational", severity: "hard",
+        visibility: "private", title: "Synthetic race hold", actionToResolve: "Verify", ownerRole: "maintainer", reason: "Regression"
+      })
+    ]);
+    expect(hold.status).toBe(200);
+    const reserved = claim.output.task;
+    if (reserved?.id === task.id) {
+      const heartbeat = await tool(workerIdentity.token, "heartbeat", { taskId: task.id, leaseId: reserved.leaseId });
+      expect(heartbeat.output.stopRequested).toBe(true);
+    }
+    const eligible = await db.prepare("SELECT 1 FROM tasks t WHERE t.id=? AND " + taskClaimEligibleSql("t")).bind(task.id).first();
+    expect(eligible).toBeNull();
+    if (reserved) await tool(workerIdentity.token, "release_task", { taskId: reserved.id, leaseId: reserved.leaseId });
+    await db.prepare("UPDATE tasks SET priority=0 WHERE id=?").bind(task.id).run();
+  });
+  it("stops a live lease and rejects submission until every hard hold is resolved", async () => {
+    const maintainer = await webMember("release-race-" + crypto.randomUUID(), "Maintainers");
+    const workerIdentity = await credential("Release lease fixture", "collaborator", "release-lease-fixture");
+    await db.prepare("UPDATE tasks SET priority=0 WHERE status='open'").run();
+    const task = await addTask("Release lease regression " + crypto.randomUUID(), 100);
+    const claim = await tool(workerIdentity.token, "claim_task");
+    expect(claim.output.task.id).toBe(task.id);
+    const endpoint = "/api/admin/tasks/release-requirements";
+    const hold = async () => {
+      const response = await webRequest(endpoint, "POST", maintainer.session, {
+        action: "create_hold", taskId: task.id, kind: "verification", severity: "hard",
+        visibility: "private", title: "Synthetic hold", actionToResolve: "Verify", ownerRole: "maintainer", reason: "Regression"
+      });
+      expect(response.status).toBe(200);
+      return (await response.json<any>()).key as string;
+    };
+    const [first, second] = await Promise.all([hold(), hold()]);
+    const lease = { taskId: task.id, leaseId: claim.output.task.leaseId };
+    expect((await tool(workerIdentity.token, "heartbeat", lease)).output.stopRequested).toBe(true);
+    const submission = { ...lease, commitSha: workerIdentity.commitSha, pullRequestUrl: workerIdentity.pullRequestUrl, summary: "Synthetic" };
+    expect((await tool(workerIdentity.token, "submit_task", submission)).body.result.isError).toBe(true);
+    const resolve = async (holdId: string) => {
+      const response = await webRequest(endpoint, "POST", maintainer.session, { action: "resolve_hold", holdId, expectedRevision: 1, evidenceRef: "fixture:verified", reason: "Regression" });
+      expect(response.status).toBe(200);
+    };
+    await resolve(first);
+    expect((await tool(workerIdentity.token, "heartbeat", lease)).output.stopRequested).toBe(true);
+    await resolve(second);
+    expect((await tool(workerIdentity.token, "heartbeat", lease)).output.stopRequested).toBeUndefined();
+    expect((await tool(workerIdentity.token, "release_task", lease)).output.released).toBe(true);
+    await db.prepare("UPDATE tasks SET priority=0 WHERE id=?").bind(task.id).run();
   });
 	it("keeps formal deliberation dormant and serves an admin-maintained public question index", async () => {
 		const staleQuestions = await db.prepare("SELECT id FROM architecture_decisions WHERE title='Question index test'").all<any>();
@@ -4899,6 +4956,21 @@ describe("RustKore coordinator and stateless MCP", () => {
 			expect(before).toEqual(after);
 		});
 
+		it("inventories scoped release controls and their audit history", async () => {
+			const fixture = await lifecycleFixture();
+			const holdId = crypto.randomUUID(), requirementId = crypto.randomUUID();
+			await db.batch([
+				db.prepare("INSERT INTO decision_contract_revisions(decision_id,closure_key,contract_version,state,contract_ref,reviewed_by,reviewed_at) VALUES(?,'privacy-unit','v1','pending','Synthetic contract',?,unixepoch())").bind(fixture.decisionId,fixture.collaboratorId),
+				db.prepare("INSERT INTO task_contract_requirements(requirement_id,task_id,decision_id,closure_key,contract_version) VALUES(?,?,?,'privacy-unit','v1')").bind(requirementId,fixture.integrationTask,fixture.decisionId),
+				db.prepare("INSERT INTO task_release_holds(id,task_id,kind,severity,title,resolution_action,owner_role,state,updated_by) VALUES(?,?,'verification','hard','Synthetic hold','Verify','maintainer','active',?)").bind(holdId,fixture.integrationTask,fixture.collaboratorId),
+				db.prepare("INSERT INTO release_requirement_history(id,entity_kind,entity_key,actor_id,previous_json,current_json,reason) VALUES(?,'hold',?,?,'{}','{}','Synthetic history')").bind(crypto.randomUUID(),holdId,fixture.collaboratorId),
+			]);
+			const report = await buildPrivacyInventory(db, fixture.collaboratorId, { mode: "inventory" });
+			const records = report.categories.find((item: any) => item.category === "release-authorship")!.records;
+			expect(records.map((row: any) => row.recordType)).toEqual(expect.arrayContaining(["contract","requirement","hold","release-history"]));
+			expect(records.some((row: any) => row.recordId === holdId)).toBe(true);
+		});
+
 		it("uses complete primary-key selectors for roadmap union records", async () => {
 			const fixture = await lifecycleFixture();
 			const feature = await db.prepare("SELECT id FROM roadmap_features ORDER BY id LIMIT 1").first<any>();
@@ -6563,4 +6635,14 @@ it('appends release criteria without rewriting existing evidence', async () => {
   catalog.releaseAcceptanceCriteria.prototype[0] = 'Changed historical criterion';
   const rejected = await webRequest('/api/admin/roadmap/import', 'POST', session, catalog);
   expect(rejected.status).toBe(400);
+});
+
+it("rejects candidate C4 migrations on revision drift without partial writes", async () => {
+  const before = await db.prepare("SELECT revision FROM architecture_elements WHERE id='rustkore'").first<{revision:number}>();
+  for (const [source, guard] of [[candidateC4Migration, "rk_r12_c4_guard"], [desktopC4Migration, "rk_desktop_guard"]] as const) {
+    const statements = migrationQueries(source).slice(0, 2);
+    await expect(db.batch(statements.map(sql => db.prepare(sql)))).rejects.toThrow();
+    expect(await db.prepare("SELECT name FROM sqlite_master WHERE name=?").bind(guard).first()).toBeNull();
+  }
+  expect(await db.prepare("SELECT revision FROM architecture_elements WHERE id='rustkore'").first()).toEqual(before);
 });

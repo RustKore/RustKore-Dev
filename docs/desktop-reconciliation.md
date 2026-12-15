@@ -76,3 +76,5 @@ The candidate baseline identifies the following units. Confirm their live revisi
 | D29, D56, D61 | performance-baseline, performance-acceptance, config-usability, acceptance-foundation, acceptance-prototype, acceptance-alpha, acceptance-mvp | Set Desktop-specific budgets and usability evidence without changing MVP gates |
 
 Unit keys above are grouped by decision in the listed order. Candidate baseline units remain pending until the authorized workflow records sufficient evidence. No Desktop-only unit is a prerequisite for the headless milestones.
+
+For controlled MVP and Desktop rollout, see [the integration runbook](mvp-integration-runbook.md).

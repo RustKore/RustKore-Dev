@@ -1149,7 +1149,11 @@ async function callTool(name: string, args: Record<string, any>, identity: Ident
 				.bind(submissionId, identity.agentId, commitSha.toLowerCase(), githubProof.pullRequestUrl, text(args.summary, "summary", 2000), identity.githubUserId, identity.githubLogin, taskId, identity.agentId, leaseId, ...auth.bindings)];
 			if (env.DISCORD_EVENT_DELIVERY_ENABLED === "true") submitStatements.push(taskEventFromSubmissionStatement(db, taskId, submissionId, "task.submitted"));
 			const submitted = await db.batch(submitStatements);
-			if ((submitted[0].results?.length ?? 0) !== 1) throw new Error("A current, unexpired lease is required to submit");
+			if ((submitted[0].results?.length ?? 0) !== 1) {
+        const reasons = await readTaskReleaseReasons(db, taskId);
+        if (reasons.some(reason => reason.severity === "hard")) throw new Error("Task release requirements are blocked; checkpoint and release the lease");
+        throw new Error("A current, unexpired lease is required to submit");
+      }
 			invalidateDashboard();
 			return { submissionId, status: "pending" };
 		}

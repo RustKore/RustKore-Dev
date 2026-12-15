@@ -41,6 +41,14 @@ export const publicTaskReleaseReasonsJsonSql = (alias: string) => `(
     UNION ALL
     SELECT json_object('type',h.kind,'severity',h.severity,'title',h.title,'action',h.resolution_action,'ownerRole',h.owner_role)
     FROM task_release_holds h WHERE h.task_id=${alias}.id AND h.state='active' AND h.visibility='public'
+    UNION ALL
+    SELECT json_object('type','restricted','severity','hard','action','Contact an authorized maintainer.')
+    WHERE EXISTS (SELECT 1 FROM task_release_holds h WHERE h.task_id=${alias}.id AND h.state='active' AND h.severity='hard' AND h.visibility='private')
+       OR EXISTS (SELECT 1 FROM task_contract_requirements r JOIN architecture_decisions d ON d.id=r.decision_id
+          WHERE r.task_id=${alias}.id AND d.visibility<>'public' AND NOT EXISTS (
+            SELECT 1 FROM decision_contract_revisions c WHERE c.decision_id=r.decision_id AND c.closure_key=r.closure_key
+            AND c.contract_version=r.contract_version AND c.state='approved' AND c.evidence_ref IS NOT NULL
+            AND c.reviewed_by IS NOT NULL AND c.reviewed_at IS NOT NULL))
     LIMIT 100
   )
 )`;
