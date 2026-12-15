@@ -1,4 +1,4 @@
-import { BOT_BUDGET, BOT_MODEL_RATES } from './config';
+import { BOT_BUDGET, BOT_GROUNDED_BUDGET, BOT_MODEL_RATES } from './config';
 import type { InferenceEnvelope, InferenceProvider, ProviderAnswer, ProviderFailure } from './inference';
 import {
 	evidenceInSelectionEnvelope,
@@ -137,7 +137,7 @@ export class WorkersAiProvider implements InferenceProvider {
 		if (!decoded) {
 			throw new WorkersAiProviderError(
 				{ code: 'invalid_provider_response', kind: 'uncertain' },
-				providerDiagnostic(raw, 'invalid_provider_response'),
+				providerDiagnostic(raw, nativeChatFailureReason(raw)),
 			);
 		}
 		return {
@@ -185,7 +185,7 @@ function decodeNativeChatResult(value: unknown): NativeChatResult | null {
 	else if (message.content !== null && message.content !== undefined) return null;
 	const toolCalls: WorkersAiNativeToolCall[] = [];
 	if (message.tool_calls !== undefined) {
-		if (!Array.isArray(message.tool_calls) || message.tool_calls.length > 4) return null;
+		if (!Array.isArray(message.tool_calls) || message.tool_calls.length > BOT_GROUNDED_BUDGET.maxToolCallsPerRequest) return null;
 		for (const item of message.tool_calls) {
 			if (!item || typeof item !== 'object') return null;
 			const call = item as { name?: unknown; arguments?: unknown; function?: { name?: unknown; arguments?: unknown } };
@@ -213,6 +213,35 @@ function decodeNativeChatResult(value: unknown): NativeChatResult | null {
 			finishReason: choice.finish_reason,
 		},
 	};
+}
+
+function nativeChatFailureReason(value: unknown): string {
+	if (!value || typeof value !== 'object') return 'native_response_shape_invalid';
+	const root = value as { choices?: unknown; usage?: unknown };
+	if (!Array.isArray(root.choices) || root.choices.length !== 1) return 'native_choice_count_invalid';
+	const choice = root.choices[0] as { message?: unknown } | null;
+	const message = choice?.message as { tool_calls?: unknown } | null;
+	if (Array.isArray(message?.tool_calls) && message.tool_calls.length > BOT_GROUNDED_BUDGET.maxToolCallsPerRequest)
+		return 'native_tool_call_limit_exceeded';
+	if (Array.isArray(message?.tool_calls)) {
+		for (const item of message.tool_calls) {
+			if (!item || typeof item !== 'object') return 'native_tool_call_shape_invalid';
+			const call = item as { name?: unknown; arguments?: unknown; function?: { name?: unknown; arguments?: unknown } };
+			const name = call.name ?? call.function?.name;
+			const args = call.arguments ?? call.function?.arguments;
+			if (typeof name !== 'string' || args === undefined) return 'native_tool_call_shape_invalid';
+			if (typeof args === 'string') {
+				try {
+					JSON.parse(args);
+				} catch {
+					return 'native_tool_arguments_invalid';
+				}
+			}
+		}
+	}
+	if (!readNativeChatUsage(root.usage)) return 'native_usage_invalid';
+	if (message?.tool_calls !== undefined && !Array.isArray(message.tool_calls)) return 'native_tool_call_shape_invalid';
+	return 'native_response_shape_invalid';
 }
 
 function readNativeChatUsage(value: unknown): ResponseUsage | null {

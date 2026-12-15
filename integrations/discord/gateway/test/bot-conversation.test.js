@@ -1,6 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { BotConversationFailure, BotConversationHandler, BotGatewayWorkerClient, signBotRequest } from '../src/bot-conversation.js';
+import {
+	BotConversationFailure,
+	BotConversationHandler,
+	BotGatewayWorkerClient,
+	resolveConversationLocale,
+	signBotRequest,
+} from '../src/bot-conversation.js';
 
 const ids = {
 	guildId: '1578496950393639105',
@@ -300,6 +306,25 @@ test('reports a sanitized admitted validation failure and posts a localized noti
 	assert.deepEqual(outgoing.sends[0].body.allowed_mentions, { parse: [] });
 	assert.equal(JSON.stringify(diagnostics).includes(event.content), false);
 	assert.equal(JSON.stringify(diagnostics).includes('invalid_final_answer'), true);
+});
+
+test('resolves language from the current message, then context, then Discord preference without inference', async () => {
+	assert.equal(resolveConversationLocale('O que é OpenKore?', [], 'en-US'), 'pt-BR');
+	assert.equal(resolveConversationLocale('What is OpenKore?', [], 'pt-BR'), 'en');
+	assert.equal(resolveConversationLocale('And this?', [{ content: 'Como funciona a AI?' }], 'en-US'), 'pt-BR');
+	assert.equal(resolveConversationLocale('???', [], 'pt-BR'), 'pt-BR');
+	for (const [content, discordLocale, expected] of [
+		['O que é OpenKore?', 'en-US', /Não consegui concluir a resposta técnica/],
+		['What is OpenKore?', 'pt-BR', /I could not complete the technical answer/],
+	]) {
+		const { handler, calls } = createHandler({
+			answer: async () => {
+				throw new BotConversationFailure({ stage: 'inference_validation', code: 'inference_validation_rejected', admitted: true });
+			},
+		});
+		await assert.rejects(handler.handle(message({ content: `<@${ids.botId}> ${content}`, guild_locale: discordLocale })));
+		assert.match(calls.sends[0].body.content, expected);
+	}
 });
 
 test('records Discord text publish denial using only the permission code and status', async () => {

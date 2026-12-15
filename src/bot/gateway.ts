@@ -218,7 +218,12 @@ function localeForQuestion(question: string, fallback = 'en') {
 		.normalize('NFKD')
 		.replace(/[\u0300-\u036f]/g, '')
 		.toLowerCase();
-	if (/\b(como|qual|quais|porque|projeto|funciona|devera|esta|sao|entre|navegacao|arquiteturais|autenticados)\b/.test(text)) return 'pt-BR';
+	if (
+		/\b(o que|que|como|qual|quais|porque|projeto|funciona|devera|esta|sao|entre|navegacao|arquiteturais|autenticados|nao|onde|quando|obrigado|obrigada|oi|ola)\b/.test(
+			text,
+		)
+	)
+		return 'pt-BR';
 	if (/\b(what|which|how|why|where|when|does|should|work|project|between|implemented|planned)\b/.test(text)) return 'en';
 	return fallback;
 }
@@ -353,7 +358,8 @@ export async function handleGatewayBotMessage(
 			});
 		}
 		try {
-			const prepared = await collectInitialGroundedSources(env.rustkore_db as D1Database, rawQuestion, locale, deterministic);
+			const toolExecutor = createGroundedToolExecutor(env.rustkore_db as D1Database, locale);
+			const prepared = await collectInitialGroundedSources(env.rustkore_db as D1Database, rawQuestion, locale, deterministic, toolExecutor);
 			const result = await runGroundedConversation(
 				{
 					request: normalized.value,
@@ -377,16 +383,10 @@ export async function handleGatewayBotMessage(
 					maxReplyChars: BOT_GROUNDED_BUDGET.maxGatewayReplyChars,
 					cumulativeCaps: options.inferenceCaps,
 				},
-				createGroundedToolExecutor(env.rustkore_db as D1Database, locale),
+				toolExecutor,
 			);
 			if (result.status === 'rejected') {
-				const contentRejected = [
-					'invalid_model_plan',
-					'invalid_tool_plan',
-					'invalid_final_answer',
-					'citation_not_in_prompt',
-					'answer_without_verified_reference',
-				].includes(result.reason);
+				const contentRejected = CONTENT_VALIDATION_REASONS.has(result.reason);
 				const inferenceReservationRejected = INFERENCE_RESERVATION_REASONS.has(result.reason);
 				const responseStatus = contentRejected ? 502 : 503;
 				const stage = contentRejected
@@ -460,6 +460,21 @@ const GROUNDED_FAILURE_REASONS = new Set([
 	'invalid_model_plan',
 	'invalid_tool_plan',
 	'invalid_final_answer',
+	'model_plan_format_invalid',
+	'model_answer_format_invalid',
+	'invented_source_reference',
+	'answer_lacks_relevant_evidence',
+	'native_tool_call_shape_invalid',
+	'native_tool_arguments_invalid',
+	'native_tool_call_limit_exceeded',
+	'native_choice_count_invalid',
+	'native_usage_invalid',
+	'native_response_shape_invalid',
+	'unsupported_native_tool_call',
+	'invalid_tool_call_arguments',
+	'tool_call_limit_exceeded',
+	'unauthorized_tool',
+	'unauthorized_repository',
 	'context_isolation_failed',
 	'context_reference_missing',
 	'invalid_output_budget',
@@ -499,6 +514,26 @@ const GROUNDED_FAILURE_REASONS = new Set([
 	'3008',
 	'5035',
 	'5007',
+]);
+
+const CONTENT_VALIDATION_REASONS = new Set([
+	'invalid_model_plan',
+	'invalid_tool_plan',
+	'invalid_final_answer',
+	'model_plan_format_invalid',
+	'model_answer_format_invalid',
+	'invented_source_reference',
+	'answer_lacks_relevant_evidence',
+	'native_tool_call_shape_invalid',
+	'native_tool_arguments_invalid',
+	'native_tool_call_limit_exceeded',
+	'unsupported_native_tool_call',
+	'invalid_tool_call_arguments',
+	'tool_call_limit_exceeded',
+	'unauthorized_tool',
+	'unauthorized_repository',
+	'citation_not_in_prompt',
+	'answer_without_verified_reference',
 ]);
 
 function safeGroundedFailureReason(reason: string): string {

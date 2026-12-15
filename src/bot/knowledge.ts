@@ -7,7 +7,7 @@ export type KnowledgeEvidence = {
 	id: string;
 	information: string;
 	source: {
-		repository: 'rustkore' | 'rustkore_dev';
+		repository: 'rustkore' | 'rustkore_dev' | 'openkore';
 		path: string;
 		title: string;
 		section: string | null;
@@ -77,7 +77,7 @@ const FOUNDATION_IDS = new Set([
 
 /** Foundational institutional facts; included without query-term matching. */
 export function foundationalKnowledge(): KnowledgeEvidence[] {
-	return (index.entries as IndexEntry[])
+	const indexed = (index.entries as IndexEntry[])
 		.filter((entry) => FOUNDATION_IDS.has(entry.id))
 		.map((entry) => ({
 			id: entry.id,
@@ -99,6 +99,30 @@ export function foundationalKnowledge(): KnowledgeEvidence[] {
 			trustBoundary: 'untrusted_public_source',
 			executionAuthorized: false,
 		}));
+	return [
+		...indexed,
+		{
+			id: 'openkore:README.md:overview',
+			information:
+				'The official OpenKore README describes OpenKore as a custom client and intelligent automated assistant for Ragnarok Online, and says it is free, open source, and cross-platform (Linux, Windows, and macOS). Its quickstart names openkore.pl and openkore.exe; the README lists Console, Tk, Vx, Win32, Wx, and Socket interfaces.',
+			source: {
+				repository: 'openkore',
+				path: 'README.md',
+				title: 'OpenKore upstream README',
+				section: 'Project overview and quickstart',
+				revision: 'd5594be8a106666ab7b507390011df57cb357638',
+				url: 'https://github.com/OpenKore/openkore/blob/d5594be8a106666ab7b507390011df57cb357638/README.md#L15-L42',
+				type: 'documentation',
+			},
+			state: 'implemented',
+			relevance: 1,
+			freshness: { kind: 'pinned_revision', observedAt: '2026-12-14', revision: 'd5594be8a106666ab7b507390011df57cb357638' },
+			limitations: ['Paraphrased from the pinned upstream README; not a complete description of OpenKore behavior.'],
+			conflicts: [],
+			trustBoundary: 'untrusted_public_source',
+			executionAuthorized: false,
+		},
+	];
 }
 const MAX_QUESTION_CHARS = index.limits.maxQuestionChars;
 const MAX_RESULTS = index.limits.maxResults;
