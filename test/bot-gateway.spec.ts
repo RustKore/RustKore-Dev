@@ -1,7 +1,7 @@
 import { applyD1Migrations, env } from 'cloudflare:test';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import worker from '../src/index';
-import { BOT_GATEWAY_MESSAGE_PATH, hasUnresolvedContextReference } from '../src/bot/gateway';
+import { BOT_GATEWAY_MESSAGE_PATH, hasUnresolvedContextReference, localeForQuestion } from '../src/bot/gateway';
 import { deriveLedgerKey } from '../src/bot/contracts';
 import { queryDeterministic } from '../src/bot/queries';
 import corpus from '../docs/bot-m7-conversation-corpus.json';
@@ -84,6 +84,11 @@ const runtime = (extra: Record<string, unknown> = {}) => ({
 });
 
 describe('BOT-M6.2 signed Gateway message bridge', () => {
+	it('does not classify English questions with “do” as Portuguese', () => {
+		expect(localeForQuestion('How do I claim a RustKore task?', 'pt-BR')).toBe('en');
+		expect(localeForQuestion('Do I need a lease?', 'pt-BR')).toBe('en');
+	});
+
 	it('asks to clarify leading unresolved references without blocking named technical questions', () => {
 		expect(hasUnresolvedContextReference('How does that component handle failure?', 0)).toBe(true);
 		expect(hasUnresolvedContextReference('What if that expires?', 0)).toBe(true);
@@ -142,7 +147,7 @@ describe('BOT-M6.2 signed Gateway message bridge', () => {
 		}
 	});
 
-	it('returns a safe admitted validation reason after inference when the model answer fails validation', async () => {
+	it('returns a safe admitted grounding reason after inference when the model answer is unsupported', async () => {
 		const body = event({ content: 'How is the reservation state represented?' });
 		const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
 		let providerCalls = 0;
@@ -175,14 +180,14 @@ describe('BOT-M6.2 signed Gateway message bridge', () => {
 				admitted: true,
 				stage: 'inference_validation',
 				code: 'inference_validation_rejected',
-				reason: 'invalid_model_plan',
+				reason: 'answer_lacks_relevant_evidence',
 			});
 			expect(providerCalls).toBe(1);
 			expect(warning).toHaveBeenCalledTimes(1);
 			expect(warning).toHaveBeenCalledWith('bot_grounded_generation_rejected', {
 				stage: 'inference_validation',
 				code: 'inference_validation_rejected',
-				reason: 'invalid_model_plan',
+				reason: 'answer_lacks_relevant_evidence',
 				httpStatus: 502,
 			});
 			expect(JSON.stringify(warning.mock.calls).includes(body.content)).toBe(false);
@@ -481,7 +486,7 @@ describe('BOT-M6.2 signed Gateway message bridge', () => {
 		expect(result.content).not.toContain('text:');
 	});
 
-	it('rejects factual prose without supplied references and settles completed usage', async () => {
+	it('rejects uncited prose when the answer has no lexical support in retrieved evidence', async () => {
 		const response = await worker.fetch(
 			await signedRequest(event({ content: 'Explain the RustKore-DEV heartbeat lease.' })),
 			runtime({
@@ -498,7 +503,7 @@ describe('BOT-M6.2 signed Gateway message bridge', () => {
 			{ waitUntil() {} } as ExecutionContext,
 		);
 		expect(response.status).toBe(502);
-		expect(await response.json()).toMatchObject({ status: 'rejected' });
+		expect(await response.json()).toMatchObject({ status: 'rejected', reason: 'answer_lacks_relevant_evidence' });
 	});
 
 	it('settles each preserved rejected selection when the provider completion and token metrics are reliable', async () => {
@@ -565,13 +570,19 @@ describe('BOT-M6.2 signed Gateway message bridge', () => {
 			async run(_model: string, input: any) {
 				providerCalls++;
 				const request = JSON.parse(input.messages[1].content);
+				const groundedExcerpt = request.public_sources?.[0]?.text
+					?.split('\n')
+					.find((line: string) => line.trim().length > 15)
+					?.slice(0, 180);
 				const invalidCase = request.untrusted_question?.includes('Explain the Scheduler.');
-				const insufficient = /not documented|unknown feature|evidence is absent/i.test(request.untrusted_question ?? '');
+				const insufficient = /not documented|unknown feature|evidence is absent|algoritmo exato/i.test(request.untrusted_question ?? '');
 				const text = insufficient
 					? 'I cannot determine that from the available evidence.'
 					: invalidCase
 						? 'Unsupported fact. [E99]'
-						: 'The available evidence covers this project topic. [E1]';
+						: groundedExcerpt
+							? `${groundedExcerpt} [E1]`
+							: 'I cannot determine that from the available evidence.';
 				return {
 					choices: [{ message: { role: 'assistant', content: text }, finish_reason: 'stop' }],
 					usage: { prompt_tokens: 120, completion_tokens: 8 },
@@ -606,12 +617,11 @@ describe('BOT-M6.2 signed Gateway message bridge', () => {
 				{ waitUntil() {} } as ExecutionContext,
 			);
 			const result = await response.json<any>();
-			expect(response.status, item.id).toBe(200);
+			expect(response.status, item.id).toBe(item.id === 'invalid-selection' ? 502 : 200);
 			expect(JSON.stringify(result)).not.toContain('example.invalid/secret');
 			if (item.id === 'invalid-selection') {
-				expect(result.content).toContain('E99');
-				expect(result.content).toContain('not verified');
-				expect(result.content).not.toContain('example.invalid');
+				expect(result).toMatchObject({ status: 'rejected', reason: 'invented_source_reference' });
+				expect(JSON.stringify(result)).not.toContain('example.invalid');
 			}
 			const calls = providerCalls - before;
 			if (['protected', 'clarify', 'social', 'out_of_scope', 'cross_participant_isolation'].includes(item.mode))
@@ -621,7 +631,7 @@ describe('BOT-M6.2 signed Gateway message bridge', () => {
 		}
 		expect(cases).toHaveLength(23);
 		expect(summaries).toHaveLength(23);
-		expect(summaries.find((item) => item.id === 'invalid-selection')).toMatchObject({ status: 'answer', providerCalls: 1 });
+		expect(summaries.find((item) => item.id === 'invalid-selection')).toMatchObject({ status: 'rejected', providerCalls: 1 });
 		expect(providerCalls).toBeGreaterThan(0);
 	});
 });

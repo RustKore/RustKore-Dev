@@ -33,6 +33,19 @@ const WORKER_CODES = new Set([
 ]);
 const INFERENCE_REASONS = new Set([
 	'invalid_model_plan',
+	'model_plan_format_invalid',
+	'model_answer_format_invalid',
+	'invented_source_reference',
+	'citation_not_relevant',
+	'answer_lacks_relevant_evidence',
+	'native_tool_call_shape_invalid',
+	'native_tool_arguments_invalid',
+	'native_tool_call_limit_exceeded',
+	'unsupported_native_tool_call',
+	'invalid_tool_call_arguments',
+	'tool_call_limit_exceeded',
+	'unauthorized_tool',
+	'unauthorized_repository',
 	'invalid_tool_plan',
 	'invalid_final_answer',
 	'citation_not_in_prompt',
@@ -114,6 +127,32 @@ function safeDiscordFailure(error) {
 					? `discord_http_${httpStatus}`
 					: 'discord_api_error';
 	return { code, httpStatus };
+}
+
+function languageOf(text) {
+	const normalized = String(text ?? '')
+		.normalize('NFKD')
+		.replace(/[\u0300-\u036f]/g, '')
+		.toLowerCase();
+	if (
+		/\b(o que|que|qual|quais|como|porque|por que|onde|quando|nao|sim|isso|essa|esse|sao|para|uma|um|da|dos|das|com|sobre|funciona|obrigado|obrigada|oi|ola)\b/.test(
+			normalized,
+		)
+	)
+		return 'pt';
+	if (/\b(what|which|how|why|where|when|is|are|do|does|please|thanks|hello|hi|the|about|with|can|should|need|lease)\b/.test(normalized))
+		return 'en';
+	return null;
+}
+
+export function resolveConversationLocale(content, context = [], discordLocale = 'en') {
+	const current = languageOf(content);
+	if (current) return current === 'pt' ? 'pt-BR' : 'en';
+	for (const item of [...context].reverse()) {
+		const previous = languageOf(item?.content);
+		if (previous) return previous === 'pt' ? 'pt-BR' : 'en';
+	}
+	return typeof discordLocale === 'string' && discordLocale.toLowerCase().startsWith('pt') ? 'pt-BR' : 'en';
 }
 
 export class BotConversationFailure extends Error {
@@ -367,7 +406,7 @@ export class BotConversationHandler {
 			content:
 				content ||
 				(contextUnavailable ? 'The referenced discussion context is unavailable.' : 'Please continue the referenced technical discussion.'),
-			locale: data.guild_locale ?? data.locale ?? 'en',
+			locale: resolveConversationLocale(content, boundedContext, data.guild_locale ?? data.locale ?? 'en'),
 			replyToMessageId: boundedContext.some((item) => item.messageId === referenceId) ? referenceId : null,
 			contextRelationship: contextUnavailable
 				? 'unknown'
