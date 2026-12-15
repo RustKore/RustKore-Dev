@@ -44,6 +44,7 @@ import discordOutboxLinkTooLongMigration from "../migrations/0034_discord_outbox
 import architectureCommentKindMigration from "../migrations/0035_architecture_comment_kind.sql?raw";
 import discordCommentSyncMigration from "../migrations/0036_discord_comment_sync.sql?raw";
 import discordCommentLifecycleMigration from "../migrations/0037_discord_comment_lifecycle.sql?raw";
+import desktopC4Migration from "../migrations/0048_candidate_desktop_c4.sql?raw";
 import candidateC4Migration from "../migrations/0047_candidate_c4_baseline.sql?raw";
 import releaseRequirementsMigration from "../migrations/0046_task_release_requirements.sql?raw";
 import architectureQuestionIndexMigration from "../migrations/0040_architecture_question_index.sql?raw";
@@ -410,6 +411,7 @@ beforeAll(async () => {
 	await applyD1Migrations(db,[{name:"0040_architecture_question_index.sql",queries:migrationQueries(architectureQuestionIndexMigration)}]);
 	await applyD1Migrations(db,[{name:"0046_task_release_requirements.sql",queries:migrationQueries(releaseRequirementsMigration)}]);
 	await applyD1Migrations(db,[{name:"0047_candidate_c4_baseline.sql",queries:migrationQueries(candidateC4Migration)}]);
+	await applyD1Migrations(db,[{name:"0048_candidate_desktop_c4.sql",queries:migrationQueries(desktopC4Migration)}]);
 	const migratedQuestions=await db.prepare("SELECT id,question_state AS state,discord_topic_url AS topic FROM architecture_decisions WHERE id IN (?,?,?,?) ORDER BY id").bind(...questionIds).all<any>();
 	expect(migratedQuestions.results).toEqual([{id:questionClosedId,state:"closed",topic:"https://discord.com/channels/1578496950393639105/1578604747609481289"},{id:questionOpenId,state:"open",topic:"https://discord.com/channels/1578496950393639105/1578604747609481288"},{id:questionPrivateId,state:null,topic:null},{id:questionUnlinkedId,state:null,topic:null}]);
 	await db.batch([db.prepare("DELETE FROM discord_entity_links WHERE entity_id IN (?,?,?,?)").bind(...questionIds),db.prepare("DELETE FROM architecture_history WHERE entity_id IN (?,?,?,?)").bind(...questionIds),db.prepare("DELETE FROM architecture_decisions WHERE id IN (?,?,?,?)").bind(...questionIds)]);
@@ -1284,7 +1286,9 @@ describe("persistent architecture workspace", () => {
 	it("serves the selected C4 baseline from D1 with the original public decision identifiers", async () => {
 		const model = await responseJson<any>(await request("/api/architecture/model", "GET"));
 		const decisions = await responseJson<any>(await request("/api/architecture/decisions", "GET"));
-		expect(model.elements).toHaveLength(20); expect(model.relationships).toHaveLength(30);
+		expect(model.elements).toHaveLength(26); expect(model.relationships).toHaveLength(35);
+		expect(model.elements.find((element: any) => element.id === "desktop-application")).toMatchObject({ definitionState: "proposed", implementationState: "not implemented" });
+		expect(model.elements.find((element: any) => element.id === "desktop-visual-world")).toMatchObject({ definitionState: "future", implementationState: "not implemented" });
 		for (const element of model.elements) for (const field of ["name", "description", "responsibilities", "excludes", "contracts"]) expectSourceMatchedPublicTranslation("element", element.id, field, element[field]);
 		for (const relationship of model.relationships) for (const field of ["label", "meaning"]) expectSourceMatchedPublicTranslation("relationship", relationship.id, field, relationship[field]);
 		const baselineDecisions = decisions.decisions.filter((decision: any) => /^D\d+$/.test(decision.id));
@@ -1300,7 +1304,7 @@ describe("persistent architecture workspace", () => {
 		expect(model.elements.some((element: any) => ["runtime-container", "resource-store", "observability-output"].includes(element.id))).toBe(false);
 		const communicationOrder = model.elements.filter((element: any) => ["session-gateway", "transport-protocol", "protocol", "world-state"].includes(element.id)).sort((a: any, b: any) => a.displayOrder - b.displayOrder).map((element: any) => element.id);
 		expect(communicationOrder).toEqual(["session-gateway", "transport-protocol", "protocol", "world-state"]);
-		expect(model.elements.filter((element: any) => element.level === "C3")).toHaveLength(15);
+		expect(model.elements.filter((element: any) => element.level === "C3")).toHaveLength(20);
 		expect(model.relationships.find((relationship: any) => relationship.id === "runtime-transport")).toMatchObject({ fromId: "session-runtime", toId: "transport-protocol", kind: "contract" });
 		expect(model.relationships.find((relationship: any) => relationship.id === "runtime-protocol")).toMatchObject({ fromId: "session-runtime", toId: "protocol", kind: "contract" });
 		expect(model.relationships.find((relationship: any) => relationship.id === "transport-state")).toMatchObject({ fromId: "protocol", toId: "world-state", kind: "operational" });
