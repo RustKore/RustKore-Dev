@@ -316,6 +316,24 @@ describe('experimental evidence-grounded generation', () => {
 			async () => [],
 		);
 		expect(localized).toMatchObject({ status: 'answer' });
+
+		const conciseQuestion = await request('O que é OpenKore?', 'pt');
+		await ledger.beginInteractionRequest(conciseQuestion.requestKey, conciseQuestion.actorKey, {
+			dailyRequests: 5_000,
+			dailyRequestsPerActor: 500,
+		});
+		const conciseAnswer = simulatedProvider(['OpenKore é gratuito e de código aberto.']);
+		const concise = await runGroundedConversation(
+			{
+				request: conciseQuestion,
+				initialSources: [source('openkore-readme', 'OpenKore is free and open source.')],
+				provider: conciseAnswer.provider,
+				ledger,
+				model: '@cf/openai/gpt-oss-20b',
+			},
+			async () => [],
+		);
+		expect(concise).toMatchObject({ status: 'answer' });
 	});
 
 	it('requires claim-level lexical support and rejects valid but irrelevant citations', async () => {
