@@ -226,7 +226,7 @@ describe('experimental evidence-grounded generation', () => {
 			if (url.endsWith('/repos/OpenKore/openkore')) return Response.json({ private: false, visibility: 'public', full_name: 'OpenKore/openkore', default_branch: 'master' });
 			if (url.endsWith('/commits/master')) return Response.json({ sha });
 			if (url.includes('/git/trees/')) return Response.json({ tree: [{ path: 'src/AI.pm', type: 'blob', mode: '100644' }] });
-			if (url.includes('raw.githubusercontent.com')) return new Response('sub AI { return 1; }');
+			if (new URL(url).hostname === 'raw.githubusercontent.com') return new Response('sub AI { return 1; }');
 			throw new Error('Unexpected URL');
 		};
 		const execute = createGroundedToolExecutor(db, 'pt-BR', fetcher);
@@ -234,7 +234,7 @@ describe('experimental evidence-grounded generation', () => {
 		expect(found[0].text).toContain('sub AI');
 		const read = await execute({ name: 'read_repository_file', repository: 'openkore', path: 'src/AI.pm' });
 		expect(read[0].provenance.revision).toBe(sha);
-		expect(urls.some((url) => url.includes(`/${sha}/src/AI.pm`))).toBe(true);
+		expect(urls.some((url) => { const parsed = new URL(url); return parsed.hostname === 'raw.githubusercontent.com' && parsed.pathname === `/OpenKore/openkore/${sha}/src/AI.pm`; })).toBe(true);
 		await expect(execute({ name: 'read_repository_file', repository: 'openkore', path: '../private.rs' })).rejects.toThrow();
 	});
 
