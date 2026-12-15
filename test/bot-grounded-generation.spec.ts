@@ -188,13 +188,13 @@ describe('experimental evidence-grounded generation', () => {
 				provider,
 				ledger,
 				model: '@cf/zai-org/glm-4.7-flash',
-				externalToolResults: [discovery, ...metadata, code],
+				externalToolResults: [{ ...code, text: '1: sub actualRoutine' }, discovery, ...metadata, { ...code, text: '1: sub actualRoutine { processAction() }' }],
 				externalToolCallCount: 2,
 			},
 			async () => [],
 		);
 		expect(result).toMatchObject({ status: 'answer' });
-		expect(seen[0].messages.map((message) => message.content).join('\n')).toContain('sub actualRoutine');
+		expect(seen[0].messages.map((message) => message.content).join('\n')).toContain('processAction()');
 	});
 
 	it('fits evidence to the complete synthesis prompt', async () => {

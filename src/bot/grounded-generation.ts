@@ -1745,13 +1745,15 @@ function citationKind(value: string): PublicCitation['kind'] {
 }
 
 function uniqueSources(sources: GroundedSource[]): GroundedSource[] {
-	const seen = new Set<string>();
-	return sources.filter((source) => {
-		if (!source || typeof source.id !== 'string' || !source.id || seen.has(source.id) || !safeSourceUrl(source.provenance?.url))
-			return false;
-		seen.add(source.id);
-		return true;
-	});
+	const selected = new Map<string, GroundedSource>();
+	for (const source of sources) {
+		if (!source || typeof source.id !== 'string' || !source.id || !safeSourceUrl(source.provenance?.url)) continue;
+		const previous = selected.get(source.id);
+		if (!previous || (previous.citationEligible === false && source.citationEligible !== false) ||
+			(previous.citationEligible !== false && source.citationEligible !== false && source.text.length > previous.text.length))
+			selected.set(source.id, source);
+	}
+	return [...selected.values()];
 }
 
 function safeSourceUrl(value: string): boolean {

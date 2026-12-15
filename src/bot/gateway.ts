@@ -368,7 +368,11 @@ async function continueGatewayToolPlan(
 		const result = await runGroundedConversation({
 			request, initialSources: prepared.sources, context, provider: new WorkersAiProvider(env.AI, GROUNDED_INFERENCE_TIMEOUT_MS),
 			ledger, model: BOT_GROUNDED_BUDGET.modelId, maxReplyChars: BOT_GROUNDED_BUDGET.maxGatewayReplyChars,
-			cumulativeCaps: undefined, externalToolResults: groups.flat(), externalToolCallCount: calls.length,
+			cumulativeCaps: undefined, externalToolResults: groups
+				.map((group, index) => ({ group, call: calls[index] }))
+				.sort((a, b) => Number(b.call.name === 'read_repository_file') - Number(a.call.name === 'read_repository_file'))
+				.flatMap(({ group }) => group),
+			externalToolCallCount: calls.length,
 		}, createGroundedToolExecutor(env.rustkore_db as D1Database, locale));
 		if (result.status === 'rejected') {
 			const contentRejected = CONTENT_VALIDATION_REASONS.has(result.reason);
