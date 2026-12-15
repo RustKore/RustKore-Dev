@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
 	BotConversationFailure,
+	boundToolResults,
 	BotConversationHandler,
 	BotGatewayWorkerClient,
 	resolveConversationLocale,
@@ -558,4 +559,13 @@ test('worker client allows the measured inference latency with a bounded configu
 		() => new BotGatewayWorkerClient({ baseUrl: 'http://localhost:8787', secret, timeoutMs: 500_000 }),
 		/between 30 and 120 seconds/,
 	);
+});
+
+
+test('bounds combined tool results by UTF-8 bytes and hashes shortened excerpts', () => {
+	const groups = Array.from({ length: 6 }, (_, index) => [{ id: String(index), text: 'á'.repeat(9_000), citationEligible: true }]);
+	const bounded = boundToolResults(groups);
+	assert.equal(bounded.flat().reduce((sum, item) => sum + Buffer.byteLength(item.text), 0), 96_000);
+	assert.equal(bounded.length, 6);
+	assert.equal(bounded[5][0].text.includes('�'), false);
 });

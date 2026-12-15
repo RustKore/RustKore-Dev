@@ -1,4 +1,4 @@
-import { createHmac, randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { validateRepositoryToolCall } from './repository-tools.js';
 
 const SNOWFLAKE = /^\d{17,20}$/;
@@ -191,6 +191,31 @@ export function signBotRequest(path, body, secret, nowMs = Date.now(), nonce = r
 	};
 }
 
+// Match the Worker limit across all tool groups, including platform results.
+export function boundToolResults(groups) {
+	let remaining = 96_000;
+	const bounded = groups.map(() => []);
+	const entries = groups.flatMap((group, groupIndex) => group.slice(0, 16).map((source) => ({ source, groupIndex })));
+	entries.sort((a, b) => Number(b.source.citationEligible !== false) - Number(a.source.citationEligible !== false));
+	for (const { source, groupIndex } of entries) {
+		if (typeof source.text !== 'string') throw new Error('Invalid tool result');
+		const bytes = Buffer.from(source.text, 'utf8');
+		if (bytes.length <= remaining) {
+			bounded[groupIndex].push(source);
+			remaining -= bytes.length;
+			continue;
+		}
+		if (remaining < 4) continue;
+		// Decode only complete UTF-8 sequences and hash the exact text sent.
+		const text = new TextDecoder('utf-8', { fatal: false }).decode(bytes.subarray(0, remaining), { stream: true });
+		if (!text) continue;
+		const size = Buffer.byteLength(text);
+		bounded[groupIndex].push({ ...source, text, contentSha256: createHash('sha256').update(text).digest('hex') });
+		remaining -= size;
+	}
+	return bounded;
+}
+
 export class BotGatewayWorkerClient {
 	constructor({ baseUrl, secret, fetcher = fetch, timeoutMs = 90_000, repositoryTools = null }) {
 		this.baseUrl = new URL(baseUrl);
@@ -234,7 +259,7 @@ export class BotGatewayWorkerClient {
 		}
 		const continuation = {
 			...event,
-			toolContinuation: { token: first.result.continuationToken, calls: first.result.calls, results },
+			toolContinuation: { token: first.result.continuationToken, calls: first.result.calls, results: boundToolResults(results) },
 		};
 		const final = await this.#post(continuation, startedAt);
 		if (final.result.status === 'tool_request')
