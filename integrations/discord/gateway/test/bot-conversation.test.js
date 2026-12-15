@@ -461,6 +461,57 @@ test('worker client signs bounded local requests without retrying', async () => 
 	assert.equal(calls, 1);
 });
 
+test('executes one signed Gateway tool continuation and then returns the final answer', async () => {
+	const secret = 'test-only-secret-with-more-than-32-bytes-long';
+	const calls = [];
+	const client = new BotGatewayWorkerClient({
+		baseUrl: 'http://localhost:8787', secret, repositoryTools: { execute: async (tool) => {
+			assert.equal(tool.name, 'search_repository_code');
+			return [{ id: 'source-1', text: 'sub iterate { processTask(); }' }];
+		} },
+		fetcher: async (_url, init) => {
+			calls.push(JSON.parse(init.body));
+			if (calls.length === 1) return new Response(JSON.stringify({
+				status: 'tool_request', continuationToken: 'opaque-token',
+				calls: [{ name: 'search_repository_code', query: 'iterate', repository: 'openkore' }], completedResults: [[]],
+			}), { status: 200 });
+			return new Response(JSON.stringify({ status: 'answer', content: 'O ciclo usa iterate.', reaction: null }), { status: 200 });
+		},
+	});
+	const event = { messageId: '1578496950393639123', content: 'Como funciona o ciclo?' };
+	const result = await client.answer(event);
+	assert.equal(result.content, 'O ciclo usa iterate.');
+	assert.equal(calls.length, 2);
+	assert.equal(calls[0].toolContinuation, undefined);
+	assert.equal(calls[1].toolContinuation.token, 'opaque-token');
+	assert.equal(calls[1].toolContinuation.results[0][0].text, 'sub iterate { processTask(); }');
+	assert.equal(result.diagnostics.httpStatus, 200);
+});
+
+test('closes a failed repository-tool receipt without retrying inference', async () => {
+	const secret = 'test-only-secret-with-more-than-32-bytes-long';
+	const requests = [];
+	const client = new BotGatewayWorkerClient({
+		baseUrl: 'http://localhost:8787', secret, repositoryTools: { execute: async () => { throw new Error('sensitive local failure'); } },
+		fetcher: async (_url, init) => {
+			requests.push(JSON.parse(init.body));
+			if (requests.length === 1) return new Response(JSON.stringify({ status: 'tool_request', continuationToken: 'opaque-token',
+				calls: [{ name: 'read_repository_file', repository: 'openkore', path: 'src/AI/CoreLogic.pm' }], completedResults: [[]] }), { status: 200 });
+			return new Response(JSON.stringify({ status: 'unavailable', admitted: true, stage: 'grounded_generation', code: 'grounded_generation_failed', reason: 'read_only_tool_failed' }), { status: 503 });
+		},
+	});
+	await assert.rejects(client.answer({ messageId: '1578496950393639123' }), (error) => {
+		assert.equal(error.stage, 'grounded_generation');
+		assert.equal(error.code, 'grounded_generation_failed');
+		assert.equal(error.inferenceReason, 'read_only_tool_failed');
+		assert.equal(error.admitted, true);
+		assert.equal(error.message.includes('sensitive'), false);
+		return true;
+	});
+	assert.equal(requests.length, 2);
+	assert.equal(requests[1].toolContinuation.failure, 'repository_tool_failed');
+});
+
 test('surfaces the Worker inference rejection reason and latency without leaking its response body', async () => {
 	const secret = 'test-only-secret-with-more-than-32-bytes-long';
 	const privateValue = 'do-not-log-this-response-body';

@@ -309,6 +309,11 @@ async function finishDeferredGrounded(input: {
 			},
 			createGroundedToolExecutor(db as D1Database, locale),
 		);
+		if (outcome.status === 'tool_request') {
+			await ledger.finishRequest(request.requestKey, 'failed').catch(() => {});
+			recordBotOperationalMetric({ event: 'inference_failed', reason: 'gateway_repository_tools_required', inferenceMs: 0, reservedNeurons: 0, totalMs: performance.now() - startedAt });
+			return;
+		}
 		const deliveryWindow = reservedDeliveryWindowMs(executionDeadlineAt);
 		const delivered =
 			deliveryWindow > 0

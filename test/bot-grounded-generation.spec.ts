@@ -100,6 +100,42 @@ function simulatedProvider(outputs: string[], seen?: WorkersAiTextInput[]) {
 }
 
 describe('experimental evidence-grounded generation', () => {
+	it('returns verified-repository tools to the Gateway and resumes on exactly the second inference', async () => {
+		const req = await request('Como funciona o ciclo principal do OpenKore?');
+		const ledger = new BotBudgetLedger(db, () => new Date('2500-12-13T00:00:00Z'));
+		await ledger.beginInteractionRequest(req.requestKey, req.actorKey, { dailyRequests: 5_000, dailyRequestsPerActor: 500 });
+		const code = source('repo:openkore:src/AI/CoreLogic.pm:50', '50: sub iterate {\n51:   processTask();\n52: }', 'upstream_implemented');
+		code.provenance = {
+			repository: 'openkore', path: 'src/AI/CoreLogic.pm', title: 'OpenKore: src/AI/CoreLogic.pm',
+			revision: 'd'.repeat(40), url: `https://github.com/OpenKore/openkore/blob/${'d'.repeat(40)}/src/AI/CoreLogic.pm#L50`, type: 'repository_file_excerpt',
+		};
+		const seen: WorkersAiTextInput[] = [];
+		let providerCall = 0;
+		const provider: GroundedProvider = { completeText: async (input) => {
+			seen.push(input);
+			providerCall++;
+			return providerCall === 1
+				? { text: '', toolCalls: [{ name: 'search_repository_code', arguments: { query: 'iterate', repository: 'openkore' } }], usage: { inputTokens: 700, outputTokens: 160 } }
+				: { text: JSON.stringify({ kind: 'answer', status: 'answer', answer: 'O ciclo principal percorre as tarefas por `iterate`.', citations: [code.id] }), usage: { inputTokens: 900, outputTokens: 120 } };
+		} };
+		const planned = await runGroundedConversation(
+			{ request: req, initialSources: [], provider, ledger, model: '@cf/zai-org/glm-4.7-flash', deferRepositoryTools: true },
+			async () => [],
+		);
+		expect(planned).toMatchObject({ status: 'tool_request', modelCalls: 1, calls: [{ name: 'search_repository_code', repository: 'openkore', query: 'iterate' }] });
+		expect((await ledger.snapshot()).reservedNeurons).toBe(0);
+		const continued = await runGroundedConversation(
+			{ request: req, initialSources: [], provider, ledger, model: '@cf/zai-org/glm-4.7-flash', externalToolResults: [code], externalToolCallCount: 1 },
+			async () => [],
+		);
+		expect(continued).toMatchObject({ status: 'answer', modelCalls: 1, toolCalls: 1 });
+		expect(continued.status === 'answer' && continued.text).toContain('ciclo principal');
+		expect(providerCall).toBe(2);
+		expect(seen[0].tools?.map((tool) => tool.name)).toContain('search_repository_code');
+		expect(seen[1].messages.map((message) => message.content).join('\n')).toContain('processTask');
+		expect((await ledger.snapshot()).usedNeurons).toBeGreaterThan(0);
+	});
+
 	it('ships pinned discovery metadata for three repositories without embedding source text', () => {
 		expect(sourceCatalog.schemaVersion).toBe(3);
 		expect(sourceCatalog.lookup.symbolExact.iterate.length).toBeGreaterThan(0);

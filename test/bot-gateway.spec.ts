@@ -147,6 +147,72 @@ describe('BOT-M6.2 signed Gateway message bridge', () => {
 		}
 	});
 
+	it('authenticates a bounded local-code result and uses the second ledgered inference for synthesis', async () => {
+		const body = event({ content: 'Como funciona o ciclo principal do OpenKore?', locale: 'pt-BR' });
+		const messages: any[] = [];
+		let providerCalls = 0;
+		const binding = {
+			async run(_model: string, input: any) {
+				providerCalls++;
+				messages.push(input.messages);
+				if (providerCalls === 1) {
+					expect(input.tools.map((tool: any) => tool.function?.name ?? tool.name)).toContain('read_repository_file');
+					return { choices: [{ message: { role: 'assistant', content: JSON.stringify({ kind: 'tools', calls: [
+						{ name: 'search_repository_code', query: 'iterate', repository: 'openkore' },
+						{ name: 'read_repository_file', repository: 'openkore', path: 'src/AI/CoreLogic.pm', startLine: 50, lineCount: 3 },
+					] }) }, finish_reason: 'stop' }], usage: { prompt_tokens: 120, completion_tokens: 40 } };
+				}
+				return { choices: [{ message: { role: 'assistant', content: JSON.stringify({ kind: 'answer', status: 'answer', answer: 'O ciclo principal percorre tarefas por meio de `iterate` e processa a próxima ação a executar.', citations: ['repo:openkore:src/AI/CoreLogic.pm:50'] }) }, finish_reason: 'stop' }], usage: { prompt_tokens: 300, completion_tokens: 45 } };
+			},
+		};
+		const first = await worker.fetch(await signedRequest(body), runtime({ BOT_AI_ENABLED: 'true', AI: binding }) as never, { waitUntil() {} } as ExecutionContext);
+		expect(first.status).toBe(200);
+		const plan = await first.json<any>();
+		expect(plan).toMatchObject({ status: 'tool_request', calls: [{ name: 'search_repository_code' }, { name: 'read_repository_file' }] });
+		expect(providerCalls).toBe(1);
+		const revision = 'd'.repeat(40);
+		const excerpt = '50: sub iterate {\n51: processTask();\n52: }';
+		const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(excerpt)));
+		const contentSha256 = [...digest].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+		const source = {
+			id: 'repo:openkore:src/AI/CoreLogic.pm:50', text: excerpt, state: 'upstream_implemented',
+			provenance: { repository: 'openkore', path: 'src/AI/CoreLogic.pm', title: 'OpenKore: src/AI/CoreLogic.pm', revision,
+				url: `https://github.com/OpenKore/openkore/blob/${revision}/src/AI/CoreLogic.pm#L50`, type: 'repository_file' },
+			limitations: ['Retrieved from a local working copy.'], freshness: 'live', citationEligible: true, contentSha256,
+		};
+		const continuation = {
+			...body,
+			toolContinuation: { token: plan.continuationToken, calls: plan.calls, results: [[source], [source]] },
+		};
+		const second = await worker.fetch(await signedRequest(continuation), runtime({ BOT_AI_ENABLED: 'true', AI: binding }) as never, { waitUntil() {} } as ExecutionContext);
+		expect(second.status).toBe(200);
+		expect(await second.json<any>()).toMatchObject({ status: 'answer', content: expect.stringContaining('ciclo principal') });
+		expect(providerCalls).toBe(2);
+		expect(messages[1].map((message) => message.content).join('\n')).toContain('processTask');
+		const requestKey = await deriveLedgerKey(ledgerSecret, 'request', body.messageId);
+		const receipts = await db.prepare('SELECT record_kind,status,attempt_no FROM bot_request_ledger WHERE request_key=? ORDER BY record_kind,attempt_no').bind(requestKey).all<any>();
+		expect(receipts.results.filter((row: any) => row.record_kind === 'inference')).toHaveLength(2);
+		expect(receipts.results.find((row: any) => row.record_kind === 'request')).toMatchObject({ status: 'completed' });
+	});
+
+	it('rejects a changed tool plan before reserving the continuation inference', async () => {
+		const body = event({ content: 'Como funciona o OpenKore?' });
+		let providerCalls = 0;
+		const binding = { async run() {
+			providerCalls++;
+			return { choices: [{ message: { role: 'assistant', content: JSON.stringify({ kind: 'tools', calls: [
+				{ name: 'search_repository_code', query: 'iterate', repository: 'openkore' },
+			] }) }, finish_reason: 'stop' }], usage: { prompt_tokens: 100, completion_tokens: 20 } };
+		} };
+		const first = await worker.fetch(await signedRequest(body), runtime({ BOT_AI_ENABLED: 'true', AI: binding }) as never, { waitUntil() {} } as ExecutionContext);
+		const plan = await first.json<any>();
+		const tampered = { ...body, toolContinuation: { token: plan.continuationToken, calls: [{ ...plan.calls[0], query: 'different term' }], results: [[]] } };
+		const response = await worker.fetch(await signedRequest(tampered), runtime({ BOT_AI_ENABLED: 'true', AI: binding }) as never, { waitUntil() {} } as ExecutionContext);
+		expect(response.status).toBe(400);
+		expect(await response.json<any>()).toMatchObject({ status: 'rejected', reason: 'invalid_tool_continuation' });
+		expect(providerCalls).toBe(1);
+	});
+
 	it('accepts natural model wording when verified material is available without lexical overlap', async () => {
 		const body = event({ content: 'How is the reservation state represented?' });
 		const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});

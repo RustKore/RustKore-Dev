@@ -8,6 +8,7 @@ import { eligibleMessage, eligibleLifecycleEvent, isCompleteRestMessage, isUnkno
 import { GatewayState } from './state.js';
 import { WorkerClient } from './worker-client.js';
 import { BotConversationFailure, BotConversationHandler, BotGatewayWorkerClient } from './bot-conversation.js';
+import { LocalRepositoryTools } from './repository-tools.js';
 
 const snowflake = /^\d{17,20}$/;
 const MAX_RECONCILE_REQUESTS = 50;
@@ -292,7 +293,8 @@ async function start() {
 		if (!snowflake.test(botServerId ?? '') || !snowflake.test(botId ?? '') || !botChannelIds.length || botChannelIds.length > 50 || botChannelIds.some((id) => !snowflake.test(id)) || new Set(botChannelIds).size !== botChannelIds.length || !botWorkerUrl || !botSecret)
 			throw new Error('Bot Gateway is enabled but its explicit guild, channel allowlist, Worker URL, or HMAC secret is invalid or missing');
 		const botWorkerTimeoutMs = numberEnv(process.env.BOT_GATEWAY_WORKER_TIMEOUT_MS, 90_000, 30_000, 120_000);
-		const botWorker = new BotGatewayWorkerClient({ baseUrl: botWorkerUrl, secret: botSecret, timeoutMs: botWorkerTimeoutMs });
+		const repositories = new LocalRepositoryTools();
+		const botWorker = new BotGatewayWorkerClient({ baseUrl: botWorkerUrl, secret: botSecret, timeoutMs: botWorkerTimeoutMs, repositoryTools: repositories });
 		botHandler = new BotConversationHandler({
 			guildId: botServerId,
 			channelIds: new Set(botChannelIds),
