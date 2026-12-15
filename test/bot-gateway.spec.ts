@@ -1,7 +1,7 @@
 import { applyD1Migrations, env } from 'cloudflare:test';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import worker from '../src/index';
-import { BOT_GATEWAY_MESSAGE_PATH, hasUnresolvedContextReference, localeForQuestion } from '../src/bot/gateway';
+import { BOT_GATEWAY_MESSAGE_PATH, handleGatewayBotMessage, hasUnresolvedContextReference, localeForQuestion } from '../src/bot/gateway';
 import { deriveLedgerKey } from '../src/bot/contracts';
 import { queryDeterministic } from '../src/bot/queries';
 import corpus from '../docs/bot-m7-conversation-corpus.json';
@@ -193,6 +193,26 @@ describe('BOT-M6.2 signed Gateway message bridge', () => {
 		const receipts = await db.prepare('SELECT record_kind,status,attempt_no FROM bot_request_ledger WHERE request_key=? ORDER BY record_kind,attempt_no').bind(requestKey).all<any>();
 		expect(receipts.results.filter((row: any) => row.record_kind === 'inference')).toHaveLength(2);
 		expect(receipts.results.find((row: any) => row.record_kind === 'request')).toMatchObject({ status: 'completed' });
+	});
+
+	it('enforces cumulative attempt caps on the continuation', async () => {
+		const body = event({ content: 'Como funciona o OpenKore?' });
+		let calls = 0;
+		const env = runtime({ BOT_AI_ENABLED: 'true', AI: { run: async () => {
+			calls++;
+			return { choices: [{ message: { role: 'assistant', content: JSON.stringify({ kind: 'tools', calls: [
+				{ name: 'search_repository_code', query: 'iterate', repository: 'openkore' },
+			] }) }, finish_reason: 'stop' }], usage: { prompt_tokens: 100, completion_tokens: 20 } };
+		} } });
+		const options = { inferenceCaps: { maxAttempts: 1, maxNeurons: 10_000 } };
+		const first = await handleGatewayBotMessage(await signedRequest(body), env as never, options);
+		const plan = await first!.json<any>();
+		expect(plan.status).toBe('tool_request');
+		const next = await handleGatewayBotMessage(await signedRequest({ ...body, toolContinuation: {
+			token: plan.continuationToken, calls: plan.calls, results: [[]],
+		} }), env as never, options);
+		expect(next!.status).toBe(503);
+		expect(calls).toBe(1);
 	});
 
 	it('rejects a changed tool plan before reserving the continuation inference', async () => {
