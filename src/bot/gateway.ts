@@ -303,7 +303,7 @@ async function validateGatewaySourceGroups(calls: GroundedToolCall[], groups: un
 				typeof provenance.revision !== 'string' || !/^[0-9a-f]{40,64}$/i.test(provenance.revision) ||
 				typeof provenance.url !== 'string' || typeof provenance.title !== 'string' || typeof provenance.type !== 'string' ||
 				typeof source.id !== 'string' || typeof source.contentSha256 !== 'string' || !/^[0-9a-f]{64}$/i.test(source.contentSha256) ||
-				source.citationEligible !== (calls[index].name !== 'find_repository_files') || source.freshness !== 'live' || typeof source.state !== 'string' || !Array.isArray(source.limitations)) return null;
+				(calls[index].name !== 'find_repository_files' && source.citationEligible !== true) || typeof source.citationEligible !== 'boolean' || source.freshness !== 'live' || typeof source.state !== 'string' || !Array.isArray(source.limitations)) return null;
 			const repository = provenance.repository as keyof typeof GATEWAY_REPOSITORIES;
 			const call = calls[index];
 			if (call.name === 'read_repository_file' && (call.repository !== repository || call.path !== provenance.path)) return null;

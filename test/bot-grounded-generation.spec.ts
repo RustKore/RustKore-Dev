@@ -241,6 +241,8 @@ describe('experimental evidence-grounded generation', () => {
 		const execute = createGroundedToolExecutor(db, 'pt-BR', fetcher);
 		const found = await execute({ name: 'search_repository_code', repository: 'openkore', query: 'iterate' });
 		expect(found[0].text).toContain('sub iterate');
+		const discovered = await execute({ name: 'find_repository_files', repository: 'openkore', query: 'AI.pm' });
+		expect(discovered.some((item) => item.citationEligible && item.text.includes('sub iterate'))).toBe(true);
 		const read = await execute({ name: 'read_repository_file', repository: 'openkore', path: 'src/AI.pm' });
 		expect(read[0].provenance.revision).toBe(sha);
 		expect(urls.some((url) => { const parsed = new URL(url); return parsed.hostname === 'raw.githubusercontent.com' && parsed.pathname === `/OpenKore/openkore/${sha}/src/AI.pm`; })).toBe(true);

@@ -712,8 +712,20 @@ async function readHttpRepositorySources(
 		const files = (tree.tree ?? []).filter((entry) => entry.type === 'blob' && ['100644', '100755'].includes(entry.mode) && allowed(entry.path));
 		const matchesPath = (path: string) => terms.some((term) => path.toLowerCase().includes(term));
 		if (call.name === 'find_repository_files') {
-			for (const entry of files.filter((entry) => matchesPath(entry.path)).slice(0, 8 - results.length))
+			const matches = files.filter((entry) => matchesPath(entry.path)).slice(0, 8);
+			for (const entry of matches.slice(0, 2)) {
+				if (remaining() < 1) break;
+				try {
+					const raw = await fetcher(`https://raw.githubusercontent.com/${owner}/${sha}/${entry.path.split('/').map(encodeURIComponent).join('/')}`, { signal: signal(), redirect: 'error' });
+					if (!raw.ok) continue;
+					const content = await readBoundedPublicText(raw, 1_048_576);
+					if (content.trim()) results.push(record(entry.path, 1, content.split(/\r?\n/).slice(0, 180).join('\n').slice(0, 8_000), true));
+				} catch { if (remaining() < 1) break; }
+			}
+			for (const entry of matches) {
+				if (results.length >= 8) break;
 				results.push(record(entry.path, 1, `File path: ${entry.path}`, false));
+			}
 			continue;
 		}
 		// Prefer matching paths, then inspect a bounded sample of source files
