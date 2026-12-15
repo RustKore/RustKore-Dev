@@ -1217,8 +1217,17 @@ const EVIDENCE_TERM_ALIASES: Record<string, string[]> = {
 	renewed: ['renovada', 'renovado'],
 	reservation: ['reserva'],
 	reservations: ['reservas'],
+	run: ['platform'],
+	runs: ['platform'],
 	source: ['codigo'],
 	valid: ['valido', 'valida', 'validos', 'validas'],
+};
+
+const CONTRADICTING_EVIDENCE_TERMS: Record<string, string[]> = {
+	free: ['paid'],
+	open: ['proprietary'],
+	paid: ['free', 'gratuito', 'gratuita'],
+	proprietary: ['open', 'aberto', 'aberta'],
 };
 
 function evidenceTermMatches(term: string, normalizedSource: string): boolean {
@@ -1241,6 +1250,7 @@ function relevantEvidence(sources: GroundedSource[], answer = ''): GroundedSourc
 		if (source.citationEligible === false) return false;
 		const searchable = normalizeCatalogText(`${source.text} ${source.limitations.join(' ')}`);
 		const supportsClaim = (terms: string[]) => {
+			if (terms.some((term) => (CONTRADICTING_EVIDENCE_TERMS[term] ?? []).some((opposite) => searchable.includes(opposite)))) return false;
 			const answerMatches = terms.filter((term) => evidenceTermMatches(term, searchable)).length;
 			return answerMatches >= Math.min(2, Math.ceil(terms.length / 2));
 		};
@@ -1251,6 +1261,8 @@ function relevantEvidence(sources: GroundedSource[], answer = ''): GroundedSourc
 			(claim) =>
 				!selectedSources.some((source) => {
 					const searchable = normalizeCatalogText(`${source.text} ${source.limitations.join(' ')}`);
+					if (claim.some((term) => (CONTRADICTING_EVIDENCE_TERMS[term] ?? []).some((opposite) => searchable.includes(opposite))))
+						return false;
 					const answerMatches = claim.filter((term) => evidenceTermMatches(term, searchable)).length;
 					return answerMatches >= Math.min(2, Math.ceil(claim.length / 2));
 				}),
