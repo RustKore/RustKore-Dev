@@ -36,6 +36,7 @@ const INFERENCE_REASONS = new Set([
 	'model_plan_format_invalid',
 	'model_answer_format_invalid',
 	'invented_source_reference',
+	'citation_not_relevant',
 	'answer_lacks_relevant_evidence',
 	'native_tool_call_shape_invalid',
 	'native_tool_arguments_invalid',

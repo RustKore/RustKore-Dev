@@ -298,6 +298,75 @@ describe('experimental evidence-grounded generation', () => {
 			async () => [],
 		);
 		expect(rejected).toMatchObject({ status: 'rejected', reason: 'answer_lacks_relevant_evidence' });
+
+		const portuguese = await request('O que é o OpenKore?', 'pt');
+		await ledger.beginInteractionRequest(portuguese.requestKey, portuguese.actorKey, {
+			dailyRequests: 5_000,
+			dailyRequestsPerActor: 500,
+		});
+		const portugueseAnswer = simulatedProvider(['OpenKore é um cliente personalizado e um assistente automatizado para Ragnarok Online.']);
+		const localized = await runGroundedConversation(
+			{
+				request: portuguese,
+				initialSources: [source('openkore-readme', 'OpenKore is a custom client and intelligent automated assistant for Ragnarok Online.')],
+				provider: portugueseAnswer.provider,
+				ledger,
+				model: '@cf/openai/gpt-oss-20b',
+			},
+			async () => [],
+		);
+		expect(localized).toMatchObject({ status: 'answer' });
+	});
+
+	it('requires claim-level lexical support and rejects valid but irrelevant citations', async () => {
+		const sourceText = 'OpenKore is a custom client and intelligent automated assistant for Ragnarok Online.';
+		const req = await request('What is OpenKore?');
+		const ledger = new BotBudgetLedger(db, () => new Date('2500-12-13T00:00:00Z'));
+		await ledger.beginInteractionRequest(req.requestKey, req.actorKey, { dailyRequests: 5_000, dailyRequestsPerActor: 500 });
+		const unsupportedClause = simulatedProvider([
+			JSON.stringify({
+				kind: 'answer',
+				status: 'answer',
+				answer: 'OpenKore is a custom client. It is written in C++.',
+				citations: ['openkore'],
+			}),
+		]);
+		const unsupported = await runGroundedConversation(
+			{
+				request: req,
+				initialSources: [source('openkore', sourceText)],
+				provider: unsupportedClause.provider,
+				ledger,
+				model: '@cf/openai/gpt-oss-20b',
+			},
+			async () => [],
+		);
+		expect(unsupported).toMatchObject({ status: 'rejected', reason: 'answer_lacks_relevant_evidence' });
+
+		const next = await request('What is OpenKore?');
+		await ledger.beginInteractionRequest(next.requestKey, next.actorKey, { dailyRequests: 5_000, dailyRequestsPerActor: 500 });
+		const wrongCitation = simulatedProvider([
+			JSON.stringify({
+				kind: 'answer',
+				status: 'answer',
+				answer: 'OpenKore is a custom client.',
+				citations: ['worker-heartbeat'],
+			}),
+		]);
+		const irrelevant = await runGroundedConversation(
+			{
+				request: next,
+				initialSources: [
+					source('openkore', sourceText),
+					source('worker-heartbeat', 'Worker heartbeat telemetry reports CPU and runtime health.'),
+				],
+				provider: wrongCitation.provider,
+				ledger,
+				model: '@cf/openai/gpt-oss-20b',
+			},
+			async () => [],
+		);
+		expect(irrelevant).toMatchObject({ status: 'rejected', reason: 'citation_not_relevant' });
 	});
 
 	it('maps short natural-text references only to the institutional sources actually supplied', async () => {
@@ -314,7 +383,7 @@ describe('experimental evidence-grounded generation', () => {
 			{ request: req, initialSources: foundationalKnowledgeSources(), provider: prose.provider, ledger, model: '@cf/openai/gpt-oss-20b' },
 			async () => [],
 		);
-		expect(result.status).toBe('answer');
+		expect(result, JSON.stringify(result)).toMatchObject({ status: 'answer' });
 		if (result.status !== 'answer') return;
 		expect(result.text).toContain('RustKore é uma reimplementação comunitária de OpenKore.');
 		expect(result.citations.map((citation) => citation.id)).toEqual(['foundation:rustkore', 'foundation:rustkore_dev']);
@@ -422,7 +491,7 @@ describe('experimental evidence-grounded generation', () => {
 			{ request: req, initialSources: [heartbeat], provider: prose.provider, ledger, model: '@cf/openai/gpt-oss-20b' },
 			async () => [],
 		);
-		expect(result.status).toBe('answer');
+		expect(result, JSON.stringify(result)).toMatchObject({ status: 'answer' });
 		if (result.status === 'answer') expect(result.citations.map((citation) => citation.id)).toEqual(['mcp-heartbeat-code']);
 
 		const ambiguousReq = await request('What does Navigation do?');
@@ -851,7 +920,7 @@ describe('experimental evidence-grounded generation', () => {
 							text: JSON.stringify({
 								kind: 'answer',
 								status: 'answer',
-								answer: 'The source defines a reservation eligibility condition. [E1]',
+								answer: 'The taskClaimEligibleSql function returns the discovered pinned implementation. [E1]',
 								citations: ['E1'],
 							}),
 							usage: { inputTokens: 120, outputTokens: 32 },
@@ -869,7 +938,7 @@ describe('experimental evidence-grounded generation', () => {
 			},
 			executor,
 		);
-		expect(result).toMatchObject({ status: 'answer', modelCalls: 2, toolCalls: 1 });
+		expect(result, JSON.stringify(result)).toMatchObject({ status: 'answer', modelCalls: 2, toolCalls: 1 });
 		expect(providerInputs[1].messages[1].content).toContain('the discovered pinned implementation');
 		expect(providerCalls).toBe(2);
 	});
@@ -952,7 +1021,7 @@ describe('experimental evidence-grounded generation', () => {
 				kind: 'answer',
 				status: 'answer',
 				answer:
-					'A reserva é um lease temporário. O heartbeat só a renova quando a identidade e os prazos ainda são válidos; uma reserva expirada não pode ser reativada. A contagem atual depende do resultado público consultado.',
+					'Há 2 reservas ativas entre 2 workers distintos. O heartbeat renova o lease quando o mesmo agente mantém a reserva válida, com os prazos no futuro.',
 				citations: ['heartbeat', 'reservations'],
 			}),
 		]);
@@ -972,9 +1041,9 @@ describe('experimental evidence-grounded generation', () => {
 				return returned.filter((item) => (call.name === 'read_public_project_data' ? item.id === 'reservations' : item.id === 'heartbeat'));
 			},
 		);
-		expect(result).toMatchObject({ status: 'answer', modelCalls: 2, toolCalls: 2 });
+		expect(result, JSON.stringify(result)).toMatchObject({ status: 'answer', modelCalls: 2, toolCalls: 2 });
 		expect(calls).toEqual(['read_public_project_data', 'search_project_knowledge']);
-		expect(result.text).toContain('reserva expirada não pode ser reativada');
+		expect(result.text).toContain('o mesmo agente mantém a reserva válida');
 		expect(result.citations.map((item) => item.id)).toEqual(['heartbeat', 'reservations']);
 		expect(mock.calls()).toBe(2);
 		expect((await ledger.snapshot()).reservedNeurons).toBe(0);
@@ -1058,7 +1127,7 @@ describe('experimental evidence-grounded generation', () => {
 					text: JSON.stringify({
 						kind: 'answer',
 						status: 'answer',
-						answer: 'Os módulos alpha, bravo, charlie, delta, echo e foxtrot foram consultados e verificados. [E1]',
+						answer: 'Os trechos identificam funções dos módulos alpha, bravo, charlie e delta. [E1]',
 						citations: verifiedSources.map((item) => item.id),
 					}),
 					usage: { inputTokens: 120, outputTokens: 32 },
@@ -1078,7 +1147,7 @@ describe('experimental evidence-grounded generation', () => {
 			{ request: req, initialSources: [], provider, ledger, model: '@cf/zai-org/glm-4.7-flash' },
 			executor,
 		);
-		expect(result).toMatchObject({ status: 'answer', modelCalls: 2, toolCalls: 6 });
+		expect(result, JSON.stringify(result)).toMatchObject({ status: 'answer', modelCalls: 2, toolCalls: 6 });
 		expect(providerInputs).toHaveLength(2);
 		const finalContext = JSON.parse(providerInputs[1].messages[1].content) as {
 			public_sources: Array<{ id: string; text: string; citationEligible?: boolean }>;
@@ -1213,11 +1282,11 @@ describe('experimental evidence-grounded generation', () => {
 			dailyRequests: 5_000,
 			dailyRequestsPerActor: 500,
 		});
-		const longResponse = simulatedProvider([`${'A very long unsupported sentence '.repeat(100)} [E1]`]);
+		const longResponse = simulatedProvider([`${'The public architecture model describes component boundaries. '.repeat(100)} [E1]`]);
 		const shortened = await runGroundedConversation(
 			{
 				request: longRequest,
-				initialSources: [source('architecture', 'Public architecture model')],
+				initialSources: [source('architecture', 'The public architecture model describes component boundaries.')],
 				provider: longResponse.provider,
 				ledger,
 				model: '@cf/openai/gpt-oss-20b',
@@ -1226,7 +1295,7 @@ describe('experimental evidence-grounded generation', () => {
 		);
 		expect(shortened.status).toBe('answer');
 		expect(shortened.text.length).toBeLessThanOrEqual(1_900);
-		expect(shortened.text).toContain('A very long unsupported sentence');
+		expect(shortened.text).toContain('The public architecture model');
 		expect(shortened.text).toContain('resposta resumida');
 		const urlRequest = await request('Where is the component documented?');
 		await ledger.beginInteractionRequest(urlRequest.requestKey, urlRequest.actorKey, { dailyRequests: 5_000, dailyRequestsPerActor: 500 });
@@ -1243,8 +1312,7 @@ describe('experimental evidence-grounded generation', () => {
 			},
 			async () => [],
 		);
-		expect(urlRejected.status).toBe('answer');
-		expect(urlRejected.text).toContain('URL não autorizado foi removido');
+		expect(urlRejected).toMatchObject({ status: 'rejected', reason: 'answer_lacks_relevant_evidence' });
 		expect(urlRejected.text).not.toContain('example.invalid');
 	});
 
@@ -1261,7 +1329,7 @@ describe('experimental evidence-grounded generation', () => {
 			{ request: req, initialSources: [evidence], provider: model.provider, ledger, model: '@cf/zai-org/glm-4.7-flash' },
 			async () => [],
 		);
-		expect(result.status).toBe('answer');
+		expect(result, JSON.stringify(result)).toMatchObject({ status: 'answer' });
 		expect(result.text).toContain('It manages the module lifecycle.');
 		expect(result.text.length).toBeLessThanOrEqual(1_900);
 	});

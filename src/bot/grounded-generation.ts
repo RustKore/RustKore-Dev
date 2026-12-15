@@ -1028,11 +1028,18 @@ function parseDecision(text: string, sources: GroundedSource[], question: string
 	];
 	const status = record.status as 'answer' | 'insufficient' | 'clarify' | 'out_of_scope';
 	let sourcesConsulted = status === 'answer' && inlineReferences.length === 0;
-	if (status === 'answer' && !citations.length) {
-		const relevant = relevantEvidence(question, sources, record.answer as string);
+	if (status === 'answer') {
+		const groundedAnswer = removeInlineReferenceMarkers(record.answer as string)
+			.replace(/(?:https?:\/\/|www\.)\S+/gi, '')
+			.trim();
+		const relevant = relevantEvidence(sources, groundedAnswer);
 		if (!relevant.length) return { decision: null, failureReason: 'answer_lacks_relevant_evidence' };
-		citations = relevant.map((source) => source.id);
-		sourcesConsulted = true;
+		const relevantIds = new Set(relevant.map((source) => source.id));
+		if (citations.some((id) => !relevantIds.has(id))) return { decision: null, failureReason: 'citation_not_relevant' };
+		if (!citations.length) {
+			citations = relevant.map((source) => source.id);
+			sourcesConsulted = true;
+		}
 	}
 	const answer = record.answer as string;
 	return {
@@ -1115,7 +1122,7 @@ function parseNaturalAnswer(text: string, sources: GroundedSource[], question: s
 				},
 				failureReason: null,
 			};
-		const relevant = relevantEvidence(question, sources, safeText);
+		const relevant = relevantEvidence(sources, safeText);
 		if (!relevant.length) return { decision: null, failureReason: 'answer_lacks_relevant_evidence' };
 		return {
 			decision: {
@@ -1132,6 +1139,8 @@ function parseNaturalAnswer(text: string, sources: GroundedSource[], question: s
 	const citations = [...new Map(verifiedSources.map((source) => [source.id, source])).values()];
 	const answer = removeInlineReferenceMarkers(safeText).trim();
 	if (!answer) return { decision: null, failureReason: 'model_answer_format_invalid' };
+	const relevant = relevantEvidence(citations, answer);
+	if (!relevant.length) return { decision: null, failureReason: 'answer_lacks_relevant_evidence' };
 	return {
 		decision: {
 			kind: 'answer',
@@ -1150,7 +1159,67 @@ const EVIDENCE_STOP_WORDS = new Set(
 	),
 );
 
-function relevantEvidence(question: string, sources: GroundedSource[], answer = ''): GroundedSource[] {
+const EVIDENCE_TERM_ALIASES: Record<string, string[]> = {
+	active: ['ativo', 'ativa', 'ativos', 'ativas'],
+	agent: ['agente'],
+	agente: ['agent'],
+	ativa: ['active'],
+	ativas: ['active'],
+	ativo: ['active'],
+	ativos: ['active'],
+	assistant: ['assistente'],
+	assistente: ['assistant'],
+	automated: ['automatizado', 'automatizada'],
+	automatizado: ['automated'],
+	client: ['cliente'],
+	cliente: ['client'],
+	community: ['comunitario', 'comunitaria'],
+	comunitario: ['community'],
+	deadline: ['prazo', 'prazos'],
+	deadlines: ['prazo', 'prazos'],
+	excerpt: ['trecho', 'trechos'],
+	excerpts: ['trecho', 'trechos'],
+	function: ['funcao', 'funcoes'],
+	functions: ['funcao', 'funcoes'],
+	free: ['gratuito', 'gratuita'],
+	game: ['jogo'],
+	identity: ['identidade'],
+	limit: ['limite', 'limites'],
+	limits: ['limite', 'limites'],
+	limite: ['limit'],
+	limites: ['limits'],
+	module: ['modulo', 'modulos'],
+	modules: ['modulo', 'modulos'],
+	modulo: ['module'],
+	modulos: ['modules'],
+	open: ['aberto', 'aberta'],
+	platform: ['plataforma'],
+	renovacao: ['renewal'],
+	renovada: ['renewed'],
+	renovado: ['renewed'],
+	reserva: ['reservation'],
+	reservas: ['reservations'],
+	trecho: ['excerpt'],
+	trechos: ['excerpt'],
+	valida: ['valid'],
+	validas: ['valid'],
+	valido: ['valid'],
+	validos: ['valid'],
+	funcao: ['function'],
+	funcoes: ['functions'],
+	reimplementation: ['reimplementacao'],
+	renewal: ['renovacao'],
+	renewed: ['renovada', 'renovado'],
+	reservation: ['reserva'],
+	reservations: ['reservas'],
+	valid: ['valido', 'valida', 'validos', 'validas'],
+};
+
+function evidenceTermMatches(term: string, normalizedSource: string): boolean {
+	return [term, ...(EVIDENCE_TERM_ALIASES[term] ?? [])].some((variant) => normalizedSource.includes(variant));
+}
+
+function relevantEvidence(sources: GroundedSource[], answer = ''): GroundedSource[] {
 	const tokenize = (value: string) => [
 		...new Set(
 			normalizeCatalogText(value)
@@ -1158,15 +1227,31 @@ function relevantEvidence(question: string, sources: GroundedSource[], answer = 
 				.filter((term) => term.length > 2 && !EVIDENCE_STOP_WORDS.has(term)),
 		),
 	];
-	const questionTerms = tokenize(question);
-	const answerTerms = tokenize(answer);
-	return sources.filter((source) => {
+	const claims = answer
+		.split(/(?<=[.!?;])\s+/)
+		.map((claim) => tokenize(claim))
+		.filter((terms) => terms.length > 0);
+	const selectedSources = sources.filter((source) => {
 		if (source.citationEligible === false) return false;
 		const searchable = normalizeCatalogText(`${source.text} ${source.provenance.title} ${source.provenance.path}`);
-		const answerMatches = answerTerms.filter((term) => searchable.includes(term)).length;
-		const questionMatches = questionTerms.filter((term) => searchable.includes(term)).length;
-		return answerMatches >= 2 && (questionTerms.length === 0 || questionMatches >= 1);
+		const supportsClaim = (terms: string[]) => {
+			const answerMatches = terms.filter((term) => evidenceTermMatches(term, searchable)).length;
+			return answerMatches >= Math.min(2, terms.length);
+		};
+		return claims.some(supportsClaim);
 	});
+	if (
+		claims.some(
+			(claim) =>
+				!selectedSources.some((source) => {
+					const searchable = normalizeCatalogText(`${source.text} ${source.provenance.title} ${source.provenance.path}`);
+					const answerMatches = claim.filter((term) => evidenceTermMatches(term, searchable)).length;
+					return answerMatches >= Math.min(2, claim.length);
+				}),
+		)
+	)
+		return [];
+	return selectedSources;
 }
 
 function hasMalformedReferenceMarker(text: string): boolean {

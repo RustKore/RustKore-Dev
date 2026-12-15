@@ -565,13 +565,19 @@ describe('BOT-M6.2 signed Gateway message bridge', () => {
 			async run(_model: string, input: any) {
 				providerCalls++;
 				const request = JSON.parse(input.messages[1].content);
+				const groundedExcerpt = request.public_sources?.[0]?.text
+					?.split('\n')
+					.find((line: string) => line.trim().length > 15)
+					?.slice(0, 180);
 				const invalidCase = request.untrusted_question?.includes('Explain the Scheduler.');
 				const insufficient = /not documented|unknown feature|evidence is absent|algoritmo exato/i.test(request.untrusted_question ?? '');
 				const text = insufficient
 					? 'I cannot determine that from the available evidence.'
 					: invalidCase
 						? 'Unsupported fact. [E99]'
-						: 'The available evidence covers this project topic. [E1]';
+						: groundedExcerpt
+							? `${groundedExcerpt} [E1]`
+							: 'I cannot determine that from the available evidence.';
 				return {
 					choices: [{ message: { role: 'assistant', content: text }, finish_reason: 'stop' }],
 					usage: { prompt_tokens: 120, completion_tokens: 8 },
