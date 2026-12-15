@@ -643,10 +643,68 @@ function renderTaskDetail(task) {
  const description = el("section", "detail-section"); description.append(el("h3", "", t("tasks.description")), el("p", "", task.description || t("tasks.noDescription")));
  const criteria = el("section", "detail-section"); criteria.append(el("h3", "", t("tasks.acceptance")), el("p", "", task.acceptanceCriteria || t("tasks.noAcceptanceRecorded"))); root.append(description, criteria);
  root.append(renderTaskRelations("tasks.dependenciesLabel", task.dependencies || []), renderTaskRelations("tasks.dependents", task.dependents || []));
- if (task.state === "blocked") { const waiting = (task.dependencies || []).filter(item => item.state !== "integrated"); root.append(el("p", "dependency-note", waiting.length ? t("tasks.blockedUntil", { dependencies: waiting.map(item => item.title).join(", ") }) : t("tasks.waitingDescription"))); }
+ if (task.releaseReasons?.length) {
+  const section = el("section", "detail-section"); section.append(el("h3", "", t("release.reasons")));
+  for (const reason of task.releaseReasons) {
+   const name = reason.decisionId ? `${t("release.decision")} ${reason.decisionId} · ${reason.closureKey} · ${reason.contractVersion}` : reason.title || t("release.informational");
+   const item = el("p", "dependency-note");
+   if (reason.decisionId) {
+    const link = el("a", "text-link", name); link.href = `/architecture.html#question-${encodeURIComponent(reason.decisionId)}`;
+    item.append(link, document.createTextNode(" — " + t("release.reviewContract")));
+   } else item.textContent = `${name} — ${reason.action || ""}`;
+   section.append(item);
+  }
+  root.append(section);
+ }
+ if (task.state === "blocked" && (!task.releaseReasons?.length || (task.dependencies || []).some(item => item.state !== "integrated"))) { const waiting = (task.dependencies || []).filter(item => item.state !== "integrated"); root.append(el("p", "dependency-note", waiting.length ? t("tasks.blockedUntil", { dependencies: waiting.map(item => item.title).join(", ") }) : t("tasks.waitingDescription"))); }
  if (task.submissions?.length) root.append(renderSubmissions(task.submissions));
  if (task.activity?.length) root.append(renderTaskActivity(task.activity));
- if ((account?.capabilities?.includes("maintain") || account?.capabilities?.includes("admin")) && ["available", "blocked"].includes(task.state)) root.append(renderTaskEditor(task));
+ if ((account?.capabilities?.includes("maintain") || account?.capabilities?.includes("admin")) && ["available", "blocked"].includes(task.state)) root.append(renderTaskEditor(task), renderReleaseManager(task));
+}
+function renderReleaseManager(task) {
+ const section = el("section", "detail-section admin-edit-section");
+ section.append(el("h3", "", t("release.manage")));
+ const content = el("div", "admin-field-group"); section.append(content);
+ const field = (name, label, value = "", required = true) => ({ name, label: t(label), value, required, maxLength: 1000 });
+ const labels = { addRequirement: t("release.addRequirement"), createHold: t("release.createHold"),
+  createContract: t("release.createContract"), removeRequirement: t("release.removeRequirement"),
+  review: t("release.review"), resolveHold: t("release.resolveHold") };
+ const act = async (endpoint, action, fields, initial = {}) => {
+  const values = await askDialog({ title: labels[action], fields, confirmLabel: t("common.confirm") });
+  if (!values) return;
+  const payload = { ...initial, ...values };
+  const confirmation = await askDialog({ title: t("release.preview"), body: JSON.stringify(payload), fields: [field("reason", "release.reason")] });
+  if (!confirmation) return;
+  try {
+   await api(endpoint, { method: "POST", body: JSON.stringify({ ...payload, ...confirmation }) });
+   notice(t("release.saved")); await refreshDashboard(true); await openTask(task.id);
+  } catch (error) { notice(error.message); }
+ };
+ const button = (label, callback) => {
+  const b = el("button", "button button-quiet", labels[label]); b.type = "button";
+  b.addEventListener("click", callback); return b;
+ };
+ const taskEndpoint = "/api/admin/tasks/release-requirements", contractEndpoint = "/api/admin/release-contracts";
+ const contractFields = [field("decisionId", "release.decision"), field("closureKey", "release.closure"), field("contractVersion", "release.version")];
+ const controls = el("div", "admin-actions");
+ controls.append(button("addRequirement", () => act(taskEndpoint, "addRequirement", contractFields, { action: "add_requirement", taskId: task.id })),
+  button("createHold", () => act(taskEndpoint, "createHold", [field("kind", "release.kind", "verification"), field("severity", "release.severity", "hard"), field("title", "release.title"), field("actionToResolve", "release.action"), field("ownerRole", "release.owner")], { action: "create_hold", taskId: task.id, visibility: "private" })));
+ if (account?.capabilities?.includes("admin")) controls.append(button("createContract", () => act(contractEndpoint, "createContract", [...contractFields, field("contractRef", "release.contractRef")], { action: "create_contract" })));
+ section.append(controls);
+ api("/api/admin/tasks/" + encodeURIComponent(task.id) + "/release-requirements").then(data => {
+  for (const r of data.requirements || []) {
+   const row = el("div", "dependency-note"); row.append(el("p", "", [r.decisionId, r.closureKey, r.contractVersion, r.state || t("release.pending")].join(" · ")));
+   row.append(button("removeRequirement", () => act(taskEndpoint, "removeRequirement", [], { action: "remove_requirement", requirementId: r.id })));
+   if (r.revision && account?.capabilities?.includes("admin")) row.append(button("review", () => act(contractEndpoint, "review", [field("state", "release.reviewState", "pending"), field("evidenceRef", "release.evidence", "", false)], { action: "review_contract", decisionId: r.decisionId, closureKey: r.closureKey, contractVersion: r.contractVersion, expectedRevision: r.revision })));
+   content.append(row);
+  }
+  for (const h of data.holds || []) {
+   const row = el("div", "dependency-note"); row.append(el("p", "", [h.title, h.kind, h.severity, h.state, h.actionToResolve].join(" · ")));
+   if (h.state === "active") row.append(button("resolveHold", () => act(taskEndpoint, "resolveHold", [field("evidenceRef", "release.evidence")], { action: "resolve_hold", holdId: h.id, expectedRevision: h.revision })));
+   content.append(row);
+  }
+ }).catch(() => content.append(el("p", "field-help", t("release.loadError"))));
+ return section;
 }
 function renderTaskRelations(title, items) {
  const section = el("section", "detail-section"), heading = el("h3", "", t(title)), list = el("ul", "relation-list"); section.append(heading);

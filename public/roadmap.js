@@ -110,7 +110,7 @@ function renderMilestones() {
 		const marker = node("span", "milestone-marker"); marker.setAttribute("aria-hidden", "true");
 		if (state === "complete") { const check = svgElement("svg", { viewBox: "0 0 16 16" }); check.append(svgElement("path", { d: "m3 8.5 3.2 3.2L13 4.8" })); marker.append(check); }
 		const details = node("span", "milestone-details");
-		details.append(node("span", "milestone-name", publicText("milestone", milestone, "name")), node("span", "milestone-version", milestone.targetVersion || "—"), node("span", "milestone-readiness", t("roadmap.requiredCount", { verified: fmt(milestone.readiness.verified), total: fmt(milestone.readiness.total) })), node("span", "milestone-state", stateName(state)));
+		details.append(node("span", "milestone-name", publicText("milestone", milestone, "name")), node("span", "milestone-version", milestone.targetVersion || "—"), node("span", "milestone-readiness", t("roadmap.requiredCount", { verified: fmt(milestone.readiness.verified), total: fmt(milestone.readiness.total) })), node("span", "milestone-state", stateName(state) + (milestone.blockedFeatureCount ? " · " + t("release.roadmapBlockedCount", { count: fmt(milestone.blockedFeatureCount) }) : "")));
 		const legend = node("span", "milestone-legend", milestone.id === "alpha" ? t("roadmap.firstUsableRelease") : milestone.id === "stable" ? t("roadmap.stableRelease") : "");
 		details.append(legend); button.append(marker, details);
 		button.addEventListener("click", async () => {
@@ -298,6 +298,7 @@ function renderFeature(feature) {
 	const item = node("li", "feature-item"); item.dataset.featureId = feature.id; item.id = `feature-${feature.id}`;
 	const head = node("div", "feature-head"), title = node("h3", "", publicText("feature", feature, "title")), state = node("span", `feature-state state-${feature.state}`, `${feature.state === "testing" ? "⚗ " : feature.state === "verified" ? "✓ " : "○ "}${stateName(feature.state)}`);
 	head.append(title, state); item.append(head, node("code", "", feature.id), node("p", "feature-description", publicText("feature", feature, "description")));
+  if (feature.tasks?.some(task => task.state === "blocked")) item.append(node("p", "dependency-note", t("release.roadmapBlocked")));
 	const facts = node("div", "feature-facts"); facts.append(node("span", "", feature.milestone), node("span", "", feature.required ? t("roadmap.required") : t("roadmap.optional")), node("span", "", feature.verifiedBy ? t("roadmap.verifiedBy", { name: feature.verifiedBy }) : t("roadmap.notVerified"))); item.append(facts);
 	if (feature.acceptanceCriteria?.length) { item.append(node("strong", "", t("roadmap.acceptance"))); const list = node("ul"), criteria = translatePublicContent("feature", feature.id, "acceptanceCriteria", feature.acceptanceCriteria, i18n.locale); criteria.forEach((text) => list.append(node("li", "", text))); item.append(list); }
 	if (feature.tasks?.length) {

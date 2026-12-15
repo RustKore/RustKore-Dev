@@ -222,3 +222,4 @@
 @media (max-width: 680px) { .questions-list { grid-template-columns: 1fr; } .questions-heading { align-items: flex-start; flex-direction: column; } .architecture-questions { padding: 16px; } }
 
 .architecture-questions[hidden] { display: none; }
+.questions-list > .section-kicker { grid-column: 1 / -1; margin: 8px 0 0; }

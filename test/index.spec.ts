@@ -44,6 +44,8 @@ import discordOutboxLinkTooLongMigration from "../migrations/0034_discord_outbox
 import architectureCommentKindMigration from "../migrations/0035_architecture_comment_kind.sql?raw";
 import discordCommentSyncMigration from "../migrations/0036_discord_comment_sync.sql?raw";
 import discordCommentLifecycleMigration from "../migrations/0037_discord_comment_lifecycle.sql?raw";
+import candidateC4Migration from "../migrations/0047_candidate_c4_baseline.sql?raw";
+import releaseRequirementsMigration from "../migrations/0046_task_release_requirements.sql?raw";
 import architectureQuestionIndexMigration from "../migrations/0040_architecture_question_index.sql?raw";
 import { hasPublicTranslation, translatePublicContent } from "../public/content-i18n.js";
 import roadmapCatalogFixture from "./fixtures/feature-roadmap-import.json";
@@ -406,6 +408,8 @@ beforeAll(async () => {
 		...[[questionOpenId,"1578496950393639105","1578604747609481287","1578604747609481288"],[questionClosedId,"1578496950393639105","1578604747609481287","1578604747609481289"],[questionPrivateId,"1578496950393639105","1578604747609481287","1578604747609490001"]].map(([id,guild,channel,thread]:string[])=>db.prepare("INSERT INTO discord_entity_links(entity_type,entity_id,decision_id,destination_key,target_kind,guild_id,channel_id,thread_id,starter_message_id,source_history_id,processed_revision,created_at,updated_at) VALUES('decision',?,?,'discussions','forum_thread',?,?,?,?,?,1,20,20)").bind(id,id,guild,channel,thread,thread,`history-${id}`)),
 	]);
 	await applyD1Migrations(db,[{name:"0040_architecture_question_index.sql",queries:migrationQueries(architectureQuestionIndexMigration)}]);
+	await applyD1Migrations(db,[{name:"0046_task_release_requirements.sql",queries:migrationQueries(releaseRequirementsMigration)}]);
+	await applyD1Migrations(db,[{name:"0047_candidate_c4_baseline.sql",queries:migrationQueries(candidateC4Migration)}]);
 	const migratedQuestions=await db.prepare("SELECT id,question_state AS state,discord_topic_url AS topic FROM architecture_decisions WHERE id IN (?,?,?,?) ORDER BY id").bind(...questionIds).all<any>();
 	expect(migratedQuestions.results).toEqual([{id:questionClosedId,state:"closed",topic:"https://discord.com/channels/1578496950393639105/1578604747609481289"},{id:questionOpenId,state:"open",topic:"https://discord.com/channels/1578496950393639105/1578604747609481288"},{id:questionPrivateId,state:null,topic:null},{id:questionUnlinkedId,state:null,topic:null}]);
 	await db.batch([db.prepare("DELETE FROM discord_entity_links WHERE entity_id IN (?,?,?,?)").bind(...questionIds),db.prepare("DELETE FROM architecture_history WHERE entity_id IN (?,?,?,?)").bind(...questionIds),db.prepare("DELETE FROM architecture_decisions WHERE id IN (?,?,?,?)").bind(...questionIds)]);
@@ -663,6 +667,49 @@ describe("persistent architecture workspace", () => {
 		return { ...member, session: await createWebSession(member.collaboratorId) };
 	}
 	async function responseJson<T>(response: Response): Promise<T> { return response.json() as Promise<T>; }
+  it("protects release changes with existing maintainer and CSRF checks", async () => {
+    const stranger = await webMember("release-stranger-" + crypto.randomUUID());
+    const maintainer = await webMember("release-maintainer-" + crypto.randomUUID(), "Maintainers");
+    const task = await addTask("Release hold fixture " + crypto.randomUUID());
+    const payload = { action: "create_hold", taskId: task.id, kind: "environment", severity: "hard",
+      visibility: "private", title: "Synthetic restricted fixture", actionToResolve: "Verify fixture",
+      ownerRole: "maintainer", reason: "Test release guard" };
+    const endpoint = "/api/admin/tasks/release-requirements";
+    expect((await webRequest(endpoint, "POST", stranger.session, payload)).status).toBe(403);
+    const missingCsrf = await worker.fetch(new Request("https://rustkore.test" + endpoint, {
+      method: "POST", headers: { cookie: maintainer.session.cookie, origin: "https://rustkore.test", "content-type": "application/json" },
+      body: JSON.stringify(payload)
+    }), runtimeEnv);
+    expect(missingCsrf.status).toBe(403);
+    expect((await webRequest(endpoint, "POST", maintainer.session, payload)).status).toBe(200);
+    const detail = await webRequest("/api/admin/tasks/" + task.id + "/release-requirements", "GET", maintainer.session);
+    expect((await detail.json<any>()).holds).toHaveLength(1);
+    const publicDetail = await worker.fetch(new Request("https://rustkore.test/api/tasks/" + task.id), runtimeEnv);
+    const publicText = await publicDetail.text();
+    expect(publicText).not.toContain("Synthetic restricted fixture");
+    expect(publicText).toContain('"state":"blocked"');
+    await db.batch([
+      db.prepare("INSERT INTO roadmap_feature_tasks(id,feature_id,task_id,scenario,linked_by,linked_at) VALUES(?,'networking.authentication',?,'actual',?,unixepoch())")
+        .bind(crypto.randomUUID(), task.id, maintainer.collaboratorId),
+      db.prepare("INSERT INTO architecture_work_links(id,element_id,task_id,created_by) VALUES(?,'protocol',?,?)")
+        .bind(crypto.randomUUID(), task.id, maintainer.collaboratorId)
+    ]);
+    const roadmap = await (await worker.fetch(new Request("https://rustkore.test/api/roadmap"), runtimeEnv)).json<any>();
+    expect(roadmap.milestones.find((m: any) => m.id === "prototype").blockedFeatureCount).toBeGreaterThan(0);
+    const features = await (await worker.fetch(new Request("https://rustkore.test/api/roadmap/features?q=networking.authentication"), runtimeEnv)).json<any>();
+    expect(features.features.find((f: any) => f.id === "networking.authentication").tasks).toContainEqual(expect.objectContaining({ id: task.id, state: "blocked" }));
+    const model = await (await worker.fetch(new Request("https://rustkore.test/api/architecture/model"), runtimeEnv)).json<any>();
+    expect(model.elements.find((e: any) => e.id === "protocol").blockedTaskCount).toBeGreaterThan(0);
+    await db.batch([
+      db.prepare("DELETE FROM roadmap_feature_tasks WHERE task_id=?").bind(task.id),
+      db.prepare("DELETE FROM architecture_work_links WHERE task_id=?").bind(task.id)
+    ]);
+
+    expect((await webRequest("/api/admin/release-contracts", "POST", maintainer.session, {
+      action: "create_contract", decisionId: "D01", closureKey: "test", contractVersion: "v1",
+      contractRef: "test", reason: "Unauthorized contract change"
+    })).status).toBe(403);
+  });
 	it("keeps formal deliberation dormant and serves an admin-maintained public question index", async () => {
 		const staleQuestions = await db.prepare("SELECT id FROM architecture_decisions WHERE title='Question index test'").all<any>();
 		for (const row of staleQuestions.results) await db.batch([db.prepare("DELETE FROM architecture_history WHERE entity_id=?").bind(row.id),db.prepare("DELETE FROM architecture_work_links WHERE decision_id=?").bind(row.id),db.prepare("DELETE FROM architecture_decision_elements WHERE decision_id=?").bind(row.id),db.prepare("DELETE FROM architecture_decisions WHERE id=?").bind(row.id)]);
@@ -6492,4 +6539,24 @@ describe("Discord transactional task outbox", () => {
 		expect((await db.prepare("SELECT status,notification_completed AS completed FROM discord_event_outbox WHERE id=?").bind(closeEvent).first<any>())).toMatchObject({ status: "published", completed: 1 });
 		await db.batch([db.prepare("DELETE FROM discord_entity_links WHERE entity_id IN (?,?)").bind(issueId, releaseId), db.prepare("DELETE FROM discord_event_outbox WHERE entity_id IN (?,?)").bind(issueId, releaseId), db.prepare("DELETE FROM discord_github_events WHERE id IN (?,?,?)").bind(issueEvent, closeEvent, releaseEvent), db.prepare("DELETE FROM discord_github_entities WHERE entity_id IN (?,?)").bind(issueId, releaseId)]);
 	});
+});
+
+it('appends release criteria without rewriting existing evidence', async () => {
+  const adminId = (await db.prepare("SELECT id FROM collaborators WHERE github_user_id=99999").first<any>()).id;
+  const session = await createWebSession(adminId);
+  const catalog = structuredClone(roadmapCatalogFixture);
+  const existing = await db.prepare("SELECT description,acceptance_criteria_json AS criteria FROM roadmap_features WHERE id='testing.roadmap-import'").first<any>();
+  const fixture = catalog.features.find((feature: any) => feature.id === 'testing.roadmap-import')!;
+  fixture.description = existing.description;
+  fixture.acceptanceCriteria = JSON.parse(existing.criteria);
+  catalog.catalogVersion = '9.9.9';
+  catalog.releaseAcceptanceCriteria.prototype.push('Synthetic additional acceptance criterion.');
+  const imported = await webRequest('/api/admin/roadmap/import', 'POST', session, catalog);
+  expect(imported.status, await imported.clone().text()).toBe(200);
+  const row = await db.prepare("SELECT description,state FROM release_acceptance_criteria WHERE id='prototype.acceptance.007'").first();
+  expect(row).toMatchObject({ description: 'Synthetic additional acceptance criterion.', state: 'planned' });
+  catalog.catalogVersion = '9.9.10';
+  catalog.releaseAcceptanceCriteria.prototype[0] = 'Changed historical criterion';
+  const rejected = await webRequest('/api/admin/roadmap/import', 'POST', session, catalog);
+  expect(rejected.status).toBe(400);
 });
