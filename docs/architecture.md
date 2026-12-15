@@ -73,3 +73,5 @@ The PNG files in `docs/architecture/` are historical visual references from an e
 ## Scope and limits
 
 The interface remains a curated architecture workspace rather than a general graph editor. It does not add voting, persistent approvals outside the existing GitHub Maintainer/Owner capabilities, live multiuser synchronization, automatic task or roadmap mutations, or code dependency discovery. Approved model changes are an explicit bounded set of element and relationship operations; unsupported graph transformations require a follow-up implementation.
+
+For the unpublished Desktop reconciliation and authorized rollout, see [Desktop reconciliation](desktop-reconciliation.md).

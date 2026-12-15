@@ -1,4 +1,5 @@
 import { taskDashboardStateSql } from './task-state.js';
+import { publicTaskReleaseReasonsJsonSql } from './task-release.js';
 
 export const PUBLIC_TASK_ACTIVITY_ACTIONS = [
 	'task.created',
@@ -48,6 +49,7 @@ export async function readPublicTaskDetail(db: D1Database, taskId: string) {
 	const task = await db
 		.prepare(
 			`SELECT t.id,t.title,t.module,t.description,t.acceptance_criteria AS acceptanceCriteria,t.priority,t.complexity,t.created_at AS createdAt,
+        ${publicTaskReleaseReasonsJsonSql('t')} AS releaseReasonsJson,
 		CASE WHEN EXISTS(SELECT 1 FROM integrations i WHERE i.task_id=t.id) THEN 'integrated' WHEN t.status='claimed' AND t.lease_until<=unixepoch() THEN 'open' ELSE t.status END AS status,
 		${state} AS state,CASE WHEN t.status='claimed' AND t.lease_until>unixepoch() THEN a.name END AS agentName,
 		CASE WHEN t.status='claimed' AND t.lease_until>unixepoch() THEN c.github_login END AS assignee,
@@ -92,8 +94,10 @@ export async function readPublicTaskDetail(db: D1Database, taskId: string) {
 			.bind(taskId, ...PUBLIC_TASK_ACTIVITY_ACTIONS)
 			.all<any>(),
 	]);
+	const { releaseReasonsJson, ...publicTask } = task;
 	return {
-		...task,
+		...publicTask,
+		releaseReasons: JSON.parse(releaseReasonsJson),
 		dependencies: dependencies.results,
 		dependents: dependents.results,
 		submissions: submissions.results,

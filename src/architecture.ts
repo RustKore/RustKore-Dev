@@ -1,3 +1,4 @@
+import { taskDashboardStateSql } from "./task-state.js";
 import channelConfig from "../integrations/discord/channels.json";
 
 type ArchitectureSession = { collaboratorId: string; githubLogin: string; sessionHash: string };
@@ -152,25 +153,39 @@ export async function readPublicArchitectureQuestions(db: D1Database, limit?: nu
 	const relatedLimitSql = limit === undefined ? "" : " LIMIT 10";
 	const statement = db.prepare(`SELECT d.id,d.title,d.problem AS description,d.question_state AS state,d.discord_topic_url AS discordTopicUrl,d.conclusion,d.revision,d.updated_at AS updatedAt,
 		(SELECT json_group_array(json_object('id',component_id,'name',component_name)) FROM (SELECT e.id AS component_id,e.name AS component_name FROM architecture_decision_elements de JOIN architecture_elements e ON e.id=de.element_id WHERE de.decision_id=d.id AND e.archived_at IS NULL ORDER BY e.name,e.id${relatedLimitSql})) AS componentsJson,
-		(SELECT json_group_array(json_object('id',task_id,'title',task_title)) FROM (SELECT t.id AS task_id,t.title AS task_title FROM architecture_work_links w JOIN tasks t ON t.id=w.task_id WHERE w.decision_id=d.id ORDER BY t.created_at,t.id${relatedLimitSql})) AS tasksJson
+		(SELECT json_group_array(json_object('key',closure_key,'version',contract_version,'state',state)) FROM decision_contract_revisions WHERE decision_id=d.id) AS contractsJson,
+        (SELECT json_group_array(json_object('id',task_id,'title',task_title,'closureKey',closure_key,'version',contract_version)) FROM (
+          SELECT t.id AS task_id,t.title AS task_title,r.closure_key,r.contract_version FROM task_contract_requirements r
+          JOIN tasks t ON t.id=r.task_id WHERE r.decision_id=d.id
+          AND NOT EXISTS(SELECT 1 FROM integrations i WHERE i.task_id=t.id)
+          AND NOT EXISTS(SELECT 1 FROM decision_contract_revisions c WHERE c.decision_id=r.decision_id
+            AND c.closure_key=r.closure_key AND c.contract_version=r.contract_version AND c.state='approved'
+            AND c.evidence_ref IS NOT NULL AND c.reviewed_by IS NOT NULL AND c.reviewed_at IS NOT NULL)
+          ORDER BY t.id,r.closure_key LIMIT 100
+        )) AS blockingTasksJson,
+        (SELECT json_group_array(json_object('id',task_id,'title',task_title)) FROM (SELECT t.id AS task_id,t.title AS task_title FROM architecture_work_links w JOIN tasks t ON t.id=w.task_id WHERE w.decision_id=d.id ORDER BY t.created_at,t.id${relatedLimitSql})) AS tasksJson
 		FROM architecture_decisions d WHERE d.visibility='public' AND d.question_state IS NOT NULL ORDER BY CASE d.question_state WHEN 'open' THEN 0 ELSE 1 END,d.updated_at DESC,d.id${limitSql}`);
 	const rows = await (limit === undefined ? statement : statement.bind(Math.max(1, Math.min(50, Math.trunc(limit) || 1)))).all<any>();
-	return rows.results.map((row: any) => ({ ...row, components: parse(row.componentsJson), tasks: parse(row.tasksJson), componentsJson: undefined, tasksJson: undefined }));
+	return rows.results.map((row: any) => ({ ...row, components: parse(row.componentsJson), tasks: parse(row.tasksJson), contracts: parse(row.contractsJson), blockingTasks: parse(row.blockingTasksJson), contractsJson: undefined, blockingTasksJson: undefined, componentsJson: undefined, tasksJson: undefined }));
 }
 
 export async function readPublicArchitectureModel(db: D1Database, identityId = "", canReview = false, limits?: { elements?: number; relationships?: number }) {
 	const elementLimit = limits?.elements === undefined ? "" : " LIMIT ?";
 	const relationshipLimit = limits?.relationships === undefined ? "" : " LIMIT ?";
-	const elementsQuery = db.prepare(`SELECT * FROM architecture_elements WHERE archived_at IS NULL ORDER BY parent_id,display_order,name,id${elementLimit}`);
+	const elementsQuery = db.prepare(`SELECT e.*,(SELECT COUNT(DISTINCT w.task_id) FROM architecture_work_links w
+    JOIN tasks t ON t.id=w.task_id LEFT JOIN architecture_decisions d ON d.id=w.decision_id
+    WHERE w.element_id=e.id AND ${taskDashboardStateSql("t")}='blocked'
+    AND (w.decision_id IS NULL OR (d.question_state IS NULL AND (d.visibility='public' OR d.author_id=? OR ?=1)) OR (d.question_state IS NOT NULL AND ?=1))) AS blocked_task_count
+    FROM architecture_elements e WHERE e.archived_at IS NULL ORDER BY e.parent_id,e.display_order,e.name,e.id${elementLimit}`);
 	const relationshipsQuery = db.prepare(`SELECT * FROM architecture_relationships WHERE archived_at IS NULL ORDER BY kind,id${relationshipLimit}`);
 	const [elements, relationships, links, evidence] = await Promise.all([
-		(limits?.elements === undefined ? elementsQuery : elementsQuery.bind(Math.max(1, Math.min(500, Math.trunc(limits.elements) || 1)))).all<any>(),
+		elementsQuery.bind(identityId, canReview ? 1 : 0, identityId ? 1 : 0, ...(limits?.elements === undefined ? [] : [Math.max(1, Math.min(500, Math.trunc(limits.elements) || 1))])).all<any>(),
 		(limits?.relationships === undefined ? relationshipsQuery : relationshipsQuery.bind(Math.max(1, Math.min(500, Math.trunc(limits.relationships) || 1)))).all<any>(),
-		db.prepare(`SELECT w.*,t.title AS task_title,f.title AS feature_title FROM architecture_work_links w LEFT JOIN architecture_decisions d ON d.id=w.decision_id LEFT JOIN tasks t ON t.id=w.task_id LEFT JOIN roadmap_features f ON f.id=w.feature_id WHERE w.decision_id IS NULL OR (d.question_state IS NULL AND (d.visibility='public' OR d.author_id=? OR ?=1)) OR (d.question_state IS NOT NULL AND ?=1) ORDER BY w.created_at DESC LIMIT 500`).bind(identityId, canReview ? 1 : 0, identityId ? 1 : 0).all<any>(),
+		db.prepare(`SELECT w.*,t.title AS task_title,f.title AS feature_title,${taskDashboardStateSql("t")} AS task_state FROM architecture_work_links w LEFT JOIN architecture_decisions d ON d.id=w.decision_id LEFT JOIN tasks t ON t.id=w.task_id LEFT JOIN roadmap_features f ON f.id=w.feature_id WHERE w.decision_id IS NULL OR (d.question_state IS NULL AND (d.visibility='public' OR d.author_id=? OR ?=1)) OR (d.question_state IS NOT NULL AND ?=1) ORDER BY w.created_at DESC LIMIT 500`).bind(identityId, canReview ? 1 : 0, identityId ? 1 : 0).all<any>(),
 		db.prepare(`SELECT id,element_id AS elementId,task_id AS taskId,label,url,description,created_at AS createdAt FROM architecture_evidence ORDER BY created_at DESC LIMIT 500`).all<any>(),
 	]);
 	return {
-		elements: elements.results.map((e: any) => ({ id: e.id, name: e.name, type: e.kind, level: level(e.kind), parentId: e.parent_id, displayOrder: e.display_order, description: e.description, responsibilities: parse(e.responsibilities_json), excludes: parse(e.boundaries_json), contracts: parse(e.contracts_json), definitionState: e.definition_state, implementationState: e.implementation_state.replaceAll("_", " "), revision: e.revision, decisionIds: [], evidence: evidence.results.filter((ev: any) => ev.elementId === e.id), tasks: links.results.filter((link: any) => link.element_id === e.id) })),
+		elements: elements.results.map((e: any) => ({ id: e.id, name: e.name, type: e.kind, level: level(e.kind), parentId: e.parent_id, displayOrder: e.display_order, description: e.description, responsibilities: parse(e.responsibilities_json), excludes: parse(e.boundaries_json), contracts: parse(e.contracts_json), definitionState: e.definition_state, implementationState: e.implementation_state.replaceAll("_", " "), revision: e.revision, decisionIds: [], blockedTaskCount: Number(e.blocked_task_count ?? 0), evidence: evidence.results.filter((ev: any) => ev.elementId === e.id), tasks: links.results.filter((link: any) => link.element_id === e.id) })),
 		relationships: relationships.results.map((r: any) => ({ id: r.id, fromId: r.source_id, toId: r.target_id, kind: r.kind, stage: r.stage, label: r.purpose, direction: `${r.source_id} → ${r.target_id}`, meaning: r.meaning, definitionState: r.definition_state })),
 		workLinks: links.results,
 	};
@@ -220,8 +235,8 @@ export async function architectureApi(request: Request, env: { rustkore_db: D1Da
 	if (path === "/api/architecture/questions" && request.method === "POST") {
 		let actor: ArchitectureSession; try { actor = await guard("maintain"); } catch { return response({ error: "Forbidden" }, 403); }
 		try {
-			const body = await request.json<any>(), title = validText(body.title, "title", 200), description = validText(body.description, "description", 1000), topic = validText(body.discordTopicUrl, "discordTopicUrl", 150);
-			if (!officialDiscordTopic(topic)) return response({ error: "A topic URL in the official RustKore Discord server is required" }, 400);
+			const body = await request.json<any>(), title = validText(body.title, "title", 200), description = validText(body.description, "description", 1000), topic = validText(body.discordTopicUrl, "discordTopicUrl", 150, true);
+			if (topic && !officialDiscordTopic(topic)) return response({ error: "A topic URL in the official RustKore Discord server is required" }, 400);
 			const components = list(body.componentIds, "componentIds", 30), tasks = list(body.taskIds, "taskIds", 30), state = body.state ?? "open", conclusion = validText(body.conclusion ?? "", "conclusion", 1000, true);
 			if (state !== "open" && state !== "closed") return response({ error: "state must be open or closed" }, 400);
 			if (state === "closed" && !conclusion) return response({ error: "A conclusion is required to close a question" }, 400);
@@ -231,7 +246,7 @@ export async function architectureApi(request: Request, env: { rustkore_db: D1Da
 			]);
 			if (Number((check[0].results?.[0] as any)?.count) !== components.length || Number((check[1].results?.[0] as any)?.count) !== tasks.length) return response({ error: "Unknown component or task" }, 400);
 			const id = `question-${randomId()}`, ts = epoch(), rev = 1, historyId = randomId(), statements: D1PreparedStatement[] = [
-				db.prepare(`INSERT INTO architecture_decisions(id,title,decision_class,problem,status,visibility,conclusion,revision,author_id,owner_id,created_at,updated_at,published_at,question_state,discord_topic_url) SELECT ?,?,'C',?,'discussion','public',?,?,?, ?,?,?,? ,?,? WHERE EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL)`).bind(id,title,description,conclusion || null,rev,actor.collaboratorId,actor.collaboratorId,ts,ts,ts,state,topic,actor.sessionHash,actor.collaboratorId),
+				db.prepare(`INSERT INTO architecture_decisions(id,title,decision_class,problem,status,visibility,conclusion,revision,author_id,owner_id,created_at,updated_at,published_at,question_state,discord_topic_url) SELECT ?,?,'C',?,'discussion','public',?,?,?, ?,?,?,? ,?,? WHERE EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL)`).bind(id,title,description,conclusion || null,rev,actor.collaboratorId,actor.collaboratorId,ts,ts,ts,state,topic || null,actor.sessionHash,actor.collaboratorId),
 				db.prepare(`INSERT INTO architecture_apply_assertions(decision_id,assertion_ok) SELECT ?,CASE WHEN EXISTS(SELECT 1 FROM architecture_decisions d WHERE d.id=? AND d.revision=1 AND d.question_state=? AND d.author_id=? AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL)) THEN 1 ELSE 0 END WHERE EXISTS(SELECT 1 FROM architecture_decisions WHERE id=?)`).bind(id,id,state,actor.collaboratorId,actor.sessionHash,actor.collaboratorId,id),
 			];
 			for (const componentId of components) statements.push(db.prepare(`INSERT INTO architecture_decision_elements(decision_id,element_id) SELECT ?,? WHERE EXISTS(SELECT 1 FROM architecture_apply_assertions WHERE decision_id=?) AND EXISTS(SELECT 1 FROM architecture_elements WHERE id=? AND archived_at IS NULL)`).bind(id,componentId,id,componentId));
@@ -256,8 +271,8 @@ export async function architectureApi(request: Request, env: { rustkore_db: D1Da
 		try {
 			const id = decodeURIComponent(questionMatch[1]), body = await request.json<any>(), expected = Number(body.expectedRevision);
 			if (!Number.isSafeInteger(expected) || expected < 1) return response({ error: "expectedRevision is required" }, 400);
-			const title = validText(body.title, "title", 200), description = validText(body.description, "description", 1000), topic = validText(body.discordTopicUrl, "discordTopicUrl", 150);
-			if (!officialDiscordTopic(topic)) return response({ error: "A topic URL in the official RustKore Discord server is required" }, 400);
+			const title = validText(body.title, "title", 200), description = validText(body.description, "description", 1000), topic = validText(body.discordTopicUrl, "discordTopicUrl", 150, true);
+			if (topic && !officialDiscordTopic(topic)) return response({ error: "A topic URL in the official RustKore Discord server is required" }, 400);
 			const components = list(body.componentIds, "componentIds", 30), tasks = list(body.taskIds, "taskIds", 30), state = body.state, conclusion = validText(body.conclusion ?? "", "conclusion", 1000, true);
 			if ((state !== "open" && state !== "closed") || (state === "closed" && !conclusion)) return response({ error: "Use open or closed; closing requires a conclusion" }, 400);
 			const check = await db.batch([
@@ -267,7 +282,7 @@ export async function architectureApi(request: Request, env: { rustkore_db: D1Da
 			if (Number((check[0].results?.[0] as any)?.count) !== components.length || Number((check[1].results?.[0] as any)?.count) !== tasks.length) return response({ error: "Unknown component or task" }, 400);
 			const ts = epoch(), next = expected + 1, historyId = randomId(), statements: D1PreparedStatement[] = [
 				db.prepare(`INSERT INTO architecture_apply_assertions(decision_id,assertion_ok) SELECT d.id,CASE WHEN d.revision=? AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL) THEN 1 ELSE 0 END FROM architecture_decisions d WHERE d.id=? AND d.visibility='public' AND d.question_state IS NOT NULL`).bind(expected,actor.sessionHash,actor.collaboratorId,id),
-				db.prepare(`UPDATE architecture_decisions SET title=?,problem=?,question_state=?,discord_topic_url=?,conclusion=?,revision=revision+1,updated_at=? WHERE id=? AND visibility='public' AND question_state IS NOT NULL AND revision=? AND EXISTS(SELECT 1 FROM architecture_apply_assertions WHERE decision_id=?) AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL)`).bind(title,description,state,topic,conclusion||null,ts,id,expected,id,actor.sessionHash,actor.collaboratorId),
+				db.prepare(`UPDATE architecture_decisions SET title=?,problem=?,question_state=?,discord_topic_url=?,conclusion=?,revision=revision+1,updated_at=? WHERE id=? AND visibility='public' AND question_state IS NOT NULL AND revision=? AND EXISTS(SELECT 1 FROM architecture_apply_assertions WHERE decision_id=?) AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL)`).bind(title,description,state,topic||null,conclusion||null,ts,id,expected,id,actor.sessionHash,actor.collaboratorId),
 				db.prepare(`UPDATE architecture_apply_assertions SET assertion_ok=CASE WHEN changes()=1 AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL) THEN 1 ELSE 0 END WHERE decision_id=?`).bind(actor.sessionHash,actor.collaboratorId,id),
 				db.prepare(`DELETE FROM architecture_decision_elements WHERE decision_id=? AND EXISTS(SELECT 1 FROM architecture_apply_assertions WHERE decision_id=?)`).bind(id,id),
 				db.prepare(`DELETE FROM architecture_work_links WHERE decision_id=? AND link_kind='tracks' AND EXISTS(SELECT 1 FROM architecture_apply_assertions WHERE decision_id=?)`).bind(id,id),
