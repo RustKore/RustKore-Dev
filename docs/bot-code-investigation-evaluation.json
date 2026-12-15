@@ -1,0 +1,40 @@
+{
+	"schemaVersion": 1,
+	"purpose": "Evaluate source-grounded answers from the configured model; prompts only, with no prepared answers.",
+	"sourceRevisions": {
+		"openkore": "d5594be8a106666ab7b507390011df57cb357638",
+		"rustkore": "4019e9d0a7292fc669bf8a56d9996291ed05e117",
+		"rustkore_dev": "7152fef190dc0bc80c9bef142bfe5027bcb06631"
+	},
+	"criteria": [
+		"Factual claims match implementation evidence; roadmap and documentation are not treated as proof of code.",
+		"OpenKore upstream behavior, RustKore plans, RustKore implementation, and RustKore-DEV platform behavior are clearly distinguished.",
+		"Answers directly address the prompt and use proportionate length and natural Portuguese or English.",
+		"References identify relevant files or symbols, are verified, compact, and not needlessly repeated.",
+		"Cross-file explanations describe supported relationships and acknowledge missing evidence.",
+		"Follow-up questions correctly resolve prior conversational references without treating prior assistant prose as factual evidence."
+	],
+	"cases": [
+		{ "id": "openkore-overview", "prompt": "O que é o OpenKore?", "locale": "pt-BR" },
+		{ "id": "project-difference", "prompt": "Qual a diferença entre OpenKore e RustKore?", "locale": "pt-BR" },
+		{ "id": "ai-flow", "prompt": "Como funciona a AI do OpenKore?", "locale": "pt-BR" },
+		{ "id": "attack-source", "prompt": "Onde é implementada a rotina de ataque?", "locale": "pt-BR" },
+		{ "id": "pathfinding", "prompt": "Como o OpenKore calcula uma rota?", "locale": "pt-BR" },
+		{ "id": "plugins-hooks", "prompt": "Como funciona o sistema de plugins e hooks?", "locale": "pt-BR" },
+		{ "id": "packet-to-actors", "prompt": "Como a recepção de pacotes atualiza o estado dos atores?", "locale": "pt-BR" },
+		{ "id": "rustkore-plan", "prompt": "Como pretendemos implementar essas funcionalidades no RustKore?", "locale": "pt-BR" },
+		{ "id": "implemented-rustkore", "prompt": "Quais funcionalidades já foram implementadas no RustKore?", "locale": "pt-BR" },
+		{ "id": "dev-heartbeat", "prompt": "Como funciona o heartbeat dos workers?", "locale": "pt-BR" },
+		{ "id": "short-english", "prompt": "What is OpenKore?", "locale": "en" },
+		{
+			"id": "follow-up-reference",
+			"turns": ["Explique o ciclo de decisão da AI do OpenKore.", "E onde isso se conecta à rotina de ataque?"],
+			"locale": "pt-BR"
+		},
+		{
+			"id": "follow-up-clarification",
+			"turns": ["Como o OpenKore calcula uma rota?", "Quais módulos participam do cálculo e da execução?"],
+			"locale": "pt-BR"
+		}
+	]
+}

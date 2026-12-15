@@ -8,6 +8,7 @@ export type ReservationResult =
 	| { status: 'reserved'; estimate: number }
 	| { status: 'duplicate' }
 	| { status: 'active_user' }
+	| { status: 'uncertain_cooldown' }
 	| { status: 'attempt_limit' }
 	| { status: 'budget_exhausted'; used: number }
 	| { status: 'provider_limited' }
@@ -155,7 +156,12 @@ export class BotBudgetLedger {
 				AND NOT EXISTS(SELECT 1 FROM bot_request_ledger WHERE request_key=? AND record_kind='inference' AND attempt_no>=?)
 				AND (?=1 OR EXISTS(SELECT 1 FROM bot_request_ledger WHERE request_key=? AND attempt_no=? AND status IN ('settled','released')))
 				AND NOT EXISTS(SELECT 1 FROM bot_request_ledger WHERE day_utc=? AND status='provider_limited')
-				AND NOT EXISTS(SELECT 1 FROM bot_request_ledger WHERE day_utc=? AND actor_key=? AND record_kind='inference' AND (status='reserved' OR (status='uncertain' AND error_code IS NOT 'usage_unavailable')))
+				AND NOT EXISTS(SELECT 1 FROM bot_request_ledger WHERE actor_key=? AND record_kind='inference' AND status='reserved')
+				AND NOT EXISTS(SELECT 1 FROM bot_request_ledger
+					WHERE actor_key=? AND record_kind='inference' AND status='uncertain' AND error_code IS NOT 'usage_unavailable'
+					AND updated_at > ? - CASE (SELECT COUNT(*) FROM bot_request_ledger
+						WHERE actor_key=? AND record_kind='inference' AND status='uncertain' AND error_code IS NOT 'usage_unavailable' AND updated_at > ? - 86400)
+						WHEN 1 THEN 300 WHEN 2 THEN 600 WHEN 3 THEN 1200 ELSE 3600 END)
 				AND COALESCE((SELECT SUM(CASE WHEN status IN ('reserved','uncertain') THEN estimated_neurons ELSE actual_neurons END)
 					FROM bot_request_ledger WHERE day_utc=? AND record_kind='inference' AND status IN ('reserved','uncertain','settled','settled_over_budget')),0)+?<=?
 				AND (?=0 OR (SELECT COUNT(*) FROM bot_request_ledger WHERE actor_key IN (${cumulativeActorPlaceholders}) AND record_kind='inference')<?)
@@ -180,8 +186,11 @@ export class BotBudgetLedger {
 					requestKey,
 					attempt - 1,
 					day,
-					day,
 					actorKey,
+					actorKey,
+					now,
+					actorKey,
+					now,
 					day,
 					estimate,
 					BOT_BUDGET.internalDailyNeurons,
@@ -213,7 +222,8 @@ export class BotBudgetLedger {
 		model: BotModelId,
 		tokenLimits: InferenceTokenLimits = BOT_BUDGET,
 	): Promise<ReservationResult> {
-		const [provider, existing, active, snapshot, request] = await Promise.all([
+		const now = Math.floor(this.clock().getTime() / 1_000);
+		const [provider, existing, active, cooldown, snapshot, request] = await Promise.all([
 			this.db
 				.prepare("SELECT 1 AS found FROM bot_request_ledger WHERE day_utc=? AND status='provider_limited' LIMIT 1")
 				.bind(day)
@@ -223,10 +233,18 @@ export class BotBudgetLedger {
 				.bind(requestKey, attempt)
 				.first<{ status: string }>(),
 			this.db
+				.prepare("SELECT 1 AS found FROM bot_request_ledger WHERE actor_key=? AND record_kind='inference' AND status='reserved' LIMIT 1")
+				.bind(actorKey)
+				.first<{ found: number }>(),
+			this.db
 				.prepare(
-					"SELECT 1 AS found FROM bot_request_ledger WHERE day_utc=? AND actor_key=? AND record_kind='inference' AND (status='reserved' OR (status='uncertain' AND error_code IS NOT 'usage_unavailable')) LIMIT 1",
+					`SELECT 1 AS found FROM bot_request_ledger
+					 WHERE actor_key=? AND record_kind='inference' AND status='uncertain' AND error_code IS NOT 'usage_unavailable'
+					 AND updated_at > ? - CASE (SELECT COUNT(*) FROM bot_request_ledger
+						 WHERE actor_key=? AND record_kind='inference' AND status='uncertain' AND error_code IS NOT 'usage_unavailable' AND updated_at > ? - 86400)
+						 WHEN 1 THEN 300 WHEN 2 THEN 600 WHEN 3 THEN 1200 ELSE 3600 END LIMIT 1`,
 				)
-				.bind(day, actorKey)
+				.bind(actorKey, now, actorKey, now)
 				.first<{ found: number }>(),
 			this.snapshot(day),
 			this.db
@@ -238,6 +256,7 @@ export class BotBudgetLedger {
 		if (existing)
 			return existing.status === 'reserved' || existing.status === 'uncertain' ? { status: 'active_user' } : { status: 'attempt_limit' };
 		if (active) return { status: 'active_user' };
+		if (cooldown) return { status: 'uncertain_cooldown' };
 		if (!request || request.actor_key !== actorKey || request.status !== 'processing') return { status: 'request_not_active' };
 		if (
 			snapshot.usedNeurons +

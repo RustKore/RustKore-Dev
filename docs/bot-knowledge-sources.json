@@ -1,6 +1,6 @@
 {
 	"schemaVersion": 1,
-	"purpose": "Explicit allowlist for the BOT-M4 static public knowledge index. Sources are read only from the pinned integrated revisions below.",
+	"purpose": "Explicit allowlist and pinned revision manifest for public documentation plus demand-driven source-symbol discovery across the three repositories.",
 	"repositories": {
 		"rustkore": {
 			"url": "https://github.com/RustKore/RustKore.git",
@@ -11,6 +11,11 @@
 			"url": "https://github.com/RustKore/RustKore-Dev.git",
 			"revision": "7152fef190dc0bc80c9bef142bfe5027bcb06631",
 			"revisionUrl": "https://github.com/RustKore/RustKore-Dev/tree/7152fef190dc0bc80c9bef142bfe5027bcb06631"
+		},
+		"openkore": {
+			"url": "https://github.com/OpenKore/openkore.git",
+			"revision": "d5594be8a106666ab7b507390011df57cb357638",
+			"revisionUrl": "https://github.com/OpenKore/openkore/tree/d5594be8a106666ab7b507390011df57cb357638"
 		}
 	},
 	"sources": [
@@ -361,22 +366,57 @@
 			"reason": "Only exact pinned origin/main revisions are accepted by the index builder."
 		},
 		{
-			"pattern": "OpenKore source code",
-			"reason": "Upstream is audit/research context only; no third-party source is copied into this index."
+			"pattern": "Source contents",
+			"reason": "Repository contents are never copied to the generated catalog; a bounded excerpt is fetched only from an exact allowlisted repository revision after a symbol/path match and SHA-256 verification."
 		}
 	],
 	"upstreamResearch": {
 		"repository": "https://github.com/OpenKore/openkore.git",
 		"branch": "master",
-		"revision": "b51aefa29f7051473877627607f4fba6e2fea123",
-		"observedOn": "2026-12-12",
-		"paths": ["README.md", "src/Utils/PathFinding.pm", "src/Actor/Player.pm"],
-		"use": "Read-only research reference. It does not establish that RustKore has those implementations. No upstream source is included in the index."
+		"initialRevision": "1171c20ba22649da9f2923ca7ef0ffe6e9db9c55",
+		"revision": "d5594be8a106666ab7b507390011df57cb357638",
+		"observedOn": "2026-12-14",
+		"license": "GNU GPL version 2 according to the upstream LICENSE; per-component third-party notices require separate review before source adaptation or redistribution.",
+		"paths": [
+			"openkore.pl",
+			"src/AI/CoreLogic.pm",
+			"src/AI/Attack.pm",
+			"src/Utils/PathFinding.pm",
+			"src/Network/ClientReceive.pm",
+			"src/Network/Receive.pm",
+			"src/Network/Send.pm",
+			"src/ActorList.pm",
+			"src/InventoryList/Inventory.pm",
+			"src/Field.pm",
+			"src/Plugins.pm",
+			"src/auto/XSTools/PathFinding/PathFinding.xs",
+			"control/config.txt"
+		],
+		"use": "Read-only moving-master reference and source metadata for bounded, demand-driven excerpts. No OpenKore source files are committed to the RustKore-DEV repository. Upstream source evidence describes OpenKore only, not RustKore implementation or production runtime."
 	},
 	"repositoryCatalog": [
 		{
 			"repository": "rustkore",
-			"paths": ["README.md", "docs/roadmap.md", "docs/feature-roadmap.md"]
+			"paths": ["README.md", "docs/roadmap.md", "docs/feature-roadmap.md"],
+			"allCode": true,
+			"codeExtensions": [
+				".rs",
+				".pl",
+				".pm",
+				".xs",
+				".c",
+				".h",
+				".cc",
+				".cpp",
+				".cxx",
+				".hpp",
+				".hxx",
+				".js",
+				".mjs",
+				".cjs",
+				".ts",
+				".tsx"
+			]
 		},
 		{
 			"repository": "rustkore_dev",
@@ -389,7 +429,52 @@
 				"src/mcp-tools.ts",
 				"src/public-read.ts",
 				"src/task-state.ts"
+			],
+			"allCode": true,
+			"codeExtensions": [
+				".rs",
+				".pl",
+				".pm",
+				".xs",
+				".c",
+				".h",
+				".cc",
+				".cpp",
+				".cxx",
+				".hpp",
+				".hxx",
+				".js",
+				".mjs",
+				".cjs",
+				".ts",
+				".tsx"
 			]
+		},
+		{
+			"repository": "openkore",
+			"paths": ["README.md"],
+			"allCode": true,
+			"codeExtensions": [
+				".pl",
+				".pm",
+				".xs",
+				".c",
+				".h",
+				".cc",
+				".cpp",
+				".cxx",
+				".hpp",
+				".hxx",
+				".rs",
+				".js",
+				".mjs",
+				".cjs",
+				".ts",
+				".tsx"
+			],
+			"dataRoots": ["control/", "tables/", "fields/"],
+			"indexDataKeysInRoots": ["control/"],
+			"dataExtensions": [".txt", ".ini", ".conf", ".xml", ".json", ".csv", ".fld", ".fld2", ".gz"]
 		}
 	]
 }

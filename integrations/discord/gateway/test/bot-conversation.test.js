@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { BotConversationHandler, BotGatewayWorkerClient, signBotRequest } from '../src/bot-conversation.js';
+import { BotConversationFailure, BotConversationHandler, BotGatewayWorkerClient, signBotRequest } from '../src/bot-conversation.js';
 
 const ids = {
 	guildId: '1578496950393639105',
@@ -51,6 +51,56 @@ test('responds only to direct mentions and posts an exact reply with mentions di
 	assert.equal(calls.answer[0].content, 'What is RustKore?');
 	assert.deepEqual(calls.sends[0].body.allowed_mentions, { parse: [] });
 	assert.equal(calls.sends[0].body.message_reference.message_id, event.id);
+});
+
+test('splits long answers into sequential Discord messages and keeps each chunk in reply context', async () => {
+	const paragraphs = [
+		'Overview: a concise introduction.',
+		`First technical section ${'a'.repeat(1_700)}.`,
+		`Second technical section ${'b'.repeat(1_700)}.`,
+		`Third technical section ${'c'.repeat(1_700)}.`,
+		'[OpenKore source](https://github.com/OpenKore/openkore/blob/abc123/src/AI/CoreLogic.pm)',
+	];
+	const answerCalls = [];
+	const { handler, calls } = createHandler({
+		answer: async (request) => {
+			answerCalls.push(request);
+			return { status: 'answer', content: paragraphs.join('\n\n'), reaction: null };
+		},
+	});
+	const event = message();
+	const result = await handler.handle(event);
+	const session = handler.sessions.get(`${ids.guildId}:${ids.channelId}:${event.author.id}`);
+	const botMessages = session.messages.filter((item) => item.speaker === 'assistant');
+	const botMessageIds = [...session.botMessageIds];
+	assert.ok(calls.sends.length >= 3);
+	assert.ok(calls.sends.every(({ body }) => body.content.length <= 1_900));
+	assert.equal(calls.sends[0].body.message_reference.message_id, event.id);
+	for (let index = 1; index < calls.sends.length; index++)
+		assert.equal(calls.sends[index].body.message_reference.message_id, botMessageIds[index - 1]);
+	assert.equal(result.messageId, botMessageIds.at(-1));
+	assert.deepEqual(
+		botMessages.map((item) => item.messageId),
+		botMessageIds,
+	);
+	assert.equal(
+		calls.sends
+			.map(({ body }) => body.content)
+			.join('\n\n')
+			.includes('https://github.com/OpenKore/openkore/blob/abc123/src/AI/CoreLogic.pm'),
+		true,
+	);
+	const firstChunkReply = message({
+		author: event.author,
+		content: 'Can you expand the first part?',
+		message_reference: { message_id: botMessageIds[0] },
+	});
+	const referenced = { id: botMessageIds[0], channel_id: ids.channelId, guild_id: ids.guildId, author: { id: ids.botId, bot: true } };
+	await handler.handle(firstChunkReply, referenced);
+	assert.equal(
+		answerCalls[1].context.some((item) => item.messageId === botMessageIds[0] && item.speaker === 'assistant'),
+		true,
+	);
 });
 
 test('ignores bots, webhooks, other servers, unapproved channels, and ordinary discussion', async () => {
@@ -225,6 +275,70 @@ test('drops failed Worker calls without posting or retrying a public reply', asy
 	assert.equal(calls, 1);
 });
 
+test('reports a sanitized admitted validation failure and posts a localized notice without retrying', async () => {
+	const diagnostics = [];
+	let calls = 0;
+	const { handler, calls: outgoing } = createHandler({
+		onDiagnostic: (event) => diagnostics.push(event),
+		answer: async () => {
+			calls++;
+			throw new BotConversationFailure({
+				stage: 'inference_validation',
+				code: 'inference_validation_rejected',
+				httpStatus: 502,
+				latencyMs: 8741,
+				admitted: true,
+				inferenceReason: 'invalid_final_answer',
+			});
+		},
+	});
+	const event = message({ content: `<@${ids.botId}> pergunta privada de teste`, guild_locale: 'pt-BR' });
+	await assert.rejects(handler.handle(event));
+	assert.equal(calls, 1);
+	assert.equal(outgoing.sends.length, 1);
+	assert.match(outgoing.sends[0].body.content, /Não consegui concluir a resposta técnica/);
+	assert.deepEqual(outgoing.sends[0].body.allowed_mentions, { parse: [] });
+	assert.equal(JSON.stringify(diagnostics).includes(event.content), false);
+	assert.equal(JSON.stringify(diagnostics).includes('invalid_final_answer'), true);
+});
+
+test('records Discord text publish denial using only the permission code and status', async () => {
+	const diagnostics = [];
+	const { handler, calls } = createHandler({
+		onDiagnostic: (event) => diagnostics.push(event),
+		sendMessage: async () => {
+			throw Object.assign(new Error('sensitive server response'), { status: 403, code: 50013 });
+		},
+	});
+	await assert.rejects(handler.handle(message()), (error) => {
+		assert.equal(error.stage, 'discord_publish');
+		assert.equal(error.code, 'discord_missing_permissions');
+		assert.equal(error.httpStatus, 403);
+		return true;
+	});
+	assert.equal(JSON.stringify(diagnostics).includes('sensitive server response'), false);
+	assert.equal(calls.reactions.at(-1)[2], '⚠️');
+});
+
+test('records a reaction permission failure without logging Discord response text', async () => {
+	const diagnostics = [];
+	const { handler, calls } = createHandler({
+		onDiagnostic: (event) => diagnostics.push(event),
+		addReaction: async () => {
+			throw Object.assign(new Error('private Discord body'), { status: 403, code: 50013 });
+		},
+	});
+	assert.equal((await handler.handle(message())).status, 'answered');
+	assert.equal(calls.sends.length, 1);
+	assert.deepEqual(diagnostics[0], {
+		type: 'reaction_failed',
+		stage: 'discord_reaction',
+		code: 'discord_missing_permissions',
+		httpStatus: 403,
+	});
+	assert.equal(JSON.stringify(diagnostics).includes('private Discord body'), false);
+});
+
 test('routes a reply with unavailable context through the Worker instead of publishing outside admission', async () => {
 	let now = 1_000_000;
 	const { handler, calls } = createHandler({
@@ -310,20 +424,58 @@ test('worker client signs bounded local requests without retrying', async () => 
 			return new Response(JSON.stringify({ status: 'answer', content: 'simulated', reaction: null }), { status: 200 });
 		},
 	});
-	assert.deepEqual(await client.answer({ messageId: '1578496950393639123' }), { status: 'answer', content: 'simulated', reaction: null });
+	const result = await client.answer({ messageId: '1578496950393639123' });
+	assert.deepEqual(
+		{ status: result.status, content: result.content, reaction: result.reaction },
+		{ status: 'answer', content: 'simulated', reaction: null },
+	);
+	assert.equal(result.diagnostics.httpStatus, 200);
+	assert.equal(Number.isInteger(result.diagnostics.latencyMs), true);
 	assert.equal(calls, 1);
+});
+
+test('surfaces the Worker inference rejection reason and latency without leaking its response body', async () => {
+	const secret = 'test-only-secret-with-more-than-32-bytes-long';
+	const privateValue = 'do-not-log-this-response-body';
+	const client = new BotGatewayWorkerClient({
+		baseUrl: 'http://localhost:8787',
+		secret,
+		fetcher: async () =>
+			new Response(
+				JSON.stringify({
+					status: 'rejected',
+					admitted: true,
+					stage: 'inference_validation',
+					code: 'inference_validation_rejected',
+					reason: 'invalid_final_answer',
+					privateValue,
+				}),
+				{ status: 502 },
+			),
+	});
+	await assert.rejects(client.answer({ messageId: '1578496950393639123' }), (error) => {
+		assert.equal(error.httpStatus, 502);
+		assert.equal(error.stage, 'inference_validation');
+		assert.equal(error.code, 'inference_validation_rejected');
+		assert.equal(error.inferenceReason, 'invalid_final_answer');
+		assert.equal(Number.isInteger(error.latencyMs), true);
+		assert.equal(JSON.stringify(error).includes(privateValue), false);
+		assert.equal(error.message.includes(privateValue), false);
+		return true;
+	});
 });
 
 test('worker client allows the measured inference latency with a bounded configurable ceiling', async () => {
 	const secret = 'test-only-secret-with-more-than-32-bytes-long';
-	const response = () => new Response(JSON.stringify({ status: 'answer', content: 'ok', reaction: null }), { status: 200 });
+	const content = 'long technical response '.repeat(200);
+	const response = () => new Response(JSON.stringify({ status: 'answer', content, reaction: null }), { status: 200 });
 	const client = new BotGatewayWorkerClient({
 		baseUrl: 'http://localhost:8787',
 		secret,
 		timeoutMs: 90_000,
 		fetcher: async () => response(),
 	});
-	assert.equal((await client.answer({ messageId: '1578496950393639123' })).content, 'ok');
+	assert.equal((await client.answer({ messageId: '1578496950393639123' })).content, content);
 	assert.throws(
 		() => new BotGatewayWorkerClient({ baseUrl: 'http://localhost:8787', secret, timeoutMs: 500_000 }),
 		/between 30 and 120 seconds/,

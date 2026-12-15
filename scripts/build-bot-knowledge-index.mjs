@@ -5,6 +5,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
+import { indexRepositorySource } from './bot-source-indexer.mjs';
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const manifestPath = resolve(root, 'docs/bot-knowledge-sources.json');
@@ -19,10 +20,15 @@ for (let i = 2; i < process.argv.length; i++) {
 }
 const operationCount = ['--write', '--check', '--check-remote'].filter((key) => args.has(key)).length;
 if (operationCount !== 1) throw new Error('Choose exactly one of --write, --check, or --check-remote');
-for (const key of ['--rustkore-repo', '--dev-repo']) if (!args.has(key)) throw new Error(`Missing required argument ${key}`);
+for (const key of ['--rustkore-repo', '--dev-repo', '--openkore-repo'])
+	if (!args.has(key)) throw new Error(`Missing required argument ${key}`);
 
 const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
-const repoPaths = { rustkore: resolve(args.get('--rustkore-repo')), rustkore_dev: resolve(args.get('--dev-repo')) };
+const repoPaths = {
+	rustkore: resolve(args.get('--rustkore-repo')),
+	rustkore_dev: resolve(args.get('--dev-repo')),
+	openkore: resolve(args.get('--openkore-repo')),
+};
 const sourceRevisions = {};
 
 function git(repo, ...gitArgs) {
@@ -30,7 +36,7 @@ function git(repo, ...gitArgs) {
 }
 
 function gitBytes(repo, ...gitArgs) {
-	return execFileSync('git', ['-C', repo, ...gitArgs], { stdio: ['ignore', 'pipe', 'pipe'] });
+	return execFileSync('git', ['-C', repo, ...gitArgs], { stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 1_050_000 });
 }
 
 for (const [name, repo] of Object.entries(repoPaths)) {
@@ -43,15 +49,16 @@ for (const [name, repo] of Object.entries(repoPaths)) {
 	const sha = expected.revision;
 	if (!/^[a-f0-9]{40}$/.test(sha)) throw new Error(`Invalid pinned revision for ${name}`);
 	if (args.has('--check-remote')) {
-		const remoteMain = git(repo, 'rev-parse', 'refs/remotes/origin/main');
-		if (remoteMain !== sha) {
-			process.stderr.write(`${name}: stale snapshot ${sha}; current origin/main is ${remoteMain}\n`);
+		const branch = name === 'openkore' ? 'master' : 'main';
+		const remoteRevision = git(repo, 'rev-parse', `refs/remotes/origin/${branch}`);
+		if (remoteRevision !== sha) {
+			process.stderr.write(`${name}: stale snapshot ${sha}; current origin/${branch} is ${remoteRevision}\n`);
 			process.exitCode = 1;
-		} else process.stdout.write(`${name}: current at ${sha}\n`);
+		} else process.stdout.write(`${name}: current at origin/${branch} ${sha}\n`);
 		continue;
 	}
 	git(repo, 'cat-file', '-e', `${sha}^{commit}`);
-	if (args.has('--write')) git(repo, 'merge-base', '--is-ancestor', sha, 'refs/remotes/origin/main');
+	if (args.has('--write')) git(repo, 'merge-base', '--is-ancestor', sha, `refs/remotes/origin/${name === 'openkore' ? 'master' : 'main'}`);
 	sourceRevisions[name] = { sha, committedAt: git(repo, 'show', '-s', '--format=%cI', sha) };
 }
 
@@ -248,74 +255,150 @@ const serialized = `${JSON.stringify(artifact, null, 2)}\n`;
 const catalogFiles = [];
 for (const selection of manifest.repositoryCatalog ?? []) {
 	const revision = sourceRevisions[selection.repository].sha;
-	for (const sourcePath of selection.paths) {
+	const sourceExtensions = new Set(selection.codeExtensions ?? []);
+	const dataExtensions = new Set(selection.dataExtensions ?? []);
+	const trackedEntries =
+		selection.allCode || selection.dataRoots?.length
+			? git(repoPaths[selection.repository], 'ls-tree', '-rz', '--full-tree', revision)
+					.split('\0')
+					.filter(Boolean)
+					.map((entry) => {
+						const tab = entry.indexOf('\t');
+						const [mode, , objectId] = entry.slice(0, tab).split(' ');
+						return { mode, objectId, path: entry.slice(tab + 1) };
+					})
+			: [];
+	const entryByPath = new Map(trackedEntries.map((entry) => [entry.path, entry]));
+	const trackedPaths = trackedEntries.map((entry) => entry.path);
+	const generatedPaths = trackedPaths.filter((sourcePath) => {
+		if (
+			/^(?:\.github\/|\.gitignore$|LICENSE(?:\.|$)|.*(?:\.env|secret|token|credential|wrangler|package-lock|Cargo\.lock|Gemfile\.lock|pnpm-lock|yarn\.lock)|node_modules\/|vendor\/|third_party\/|src\/deps\/|src\/scons-local|src\/auto\/XSTools\/(?:thirdlib|OSL)\/)/i.test(
+				sourcePath,
+			)
+		)
+			return false;
+		if (/(?:^|\/)(?:test|tests|fixtures?|e2e)\//i.test(sourcePath)) return false;
+		const lower = sourcePath.toLowerCase();
+		const code = selection.allCode && sourceExtensions.has(lower.slice(lower.lastIndexOf('.')));
+		const data =
+			selection.dataRoots?.some((prefix) => sourcePath.startsWith(prefix)) && dataExtensions.has(lower.slice(lower.lastIndexOf('.')));
+		return code || data;
+	});
+	const selectedPaths = [...new Set([...(selection.paths ?? []), ...generatedPaths])].sort();
+	for (const sourcePath of selectedPaths) {
 		if (
 			/^(?:docs\/architecture\/|docs\/platform-simplification|docs\/(?:security|privacy|operational|.*runbook)|AGENTS\.md|.*(?:\.env|secret|token|wrangler|package-lock|migrations\/|tests?\/))/i.test(
 				sourcePath,
 			)
 		)
 			throw new Error(`Repository catalog path is excluded by policy: ${sourcePath}`);
-		const contentBytes = gitBytes(repoPaths[selection.repository], 'show', `${revision}:${sourcePath}`);
-		const content = contentBytes.toString('utf8');
-		if (!Buffer.from(content, 'utf8').equals(contentBytes)) throw new Error(`Repository catalog file is not valid UTF-8: ${sourcePath}`);
-		if (contentBytes.byteLength > 256_000) throw new Error(`Repository catalog file exceeds the build limit: ${sourcePath}`);
-		const sourceFile = ts.createSourceFile(sourcePath, content, ts.ScriptTarget.Latest, true);
-		const symbols = [];
-		if (sourcePath.toLowerCase().endsWith('.md')) {
-			const headings = [...content.matchAll(/^(#{1,6})\s+(.+?)\s*$/gm)];
-			for (let index = 0; index < headings.length; index++) {
-				const heading = headings[index];
-				const start = heading.index;
-				const level = heading[1].length;
-				let end = content.length;
-				for (let next = index + 1; next < headings.length; next++) {
-					if (headings[next][1].length <= level) {
-						end = headings[next].index;
-						break;
-					}
-				}
-				if (end - start <= 12_000) symbols.push({ name: heading[2].trim(), kind: 'markdown_section', start, end });
-			}
-		}
-		for (const statement of sourceFile.statements) {
-			const modifiers = ts.canHaveModifiers(statement) ? (ts.getModifiers(statement) ?? []) : [];
-			if (!modifiers.some((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword)) continue;
-			if (ts.isFunctionDeclaration(statement) && statement.name) {
-				symbols.push({ name: statement.name.text, kind: 'function', start: statement.getStart(sourceFile), end: statement.end });
-			} else if (ts.isClassDeclaration(statement) && statement.name) {
-				symbols.push({ name: statement.name.text, kind: 'class', start: statement.getStart(sourceFile), end: statement.end });
-			} else if (ts.isInterfaceDeclaration(statement) || ts.isTypeAliasDeclaration(statement) || ts.isEnumDeclaration(statement)) {
-				symbols.push({ name: statement.name.text, kind: 'type', start: statement.getStart(sourceFile), end: statement.end });
-			} else if (ts.isVariableStatement(statement)) {
-				for (const declaration of statement.declarationList.declarations) {
-					if (
-						ts.isIdentifier(declaration.name) &&
-						(ts.isArrowFunction(declaration.initializer) || ts.isFunctionExpression(declaration.initializer))
-					)
-						symbols.push({ name: declaration.name.text, kind: 'function', start: statement.getStart(sourceFile), end: statement.end });
-				}
-			}
-		}
-		const selected = [
-			...new Map(symbols.filter((symbol) => symbol.end - symbol.start <= 12_000).map((symbol) => [symbol.name, symbol])).values(),
-		].sort((a, b) => a.name.localeCompare(b.name));
+		const sourceEntry = entryByPath.get(sourcePath);
+		const objectId = sourceEntry?.objectId;
+		if (!sourceEntry || !objectId) throw new Error(`Pinned public source path is missing: ${sourcePath}`);
+		const sizeBytes = Number(git(repoPaths[selection.repository], 'cat-file', '-s', objectId));
+		if (!Number.isSafeInteger(sizeBytes) || sizeBytes < 0) throw new Error(`Invalid public source size for ${sourcePath}`);
+		const lowerPath = sourcePath.toLowerCase();
+		const extension = lowerPath.slice(lowerPath.lastIndexOf('.'));
+		const textFile = selection.paths?.includes(sourcePath) || sourceExtensions.has(extension) || dataExtensions.has(extension);
+		const readableCandidate = ['100644', '100755'].includes(sourceEntry.mode) && textFile && sizeBytes <= 1_048_576;
+		const contentBytes = readableCandidate ? gitBytes(repoPaths[selection.repository], 'cat-file', 'blob', objectId) : null;
+		const contentHash = contentBytes ? createHash('sha256').update(contentBytes).digest('hex') : null;
+		const validUtf8 = contentBytes && !contentBytes.includes(0) && Buffer.from(contentBytes.toString('utf8'), 'utf8').equals(contentBytes);
+		const readable = Boolean(contentBytes && validUtf8);
+		const content = readable ? contentBytes.toString('utf8') : '';
+		const indexDataKeys = selection.indexDataKeysInRoots?.some((prefix) => sourcePath.startsWith(prefix)) ?? false;
+		const skipDataRows = dataExtensions.has(extension) && !indexDataKeys;
+		const indexed = readable
+			? indexRepositorySource(skipDataRows ? content.slice(0, 12_000) : content, sourcePath)
+			: { language: 'binary', symbols: [], references: [] };
+		const state =
+			selection.repository === 'openkore'
+				? sourcePath.startsWith('plugins/needs-review/')
+					? 'upstream_unreviewed'
+					: 'upstream_implemented'
+				: (manifest.sources.find((source) => source.repository === selection.repository && source.path === sourcePath)?.state ??
+					(selection.repository === 'rustkore_dev' && indexed.language !== 'binary' ? 'implemented' : 'unknown'));
 		catalogFiles.push({
 			repository: selection.repository,
 			path: sourcePath,
 			revision,
-			state:
-				manifest.sources.find((source) => source.repository === selection.repository && source.path === sourcePath)?.state ??
-				(sourcePath.endsWith('.md') ? 'defined' : 'implemented'),
-			type: sourcePath.endsWith('.md') ? (sourcePath.includes('roadmap') ? 'roadmap' : 'documentation') : 'code',
-			sizeBytes: contentBytes.byteLength,
-			sha256: createHash('sha256').update(contentBytes).digest('hex'),
+			state,
+			type: extension === '.md' ? 'documentation' : dataExtensions.has(extension) ? 'configuration' : 'code',
+			language: indexed.language,
+			readable,
+			sizeBytes,
+			sha256: contentHash,
 			url: urlFor(selection.repository, revision, sourcePath),
-			symbols: selected,
+			searchTerms: [
+				...new Set(
+					`${sourcePath} ${indexed.language}`
+						.toLowerCase()
+						.normalize('NFKD')
+						.replace(/[\u0300-\u036f]/g, '')
+						.split(/[^\p{L}\p{N}]+/u)
+						.filter((term) => term.length > 1),
+				),
+			],
+			symbols: indexed.symbols.map((symbol) => ({
+				...symbol,
+				searchTerms: [
+					...new Set(
+						`${symbol.name} ${symbol.kind}`
+							.toLowerCase()
+							.normalize('NFKD')
+							.replace(/[\u0300-\u036f]/g, '')
+							.split(/[^\p{L}\p{N}]+/u)
+							.filter((term) => term.length > 1),
+					),
+				],
+			})),
+			references: indexed.references,
+			referenceTerms: [
+				...new Set(
+					indexed.references
+						.join(' ')
+						.toLowerCase()
+						.normalize('NFKD')
+						.replace(/[\u0300-\u036f]/g, '')
+						.split(/[^\p{L}\p{N}]+/u)
+						.filter((term) => term.length > 1),
+				),
+			],
 		});
 	}
 }
 catalogFiles.sort((a, b) => a.repository.localeCompare(b.repository) || a.path.localeCompare(b.path));
-const catalogSerialized = `${JSON.stringify({ schemaVersion: 1, generatedFrom: sourceRevisions, files: catalogFiles }, null, 2)}\n`;
+const indexStride = 65_536;
+const symbolExact = Object.create(null);
+const symbolPrefix = Object.create(null);
+const fileExact = Object.create(null);
+const filePrefix = Object.create(null);
+const referenceExact = Object.create(null);
+const referencePrefix = Object.create(null);
+function addIndexTerms(exactIndex, prefixIndex, terms, id) {
+	for (const term of new Set(terms)) {
+		if (term.length < 2) continue;
+		(exactIndex[term] ??= []).push(id);
+		for (let length = 3; length < term.length; length++) (prefixIndex[term.slice(0, length)] ??= []).push(id);
+	}
+}
+for (let fileIndex = 0; fileIndex < catalogFiles.length; fileIndex++) {
+	const file = catalogFiles[fileIndex];
+	addIndexTerms(fileExact, filePrefix, file.searchTerms, fileIndex);
+	addIndexTerms(referenceExact, referencePrefix, file.referenceTerms, fileIndex);
+	if (file.symbols.length >= indexStride) throw new Error(`Too many indexed symbols in ${file.path}`);
+	for (let symbolIndex = 0; symbolIndex < file.symbols.length; symbolIndex++) {
+		const symbolId = fileIndex * indexStride + symbolIndex;
+		addIndexTerms(symbolExact, symbolPrefix, file.symbols[symbolIndex].searchTerms, symbolId);
+	}
+}
+const catalogSerialized = `${JSON.stringify({
+	schemaVersion: 3,
+	generatedFrom: sourceRevisions,
+	indexStride,
+	lookup: { symbolExact, symbolPrefix, fileExact, filePrefix, referenceExact, referencePrefix },
+	files: catalogFiles,
+})}\n`;
 if (args.has('--write')) await writeFile(outputPath, serialized);
 else {
 	const current = await readFile(outputPath, 'utf8').catch(() => '');
@@ -327,5 +410,5 @@ else {
 }
 if (args.has('--write')) await writeFile(catalogOutputPath, catalogSerialized);
 process.stdout.write(
-	`${args.has('--check') ? 'checked' : 'wrote'} ${entries.length} knowledge entries and ${catalogFiles.length} public source files; ${(Buffer.byteLength(serialized) / 1024).toFixed(1)} KiB index, ${(Buffer.byteLength(catalogSerialized) / 1024).toFixed(1)} KiB source catalog\n`,
+	`${args.has('--check') ? 'checked' : 'wrote'} ${entries.length} knowledge entries and ${catalogFiles.length} public source paths (${catalogFiles.filter((file) => file.readable).length} readable); ${(Buffer.byteLength(serialized) / 1024).toFixed(1)} KiB index, ${(Buffer.byteLength(catalogSerialized) / 1024).toFixed(1)} KiB source catalog\n`,
 );

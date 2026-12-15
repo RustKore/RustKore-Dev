@@ -7,7 +7,7 @@ import { WebSocketManager } from '@discordjs/ws';
 import { eligibleMessage, eligibleLifecycleEvent, isCompleteRestMessage, isUnknownDiscordMessage, gatewayIntents, topicKey, deliverOne, rotateTopicEntries, pendingLifecycleTopicEntries, queueLifecycleReconciliation, topicRefreshDelayMs, shutdownForRetentionExpiry, waitForQueueCapacity } from './relay.js';
 import { GatewayState } from './state.js';
 import { WorkerClient } from './worker-client.js';
-import { BotConversationHandler, BotGatewayWorkerClient } from './bot-conversation.js';
+import { BotConversationFailure, BotConversationHandler, BotGatewayWorkerClient } from './bot-conversation.js';
 
 const snowflake = /^\d{17,20}$/;
 const MAX_RECONCILE_REQUESTS = 50;
@@ -51,6 +51,13 @@ const metrics = {
 	resumeCount: 0,
 	resumeFailures: 0,
 	connectionState: enabled ? 'starting' : 'disabled',
+	botConversationSuccesses: 0,
+	botConversationFailures: 0,
+	botConversationReactionFailures: 0,
+	botConversationFailureStreak: 0,
+	lastBotConversationFailureAt: null,
+	botConversationLatencyMs: null,
+	botConversationHttpStatus: null,
 };
 let gateway = null;
 let topicMap = new Map();
@@ -70,7 +77,7 @@ const server = createServer((request, response) => {
 	const memory = process.memoryUsage();
 	metrics.rssBytes = memory.rss; metrics.heapUsedBytes = memory.heapUsed;
 	const stats = state.stats();
-	const degraded = (m4Enabled && (stats.expired > 0 || metrics.reconcileIncomplete || metrics.workerFailureStreak > 0)) || (enabled && metrics.connectionState !== 'ready' && metrics.connectionState !== 'resumed');
+	const degraded = (m4Enabled && (stats.expired > 0 || metrics.reconcileIncomplete || metrics.workerFailureStreak > 0)) || (botConversationEnabled && metrics.botConversationFailureStreak > 0) || (enabled && metrics.connectionState !== 'ready' && metrics.connectionState !== 'resumed');
 	const body = {
 		service: 'rustkore-discord-gateway',
 		enabled,
@@ -89,6 +96,13 @@ const server = createServer((request, response) => {
 		workerAccepted: metrics.workerAccepted,
 		workerFailures: metrics.workerFailures,
 		workerFailureStreak: metrics.workerFailureStreak,
+		botConversationSuccesses: metrics.botConversationSuccesses,
+		botConversationFailures: metrics.botConversationFailures,
+		botConversationReactionFailures: metrics.botConversationReactionFailures,
+		botConversationFailureStreak: metrics.botConversationFailureStreak,
+		lastBotConversationFailureAt: metrics.lastBotConversationFailureAt,
+		lastBotConversationLatencyMs: metrics.botConversationLatencyMs,
+		lastBotConversationHttpStatus: metrics.botConversationHttpStatus,
 		cpuPercent: metrics.cpuPercent,
 		cpuWindowMs: metrics.cpuWindowMs,
 		rssBytes: metrics.rssBytes,
@@ -110,7 +124,7 @@ setInterval(() => {
 	metrics.cpuWindowMs = elapsed;
 	metrics.rssBytes = memory.rss; metrics.heapUsedBytes = memory.heapUsed;
 	const stats = state.stats();
-	log('info', 'service_metrics', { gateway: metrics.connectionState, pending: stats.pending, pendingBytes: stats.pendingBytes, expired: stats.expired, workerAccepted: metrics.workerAccepted, workerFailures: metrics.workerFailures, workerFailureStreak: metrics.workerFailureStreak, workerLatencyMs: metrics.workerLatencyMs, eventToWorkerMs: metrics.eventToWorkerMs, cpuPercent: metrics.cpuPercent, rssBytes: metrics.rssBytes, heapUsedBytes: metrics.heapUsedBytes });
+	log('info', 'service_metrics', { gateway: metrics.connectionState, pending: stats.pending, pendingBytes: stats.pendingBytes, expired: stats.expired, workerAccepted: metrics.workerAccepted, workerFailures: metrics.workerFailures, workerFailureStreak: metrics.workerFailureStreak, botConversationSuccesses: metrics.botConversationSuccesses, botConversationFailures: metrics.botConversationFailures, botConversationReactionFailures: metrics.botConversationReactionFailures, botConversationFailureStreak: metrics.botConversationFailureStreak, botConversationLatencyMs: metrics.botConversationLatencyMs, botConversationHttpStatus: metrics.botConversationHttpStatus, workerLatencyMs: metrics.workerLatencyMs, eventToWorkerMs: metrics.eventToWorkerMs, cpuPercent: metrics.cpuPercent, rssBytes: metrics.rssBytes, heapUsedBytes: metrics.heapUsedBytes });
 }, 60_000).unref();
 
 function normalizeTopics(value) {
@@ -287,6 +301,16 @@ async function start() {
 			sendMessage: (channelId, body) => rest.post(`/channels/${channelId}/messages`, { body }),
 			addReaction: (channelId, messageId, emoji) => rest.put(`/channels/${channelId}/messages/${messageId}/reactions/${encodeURIComponent(emoji)}/@me`),
 			removeReaction: (channelId, messageId, emoji) => rest.delete(`/channels/${channelId}/messages/${messageId}/reactions/${encodeURIComponent(emoji)}/@me`),
+			onDiagnostic: (diagnostic) => {
+				if (diagnostic.type === 'reaction_failed') {
+					metrics.botConversationReactionFailures++;
+					log('warn', 'bot_conversation_reaction_failed', { stage: 'discord_reaction', code: diagnostic.code, httpStatus: diagnostic.httpStatus });
+				} else if (diagnostic.type === 'failure_notice_sent') {
+					log('info', 'bot_conversation_failure_notice_sent');
+				} else if (diagnostic.type === 'failure_notice_failed') {
+					log('warn', 'bot_conversation_failure_notice_failed', { stage: 'discord_publish', code: diagnostic.code, httpStatus: diagnostic.httpStatus });
+				}
+			},
 		});
 	}
 	let startingWithResume = false;
@@ -387,9 +411,29 @@ async function start() {
 				}
 				try {
 					const outcome = await botHandler.handle(data, referencedMessage);
-					if (outcome.status === 'answered') log('info', 'bot_conversation_answered', { reaction: outcome.reaction ?? 'none' });
-				} catch {
-					log('warn', 'bot_conversation_failed');
+					if (outcome.status === 'answered') {
+						metrics.botConversationSuccesses++;
+						metrics.botConversationFailureStreak = 0;
+						metrics.botConversationLatencyMs = outcome.diagnostics?.latencyMs ?? metrics.botConversationLatencyMs;
+						metrics.botConversationHttpStatus = outcome.diagnostics?.httpStatus ?? metrics.botConversationHttpStatus;
+						log('info', 'bot_conversation_answered', { reaction: outcome.reaction ?? 'none', httpStatus: outcome.diagnostics?.httpStatus ?? null, latencyMs: outcome.diagnostics?.latencyMs ?? null });
+					} else if (['unavailable', 'rejected'].includes(outcome.status)) {
+						metrics.botConversationFailures++;
+						metrics.botConversationFailureStreak++;
+						metrics.lastBotConversationFailureAt = Date.now();
+						log('warn', 'bot_conversation_failed', { stage: 'worker_response', code: outcome.status === 'rejected' ? 'inference_validation_rejected' : 'unknown', httpStatus: outcome.diagnostics?.httpStatus ?? null, latencyMs: outcome.diagnostics?.latencyMs ?? null });
+					}
+				} catch (error) {
+					metrics.botConversationFailures++;
+					metrics.botConversationFailureStreak++;
+					metrics.lastBotConversationFailureAt = Date.now();
+					if (error instanceof BotConversationFailure) {
+						metrics.botConversationLatencyMs = error.latencyMs ?? metrics.botConversationLatencyMs;
+						metrics.botConversationHttpStatus = error.httpStatus ?? metrics.botConversationHttpStatus;
+						log('warn', 'bot_conversation_failed', { stage: error.stage, code: error.code, httpStatus: error.httpStatus, latencyMs: error.latencyMs, inferenceReason: error.inferenceReason, admitted: error.admitted });
+					} else {
+						log('warn', 'bot_conversation_failed', { stage: 'gateway_handler', code: 'unknown', httpStatus: null, latencyMs: null, inferenceReason: null, admitted: false });
+					}
 				}
 			}
 			const envelope = eligibleMessage(data, topicMap, ELIGIBLE_MESSAGE_TYPES);
@@ -515,8 +559,8 @@ async function shutdown() {
 process.on('SIGTERM', () => { void shutdown(); });
 process.on('SIGINT', () => { void shutdown(); });
 
-start().catch(async (error) => {
-	log('error', 'startup_failed', { code: error.message });
+start().catch(async () => {
+	log('error', 'startup_failed', { code: 'startup' });
 	try { await shutdown(); } catch { log('error', 'startup_cleanup_failed'); }
 	process.exitCode = 1;
 });

@@ -7,6 +7,127 @@ const MAX_CONTEXT_MESSAGES = 8;
 const MAX_CONTEXT_MESSAGE_CHARS = 2_000;
 const MAX_CONTEXT_MESSAGE_BYTES = 4_000;
 const MAX_CONTEXT_TOTAL_BYTES = 12_000;
+const MAX_RESPONSE_CHARS = 8_000;
+const MAX_DISCORD_MESSAGE_CHARS = 1_900;
+const WORKER_CODES = new Set([
+	'inference_validation_rejected',
+	'grounded_generation_failed',
+	'provider_request_failed',
+	'conversation_processing_failed',
+	'inference_not_reserved',
+	'worker_http_error',
+	'worker_invalid_response',
+	'worker_timeout',
+	'network_error',
+	'unknown',
+	'discord_missing_permissions',
+	'discord_missing_access',
+	'discord_api_error',
+	'gateway_auth_unavailable',
+	'hmac_rejected',
+	'method_not_allowed',
+	'unsupported_content_type',
+	'request_too_large',
+	'invalid_gateway_message',
+	'request_not_admitted',
+]);
+const INFERENCE_REASONS = new Set([
+	'invalid_model_plan',
+	'invalid_tool_plan',
+	'invalid_final_answer',
+	'citation_not_in_prompt',
+	'answer_without_verified_reference',
+	'context_isolation_failed',
+	'context_reference_missing',
+	'invalid_output_budget',
+	'attempt_limit',
+	'execution_deadline',
+	'context_limit',
+	'read_only_tool_failed',
+	'inference_not_reserved',
+	'daily_limit',
+	'temporary_limit',
+	'provider_rejected',
+	'provider_uncertain',
+	'provider_output_truncated',
+	'usage_unavailable',
+	'usage_outside_contract',
+	'reservation_failed',
+	'model_mismatch',
+	'invalid_provider_response',
+	'invalid_model_answer',
+	'provider_error',
+	'429',
+	'3036',
+	'3040',
+	'3006',
+	'3007',
+	'3008',
+	'5035',
+	'5007',
+	'active_user',
+	'uncertain_cooldown',
+	'attempt_limit',
+	'budget_exhausted',
+	'actor_limited',
+	'global_limited',
+	'storage_error',
+	'provider_limited',
+	'request_not_active',
+	'duplicate',
+	'not_reserved',
+]);
+const FAILURE_STAGES = new Set([
+	'worker_transport',
+	'worker_http',
+	'worker_response',
+	'worker_processing',
+	'worker_admission',
+	'inference_validation',
+	'inference_reservation',
+	'grounded_generation',
+	'inference',
+	'response_validation',
+	'discord_publish',
+	'discord_reaction',
+	'request_validation',
+	'authentication',
+	'admission',
+]);
+function safeWorkerCode(value) {
+	if (typeof value === 'string' && WORKER_CODES.has(value)) return value;
+	if (typeof value === 'string' && /^discord_http_[45]\d{2}$/.test(value)) return value;
+	return 'unknown';
+}
+function safeInferenceReason(value) {
+	return typeof value === 'string' && INFERENCE_REASONS.has(value) ? value : null;
+}
+function safeDiscordFailure(error) {
+	const status = Number(error?.status);
+	const httpStatus = Number.isInteger(status) && status >= 400 && status <= 599 ? status : null;
+	const code =
+		error?.code === 50013
+			? 'discord_missing_permissions'
+			: error?.code === 50001
+				? 'discord_missing_access'
+				: httpStatus
+					? `discord_http_${httpStatus}`
+					: 'discord_api_error';
+	return { code, httpStatus };
+}
+
+export class BotConversationFailure extends Error {
+	constructor({ stage, code = 'unknown', httpStatus = null, latencyMs = null, admitted = false, inferenceReason = null }) {
+		super('Bot conversation operation failed');
+		this.name = 'BotConversationFailure';
+		this.stage = FAILURE_STAGES.has(stage) ? stage : 'worker_processing';
+		this.code = safeWorkerCode(code);
+		this.httpStatus = Number.isInteger(httpStatus) && httpStatus >= 100 && httpStatus <= 599 ? httpStatus : null;
+		this.latencyMs = Number.isFinite(latencyMs) && latencyMs >= 0 ? Math.round(latencyMs) : null;
+		this.admitted = admitted === true;
+		this.inferenceReason = safeInferenceReason(inferenceReason);
+	}
+}
 const SIMPLE_SOCIAL =
 	/^(?:[\s.,!?¡¿~*_`-]*)(?:oi|olá|ola|bom dia|boa tarde|boa noite|hello|hi|hey|thanks|thank you|obrigad[oa]|valeu)(?:[\s.,!?¡¿~*_`-]*)$/i;
 const EXPLICIT_IDEA =
@@ -45,25 +166,57 @@ export class BotGatewayWorkerClient {
 	async answer(event) {
 		const path = '/api/internal/discord/bot/messages';
 		const signed = signBotRequest(path, event, this.secret);
-		const response = await this.fetcher(new URL(path, this.baseUrl), {
-			method: 'POST',
-			redirect: 'manual',
-			headers: signed.headers,
-			body: signed.bodyText,
-			signal: AbortSignal.timeout(this.timeoutMs),
-		});
-		if (response.status >= 300 && response.status < 400) throw new Error('Bot Worker redirects are not followed');
+		const startedAt = Date.now();
+		let response;
+		try {
+			response = await this.fetcher(new URL(path, this.baseUrl), {
+				method: 'POST',
+				redirect: 'manual',
+				headers: signed.headers,
+				body: signed.bodyText,
+				signal: AbortSignal.timeout(this.timeoutMs),
+			});
+		} catch (error) {
+			throw new BotConversationFailure({
+				stage: 'worker_transport',
+				code: error?.name === 'TimeoutError' || error?.name === 'AbortError' ? 'worker_timeout' : 'network_error',
+				latencyMs: Date.now() - startedAt,
+			});
+		}
+		const latencyMs = Date.now() - startedAt;
+		if (response.status >= 300 && response.status < 400)
+			throw new BotConversationFailure({ stage: 'worker_http', code: 'worker_http_error', httpStatus: response.status, latencyMs });
 		const result = await response.json().catch(() => null);
-		if (!response.ok || !result || !['answer', 'duplicate', 'ignored', 'unavailable', 'rejected'].includes(result.status))
-			throw new Error(`Bot Worker failed with HTTP ${response.status}`);
+		if (!result || !['answer', 'duplicate', 'ignored', 'unavailable', 'rejected'].includes(result.status))
+			throw new BotConversationFailure({
+				stage: 'worker_response',
+				code: 'worker_invalid_response',
+				httpStatus: response.status,
+				latencyMs,
+			});
+		if (!response.ok || result.status === 'unavailable' || result.status === 'rejected')
+			throw new BotConversationFailure({
+				stage: FAILURE_STAGES.has(result.stage) ? result.stage : result.admitted === true ? 'worker_processing' : 'worker_admission',
+				code: result.code ?? 'worker_http_error',
+				httpStatus: response.status,
+				latencyMs,
+				admitted: result.admitted === true,
+				inferenceReason: result.reason,
+			});
 		if (
 			result.status === 'answer' &&
 			(typeof result.content !== 'string' ||
-				result.content.length > 1_900 ||
+				result.content.length > MAX_RESPONSE_CHARS ||
 				(result.reaction !== null && !ALLOWED_REACTIONS.has(result.reaction)))
 		)
-			throw new Error('Bot Worker returned an invalid reply');
-		return result;
+			throw new BotConversationFailure({
+				stage: 'response_validation',
+				code: 'worker_invalid_response',
+				httpStatus: response.status,
+				latencyMs,
+				admitted: true,
+			});
+		return { ...result, diagnostics: { httpStatus: response.status, latencyMs } };
 	}
 }
 
@@ -90,6 +243,39 @@ function eligible(data, { guildId, channelIds, botId }) {
 	return true;
 }
 
+function splitDiscordContent(content) {
+	const chunks = [];
+	let remaining = content;
+	while (remaining.length > MAX_DISCORD_MESSAGE_CHARS) {
+		const limit = MAX_DISCORD_MESSAGE_CHARS;
+		const minimum = Math.floor(limit * 0.55);
+		const paragraph = remaining.lastIndexOf('\n\n', limit);
+		const line = remaining.lastIndexOf('\n', limit);
+		const sentenceEnd = Math.max(
+			remaining.lastIndexOf('. ', limit) + 1,
+			remaining.lastIndexOf('! ', limit) + 1,
+			remaining.lastIndexOf('? ', limit) + 1,
+			remaining.lastIndexOf('。', limit) + 1,
+			remaining.lastIndexOf('！', limit) + 1,
+			remaining.lastIndexOf('？', limit) + 1,
+		);
+		const space = remaining.lastIndexOf(' ', limit);
+		let boundary = [paragraph, line, sentenceEnd, space].find((position) => position >= minimum) ?? limit;
+		const linkStart = remaining.lastIndexOf('[', boundary);
+		const linkEnd = linkStart >= 0 ? remaining.indexOf(')', linkStart) : -1;
+		if (linkStart > 0 && linkEnd >= boundary) boundary = linkStart;
+		if (boundary < minimum) boundary = limit;
+		const chunk = remaining.slice(0, boundary).trimEnd();
+		if (!chunk) {
+			boundary = limit;
+			chunks.push(remaining.slice(0, boundary));
+		} else chunks.push(chunk);
+		remaining = remaining.slice(boundary).trimStart();
+	}
+	if (remaining) chunks.push(remaining);
+	return chunks;
+}
+
 function mentionsBot(content, botId) {
 	return content.includes(`<@${botId}>`) || content.includes(`<@!${botId}>`);
 }
@@ -103,6 +289,7 @@ export class BotConversationHandler {
 		sendMessage,
 		addReaction,
 		removeReaction = async () => {},
+		onDiagnostic = () => {},
 		now = Date.now,
 		maxSessions = 100,
 		ttlMs = 15 * 60_000,
@@ -116,6 +303,7 @@ export class BotConversationHandler {
 		this.sendMessage = sendMessage;
 		this.addReaction = addReaction;
 		this.removeReaction = removeReaction;
+		this.onDiagnostic = onDiagnostic;
 		this.now = now;
 		this.maxSessions = maxSessions;
 		this.ttlMs = ttlMs;
@@ -196,32 +384,79 @@ export class BotConversationHandler {
 		let result;
 		try {
 			result = await this.answer(request);
+		} catch (error) {
+			if (error instanceof BotConversationFailure) this.onDiagnostic({ type: 'failure', ...error });
+			if (error?.admitted === true) {
+				try {
+					await this.sendMessage(data.channel_id, {
+						content: (request.locale ?? '').toLowerCase().startsWith('pt')
+							? 'Não consegui concluir a resposta técnica desta vez. A solicitação foi registrada; tente novamente mais tarde.'
+							: 'I could not complete the technical answer this time. The request was recorded; please try again later.',
+						message_reference: { message_id: data.id, channel_id: data.channel_id, guild_id: data.guild_id, fail_if_not_exists: true },
+						allowed_mentions: { parse: [] },
+					});
+					this.onDiagnostic({ type: 'failure_notice_sent' });
+				} catch (publishError) {
+					this.onDiagnostic({ type: 'failure_notice_failed', stage: 'discord_publish', ...safeDiscordFailure(publishError) });
+				}
+			}
+			throw error;
 		} finally {
 			if (temporaryReaction) await this.#safeRemoveReaction(data.channel_id, data.id, temporaryReaction);
 		}
-		if (result.status !== 'answer') return { status: result.status };
+		if (result.status !== 'answer') return { status: result.status, diagnostics: result.diagnostics };
 		const finalReaction = result.reaction ?? (EXPLICIT_IDEA.test(content) ? '💡' : null);
 		if (finalReaction) await this.#safeReact(data.channel_id, data.id, finalReaction);
-		let sent = null;
-		if (result.content)
-			sent = await this.sendMessage(data.channel_id, {
-				content: result.content,
-				message_reference: { message_id: data.id, channel_id: data.channel_id, guild_id: data.guild_id, fail_if_not_exists: true },
-				allowed_mentions: { parse: [] },
-			});
-		if (sent && SNOWFLAKE.test(sent.id ?? '')) {
+		let sentMessages = [];
+		if (result.content) {
+			let previousMessageId = data.id;
+			for (const chunk of splitDiscordContent(result.content)) {
+				let sent;
+				try {
+					sent = await this.sendMessage(data.channel_id, {
+						content: chunk,
+						message_reference: {
+							message_id: previousMessageId,
+							channel_id: data.channel_id,
+							guild_id: data.guild_id,
+							fail_if_not_exists: true,
+						},
+						allowed_mentions: { parse: [] },
+					});
+				} catch (error) {
+					const discord = safeDiscordFailure(error);
+					const failure = new BotConversationFailure({ stage: 'discord_publish', ...discord, admitted: true });
+					this.onDiagnostic({ type: 'failure', ...failure });
+					await this.#safeReact(data.channel_id, data.id, '⚠️');
+					throw failure;
+				}
+				if (!sent || !SNOWFLAKE.test(sent.id ?? '')) {
+					const failure = new BotConversationFailure({ stage: 'discord_publish', code: 'discord_api_error', admitted: true });
+					this.onDiagnostic({ type: 'failure', ...failure });
+					throw failure;
+				}
+				sentMessages.push({ messageId: sent.id, speaker: 'assistant', content: chunk });
+				previousMessageId = sent.id;
+			}
+		}
+		if (sentMessages.length) {
 			const messages = this.#boundContext([
 				...boundedContext,
 				...(content ? [{ messageId: data.id, speaker: 'participant', content }] : []),
-				{ messageId: sent.id, speaker: 'assistant', content: result.content },
+				...sentMessages,
 			]);
 			const priorBotIds = [...(linkedSession?.botMessageIds ?? session?.botMessageIds ?? [])].slice(-63);
-			const botMessageIds = new Set([...priorBotIds, sent.id]);
+			const botMessageIds = new Set([...priorBotIds, ...sentMessages.map((item) => item.messageId)].slice(-64));
 			this.sessions.delete(key);
 			this.sessions.set(key, { messages, botMessageIds, updatedAt: this.now() });
 			while (this.sessions.size > this.maxSessions) this.sessions.delete(this.sessions.keys().next().value);
 		}
-		return { status: 'answered', messageId: sent?.id ?? null, reaction: finalReaction };
+		return {
+			status: 'answered',
+			messageId: sentMessages.at(-1)?.messageId ?? null,
+			reaction: finalReaction,
+			diagnostics: result.diagnostics,
+		};
 	}
 
 	#boundContext(messages, requiredMessageId = null) {
@@ -277,16 +512,16 @@ export class BotConversationHandler {
 		if (!ALLOWED_REACTIONS.has(emoji)) return;
 		try {
 			await this.addReaction(channelId, messageId, emoji);
-		} catch {
-			/* A reaction is optional; reply delivery remains independent. */
+		} catch (error) {
+			this.onDiagnostic({ type: 'reaction_failed', stage: 'discord_reaction', ...safeDiscordFailure(error) });
 		}
 	}
 
 	async #safeRemoveReaction(channelId, messageId, emoji) {
 		try {
 			await this.removeReaction(channelId, messageId, emoji);
-		} catch {
-			/* A temporary reaction must never affect the answer path. */
+		} catch (error) {
+			this.onDiagnostic({ type: 'reaction_failed', stage: 'discord_reaction', ...safeDiscordFailure(error) });
 		}
 	}
 }

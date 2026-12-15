@@ -8,7 +8,7 @@ export type PublicCitation = {
 	kind: PublicSourceKind;
 	label: string;
 	url: string;
-	state?: 'implemented' | 'defined' | 'planned' | 'discussion' | 'unknown';
+	state?: 'implemented' | 'defined' | 'planned' | 'discussion' | 'unknown' | 'upstream_implemented' | 'upstream_unreviewed';
 };
 
 /** Created by a future transport adapter after channel, thread and reference authorization. */
@@ -60,7 +60,15 @@ const MAX_TEXT_BYTES = 6_000;
 const MAX_REFERENCES = 12;
 const RAW_KEYS = new Set(['requestId', 'transport', 'serverId', 'channelId', 'actorId', 'actorKind', 'text', 'locale', 'addressed']);
 const PUBLIC_SOURCE_KINDS = new Set<PublicSourceKind>(['repository_file', 'public_api', 'roadmap', 'architecture', 'discord_correlation']);
-const KNOWLEDGE_STATES = new Set(['implemented', 'defined', 'planned', 'discussion', 'unknown']);
+const KNOWLEDGE_STATES = new Set([
+	'implemented',
+	'defined',
+	'planned',
+	'discussion',
+	'unknown',
+	'upstream_implemented',
+	'upstream_unreviewed',
+]);
 const PUBLIC_HOSTS = new Set([
 	'github.com',
 	'raw.githubusercontent.com',

@@ -99,6 +99,128 @@ function simulatedProvider(outputs: string[], seen?: WorkersAiTextInput[]) {
 }
 
 describe('experimental evidence-grounded generation', () => {
+	it('ships pinned discovery metadata for three repositories without embedding source text', () => {
+		expect(sourceCatalog.schemaVersion).toBe(3);
+		expect(sourceCatalog.lookup.symbolExact.iterate.length).toBeGreaterThan(0);
+		const stride = sourceCatalog.indexStride;
+		const iterateRepositories = new Set(
+			sourceCatalog.lookup.symbolExact.iterate.map((id) => sourceCatalog.files[Math.floor(id / stride)].repository),
+		);
+		expect(iterateRepositories).toEqual(new Set(['openkore']));
+		const heartbeatRepositories = new Set(
+			sourceCatalog.lookup.symbolExact.heartbeat.map((id) => sourceCatalog.files[Math.floor(id / stride)].repository),
+		);
+		expect(heartbeatRepositories).toContain('rustkore_dev');
+		const projectNameRepositories = new Set(
+			sourceCatalog.lookup.symbolExact.rustkore.map((id) => sourceCatalog.files[Math.floor(id / stride)].repository),
+		);
+		expect(projectNameRepositories).toContain('rustkore');
+		expect(sourceCatalog.generatedFrom.openkore.sha).toBe('d5594be8a106666ab7b507390011df57cb357638');
+		expect(
+			sourceCatalog.files.some(
+				(file) =>
+					file.repository === 'openkore' && file.path === 'src/AI/CoreLogic.pm' && file.symbols.some((symbol) => symbol.name === 'iterate'),
+			),
+		).toBe(true);
+		expect(
+			sourceCatalog.files.some(
+				(file) =>
+					file.repository === 'rustkore_dev' &&
+					file.path === 'src/index.ts' &&
+					file.symbols.some((symbol) => symbol.name.includes('heartbeat')),
+			),
+		).toBe(true);
+		expect(sourceCatalog.files.some((file) => file.repository === 'rustkore' && file.path === 'README.md')).toBe(true);
+		expect(sourceCatalog.files.every((file) => !Object.hasOwn(file, 'content') && !Object.hasOwn(file, 'text'))).toBe(true);
+		expect(sourceCatalog.files.every((file) => new Set(file.symbols.map((symbol) => symbol.name)).size === file.symbols.length)).toBe(true);
+	});
+
+	it('discovers and reads a schema-v3 catalog symbol before final synthesis within two model calls', async () => {
+		const req = await request('Como funciona o símbolo iterate do OpenKore?');
+		const ledger = new BotBudgetLedger(db, () => new Date('2500-12-13T00:00:00Z'));
+		await ledger.beginInteractionRequest(req.requestKey, req.actorKey, { dailyRequests: 5_000, dailyRequestsPerActor: 500 });
+		const catalog = structuredClone(sourceCatalog);
+		const file = catalog.files.find((item) => item.repository === 'openkore' && item.path === 'src/AI/CoreLogic.pm')!;
+		const symbol = file.symbols.find((item) => item.name === 'iterate')!;
+		const sourceText = 'sub iterate {\n\treturn processWipeOldActors();\n}\n';
+		const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(sourceText));
+		file.sizeBytes = new TextEncoder().encode(sourceText).byteLength;
+		file.sha256 = [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+		symbol.start = 0;
+		symbol.end = sourceText.length;
+		symbol.lineStart = 1;
+		symbol.lineEnd = 3;
+		const providerInputs: WorkersAiTextInput[] = [];
+		const mock = simulatedProvider(
+			[
+				JSON.stringify({
+					kind: 'tools',
+					calls: [{ name: 'search_project_knowledge', query: 'AI::CoreLogic iterate', repository: 'openkore' }],
+				}),
+				JSON.stringify({
+					kind: 'answer',
+					status: 'answer',
+					answer: 'O ciclo iterate chama etapas como processWipeOldActors.',
+					citations: [`source:openkore:src/AI/CoreLogic.pm:iterate:${file.revision}`],
+				}),
+			],
+			providerInputs,
+		);
+		const fetched: string[] = [];
+		const executeTool = createGroundedToolExecutor(
+			db,
+			'pt-BR',
+			async (input) => {
+				fetched.push(String(input));
+				return new Response(sourceText, { headers: { 'content-length': String(new TextEncoder().encode(sourceText).byteLength) } });
+			},
+			catalog,
+		);
+		const result = await runGroundedConversation(
+			{ request: req, initialSources: [], provider: mock.provider, ledger, model: '@cf/zai-org/glm-4.7-flash' },
+			executeTool,
+		);
+		expect(result).toMatchObject({ status: 'answer', modelCalls: 2, toolCalls: 1 });
+		expect(mock.calls()).toBe(2);
+		expect(fetched).toContain(`https://raw.githubusercontent.com/OpenKore/openkore/${file.revision}/src/AI/CoreLogic.pm`);
+		const finalSynthesisInput = providerInputs[1].messages.map((message) => message.content).join('\n');
+		expect(finalSynthesisInput).toContain('sub iterate {');
+		expect(finalSynthesisInput).toContain('processWipeOldActors');
+		expect(result.citations.map((item) => item.id)).toContain(`source:openkore:src/AI/CoreLogic.pm:iterate:${file.revision}`);
+	});
+
+	it('reads the requested occurrence when a file has repeated symbol names', async () => {
+		const catalog = structuredClone(sourceCatalog);
+		const file = catalog.files.find((item) => item.repository === 'openkore' && item.path === 'src/Utils.pm')!;
+		const symbols = file.symbols.filter((item) => item.name.startsWith('getClientDist@'));
+		expect(symbols).toHaveLength(2);
+		const sourceText = "sub getClientDist { return 'first'; }\nsub getClientDist { return 'second'; }\n";
+		const secondStart = sourceText.indexOf('sub getClientDist', sourceText.indexOf('sub getClientDist') + 1);
+		const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(sourceText));
+		file.sizeBytes = new TextEncoder().encode(sourceText).byteLength;
+		file.sha256 = [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+		for (const symbol of symbols) {
+			symbol.start = symbol.name === symbols[0].name ? 0 : secondStart;
+			symbol.end = sourceText.indexOf('\n', symbol.start);
+		}
+		const executor = createGroundedToolExecutor(
+			db,
+			'pt-BR',
+			async () => new Response(sourceText, { headers: { 'content-length': String(file.sizeBytes) } }),
+			catalog,
+		);
+		const result = await executor({
+			name: 'read_public_repository_source',
+			repository: 'openkore',
+			path: 'src/Utils.pm',
+			symbol: symbols[1].name,
+		});
+		expect(result).toHaveLength(1);
+		expect(result[0].id).toContain(symbols[1].name);
+		expect(result[0].text).toContain("sub getClientDist { return 'second'; }");
+		expect(result[0].text).not.toContain("sub getClientDist { return 'first'; }");
+	});
+
 	it('always includes the two official README foundations without query matching', () => {
 		const sources = foundationalKnowledgeSources();
 		const rustkore = sources.find((item) => item.provenance.repository === 'rustkore')!;
@@ -344,6 +466,7 @@ describe('experimental evidence-grounded generation', () => {
 					path: 'src/task-state.ts',
 					revision: 'a'.repeat(40),
 					sizeBytes: bytes.byteLength,
+					readable: true,
 					sha256,
 					url: `https://github.com/RustKore/RustKore-Dev/blob/${'a'.repeat(40)}/src/task-state.ts`,
 					symbols: [{ name: 'taskClaimEligibleSql', kind: 'function', start: 0, end: text.length }],
@@ -376,6 +499,150 @@ describe('experimental evidence-grounded generation', () => {
 		expect(JSON.stringify(sourceCatalog.files)).not.toContain('docs/architecture/');
 	});
 
+	it('reads a bounded OpenKore excerpt only from its pinned allowlisted repository', async () => {
+		const text = 'package AI::CoreLogic;\nsub iterate { return 1; }';
+		const bytes = new TextEncoder().encode(text);
+		const digest = await crypto.subtle.digest('SHA-256', bytes);
+		const sha256 = [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+		const revision = 'c'.repeat(40);
+		const fixtureCatalog = {
+			schemaVersion: 2,
+			generatedFrom: {},
+			files: [
+				{
+					repository: 'openkore',
+					path: 'src/AI/CoreLogic.pm',
+					revision,
+					state: 'upstream_implemented',
+					type: 'code',
+					language: 'perl',
+					readable: true,
+					sizeBytes: bytes.byteLength,
+					sha256,
+					url: `https://github.com/OpenKore/openkore/blob/${revision}/src/AI/CoreLogic.pm`,
+					searchTerms: ['src', 'ai', 'corelogic', 'perl'],
+					symbols: [
+						{
+							name: 'iterate',
+							kind: 'subroutine',
+							start: text.indexOf('sub iterate'),
+							end: text.length,
+							lineStart: 2,
+							lineEnd: 2,
+							searchTerms: ['iterate', 'subroutine'],
+						},
+					],
+					references: [],
+					referenceTerms: [],
+				},
+			],
+		} as typeof sourceCatalog;
+		const executor = createGroundedToolExecutor(
+			db,
+			'en',
+			async (input) => {
+				expect(String(input)).toContain(`/OpenKore/openkore/${revision}/src/AI/CoreLogic.pm`);
+				return new Response(bytes);
+			},
+			fixtureCatalog,
+		);
+		const read = await executor({
+			name: 'read_public_repository_source',
+			repository: 'openkore',
+			path: 'src/AI/CoreLogic.pm',
+			symbol: 'iterate',
+		});
+		expect(read[0]).toMatchObject({
+			text: expect.stringContaining('sub iterate'),
+			state: 'upstream_implemented',
+			provenance: { repository: 'openkore', path: 'src/AI/CoreLogic.pm', revision },
+		});
+	});
+
+	it('discovers relevant modules in all three repositories in one investigation without exposing raw source catalog contents', async () => {
+		const revision = 'd'.repeat(40);
+		const candidates = [
+			{
+				repository: 'rustkore',
+				path: 'src/main.rs',
+				owner: 'RustKore/RustKore',
+				body: 'pub fn iterate() { rustkore(); }',
+				language: 'rust',
+			},
+			{
+				repository: 'rustkore_dev',
+				path: 'src/task-state.ts',
+				owner: 'RustKore/RustKore-Dev',
+				body: 'function iterate() { heartbeat(); }',
+				language: 'typescript',
+			},
+			{
+				repository: 'openkore',
+				path: 'src/AI/CoreLogic.pm',
+				owner: 'OpenKore/openkore',
+				body: 'sub iterate { process(); }',
+				language: 'perl',
+			},
+		];
+		const files = await Promise.all(
+			candidates.map(async (candidate) => {
+				const bytes = new TextEncoder().encode(candidate.body);
+				const digest = await crypto.subtle.digest('SHA-256', bytes);
+				const sha256 = [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+				return {
+					repository: candidate.repository,
+					owner: candidate.owner,
+					path: candidate.path,
+					revision,
+					state: candidate.repository === 'openkore' ? 'upstream_implemented' : 'implemented',
+					type: 'code',
+					language: candidate.language,
+					readable: true,
+					sizeBytes: bytes.byteLength,
+					sha256,
+					url: `https://github.com/${candidate.owner}/blob/${revision}/${candidate.path}`,
+					searchTerms: candidate.path.split(/[/.]+/),
+					symbols: [
+						{
+							name: 'iterate',
+							kind: 'function',
+							start: 0,
+							end: candidate.body.length,
+							lineStart: 1,
+							lineEnd: 1,
+							searchTerms: ['iterate', 'function'],
+						},
+					],
+					references: [],
+					referenceTerms: [],
+					body: candidate.body,
+				};
+			}),
+		);
+		const fixtureCatalog = {
+			schemaVersion: 2,
+			generatedFrom: {},
+			files: files.map(({ body: _body, owner: _owner, ...file }) => file),
+		} as typeof sourceCatalog;
+		const fetchedUrls: string[] = [];
+		const executor = createGroundedToolExecutor(
+			db,
+			'en',
+			async (input) => {
+				fetchedUrls.push(String(input));
+				const source = files.find((candidate) => String(input).includes(`/${candidate.owner}/${revision}/${candidate.path}`));
+				if (!source) throw new Error(`Unexpected source endpoint: ${String(input)}`);
+				return new Response(source.body);
+			},
+			fixtureCatalog,
+		);
+		const results = await executor({ name: 'search_project_knowledge', query: 'iterate' });
+		expect(fetchedUrls).toHaveLength(3);
+		expect(results.filter((source) => source.id.startsWith('source:'))).toHaveLength(3);
+		expect(results.some((source) => source.provenance.repository === 'openkore')).toBe(true);
+		expect(JSON.stringify(fixtureCatalog).includes('sub iterate')).toBe(false);
+	});
+
 	it('search returns pinned code discovered by the catalog before final synthesis', async () => {
 		const text = 'export function taskClaimEligibleSql() { return "discovered source bytes"; }';
 		const bytes = new TextEncoder().encode(`${text}\n`);
@@ -392,6 +659,7 @@ describe('experimental evidence-grounded generation', () => {
 					state: 'implemented',
 					type: 'code',
 					sizeBytes: bytes.byteLength,
+					readable: true,
 					sha256,
 					url: `https://github.com/RustKore/RustKore-Dev/blob/${'b'.repeat(40)}/src/task-state.ts`,
 					symbols: [{ name: 'taskClaimEligibleSql', kind: 'function', start: 0, end: text.length }],
@@ -426,20 +694,28 @@ describe('experimental evidence-grounded generation', () => {
 					state: 'planned',
 					type: 'documentation',
 					sizeBytes: bytes.byteLength,
+					readable: true,
 					sha256,
 					url: `https://github.com/RustKore/RustKore/blob/${revision}/docs/roadmap.md`,
 					symbols: [{ name: 'Phase 0: foundational work', kind: 'heading', start: 0, end: text.length }],
 				},
 			],
 		} as typeof sourceCatalog;
-		const executor = createGroundedToolExecutor(db, 'en', async (input) => {
-			expect(String(input)).toContain(`/RustKore/${revision}/docs/roadmap.md`);
-			return new Response(bytes);
-		}, fixtureCatalog);
+		const executor = createGroundedToolExecutor(
+			db,
+			'en',
+			async (input) => {
+				expect(String(input)).toContain(`raw.githubusercontent.com/RustKore/RustKore/${revision}/docs/roadmap.md`);
+				return new Response(bytes);
+			},
+			fixtureCatalog,
+		);
 		const results = await executor({ name: 'search_project_knowledge', query: 'Phase 0 foundational work', repository: 'rustkore' });
-		expect(results.find((item) => item.id.startsWith(`source:rustkore:docs/roadmap.md:Phase 0: foundational work:${revision}`))).toMatchObject({
-			text,
-			provenance: { repository: 'rustkore', path: 'docs/roadmap.md', revision, title: 'heading Phase 0: foundational work' },
+		expect(
+			results.find((item) => item.id.startsWith(`source:rustkore:docs/roadmap.md:Phase 0: foundational work:${revision}`)),
+		).toMatchObject({
+			text: expect.stringContaining(text),
+			provenance: { repository: 'rustkore', path: 'docs/roadmap.md', revision, title: 'RustKore: docs/roadmap.md' },
 		});
 	});
 
@@ -462,6 +738,7 @@ describe('experimental evidence-grounded generation', () => {
 					state: 'implemented',
 					type: 'code',
 					sizeBytes: codeBytes.byteLength,
+					readable: true,
 					sha256,
 					url: `https://github.com/RustKore/RustKore-Dev/blob/${'c'.repeat(40)}/src/task-state.ts`,
 					symbols: [{ name: 'taskClaimEligibleSql', kind: 'function', start: 0, end: codeText.length }],
@@ -614,6 +891,114 @@ describe('experimental evidence-grounded generation', () => {
 		expect((await ledger.snapshot()).usedNeurons).toBeGreaterThan(0);
 	});
 
+	it('allows six complementary bounded searches without exceeding two model calls', async () => {
+		const req = await request('Como se conectam as responsabilidades de AI, rede, atores e inventário?');
+		const ledger = new BotBudgetLedger(db, () => new Date('2500-12-13T00:00:00Z'));
+		await ledger.beginInteractionRequest(req.requestKey, req.actorKey, { dailyRequests: 5_000, dailyRequestsPerActor: 500 });
+		const revision = 'e'.repeat(40);
+		const groups = ['alpha', 'bravo', 'charlie', 'delta', 'echo', 'foxtrot'];
+		const files = await Promise.all(
+			groups.flatMap((group) =>
+				Array.from({ length: 4 }, (_, index) => ({ group, index })).map(async ({ group, index }) => {
+					const path = `src/${group}/${group}-module-${index + 1}.ts`;
+					const symbol = `${group}Module${index + 1}`;
+					const body = `export function ${symbol}() { return '${group} verified source ${index + 1}'; }`;
+					const bytes = new TextEncoder().encode(`${body}\n`);
+					const digest = await crypto.subtle.digest('SHA-256', bytes);
+					const sha256 = [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+					return {
+						repository: 'rustkore_dev',
+						path,
+						symbol,
+						body,
+						bytes,
+						file: {
+							repository: 'rustkore_dev',
+							path,
+							revision,
+							state: 'implemented',
+							type: 'code',
+							language: 'typescript',
+							readable: true,
+							sizeBytes: bytes.byteLength,
+							sha256,
+							url: `https://github.com/RustKore/RustKore-Dev/blob/${revision}/${path}`,
+							searchTerms: [group, 'module'],
+							symbols: [
+								{
+									name: symbol,
+									kind: 'function',
+									start: 0,
+									end: body.length,
+									lineStart: 1,
+									lineEnd: 1,
+									searchTerms: [group, 'module'],
+								},
+							],
+							references: [],
+							referenceTerms: [],
+						},
+					};
+				}),
+			),
+		);
+		const fixtureCatalog = {
+			schemaVersion: 2,
+			generatedFrom: {},
+			files: files.map(({ file }) => file),
+		} as typeof sourceCatalog;
+		const providerInputs: WorkersAiTextInput[] = [];
+		const provider: GroundedProvider = {
+			async completeText(input) {
+				providerInputs.push(input);
+				if (providerInputs.length === 1)
+					return {
+						text: '',
+						usage: { inputTokens: 80, outputTokens: 12 },
+						toolCalls: groups.map((query) => ({
+							name: 'search_project_knowledge',
+							arguments: { query, repository: 'rustkore_dev' },
+						})),
+					};
+				const finalContext = JSON.parse(input.messages[1].content) as {
+					public_sources: Array<{ reference: string; id: string; citationEligible?: boolean }>;
+				};
+				const verifiedSources = finalContext.public_sources.filter((item) => item.id.startsWith('source:'));
+				return {
+					text: JSON.stringify({
+						kind: 'answer',
+						status: 'answer',
+						answer: 'Os trechos verificados foram preservados após as buscas complementares. [E1]',
+						citations: verifiedSources.map((item) => item.id),
+					}),
+					usage: { inputTokens: 120, outputTokens: 32 },
+				};
+			},
+		};
+		const executor = createGroundedToolExecutor(
+			db,
+			'en',
+			async (input) => {
+				const file = files.find((candidate) => String(input).endsWith(`/${candidate.path}`));
+				return file ? new Response(file.bytes) : new Response(null, { status: 404 });
+			},
+			fixtureCatalog,
+		);
+		const result = await runGroundedConversation(
+			{ request: req, initialSources: [], provider, ledger, model: '@cf/zai-org/glm-4.7-flash' },
+			executor,
+		);
+		expect(result).toMatchObject({ status: 'answer', modelCalls: 2, toolCalls: 6 });
+		expect(providerInputs).toHaveLength(2);
+		const finalContext = JSON.parse(providerInputs[1].messages[1].content) as {
+			public_sources: Array<{ id: string; text: string; citationEligible?: boolean }>;
+		};
+		const retainedVerified = finalContext.public_sources.filter((item) => item.id.startsWith('source:'));
+		expect(retainedVerified).toHaveLength(4);
+		for (const file of files.filter((candidate) => candidate.path.startsWith('src/alpha/')))
+			expect(retainedVerified.some((item) => item.text.includes(file.body))).toBe(true);
+	});
+
 	it('rejects arbitrary tools and excessive tool counts while reporting unverified references', async () => {
 		const req = await request('Explain the project architecture.');
 		const ledger = new BotBudgetLedger(db, () => new Date('2500-12-13T00:00:00Z'));
@@ -689,8 +1074,8 @@ describe('experimental evidence-grounded generation', () => {
 		);
 		expect(shortened.status).toBe('answer');
 		expect(shortened.text.length).toBeLessThanOrEqual(1_900);
-		expect(shortened.text).toContain('Faça uma pergunta mais específica');
-		expect(shortened.text).not.toContain('A very long unsupported sentence');
+		expect(shortened.text).toContain('A very long unsupported sentence');
+		expect(shortened.text).toContain('resposta resumida');
 		const urlRequest = await request('Where is the component documented?');
 		await ledger.beginInteractionRequest(urlRequest.requestKey, urlRequest.actorKey, { dailyRequests: 5_000, dailyRequestsPerActor: 500 });
 		const inventedUrl = simulatedProvider([
@@ -709,6 +1094,47 @@ describe('experimental evidence-grounded generation', () => {
 		expect(urlRejected.status).toBe('answer');
 		expect(urlRejected.text).toContain('URL não autorizado foi removido');
 		expect(urlRejected.text).not.toContain('example.invalid');
+	});
+
+	it('keeps the main answer when an authorized citation cannot fit in a Discord message', async () => {
+		const req = await request('What does this module do?');
+		const ledger = new BotBudgetLedger(db, () => new Date('2500-12-13T00:00:00Z'));
+		await ledger.beginInteractionRequest(req.requestKey, req.actorKey, { dailyRequests: 5_000, dailyRequestsPerActor: 500 });
+		const evidence = source('long-source', 'The source describes the module.');
+		evidence.provenance.url = `https://github.com/RustKore/RustKore/blob/${'a'.repeat(40)}/docs/${'x'.repeat(1_800)}`;
+		const model = simulatedProvider([
+			JSON.stringify({ kind: 'answer', status: 'answer', answer: 'It manages the module lifecycle.', citations: ['long-source'] }),
+		]);
+		const result = await runGroundedConversation(
+			{ request: req, initialSources: [evidence], provider: model.provider, ledger, model: '@cf/zai-org/glm-4.7-flash' },
+			async () => [],
+		);
+		expect(result.status).toBe('answer');
+		expect(result.text).toContain('It manages the module lifecycle.');
+		expect(result.text.length).toBeLessThanOrEqual(1_900);
+	});
+
+	it('allows long requested explanations on the Gateway while keeping the normal single-message limit', async () => {
+		const req = await request('Explain the complete pathfinding flow in detail.');
+		const ledger = new BotBudgetLedger(db, () => new Date('2500-12-13T00:00:00Z'));
+		await ledger.beginInteractionRequest(req.requestKey, req.actorKey, { dailyRequests: 5_000, dailyRequestsPerActor: 500 });
+		const answer = `First, the planner reads the current field and destination. ${'It evaluates reachable neighboring nodes and records the selected path. '.repeat(45)}[E1]`;
+		const model = simulatedProvider([answer]);
+		const result = await runGroundedConversation(
+			{
+				request: req,
+				initialSources: [source('evidence', 'The source describes the pathfinding flow.')],
+				provider: model.provider,
+				ledger,
+				model: '@cf/zai-org/glm-4.7-flash',
+				maxReplyChars: BOT_GROUNDED_BUDGET.maxGatewayReplyChars,
+			},
+			async () => [],
+		);
+		expect(result.status).toBe('answer');
+		expect(result.text.length).toBeGreaterThan(BOT_GROUNDED_BUDGET.maxReplyChars / 2);
+		expect(result.text.length).toBeLessThanOrEqual(BOT_GROUNDED_BUDGET.maxGatewayReplyChars);
+		expect(result.text).toContain('First, the planner reads the current field and destination.');
 	});
 
 	it('uses the model for scope interpretation instead of a phrase list, but keeps simple social turns local', async () => {
@@ -885,7 +1311,7 @@ describe('experimental evidence-grounded generation', () => {
 			maxInputTokens: 96_000,
 			maxOutputTokens: 1_700,
 			maxModelCallsPerRequest: 2,
-			maxToolCallsPerRequest: 3,
+			maxToolCallsPerRequest: 6,
 			reasoningEffort: 'low',
 		});
 		expect(maximumInferenceNeurons(96_000, 1_700, '@cf/zai-org/glm-4.7-flash', BOT_GROUNDED_BUDGET)).toBe(590);
