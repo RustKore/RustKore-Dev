@@ -335,6 +335,7 @@ async function continueGatewayToolPlan(
 	request: BotRequest,
 	env: GatewayEnv,
 	ledger: BotBudgetLedger,
+	inferenceCaps?: CumulativeInferenceCaps,
 ): Promise<Response> {
 	const continuation = event.toolContinuation!;
 	const tokenSecret = env.BOT_LEDGER_HMAC_SECRET ?? '';
@@ -368,7 +369,7 @@ async function continueGatewayToolPlan(
 		const result = await runGroundedConversation({
 			request, initialSources: prepared.sources, context, provider: new WorkersAiProvider(env.AI, GROUNDED_INFERENCE_TIMEOUT_MS),
 			ledger, model: BOT_GROUNDED_BUDGET.modelId, maxReplyChars: BOT_GROUNDED_BUDGET.maxGatewayReplyChars,
-			cumulativeCaps: undefined, externalToolResults: groups
+			cumulativeCaps: inferenceCaps, externalToolResults: groups
 				.map((group, index) => ({ group, call: calls[index] }))
 				.sort((a, b) => Number(b.call.name === 'read_repository_file') - Number(a.call.name === 'read_repository_file'))
 				.flatMap(({ group }) => group),
@@ -486,7 +487,7 @@ export async function handleGatewayBotMessage(
 	if (!normalized.ok) return json({ status: 'rejected', stage: 'request_validation', code: 'invalid_gateway_message' }, 400);
 	const locale = normalized.value.locale ?? 'en';
 	const ledger = new BotBudgetLedger(env.rustkore_db);
-	if (event.toolContinuation) return continueGatewayToolPlan(event, normalized.value, env, ledger);
+	if (event.toolContinuation) return continueGatewayToolPlan(event, normalized.value, env, ledger, options.inferenceCaps);
 	const admission = await ledger.beginInteractionRequest(
 		normalized.value.requestKey,
 		normalized.value.actorKey,
