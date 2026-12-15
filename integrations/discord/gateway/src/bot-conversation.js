@@ -248,6 +248,20 @@ export class BotGatewayWorkerClient {
 					if (Date.now() - startedAt > MAX_REPOSITORY_TOOL_TIME_MS) throw new Error('Repository tool time limit reached');
 					if (!validateRepositoryToolCall(call)) throw new Error('Invalid repository tool plan');
 					results[index] = await this.repositoryTools.execute(call);
+					if (call.name === 'search_repository_code') {
+						const hits = results[index];
+						const reads = [];
+						for (const source of hits.slice(0, 2)) {
+							if (Date.now() - startedAt > MAX_REPOSITORY_TOOL_TIME_MS) break;
+							const line = Number(source.id.split(':').at(-1));
+							if (!Number.isSafeInteger(line) || line < 1) continue;
+							reads.push(...await this.repositoryTools.execute({
+								name: 'read_repository_file', repository: source.provenance.repository, path: source.provenance.path,
+								startLine: Math.max(1, line - 8), lineCount: 48,
+							}));
+						}
+						results[index] = [...reads, ...hits].slice(0, 16);
+					}
 					if (call.name === 'find_repository_files') {
 						const discovered = results[index];
 						const reads = [];

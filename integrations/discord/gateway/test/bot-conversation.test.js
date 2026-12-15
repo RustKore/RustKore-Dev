@@ -467,8 +467,10 @@ test('executes one signed Gateway tool continuation and then returns the final a
 	const calls = [];
 	const client = new BotGatewayWorkerClient({
 		baseUrl: 'http://localhost:8787', secret, repositoryTools: { execute: async (tool) => {
-			assert.equal(tool.name, 'search_repository_code');
-			return [{ id: 'source-1', text: 'sub iterate { processTask(); }' }];
+			if (tool.name === 'search_repository_code') return [{ id: 'repo:openkore:src/AI.pm:12', text: 'sub iterate', provenance: { repository: 'openkore', path: 'src/AI.pm' } }];
+			assert.equal(tool.name, 'read_repository_file');
+			assert.equal(tool.startLine, 4);
+			return [{ id: 'repo:openkore:src/AI.pm:4', text: 'sub iterate { processTask(); }' }];
 		} },
 		fetcher: async (_url, init) => {
 			calls.push(JSON.parse(init.body));
