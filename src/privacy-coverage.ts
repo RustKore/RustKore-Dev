@@ -2,7 +2,7 @@
 export const PRIVACY_REQUIRED_CATEGORIES = [
 	"profile", "external-identities", "external-identity-audit", "external-oauth-flows", "sessions", "agents", "credential-metadata",
 	"tasks", "task-dependencies", "reservations", "submissions", "reviews-authored", "reviews-on-submissions", "integrations", "activity-authored",
-	"recognition-received", "recognition-authored", "discord-publications", "roadmap-authorship", "release-authorship", "architecture-decisions", "architecture-comments-authored",
+	"recognition-received", "recognition-authored", "discord-publications", "roadmap-authorship", "release-authorship", "decision-identity-authorship", "architecture-decisions", "architecture-comments-authored",
 	"architecture-elements-and-links", "architecture-supporting-records", "architecture-history", "project-context", "roadmap-linked-records",
 ] as const;
 
@@ -47,6 +47,7 @@ export const PRIVACY_REQUIRED_SOURCES: PrivacyCoverageSource[] = [
 	{ table:"release_requirement_history", personalFields:["previous_json","current_json","reason","created_at"], directReferences:["actor_id"], indirectReferences:["entity_key → contract, requirement or hold"], queries:["release-authorship"], manualReview:true },
 	{ table:"release_acceptance_criteria", personalFields:["description","evidence_url","change_reason","verified_at","updated_at"], directReferences:["verified_by","updated_by"], indirectReferences:[], queries:["release-authorship"], manualReview:true },
 	{ table:"release_acceptance_history", personalFields:["previous_json","current_json","reason","created_at"], directReferences:["actor_id"], indirectReferences:["criterion_id → release_acceptance_criteria"], queries:["release-authorship"], manualReview:true },
+	{ table:"decision_identity_associations", personalFields:["created_at"], directReferences:["created_by"], indirectReferences:["decision_id → architecture_decisions"], queries:["decision-identity-authorship"], manualReview:true },
 	{ table:"architecture_decisions", personalFields:["title","problem","motivation","recommendation","evidence_json","state_note","frozen_snapshot_json","conclusion","question_state","discord_topic_url","created_at","updated_at"], directReferences:["author_id","owner_id"], indirectReferences:["alternatives","changes","decision_elements","decision_links","apply_assertions","comments","history","evidence","work_links","discord_event_outbox","discord_entity_links"], queries:["architecture-decisions","architecture-comments-authored","architecture-history","architecture-elements-and-links","architecture-supporting-records","discord-publications"], manualReview:true },
 	{ table:"architecture_alternatives", personalFields:["title","advantages_json","disadvantages_json","tradeoffs_json","created_at"], directReferences:["created_by"], indirectReferences:["decision_id → architecture_decisions.author_id/owner_id"], queries:["architecture-supporting-records"], manualReview:true },
 	{ table:"architecture_changes", personalFields:["changes_json","applied_at"], directReferences:["applied_by"], indirectReferences:["decision_id → architecture_decisions.author_id/owner_id"], queries:["architecture-supporting-records"], manualReview:true },

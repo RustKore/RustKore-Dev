@@ -344,6 +344,7 @@
 		return t(keys[code] || "complexity.unassessed");
 	}
   Object.assign(dictionaries.en, {
+    "release.activeBlock": "Active release blocker", "release.activeBlockHelp": "This task cannot proceed until its hard release requirements are resolved. Check the requirements below.",
     "release.componentBlocked": "{count} linked tasks are blocked", "release.roadmapBlocked": "A linked task is blocked. Open the task for its release requirements.", "release.roadmapBlockedCount": "{count} required features have blocked tasks",
     "release.manage": "Manage release requirements", "release.addRequirement": "Link contract requirement",
     "release.createHold": "Create hold", "release.resolveHold": "Resolve hold", "release.removeRequirement": "Remove requirement",
@@ -356,6 +357,7 @@
     "release.reason": "Reason for change", "release.saved": "Release requirements updated.", "release.loadError": "Could not load release requirements."
   });
   Object.assign(dictionaries["pt-BR"], {
+    "release.activeBlock": "Impedimento de liberação ativo", "release.activeBlockHelp": "A tarefa não pode prosseguir enquanto os impedimentos obrigatórios estiverem ativos. Consulte os requisitos abaixo.",
     "release.componentBlocked": "{count} tarefas vinculadas estão bloqueadas", "release.roadmapBlocked": "Uma tarefa vinculada está bloqueada. Abra a tarefa para consultar os requisitos de liberação.", "release.roadmapBlockedCount": "{count} funcionalidades obrigatórias têm tarefas bloqueadas",
     "release.manage": "Gerenciar requisitos de liberação", "release.addRequirement": "Vincular requisito de contrato",
     "release.createHold": "Criar impedimento", "release.resolveHold": "Resolver impedimento", "release.removeRequirement": "Remover requisito",

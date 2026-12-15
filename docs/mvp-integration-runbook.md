@@ -1,5 +1,7 @@
 # MVP and Desktop reconciliation runbook
 
+See [controlled integration and recovery](maintenance-integration.md) for containment and the 0049 identity mapping.
+
 This is a proposed operating procedure for the candidate changes. It grants no deployment or data access authority. The product repository owns the architecture, Desktop specification and catalog. D1 owns live decisions, task states, evidence and links.
 
 ## Preflight
@@ -11,7 +13,7 @@ This is a proposed operating procedure for the candidate changes. It grants no d
 
 ## Apply after separate authorization
 
-1. Rehearse on an authorized isolated copy with the exact Worker and migrations. Check foreign keys, migration guard failures, query plans, D1 limits and the existing catalog importer. The candidate migrations are 0046, 0047 and 0048. Never edit a migration already applied in production.
+1. Rehearse on an authorized isolated copy with the exact Worker and migrations. Check foreign keys, migration guard failures, query plans, D1 limits and the existing catalog importer. The candidate migrations are 0046, 0047, 0048 and 0049. Never edit a migration already applied in production.
 2. Coordinate product and platform publication. The new Worker requires the 0046 schema. Older Workers do not enforce the new release gates even if the additive schema is present. Keep affected claims contained until the new Worker is active and verified across the deployment. A partial rollout cannot release work safely.
 3. Apply the guarded C4 migrations only against the expected revisions. On drift, stop and prepare a reviewed forward delta. Preserve history and implementation states. Import the matching product catalog using the authenticated importer and verify a repeat is idempotent.
 4. Reconcile decision closure units, task IDs, actual prerequisites and holds through the existing authorized administration flows. Keep administrative preparation separate from software integration. Do not create links from logical planning keys alone. Independent research must not require its own conclusion. Require evidence and the applicable product approval before approving a contract.

@@ -74,7 +74,7 @@ export async function mutateReleaseRequirement(
     const expected = revision(body.expectedRevision), evidence = field(body.evidenceRef, 'evidenceRef', 1000);
     previous = await db.prepare('SELECT * FROM task_release_holds WHERE id=?').bind(key).first();
     current = { state: 'resolved', evidence, revision: expected + 1 };
-    mutation = db.prepare('UPDATE task_release_holds SET state=\'resolved\',evidence_ref=?,updated_by=?,updated_at=unixepoch(),revision=revision+1 WHERE id=? AND revision=? AND state=\'active\' AND ' + guard.sql + ' RETURNING id')
+    mutation = db.prepare('UPDATE task_release_holds SET state=\'resolved\',evidence_ref=?,updated_by=?,updated_at=unixepoch(),revision=revision+1 WHERE id=? AND revision=? AND state=\'active\' AND NOT EXISTS(SELECT 1 FROM integrations i WHERE i.task_id=task_release_holds.task_id) AND ' + guard.sql + ' RETURNING id')
       .bind(evidence, actor, key, expected, ...guard.bindings);
   }
   const result = await db.batch([

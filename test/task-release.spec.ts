@@ -61,6 +61,17 @@ describe('scoped release requirements on local D1', () => {
     await mutate({ action: 'resolve_hold', holdId: hold.key, expectedRevision: 1, evidenceRef: 'fixture:verified' });
     expect(await eligible('research')).toBe(true);
   });
+  it('manages holds across active states and rejects changes after integration', async () => {
+    const base = { action: 'create_hold', kind: 'operational', severity: 'hard', title: 'Fixture', actionToResolve: 'Review', ownerRole: 'maintainer' };
+    for (const status of ['claimed', 'submitted', 'accepted']) {
+      await db.prepare("INSERT INTO tasks VALUES(?,?,unixepoch()+300)").bind('state-' + status, status).run();
+      const hold = await mutate({ ...base, taskId: 'state-' + status });
+      expect(hold.changed).toBe(true);
+      await db.prepare('INSERT INTO integrations VALUES(?)').bind('state-' + status).run();
+      expect(await mutate({ ...base, taskId: 'state-' + status })).toMatchObject({ changed: false });
+      expect(await mutate({ action: 'resolve_hold', holdId: hold.key, expectedRevision: 1, evidenceRef: 'fixture:review' })).toMatchObject({ changed: false });
+    }
+  });
   it('redacts private decisions and prevents claiming blocked work atomically', async () => {
     await mutate({ action: 'add_requirement', taskId: 'hidden', decisionId: 'private-id', closureKey: 'secret', contractVersion: 'v1' });
     const reasons = JSON.stringify(await readTaskReleaseReasons(db, 'hidden'));

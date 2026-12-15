@@ -45,6 +45,7 @@ import discordOutboxLinkTooLongMigration from "../migrations/0034_discord_outbox
 import architectureCommentKindMigration from "../migrations/0035_architecture_comment_kind.sql?raw";
 import discordCommentSyncMigration from "../migrations/0036_discord_comment_sync.sql?raw";
 import discordCommentLifecycleMigration from "../migrations/0037_discord_comment_lifecycle.sql?raw";
+import identityAssociationMigration from "../migrations/0049_decision_identity_associations.sql?raw";
 import desktopC4Migration from "../migrations/0048_candidate_desktop_c4.sql?raw";
 import candidateC4Migration from "../migrations/0047_candidate_c4_baseline.sql?raw";
 import releaseRequirementsMigration from "../migrations/0046_task_release_requirements.sql?raw";
@@ -413,6 +414,7 @@ beforeAll(async () => {
 	await applyD1Migrations(db,[{name:"0046_task_release_requirements.sql",queries:migrationQueries(releaseRequirementsMigration)}]);
 	await applyD1Migrations(db,[{name:"0047_candidate_c4_baseline.sql",queries:migrationQueries(candidateC4Migration)}]);
 	await applyD1Migrations(db,[{name:"0048_candidate_desktop_c4.sql",queries:migrationQueries(desktopC4Migration)}]);
+	await applyD1Migrations(db,[{name:"0049_decision_identity_associations.sql",queries:migrationQueries(identityAssociationMigration)}]);
 	const migratedQuestions=await db.prepare("SELECT id,question_state AS state,discord_topic_url AS topic FROM architecture_decisions WHERE id IN (?,?,?,?) ORDER BY id").bind(...questionIds).all<any>();
 	expect(migratedQuestions.results).toEqual([{id:questionClosedId,state:"closed",topic:"https://discord.com/channels/1578496950393639105/1578604747609481289"},{id:questionOpenId,state:"open",topic:"https://discord.com/channels/1578496950393639105/1578604747609481288"},{id:questionPrivateId,state:null,topic:null},{id:questionUnlinkedId,state:null,topic:null}]);
 	await db.batch([db.prepare("DELETE FROM discord_entity_links WHERE entity_id IN (?,?,?,?)").bind(...questionIds),db.prepare("DELETE FROM architecture_history WHERE entity_id IN (?,?,?,?)").bind(...questionIds),db.prepare("DELETE FROM architecture_decisions WHERE id IN (?,?,?,?)").bind(...questionIds)]);
@@ -670,6 +672,26 @@ describe("persistent architecture workspace", () => {
 		return { ...member, session: await createWebSession(member.collaboratorId) };
 	}
 	async function responseJson<T>(response: Response): Promise<T> { return response.json() as Promise<T>; }
+  it("authorizes hold administration for active tasks without granting collaborators access", async () => {
+    const collaborator = await webMember("hold-collab-" + crypto.randomUUID());
+    const maintainer = await webMember("hold-maint-" + crypto.randomUUID(), "Maintainers");
+    const agent = await db.prepare("SELECT id FROM agents WHERE collaborator_id=?").bind(collaborator.collaboratorId).first<{ id: string }>();
+    const endpoint = "/api/admin/tasks/release-requirements";
+    for (const status of ["claimed", "submitted", "accepted"]) {
+      const task = await addTask("Active hold fixture " + crypto.randomUUID());
+      await db.prepare("UPDATE tasks SET status=?,assignee_agent_id=?,lease_id='fixture',lease_until=unixepoch()+300 WHERE id=?")
+        .bind(status, agent!.id, task.id).run();
+      const payload = { action: "create_hold", taskId: task.id, kind: "operational", severity: "hard",
+        title: "Fixture", actionToResolve: "Review", ownerRole: "maintainer", reason: "Fixture review" };
+      expect((await webRequest(endpoint, "POST", collaborator.session, payload)).status).toBe(403);
+      const response = await webRequest(endpoint, "POST", maintainer.session, payload);
+      expect(response.status).toBe(200);
+      const { key } = await response.json<{ key: string }>();
+      const resolve = { action: "resolve_hold", holdId: key, expectedRevision: 1, evidenceRef: "fixture:review", reason: "Fixture review" };
+      expect((await webRequest(endpoint, "POST", collaborator.session, resolve)).status).toBe(403);
+      expect((await webRequest(endpoint, "POST", maintainer.session, resolve)).status).toBe(200);
+    }
+  });
   it("protects release changes with existing maintainer and CSRF checks", async () => {
     const stranger = await webMember("release-stranger-" + crypto.randomUUID());
     const maintainer = await webMember("release-maintainer-" + crypto.randomUUID(), "Maintainers");
