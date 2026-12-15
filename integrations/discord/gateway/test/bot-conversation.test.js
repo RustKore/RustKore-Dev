@@ -311,6 +311,8 @@ test('reports a sanitized admitted validation failure and posts a localized noti
 test('resolves language from the current message, then context, then Discord preference without inference', async () => {
 	assert.equal(resolveConversationLocale('O que é OpenKore?', [], 'en-US'), 'pt-BR');
 	assert.equal(resolveConversationLocale('What is OpenKore?', [], 'pt-BR'), 'en');
+	assert.equal(resolveConversationLocale('How do I claim a RustKore task?', [], 'en'), 'en');
+	assert.equal(resolveConversationLocale('Do I need a lease?', [], 'en'), 'en');
 	assert.equal(resolveConversationLocale('And this?', [{ content: 'Como funciona a AI?' }], 'en-US'), 'pt-BR');
 	assert.equal(resolveConversationLocale('???', [], 'pt-BR'), 'pt-BR');
 	for (const [content, discordLocale, expected] of [

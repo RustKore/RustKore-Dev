@@ -213,7 +213,7 @@ export function hasUnresolvedContextReference(question: string, contextMessageCo
 	);
 }
 
-function localeForQuestion(question: string, fallback = 'en') {
+export function localeForQuestion(question: string, fallback = 'en') {
 	const text = question
 		.normalize('NFKD')
 		.replace(/[\u0300-\u036f]/g, '')
@@ -224,7 +224,7 @@ function localeForQuestion(question: string, fallback = 'en') {
 		)
 	)
 		return 'pt-BR';
-	if (/\b(what|which|how|why|where|when|does|should|work|project|between|implemented|planned)\b/.test(text)) return 'en';
+	if (/\b(what|which|how|why|where|when|do|does|need|lease|should|work|project|between|implemented|planned)\b/.test(text)) return 'en';
 	return fallback;
 }
 

@@ -1239,12 +1239,10 @@ function relevantEvidence(sources: GroundedSource[], answer = ''): GroundedSourc
 		.filter((terms) => terms.length > 0);
 	const selectedSources = sources.filter((source) => {
 		if (source.citationEligible === false) return false;
-		const searchable = normalizeCatalogText(
-			`${source.text} ${source.provenance.title} ${source.provenance.path} ${source.limitations.join(' ')}`,
-		);
+		const searchable = normalizeCatalogText(`${source.text} ${source.limitations.join(' ')}`);
 		const supportsClaim = (terms: string[]) => {
 			const answerMatches = terms.filter((term) => evidenceTermMatches(term, searchable)).length;
-			return answerMatches >= Math.min(2, terms.length);
+			return answerMatches >= Math.min(2, Math.ceil(terms.length / 2));
 		};
 		return claims.some(supportsClaim);
 	});
@@ -1252,11 +1250,9 @@ function relevantEvidence(sources: GroundedSource[], answer = ''): GroundedSourc
 		claims.some(
 			(claim) =>
 				!selectedSources.some((source) => {
-					const searchable = normalizeCatalogText(
-						`${source.text} ${source.provenance.title} ${source.provenance.path} ${source.limitations.join(' ')}`,
-					);
+					const searchable = normalizeCatalogText(`${source.text} ${source.limitations.join(' ')}`);
 					const answerMatches = claim.filter((term) => evidenceTermMatches(term, searchable)).length;
-					return answerMatches >= Math.min(2, claim.length);
+					return answerMatches >= Math.min(2, Math.ceil(claim.length / 2));
 				}),
 		)
 	)

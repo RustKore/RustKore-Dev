@@ -1,7 +1,7 @@
 import { applyD1Migrations, env } from 'cloudflare:test';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import worker from '../src/index';
-import { BOT_GATEWAY_MESSAGE_PATH, hasUnresolvedContextReference } from '../src/bot/gateway';
+import { BOT_GATEWAY_MESSAGE_PATH, hasUnresolvedContextReference, localeForQuestion } from '../src/bot/gateway';
 import { deriveLedgerKey } from '../src/bot/contracts';
 import { queryDeterministic } from '../src/bot/queries';
 import corpus from '../docs/bot-m7-conversation-corpus.json';
@@ -84,6 +84,11 @@ const runtime = (extra: Record<string, unknown> = {}) => ({
 });
 
 describe('BOT-M6.2 signed Gateway message bridge', () => {
+	it('does not classify English questions with “do” as Portuguese', () => {
+		expect(localeForQuestion('How do I claim a RustKore task?', 'pt-BR')).toBe('en');
+		expect(localeForQuestion('Do I need a lease?', 'pt-BR')).toBe('en');
+	});
+
 	it('asks to clarify leading unresolved references without blocking named technical questions', () => {
 		expect(hasUnresolvedContextReference('How does that component handle failure?', 0)).toBe(true);
 		expect(hasUnresolvedContextReference('What if that expires?', 0)).toBe(true);

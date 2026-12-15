@@ -334,6 +334,24 @@ describe('experimental evidence-grounded generation', () => {
 			async () => [],
 		);
 		expect(concise).toMatchObject({ status: 'answer' });
+
+		const platformQuestion = await request('What operating systems does OpenKore support?', 'en');
+		await ledger.beginInteractionRequest(platformQuestion.requestKey, platformQuestion.actorKey, {
+			dailyRequests: 5_000,
+			dailyRequestsPerActor: 500,
+		});
+		const platformAnswer = simulatedProvider(['OpenKore is cross-platform. It runs on Linux. [E1]']);
+		const platformAnswerResult = await runGroundedConversation(
+			{
+				request: platformQuestion,
+				initialSources: [source('openkore-platforms', 'OpenKore is cross-platform; the README lists Linux, Windows and macOS.')],
+				provider: platformAnswer.provider,
+				ledger,
+				model: '@cf/openai/gpt-oss-20b',
+			},
+			async () => [],
+		);
+		expect(platformAnswerResult).toMatchObject({ status: 'answer' });
 	});
 
 	it('requires claim-level lexical support and rejects valid but irrelevant citations', async () => {
@@ -536,7 +554,10 @@ describe('experimental evidence-grounded generation', () => {
 		const ledger = new BotBudgetLedger(db, () => new Date('2500-12-13T00:00:00Z'));
 		await ledger.beginInteractionRequest(req.requestKey, req.actorKey, { dailyRequests: 5_000, dailyRequestsPerActor: 500 });
 		const heartbeat = {
-			...source('mcp-heartbeat-code', 'A live matching claim is renewed conditionally.'),
+			...source(
+				'mcp-heartbeat-code',
+				'A matching reservation claim is renewed conditionally while its lease remains valid and deadlines permit it.',
+			),
 			provenance: {
 				repository: 'rustkore_dev' as const,
 				path: 'src/index.ts',

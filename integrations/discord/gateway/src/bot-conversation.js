@@ -135,12 +135,13 @@ function languageOf(text) {
 		.replace(/[\u0300-\u036f]/g, '')
 		.toLowerCase();
 	if (
-		/\b(o que|que|qual|quais|como|porque|por que|onde|quando|nao|sim|isso|essa|esse|sao|para|uma|um|do|da|dos|das|com|sobre|funciona|obrigado|obrigada|oi|ola)\b/.test(
+		/\b(o que|que|qual|quais|como|porque|por que|onde|quando|nao|sim|isso|essa|esse|sao|para|uma|um|da|dos|das|com|sobre|funciona|obrigado|obrigada|oi|ola)\b/.test(
 			normalized,
 		)
 	)
 		return 'pt';
-	if (/\b(what|which|how|why|where|when|is|are|does|please|thanks|hello|hi|the|about|with|can|should)\b/.test(normalized)) return 'en';
+	if (/\b(what|which|how|why|where|when|is|are|do|does|please|thanks|hello|hi|the|about|with|can|should|need|lease)\b/.test(normalized))
+		return 'en';
 	return null;
 }
 
