@@ -397,6 +397,29 @@ describe('experimental evidence-grounded generation', () => {
 		);
 		expect(unsupportedUnmarked).toMatchObject({ status: 'rejected', reason: 'answer_lacks_relevant_evidence' });
 
+		for (const { locale, text } of [
+			{ locale: 'en', text: 'OpenKore is free, not paid or proprietary.' },
+			{ locale: 'pt-BR', text: 'OpenKore é gratuito, não é pago nem proprietário.' },
+		]) {
+			const negativeRequest = await request('What is OpenKore?', locale);
+			await ledger.beginInteractionRequest(negativeRequest.requestKey, negativeRequest.actorKey, {
+				dailyRequests: 5_000,
+				dailyRequestsPerActor: 500,
+			});
+			const negativeAnswer = simulatedProvider([text]);
+			const negativeResult = await runGroundedConversation(
+				{
+					request: negativeRequest,
+					initialSources: [source('openkore', 'OpenKore is a free and open-source custom client for Ragnarok Online.')],
+					provider: negativeAnswer.provider,
+					ledger,
+					model: '@cf/openai/gpt-oss-20b',
+				},
+				async () => [],
+			);
+			expect(negativeResult, `${locale}: ${text}`).toMatchObject({ status: 'answer' });
+		}
+
 		const next = await request('What is OpenKore?');
 		await ledger.beginInteractionRequest(next.requestKey, next.actorKey, { dailyRequests: 5_000, dailyRequestsPerActor: 500 });
 		const wrongCitation = simulatedProvider([

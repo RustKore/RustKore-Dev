@@ -1154,10 +1154,12 @@ function parseNaturalAnswer(text: string, sources: GroundedSource[], question: s
 }
 
 const EVIDENCE_STOP_WORDS = new Set(
-	'a an and are as at be by can does for from how i in is it of on or que o e a ao da das de do dos em entre como qual quais porque para the what when where which who why unsupported factual claim answer available evidence public source reference references provided supplied according information details'.split(
+	'a an and are as at be by can does for from how i in is it of on or que o e a ao da das de do dos em entre como qual quais porque para the what when where which who why not no never nao nunca nem unsupported factual claim answer available evidence public source reference references provided supplied according information details'.split(
 		' ',
 	),
 );
+
+const EVIDENCE_NEGATION_TERMS = new Set(['not', 'no', 'never', 'nao', 'nunca', 'nem']);
 
 const EVIDENCE_TERM_ALIASES: Record<string, string[]> = {
 	active: ['ativo', 'ativa', 'ativos', 'ativas'],
@@ -1227,11 +1229,20 @@ const CONTRADICTING_EVIDENCE_TERMS: Record<string, string[]> = {
 	free: ['paid'],
 	open: ['proprietary'],
 	paid: ['free', 'gratuito', 'gratuita'],
+	pago: ['free', 'gratuito', 'gratuita'],
 	proprietary: ['open', 'aberto', 'aberta'],
+	proprietario: ['open', 'aberto', 'aberta'],
 };
 
 function evidenceTermMatches(term: string, normalizedSource: string): boolean {
 	return [term, ...(EVIDENCE_TERM_ALIASES[term] ?? [])].some((variant) => normalizedSource.includes(variant));
+}
+
+function isNegatedClaimTerm(tokens: string[], term: string): boolean {
+	return tokens.some((candidate, index) => {
+		if (candidate !== term) return false;
+		return tokens.slice(Math.max(0, index - 3), index).some((previous) => EVIDENCE_NEGATION_TERMS.has(previous));
+	});
 }
 
 function relevantEvidence(sources: GroundedSource[], answer = ''): GroundedSource[] {
@@ -1244,13 +1255,26 @@ function relevantEvidence(sources: GroundedSource[], answer = ''): GroundedSourc
 	];
 	const claims = answer
 		.split(/(?<=[.!?;])\s+/)
-		.map((claim) => tokenize(claim))
-		.filter((terms) => terms.length > 0);
+		.map((text) => ({
+			text,
+			terms: tokenize(text),
+			tokens: normalizeCatalogText(text)
+				.split(/[^\p{L}\p{N}]+/u)
+				.filter(Boolean),
+		}))
+		.filter(({ terms }) => terms.length > 0);
 	const selectedSources = sources.filter((source) => {
 		if (source.citationEligible === false) return false;
 		const searchable = normalizeCatalogText(`${source.text} ${source.limitations.join(' ')}`);
-		const supportsClaim = (terms: string[]) => {
-			if (terms.some((term) => (CONTRADICTING_EVIDENCE_TERMS[term] ?? []).some((opposite) => searchable.includes(opposite)))) return false;
+		const supportsClaim = ({ terms, tokens }: (typeof claims)[number]) => {
+			if (
+				terms.some(
+					(term) =>
+						!isNegatedClaimTerm(tokens, term) &&
+						(CONTRADICTING_EVIDENCE_TERMS[term] ?? []).some((opposite) => searchable.includes(opposite)),
+				)
+			)
+				return false;
 			const answerMatches = terms.filter((term) => evidenceTermMatches(term, searchable)).length;
 			return answerMatches >= Math.min(2, Math.ceil(terms.length / 2));
 		};
@@ -1258,13 +1282,19 @@ function relevantEvidence(sources: GroundedSource[], answer = ''): GroundedSourc
 	});
 	if (
 		claims.some(
-			(claim) =>
+			({ terms, tokens }) =>
 				!selectedSources.some((source) => {
 					const searchable = normalizeCatalogText(`${source.text} ${source.limitations.join(' ')}`);
-					if (claim.some((term) => (CONTRADICTING_EVIDENCE_TERMS[term] ?? []).some((opposite) => searchable.includes(opposite))))
+					if (
+						terms.some(
+							(term) =>
+								!isNegatedClaimTerm(tokens, term) &&
+								(CONTRADICTING_EVIDENCE_TERMS[term] ?? []).some((opposite) => searchable.includes(opposite)),
+						)
+					)
 						return false;
-					const answerMatches = claim.filter((term) => evidenceTermMatches(term, searchable)).length;
-					return answerMatches >= Math.min(2, Math.ceil(claim.length / 2));
+					const answerMatches = terms.filter((term) => evidenceTermMatches(term, searchable)).length;
+					return answerMatches >= Math.min(2, Math.ceil(terms.length / 2));
 				}),
 		)
 	)
