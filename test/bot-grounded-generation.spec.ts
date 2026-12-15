@@ -369,6 +369,50 @@ describe('experimental evidence-grounded generation', () => {
 		expect(irrelevant).toMatchObject({ status: 'rejected', reason: 'citation_not_relevant' });
 	});
 
+	it('allows technical identifiers and validates supplied source limitations', async () => {
+		const req = await request('Explain the C4 architecture.');
+		const ledger = new BotBudgetLedger(db, () => new Date('2500-12-13T00:00:00Z'));
+		await ledger.beginInteractionRequest(req.requestKey, req.actorKey, { dailyRequests: 5_000, dailyRequestsPerActor: 500 });
+		const technical = simulatedProvider(['The architecture uses (C4) to describe components and their relationships. [E1]']);
+		const acceptedIdentifier = await runGroundedConversation(
+			{
+				request: req,
+				initialSources: [source('c4-architecture', 'The architecture uses the C4 model to describe components and relationships.')],
+				provider: technical.provider,
+				ledger,
+				model: '@cf/openai/gpt-oss-20b',
+			},
+			async () => [],
+		);
+		expect(acceptedIdentifier).toMatchObject({ status: 'answer' });
+
+		const next = await request('What does this source prove about runtime availability?');
+		await ledger.beginInteractionRequest(next.requestKey, next.actorKey, { dailyRequests: 5_000, dailyRequestsPerActor: 500 });
+		const excerpt = source('source-iterate', 'sub iterate { return processWipeOldActors(); }', 'implemented');
+		excerpt.limitations = [
+			'Public source at the pinned repository revision; this does not establish production deployment or runtime availability.',
+		];
+		const qualified = simulatedProvider([
+			JSON.stringify({
+				kind: 'answer',
+				status: 'answer',
+				answer: 'The iterate subroutine calls processWipeOldActors. This does not establish production deployment or runtime availability.',
+				citations: ['E1'],
+			}),
+		]);
+		const acceptedLimitation = await runGroundedConversation(
+			{
+				request: next,
+				initialSources: [excerpt],
+				provider: qualified.provider,
+				ledger,
+				model: '@cf/openai/gpt-oss-20b',
+			},
+			async () => [],
+		);
+		expect(acceptedLimitation).toMatchObject({ status: 'answer' });
+	});
+
 	it('maps short natural-text references only to the institutional sources actually supplied', async () => {
 		const req = await request('O que é o RustKore e por que estamos desenvolvendo esse projeto?');
 		const ledger = new BotBudgetLedger(db, () => new Date('2500-12-13T00:00:00Z'));

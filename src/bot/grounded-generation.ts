@@ -1233,7 +1233,9 @@ function relevantEvidence(sources: GroundedSource[], answer = ''): GroundedSourc
 		.filter((terms) => terms.length > 0);
 	const selectedSources = sources.filter((source) => {
 		if (source.citationEligible === false) return false;
-		const searchable = normalizeCatalogText(`${source.text} ${source.provenance.title} ${source.provenance.path}`);
+		const searchable = normalizeCatalogText(
+			`${source.text} ${source.provenance.title} ${source.provenance.path} ${source.limitations.join(' ')}`,
+		);
 		const supportsClaim = (terms: string[]) => {
 			const answerMatches = terms.filter((term) => evidenceTermMatches(term, searchable)).length;
 			return answerMatches >= Math.min(2, terms.length);
@@ -1244,7 +1246,9 @@ function relevantEvidence(sources: GroundedSource[], answer = ''): GroundedSourc
 		claims.some(
 			(claim) =>
 				!selectedSources.some((source) => {
-					const searchable = normalizeCatalogText(`${source.text} ${source.provenance.title} ${source.provenance.path}`);
+					const searchable = normalizeCatalogText(
+						`${source.text} ${source.provenance.title} ${source.provenance.path} ${source.limitations.join(' ')}`,
+					);
 					const answerMatches = claim.filter((term) => evidenceTermMatches(term, searchable)).length;
 					return answerMatches >= Math.min(2, claim.length);
 				}),
@@ -1255,7 +1259,7 @@ function relevantEvidence(sources: GroundedSource[], answer = ''): GroundedSourc
 }
 
 function hasMalformedReferenceMarker(text: string): boolean {
-	const bracketed = [...text.matchAll(/[[(]([A-Z][A-Z0-9_-]{0,15}\d{1,4})[)\]]/gi)];
+	const bracketed = [...text.matchAll(/[[(]([EF][A-Z0-9_-]{0,15}\d{1,4})[)\]]/gi)];
 	if (bracketed.some((match) => !/^E\d{1,3}$/i.test(match[1]) || !inlineReferenceLabels(text).includes(match[1].toUpperCase())))
 		return true;
 	return [...text.matchAll(/\b[EF]\d{1,4}\b/gi)].some((match) => {
