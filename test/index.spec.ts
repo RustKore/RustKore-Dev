@@ -6670,6 +6670,40 @@ describe("Discord transactional task outbox", () => {
 	});
 });
 
+// The optional local input permits cross-repository rehearsal without committing
+// a second product catalog. CI exercises the same importer with a derived fixture.
+it("rehearses catalog classification import and idempotent replay", async () => {
+  const local = import.meta.glob("./fixtures/roadmap-rehearsal-local.json", { eager: true, import: "default" }) as Record<string, any>;
+  const { catalogHash: _hash, ...fallback } = structuredClone(roadmapMigrationReference);
+  fallback.catalogVersion = "1.2.0";
+  for (const feature of fallback.features) {
+    if (["skills.party-skills", "combat.tank-mode"].includes(feature.id)) {
+      feature.milestoneId = "rc";
+      feature.required = false;
+    }
+  }
+  const catalog = Object.values(local)[0] ?? fallback;
+  const admin = await createWebSession((await db.prepare("SELECT id FROM collaborators WHERE github_user_id=99999").first<any>()).id);
+  const imported = await webRequest("/api/admin/roadmap/import", "POST", admin, catalog);
+  expect(imported.status, await imported.clone().text()).toBe(200);
+  const result = await imported.json<any>();
+  expect(result).toMatchObject({ imported: true, featureCount: 278 });
+  const replay = await webRequest("/api/admin/roadmap/import", "POST", admin, catalog);
+  expect(await replay.json<any>()).toMatchObject({ imported: false, unchanged: true, catalogHash: result.catalogHash });
+  const persisted = await db.prepare(`SELECT id,category_id AS categoryId,title,description,milestone_id AS milestoneId,
+    is_required AS required,acceptance_criteria_json AS criteria,upstream_references_json AS refs
+    FROM roadmap_features WHERE active=1 ORDER BY id`).all<any>();
+  const normalized = persisted.results.map(({ criteria, refs, required, ...row }) => ({
+    ...row, required: Boolean(required), acceptanceCriteria: JSON.parse(criteria), upstreamReferences: JSON.parse(refs)
+  }));
+  expect(normalized).toEqual([...catalog.features].sort((a: any, b: any) => a.id.localeCompare(b.id)));
+  const rows = await db.prepare("SELECT id,milestone_id,is_required FROM roadmap_features WHERE id IN ('skills.party-skills','combat.tank-mode') ORDER BY id").all();
+  expect(rows.results).toEqual([
+    { id: "combat.tank-mode", milestone_id: "rc", is_required: 0 },
+    { id: "skills.party-skills", milestone_id: "rc", is_required: 0 }
+  ]);
+});
+
 it('appends release criteria without rewriting existing evidence', async () => {
   const adminId = (await db.prepare("SELECT id FROM collaborators WHERE github_user_id=99999").first<any>()).id;
   const session = await createWebSession(adminId);

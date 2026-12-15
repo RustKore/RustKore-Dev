@@ -33,3 +33,10 @@ Stop on any mismatch. Keep ingress and external senders suspended and verify the
 `npx vitest run test/maintenance-rehearsal.spec.ts` exercises a local D1 upgrade with synthetic preexisting records, frozen writes, identity and release reconciliation, idempotence, rollback and release. `node scripts/rehearse-local-backup.mjs` exports and imports a separate local D1 database and checks data, migrations, triggers and foreign keys. These exercises do not establish production Time Travel recovery, external ingress suspension, drain, or REST adapter behavior. Those remain operational prerequisites.
 
 Discord announcements and public links follow verified application and separate approval. Reuse verified existing links, check destination and message identity, and avoid publishing private decisions. Keep discontinued deliberation and comment synchronization disabled.
+
+The catalog importer is exercised with 278 entries and a replay check by
+`npx vitest run test/index.spec.ts -t "rehearses catalog classification import"`.
+For an exact cross-repository rehearsal, temporarily place the reviewed product
+catalog at `test/fixtures/roadmap-rehearsal-local.json` and remove it after the
+test. The file must remain untracked. Without it the test uses a derived
+fixture. Compare the imported fields and retain the previous import history.
