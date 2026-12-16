@@ -15,6 +15,13 @@ test("visitor dashboard, navigation, seeded catalog, search, and view controls",
 		await expect(card.locator("strong")).not.toBeEmpty();
 		await expect(card.locator(":scope > span:not(.metric-icon)")).not.toBeEmpty();
 	}
+	const progressDividerGap = await page.evaluate(() => {
+		const progress = document.querySelector("#current-stage .development-progress");
+		const nextSection = document.querySelector("#community");
+		if (!progress || !nextSection) return -1;
+		return nextSection.getBoundingClientRect().top - progress.getBoundingClientRect().bottom;
+	});
+	expect(progressDividerGap, "the divider after Development Progress needs a visible gap").toBeGreaterThanOrEqual(24);
 	await page.locator('[data-task-state-filter="blocked"]').click();
 	await expect(page).toHaveURL(/#tasks$/);
 	await expect(page.locator("#status-filter")).toHaveValue("blocked");
@@ -24,6 +31,16 @@ test("visitor dashboard, navigation, seeded catalog, search, and view controls",
 	await page.getByRole("link", { name: "Roadmap", exact: true }).click();
 	await expect(page).toHaveURL(/\/roadmap$/);
 	await expect(page.getByRole("heading", { level: 1 })).toHaveText("Roadmap");
+	const roadmapNav = page.getByRole("navigation", { name: "Roadmap sections" });
+	await expect(roadmapNav.getByRole("link")).toHaveCount(4);
+	await roadmapNav.getByRole("link", { name: "Functional status" }).click();
+	await expect(page).toHaveURL(/#functional-status$/);
+	await expect.poll(() => page.evaluate(() => {
+		const heading = document.querySelector("#functional-status h2");
+		const nav = document.querySelector(".roadmap-section-nav");
+		if (!heading || !nav) return -1;
+		return heading.getBoundingClientRect().top - nav.getBoundingClientRect().bottom;
+	})).toBeGreaterThanOrEqual(0);
 	await page.goto("/#tasks");
 
 	await page.locator("#task-search").fill("Acceptance contribution task");

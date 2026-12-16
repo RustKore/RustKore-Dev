@@ -155,7 +155,7 @@
 
 /* Shared page rhythm and focused collection layouts. */
 body[data-page-view]:not([data-page-view="home"]) .page-section-nav { display:none; }
-.page-shell>section+section { border-top:1px solid var(--line); }
+.page-shell>section+section { border-top:1px solid var(--line); padding-bottom:clamp(24px,2.2vw,32px); }
 .section-kicker { color:var(--accent-soft); font-size:12px; font-weight:650; letter-spacing:.09em; text-transform:uppercase; }
 .home-context-link::after { content:"→"; display:block; margin-top:5px; color:var(--accent-soft); font-size:22px; line-height:1; }
 .task-list-scroll { max-height:min(68vh,760px); min-height:280px; overflow:auto; overscroll-behavior:contain; border:1px solid var(--line); border-radius:var(--radius); background:var(--surface); scrollbar-gutter:stable; }
@@ -190,7 +190,7 @@ body[data-page-view]:not([data-page-view="home"]) .page-section-nav { display:no
 
 /* Keep related page surfaces on the same spacing and corner scale. */
 .tasks-section .filters,.tasks-section .task-list-scroll,.roadmap-panel,.community-section .community-panel,.community-section .community-stat,.architecture-page .architecture-workspace,.architecture-page .operational-relations { border-radius:var(--radius-card); }
-.tasks-section>#filter-note { margin:24px 0 8px; line-height:1.5; }
+.tasks-section>#filter-note { margin:24px 0 4px; line-height:1.5; }
 .community-section .community-grid>.community-panel:nth-child(2)>.panel-heading { display:flex; min-height:58px; align-items:center; justify-content:space-between; gap:12px; }
 .community-section .community-grid>.community-panel:nth-child(2)>.panel-heading h3 { flex:1; }
 .community-section .community-grid>.community-panel:nth-child(2) #active-count { display:inline-grid; width:auto; min-width:30px; min-height:30px; flex:none; padding:0 9px; place-items:center; border-radius:999px; }
@@ -204,7 +204,7 @@ body[data-page-view]:not([data-page-view="home"]) .page-section-nav { display:no
 .architecture-page .diagram-context { flex:1 1 100%; width:100%; max-width:none; min-width:0; }
 .architecture-page .breadcrumbs { width:100%; min-width:0; white-space:normal; }
 .architecture-page .diagram-context>p { width:100%; max-width:none; white-space:normal; overflow-wrap:normal; }
-.architecture-page .operational-relations-list { gap:12px; padding:12px; }
+.architecture-page .operational-relations-list { gap:12px; max-height:none; overflow:visible; padding:12px; }
 .architecture-page .operational-relation { padding:16px; border:1px solid var(--line); border-radius:var(--radius-card); background:var(--surface); }
 .architecture-page .operational-component-link,.architecture-page .operational-relation-inspect { border-radius:var(--radius-control); }
 
@@ -370,4 +370,35 @@ body[data-page-view="account"] #account[hidden],body[data-page-view="admin"] #ad
  .home-context-map>div { min-height:90px; }
  .home-context-link { padding:2px; }
  .home-release-summary { grid-template-columns:1fr; }
+}
+
+/* Keep section dividers outside a grouped progress block and align its spacing. */
+body[data-page="overview"] main.page-shell>.section { padding-top:44px; }
+body[data-page="overview"] main.page-shell>section[id] { scroll-margin-top:calc(var(--site-header-anchor-offset,66px) + 58px); }
+body[data-page="overview"] .program-cycle { padding:44px 0; }
+.current-stage-section { padding-top:44px; padding-bottom:32px; border-bottom:0; }
+.current-stage-section .section-heading { margin-bottom:16px; }
+body[data-page="overview"] main.page-shell>section#current-stage { padding-bottom:clamp(24px,2.2vw,32px); border-bottom:0; }
+.home-release-summary { margin-bottom:12px; }
+.development-progress { margin-top:10px; padding-top:0; border-top:0; }
+.development-progress .progress-line { margin:0 0 8px; }
+.development-progress .progress-readout { min-height:44px; padding:8px 0 12px; }
+
+/* Ranking entries use one compact rhythm; the list owns the separator only. */
+#contributors .rank-list>li { padding:0; }
+#contributors .rank-list .rank-row { padding:8px 12px; }
+
+/* Roadmap sections stay reachable beneath the shared sticky header. */
+.roadmap-section-nav { position:sticky; z-index:18; top:var(--site-header-anchor-offset,66px); display:flex; min-height:50px; align-items:center; gap:8px; padding:0 max(24px,calc((100vw - 1240px)/2)); border-bottom:1px solid var(--line); background:var(--bg); color:var(--muted); white-space:nowrap; overflow-x:auto; scrollbar-width:none; }
+.roadmap-section-nav::-webkit-scrollbar { display:none; }
+.roadmap-section-nav>span { margin-right:5px; color:var(--dim); font-size:13px; }
+.roadmap-section-nav a { min-height:36px; display:inline-flex; align-items:center; padding:0 12px; border-radius:999px; font-size:14px; }
+.roadmap-section-nav a:hover,.roadmap-section-nav a:focus-visible { background:var(--elevated); color:var(--text); }
+.roadmap-section-nav a:focus-visible { outline:2px solid var(--accent-soft); outline-offset:-2px; }
+#milestones,#functional-status,#coverage,#acceptance { scroll-margin-top:calc(var(--site-header-anchor-offset,66px) + 58px); }
+@media(max-width:760px) {
+ .roadmap-section-nav { min-height:46px; padding-inline:16px; }
+ .roadmap-section-nav>span { display:none; }
+ .roadmap-section-nav a { padding-inline:10px; font-size:13px; }
+ #contributors .rank-list .rank-row { gap:4px 8px; padding:8px 10px; }
 }
