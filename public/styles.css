@@ -21,6 +21,8 @@
   --integrated: #71bb8d;
   --danger: #df8c86;
   --radius: 4px;
+  --radius-card: 12px;
+  --radius-control: 8px;
   --header-control-height: 40px;
   --content: 1320px;
   --motion-fast: 140ms ease;
@@ -42,7 +44,7 @@ button, input, select, textarea { font-size: inherit; }
 [hidden] { display: none !important; }
 :focus-visible { outline: 2px solid var(--accent-soft); outline-offset: 3px; }
 ::selection { background: #c6744660; color: #fff; }
-.mono, code, .metric strong, .progress-readout strong, .pipeline-count, .rank-count { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-variant-numeric: tabular-nums; }
+.mono, code, .metric strong, .progress-readout strong, .rank-count { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-variant-numeric: tabular-nums; }
 
 .skip-link { position: fixed; z-index: 1000; top: -60px; left: 16px; padding: 10px 14px; background: var(--accent-soft); color: #171310; }
 .skip-link:focus { top: 12px; }
@@ -236,17 +238,6 @@ input::placeholder, textarea::placeholder { color: #7c828a; opacity: 1; }
 .status-integrated { border-color: var(--integrated); background: #244233; color: #c2e4ce; }
 .load-more { display: flex; margin: 14px auto 0; }
 
-.pipeline-stages { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 7px; margin: 0; padding: 0; list-style: none; }
-.pipeline-stage { display: grid; min-height: 85px; align-content: center; justify-items: start; gap: 5px; padding: 12px; border: 1px solid var(--line); background: var(--surface); }
-.pipeline-marker { font: 15px ui-monospace, monospace; }
-.pipeline-name { color: var(--muted); font-size: 12px; }
-.pipeline-count { font-size: 20px; font-weight: 590; }
-.state-blocked .pipeline-marker, .state-blocked .pipeline-count { color: var(--blocked); }
-.state-available .pipeline-marker, .state-available .pipeline-count { color: var(--available); }
-.state-reserved .pipeline-marker, .state-reserved .pipeline-count { color: var(--reserved); }
-.state-in_review .pipeline-marker, .state-in_review .pipeline-count { color: var(--review); }
-.state-approved .pipeline-marker, .state-approved .pipeline-count { color: var(--approved); }
-.state-integrated .pipeline-marker, .state-integrated .pipeline-count { color: var(--integrated); }
 .pipeline-note { margin: 9px 0 0; color: var(--dim); font-size: 12px; }
 
 .community-grid, .activity-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
@@ -502,7 +493,6 @@ input::placeholder, textarea::placeholder { color: #7c828a; opacity: 1; }
   .site-header nav a { padding: 0 7px; font-size: 12px; }
   .page-shell, .site-footer { width: min(100% - 36px, var(--content)); }
   .filters { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .pipeline-stages { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .personal-metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .personal-metric:nth-child(3) { border-right: 0; }
   .personal-metric:nth-child(n+4) { border-top: 1px solid var(--line); }
@@ -568,8 +558,6 @@ input::placeholder, textarea::placeholder { color: #7c828a; opacity: 1; }
   .ranking-filters { width: 100%; flex-wrap: wrap; }
   .ranking-filters label { flex: 1 1 120px; }
   .ranking-filters select { width: 100%; max-width: none; min-height: 40px; }
-  .pipeline-stages { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .pipeline-stage { min-height: 78px; }
   .task-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }
   .task-table, .task-table tbody, .task-table tr, .task-table td { display: block; width: 100%; }
   .task-table tr { padding: 9px 12px; border-bottom: 1px solid var(--line); }
@@ -628,7 +616,6 @@ input::placeholder, textarea::placeholder { color: #7c828a; opacity: 1; }
   .task-cell { min-height: 58px; }
   .filters { grid-template-columns: 1fr; }
   .clear-button { grid-column: auto; }
-  .pipeline-stages { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .range-switch { width: 100%; justify-content: space-between; }
   .range-switch button { padding: 0 8px; }
   .module-edge { flex-wrap: wrap; }

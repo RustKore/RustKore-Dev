@@ -47,9 +47,7 @@ function updateMetrics(data) {
  $("#progress-caption").textContent = t("overview.tasksIntegrated", { integrated: count(integrated), total: count(total) });
  $("#progress-bar").style.width = `${percent}%`;
  $(".progress-line").setAttribute("aria-valuenow", String(percent));
- $("#active-agent-summary").textContent = t("overview.activeReservations", { count: count(summary.activeAgents) });
  $("#contributor-summary").textContent = t("overview.contributors", { count: count(summary.contributors) });
- $("#metric-total").textContent = count(summary.total);
  $("#metric-available").textContent = count(summary.available);
  $("#metric-blocked").textContent = count(summary.blocked);
  $("#metric-reserved").textContent = count(summary.reserved);
@@ -70,16 +68,14 @@ function renderModules(modules = []) {
  modules.forEach(item => { const module = String(item.module); selects.forEach(select => select.add(ui.option(module, module))); });
  selects.forEach((select, index) => { select.value = modules.some(item => item.module === previous[index]) ? previous[index] : ""; });
 }
-function renderPipeline(data) {
- const root = $("#pipeline-stages"), summary = data.summary || {};
- const stages = [["blocked", summary.blocked], ["available", summary.available], ["reserved", summary.reserved], ["in_review", summary.inReview], ["approved", summary.approved], ["integrated", summary.integrated]];
- root.replaceChildren();
- stages.forEach(([state, value], index) => {
-  const item = el("li", `pipeline-stage state-${state}`), marker = el("span", "pipeline-marker", ["◆", "○", "●", "◷", "✓", "✓"][index]);
-  marker.setAttribute("aria-hidden", "true"); item.append(marker, el("span", "pipeline-name", statusLabel(state)), el("strong", "pipeline-count", count(value)));
-  item.setAttribute("aria-label", `${statusLabel(state)}: ${i18n.plural("common.task", Number(value || 0))}`); root.append(item);
- });
+function applyTaskStateQuickFilter(event) {
+ const link = event.currentTarget, state = link.dataset.taskStateFilter;
+ if (!state || !new Set(["blocked", "available", "reserved", "in_review", "approved", "integrated"]).has(state)) return;
+ $("#status-filter").value = state;
+ $("#availability-filter").value = "all";
+ loadCatalog(true);
 }
+$$('[data-task-state-filter]').forEach(link => link.addEventListener("click", applyTaskStateQuickFilter));
 function renderTaskMap(tasks = []) {
  const root = $("#task-map-view"); root.replaceChildren();
  if (!tasks.length) { root.append(el("p", "empty-state", dashboard?.summary?.total ? t("tasks.emptyFilters") : t("tasks.taskMapEmpty"))); return; }
@@ -299,7 +295,7 @@ window.addEventListener("rustkore:languagechange", () => ui.preserveFormState(as
 function renderDashboard(data) {
  const hadCatalog = catalog.length > 0;
  const catalogChanged = dashboard && (JSON.stringify(dashboard.tasks) !== JSON.stringify(data.tasks) || JSON.stringify(dashboard.summary) !== JSON.stringify(data.summary));
- dashboard = data; updateMetrics(data); renderModules(data.modules || []); renderModuleMap(data.modules || [], data.moduleDependencies || []); renderPipeline(data); renderChart(data.integrationHistory || {}); loadRanking(true); reservationInitialItems=data.activeAgents||[];reservationInitialNextCursor=data.activeReservationsNextCursor||null;reservationStack=[];reservationPageStart=null;renderAgents(reservationInitialItems,reservationInitialNextCursor); renderActivity(data.recentActivity || []); renderHistory(data.recentContributions || []);
+ dashboard = data; updateMetrics(data); renderModules(data.modules || []); renderModuleMap(data.modules || [], data.moduleDependencies || []); renderChart(data.integrationHistory || {}); loadRanking(true); reservationInitialItems=data.activeAgents||[];reservationInitialNextCursor=data.activeReservationsNextCursor||null;reservationStack=[];reservationPageStart=null;renderAgents(reservationInitialItems,reservationInitialNextCursor); renderActivity(data.recentActivity || []); renderHistory(data.recentContributions || []);
  if (hadCatalog) { if (catalogChanged) loadCatalog(true); }
  else { catalog = data.tasks || []; catalogCursor = data.nextCursor || null; renderCatalog(); }
  if (account) renderAccount(account);
@@ -319,8 +315,8 @@ function markSectionsUnavailable() {
  const progress = document.querySelector(".progress-line"); if (progress) progress.style.display = "none";
  const build = () => { const box = el("div", "section-error"); box.setAttribute("role", "status"); const retry = el("button", "button button-small button-quiet", t("overview.retryDashboard")); retry.type = "button"; retry.addEventListener("click", () => refreshDashboard(true)); box.append(el("p", "", message), retry); return box; };
  ["#project-map-groups", "#task-map-view"].forEach(selector => { const node = $(selector); if (node) node.replaceChildren(build()); });
- ["#contributors-list", "#active-agents", "#activity-list", "#history-list", "#pipeline-stages"].forEach(selector => { const node = $(selector); if (node) { const item = el("li", "section-error-item"); item.append(build()); node.replaceChildren(item); } });
- ["#filter-note", "#map-count", "#progress-caption", "#active-agent-summary", "#contributor-summary", "#integration-chart .chart-empty"].forEach(selector => { const node = document.querySelector(selector); if (!node) return; node.dataset.i18n = "common.sectionUnavailable"; node.textContent = message; });
+ ["#contributors-list", "#active-agents", "#activity-list", "#history-list"].forEach(selector => { const node = $(selector); if (node) { const item = el("li", "section-error-item"); item.append(build()); node.replaceChildren(item); } });
+ ["#filter-note", "#map-count", "#progress-caption", "#contributor-summary", "#integration-chart .chart-empty"].forEach(selector => { const node = document.querySelector(selector); if (!node) return; node.dataset.i18n = "common.sectionUnavailable"; node.textContent = message; });
 }
 function clearDashboardDataStatus() {
  const progress = document.querySelector(".progress-line"); if (progress) progress.style.display = "";

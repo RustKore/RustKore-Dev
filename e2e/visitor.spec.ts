@@ -3,9 +3,24 @@ import { expect, test } from "@playwright/test";
 test("visitor dashboard, navigation, seeded catalog, search, and view controls", async ({ page }) => {
 	await page.goto("/");
 	await expect(page.getByRole("heading", { level: 1 })).toHaveText("An independent Rust implementation of OpenKore.");
-	await expect.poll(async () => Number(await page.locator("#metric-total").textContent())).toBeGreaterThanOrEqual(2);
+	await expect(page.locator("#current-stage-title")).toHaveText("Development Progress");
+	await expect.poll(async () => {
+		const caption = await page.locator("#progress-caption").textContent();
+		return Number(caption?.match(/\b\d+ of (\d+) tasks integrated/)?.[1] || 0);
+	}).toBeGreaterThanOrEqual(2);
+	const stateCards = page.locator("#pipeline [data-task-state-filter]");
+	await expect(stateCards).toHaveCount(6);
+	for (const card of await stateCards.all()) {
+		await expect(card.locator("svg.metric-icon")).toBeVisible();
+		await expect(card.locator("strong")).not.toBeEmpty();
+		await expect(card.locator(":scope > span:not(.metric-icon)")).not.toBeEmpty();
+	}
+	await page.locator('[data-task-state-filter="blocked"]').click();
+	await expect(page).toHaveURL(/#tasks$/);
+	await expect(page.locator("#status-filter")).toHaveValue("blocked");
 	await expect(page.locator("#account-label")).toHaveText("Guest · Sign in");
 
+	await page.goto("/");
 	await page.getByRole("link", { name: "Roadmap", exact: true }).click();
 	await expect(page).toHaveURL(/\/roadmap$/);
 	await expect(page.getByRole("heading", { level: 1 })).toHaveText("Roadmap");

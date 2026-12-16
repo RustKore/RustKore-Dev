@@ -20,7 +20,6 @@ function render() {
   const current = milestones.find((item) => item.status === "developing") || milestones.find((item) => !item.complete) || milestones.at(-1);
   const next = current ? milestones.slice(milestones.indexOf(current) + 1).find((item) => !item.complete) : null;
   const $ = (id) => document.getElementById(id);
-  $("current-stage-title").textContent = current ? publicText(current, "name") : i18n.t("home.noMilestones");
   $("hero-stage-label").textContent = current ? i18n.t(current.status === "developing" ? "home.stageDeveloping" : "home.stagePlanned", { milestone: publicText(current, "name") }) : i18n.t("home.noMilestones");
   $("home-current-milestone").textContent = current ? milestoneLabel(current) : i18n.t("home.noMilestones");
   $("home-current-objective").textContent = current ? publicText(current, "objective") : i18n.t("home.noMilestones");
