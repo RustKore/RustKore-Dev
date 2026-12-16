@@ -128,6 +128,30 @@
  .questions-list { position:static; max-height:52vh; }
  .question-detail { position:fixed; inset:calc(var(--site-header-anchor-offset,60px) + 8px) 8px 8px; z-index:30; max-height:none; box-shadow:0 12px 40px #0009; }
 }
+@media(max-width:760px) {
+ .community-section .community-grid>.community-panel:nth-child(2)>.panel-heading { flex-direction:row; align-items:center; text-align:left; }
+ .community-section .community-grid>.community-panel:nth-child(2)>.panel-heading h3 { flex:1 1 auto; text-align:left; }
+ .community-section .community-grid>.community-panel:nth-child(2) #active-count { flex:0 0 30px; }
+ .architecture-page #details-panel { position:static; top:auto; }
+}
+
+/* Final responsive overrides: keep milestone content readable and relation actions compact. */
+@media(max-width:900px) {
+ .roadmap-page .milestone-timeline { grid-template-columns:minmax(0,1fr); gap:0; padding:0 0 0 20px; }
+ .roadmap-page .milestone-timeline::before { display:block; top:18px; bottom:18px; left:15px; width:1px; height:auto; }
+ .roadmap-page .milestone-item { display:block; text-align:left; }
+ .roadmap-page .milestone-select { display:grid; width:100%; min-height:74px; grid-template-columns:32px minmax(0,1fr); align-items:center; justify-items:start; gap:0; padding:8px 4px 8px 0; border:0; border-radius:var(--radius); background:transparent; text-align:left; }
+ .roadmap-page .milestone-marker { display:grid; grid-column:1; grid-row:1/5; width:32px; height:32px; flex-basis:32px; }
+ .roadmap-page .milestone-details { display:grid; min-width:0; grid-column:2; grid-row:1; grid-template-columns:minmax(0,1fr) auto; justify-items:start; gap:2px 8px; padding:0 0 0 14px; }
+ .roadmap-page .milestone-name { min-width:0; grid-column:1; grid-row:1; min-height:0; justify-content:flex-start; font-size:14px; }
+ .roadmap-page .milestone-version { grid-column:2; grid-row:1; justify-self:end; align-self:center; white-space:nowrap; }
+ .roadmap-page .milestone-readiness { grid-column:1/-1; grid-row:2; }
+ .roadmap-page .milestone-state { grid-column:1/-1; grid-row:3; margin:0; }
+ .roadmap-page .milestone-legend { grid-column:1/-1; grid-row:4; height:auto; min-height:16px; margin:2px 0 0; line-height:1.35; white-space:normal; }
+}
+.architecture-page .operational-relation-inspect { display:inline-flex; width:max-content; min-width:0; min-height:36px; align-items:center; justify-self:start; align-self:start; padding:0 12px; appearance:none; border:1px solid var(--line-strong); border-radius:var(--radius); background:var(--elevated); color:var(--accent-soft); font:inherit; line-height:1.2; cursor:pointer; }
+.architecture-page .operational-relation-inspect:hover { border-color:var(--accent); background:#201916; color:var(--text); }
+.architecture-page .operational-relation-inspect:focus-visible { outline:2px solid var(--accent-soft); outline-offset:2px; }
 
 /* Shared page rhythm and focused collection layouts. */
 body[data-page-view]:not([data-page-view="home"]) .page-section-nav { display:none; }
@@ -163,6 +187,30 @@ body[data-page-view]:not([data-page-view="home"]) .page-section-nav { display:no
  .back-to-top { right:14px; bottom:14px; width:40px; height:40px; }
 }
 @media(max-width:520px) { .community-section .ranking-filters { grid-template-columns:minmax(0,1fr); } }
+
+/* Keep related page surfaces on the same spacing and corner scale. */
+.tasks-section .filters,.tasks-section .task-list-scroll,.roadmap-panel,.community-section .community-panel,.community-section .community-stat,.architecture-page .architecture-workspace,.architecture-page .operational-relations { border-radius:var(--radius); }
+.tasks-section>#filter-note { margin:14px 0 16px; line-height:1.5; }
+.community-section .community-grid>.community-panel:nth-child(2)>.panel-heading { display:flex; min-height:58px; align-items:center; justify-content:space-between; gap:12px; }
+.community-section .community-grid>.community-panel:nth-child(2)>.panel-heading h3 { flex:1; }
+.community-section .community-grid>.community-panel:nth-child(2) #active-count { display:inline-grid; width:auto; min-width:30px; min-height:30px; flex:none; padding:0 9px; place-items:center; border-radius:999px; }
+.community-section .rank-row.rank-top-1 { border-left:3px solid var(--rank-gold); background:linear-gradient(90deg,#e2c36a18,transparent 76%); }
+.community-section .rank-row.rank-top-2 { border-left:3px solid var(--rank-silver); background:linear-gradient(90deg,#c4c9ce12,transparent 76%); }
+.community-section .rank-row.rank-top-3 { border-left:3px solid var(--rank-bronze); background:linear-gradient(90deg,#bd805815,transparent 76%); }
+#contributors .rank-list .rank-row .rank-number { border:1px solid var(--line-strong); border-radius:50%; min-height:28px; box-sizing:border-box; background:var(--surface); }
+#contributors .rank-list .rank-row.rank-top-1 .rank-number,#contributors .rank-list .rank-row .rank-number.rank-place-1 { border-color:var(--rank-gold); background:#e2c36a1a; color:var(--rank-gold); }
+#contributors .rank-list .rank-row.rank-top-2 .rank-number,#contributors .rank-list .rank-row .rank-number.rank-place-2 { border-color:var(--rank-silver); background:#c4c9ce16; color:var(--rank-silver); }
+#contributors .rank-list .rank-row.rank-top-3 .rank-number,#contributors .rank-list .rank-row .rank-number.rank-place-3 { border-color:var(--rank-bronze); background:#bd80581a; color:var(--rank-bronze); }
+.architecture-page .diagram-context { flex:1 1 100%; width:100%; max-width:none; min-width:0; }
+.architecture-page .breadcrumbs { width:100%; min-width:0; white-space:normal; }
+.architecture-page .diagram-context>p { width:100%; max-width:none; white-space:normal; overflow-wrap:normal; }
+.architecture-page .operational-relations-list { gap:12px; padding:12px; }
+.architecture-page .operational-relation { padding:16px; border:1px solid var(--line); border-radius:var(--radius); background:var(--surface); }
+.architecture-page .operational-component-link,.architecture-page .operational-relation-inspect { border-radius:8px; }
+@media(max-width:760px) {
+ .community-section .community-grid>.community-panel:nth-child(2)>.panel-heading { padding:14px 16px; }
+ .architecture-page .operational-relations-list { gap:10px; padding:10px; }
+}
 
 /* Page compositions from the approved prototype, using existing data and controls. */
 .site-header { min-height:60px; }

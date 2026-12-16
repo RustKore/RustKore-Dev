@@ -220,7 +220,7 @@ function renderContributors(people=[]) {
  const list=$("#contributors-list");list.replaceChildren();
  if(!people.length){list.append(el("li","empty-state",t("overview.noRanking")));return;}
  people.forEach((person,index)=>{
-  const item=el("li","rank-row"),profile=el("a","profile-link"),avatarUrl=safeAvatarUrl(person.avatarUrl);
+  const item=el("li",`rank-row${index<3?` rank-top-${index+1}`:""}`),profile=el("a","profile-link"),avatarUrl=safeAvatarUrl(person.avatarUrl);
   profile.href=`#contributor/${encodeURIComponent(person.login)}`;profile.setAttribute("aria-label",t("contributors.showProfile",{name:person.name||person.login}));
   if(avatarUrl){const avatar=el("img","avatar");avatar.src=avatarUrl;avatar.alt="";avatar.loading="lazy";avatar.width=36;avatar.height=36;profile.append(avatar);}else{const avatar=el("span","avatar avatar-fallback",initials(person.name||person.login));avatar.style.setProperty("--avatar-hue",String(loginHue(person.login)));avatar.setAttribute("aria-hidden","true");profile.append(avatar);}
   const info=el("span","person-info"),identity=el("a","person-name",person.name||person.login),handle=el("span","person-handle",`@${person.login}`);identity.href=profile.href;info.append(identity,handle);
