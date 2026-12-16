@@ -190,7 +190,7 @@ body[data-page-view]:not([data-page-view="home"]) .page-section-nav { display:no
 
 /* Keep related page surfaces on the same spacing and corner scale. */
 .tasks-section .filters,.tasks-section .task-list-scroll,.roadmap-panel,.community-section .community-panel,.community-section .community-stat,.architecture-page .architecture-workspace,.architecture-page .operational-relations { border-radius:var(--radius); }
-.tasks-section>#filter-note { margin:14px 0 16px; line-height:1.5; }
+.tasks-section>#filter-note { margin:24px 0 8px; line-height:1.5; }
 .community-section .community-grid>.community-panel:nth-child(2)>.panel-heading { display:flex; min-height:58px; align-items:center; justify-content:space-between; gap:12px; }
 .community-section .community-grid>.community-panel:nth-child(2)>.panel-heading h3 { flex:1; }
 .community-section .community-grid>.community-panel:nth-child(2) #active-count { display:inline-grid; width:auto; min-width:30px; min-height:30px; flex:none; padding:0 9px; place-items:center; border-radius:999px; }
