@@ -145,7 +145,7 @@ test("maintainer creates a task while release manager keeps maintainer controls 
 	await expect.poll(async () => releasePage.evaluate(async () => (await fetch("/api/me")).json())).toMatchObject({ authenticated: true, githubLogin: "acceptance-release" });
 	const releaseMe = await releasePage.evaluate(async () => (await fetch("/api/me")).json());
 	expect(releaseMe.capabilities).not.toContain("maintain");
-	await expect(releasePage.getByRole("heading", { level: 1 })).toContainText("From first steps");
+	await expect(releasePage.getByRole("heading", { level: 1 })).toHaveText("Roadmap");
 	await releasePage.locator(".account-menu > summary").click();
 	await expect(releasePage.locator("#admin-nav")).toBeHidden();
 	await expect(releasePage.locator("#administration")).toBeHidden();
@@ -432,6 +432,7 @@ test("deterministic MCP contribution is independently reviewed, integrated, and 
 	expect(dashboard.summary.integrated).toBe(1);
 	const history = await mcpCall(page, collaboratorToken, "tools/call", { name: "get_activity", arguments: { taskId: "acceptance-task-prerequisite", limit: 20 } }, 7);
 	expect(history.body.result.structuredContent.activities.map((item: { action: string }) => item.action)).toContain("task.integrated");
+	await page.goto("/#contributors");
 	await expect(page.locator("#history-list")).toContainText("Acceptance prerequisite task");
 	await page.getByRole("link", { name: /view contribution history/i }).click();
 	await expect(page).toHaveURL(/#contribution-history$/);

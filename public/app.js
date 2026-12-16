@@ -56,6 +56,11 @@ function updateMetrics(data) {
  $("#metric-review").textContent = count(summary.inReview);
  $("#metric-approved").textContent = count(summary.approved);
  $("#metric-integrated").textContent = count(summary.integrated);
+ $("#community-stat-tasks").textContent = count(summary.total);
+ $("#community-stat-integrated").textContent = count(summary.integrated);
+ $("#community-stat-review").textContent = count(summary.inReview);
+ $("#community-stat-reserved").textContent = count(summary.reserved);
+ $("#community-stat-people").textContent = count(summary.contributors);
  $("#last-updated").textContent = t("common.updatedAt", { time: i18n.dateTime(data.lastUpdatedAt || Date.now() / 1000, { hour: "2-digit", minute: "2-digit" }) });
 }
 function renderModules(modules = []) {
@@ -215,12 +220,12 @@ function renderContributors(people=[]) {
  const list=$("#contributors-list");list.replaceChildren();
  if(!people.length){list.append(el("li","empty-state",t("overview.noRanking")));return;}
  people.forEach((person,index)=>{
-  const item=el("li",`rank-row${index<3?` rank-top-${index+1}`:""}`),order=el("span",`rank-number${index<3?` rank-place-${index+1}`:""}`,String(index+1).padStart(2,"0")),profile=el("a","profile-link"),avatarUrl=safeAvatarUrl(person.avatarUrl);
+  const item=el("li","rank-row"),profile=el("a","profile-link"),avatarUrl=safeAvatarUrl(person.avatarUrl);
   profile.href=`#contributor/${encodeURIComponent(person.login)}`;profile.setAttribute("aria-label",t("contributors.showProfile",{name:person.name||person.login}));
   if(avatarUrl){const avatar=el("img","avatar");avatar.src=avatarUrl;avatar.alt="";avatar.loading="lazy";avatar.width=36;avatar.height=36;profile.append(avatar);}else{const avatar=el("span","avatar avatar-fallback",initials(person.name||person.login));avatar.style.setProperty("--avatar-hue",String(loginHue(person.login)));avatar.setAttribute("aria-hidden","true");profile.append(avatar);}
   const info=el("span","person-info"),identity=el("a","person-name",person.name||person.login),handle=el("span","person-handle",`@${person.login}`);identity.href=profile.href;info.append(identity,handle);
   const awards=(person.recognitions||[]).slice(0,2);if(awards.length){const chips=el("span","rank-awards");awards.forEach(award=>chips.append(el("span","rank-award",t(AWARDS[award.code]||"award.other"))));info.append(chips);}
-  const value=el("strong","rank-count mono",count(person.metric)),label=el("span","rank-label",$("#ranking-measure").value==="reviews"?t("overview.rankingReviews"):t("overview.rankingIntegrated"));item.append(order,profile,info,value,label);list.append(item);
+  const rank=el("span",`rank-number rank-place-${index+1}`,String(index+1));rank.setAttribute("aria-label",t("contributors.rankPosition",{rank:index+1}));const value=el("strong","rank-count mono",count(person.metric)),label=el("span","rank-label",$("#ranking-measure").value==="reviews"?t("overview.rankingReviews"):t("overview.rankingIntegrated"));item.append(rank,profile,info,value,label);list.append(item);
  });
 }
 function initials(value) { return String(value || "?").trim().split(/\s+/).slice(0, 2).map(part => Array.from(part)[0]?.toUpperCase() || "").join("").slice(0, 2) || "?"; }
@@ -801,13 +806,13 @@ async function copyText(value) { await ui.copy(value); }
 $("#module-filter").addEventListener("change", () => loadCatalog(true));
 ["status-filter", "priority-filter", "complexity-filter", "assignee-filter", "availability-filter", "dependencies-filter"].forEach(id => $("#" + id).addEventListener("change", () => loadCatalog(true)));
 let searchTimer = 0; $("#task-search").addEventListener("input", () => { clearTimeout(searchTimer); searchTimer = setTimeout(() => loadCatalog(true), 280); });
-$("#clear-filters").addEventListener("click", () => { ["task-search", "module-filter", "status-filter", "priority-filter", "complexity-filter", "assignee-filter", "dependencies-filter"].forEach(id => { $("#" + id).value = ""; }); $("#availability-filter").value = "all"; loadCatalog(true); });
+$("#clear-filters").addEventListener("click", () => { clearTimeout(searchTimer); searchTimer = 0; ["task-search", "module-filter", "status-filter", "priority-filter", "complexity-filter", "assignee-filter", "dependencies-filter"].forEach(id => { $("#" + id).value = ""; }); $("#availability-filter").value = "all"; loadCatalog(true); });
 $("#load-more").addEventListener("click", async event => { const button = event.currentTarget; button.disabled = true; button.textContent = t("common.loading"); await loadCatalog(false); button.disabled = false; button.textContent = t("tasks.loadMore"); });
 $$('[data-module-view]').forEach(button => button.addEventListener("click", () => { $$('[data-module-view]').forEach(item => item.setAttribute("aria-pressed", String(item === button))); const table = button.dataset.moduleView === "table"; $("#module-map-view").hidden = table; $("#module-table-view").hidden = !table; }));
 function selectAdminTab(tab, focus=false){const tabs=$$('[data-admin-tab]');tabs.forEach(item=>{const active=item.dataset.adminTab===tab;item.setAttribute("aria-selected",String(active));item.tabIndex=active?0:-1;if(active&&focus)item.focus();});$$('[data-admin-panel]').forEach(panel=>{panel.hidden=panel.dataset.adminPanel!==tab;});}
 $$('[data-admin-tab]').forEach((button,index,buttons)=>{button.addEventListener("click",()=>selectAdminTab(button.dataset.adminTab));button.addEventListener("keydown",event=>{const current=buttons.indexOf(button);let next=null;if(event.key==="ArrowRight")next=(current+1)%buttons.length;else if(event.key==="ArrowLeft")next=(current+buttons.length-1)%buttons.length;else if(event.key==="Home")next=0;else if(event.key==="End")next=buttons.length-1;if(next!==null){event.preventDefault();selectAdminTab(buttons[next].dataset.adminTab,true);}});});
 $$('[data-module-sort]').forEach(button=>button.addEventListener("click",()=>{const key=button.dataset.moduleSort;if(moduleSort===key)moduleSortDirection*=-1;else{moduleSort=key;moduleSortDirection=1;}renderModuleTable(dashboard?.modules||[],dashboard?.moduleDependencies||[]);}));
-$$('[data-task-view]').forEach(button => button.addEventListener("click", () => { $$('[data-task-view]').forEach(item => item.setAttribute("aria-pressed", String(item === button))); const table = button.dataset.taskView === "table"; $("#task-map-view").hidden = table; $("#task-table-view").hidden = !table; }));
+$$('[data-task-view]').forEach(button => button.addEventListener("click", () => { $$('[data-task-view]').forEach(item => item.setAttribute("aria-pressed", String(item === button))); const table = button.dataset.taskView === "table"; $("#task-map-view").hidden = table; $(".task-list-scroll").hidden = !table; $("#task-table-view").hidden = !table; }));
 $$('[data-range]').forEach(button => button.addEventListener("click", () => { range = button.dataset.range; $$('[data-range]').forEach(item => item.setAttribute("aria-pressed", String(item === button))); renderChart(dashboard?.integrationHistory || {}); }));
 $("#ranking-measure").addEventListener("change", () => loadRanking(true)); $("#ranking-module").addEventListener("change", () => loadRanking(true)); $("#ranking-period").addEventListener("change", () => loadRanking(true));
 $("#ranking-more").addEventListener("click", async event=>{const button=event.currentTarget;button.disabled=true;const params=new URLSearchParams(rankingQuery);if(rankingCursor)params.set("cursor",rankingCursor);try{const result=await api(`/api/ranking?${params}`);rankingItems=[...rankingItems,...result.items];rankingCursor=result.nextCursor;renderContributors(rankingItems);button.hidden=!rankingCursor;}catch(error){notice(error.message);}finally{button.disabled=false;}});

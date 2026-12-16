@@ -92,7 +92,7 @@ import { bindClickWithoutEvent, bindFormSubmission } from "./architecture-form-a
     list.replaceChildren();count.textContent=i18n.number(items.length);
     if(!items.length){list.append(el("li",{class:"operational-relations-empty"},t("architecture.operationalIndexEmpty")));return;}
     for(const rel of items){
-      const from=byId.get(rel.fromId),to=byId.get(rel.toId),row=el("li",{class:"operational-relation"}),path=el("div",{class:"operational-relation-path"});
+      const from=byId.get(rel.fromId),to=byId.get(rel.toId),row=el("li",{class:"operational-relation","aria-current":String(state.selectedRelationshipId===rel.id)}),path=el("div",{class:"operational-relation-path"});
       for(const [element,arrow] of [[from,""],[to,"→"]]){
         if(arrow)path.append(el("span",{class:"operational-relation-arrow","aria-hidden":"true"},arrow));
         const button=el("button",{type:"button",class:"operational-component-link","data-element-id":element.id},elementName(element));
@@ -102,7 +102,9 @@ import { bindClickWithoutEvent, bindFormSubmission } from "./architecture-form-a
       copy.append(el("p",{class:"operational-relation-label"},relationshipLabel(rel)||relationshipKindLabel(rel.kind)));
       const meaning=relationshipMeaning(rel);if(meaning&&meaning!==rel.kind)copy.append(el("p",{class:"operational-relation-meaning"},meaning));
       if(rel.stage)copy.append(el("span",{class:"operational-relation-stage"},translated(`architecture.stage.${rel.stage}`,rel.stage)));
-      row.append(path,copy);list.append(row);
+      const inspect=el("button",{type:"button",class:"operational-relation-inspect"},t("architecture.inspectInteraction"));
+      inspect.addEventListener("click",()=>{state.selectedId=null;state.selectedRelationshipId=rel.id;render();});
+      row.append(path,copy,inspect);list.append(row);
     }
   }
   function visibleDiagramRelations(){const ids=new Set(elementsAtLevel(data.elements,state.level).map(item=>item.id));return visibleRelations().filter(rel=>ids.has(rel.fromId)&&ids.has(rel.toId));}
@@ -121,8 +123,8 @@ import { bindClickWithoutEvent, bindFormSubmission } from "./architecture-form-a
     for(const item of data.elements){const key=item.parentId??"__root__";if(!childrenByParent.has(key))childrenByParent.set(key,[]);childrenByParent.get(key).push(item);}
     const appendChildren=(items,parent)=>{
       for(const group of groupArchitectureElements(items,items[0]?.level||state.level)){
-        const section=el("div",{class:"tree-responsibility-group"});section.append(el("div",{class:"tree-group-label"},presentationGroupLabel(group)));
-        for(const item of group.elements)appendItem(item,section);
+        const section=el("details",{class:"tree-responsibility-group",open:true}),label=el("summary",{class:"tree-group-label"},presentationGroupLabel(group)),contents=el("div",{class:"tree-group-contents"});section.append(label,contents);
+        for(const item of group.elements)appendItem(item,contents);
         parent.append(section);
       }
     };
@@ -299,6 +301,7 @@ import { bindClickWithoutEvent, bindFormSubmission } from "./architecture-form-a
     if(state.decisionsOpen){renderDecisions();if(state.detail)renderDecisionDetail();}
   }));
   document.querySelectorAll("[data-level]").forEach(button=>button.addEventListener("click",()=>setLevel(button.dataset.level)));
+  window.addEventListener("rustkore:architectureviewchange",event=>{if(event.detail?.view==="flows"&&state.level!=="C3")setLevel("C3");});
   dom["architecture-search"].addEventListener("input",renderSearchResults);dom["architecture-search"].addEventListener("keydown",event=>{if(event.key==="Escape")dom["search-results"].hidden=true;else if(event.key==="Enter"&&!dom["search-results"].hidden)dom["search-results"].querySelector("button")?.click();});dom["relationship-view"].addEventListener("change",event=>{state.selectedRelationshipId=null;state.relationshipView=event.target.value;render();});
   document.getElementById("zoom-in").addEventListener("click",()=>zoomBy(1.2));document.getElementById("zoom-out").addEventListener("click",()=>zoomBy(1/1.2));document.getElementById("fit-diagram").addEventListener("click",fitDiagram);dom["diagram-viewport"].addEventListener("wheel",event=>{event.preventDefault();zoomBy(event.deltaY<0?1.1:1/1.1,event.clientX,event.clientY);},{passive:false});dom["diagram-viewport"].addEventListener("keydown",event=>{if(event.target.closest(".architecture-node,.architecture-relationship"))return;const amount=event.shiftKey?.12:.04;if(event.key==="+")zoomBy(1.2);else if(event.key==="-")zoomBy(1/1.2);else if(event.key==="Home")fitDiagram();else if(event.key==="ArrowLeft")moveCamera(-amount,0);else if(event.key==="ArrowRight")moveCamera(amount,0);else if(event.key==="ArrowUp")moveCamera(0,-amount);else if(event.key==="ArrowDown")moveCamera(0,amount);else return;event.preventDefault();});
   let drag=null;dom["diagram-viewport"].addEventListener("pointerdown",event=>{if(event.target.closest(".architecture-node,.architecture-relationship"))return;drag={x:event.clientX,y:event.clientY,id:event.pointerId};dom["diagram-viewport"].setPointerCapture(event.pointerId);});dom["diagram-viewport"].addEventListener("pointermove",event=>{if(!drag)return;const rect=dom["diagram-viewport"].getBoundingClientRect(),camera=state.camera??{x:0,y:0,width:900,height:600},dx=(event.clientX-drag.x)/rect.width*camera.width,dy=(event.clientY-drag.y)/rect.height*camera.height;drag.x=event.clientX;drag.y=event.clientY;moveCamera(-dx/camera.width,-dy/camera.height);});dom["diagram-viewport"].addEventListener("pointerup",()=>drag=null);dom["diagram-viewport"].addEventListener("pointercancel",()=>drag=null);

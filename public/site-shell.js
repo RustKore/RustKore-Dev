@@ -11,6 +11,20 @@
 	const label = $("#account-label");
 	const menu = $(".account-menu");
 	const root = document.documentElement;
+	const backToTop = document.body && typeof document.createElement === "function" ? document.createElement("button") : null;
+	if (backToTop) {
+		backToTop.type = "button";
+		backToTop.className = "back-to-top";
+		backToTop.textContent = "↑";
+		backToTop.setAttribute("aria-label", i18n.t("home.top"));
+		backToTop.title = i18n.t("home.top");
+		backToTop.hidden = true;
+		backToTop.addEventListener("click", () => window.scrollTo({ top: 0, behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" }));
+		document.body.append(backToTop);
+		const syncBackToTop = () => { backToTop.hidden = window.scrollY < 420; };
+		window.addEventListener("scroll", syncBackToTop, { passive: true });
+		syncBackToTop();
+	}
 	let accountSession = null;
 
 	function setAccountLabel(value) {
@@ -96,6 +110,7 @@
 	});
 
 	i18n.bindSelect();
+	window.addEventListener("rustkore:languagechange", () => { if (backToTop) { backToTop.setAttribute("aria-label", i18n.t("home.top")); backToTop.title = i18n.t("home.top"); } });
 	setActiveNavigation();
 	window.addEventListener("hashchange", setActiveNavigation);
 	window.addEventListener("rustkore:languagechange", () => { setActiveNavigation(); updateAccount(); });

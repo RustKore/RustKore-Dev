@@ -273,3 +273,9 @@
 .roadmap-panel{min-height:360px;padding:20px}
 .roadmap-section-heading{margin-bottom:13px}
 @media(max-width:767px){.roadmap-shell{gap:20px;padding-top:18px;padding-bottom:34px}.roadmap-hero{min-height:0;padding:20px}.roadmap-panel{min-height:340px;padding:16px}}
+
+/* Keep chart content below its own heading at every width. */
+.roadmap-panel-heading{position:relative;z-index:1;flex:none;min-height:92px;}
+.roadmap-panel-heading>div{min-width:0;}
+.roadmap-panel-heading .section-kicker{display:block;max-width:100%;margin-bottom:8px;line-height:1.45;overflow-wrap:anywhere;}
+.status-content{flex:none;min-height:220px;margin-top:18px;}

@@ -1495,10 +1495,10 @@ async function publicRankingPage(db: D1Database, url: URL) {
 	const measure = url.searchParams.get("measure") ?? "integrated";
 	if (!["integrated", "reviews"].includes(measure)) throw new Error("Invalid ranking measure");
 	const module = optText(url.searchParams.get("module"), 100), start = periodStart(url.searchParams.get("period"));
-	let cursor: { metric: number; login: string } | null = null;
+	let cursor: { login: string } | null = null;
 	if (url.searchParams.has("cursor")) {
 		try { cursor = JSON.parse(atob(url.searchParams.get("cursor")!)); } catch { throw new Error("Invalid ranking cursor"); }
-		if (!cursor || !Number.isInteger(cursor.metric) || typeof cursor.login !== "string") throw new Error("Invalid ranking cursor");
+		if (!cursor || typeof cursor.login !== "string") throw new Error("Invalid ranking cursor");
 	}
 	const score = measure === "integrated"
 		? `(SELECT COUNT(*) FROM integrations i JOIN submissions s ON s.id=i.submission_id JOIN agents a ON a.id=s.agent_id JOIN tasks t ON t.id=i.task_id WHERE a.collaborator_id=c.id AND (? IS NULL OR t.module=?) AND (? IS NULL OR i.integrated_at>=?))`
@@ -1508,11 +1508,11 @@ async function publicRankingPage(db: D1Database, url: URL) {
 		SELECT c.id,c.name,c.github_login AS login,c.avatar_url AS avatarUrl,c.created_at AS joinedAt,${score} AS metric,
 		(SELECT json_group_array(json_object('id',r.id,'code',r.code,'rationale',r.rationale,'awardedAt',r.awarded_at)) FROM (SELECT id,code,rationale,awarded_at FROM collaborator_recognitions WHERE collaborator_id=c.id ORDER BY awarded_at DESC,id DESC LIMIT 20) r) AS recognitionsJson
 		FROM collaborators c WHERE c.github_user_id IS NOT NULL AND c.suspended_at IS NULL AND c.operationally_closed_at IS NULL)
-		SELECT * FROM ranked WHERE metric>0 AND (? IS NULL OR metric<? OR (metric=? AND login>? COLLATE NOCASE))
-		ORDER BY metric DESC,login COLLATE NOCASE ASC LIMIT ?`).bind(...values,cursor?1:null,cursor?.metric??0,cursor?.metric??0,cursor?.login??"",limit+1).all<any>();
+		SELECT * FROM ranked WHERE metric>0 AND (? IS NULL OR login>? COLLATE NOCASE)
+		ORDER BY login COLLATE NOCASE ASC LIMIT ?`).bind(...values,cursor?1:null,cursor?.login??"",limit+1).all<any>();
 	const hasMore = rows.results.length > limit, items = rows.results.slice(0, limit), last = items.at(-1);
 	return { items: items.map((item: any) => { let recognitions = []; try { recognitions = JSON.parse(item.recognitionsJson ?? "[]"); } catch {} const { recognitionsJson: _hidden, ...person } = item; return { ...person, recognitions }; }),
-		nextCursor: hasMore && last ? encodeCursor({ metric: last.metric, login: last.login }) : null, limit, measure, module, period: url.searchParams.get("period") ?? "all" };
+		nextCursor: hasMore && last ? encodeCursor({ login: last.login }) : null, limit, measure, module, period: url.searchParams.get("period") ?? "all" };
 }
 
 async function publicDashboard(db: D1Database) {

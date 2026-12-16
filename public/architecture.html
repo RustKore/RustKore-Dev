@@ -13,11 +13,13 @@
 <link rel="stylesheet" href="/architecture-graph.css">
 <link rel="stylesheet" href="/controls.css">
 <link rel="stylesheet" href="/guidance.css">
+<link rel="stylesheet" href="/prototype-ui.css">
 <script src="/i18n.js" defer></script>
 <script src="/ui-common.js" defer></script>
 <script src="/site-shell.js" defer></script>
 <script type="module" src="/architecture.js"></script>
 <script type="module" src="/architecture-questions.js"></script>
+<script type="module" src="/architecture-view-tabs.js"></script>
 <script type="module" src="/guidance.js"></script>
 </head>
 <body class="architecture-page has-nav-toggle" data-page="architecture">
@@ -28,6 +30,16 @@
     <div><p class="section-kicker" data-i18n="architecture.eyebrow">RUSTKORE / ARCHITECTURE</p><h1 id="architecture-title" data-i18n="architecture.title">RustKore Architecture</h1><p data-i18n="architecture.intro">Explore system boundaries, responsibilities, and relationships. This partial, evolving proposal focuses on the foundation and early Prototype deliveries, not the complete future product. Select an element to inspect its role and related decisions.</p></div>
     <div class="architecture-heading-actions"><button class="guidance-inline-link" type="button" data-guidance-open="architecture.c4" data-guidance-label="C4 diagram help"><span data-i18n="guidance.context.c4">Understand the C4 levels</span></button><button class="guidance-inline-link" type="button" data-guidance-open="architecture.decisions" data-guidance-label="Architecture question guide"><span data-i18n="guidance.context.decisions">How architecture questions work</span></button></div>
     <div class="workspace-actions architecture-admin-actions"><button id="new-element" class="button button-small" type="button" hidden data-i18n="architecture.addElement">Add element</button><button id="new-relationship" class="button button-small" type="button" hidden data-i18n="architecture.addRelationship">Add relationship</button><button id="new-decision" hidden class="button button-small" type="button" hidden data-i18n="architecture.proposeDecision">Propose decision</button></div>
+  </section>
+  <nav class="architecture-view-tabs" role="tablist" aria-label="Architecture views" data-i18n-aria-label="architecture.viewsLabel">
+    <button id="architecture-view-map" type="button" role="tab" aria-selected="true" data-architecture-view="map" data-i18n="architecture.viewMap">Map</button>
+    <button id="architecture-view-flows" type="button" role="tab" aria-selected="false" data-architecture-view="flows" data-i18n="architecture.viewFlows">Flows</button>
+    <button id="architecture-view-decisions" type="button" role="tab" aria-selected="false" data-architecture-view="decisions" data-i18n="architecture.viewDecisions">Decisions</button>
+  </nav>
+  <p id="decisions-access-note" class="decisions-access-note" hidden><span data-i18n="questions.signInRequired">Sign in to view architectural records available to your account.</span> <a href="/auth/github" data-i18n="nav.signIn">Sign in with GitHub</a></p>
+  <section class="architecture-flows-intro" aria-labelledby="architecture-flows-title">
+    <h2 id="architecture-flows-title" data-i18n="architecture.flowsTitle">Operational flows</h2>
+    <p data-i18n="architecture.flowsIntro">Select a documented interaction to inspect its components. Direction reflects the model relationship, not execution order.</p>
   </section>
   <div class="architecture-controls">
     <div class="level-switch" role="tablist" aria-label="C4 level" data-i18n-aria-label="architecture.levelTabs">
