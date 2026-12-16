@@ -13,17 +13,17 @@ class Anchor {
 }
 
 function loadShell(pathname: string, hash = "", session: any = null, status = session ? "ready" : "visitor") {
-  const anchors = ["/#overview", "/roadmap.html", "/architecture.html", "/#tasks", "/#pipeline", "/#contributors", "/#get-started"].map((href) => new Anchor(href));
+  const anchors = ["/#overview", "/roadmap.html", "/architecture.html", "/#tasks", "/#community"].map((href) => new Anchor(href));
 	let headerHeight = 66.2;
 	let resize: (() => void) | null = null;
 	let observedHeader: unknown = null;
 	let domReady: (() => void) | null = null;
 	const header = { querySelectorAll: () => anchors, getBoundingClientRect: () => ({ height: headerHeight }) };
+  const summary = { title: "", attributes: new Map<string, string>(), setAttribute(name: string, value: string) { this.attributes.set(name, value); }, removeAttribute(name: string) { this.attributes.delete(name); } };
   const nodes = new Map<string, any>([
     [".site-header", header], ["#login-link", { hidden: false }], ["#account-nav", { hidden: true }], ["#admin-nav", { hidden: true }],
-    ["#logout-button", { hidden: true, addEventListener() {} }], ["#account-label", { textContent: "" }], [".account-menu", { open: true, querySelector: () => summary }]
+    ["#logout-button", { hidden: true, addEventListener() {} }], ["#account-label", { textContent: "" }], [".account-menu-compact", { textContent: "Account" }], [".account-menu", { open: true, querySelector: () => summary }]
   ]);
-	const summary = { title: "", removeAttribute(name: string) { if (name === "title") this.title = ""; } };
 	const rootStyles = new Map<string, string>();
 	const document = { documentElement: { style: { setProperty: (key: string, value: string) => rootStyles.set(key, value) } }, querySelector: (selector: string) => nodes.get(selector) ?? null, addEventListener: (type: string, listener: () => void) => { if (type === "DOMContentLoaded") domReady = listener; } };
 	const events: any[] = [];
@@ -56,7 +56,7 @@ describe("shared site navigation", () => {
   });
 
 	it.each([
-		["collaborator", ["collaborate"], true],
+			["collaborator", ["collaborate"], true],
 		["release manager", ["release"], true],
 		["maintainer", ["maintain"], false],
 		["administrator", ["admin"], false],
@@ -66,6 +66,7 @@ describe("shared site navigation", () => {
 		await Promise.resolve();
 		expect(shell.adminNav.hidden).toBe(hidden);
 		expect(shell.accountSummary.title).toBe("@fixture");
+		expect(shell.accountSummary.attributes.get("aria-label")).toBe("@fixture");
 	});
 
 	it("tracks the sticky header height for fragment navigation as responsive rows change", () => {
@@ -94,6 +95,7 @@ describe("shared site navigation", () => {
 		shell.domReady();
 		expect(shell.accountLabel.textContent).toBe("@contributor");
 		expect(shell.accountSummary.title).toBe("@contributor");
+		expect(shell.accountSummary.attributes.get("aria-label")).toBe("@contributor");
 	});
 
 	it.each(["visitor", "unavailable"]) ("preserves the %s session state for contextual guidance", async (status) => {

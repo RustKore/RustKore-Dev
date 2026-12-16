@@ -54,7 +54,16 @@ describe("shared control indicators", () => {
 	});
 
 	it("restores the authenticated account label after static translations apply", () => {
-		expect(siteShellScript).toMatch(/document\.addEventListener\("DOMContentLoaded",\s*\(\) => \{\s*if \(accountSession && label\)\s*\{\s*label\.textContent = `@\$\{accountSession\.githubLogin\}`;\s*const summary = menu\?\.querySelector\("summary"\);\s*if \(summary\) summary\.title = `@\$\{accountSession\.githubLogin\}`;\s*\}\s*\}\);/);
+		expect(siteShellScript).toMatch(/document\.addEventListener\("DOMContentLoaded",\s*\(\) => \{\s*if \(accountSession && label\)\s*\{\s*setAccountLabel\(`@\$\{accountSession\.githubLogin\}`\);\s*\}\s*\}\);/);
+		expect(siteShellScript).toContain('if (typeof summary.setAttribute === "function") summary.setAttribute("aria-label", value)');
+	});
+
+	it("keeps the full account label accessible beside the compact mobile label", () => {
+		for (const html of [indexHtml, roadmapHtml, architectureHtml]) {
+			expect(html).toContain('id="account-label" data-i18n="nav.publicWorkspace"');
+			expect(html).toContain('class="account-menu-compact" aria-hidden="true" data-i18n="nav.accountMenuCompact"');
+		}
+		expect(siteShellScript).toContain('if (typeof summary.setAttribute === "function") summary.setAttribute("aria-label", value)');
 	});
 
 	it("keeps the account menu width fixed across authentication labels and responsive sizes", async () => {

@@ -82,14 +82,38 @@ import { bindClickWithoutEvent, bindFormSubmission } from "./architecture-form-a
     const components=data.elements.filter(item=>item.level==="C3");populateSelect(form.elements.elementIds,components);form.elements.namedItem("class").value="C";form.elements.publish.checked=false;form.querySelector('[type="submit"]').textContent=t("architecture.savePrivateDraft");dialog.showModal();form.elements.title.focus();
   }
   function visibleRelations(){return data.relationships.filter(rel=>state.relationshipView==="all"||(state.level==="C3"&&state.relationshipView.startsWith("operational-")?rel.kind==="operational"&&rel.stage===state.relationshipView.slice("operational-".length):rel.kind===state.relationshipView));}
+  function renderOperationalRelations(){
+    const list=document.getElementById("operational-relations-list"),count=document.getElementById("operational-relations-count");
+    if(!list||!count)return;
+    const items=data.relationships.filter(rel=>rel.kind==="operational").filter(rel=>{
+      const from=byId.get(rel.fromId),to=byId.get(rel.toId);
+      return from&&to&&isElementVisibleAtLevel(from,state.level)&&isElementVisibleAtLevel(to,state.level);
+    }).sort((a,b)=>String(a.stage||"").localeCompare(String(b.stage||""))||String(a.fromId).localeCompare(String(b.fromId))||String(a.toId).localeCompare(String(b.toId))||String(a.id).localeCompare(String(b.id)));
+    list.replaceChildren();count.textContent=i18n.number(items.length);
+    if(!items.length){list.append(el("li",{class:"operational-relations-empty"},t("architecture.operationalIndexEmpty")));return;}
+    for(const rel of items){
+      const from=byId.get(rel.fromId),to=byId.get(rel.toId),row=el("li",{class:"operational-relation"}),path=el("div",{class:"operational-relation-path"});
+      for(const [element,arrow] of [[from,""],[to,"→"]]){
+        if(arrow)path.append(el("span",{class:"operational-relation-arrow","aria-hidden":"true"},arrow));
+        const button=el("button",{type:"button",class:"operational-component-link","data-element-id":element.id},elementName(element));
+        button.addEventListener("click",()=>selectElement(element.id));path.append(button);
+      }
+      const copy=el("div",{class:"operational-relation-copy"});
+      copy.append(el("p",{class:"operational-relation-label"},relationshipLabel(rel)||relationshipKindLabel(rel.kind)));
+      const meaning=relationshipMeaning(rel);if(meaning&&meaning!==rel.kind)copy.append(el("p",{class:"operational-relation-meaning"},meaning));
+      if(rel.stage)copy.append(el("span",{class:"operational-relation-stage"},translated(`architecture.stage.${rel.stage}`,rel.stage)));
+      row.append(path,copy);list.append(row);
+    }
+  }
   function visibleDiagramRelations(){const ids=new Set(elementsAtLevel(data.elements,state.level).map(item=>item.id));return visibleRelations().filter(rel=>ids.has(rel.fromId)&&ids.has(rel.toId));}
   function currentDiagramContent(){
     const elements=orderArchitectureElements(elementsAtLevel(data.elements,state.level),state.level).map(item=>({...item,parentName:byId.get(item.parentId)?elementName(byId.get(item.parentId)):null,parentDisplayOrder:byId.get(item.parentId)?.displayOrder??0,name:elementName(item),description:publicText("element",item,"description")}));
     const ids=new Set(elements.map(item=>item.id)),relationships=data.relationships.filter(rel=>ids.has(rel.fromId)&&ids.has(rel.toId));
     return{elements,relationships,focused:false};
   }
-  function setLevel(level){if(state.level===level)return;state.level=level;state.selectedRelationshipId=null;state.relationshipView=level==="C3"?"structural":"operational";dom["relationship-view"].value=state.relationshipView;if(!isElementVisibleAtLevel(byId.get(state.selectedId),level))state.selectedId=level==="C1"?"rustkore":level==="C2"?"cli-container":"scheduler";state.scale=1;state.camera=null;state.baseCamera=null;render();}
+  function setLevel(level){if(state.level===level)return;state.level=level;state.selectedRelationshipId=null;state.relationshipView=level==="C3"?"structural":"operational";dom["relationship-view"].value=state.relationshipView;if(!isElementVisibleAtLevel(byId.get(state.selectedId),level))state.selectedId=level==="C1"?"rustkore":level==="C2"?"cli-container":"scheduler";state.scale=1;state.camera=null;state.baseCamera=null;render();requestAnimationFrame(()=>requestAnimationFrame(()=>{if(state.level===level)fitDiagram();}));}
   function selectElement(id){const item=byId.get(id);if(!item)return;const changedLevel=!isElementVisibleAtLevel(item,state.level);if(changedLevel){state.level=item.level;state.relationshipView=item.level==="C3"?"structural":"operational";dom["relationship-view"].value=state.relationshipView;state.scale=1;state.camera=null;state.baseCamera=null;}state.selectedRelationshipId=null;state.selectedId=id;state.focusAfterRender=id;state.revealAfterRender=id;state.query="";dom["architecture-search"].value="";dom["search-results"].hidden=true;state.decisionsOpen=false;render();requestAnimationFrame(()=>{const panel=document.getElementById("diagram-panel").getBoundingClientRect(),header=document.querySelector(".site-header")?.getBoundingClientRect(),offset=(header?.bottom??0)+12,target=window.scrollY+panel.top-offset;if(Math.abs(panel.top-offset)>4)window.scrollTo({top:Math.max(0,target),behavior:window.matchMedia("(prefers-reduced-motion: reduce)").matches?"auto":"smooth"});});}
+  window.addEventListener("rustkore:select-architecture-element",event=>{const id=event.detail?.id;if(typeof id==="string")selectElement(id);});
   function orderedChildren(items){return orderArchitectureElements(items,items[0]?.level||state.level);}
   function createTree(){
     dom["architecture-tree"].replaceChildren();
@@ -267,7 +291,7 @@ import { bindClickWithoutEvent, bindFormSubmission } from "./architecture-form-a
     dom["decision-detail"].replaceChildren(article);
   }
   function renderDecisions(){renderDecisionList();}
-  function render(){createTree();const item=currentElement();createBreadcrumbs(item);buildDiagram();renderDetails(item);dom["decision-total"].textContent=String(data.decisions.length);for(const option of dom["relationship-view"].options){option.hidden=state.level==="C3"?option.value==="operational":option.value.startsWith("operational-");}document.querySelectorAll("[data-level]").forEach(button=>button.setAttribute("aria-selected",String(button.dataset.level===state.level)));document.getElementById("diagram-panel").setAttribute("aria-labelledby",`tab-${state.level.toLowerCase()}`);dom["focus-diagram"].setAttribute("aria-pressed",String(state.focusDiagram));dom["focus-diagram"].textContent=t(state.focusDiagram?"architecture.restorePanels":"architecture.expandDiagram");dom["architecture-workspace"].dataset.focusDiagram=String(state.focusDiagram);if(state.decisionsOpen)renderDecisions();}
+  function render(){createTree();const item=currentElement();createBreadcrumbs(item);buildDiagram();renderOperationalRelations();renderDetails(item);dom["decision-total"].textContent=String(data.decisions.length);for(const option of dom["relationship-view"].options){option.hidden=state.level==="C3"?option.value==="operational":option.value.startsWith("operational-");}document.querySelectorAll("[data-level]").forEach(button=>button.setAttribute("aria-selected",String(button.dataset.level===state.level)));document.getElementById("diagram-panel").setAttribute("aria-labelledby",`tab-${state.level.toLowerCase()}`);dom["focus-diagram"].setAttribute("aria-pressed",String(state.focusDiagram));dom["focus-diagram"].textContent=t(state.focusDiagram?"architecture.restorePanels":"architecture.expandDiagram");dom["architecture-workspace"].dataset.focusDiagram=String(state.focusDiagram);if(state.decisionsOpen)renderDecisions();}
   window.addEventListener("rustkore:languagechange",()=>ui.preserveFormState(()=>{
     if(!data.elements.length)return;
     render();
@@ -289,6 +313,7 @@ import { bindClickWithoutEvent, bindFormSubmission } from "./architecture-form-a
   const relationshipForm=document.getElementById("relationship-form");bindFormSubmission(relationshipForm,async event=>{const form=event.currentTarget,values=new FormData(form);try{await api("/api/architecture/relationships","POST",{sourceId:values.get("sourceId"),targetId:values.get("targetId"),kind:values.get("kind"),stage:values.get("stage"),purpose:values.get("purpose"),meaning:values.get("meaning")});form.closest("dialog").close();form.reset();await reloadWorkspace();notice(t("architecture.relationshipAdded"));}catch(error){notice(error.message);}});
   const decisionForm=document.getElementById("decision-form");bindFormSubmission(decisionForm,async event=>{const form=event.currentTarget,values=new FormData(form);try{const alternatives=[...document.querySelectorAll("#decision-alternatives-editor .alternative-editor-row")].map(row=>({title:row.querySelector('[name="alternativeTitle"]').value,advantages:lineList(row.querySelector('[name="alternativeAdvantages"]').value),disadvantages:lineList(row.querySelector('[name="alternativeDisadvantages"]').value),tradeoffs:lineList(row.querySelector('[name="alternativeTradeoffs"]').value)}));if(!alternatives.length)throw new Error(t("architecture.titleRequired"));const result=await api("/api/architecture/decisions","POST",{title:values.get("title"),class:values.get("class"),problem:values.get("problem"),motivation:values.get("motivation"),recommendation:values.get("recommendation"),evidence:lineList(values.get("evidence")||""),elementIds:[...form.elements.elementIds.selectedOptions].map(option=>option.value),alternatives,visibility:values.get("publish")?"public":"private"});form.closest("dialog").close();form.reset();await reloadWorkspace();openDecision(result.id);notice(result.visibility==="private"?t("architecture.decisionCreatedPrivate"):t("architecture.proposalPublished"));}catch(error){notice(error.message);}});
   dom["focus-diagram"].addEventListener("click",()=>{state.focusDiagram=!state.focusDiagram;render();requestAnimationFrame(()=>state.scale===1&&fitDiagram());});
+  document.getElementById("show-operational-relations").addEventListener("click",()=>document.querySelector(".operational-relations").scrollIntoView({block:"start",behavior:matchMedia("(prefers-reduced-motion: reduce)").matches?"auto":"smooth"}));
   const resizeObserver=new ResizeObserver(()=>{if(!state.diagramView)return;if(state.scale===1)fitDiagram();else if(state.baseCamera&&state.camera){const previousCenter={x:state.camera.x+state.camera.width/2,y:state.camera.y+state.camera.height/2};state.baseCamera=fitCamera(state.diagramView.bounds);const width=state.baseCamera.width/state.scale,height=state.baseCamera.height/state.scale;state.camera={x:previousCenter.x-width/2,y:previousCenter.y-height/2,width,height};applyCamera();}});resizeObserver.observe(dom["diagram-viewport"]);
   reloadWorkspace().catch(error=>{notice(error.message);dom["diagram-empty"].hidden=false;dom["diagram-empty"].textContent=t("architecture.modelUnavailable");});
 })();

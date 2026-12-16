@@ -8,6 +8,7 @@ const COMPLEXITY = { small: "complexity.small", medium: "complexity.medium", lar
 const AWARDS = { builder: "award.builder", reviewer: "award.reviewer", specialist: "award.specialist", architect: "award.architect", guardian: "award.guardian", maintainer: "award.maintainer" };
 const ACTIVITY = { "task.claimed": "overview.reservedTask", "task.submitted": "overview.submittedContribution", "submission.accepted": "overview.approvedContribution", "submission.rejected": "overview.requestedChanges", "task.integrated": "overview.integratedContribution" };
 let displayedTask = null;
+let taskReturnFocus = null;
 let dashboard = null, csrf = "", account = null, catalog = [], catalogCursor = null, catalogRequest = 0, range = "90", refreshTimer = 0, refreshDelay = 60_000, lastFingerprint = "", lastCatalogQuery = "";
 let rankingCursor = null, rankingItems = [], rankingQuery = "", activityCursor = null, activityStack = [], activityRequestSeq = 0, contributionCursor = null, contributionStack = [], contributionRequestSeq = 0, moduleSort = "module", moduleSortDirection = 1;
 let taskDependencyPicker = null;
@@ -84,7 +85,7 @@ function renderTaskMap(tasks = []) {
   const grid = el("div", "task-map-grid");
   items.forEach(task => {
    const displayLabel = task.reference || task.publicReference || task.title || task.id;
-   const button = el("button", `task-cell state-${task.state}`, displayLabel); button.type = "button";
+   const button = el("button", `task-cell state-${task.state}`, displayLabel); button.type = "button"; button.dataset.taskId = task.id;
    const complexity = complexityLabel(task.complexity);
    button.title = `${task.title} · ${statusLabel(task.state)} · ${complexity} · ${task.id}`;
    button.setAttribute("aria-label", t("tasks.mapItemAria", { id: task.id, title: task.title, module, state: statusLabel(task.state), complexity, priority: count(task.priority), dependencies: task.hasDependencies ? t("tasks.mapDependencies", { count: count(task.dependencyCount) }) : t("tasks.mapNoDependencies") }));
@@ -130,6 +131,7 @@ function filteredTasks() {
 function renderCatalog() {
 	const visible = filteredTasks();
 	renderTaskMap(visible); renderTaskTable(visible);
+ markTaskSelection();
  const total = Number(dashboard?.summary?.total || 0), more = Boolean(catalogCursor);
  $("#filter-note").textContent = t("tasks.showingLoaded", { loaded: count(visible.length), total: count(total) }) + (more ? t("tasks.moreAvailable") : "");
  $("#load-more").hidden = !more;
@@ -139,13 +141,22 @@ function renderCatalog() {
  if ([...select.options].some(option => option.value === selected)) select.value = selected;
 }
 function taskLinkButton(task) {
- const button = el("button", "task-title-button", task.title); button.type = "button"; button.addEventListener("click", () => navigateToTask(task.id)); return button;
+ const button = el("button", "task-title-button", task.title); button.type = "button"; button.dataset.taskId = task.id; button.addEventListener("click", () => navigateToTask(task.id)); return button;
+}
+function markTaskSelection() {
+ const selectedId = displayedTask?.id || "";
+ $$(".task-cell[data-task-id], .task-title-button[data-task-id]").forEach(button => {
+  const selected = Boolean(selectedId && button.dataset.taskId === selectedId);
+  button.setAttribute("aria-current", String(selected));
+  button.dataset.selected = String(selected);
+ });
 }
 function renderTaskTable(tasks) {
  const rows = $("#task-rows"); rows.replaceChildren();
  if (!tasks.length) { const row = el("tr"), cell = el("td", "empty-state", t("tasks.emptyFilters")); cell.colSpan = 7; row.append(cell); rows.append(row); return; }
  tasks.forEach(task => {
   const row = el("tr"), title = el("td", "task-title-cell"), module = el("td", "module-tag", task.module), state = el("td"), complexity = el("td", "complexity-label", complexityLabel(task.complexity)), priority = el("td", "priority", `P${String(task.priority).padStart(2, "0")}`), assignee = el("td", "assignee", task.assignee ? `@${task.assignee} · ${task.agentName || t("admin.dynamic.aiAgent")}` : t("tasks.unassigned")), deps = el("td", "task-dependencies-cell", task.hasDependencies ? t("tasks.taskDependencyCount", { count: count(task.dependencyCount) }) : t("tasks.none"));
+  row.dataset.taskId = task.id;
   [module, state, complexity, priority, assignee, deps].forEach((cell, index) => cell.dataset.label = ["tasks.moduleDescription", "tasks.statusLabel", "tasks.complexityLabel", "tasks.priorityLabel", "tasks.assigneeLabel", "tasks.dependencyLabel"].map(key => t(key))[index]);
   title.append(taskLinkButton(task), el("span", "task-id mono", task.id)); state.append(statusBadge(task.state)); row.append(title, module, state, complexity, priority, assignee, deps); rows.append(row);
  });
@@ -624,11 +635,23 @@ function selectModuleTasks(module) { $("#module-filter").value = module; loadCat
 function handleLocation() {
  const hash = location.hash.slice(1), taskMatch = hash.match(/^task\/(.+)$/), contributorMatch = hash.match(/^contributor\/(.+)$/); openHistoryFromHash(hash);
  if (taskMatch) openTask(decodeURIComponent(taskMatch[1])); else if (contributorMatch) openContributor(decodeURIComponent(contributorMatch[1]));
- else { if ($("#task-dialog").open) $("#task-dialog").close(); if ($("#contributor-dialog").open) $("#contributor-dialog").close(); }
+ else { if ($("#task-dialog").open) closeTaskInspector(); if ($("#contributor-dialog").open) $("#contributor-dialog").close(); }
+}
+function closeTaskInspector() {
+ const dialog = $("#task-dialog");
+ if (dialog.open) dialog.close();
+ if (taskReturnFocus instanceof HTMLElement && taskReturnFocus.isConnected) taskReturnFocus.focus({ preventScroll: true });
+ taskReturnFocus = null;
 }
 async function openTask(taskId) {
- const dialog = $("#task-dialog"), content = $("#dialog-content"); content.replaceChildren(el("p", "loading", t("tasks.detailLoading")));
- if (!dialog.open) dialog.showModal();
+ const dialog = $("#task-dialog"), content = $("#dialog-content"), priorFocus = document.activeElement; content.replaceChildren(el("p", "loading", t("tasks.detailLoading")));
+ if (priorFocus instanceof HTMLElement && priorFocus !== document.body) taskReturnFocus = priorFocus;
+ if (!dialog.open) {
+  dialog.show();
+  if (priorFocus instanceof HTMLElement && priorFocus !== document.body) priorFocus.focus({ preventScroll: true });
+  else $("#dialog-close").focus({ preventScroll: true });
+ }
+ displayedTask = { id: taskId }; markTaskSelection();
  try { const task = await api(`/api/tasks/${encodeURIComponent(taskId)}`); renderTaskDetail(task); }
  catch (error) { content.replaceChildren(el("p", "empty-state", error.message)); }
 }
@@ -836,9 +859,11 @@ function updateCatalogFile(){const file=catalogFile.files?.[0];catalogFileName.t
 catalogBrowse.addEventListener("click",()=>catalogFile.click());catalogFile.addEventListener("change",updateCatalogFile);catalogFile.addEventListener("cancel",updateCatalogFile);
 $("#roadmap-import-form").addEventListener("submit", async event => { event.preventDefault(); const file = catalogFile.files?.[0]; if (!file) return; const button = catalogImportButton; button.disabled = true;button.textContent=t("admin.dynamic.importing");catalogImportStatus.textContent=t("admin.dynamic.validatingImport"); try { const catalog = JSON.parse(await file.text()); const result = await api("/api/admin/roadmap/import", { method: "POST", body: JSON.stringify(catalog) }); const message=result.unchanged?t("admin.dynamic.catalogCurrent"):t("admin.dynamic.importedRequirements",{count:i18n.number(result.featureCount)});catalogImportStatus.textContent=message;notice(message);await loadAdmin(); } catch (error) { catalogImportStatus.textContent=error instanceof SyntaxError ? t("admin.dynamic.invalidCatalogJson") : error.message; } finally { button.textContent=t("admin.dynamic.validateImport");button.disabled = !catalogFile.files?.[0]; } });
 $("#context-form").addEventListener("submit", async event => { event.preventDefault(); const button = $("button[type=submit]", event.currentTarget); button.disabled = true; try { await api("/api/admin/context", { method: "PUT", body: JSON.stringify({ content: $("#context-content").value }) }); notice(t("admin.dynamic.contextSaved")); } catch (error) { notice(error.message); } finally { button.disabled = false; } });
-$("#dialog-close").addEventListener("click", () => { $("#task-dialog").close(); location.hash = "tasks"; });
+$("#dialog-close").addEventListener("click", () => { closeTaskInspector(); location.hash = "tasks"; });
 $$('[data-close-dialog]').forEach(button => button.addEventListener("click", () => { $("#" + button.dataset.closeDialog).close(); location.hash = "contributors"; }));
-$("#task-dialog").addEventListener("cancel", () => { location.hash = "tasks"; }); $("#contributor-dialog").addEventListener("cancel", () => { location.hash = "contributors"; });
+$("#task-dialog").addEventListener("cancel", event => { event.preventDefault(); closeTaskInspector(); location.hash = "tasks"; });
+document.addEventListener("keydown", event => { if (event.key === "Escape" && $("#task-dialog").open) { event.preventDefault(); closeTaskInspector(); location.hash = "tasks"; } });
+$("#contributor-dialog").addEventListener("cancel", () => { location.hash = "contributors"; });
 window.addEventListener("hashchange", handleLocation);
 document.addEventListener("visibilitychange", () => { clearTimeout(refreshTimer); if (!document.hidden) refreshDashboard(); });
 document.addEventListener("DOMContentLoaded", () => { if (dashboard) updateMetrics(dashboard); });

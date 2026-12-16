@@ -262,3 +262,14 @@
 .category-count{color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
 .coverage-table tr.is-collapsed>td{display:none}
 .coverage-table tr.is-collapsed>th{border-bottom:1px solid var(--line)}
+
+/* A tighter roadmap shell keeps milestone choice and full feature coverage in view sooner. */
+.roadmap-shell{gap:24px;padding-top:24px;padding-bottom:44px}
+.roadmap-hero{min-height:240px;padding:26px 30px}
+.roadmap-hero h1{font-size:clamp(30px,3.8vw,42px)}
+.roadmap-counts{gap:22px;margin-top:18px}
+.milestone-select{min-height:146px}
+.roadmap-panels{gap:16px}
+.roadmap-panel{min-height:360px;padding:20px}
+.roadmap-section-heading{margin-bottom:13px}
+@media(max-width:767px){.roadmap-shell{gap:20px;padding-top:18px;padding-bottom:34px}.roadmap-hero{min-height:0;padding:20px}.roadmap-panel{min-height:340px;padding:16px}}
