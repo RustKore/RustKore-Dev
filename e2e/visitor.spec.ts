@@ -21,7 +21,7 @@ test("visitor dashboard, navigation, seeded catalog, search, and view controls",
 		if (!progress || !nextSection) return -1;
 		return nextSection.getBoundingClientRect().top - progress.getBoundingClientRect().bottom;
 	});
-	expect(progressDividerGap, "the divider after Development Progress needs a visible gap").toBeGreaterThanOrEqual(24);
+	expect(progressDividerGap, "the divider after Development Progress needs a visible gap").toBeGreaterThanOrEqual(36);
 	await page.locator('[data-task-state-filter="blocked"]').click();
 	await expect(page).toHaveURL(/#tasks$/);
 	await expect(page.locator("#status-filter")).toHaveValue("blocked");
@@ -82,6 +82,13 @@ test("renders the dashboard without horizontal overflow at desktop and mobile vi
 			viewportWidth: document.documentElement.clientWidth,
 		}));
 		expect(dimensions.documentWidth, `horizontal overflow at ${width}px`).toBeLessThanOrEqual(dimensions.viewportWidth);
+		const dividerGap = await page.evaluate(() => {
+			const cards = document.querySelector("#pipeline .metrics");
+			const nextSection = document.querySelector("#community");
+			if (!cards || !nextSection) return -1;
+			return nextSection.getBoundingClientRect().top - cards.getBoundingClientRect().bottom;
+		});
+		expect(dividerGap, `section divider is too close to the progress cards at ${width}px`).toBeGreaterThanOrEqual(36);
 	}
 });
 

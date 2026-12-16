@@ -155,7 +155,7 @@
 
 /* Shared page rhythm and focused collection layouts. */
 body[data-page-view]:not([data-page-view="home"]) .page-section-nav { display:none; }
-.page-shell>section+section { border-top:1px solid var(--line); padding-bottom:clamp(24px,2.2vw,32px); }
+.page-shell>section+section { border-top:1px solid var(--line); padding-bottom:clamp(36px,3.4vw,48px); }
 .section-kicker { color:var(--accent-soft); font-size:12px; font-weight:650; letter-spacing:.09em; text-transform:uppercase; }
 .home-context-link::after { content:"→"; display:block; margin-top:5px; color:var(--accent-soft); font-size:22px; line-height:1; }
 .task-list-scroll { max-height:min(68vh,760px); min-height:280px; overflow:auto; overscroll-behavior:contain; border:1px solid var(--line); border-radius:var(--radius); background:var(--surface); scrollbar-gutter:stable; }
@@ -378,7 +378,7 @@ body[data-page="overview"] main.page-shell>section[id] { scroll-margin-top:calc(
 body[data-page="overview"] .program-cycle { padding:44px 0; }
 .current-stage-section { padding-top:44px; padding-bottom:32px; border-bottom:0; }
 .current-stage-section .section-heading { margin-bottom:16px; }
-body[data-page="overview"] main.page-shell>section#current-stage { padding-bottom:clamp(24px,2.2vw,32px); border-bottom:0; }
+body[data-page="overview"] main.page-shell>section#current-stage { padding-bottom:clamp(36px,3.4vw,48px); border-bottom:0; }
 .home-release-summary { margin-bottom:12px; }
 .development-progress { margin-top:10px; padding-top:0; border-top:0; }
 .development-progress .progress-line { margin:0 0 8px; }
