@@ -45,7 +45,7 @@ Do not enable only a UI control; backend and event delivery remain independently
 
 ## Preserved operational integrations
 
-The architecture flag does not gate GitHub OAuth, Discord/GitHub identity linking, the Discord gateway, task reservations/submissions/reviews/integrations, task dependency release, GitHub Issues on either repository, GitHub release discovery, operational Discord notifications, functional roadmap, or MCP task distribution. GitHub write access is not expanded by this change.
+The architecture flag does not gate GitHub OAuth, Discord/GitHub identity linking, task reservations/submissions/reviews/integrations, task dependency release, GitHub Issues on either repository, GitHub release discovery, operational Discord notifications, functional roadmap, or MCP task distribution. The Gateway implementation remains preserved as an isolated experiment and is disabled; the operational forum publisher uses the existing Worker Cron. GitHub write access is not expanded by this change.
 
 ## Future priorities (documented, not implemented)
 

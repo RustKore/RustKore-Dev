@@ -20,25 +20,27 @@ test("Discord OAuth public settings are versioned in Wrangler and the secret is 
 	assert.doesNotMatch(wranglerConfig, /"(?:DISCORD_BOT_TOKEN|GITHUB_API_TOKEN|GITHUB_OAUTH_CLIENT_SECRET|DISCORD_OAUTH_CLIENT_SECRET)"\s*:/);
 });
 
-test("Discord event delivery is enabled for this activation without exposing bot credentials", () => {
-	assert.match(wranglerConfig, /"DISCORD_EVENT_DELIVERY_ENABLED"\s*:\s*"true"/);
+test("Discord delivery, AI, Gateway and M4 remain disabled pending deliberate activation", () => {
+	for (const flag of ["BOT_ENABLED", "BOT_AI_ENABLED", "BOT_GATEWAY_ENABLED", "DISCORD_EVENT_DELIVERY_ENABLED", "DISCORD_INITIAL_BACKFILL_ENABLED", "M4_COMMENT_SYNC_ENABLED", "ARCHITECTURE_DELIBERATION_ENABLED"]) {
+		assert.equal(configuredString(flag), "false", `${flag} must remain disabled in versioned configuration`);
+	}
 	assert.match(wranglerConfig, /"PRIVACY_TREATMENT_ENABLED"\s*:\s*"false"/);
-	assert.doesNotMatch(wranglerConfig, /"DISCORD_EVENT_DELIVERY_ENABLED"\s*:\s*"false"/);
 	assert.doesNotMatch(wranglerConfig, /"DISCORD_BOT_TOKEN"\s*:/);
 	assert.equal(configuredString("DISCORD_APPLICATION_ID"), "1578814293993066649");
 	assert.equal(configuredString("DISCORD_TASKS_FORUM_CHANNEL_ID"), "1578604882296840242");
 	assert.equal(configuredString("DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID"), "1578604747609481287");
 	assert.equal(configuredString("DISCORD_ISSUES_FORUM_CHANNEL_ID"), "1578605271092170822");
 	assert.equal(configuredString("DISCORD_RELEASES_CHANNEL_ID"), "1578604606991372357");
-	assert.deepEqual(JSON.parse(configuredString("DISCORD_TASKS_TAG_IDS")), {
-		available: "1578608279687274618",
-		blocked: "1578608306530943076",
-		reserved: "1578608293767544842",
-		in_review: "1578608319042691182",
-		approved: "1578608333391265792",
-		integrated: "1578608333391265792",
+	assert.deepEqual(JSON.parse(configuredString("DISCORD_TASKS_TAGS")), {
+		available: "Available",
+		blocked: "Blocked",
+		reserved: "In Progress",
+		in_review: "Review",
+		approved: "Approved",
+		integrated: "Integrated",
 	});
+	assert.deepEqual(discordChannels.channels["pull-requests"], { idEnv: "DISCORD_PULL_REQUESTS_FORUM_CHANNEL_ID", type: 15 });
 	assert.equal(discordChannels.channels.tasks, undefined);
 	assert.equal(discordChannels.channels.general.type, 0); // M1 retains its existing text destination.
-	assert.deepEqual(discordChannels.channels.roles, { idEnv: "DISCORD_ROLES_CHANNEL_ID", type: 0 }); // No channel ID is invented before the reviewed channel exists.
+	assert.deepEqual(discordChannels.channels.roles, { id: "1580267878089887946", idEnv: "DISCORD_ROLES_CHANNEL_ID", type: 0 }); // Verified existing #roles channel.
 });
