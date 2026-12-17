@@ -25,7 +25,7 @@ window.addEventListener("rustkore:accountcontextchange", event => updateOnboardi
 
 let displayedTask = null;
 let taskReturnFocus = null;
-let dashboard = null, csrf = "", account = null, catalog = [], catalogCursor = null, catalogRequest = 0, range = "90", refreshTimer = 0, refreshDelay = 60_000, lastFingerprint = "", lastCatalogQuery = "";
+let dashboard = null, csrf = "", account = null, catalog = [], catalogCursor = null, catalogRequest = 0, taskDetailRequest = 0, range = "90", refreshTimer = 0, refreshDelay = 60_000, lastFingerprint = "", lastCatalogQuery = "";
 let rankingCursor = null, rankingItems = [], rankingQuery = "", activityCursor = null, activityStack = [], activityRequestSeq = 0, contributionCursor = null, contributionStack = [], contributionRequestSeq = 0, moduleSort = "module", moduleSortDirection = 1;
 let taskDependencyPicker = null;
 const taskDependencyDrafts = new Map();
@@ -661,13 +661,14 @@ function handleLocation() {
  else { if ($("#task-dialog").open) closeTaskInspector(); if ($("#contributor-dialog").open) $("#contributor-dialog").close(); }
 }
 function closeTaskInspector() {
+ taskDetailRequest += 1;
  const dialog = $("#task-dialog");
  if (dialog.open) dialog.close();
  if (taskReturnFocus instanceof HTMLElement && taskReturnFocus.isConnected) taskReturnFocus.focus({ preventScroll: true });
  taskReturnFocus = null;
 }
 async function openTask(taskId) {
- const dialog = $("#task-dialog"), content = $("#dialog-content"), priorFocus = document.activeElement; content.replaceChildren(el("p", "loading", t("tasks.detailLoading")));
+ const request = ++taskDetailRequest, dialog = $("#task-dialog"), content = $("#dialog-content"), priorFocus = document.activeElement; content.replaceChildren(el("p", "loading", t("tasks.detailLoading")));
  if (priorFocus instanceof HTMLElement && priorFocus !== document.body) taskReturnFocus = priorFocus;
  if (!dialog.open) {
   dialog.show();
@@ -675,8 +676,8 @@ async function openTask(taskId) {
   else $("#dialog-close").focus({ preventScroll: true });
  }
  displayedTask = { id: taskId }; markTaskSelection();
- try { const task = await api(`/api/tasks/${encodeURIComponent(taskId)}`); renderTaskDetail(task); }
- catch (error) { content.replaceChildren(el("p", "empty-state", error.message)); }
+ try { const task = await api(`/api/tasks/${encodeURIComponent(taskId)}`); if (request !== taskDetailRequest || displayedTask?.id !== taskId) return; renderTaskDetail(task); }
+ catch (error) { if (request === taskDetailRequest && displayedTask?.id === taskId) content.replaceChildren(el("p", "empty-state", error.message)); }
 }
 function renderTaskDetail(task) {
  displayedTask = task;

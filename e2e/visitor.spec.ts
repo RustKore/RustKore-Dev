@@ -126,6 +126,24 @@ test("task catalog keeps server sorted pages and loads more only on request", as
 	await expect(page.locator('#task-rows tr[data-task-id="sorted-3"]')).toBeVisible();
 });
 
+test("task inspector ignores detail responses from an earlier selection", async ({ page }) => {
+	let releaseFirst!: () => void, firstStarted!: () => void, secondStarted!: () => void;
+	const firstGate = new Promise<void>(resolve => { releaseFirst = resolve; });
+	const firstRequest = new Promise<void>(resolve => { firstStarted = resolve; });
+	const secondRequest = new Promise<void>(resolve => { secondStarted = resolve; });
+	const task = (id: string, title: string) => ({ id, title, module: "Inspector fixture", state: "available", priority: 50, complexity: "small", createdAt: 1, assignee: null, agentName: null, acceptanceCriteria: "Fixture", description: "Fixture details", dependencies: [], dependents: [], submissions: [], activity: [], releaseReasons: [] });
+	await page.route(url => url.pathname === "/api/tasks/inspector-first", async route => { firstStarted(); await firstGate; await route.fulfill({ json: task("inspector-first", "First task") }); });
+	await page.route(url => url.pathname === "/api/tasks/inspector-second", async route => { secondStarted(); await route.fulfill({ json: task("inspector-second", "Second task") }); });
+	await page.goto("/#tasks");
+	await page.evaluate(() => { location.hash = "task/inspector-first"; });
+	await firstRequest;
+	await page.evaluate(() => { location.hash = "task/inspector-second"; });
+	await secondRequest;
+	await expect(page.locator("#dialog-content h2")).toHaveText("Second task");
+	releaseFirst();
+	await expect(page.locator("#dialog-content h2")).toHaveText("Second task");
+});
+
 test("renders the dashboard without horizontal overflow at desktop and mobile viewports", async ({ page }) => {
 	for (const width of [1280, 390]) {
 		await page.setViewportSize({ width, height: 844 });
