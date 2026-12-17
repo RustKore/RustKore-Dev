@@ -9,6 +9,8 @@ updates:
       npm-dependencies:
         patterns:
           - '*'
+        exclude-patterns:
+          - 'typescript'
   - package-ecosystem: github-actions
     directory: '/'
     schedule:
