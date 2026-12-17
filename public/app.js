@@ -63,6 +63,7 @@ function updateMetrics(data) {
  $("#progress-caption").textContent = t("overview.tasksIntegrated", { integrated: count(integrated), total: count(total) });
  $("#progress-bar").style.width = `${percent}%`;
  $(".progress-line").setAttribute("aria-valuenow", String(percent));
+ $(".progress-line").removeAttribute("aria-busy");
  $("#contributor-summary").textContent = t("overview.contributors", { count: count(summary.contributors) });
  $("#metric-available").textContent = count(summary.available);
  $("#metric-blocked").textContent = count(summary.blocked);
@@ -529,12 +530,12 @@ function openPrivacyWorkflow(person) {
  status.setAttribute("role","status");status.setAttribute("aria-live","polite");buttons.append(inventory,exportButton,close,planButton,apply);content.append(referenceLabel,verifiedLabel,pageLabel,el("p","field-help",t("privacy.manualRecordHelp")),buttons,status,output);sync();$("#privacy-title").textContent=t("privacy.adminTitle");dialog.showModal();
 }
 $("#privacy-dialog-close").addEventListener("click",()=>$("#privacy-dialog").close());
-async function loadSession() {
+async function loadSession({ refresh = true } = {}) {
  const recoveryGeneration = ++discordRecoveryGeneration;
  discordPollingExhausted = false; discordIdleChecks = 0;
  $("#account").dataset.guidanceContextStatus = "loading";
  const discordFlow = new URLSearchParams(location.search).get("discord-flow") || "";
- const context = await ui.getSessionContext({ refresh: true, discordFlow });
+	const context = await ui.getSessionContext({ refresh, discordFlow });
  const session = context.session;
  // Sign-in failures reach visitors too, so this notice is handled before the unauthenticated early return.
  const loginParams = new URLSearchParams(location.search), loginResult = loginParams.get("login");
@@ -938,9 +939,11 @@ async function boot() {
  $$('[data-mcp-endpoint]').forEach(node => { node.textContent = mcpEndpoint; });
  $$('[data-copy-mcp-endpoint]').forEach(button => { button.dataset.copy = mcpEndpoint; });
  if (["localhost", "127.0.0.1"].includes(location.hostname)) $("#local-data-banner").hidden = false;
- try { const data = await api("/api/dashboard"); lastFingerprint = fingerprint(data); clearDashboardDataStatus(); renderDashboard(data); }
- catch (error) { markSectionsUnavailable(); $("#last-updated").textContent = t("admin.dynamic.dataUnavailable"); setDashboardDataStatus(false); }
- try { await loadSession(); } catch (error) { notice(error.message); }
- setupCompactSections(); handleLocation(); scheduleRefresh(refreshDelay);
+	setupCompactSections();
+	const dashboardRequest = api("/api/dashboard").then(data => { lastFingerprint = fingerprint(data); clearDashboardDataStatus(); renderDashboard(data); }).catch(() => { markSectionsUnavailable(); $("#last-updated").textContent = t("admin.dynamic.dataUnavailable"); setDashboardDataStatus(false); });
+	const sessionRequest = loadSession({ refresh: Boolean(new URLSearchParams(location.search).get("discord-flow")) }).catch(error => notice(error.message));
+	handleLocation();
+	await Promise.all([dashboardRequest, sessionRequest]);
+	scheduleRefresh(refreshDelay);
 }
 boot();

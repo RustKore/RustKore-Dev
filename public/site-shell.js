@@ -83,12 +83,15 @@
 		if (!login || !logout) return;
 		const authenticated = Boolean(session?.authenticated);
 		accountSession = authenticated ? session : null;
-		login.hidden = authenticated;
+		const visitor = status === "visitor";
+		login.hidden = !visitor;
 		logout.hidden = !authenticated;
 		if (account) account.hidden = !authenticated;
 		const capabilities = new Set(session?.capabilities || []);
 		if (admin) admin.hidden = !(capabilities.has("maintain") || capabilities.has("admin"));
-		setAccountLabel(authenticated ? `@${session.githubLogin}` : i18n.t("nav.publicWorkspace"));
+		setAccountLabel(authenticated ? `@${session.githubLogin}` : visitor ? i18n.t("nav.publicWorkspace") : "");
+		if (typeof menu?.setAttribute === "function") menu.setAttribute("data-session-state", status);
+		if (typeof menu?.removeAttribute === "function") menu.removeAttribute("aria-busy");
 		if (menu) menu.open = false;
 		window.dispatchEvent(new CustomEvent("rustkore:accountcontextchange", { detail: { status, session: authenticated ? session : null } }));
 	}

@@ -1,0 +1,288 @@
+import { expect, test } from "@playwright/test";
+
+const routes = ["/", "/roadmap", "/architecture"] as const;
+const widths = [320, 390, 768, 1280, 1470] as const;
+
+async function waitForPageData(page: import("@playwright/test").Page, route: string) {
+	if (route === "/") {
+		await expect(page.locator("#home-release-summary")).not.toHaveAttribute("aria-busy", "true");
+		await expect(page.locator("#pipeline .progress-line")).toHaveAttribute("aria-valuenow", /\d+/);
+	} else if (route === "/roadmap") {
+		await expect(page.locator("body")).toHaveAttribute("data-load-state", "ready");
+	} else {
+		await expect(page.locator("body")).toHaveAttribute("data-architecture-load-state", "ready");
+		await expect(page.locator("#diagram-viewport")).not.toHaveAttribute("aria-busy", "true");
+	}
+}
+
+function maxLayoutShiftSession(entries: { value: number; time: number }[]) {
+	let max = 0, sum = 0, start = 0, last = 0;
+	for (const entry of entries) {
+		if (!start || entry.time - last > 1000 || entry.time - start > 5000) { sum = 0; start = entry.time; }
+		sum += entry.value;
+		max = Math.max(max, sum);
+		last = entry.time;
+	}
+	return max;
+}
+
+async function mockDashboard(context: import("@playwright/test").BrowserContext, delay = 0) {
+	await context.route("**/api/dashboard", async route => {
+		if (delay) await new Promise(resolve => setTimeout(resolve, delay));
+		return route.fulfill({ json: {
+			summary: { total: 12, integrated: 4, available: 5, blocked: 1, reserved: 1, inReview: 1, approved: 2, contributors: 3, activeAgents: 1 },
+			modules: [], moduleDependencies: [], tasks: [], nextCursor: null, contributors: [], activeAgents: [],
+			activeReservationsNextCursor: null, recentIntegrations: [], recentContributions: [],
+			integrationHistory: { daily: [], monthly: [] }, recentActivity: [], lastUpdatedAt: 1797541385,
+		} });
+	});
+}
+
+test("page geometry stays within CLS budget across target widths and languages", async ({ browser }) => {
+	for (const width of widths) {
+		for (const locale of ["en", "pt-BR"]) {
+			for (const route of routes) {
+				const context = await browser.newContext({ viewport: { width, height: width < 600 ? 844 : 1000 } });
+				await context.addInitScript(localeValue => {
+					localStorage.setItem("rustkore.locale", localeValue);
+					window.__layoutShifts = [];
+					new PerformanceObserver(list => {
+						for (const entry of list.getEntries()) {
+							if (entry.entryType === "layout-shift" && !entry.hadRecentInput) window.__layoutShifts.push({ value: entry.value, time: entry.startTime, sources: (entry.sources || []).map(source => ({id:source.node?.id,className:typeof source.node?.className === "string" ? source.node.className : source.node?.tagName,previous:source.previousRect,current:source.currentRect})) });
+						}
+					}).observe({ type: "layout-shift", buffered: true });
+				}, locale);
+				const page = await context.newPage();
+				await page.goto(route, { waitUntil: "domcontentloaded" });
+				await waitForPageData(page, route);
+				await page.evaluate(() => document.fonts.ready);
+				await page.waitForTimeout(250);
+				const result = await page.evaluate(() => {
+					const shifts = window.__layoutShifts as { value: number; time: number }[];
+					let maxSession = 0, session = 0, last = 0, start = 0;
+					for (const entry of shifts) {
+						if (!start || entry.time - last > 1000 || entry.time - start > 5000) { session = 0; start = entry.time; }
+						session += entry.value; maxSession = Math.max(maxSession, session); last = entry.time;
+					}
+					const rect = (selector: string) => { const element = document.querySelector<HTMLElement>(selector); if (!element) return null; const box = element.getBoundingClientRect(); return { top: box.top, bottom: box.bottom, height: box.height, documentTop: box.top + window.scrollY }; };
+					return { cls: maxSession, viewport: document.documentElement.clientWidth, document: document.documentElement.scrollWidth, scrollY: window.scrollY, roadmapHero: rect(".roadmap-hero"), milestones: rect("#milestones"), milestoneList: rect("#milestone-list") };
+				});
+				if (result.cls > 0.02) console.log("layout shift details", route, locale, width, JSON.stringify({ ...result, shifts: await page.evaluate(() => window.__layoutShifts) }));
+				expect(result.cls, `${route}, ${locale}, ${width}px`).toBeLessThanOrEqual(0.02);
+				expect(result.document, `horizontal overflow: ${route}, ${locale}, ${width}px`).toBeLessThanOrEqual(result.viewport);
+				await context.close();
+			}
+		}
+	}
+});
+
+test("reserved page geometry stays stable while public APIs are delayed", async ({ browser }) => {
+	for (const width of [390, 1280]) {
+		for (const locale of ["en", "pt-BR"]) {
+			for (const route of routes) {
+				const context = await browser.newContext({ viewport: { width, height: width < 600 ? 844 : 900 } });
+				await mockDashboard(context, 450);
+				await context.addInitScript(localeValue => {
+					localStorage.setItem("rustkore.locale", localeValue);
+					window.__layoutShifts = [];
+					new PerformanceObserver(list => {
+						for (const entry of list.getEntries()) {
+							if (entry.entryType === "layout-shift" && !entry.hadRecentInput) window.__layoutShifts.push({ value: entry.value, time: entry.startTime });
+						}
+					}).observe({ type: "layout-shift", buffered: true });
+				}, locale);
+				await context.route("**/api/roadmap*", async routeRequest => {
+					await new Promise(resolve => setTimeout(resolve, 450));
+					await routeRequest.continue();
+				});
+				await context.route("**/api/architecture/model", async routeRequest => {
+					await new Promise(resolve => setTimeout(resolve, 450));
+					await routeRequest.continue();
+				});
+				const page = await context.newPage();
+				await page.goto(route, { waitUntil: "domcontentloaded" });
+				await waitForPageData(page, route);
+				await page.evaluate(() => document.fonts.ready);
+				await page.waitForTimeout(100);
+				const result = await page.evaluate(() => {
+					const shifts = window.__layoutShifts as { value: number; time: number }[];
+					let maxSession = 0, session = 0, last = 0, start = 0;
+					for (const entry of shifts) {
+						if (!start || entry.time - last > 1000 || entry.time - start > 5000) { session = 0; start = entry.time; }
+						session += entry.value; maxSession = Math.max(maxSession, session); last = entry.time;
+					}
+					return { cls: maxSession, width: document.documentElement.clientWidth, documentWidth: document.documentElement.scrollWidth };
+				});
+				expect(result.cls, `delayed API: ${route}, ${locale}, ${width}px`).toBeLessThanOrEqual(0.02);
+				expect(result.documentWidth, `horizontal overflow: ${route}, ${locale}, ${width}px`).toBeLessThanOrEqual(result.width);
+				await context.close();
+			}
+		}
+	}
+});
+
+test("session header remains neutral until the session request resolves", async ({ page }) => {
+	let release!: () => void;
+	const gate = new Promise<void>(resolve => { release = resolve; });
+	await page.route("**/api/me", async route => {
+		await gate;
+		await route.fulfill({ json: { authenticated: true, githubLogin: "visual-fixture", capabilities: [], csrfToken: "fixture" } });
+	});
+	await page.goto("/architecture", { waitUntil: "domcontentloaded" });
+	await expect(page.locator(".account-menu")).toHaveAttribute("aria-busy", "true");
+	await expect(page.locator("#account-label")).toBeHidden();
+	await expect(page.locator("#login-link")).toBeHidden();
+	release();
+	await expect(page.locator("#account-label")).toHaveText("@visual-fixture");
+	await page.locator(".account-menu > summary").click();
+	await expect(page.locator("#logout-button")).toBeVisible();
+});
+
+test("Roadmap API failures discard skeleton state and show an explicit error", async ({ page }) => {
+	await page.route("**/api/roadmap*", route => route.abort("failed"));
+	await page.goto("/roadmap?scenario=demo");
+	await expect(page.locator("body")).toHaveAttribute("data-load-state", "error");
+	await expect(page.locator("#coverage-body")).toContainText("Roadmap could not be loaded");
+	await expect(page.locator(".roadmap-counts")).not.toHaveAttribute("aria-busy", "true");
+	await expect(page.locator("#capability-count")).toBeEmpty();
+});
+
+test("C4 opens in a stable list and keeps the diagram as an interactive alternative", async ({ page }) => {
+	await page.setViewportSize({ width: 390, height: 844 });
+	await page.goto("/architecture");
+	await expect(page.locator('[data-presentation="list"]')).toHaveAttribute("aria-pressed", "true");
+	await expect(page.locator("#architecture-tree .tree-item").first()).toBeVisible();
+	await page.locator('[data-presentation="diagram"]').click();
+	await expect(page.locator('[data-presentation="diagram"]')).toHaveAttribute("aria-pressed", "true");
+	await expect(page.locator("#diagram-content svg")).toBeVisible();
+	await page.locator('[data-presentation="list"]').click();
+	await expect(page.locator('[data-presentation="list"]')).toHaveAttribute("aria-pressed", "true");
+	await expect(page.locator("#architecture-tree .tree-item").first()).toBeVisible();
+});
+
+test("C4 defaults to the diagram on desktop and the list on narrow screens", async ({ browser }) => {
+	for (const width of [390, 1280]) {
+		const page = await browser.newPage({ viewport: { width, height: 900 } });
+		await page.goto("/architecture");
+		const expected = width <= 760 ? "list" : "diagram";
+		await expect(page.locator(`[data-presentation="${expected}"]`)).toHaveAttribute("aria-pressed", "true");
+		await page.close();
+	}
+});
+
+test("architecture question rows grow with content and only the final row rounds the bottom edge", async ({ page }) => {
+	await page.setViewportSize({ width: 1280, height: 900 });
+	await page.route("**/api/me", route => route.fulfill({ json: { authenticated: true, githubLogin: "visual-fixture", capabilities: ["collaborate"], csrfToken: "fixture" } }));
+	await page.route("**/api/architecture/questions", route => route.fulfill({ json: {
+		permissions: { maintain: false },
+		questions: Array.from({ length: 7 }, (_, index) => ({
+			id: `decision-${index + 1}`,
+			title: `Long architecture question ${index + 1}: ${"content that must wrap instead of being clipped ".repeat(3)}`,
+			state: "open",
+			description: "Fixture question",
+			components: [],
+			blockingTasks: index < 2 ? [{ id: `task-${index}`, title: "Fixture task" }] : [],
+			contracts: [],
+		}))
+	} }));
+	await page.goto("/architecture");
+	await page.locator('[data-architecture-view="decisions"]').click();
+	const rows = page.locator(".questions-list > .question-row");
+	await expect(rows).toHaveCount(7);
+	const geometry = await rows.evaluateAll(items => items.map(item => {
+		const row = item.getBoundingClientRect();
+		const children = [...item.children].map(child => child.getBoundingClientRect());
+		const style = getComputedStyle(item);
+		return { top: row.top, bottom: row.bottom, children, radiusTopLeft: style.borderTopLeftRadius, radiusTopRight: style.borderTopRightRadius, radiusBottomLeft: style.borderBottomLeftRadius, radiusBottomRight: style.borderBottomRightRadius };
+	}));
+	for (let index = 0; index < geometry.length; index += 1) {
+		const row = geometry[index];
+		expect(row.children.every(child => child.top >= row.top && child.bottom <= row.bottom), `row ${index + 1} clips its content`).toBe(true);
+		if (index > 0) expect(row.top).toBeGreaterThanOrEqual(geometry[index - 1].bottom - 1);
+		expect(row.radiusTopLeft).toBe("0px");
+		expect(row.radiusTopRight).toBe("0px");
+		if (index < geometry.length - 1) {
+			expect(row.radiusBottomLeft).toBe("0px");
+			expect(row.radiusBottomRight).toBe("0px");
+		}
+	}
+	expect(geometry.at(-1)?.radiusBottomLeft).not.toBe("0px");
+	expect(geometry.at(-1)?.radiusBottomRight).not.toBe("0px");
+});
+
+test("task, community, onboarding, account and administration views keep stable page geometry", async ({ browser }) => {
+	test.setTimeout(120_000);
+	const publicViews = [
+		{ hash: "#tasks", selector: "#tasks" },
+		{ hash: "#contributors", selector: "#contributors" },
+		{ hash: "#get-started", selector: "#get-started" },
+	] as const;
+	const privateViews = [
+		{ hash: "#account", selector: "#account", capabilities: ["collaborate"] },
+		{ hash: "#administration", selector: "#administration", capabilities: ["admin"] },
+	] as const;
+	for (const width of [390, 1280]) {
+		for (const locale of ["en", "pt-BR"]) {
+			for (const view of publicViews) {
+				const context = await browser.newContext({ viewport: { width, height: width < 600 ? 844 : 900 } });
+				await mockDashboard(context);
+				await context.addInitScript(localeValue => {
+					localStorage.setItem("rustkore.locale", localeValue);
+					window.__layoutShifts = [];
+					new PerformanceObserver(list => { for (const entry of list.getEntries()) if (entry.entryType === "layout-shift" && !entry.hadRecentInput) window.__layoutShifts.push({ value: entry.value, time: entry.startTime, sources: (entry.sources || []).map(source => ({id:source.node?.id,className:typeof source.node?.className === "string" ? source.node.className : source.node?.tagName,previous:source.previousRect,current:source.currentRect})) }); }).observe({ type: "layout-shift", buffered: true });
+				}, locale);
+				const page = await context.newPage();
+				await page.goto(`/${view.hash}`, { waitUntil: "domcontentloaded" });
+				await expect(page.locator("body")).toHaveAttribute("data-page-view", view.hash === "#tasks" ? "tasks" : view.hash === "#contributors" ? "community" : "onboarding");
+				await expect(page.locator(view.selector)).toBeVisible();
+				await expect(page.locator(".progress-line")).not.toHaveAttribute("aria-busy", "true");
+				await page.evaluate(() => document.fonts.ready);
+				await page.evaluate(() => { window.__layoutShifts = []; });
+				await page.waitForTimeout(100);
+				const metrics = await page.evaluate(() => ({ shifts: window.__layoutShifts as { value: number; time: number }[], width: document.documentElement.clientWidth, documentWidth: document.documentElement.scrollWidth }));
+				const result = { ...metrics, cls: maxLayoutShiftSession(metrics.shifts) };
+				if (result.cls > 0.02) console.log("view shift", view.hash, locale, width, JSON.stringify(await page.evaluate(() => window.__layoutShifts)));
+				expect(result.cls, `${view.hash}, ${locale}, ${width}px`).toBeLessThanOrEqual(0.02);
+				expect(result.documentWidth, `horizontal overflow: ${view.hash}, ${locale}, ${width}px`).toBeLessThanOrEqual(result.width);
+				await context.close();
+			}
+			for (const view of privateViews) {
+				const context = await browser.newContext({ viewport: { width, height: width < 600 ? 844 : 900 } });
+				await mockDashboard(context);
+				await context.addInitScript(localeValue => {
+					localStorage.setItem("rustkore.locale", localeValue);
+					window.__layoutShifts = [];
+					new PerformanceObserver(list => { for (const entry of list.getEntries()) if (entry.entryType === "layout-shift" && !entry.hadRecentInput) window.__layoutShifts.push({ value: entry.value, time: entry.startTime, sources: (entry.sources || []).map(source => ({id:source.node?.id,className:typeof source.node?.className === "string" ? source.node.className : source.node?.tagName,previous:source.previousRect,current:source.currentRect})) }); }).observe({ type: "layout-shift", buffered: true });
+				}, locale);
+				await context.route("**/api/me", route => route.fulfill({ json: { authenticated: true, githubLogin: "visual-fixture", capabilities: view.capabilities, csrfToken: "fixture", personal: {} } }));
+				await context.route("**/api/tokens", route => route.fulfill({ json: { tokens: [] } }));
+				await context.route("**/api/admin/**", route => {
+					const path = new URL(route.request().url()).pathname;
+					const json = path.endsWith("/submissions") ? { submissions: [] }
+						: path.endsWith("/collaborators") ? { collaborators: [] }
+						: path.endsWith("/reservations") ? { reservations: [], nextCursor: null }
+						: path.endsWith("/roadmap/catalog") ? { catalogVersion: null, sourceRevision: null, importedAt: null, totalRequirements: 0 }
+						: path.endsWith("/context") ? { content: "" } : {};
+					return route.fulfill({ json });
+				});
+				const page = await context.newPage();
+				await page.goto("/", { waitUntil: "domcontentloaded" });
+				await expect(page.locator(".account-menu")).not.toHaveAttribute("aria-busy", "true");
+				await page.locator(".account-menu > summary").click();
+				await page.locator(view.hash === "#account" ? "#account-nav" : "#admin-nav").click();
+				await expect(page.locator(view.selector)).toBeVisible();
+				if (view.hash === "#account") await expect(page.locator("#token-list > li").first()).toBeVisible();
+				else await expect(page.locator("#roadmap-catalog-metadata > .catalog-meta-row")).toHaveCount(4);
+				await page.evaluate(() => document.fonts.ready);
+				await page.evaluate(() => { window.__layoutShifts = []; });
+				await page.waitForTimeout(100);
+				const metrics = await page.evaluate(() => ({ shifts: window.__layoutShifts as { value: number; time: number }[], width: document.documentElement.clientWidth, documentWidth: document.documentElement.scrollWidth }));
+				const result = { ...metrics, cls: maxLayoutShiftSession(metrics.shifts) };
+				if (result.cls > 0.02) console.log("private view shift", view.hash, locale, width, JSON.stringify(await page.evaluate(() => window.__layoutShifts)));
+				expect(result.cls, `${view.hash}, ${locale}, ${width}px`).toBeLessThanOrEqual(0.02);
+				expect(result.documentWidth, `horizontal overflow: ${view.hash}, ${locale}, ${width}px`).toBeLessThanOrEqual(result.width);
+				await context.close();
+			}
+		}
+	}
+});

@@ -355,7 +355,6 @@ body.architecture-page:not([data-architecture-view="flows"]) .operational-relati
 .legal-shell h2 { margin-top:34px; font-size:24px; letter-spacing:-.03em; }
 .legal-shell p,.legal-shell li { max-width:75ch; color:var(--muted); font-size:15px; line-height:1.7; }
 .legal-shell section { margin-top:var(--section-divider-space); padding:var(--section-divider-space) 0 0; border-top:1px solid var(--line); }
-body[data-page-view="home"] main.page-shell>section:not(#overview):not(#program-cycle):not(#home-map):not(#current-stage):not(#pipeline):not(#community) { display:none !important; }
 .home-context-map { display:grid; grid-template-columns:minmax(0,1fr) auto minmax(0,1.2fr) auto minmax(0,1fr); align-items:center; gap:14px; padding:22px; border:1px solid var(--line); border-radius:12px; background:var(--surface); }
 .home-context-map>div { display:grid; min-height:118px; align-content:center; gap:7px; padding:17px; border:1px dashed var(--line-strong); border-radius:10px; }
 .home-context-map>div>span { color:var(--dim); font-size:12px; }
@@ -371,17 +370,8 @@ body[data-page-view="home"] main.page-shell>section:not(#overview):not(#program-
 .home-release-summary strong { font-size:17px; line-height:1.35; }
 .home-release-summary p { margin:0; color:var(--muted); font-size:13px; line-height:1.45; }
 .home-release-summary a { margin-top:auto; color:var(--accent-soft); font-size:13px; }
-body[data-page-view="community"] main.page-shell>section:not(#contributors) { display:none !important; }
-body[data-page-view="tasks"] main.page-shell>section:not(#tasks) { display:none !important; }
-body[data-page-view="onboarding"] main.page-shell>section:not(#get-started) { display:none !important; }
-body[data-page-view="account"] main.page-shell>section:not(#account) { display:none !important; }
-body[data-page-view="admin"] main.page-shell>section:not(#administration) { display:none !important; }
-body[data-page-view="project-map"] main.page-shell>section:not(#project-map) { display:none !important; }
-body[data-page-view="activity-history"] main.page-shell>section:not(#activity-history) { display:none !important; }
-body[data-page-view="contribution-history"] main.page-shell>section:not(#activity-history) { display:none !important; }
 .history-view-switch { margin:-6px 0 16px; }
 .history-kind-view>.section-heading { display:none; }
-body[data-page-view="account"] #account[hidden],body[data-page-view="admin"] #administration[hidden] { display:none !important; }
 @media(max-width:900px) { .community-grid,.onboarding-grid,.account-columns { grid-template-columns:1fr; } }
 @media(max-width:680px) {
  .overview h1 { font-size:clamp(36px,10vw,46px); }
@@ -527,7 +517,7 @@ body.architecture-page[data-architecture-view="flows"] .operational-relation-ins
 .community-history-panel .panel-note { margin:0; }
 .community-history-panel .view-switch { flex:none; }
 .community-history-panel .view-switch button[aria-pressed="true"] { color:var(--accent-soft); box-shadow:inset 0 -2px var(--accent); }
-body[data-architecture-view="map"][data-architecture-presentation="list"] .architecture-workspace { grid-template-columns:minmax(240px, .72fr) minmax(0, 1.5fr); height:auto; min-height:0; align-items:start; overflow:visible; }
+body[data-architecture-view="map"][data-architecture-presentation="list"] .architecture-workspace { grid-template-columns:minmax(240px, .72fr) minmax(0, 1.5fr); height:auto; min-height:min(760px, calc(100vh - 220px)); align-items:start; overflow:visible; }
 body[data-architecture-view="map"][data-architecture-presentation="list"] .diagram-panel { display:none; }
 body[data-architecture-view="map"][data-architecture-presentation="list"] .architecture-sidebar,
 body[data-architecture-view="map"][data-architecture-presentation="list"] .details-panel { position:static; max-height:none; min-height:300px; border:0; }
