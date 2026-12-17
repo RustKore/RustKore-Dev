@@ -397,7 +397,7 @@ function localizedFeatureSearchText(feature) {
 async function searchFeatures(append = false, focusId = null) {
 	const input = $("#roadmap-search"), queryText = input.value.trim(), panel = $("#roadmap-search-results"), status = $("#roadmap-search-status"), generation = ++searchGeneration;
 	if (!queryText) { panel.hidden = true; $("#roadmap-search-list").replaceChildren(); $("#roadmap-search-more").hidden = true; searchCursor = null; return; }
-	panel.hidden = false; status.textContent = t("roadmap.searching"); searchCursor = null; $("#roadmap-search-more").hidden = true;
+	panel.hidden = false; status.textContent = t("roadmap.searching"); if (!append) searchCursor = null; $("#roadmap-search-more").hidden = true;
 	if (!append) $("#roadmap-search-list").replaceChildren();
 	const state = $("#filter-state").value;
 	try {

@@ -221,6 +221,29 @@ test("Roadmap search and Architecture C1/C2/C3 navigation retain real catalog da
 	await expect(page.locator("#search-results")).toBeVisible();
 });
 
+test("Roadmap search loads later result pages without duplicating the first page", async ({ page }) => {
+	const features = Array.from({ length: 30 }, (_, index) => ({
+		id: `acceptance.cursor-${String(index + 1).padStart(2, "0")}`,
+		title: `Cursor regression ${index + 1}`,
+		description: "cursor-regression searchable catalog entry",
+		categoryId: "networking",
+		category: "Networking",
+		milestoneId: "foundation",
+		milestone: "Foundation",
+		state: "planned",
+		acceptanceCriteria: [],
+		tasks: [],
+		evidence: [],
+	}));
+	await page.route(url => url.pathname === "/api/roadmap/features" && url.searchParams.get("limit") === "100", route => route.fulfill({ json: { features, nextCursor: null } }));
+	await page.goto("/roadmap.html");
+	await page.locator("#roadmap-search").fill("cursor-regression");
+	await expect(page.locator("#roadmap-search-list li")).toHaveCount(25);
+	await page.locator("#roadmap-search-more").click();
+	await expect(page.locator("#roadmap-search-list li")).toHaveCount(30);
+	await expect(page.locator("#roadmap-search-list")).toContainText("acceptance.cursor-30");
+});
+
 test("Roadmap preserves the latest search entered while initialization APIs are pending", async ({ page }) => {
 	let releaseSession!: () => void, releaseRoadmap!: () => void;
 	let sessionStarted!: () => void, roadmapStarted!: () => void;
@@ -346,6 +369,10 @@ test("Architecture keeps C4 central and records questions linked to Discord", as
 	await page.goto(`/architecture.html#question-${encodeURIComponent(questionId!)}`);
 	await expect(page.locator("#question-detail")).toContainText("Acceptance architecture question");
 	await expect(page.locator("#question-detail")).toContainText("Recorded manually after the Discord discussion.");
+	await page.locator("#question-detail").getByRole("button", { name: "Scheduler" }).click();
+	await expect(page.locator("body")).toHaveAttribute("data-architecture-view", "map");
+	await expect(page.locator("#architecture-view-map")).toHaveAttribute("aria-selected", "true");
+	await expect(page.locator("#details-panel")).toContainText("Scheduler");
 	await page.locator("#language-select").selectOption("pt-BR");
 	await expect(page.locator("#questions-title")).toHaveText("Questões arquiteturais");
 	await expect(detail).toContainText("Encerrada");
