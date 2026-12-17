@@ -1,6 +1,11 @@
 (() => {
 	const dictionaries = {
 		en: {
+      "release.reviewContract": "Review the required contract evidence.", "release.blockingDevelopment": "Blocking development", "release.otherQuestions": "Other architecture questions",
+      "release.requiredContract": "Required contract", "release.noTopic": "Discord topic pending",
+      "release.pending": "Pending", "release.approved": "Approved", "release.revoked": "Revoked",
+      "release.reasons": "Release requirements", "release.decision": "Architecture decision", "release.informational": "Information",
+
 			"common.menu": "Menu",
 			"common.confirm": "Confirm", "common.reason": "Reason", "common.requiredField": "This field is required.", "common.invalidNumber": "Enter a whole number within the allowed range.", "account.rotateCredential": "Rotate credential",
 			"common.sectionUnavailable": "This section could not load. Try again.", "common.notFound": "This item was not found.", "common.featureUnavailable": "This action is no longer available here.", "common.requestTooLarge": "The request is too large. Reduce it and try again.", "common.serverError": "Something went wrong on our side. Try again in a moment.", "common.loginCancelled": "Sign-in with GitHub was cancelled. You can try again anytime.", "common.loginFailed": "Sign-in with GitHub could not be completed. Try again.", "common.loginSuspended": "This collaborator account is suspended.", "common.loginClosed": "This collaborator account is closed.",
@@ -31,6 +36,11 @@
 			"footer.tagline": "Built together. Engineered for the future.", "footer.rustkore": "Open-source Rust software ↗", "footer.dev": "Collaboration platform ↗", "footer.terms": "Terms of Service", "footer.privacy": "Privacy Policy", "footer.contact": "Contact", "footer.version": "Version 1.0", "legal.accountNotice": "Review the platform documents before continuing:", "legal.discordNotice": "Read our Terms and Privacy Policy before connecting:"
 		},
 		"pt-BR": {
+      "release.reviewContract": "Revise as evidências do contrato exigido.", "release.blockingDevelopment": "Bloqueios ao desenvolvimento", "release.otherQuestions": "Outras questões arquiteturais",
+      "release.requiredContract": "Contrato exigido", "release.noTopic": "Tópico no Discord pendente",
+      "release.pending": "Pendente", "release.approved": "Aprovado", "release.revoked": "Revogado",
+      "release.reasons": "Requisitos de liberação", "release.decision": "Decisão arquitetural", "release.informational": "Informação",
+
 			"common.menu": "Menu",
 			"common.confirm": "Confirmar", "common.reason": "Motivo", "common.requiredField": "Este campo é obrigatório.", "common.invalidNumber": "Informe um número inteiro dentro do limite permitido.", "account.rotateCredential": "Rotacionar credencial",
 			"common.sectionUnavailable": "Não foi possível carregar esta seção. Tente de novo.", "common.notFound": "Este item não foi encontrado.", "common.featureUnavailable": "Esta ação não está mais disponível aqui.", "common.requestTooLarge": "A requisição é grande demais. Reduza e tente de novo.", "common.serverError": "Algo deu errado do nosso lado. Tente de novo em instantes.", "common.loginCancelled": "O login com GitHub foi cancelado. Você pode tentar de novo quando quiser.", "common.loginFailed": "Não foi possível concluir o login com GitHub. Tente de novo.", "common.loginSuspended": "Esta conta de colaborador está suspensa.", "common.loginClosed": "Esta conta de colaborador está encerrada.",
@@ -333,6 +343,33 @@
 		const keys = { unassessed: "complexity.unassessed", small: "complexity.small", medium: "complexity.medium", large: "complexity.large", extra_large: "complexity.extraLarge" };
 		return t(keys[code] || "complexity.unassessed");
 	}
+  Object.assign(dictionaries.en, {
+    "release.activeBlock": "Active release blocker", "release.activeBlockHelp": "This task cannot proceed until its hard release requirements are resolved. Check the requirements below.",
+    "release.componentBlocked": "{count} linked tasks are blocked", "release.roadmapBlocked": "A linked task is blocked. Open the task for its release requirements.", "release.roadmapBlockedCount": "{count} required features have blocked tasks",
+    "release.manage": "Manage release requirements", "release.addRequirement": "Link contract requirement",
+    "release.createHold": "Create hold", "release.resolveHold": "Resolve hold", "release.removeRequirement": "Remove requirement",
+    "release.createContract": "Register pending contract", "release.review": "Review contract",
+    "release.contractRef": "Contract reference", "release.closure": "Closure key", "release.version": "Contract version",
+    "release.taskId": "Task ID", "release.kind": "Type (license_data, environment, verification, operational)",
+    "release.severity": "Severity (hard or informational)", "release.title": "Public-safe title",
+    "release.action": "Resolution action", "release.owner": "Responsible role", "release.evidence": "Evidence reference",
+    "release.reviewState": "State (pending, approved or revoked)", "release.preview": "Confirm release change",
+    "release.reason": "Reason for change", "release.saved": "Release requirements updated.", "release.loadError": "Could not load release requirements."
+  });
+  Object.assign(dictionaries["pt-BR"], {
+    "release.activeBlock": "Impedimento de liberação ativo", "release.activeBlockHelp": "A tarefa não pode prosseguir enquanto os impedimentos obrigatórios estiverem ativos. Consulte os requisitos abaixo.",
+    "release.componentBlocked": "{count} tarefas vinculadas estão bloqueadas", "release.roadmapBlocked": "Uma tarefa vinculada está bloqueada. Abra a tarefa para consultar os requisitos de liberação.", "release.roadmapBlockedCount": "{count} funcionalidades obrigatórias têm tarefas bloqueadas",
+    "release.manage": "Gerenciar requisitos de liberação", "release.addRequirement": "Vincular requisito de contrato",
+    "release.createHold": "Criar impedimento", "release.resolveHold": "Resolver impedimento", "release.removeRequirement": "Remover requisito",
+    "release.createContract": "Registrar contrato pendente", "release.review": "Revisar contrato",
+    "release.contractRef": "Referência do contrato", "release.closure": "Chave de fechamento", "release.version": "Versão do contrato",
+    "release.taskId": "ID da tarefa", "release.kind": "Tipo (license_data, environment, verification, operational)",
+    "release.severity": "Severidade (hard ou informational)", "release.title": "Título seguro para publicação",
+    "release.action": "Ação para resolver", "release.owner": "Papel responsável", "release.evidence": "Referência da evidência",
+    "release.reviewState": "Estado (pending, approved ou revoked)", "release.preview": "Confirmar alteração de liberação",
+    "release.reason": "Motivo da alteração", "release.saved": "Requisitos de liberação atualizados.", "release.loadError": "Não foi possível carregar os requisitos."
+  });
+
 	function bindSelect() {
 		const select = document.querySelector("#language-select");
 		if (!select) return;

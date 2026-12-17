@@ -1,3 +1,4 @@
+import { taskClaimEligibleSql } from "../src/task-state";
 import { applyD1Migrations, env } from "cloudflare:test";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import worker from "../src/index";
@@ -44,6 +45,10 @@ import discordOutboxLinkTooLongMigration from "../migrations/0034_discord_outbox
 import architectureCommentKindMigration from "../migrations/0035_architecture_comment_kind.sql?raw";
 import discordCommentSyncMigration from "../migrations/0036_discord_comment_sync.sql?raw";
 import discordCommentLifecycleMigration from "../migrations/0037_discord_comment_lifecycle.sql?raw";
+import identityAssociationMigration from "../migrations/0049_decision_identity_associations.sql?raw";
+import desktopC4Migration from "../migrations/0048_candidate_desktop_c4.sql?raw";
+import candidateC4Migration from "../migrations/0047_candidate_c4_baseline.sql?raw";
+import releaseRequirementsMigration from "../migrations/0046_task_release_requirements.sql?raw";
 import architectureQuestionIndexMigration from "../migrations/0040_architecture_question_index.sql?raw";
 import { hasPublicTranslation, translatePublicContent } from "../public/content-i18n.js";
 import roadmapCatalogFixture from "./fixtures/feature-roadmap-import.json";
@@ -406,6 +411,10 @@ beforeAll(async () => {
 		...[[questionOpenId,"1578496950393639105","1578604747609481287","1578604747609481288"],[questionClosedId,"1578496950393639105","1578604747609481287","1578604747609481289"],[questionPrivateId,"1578496950393639105","1578604747609481287","1578604747609490001"]].map(([id,guild,channel,thread]:string[])=>db.prepare("INSERT INTO discord_entity_links(entity_type,entity_id,decision_id,destination_key,target_kind,guild_id,channel_id,thread_id,starter_message_id,source_history_id,processed_revision,created_at,updated_at) VALUES('decision',?,?,'discussions','forum_thread',?,?,?,?,?,1,20,20)").bind(id,id,guild,channel,thread,thread,`history-${id}`)),
 	]);
 	await applyD1Migrations(db,[{name:"0040_architecture_question_index.sql",queries:migrationQueries(architectureQuestionIndexMigration)}]);
+	await applyD1Migrations(db,[{name:"0046_task_release_requirements.sql",queries:migrationQueries(releaseRequirementsMigration)}]);
+	await applyD1Migrations(db,[{name:"0047_candidate_c4_baseline.sql",queries:migrationQueries(candidateC4Migration)}]);
+	await applyD1Migrations(db,[{name:"0048_candidate_desktop_c4.sql",queries:migrationQueries(desktopC4Migration)}]);
+	await applyD1Migrations(db,[{name:"0049_decision_identity_associations.sql",queries:migrationQueries(identityAssociationMigration)}]);
 	const migratedQuestions=await db.prepare("SELECT id,question_state AS state,discord_topic_url AS topic FROM architecture_decisions WHERE id IN (?,?,?,?) ORDER BY id").bind(...questionIds).all<any>();
 	expect(migratedQuestions.results).toEqual([{id:questionClosedId,state:"closed",topic:"https://discord.com/channels/1578496950393639105/1578604747609481289"},{id:questionOpenId,state:"open",topic:"https://discord.com/channels/1578496950393639105/1578604747609481288"},{id:questionPrivateId,state:null,topic:null},{id:questionUnlinkedId,state:null,topic:null}]);
 	await db.batch([db.prepare("DELETE FROM discord_entity_links WHERE entity_id IN (?,?,?,?)").bind(...questionIds),db.prepare("DELETE FROM architecture_history WHERE entity_id IN (?,?,?,?)").bind(...questionIds),db.prepare("DELETE FROM architecture_decisions WHERE id IN (?,?,?,?)").bind(...questionIds)]);
@@ -663,6 +672,156 @@ describe("persistent architecture workspace", () => {
 		return { ...member, session: await createWebSession(member.collaboratorId) };
 	}
 	async function responseJson<T>(response: Response): Promise<T> { return response.json() as Promise<T>; }
+  it("authorizes hold administration for active tasks without granting collaborators access", async () => {
+    const collaborator = await webMember("hold-collab-" + crypto.randomUUID());
+    const maintainer = await webMember("hold-maint-" + crypto.randomUUID(), "Maintainers");
+    const agent = await db.prepare("SELECT id FROM agents WHERE collaborator_id=?").bind(collaborator.collaboratorId).first<{ id: string }>();
+    const endpoint = "/api/admin/tasks/release-requirements";
+    for (const status of ["claimed", "submitted", "accepted"]) {
+      const task = await addTask("Active hold fixture " + crypto.randomUUID());
+      await db.prepare("UPDATE tasks SET status=?,assignee_agent_id=?,lease_id='fixture',lease_until=unixepoch()+300 WHERE id=?")
+        .bind(status, agent!.id, task.id).run();
+      const payload = { action: "create_hold", taskId: task.id, kind: "operational", severity: "hard",
+        title: "Fixture", actionToResolve: "Review", ownerRole: "maintainer", reason: "Fixture review" };
+      expect((await webRequest(endpoint, "POST", collaborator.session, payload)).status).toBe(403);
+      const response = await webRequest(endpoint, "POST", maintainer.session, payload);
+      expect(response.status).toBe(200);
+      const { key } = await response.json<{ key: string }>();
+      const resolve = { action: "resolve_hold", holdId: key, expectedRevision: 1, evidenceRef: "fixture:review", reason: "Fixture review" };
+      expect((await webRequest(endpoint, "POST", collaborator.session, resolve)).status).toBe(403);
+      expect((await webRequest(endpoint, "POST", maintainer.session, resolve)).status).toBe(200);
+    }
+  });
+  it("protects release changes with existing maintainer and CSRF checks", async () => {
+    const stranger = await webMember("release-stranger-" + crypto.randomUUID());
+    const maintainer = await webMember("release-maintainer-" + crypto.randomUUID(), "Maintainers");
+    const task = await addTask("Release hold fixture " + crypto.randomUUID());
+    const payload = { action: "create_hold", taskId: task.id, kind: "environment", severity: "hard",
+      visibility: "private", title: "Synthetic restricted fixture", actionToResolve: "Verify fixture",
+      ownerRole: "maintainer", reason: "Test release guard" };
+    const endpoint = "/api/admin/tasks/release-requirements";
+    expect((await webRequest(endpoint, "POST", stranger.session, payload)).status).toBe(403);
+    const missingCsrf = await worker.fetch(new Request("https://rustkore.test" + endpoint, {
+      method: "POST", headers: { cookie: maintainer.session.cookie, origin: "https://rustkore.test", "content-type": "application/json" },
+      body: JSON.stringify(payload)
+    }), runtimeEnv);
+    expect(missingCsrf.status).toBe(403);
+    expect((await webRequest(endpoint, "POST", maintainer.session, payload)).status).toBe(200);
+    const detail = await webRequest("/api/admin/tasks/" + task.id + "/release-requirements", "GET", maintainer.session);
+    expect((await detail.json<any>()).holds).toHaveLength(1);
+    const publicDetail = await worker.fetch(new Request("https://rustkore.test/api/tasks/" + task.id), runtimeEnv);
+    const publicText = await publicDetail.text();
+    expect(publicText).not.toContain("Synthetic restricted fixture");
+    expect(publicText).toContain('"state":"blocked"');
+    expect(JSON.parse(publicText).releaseReasons).toContainEqual(expect.objectContaining({ type: "restricted", severity: "hard" }));
+    await db.batch([
+      db.prepare("INSERT INTO roadmap_feature_tasks(id,feature_id,task_id,scenario,linked_by,linked_at) VALUES(?,'networking.authentication',?,'actual',?,unixepoch())")
+        .bind(crypto.randomUUID(), task.id, maintainer.collaboratorId),
+      db.prepare("INSERT INTO architecture_work_links(id,element_id,task_id,created_by) VALUES(?,'protocol',?,?)")
+        .bind(crypto.randomUUID(), task.id, maintainer.collaboratorId)
+    ]);
+    const roadmap = await (await worker.fetch(new Request("https://rustkore.test/api/roadmap"), runtimeEnv)).json<any>();
+    expect(roadmap.milestones.find((m: any) => m.id === "prototype").blockedFeatureCount).toBeGreaterThan(0);
+    const features = await (await worker.fetch(new Request("https://rustkore.test/api/roadmap/features?q=networking.authentication"), runtimeEnv)).json<any>();
+    expect(features.features.find((f: any) => f.id === "networking.authentication").tasks).toContainEqual(expect.objectContaining({ id: task.id, state: "blocked" }));
+    const model = await (await worker.fetch(new Request("https://rustkore.test/api/architecture/model"), runtimeEnv)).json<any>();
+    expect(model.elements.find((e: any) => e.id === "protocol").blockedTaskCount).toBeGreaterThan(0);
+    await db.batch([
+      db.prepare("DELETE FROM roadmap_feature_tasks WHERE task_id=?").bind(task.id),
+      db.prepare("DELETE FROM architecture_work_links WHERE task_id=?").bind(task.id)
+    ]);
+
+    expect((await webRequest("/api/admin/release-contracts", "POST", maintainer.session, {
+      action: "create_contract", decisionId: "D01", closureKey: "test", contractVersion: "v1",
+      contractRef: "test", reason: "Unauthorized contract change"
+    })).status).toBe(403);
+  });
+  it("rejects a submission when a contract is revoked during GitHub verification", async () => {
+    const ownerId = (await db.prepare("SELECT id FROM collaborators WHERE github_user_id=99999").first<any>()).id;
+    const session = await createWebSession(ownerId);
+    const workerIdentity = await credential("Contract verification race", "collaborator", "contract-verification-race");
+    await db.prepare("UPDATE tasks SET priority=0 WHERE status='open'").run();
+    const task = await addTask("Contract verification race " + crypto.randomUUID(), 100);
+    const contract = { decisionId: "D04", closureKey: "audit-" + crypto.randomUUID(), contractVersion: "v1", reason: "Synthetic regression" };
+    const contractEndpoint = "/api/admin/release-contracts";
+    expect((await webRequest(contractEndpoint, "POST", session, { ...contract, action: "create_contract", contractRef: "fixture:contract" })).status).toBe(200);
+    expect((await webRequest(contractEndpoint, "POST", session, { ...contract, action: "review_contract", state: "approved", expectedRevision: 1, evidenceRef: "fixture:review" })).status).toBe(200);
+    expect((await webRequest("/api/admin/tasks/release-requirements", "POST", session, { ...contract, action: "add_requirement", taskId: task.id })).status).toBe(200);
+    const claim = await tool(workerIdentity.token, "claim_task");
+    expect(claim.output.task.id).toBe(task.id);
+    let started!: () => void, resume!: () => void;
+    const entered = new Promise<void>(resolve => { started = resolve; }), gate = new Promise<void>(resolve => { resume = resolve; });
+    const delayedEnv = { ...runtimeEnv, github_api: { async fetch(request: Request) {
+      if (new URL(request.url).pathname.includes("/commits/")) { started(); await gate; }
+      return runtimeEnv.github_api.fetch(request);
+    } } };
+    const lease = { taskId: task.id, leaseId: claim.output.task.leaseId };
+    const submission = tool(workerIdentity.token, "submit_task", { ...lease, commitSha: workerIdentity.commitSha, pullRequestUrl: workerIdentity.pullRequestUrl, summary: "Synthetic race" }, 1, delayedEnv);
+    await entered;
+    try {
+      expect((await webRequest(contractEndpoint, "POST", session, { ...contract, action: "review_contract", state: "revoked", expectedRevision: 2 })).status).toBe(200);
+    } finally { resume(); }
+    expect((await submission).body.result.isError).toBe(true);
+    expect(Number((await db.prepare("SELECT COUNT(*) AS n FROM submissions WHERE task_id=?").bind(task.id).first<any>()).n)).toBe(0);
+    expect((await tool(workerIdentity.token, "heartbeat", lease)).output.stopRequested).toBe(true);
+    await tool(workerIdentity.token, "release_task", lease);
+    await db.prepare("UPDATE tasks SET priority=0 WHERE id=?").bind(task.id).run();
+  });
+  it("serializes a claim racing a new hard hold", async () => {
+    const maintainer = await webMember("release-claim-race-" + crypto.randomUUID(), "Maintainers");
+    const workerIdentity = await credential("Claim race fixture", "collaborator", "claim-race-fixture");
+    await db.prepare("UPDATE tasks SET priority=0 WHERE status='open'").run();
+    const task = await addTask("Claim race " + crypto.randomUUID(), 100);
+    const [claim, hold] = await Promise.all([
+      tool(workerIdentity.token, "claim_task"),
+      webRequest("/api/admin/tasks/release-requirements", "POST", maintainer.session, {
+        action: "create_hold", taskId: task.id, kind: "operational", severity: "hard",
+        visibility: "private", title: "Synthetic race hold", actionToResolve: "Verify", ownerRole: "maintainer", reason: "Regression"
+      })
+    ]);
+    expect(hold.status).toBe(200);
+    const reserved = claim.output.task;
+    if (reserved?.id === task.id) {
+      const heartbeat = await tool(workerIdentity.token, "heartbeat", { taskId: task.id, leaseId: reserved.leaseId });
+      expect(heartbeat.output.stopRequested).toBe(true);
+    }
+    const eligible = await db.prepare("SELECT 1 FROM tasks t WHERE t.id=? AND " + taskClaimEligibleSql("t")).bind(task.id).first();
+    expect(eligible).toBeNull();
+    if (reserved) await tool(workerIdentity.token, "release_task", { taskId: reserved.id, leaseId: reserved.leaseId });
+    await db.prepare("UPDATE tasks SET priority=0 WHERE id=?").bind(task.id).run();
+  });
+  it("stops a live lease and rejects submission until every hard hold is resolved", async () => {
+    const maintainer = await webMember("release-race-" + crypto.randomUUID(), "Maintainers");
+    const workerIdentity = await credential("Release lease fixture", "collaborator", "release-lease-fixture");
+    await db.prepare("UPDATE tasks SET priority=0 WHERE status='open'").run();
+    const task = await addTask("Release lease regression " + crypto.randomUUID(), 100);
+    const claim = await tool(workerIdentity.token, "claim_task");
+    expect(claim.output.task.id).toBe(task.id);
+    const endpoint = "/api/admin/tasks/release-requirements";
+    const hold = async () => {
+      const response = await webRequest(endpoint, "POST", maintainer.session, {
+        action: "create_hold", taskId: task.id, kind: "verification", severity: "hard",
+        visibility: "private", title: "Synthetic hold", actionToResolve: "Verify", ownerRole: "maintainer", reason: "Regression"
+      });
+      expect(response.status).toBe(200);
+      return (await response.json<any>()).key as string;
+    };
+    const [first, second] = await Promise.all([hold(), hold()]);
+    const lease = { taskId: task.id, leaseId: claim.output.task.leaseId };
+    expect((await tool(workerIdentity.token, "heartbeat", lease)).output.stopRequested).toBe(true);
+    const submission = { ...lease, commitSha: workerIdentity.commitSha, pullRequestUrl: workerIdentity.pullRequestUrl, summary: "Synthetic" };
+    expect((await tool(workerIdentity.token, "submit_task", submission)).body.result.isError).toBe(true);
+    const resolve = async (holdId: string) => {
+      const response = await webRequest(endpoint, "POST", maintainer.session, { action: "resolve_hold", holdId, expectedRevision: 1, evidenceRef: "fixture:verified", reason: "Regression" });
+      expect(response.status).toBe(200);
+    };
+    await resolve(first);
+    expect((await tool(workerIdentity.token, "heartbeat", lease)).output.stopRequested).toBe(true);
+    await resolve(second);
+    expect((await tool(workerIdentity.token, "heartbeat", lease)).output.stopRequested).toBeUndefined();
+    expect((await tool(workerIdentity.token, "release_task", lease)).output.released).toBe(true);
+    await db.prepare("UPDATE tasks SET priority=0 WHERE id=?").bind(task.id).run();
+  });
 	it("keeps formal deliberation dormant and serves an admin-maintained public question index", async () => {
 		const staleQuestions = await db.prepare("SELECT id FROM architecture_decisions WHERE title='Question index test'").all<any>();
 		for (const row of staleQuestions.results) await db.batch([db.prepare("DELETE FROM architecture_history WHERE entity_id=?").bind(row.id),db.prepare("DELETE FROM architecture_work_links WHERE decision_id=?").bind(row.id),db.prepare("DELETE FROM architecture_decision_elements WHERE decision_id=?").bind(row.id),db.prepare("DELETE FROM architecture_decisions WHERE id=?").bind(row.id)]);
@@ -1237,7 +1396,9 @@ describe("persistent architecture workspace", () => {
 	it("serves the selected C4 baseline from D1 with the original public decision identifiers", async () => {
 		const model = await responseJson<any>(await request("/api/architecture/model", "GET"));
 		const decisions = await responseJson<any>(await request("/api/architecture/decisions", "GET"));
-		expect(model.elements).toHaveLength(20); expect(model.relationships).toHaveLength(30);
+		expect(model.elements).toHaveLength(26); expect(model.relationships).toHaveLength(35);
+		expect(model.elements.find((element: any) => element.id === "desktop-application")).toMatchObject({ definitionState: "proposed", implementationState: "not implemented" });
+		expect(model.elements.find((element: any) => element.id === "desktop-visual-world")).toMatchObject({ definitionState: "future", implementationState: "not implemented" });
 		for (const element of model.elements) for (const field of ["name", "description", "responsibilities", "excludes", "contracts"]) expectSourceMatchedPublicTranslation("element", element.id, field, element[field]);
 		for (const relationship of model.relationships) for (const field of ["label", "meaning"]) expectSourceMatchedPublicTranslation("relationship", relationship.id, field, relationship[field]);
 		const baselineDecisions = decisions.decisions.filter((decision: any) => /^D\d+$/.test(decision.id));
@@ -1253,7 +1414,7 @@ describe("persistent architecture workspace", () => {
 		expect(model.elements.some((element: any) => ["runtime-container", "resource-store", "observability-output"].includes(element.id))).toBe(false);
 		const communicationOrder = model.elements.filter((element: any) => ["session-gateway", "transport-protocol", "protocol", "world-state"].includes(element.id)).sort((a: any, b: any) => a.displayOrder - b.displayOrder).map((element: any) => element.id);
 		expect(communicationOrder).toEqual(["session-gateway", "transport-protocol", "protocol", "world-state"]);
-		expect(model.elements.filter((element: any) => element.level === "C3")).toHaveLength(15);
+		expect(model.elements.filter((element: any) => element.level === "C3")).toHaveLength(20);
 		expect(model.relationships.find((relationship: any) => relationship.id === "runtime-transport")).toMatchObject({ fromId: "session-runtime", toId: "transport-protocol", kind: "contract" });
 		expect(model.relationships.find((relationship: any) => relationship.id === "runtime-protocol")).toMatchObject({ fromId: "session-runtime", toId: "protocol", kind: "contract" });
 		expect(model.relationships.find((relationship: any) => relationship.id === "transport-state")).toMatchObject({ fromId: "protocol", toId: "world-state", kind: "operational" });
@@ -4848,6 +5009,21 @@ describe("RustKore coordinator and stateless MCP", () => {
 			expect(before).toEqual(after);
 		});
 
+		it("inventories scoped release controls and their audit history", async () => {
+			const fixture = await lifecycleFixture();
+			const holdId = crypto.randomUUID(), requirementId = crypto.randomUUID();
+			await db.batch([
+				db.prepare("INSERT INTO decision_contract_revisions(decision_id,closure_key,contract_version,state,contract_ref,reviewed_by,reviewed_at) VALUES(?,'privacy-unit','v1','pending','Synthetic contract',?,unixepoch())").bind(fixture.decisionId,fixture.collaboratorId),
+				db.prepare("INSERT INTO task_contract_requirements(requirement_id,task_id,decision_id,closure_key,contract_version) VALUES(?,?,?,'privacy-unit','v1')").bind(requirementId,fixture.integrationTask,fixture.decisionId),
+				db.prepare("INSERT INTO task_release_holds(id,task_id,kind,severity,title,resolution_action,owner_role,state,updated_by) VALUES(?,?,'verification','hard','Synthetic hold','Verify','maintainer','active',?)").bind(holdId,fixture.integrationTask,fixture.collaboratorId),
+				db.prepare("INSERT INTO release_requirement_history(id,entity_kind,entity_key,actor_id,previous_json,current_json,reason) VALUES(?,'hold',?,?,'{}','{}','Synthetic history')").bind(crypto.randomUUID(),holdId,fixture.collaboratorId),
+			]);
+			const report = await buildPrivacyInventory(db, fixture.collaboratorId, { mode: "inventory" });
+			const records = report.categories.find((item: any) => item.category === "release-authorship")!.records;
+			expect(records.map((row: any) => row.recordType)).toEqual(expect.arrayContaining(["contract","requirement","hold","release-history"]));
+			expect(records.some((row: any) => row.recordId === holdId)).toBe(true);
+		});
+
 		it("uses complete primary-key selectors for roadmap union records", async () => {
 			const fixture = await lifecycleFixture();
 			const feature = await db.prepare("SELECT id FROM roadmap_features ORDER BY id LIMIT 1").first<any>();
@@ -6492,4 +6668,68 @@ describe("Discord transactional task outbox", () => {
 		expect((await db.prepare("SELECT status,notification_completed AS completed FROM discord_event_outbox WHERE id=?").bind(closeEvent).first<any>())).toMatchObject({ status: "published", completed: 1 });
 		await db.batch([db.prepare("DELETE FROM discord_entity_links WHERE entity_id IN (?,?)").bind(issueId, releaseId), db.prepare("DELETE FROM discord_event_outbox WHERE entity_id IN (?,?)").bind(issueId, releaseId), db.prepare("DELETE FROM discord_github_events WHERE id IN (?,?,?)").bind(issueEvent, closeEvent, releaseEvent), db.prepare("DELETE FROM discord_github_entities WHERE entity_id IN (?,?)").bind(issueId, releaseId)]);
 	});
+});
+
+// The optional local input permits cross-repository rehearsal without committing
+// a second product catalog. CI exercises the same importer with a derived fixture.
+it("rehearses catalog classification import and idempotent replay", async () => {
+  const local = import.meta.glob("./fixtures/roadmap-rehearsal-local.json", { eager: true, import: "default" }) as Record<string, any>;
+  const { catalogHash: _hash, ...fallback } = structuredClone(roadmapMigrationReference);
+  fallback.catalogVersion = "1.2.0";
+  for (const feature of fallback.features) {
+    if (["skills.party-skills", "combat.tank-mode"].includes(feature.id)) {
+      feature.milestoneId = "rc";
+      feature.required = false;
+    }
+  }
+  const catalog = Object.values(local)[0] ?? fallback;
+  const admin = await createWebSession((await db.prepare("SELECT id FROM collaborators WHERE github_user_id=99999").first<any>()).id);
+  const imported = await webRequest("/api/admin/roadmap/import", "POST", admin, catalog);
+  expect(imported.status, await imported.clone().text()).toBe(200);
+  const result = await imported.json<any>();
+  expect(result).toMatchObject({ imported: true, featureCount: 278 });
+  const replay = await webRequest("/api/admin/roadmap/import", "POST", admin, catalog);
+  expect(await replay.json<any>()).toMatchObject({ imported: false, unchanged: true, catalogHash: result.catalogHash });
+  const persisted = await db.prepare(`SELECT id,category_id AS categoryId,title,description,milestone_id AS milestoneId,
+    is_required AS required,acceptance_criteria_json AS criteria,upstream_references_json AS refs
+    FROM roadmap_features WHERE active=1 ORDER BY id`).all<any>();
+  const normalized = persisted.results.map(({ criteria, refs, required, ...row }) => ({
+    ...row, required: Boolean(required), acceptanceCriteria: JSON.parse(criteria), upstreamReferences: JSON.parse(refs)
+  }));
+  expect(normalized).toEqual([...catalog.features].sort((a: any, b: any) => a.id.localeCompare(b.id)));
+  const rows = await db.prepare("SELECT id,milestone_id,is_required FROM roadmap_features WHERE id IN ('skills.party-skills','combat.tank-mode') ORDER BY id").all();
+  expect(rows.results).toEqual([
+    { id: "combat.tank-mode", milestone_id: "rc", is_required: 0 },
+    { id: "skills.party-skills", milestone_id: "rc", is_required: 0 }
+  ]);
+});
+
+it('appends release criteria without rewriting existing evidence', async () => {
+  const adminId = (await db.prepare("SELECT id FROM collaborators WHERE github_user_id=99999").first<any>()).id;
+  const session = await createWebSession(adminId);
+  const catalog = structuredClone(roadmapCatalogFixture);
+  const existing = await db.prepare("SELECT description,acceptance_criteria_json AS criteria FROM roadmap_features WHERE id='testing.roadmap-import'").first<any>();
+  const fixture = catalog.features.find((feature: any) => feature.id === 'testing.roadmap-import')!;
+  fixture.description = existing.description;
+  fixture.acceptanceCriteria = JSON.parse(existing.criteria);
+  catalog.catalogVersion = '9.9.9';
+  catalog.releaseAcceptanceCriteria.prototype.push('Synthetic additional acceptance criterion.');
+  const imported = await webRequest('/api/admin/roadmap/import', 'POST', session, catalog);
+  expect(imported.status, await imported.clone().text()).toBe(200);
+  const row = await db.prepare("SELECT description,state FROM release_acceptance_criteria WHERE id='prototype.acceptance.007'").first();
+  expect(row).toMatchObject({ description: 'Synthetic additional acceptance criterion.', state: 'planned' });
+  catalog.catalogVersion = '9.9.10';
+  catalog.releaseAcceptanceCriteria.prototype[0] = 'Changed historical criterion';
+  const rejected = await webRequest('/api/admin/roadmap/import', 'POST', session, catalog);
+  expect(rejected.status).toBe(400);
+});
+
+it("rejects candidate C4 migrations on revision drift without partial writes", async () => {
+  const before = await db.prepare("SELECT revision FROM architecture_elements WHERE id='rustkore'").first<{revision:number}>();
+  for (const [source, guard] of [[candidateC4Migration, "rk_r12_c4_guard"], [desktopC4Migration, "rk_desktop_guard"]] as const) {
+    const statements = migrationQueries(source).slice(0, 2);
+    await expect(db.batch(statements.map(sql => db.prepare(sql)))).rejects.toThrow();
+    expect(await db.prepare("SELECT name FROM sqlite_master WHERE name=?").bind(guard).first()).toBeNull();
+  }
+  expect(await db.prepare("SELECT revision FROM architecture_elements WHERE id='rustkore'").first()).toEqual(before);
 });

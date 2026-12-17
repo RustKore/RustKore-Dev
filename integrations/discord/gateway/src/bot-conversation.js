@@ -1,4 +1,5 @@
-import { createHmac, randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomUUID } from 'node:crypto';
+import { validateRepositoryToolCall } from './repository-tools.js';
 
 const SNOWFLAKE = /^\d{17,20}$/;
 const ALLOWED_REACTIONS = new Set(['👋', '👍', '🤝', '🫡', '💡', '👀', '🔎', '⏳', '✅', '❌', '⚠️', '❓']);
@@ -9,6 +10,7 @@ const MAX_CONTEXT_MESSAGE_BYTES = 4_000;
 const MAX_CONTEXT_TOTAL_BYTES = 12_000;
 const MAX_RESPONSE_CHARS = 8_000;
 const MAX_DISCORD_MESSAGE_CHARS = 1_900;
+const MAX_REPOSITORY_TOOL_TIME_MS = 75_000;
 const WORKER_CODES = new Set([
 	'inference_validation_rejected',
 	'grounded_generation_failed',
@@ -16,6 +18,7 @@ const WORKER_CODES = new Set([
 	'conversation_processing_failed',
 	'inference_not_reserved',
 	'worker_http_error',
+	'repository_tool_failed',
 	'worker_invalid_response',
 	'worker_timeout',
 	'network_error',
@@ -95,6 +98,7 @@ const FAILURE_STAGES = new Set([
 	'worker_http',
 	'worker_response',
 	'worker_processing',
+	'repository_tool',
 	'worker_admission',
 	'inference_validation',
 	'inference_reservation',
@@ -187,8 +191,33 @@ export function signBotRequest(path, body, secret, nowMs = Date.now(), nonce = r
 	};
 }
 
+// Match the Worker limit across all tool groups, including platform results.
+export function boundToolResults(groups) {
+	let remaining = 64_000;
+	const bounded = groups.map(() => []);
+	const entries = groups.flatMap((group, groupIndex) => group.slice(0, 16).map((source) => ({ source, groupIndex })));
+	entries.sort((a, b) => Number(b.source.citationEligible !== false) - Number(a.source.citationEligible !== false));
+	for (const { source, groupIndex } of entries) {
+		if (typeof source.text !== 'string') throw new Error('Invalid tool result');
+		const bytes = Buffer.from(source.text, 'utf8');
+		if (bytes.length <= remaining) {
+			bounded[groupIndex].push(source);
+			remaining -= bytes.length;
+			continue;
+		}
+		if (remaining < 4) continue;
+		// Decode only complete UTF-8 sequences and hash the exact text sent.
+		const text = new TextDecoder('utf-8', { fatal: false }).decode(bytes.subarray(0, remaining), { stream: true });
+		if (!text) continue;
+		const size = Buffer.byteLength(text);
+		bounded[groupIndex].push({ ...source, text, contentSha256: createHash('sha256').update(text).digest('hex') });
+		remaining -= size;
+	}
+	return bounded;
+}
+
 export class BotGatewayWorkerClient {
-	constructor({ baseUrl, secret, fetcher = fetch, timeoutMs = 90_000 }) {
+	constructor({ baseUrl, secret, fetcher = fetch, timeoutMs = 90_000, repositoryTools = null }) {
 		this.baseUrl = new URL(baseUrl);
 		if (this.baseUrl.username || this.baseUrl.password || this.baseUrl.search || this.baseUrl.hash || this.baseUrl.pathname !== '/')
 			throw new Error('Bot Worker URL must be an HTTPS origin without embedded credentials or path');
@@ -197,15 +226,73 @@ export class BotGatewayWorkerClient {
 		if (!secret || Buffer.byteLength(secret) < 32) throw new Error('Bot Gateway HMAC secret must contain at least 32 bytes');
 		this.secret = secret;
 		this.fetcher = fetcher;
+		this.repositoryTools = repositoryTools;
 		if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 30_000 || timeoutMs > 120_000)
 			throw new Error('Bot Gateway Worker timeout must be between 30 and 120 seconds');
 		this.timeoutMs = timeoutMs;
 	}
 
 	async answer(event) {
+		const startedAt = Date.now();
+		const first = await this.#post(event, startedAt);
+		if (first.result.status !== 'tool_request') return this.#result(first.result, first.httpStatus, Date.now() - startedAt);
+		if (!this.repositoryTools || typeof first.result.continuationToken !== 'string' ||
+			!Array.isArray(first.result.calls) || first.result.calls.length < 1 || first.result.calls.length > 6 ||
+			!Array.isArray(first.result.completedResults) || first.result.completedResults.length !== first.result.calls.length)
+			throw new BotConversationFailure({ stage: 'worker_response', code: 'worker_invalid_response', httpStatus: first.httpStatus, latencyMs: Date.now() - startedAt, admitted: true });
+		const results = first.result.completedResults.map((group) => Array.isArray(group) ? group : []);
+		try {
+			for (let index = 0; index < first.result.calls.length; index++) {
+				const call = first.result.calls[index];
+				if (['search_repository_code', 'find_repository_files', 'read_repository_file'].includes(call?.name)) {
+					if (Date.now() - startedAt > MAX_REPOSITORY_TOOL_TIME_MS) throw new Error('Repository tool time limit reached');
+					if (!validateRepositoryToolCall(call)) throw new Error('Invalid repository tool plan');
+					results[index] = await this.repositoryTools.execute(call);
+					if (call.name === 'search_repository_code') {
+						const hits = results[index];
+						const reads = [];
+						for (const source of hits.slice(0, 2)) {
+							if (Date.now() - startedAt > MAX_REPOSITORY_TOOL_TIME_MS) break;
+							const line = Number(source.id.split(':').at(-1));
+							if (!Number.isSafeInteger(line) || line < 1) continue;
+							reads.push(...await this.repositoryTools.execute({
+								name: 'read_repository_file', repository: source.provenance.repository, path: source.provenance.path,
+								startLine: Math.max(1, line - 8), lineCount: 48,
+							}));
+						}
+						results[index] = [...reads, ...hits].slice(0, 16);
+					}
+					if (call.name === 'find_repository_files') {
+						const discovered = results[index];
+						const reads = [];
+						for (const source of discovered.slice(0, 2)) {
+							if (Date.now() - startedAt > MAX_REPOSITORY_TOOL_TIME_MS) break;
+							reads.push(...await this.repositoryTools.execute({ name: 'read_repository_file', repository: source.provenance.repository, path: source.provenance.path }));
+						}
+						results[index] = [...reads, ...discovered].slice(0, 16);
+					}
+				}
+			}
+		} catch {
+			const failure = await this.#post({
+				...event,
+				toolContinuation: { token: first.result.continuationToken, calls: first.result.calls, results, failure: 'repository_tool_failed' },
+			}, startedAt);
+			return this.#result(failure.result, failure.httpStatus, Date.now() - startedAt);
+		}
+		const continuation = {
+			...event,
+			toolContinuation: { token: first.result.continuationToken, calls: first.result.calls, results: boundToolResults(results) },
+		};
+		const final = await this.#post(continuation, startedAt);
+		if (final.result.status === 'tool_request')
+			throw new BotConversationFailure({ stage: 'worker_response', code: 'worker_invalid_response', httpStatus: final.httpStatus, latencyMs: Date.now() - startedAt, admitted: true });
+		return this.#result(final.result, final.httpStatus, Date.now() - startedAt);
+	}
+
+	async #post(event, startedAt) {
 		const path = '/api/internal/discord/bot/messages';
 		const signed = signBotRequest(path, event, this.secret);
-		const startedAt = Date.now();
 		let response;
 		try {
 			response = await this.fetcher(new URL(path, this.baseUrl), {
@@ -226,7 +313,7 @@ export class BotGatewayWorkerClient {
 		if (response.status >= 300 && response.status < 400)
 			throw new BotConversationFailure({ stage: 'worker_http', code: 'worker_http_error', httpStatus: response.status, latencyMs });
 		const result = await response.json().catch(() => null);
-		if (!result || !['answer', 'duplicate', 'ignored', 'unavailable', 'rejected'].includes(result.status))
+		if (!result || !['answer', 'tool_request', 'duplicate', 'ignored', 'unavailable', 'rejected'].includes(result.status))
 			throw new BotConversationFailure({
 				stage: 'worker_response',
 				code: 'worker_invalid_response',
@@ -255,7 +342,19 @@ export class BotGatewayWorkerClient {
 				latencyMs,
 				admitted: true,
 			});
-		return { ...result, diagnostics: { httpStatus: response.status, latencyMs } };
+		return { result, httpStatus: response.status };
+	}
+
+	#result(result, httpStatus, latencyMs) {
+		if (result.status === 'unavailable' || result.status === 'rejected')
+			throw new BotConversationFailure({
+				stage: FAILURE_STAGES.has(result.stage) ? result.stage : result.admitted === true ? 'worker_processing' : 'worker_admission',
+				code: result.code ?? 'worker_http_error', httpStatus, latencyMs,
+				admitted: result.admitted === true, inferenceReason: result.reason,
+			});
+		if (result.status === 'answer' && (typeof result.content !== 'string' || result.content.length > MAX_RESPONSE_CHARS || (result.reaction !== null && !ALLOWED_REACTIONS.has(result.reaction))))
+			throw new BotConversationFailure({ stage: 'response_validation', code: 'worker_invalid_response', httpStatus, latencyMs, admitted: true });
+		return { ...result, diagnostics: { httpStatus, latencyMs } };
 	}
 }
 

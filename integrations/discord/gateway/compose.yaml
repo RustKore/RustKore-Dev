@@ -5,6 +5,24 @@ services:
       - '8080:8080'
     volumes:
       - gateway-data:/data
+      - type: bind
+        source: ${BOT_REPOSITORY_OPENKORE_HOST_PATH:-${HOME}/Documents/GitHub/openkore}
+        target: /repositories/openkore
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${BOT_REPOSITORY_RUSTKORE_HOST_PATH:-${HOME}/Documents/GitHub/RustKore}
+        target: /repositories/rustkore
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${BOT_REPOSITORY_RUSTKORE_DEV_HOST_PATH:-${HOME}/Documents/GitHub/RustKore-DEV}
+        target: /repositories/rustkore-dev
+        read_only: true
+        bind:
+          create_host_path: false
     environment:
       M4_COMMENT_SYNC_ENABLED: ${M4_COMMENT_SYNC_ENABLED:-false}
       BOT_ENABLED: ${BOT_ENABLED:-false}
@@ -17,6 +35,9 @@ services:
       BOT_GATEWAY_WORKER_URL: ${BOT_GATEWAY_WORKER_URL:-}
       BOT_GATEWAY_SERVER_ID: ${BOT_GATEWAY_SERVER_ID:-}
       BOT_GATEWAY_CHANNEL_IDS: ${BOT_GATEWAY_CHANNEL_IDS:-}
+      BOT_REPOSITORY_OPENKORE_PATH: /repositories/openkore
+      BOT_REPOSITORY_RUSTKORE_PATH: /repositories/rustkore
+      BOT_REPOSITORY_RUSTKORE_DEV_PATH: /repositories/rustkore-dev
       DISCORD_SYNC_STATE_PATH: /data/gateway-state.sqlite
       PORT: '8080'
     restart: unless-stopped
