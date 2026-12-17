@@ -78,13 +78,15 @@ test("visitor dashboard, navigation, seeded catalog, search, and view controls",
 		return heading.getBoundingClientRect().top - nav.getBoundingClientRect().bottom;
 	})).toBeGreaterThanOrEqual(0);
 	await page.goto("/#tasks");
+	await expect(page.locator(".tasks-section .section-aside")).not.toHaveText("Description");
+	await expect(page.locator(".tasks-section .section-aside")).toContainText("Browse registered tasks");
 
 	await page.locator("#task-search").fill("Acceptance contribution task");
 	await expect(page.locator("#task-rows").getByRole("button", { name: "Acceptance contribution task", exact: true })).toBeVisible();
 
-	await page.locator('[data-task-view="map"]').click();
+	await page.locator(".tasks-section [data-task-view=\"map\"]").click();
 	await expect(page.locator("#task-map-view")).toBeVisible();
-	await page.locator('[data-task-view="table"]').click();
+	await page.locator(".tasks-section [data-task-view=\"table\"]").click();
 	await expect(page.locator("#task-table-view")).toBeVisible();
 
 	await page.locator("#language-select").selectOption("pt-BR");
@@ -237,4 +239,208 @@ test("keeps Terms and Privacy section dividers evenly spaced", async ({ page }) 
 			expect(spacing.border).toBe(1);
 		}
 	}
+});
+
+test("keeps page titles and header controls consistent across viewport sizes", async ({ page }) => {
+	for (const viewport of [{ width: 1280, height: 844 }, { width: 390, height: 844 }]) {
+		await page.setViewportSize(viewport);
+		const titleSizes: number[] = [];
+		for (const [path, selector] of [
+			["/", ".overview h1"],
+			["/#tasks", "#tasks-heading"],
+			["/roadmap", "#roadmap-title"],
+			["/architecture", "#architecture-title"],
+		] as const) {
+			await page.goto(path);
+			const title = page.locator(selector);
+			await expect(title).toBeVisible();
+			titleSizes.push(await title.evaluate(element => Number.parseFloat(getComputedStyle(element).fontSize)));
+		}
+		for (const size of titleSizes.slice(1)) {
+			expect(Math.abs(size - titleSizes[0]), `page titles should share a type scale at ${viewport.width}px`).toBeLessThanOrEqual(0.5);
+		}
+
+		await page.goto("/#current-stage");
+		const progressLayout = await page.locator("#current-stage .development-progress").evaluate(progress => {
+			const metrics = progress.querySelector<HTMLElement>(".metrics")!;
+			const readout = progress.querySelector<HTMLElement>(".progress-readout")!;
+			const percent = progress.querySelector<HTMLElement>("#progress-percent")!;
+			return {
+				columns: getComputedStyle(metrics).gridTemplateColumns.split(" ").length,
+				cardsGap: metrics.getBoundingClientRect().top - percent.getBoundingClientRect().bottom,
+				readoutBottom: Number.parseFloat(getComputedStyle(readout).paddingBottom),
+			};
+		});
+		expect(progressLayout.columns, `Development Progress should adapt at ${viewport.width}px`).toBe(viewport.width > 1000 ? 6 : 2);
+		expect(progressLayout.cardsGap, `progress state cards should stay visually grouped at ${viewport.width}px`).toBeGreaterThanOrEqual(8);
+		expect(progressLayout.cardsGap, `progress state cards should stay visually grouped at ${viewport.width}px`).toBeLessThanOrEqual(32);
+
+		await page.goto("/#tasks");
+		const taskRhythm = await page.evaluate(() => {
+			const status = document.querySelector<HTMLElement>("#filter-note")!;
+			const list = document.querySelector<HTMLElement>(".tasks-section .task-list-scroll")!;
+			const results = document.querySelector<HTMLElement>("#task-results")!;
+			return {
+				statusToList: list.getBoundingClientRect().top - status.getBoundingClientRect().bottom,
+				statusInsideResults: status.parentElement === results,
+				resultsRadius: getComputedStyle(results).borderTopLeftRadius,
+				listOverflow: getComputedStyle(list).overflowY,
+				sectionNav: getComputedStyle(document.querySelector(".page-section-nav")!).display,
+			};
+		});
+		expect(taskRhythm.statusInsideResults, "the task count should be grouped inside the result frame").toBe(true);
+		expect(taskRhythm.resultsRadius).toBe("12px");
+		expect(taskRhythm.statusToList, "task count should sit directly above its list").toBe(0);
+		expect(taskRhythm.listOverflow).toBe("auto");
+		expect(taskRhythm.sectionNav).toBe("none");
+		await page.locator(".tasks-section [data-task-view=\"map\"]").click();
+		await expect(page.locator("#task-results")).toBeHidden();
+		await expect(page.locator("#task-map-view")).toBeVisible();
+		await page.locator(".tasks-section [data-task-view=\"table\"]").click();
+		await expect(page.locator("#task-results")).toBeVisible();
+
+		await page.goto("/roadmap");
+		await expect(page.locator(".roadmap-eyebrow")).toBeVisible();
+		const roadmapHero = await page.locator(".roadmap-hero").evaluate(hero => ({
+			topPadding: Number.parseFloat(getComputedStyle(hero).paddingTop),
+			fontSize: Number.parseFloat(getComputedStyle(hero.querySelector("h1")!).fontSize),
+		}));
+		expect(roadmapHero.topPadding).toBeGreaterThan(0);
+		expect(Math.abs(roadmapHero.fontSize - titleSizes[0])).toBeLessThanOrEqual(0.5);
+		await page.goto("/");
+		const helpButton = page.locator("#guidance-open");
+		await expect(helpButton).toBeVisible();
+		await expect(helpButton).toHaveAccessibleName(/help|ajuda/i);
+		const helpIconStyle = await helpButton.locator("svg").evaluate(svg => ({
+			viewBox: svg.getAttribute("viewBox"),
+			fill: getComputedStyle(svg).fill,
+			stroke: getComputedStyle(svg).stroke,
+			shapeCount: svg.children.length,
+			width: svg.getBoundingClientRect().width,
+			height: svg.getBoundingClientRect().height,
+		}));
+		expect(helpIconStyle.viewBox).toBe("0 0 24 24");
+		expect(helpIconStyle.fill).toBe("none");
+		expect(helpIconStyle.stroke).not.toBe("none");
+		expect(helpIconStyle.shapeCount).toBe(3);
+		expect(helpIconStyle.width).toBe(helpIconStyle.height);
+
+		await page.goto("/architecture");
+		const firstModelGroup = page.locator(".tree-responsibility-group").first();
+		const modelChevron = firstModelGroup.locator(".tree-group-label");
+		await expect(modelChevron).toBeVisible();
+		const openChevron = await modelChevron.evaluate(label => ({
+			markerCount: label.childElementCount,
+			expanded: label.getAttribute("aria-expanded"),
+			transform: getComputedStyle(label, "::before").transform,
+		}));
+		expect(openChevron.markerCount, "a model group uses one CSS chevron and no nested marker element").toBe(0);
+		expect(openChevron.expanded).toBe("true");
+		await modelChevron.click();
+		await expect(modelChevron).toHaveAttribute("aria-expanded", "false");
+		await page.waitForTimeout(180);
+		const closedChevron = await modelChevron.evaluate(label => getComputedStyle(label, "::before").transform);
+		expect(closedChevron).not.toBe(openChevron.transform);
+		await modelChevron.click();
+		await expect(modelChevron).toHaveAttribute("aria-expanded", "true");
+		await page.waitForTimeout(180);
+		await page.locator("#architecture-view-flows").click();
+		const relationCardGap = await page.locator(".operational-relations-list").evaluate(list => {
+			const cards = [...list.querySelectorAll<HTMLElement>(".operational-relation")];
+			return cards[1].getBoundingClientRect().top - cards[0].getBoundingClientRect().bottom;
+		});
+		expect(relationCardGap, "documented relation cards should have a visible gutter").toBe(12);
+		const inspectAction = page.locator(".operational-relation-inspect").first();
+		await expect(inspectAction).toBeVisible();
+		const inspectStyle = await inspectAction.evaluate(button => ({
+			fontSize: Number.parseFloat(getComputedStyle(button).fontSize),
+			borderWidth: Number.parseFloat(getComputedStyle(button).borderTopWidth),
+			arrow: getComputedStyle(button, "::after").content,
+		}));
+		expect(inspectStyle.fontSize).toBe(13);
+		expect(inspectStyle.borderWidth).toBe(0);
+		expect(inspectStyle.arrow).toContain("→");
+
+		const headerControls = await page.evaluate(() => {
+			const language = document.querySelector<HTMLSelectElement>("#language-select")!;
+			const account = document.querySelector<HTMLElement>(".account-menu>summary")!;
+			return {
+				languageWidth: language.getBoundingClientRect().width,
+				languageLabels: [...language.options].map(option => option.textContent?.trim()),
+				accountWidth: account.getBoundingClientRect().width,
+			};
+		});
+		expect(headerControls.languageWidth, `language control should stay compact at ${viewport.width}px`).toBeLessThanOrEqual(90);
+		expect(headerControls.languageLabels).toEqual(["EN", "PT-BR"]);
+		expect(headerControls.accountWidth, `account control should size to its label at ${viewport.width}px`).toBeLessThanOrEqual(viewport.width < 680 ? 168 : 220);
+		await page.locator("#language-select").selectOption("en");
+		const englishLanguageWidth = await page.locator("#language-select").evaluate(select => select.getBoundingClientRect().width);
+		await page.locator("#language-select").selectOption("pt-BR");
+		const portugueseLanguageWidth = await page.locator("#language-select").evaluate(select => select.getBoundingClientRect().width);
+		expect(englishLanguageWidth, `EN should use less width than PT-BR at ${viewport.width}px`).toBeLessThan(portugueseLanguageWidth);
+		await page.locator(".account-menu>summary").click();
+		const loginWidth = await page.locator("#login-link").evaluate(button => button.getBoundingClientRect().width);
+		expect(loginWidth, `GitHub sign-in control should not stretch at ${viewport.width}px`).toBeLessThan(210);
+	}
+
+	await page.setViewportSize({ width: 1280, height: 900 });
+	await page.route("**/api/ranking?*", route => route.fulfill({
+		status: 200,
+		contentType: "application/json",
+		body: JSON.stringify({
+			items: [
+				{ login: "alex-builder", name: "Alex Builder", avatarUrl: null, metric: 1, recognitions: [{ code: "builder" }] },
+				{ login: "avery-reviewer", name: "Avery Reviewer", avatarUrl: null, metric: 7, recognitions: [{ code: "reviewer" }] },
+				{ login: "casey-guardian", name: "Casey Guardian", avatarUrl: null, metric: 6, recognitions: [{ code: "guardian" }] },
+			],
+			nextCursor: null,
+		}),
+	}));
+	await page.goto("/#contributors");
+	await page.locator("#language-select").selectOption("en");
+	await expect(page.locator("#contributors .rank-row.rank-top-3")).toBeVisible();
+	const communityColumns = await page.locator("#contributors .community-grid").evaluate(grid => {
+		const [ranking, reservations] = [...grid.children].map(child => child.getBoundingClientRect());
+		return { ranking: ranking.width, reservations: reservations.width };
+	});
+	expect(communityColumns.ranking, "the contributor ranking should get substantially more horizontal space").toBeGreaterThan(communityColumns.reservations * 2);
+	const topThree = await page.locator("#contributors .rank-row.rank-top-1, #contributors .rank-row.rank-top-2, #contributors .rank-row.rank-top-3").evaluateAll(rows => rows.map(row => {
+		const number = row.querySelector<HTMLElement>(".rank-number")!.getBoundingClientRect();
+		const avatar = row.querySelector<HTMLElement>(".avatar")!.getBoundingClientRect();
+		return {
+			rankWidth: number.width,
+			rankHeight: number.height,
+			rankCenterY: number.top + number.height / 2,
+			avatarWidth: avatar.width,
+			avatarHeight: avatar.height,
+			avatarCenterY: avatar.top + avatar.height / 2,
+			color: getComputedStyle(row).borderLeftColor,
+			metricLabel: row.querySelector<HTMLElement>(".rank-metric-label")?.textContent?.trim(),
+			personDirection: getComputedStyle(row.querySelector<HTMLElement>(".person-info")!).flexDirection,
+			personInfo: row.querySelector<HTMLElement>(".person-info")?.getBoundingClientRect().toJSON(),
+			name: row.querySelector<HTMLElement>(".person-name")?.getBoundingClientRect().toJSON(),
+			handle: row.querySelector<HTMLElement>(".person-handle")?.getBoundingClientRect().toJSON(),
+			award: row.querySelector<HTMLElement>(".rank-award")?.getBoundingClientRect().toJSON(),
+		};
+	}));
+	expect(topThree).toHaveLength(3);
+	for (const item of topThree) {
+		expect(Math.abs(item.rankWidth - item.rankHeight), "ranking positions should remain circular").toBeLessThanOrEqual(0.5);
+		expect(Math.abs(item.avatarWidth - item.avatarHeight), "contributor initials should remain circular").toBeLessThanOrEqual(0.5);
+		expect(Math.abs(item.rankCenterY - item.avatarCenterY), "ranking numbers should align vertically with avatars").toBeLessThanOrEqual(0.5);
+	}
+	expect(new Set(topThree.map(item => item.color)).size, "top three positions should keep distinct medal colors").toBe(3);
+	for (const item of topThree) {
+		expect(item.personDirection).toBe("row");
+		expect(item.metricLabel, "ranking totals should explain what the number counts").toMatch(/integrated contribution|contribuiç(?:ão|ões) integrada/i);
+		for (const part of [item.name, item.handle]) {
+			expect(part, "name and handle should both be shown").toBeDefined();
+			expect(Math.abs((part?.y ?? 0) - (item.personInfo?.y ?? 0)), "identity and role should share one row").toBeLessThanOrEqual(5);
+		}
+		if (item.award) expect(Math.abs(item.award.y - (item.personInfo?.y ?? 0)), "recognition should sit beside the identity").toBeLessThanOrEqual(5);
+	}
+	await page.locator("#ranking-measure").selectOption("reviews");
+	await expect(page.locator(".rank-metric-label").first()).toHaveText("valid review");
+	await page.locator("#language-select").selectOption("pt-BR");
+	await expect(page.locator(".rank-metric-label").first()).toHaveText("revisão válida");
 });

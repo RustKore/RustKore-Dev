@@ -716,6 +716,8 @@ input::placeholder, textarea::placeholder { color: #7c828a; opacity: 1; }
 .admin-task-form .task-title-field,.admin-task-form .wide-field { grid-column:1/-1; }
 .admin-task-form .task-module-field { grid-column:span 2; }
 .admin-task-form .task-priority-field,.admin-task-form .task-complexity-field { grid-column:span 1; }
+.admin-task-form > label { align-content:start; }
+.admin-task-form > label > input:not([type="checkbox"]):not([type="radio"]),.admin-task-form > label > select:not([multiple]) { box-sizing:border-box; height:50px; }
 .admin-task-form .task-create-button { justify-self:start; margin-top:4px; }
 .admin-task-form .wide-field { min-width:0; }
 .dependency-picker { display:grid; min-width:0; gap:12px; }

@@ -123,7 +123,7 @@ import { bindClickWithoutEvent, bindFormSubmission } from "./architecture-form-a
     for(const item of data.elements){const key=item.parentId??"__root__";if(!childrenByParent.has(key))childrenByParent.set(key,[]);childrenByParent.get(key).push(item);}
     const appendChildren=(items,parent)=>{
       for(const group of groupArchitectureElements(items,items[0]?.level||state.level)){
-        const section=el("details",{class:"tree-responsibility-group",open:true}),label=el("summary",{class:"tree-group-label"},presentationGroupLabel(group)),contents=el("div",{class:"tree-group-contents"});section.append(label,contents);
+        const section=el("div",{class:"tree-responsibility-group"}),label=el("button",{class:"tree-group-label",type:"button","aria-expanded":"true"},presentationGroupLabel(group)),contents=el("div",{class:"tree-group-contents",role:"group","aria-label":presentationGroupLabel(group)});label.addEventListener("click",()=>{const expanded=label.getAttribute("aria-expanded")==="true";label.setAttribute("aria-expanded",String(!expanded));contents.hidden=expanded;});section.append(label,contents);
         for(const item of group.elements)appendItem(item,contents);
         parent.append(section);
       }

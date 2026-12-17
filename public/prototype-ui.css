@@ -1,5 +1,5 @@
 /* Shared visual system aligned to the approved RustKore UI/UX prototype. */
-:root { --content:1320px; --radius:12px; --surface:#151719; --elevated:#1b1e21; --line:#2b2e32; --line-strong:#3a3e43; --accent:#c67446; --accent-soft:#e39b73; --section-divider-space:clamp(36px,3.2vw,44px); }
+:root { --content:1320px; --radius:12px; --surface:#151719; --elevated:#1b1e21; --line:#2b2e32; --line-strong:#3a3e43; --accent:#c67446; --accent-soft:#e39b73; --section-divider-space:clamp(40px,3.2vw,44px); }
 .site-header { min-height:66px; gap:22px; border-bottom-color:var(--line); }
 .brand { gap:10px; font-size:18px; font-weight:700; letter-spacing:-.035em; }
 .brand-mark { width:36px; height:36px; }
@@ -26,8 +26,11 @@
 .overview-aside { width:100%; min-width:0; max-width:410px; justify-self:end; padding:0; }
 .route-map { width:100%; max-width:410px; }
 .overview-links { grid-template-columns:1fr 1fr; gap:9px; }
-.task-list-toolbar { justify-content:space-between; }
+.task-list-toolbar { align-items:end; justify-content:flex-end; gap:18px; }
 .task-list-toolbar .search-field { width:min(100%,360px); margin-left:auto; }
+.task-view-field { display:grid; flex:none; gap:5px; }
+.task-view-field .view-switch { box-sizing:border-box; justify-self:start; min-height:42px; height:42px; padding:2px; }
+.task-view-field .view-switch button { min-height:36px; }
 .progress-panel { margin-top:24px; padding:16px 0; border:0; border-bottom:1px solid var(--line); border-radius:0; background:transparent; }
 .progress-title .section-kicker { color:var(--accent-soft); }
 .metrics { grid-template-columns:repeat(7,minmax(0,1fr)); margin-top:12px; border-radius:12px; overflow:hidden; }
@@ -128,6 +131,7 @@
  .questions-list { position:static; max-height:52vh; }
  .question-detail { position:fixed; inset:calc(var(--site-header-anchor-offset,60px) + 8px) 8px 8px; z-index:30; max-height:none; box-shadow:0 12px 40px #0009; }
 }
+
 @media(max-width:760px) {
  .community-section .community-grid>.community-panel:nth-child(2)>.panel-heading { flex-direction:row; align-items:center; text-align:left; }
  .community-section .community-grid>.community-panel:nth-child(2)>.panel-heading h3 { flex:1 1 auto; text-align:left; }
@@ -207,6 +211,7 @@ body[data-page-view]:not([data-page-view="home"]) .page-section-nav { display:no
 .architecture-page .operational-relation { padding:16px; border:1px solid var(--line); border-radius:var(--radius-card); background:var(--surface); }
 .architecture-page .operational-component-link,.architecture-page .operational-relation-inspect { border-radius:var(--radius-control); }
 .architecture-page .operational-relations { margin-top:16px; }
+body.architecture-page:not([data-architecture-view="flows"]) .operational-relations { border-radius:var(--radius-card) var(--radius-card) 0 0; }
 
 .tasks-section .filters,.tasks-section .task-list-scroll,.roadmap-panel,.community-section .community-panel,.community-section .community-stat,.architecture-page .architecture-workspace,.architecture-page .operational-relations,.architecture-page .decisions-panel,.architecture-page .decision-layout,.architecture-page .question-summary,.architecture-page .questions-list,.architecture-page .question-detail,.architecture-page .alternative-card,.architecture-page .alternatives-editor,.architecture-page .alternative-editor-row,.architecture-page .decision-next { border-radius:var(--radius-card); }
 .architecture-page .operational-component-link,.architecture-page .operational-relation-inspect,.architecture-page .decision-related button { border-radius:var(--radius-control); }
@@ -267,7 +272,7 @@ body[data-page-view]:not([data-page-view="home"]) .page-section-nav { display:no
 .scope-note { margin:12px 0 0; color:var(--dim); font-size:12px; }
 .community-section .section-heading h2,.get-started-section .section-heading h2,.account-section .section-heading h2,.admin-section .section-heading h2 { font-size:clamp(34px,4vw,48px); }
 .community-section .section-aside { max-width:560px; font-size:15px; }
-.community-grid { grid-template-columns:minmax(0,1.3fr) minmax(300px,.9fr); gap:14px; }
+.community-grid { grid-template-columns:minmax(0,2.55fr) minmax(300px,.85fr); gap:16px; }
 .community-section .community-panel,.activity-grid .community-panel { padding:0; border:1px solid var(--line); border-radius:12px; background:var(--surface); overflow:hidden; }
 .community-heading-aside { display:flex; align-items:center; justify-content:flex-end; gap:16px; }
 .community-heading-aside .section-aside { max-width:480px; }
@@ -276,19 +281,24 @@ body[data-page-view]:not([data-page-view="home"]) .page-section-nav { display:no
 .community-stat span { color:var(--dim); font-size:12px; }
 .community-stat strong { color:var(--text); font:600 26px/1 var(--font-mono,monospace); }
 .community-section .rank-row { display:grid; grid-template-columns:36px minmax(0,1fr) auto auto; align-items:center; gap:12px; }
-.community-section .rank-row { grid-template-columns:30px 42px minmax(0,1fr) auto; grid-template-rows:auto auto; gap:4px 10px; padding:13px 16px; }
-.community-section .rank-row .rank-number { display:grid; grid-column:1; grid-row:1 / 3; width:30px; height:30px; min-height:30px; aspect-ratio:1; place-items:center; align-self:center; justify-self:center; box-sizing:border-box; padding:0; color:var(--dim); font:600 13px/1 ui-monospace,monospace; font-variant-numeric:tabular-nums; }
-.community-section .rank-row .profile-link { grid-column:2; grid-row:1 / 3; }
+.community-section .rank-row { grid-template-columns:30px 42px minmax(0,1fr) auto; grid-template-rows:auto; gap:4px 10px; padding:13px 16px; }
+.community-section .rank-row .rank-number { display:grid; grid-column:1; grid-row:1; width:30px; height:30px; min-height:30px; aspect-ratio:1; place-items:center; align-self:center; justify-self:center; box-sizing:border-box; padding:0; color:var(--dim); font:600 13px/1 ui-monospace,monospace; font-variant-numeric:tabular-nums; }
+.community-section .rank-row .profile-link { grid-column:2; grid-row:1; }
 .community-section .rank-row .avatar { flex:none; aspect-ratio:1; box-sizing:border-box; }
-.community-section .rank-row .person-info { grid-column:3; grid-row:1; min-width:0; }
+.community-section .rank-row .person-info { display:flex; grid-column:3; grid-row:1; min-width:0; flex-wrap:wrap; align-items:baseline; gap:2px 8px; }
 .community-section .rank-row .rank-count { grid-column:4; grid-row:1; justify-self:end; }
-.community-section .rank-row .rank-label { grid-column:3 / 5; grid-row:2; margin:0; }
-#contributors .rank-list .rank-row { display:grid !important; grid-template-columns:30px 42px minmax(0,1fr) auto !important; grid-template-rows:auto auto; align-items:center; gap:4px 10px; }
-#contributors .rank-list .rank-row .rank-number { display:grid !important; grid-column:1; grid-row:1 / 3; width:30px; height:30px; min-height:30px; aspect-ratio:1; place-items:center; align-self:center; justify-self:center; padding:0; line-height:1; }
-#contributors .rank-list .rank-row .profile-link { grid-column:2; grid-row:1 / 3; }
-#contributors .rank-list .rank-row .person-info { grid-column:3; grid-row:1; min-width:0; }
-#contributors .rank-list .rank-row .rank-count { grid-column:4; grid-row:1; justify-self:end; }
-#contributors .rank-list .rank-row .rank-label { grid-column:3 / 5; grid-row:2; margin:0; }
+.community-section .rank-row .rank-label { display:none; }
+#contributors .rank-list .rank-row { display:grid !important; grid-template-columns:30px 42px minmax(0,1fr) auto !important; grid-template-rows:auto; align-items:center; gap:4px 10px; }
+#contributors .rank-list .rank-row .rank-number { display:grid !important; grid-column:1; grid-row:1; width:30px; height:30px; min-height:30px; aspect-ratio:1; place-items:center; align-self:center; justify-self:center; padding:0; line-height:1; }
+#contributors .rank-list .rank-row .profile-link { grid-column:2; grid-row:1; }
+#contributors .rank-list .rank-row .person-info { display:flex; grid-column:3; grid-row:1; min-width:0; flex-wrap:nowrap; align-items:center; gap:4px 12px; }
+#contributors .rank-list .rank-row .person-name { min-width:0; max-width: min(34vw, 320px); font-size:14px; }
+#contributors .rank-list .rank-row .person-handle { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+#contributors .rank-list .rank-row .rank-awards { flex:none; margin:0; }
+#contributors .rank-list .rank-row .rank-metric { grid-column:4; grid-row:1; display:flex; align-items:baseline; justify-self:end; gap:7px; white-space:nowrap; }
+#contributors .rank-list .rank-row .rank-count { color:var(--integrated); font-variant-numeric:tabular-nums; }
+#contributors .rank-list .rank-row .rank-metric-label { color:var(--dim); font-size:12px; }
+#contributors .rank-list .rank-row .rank-label { display:none; }
 .community-section .community-panel .panel-heading { padding:19px 20px; border-bottom:1px solid var(--line); }
 .community-section .community-panel .panel-heading h3 { font-size:18px; }
 .community-section .ranking-filters { flex-wrap:wrap; gap:8px; }
@@ -303,9 +313,16 @@ body[data-page-view]:not([data-page-view="home"]) .page-section-nav { display:no
   .community-stat strong { font-size:22px; }
   .community-section .rank-row { grid-template-columns:28px 42px minmax(0,1fr) auto; gap:4px 8px; padding-inline:12px; }
   .community-section .rank-row .rank-number { width:28px; height:28px; min-height:28px; }
-  .community-section .rank-row .rank-label { grid-column:3 / 5; grid-row:2; margin:0; }
-  #contributors .rank-list .rank-row { grid-template-columns:28px 42px minmax(0,1fr) auto !important; gap:4px 8px; padding-inline:12px; }
-  #contributors .rank-list .rank-row .rank-number { width:28px; height:28px; min-height:28px; }
+  .community-section .rank-row .rank-label { display:none; }
+  #contributors .rank-list .rank-row { grid-template-columns:26px 36px minmax(0,1fr) 78px !important; gap:4px 6px; padding:8px 12px; }
+  #contributors .rank-list .rank-row .rank-number { width:26px; height:26px; min-height:26px; }
+  #contributors .rank-list .rank-row .rank-metric { width:78px; align-items:flex-end; flex-direction:column; gap:0; }
+  #contributors .rank-list .rank-row .rank-metric-label { max-width:78px; white-space:normal; text-align:right; line-height:1.15; }
+  #contributors .rank-list .rank-row .person-info { flex-wrap:wrap; column-gap:6px; row-gap:2px; }
+  #contributors .rank-list .rank-row .person-name { max-width:100%; }
+  #contributors .rank-list .rank-row .rank-awards { flex-basis:100%; }
+  #contributors .rank-list .rank-row .person-handle { font-size:11px; }
+  #contributors .rank-list .rank-row .rank-awards { flex-basis:100%; margin-top:0; }
 }
 .community-section .panel-note { margin:0; padding:12px 20px; border-bottom:1px solid var(--line); color:var(--dim); font-size:12px; }
 .activity-grid { grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px; margin-top:16px; }
@@ -411,4 +428,97 @@ body[data-page="overview"] main.page-shell>section#current-stage { padding-botto
  .roadmap-section-nav>span { display:none; }
  .roadmap-section-nav a { padding-inline:10px; font-size:13px; }
 #contributors .rank-list .rank-row { gap:4px 8px; padding:8px 10px; }
+}
+
+/* One responsive title scale for every page-level hero. */
+:root { --page-title-size:clamp(36px,4vw,48px); --page-title-size-small:clamp(32px,8vw,38px); }
+.overview h1,
+.roadmap-page .roadmap-hero h1,
+.architecture-page .architecture-heading h1,
+.legal-shell h1,
+body[data-page-view]:not([data-page-view="home"]) main.page-shell>section[id]:not([hidden])>.section-heading h2 {
+  font-size:var(--page-title-size);
+  line-height:1.08;
+  letter-spacing:-.05em;
+}
+
+/* Keep Roadmap's introduction in the same hierarchy as the other page heroes. */
+.roadmap-page .roadmap-hero { padding-top:12px; }
+.roadmap-page .roadmap-eyebrow { display:block; margin:0 0 12px; }
+.roadmap-page .roadmap-hero h1 { max-width:900px; margin:0 0 14px; }
+.roadmap-page .roadmap-hero-description { max-width:780px; font-size:16px; line-height:1.55; }
+
+/* A compact text action fits the operational relationship list better than a boxed button. */
+.architecture-page .operational-relation-inspect {
+  min-height:32px;
+  gap:7px;
+  padding:0 2px;
+  border:0;
+  border-radius:4px;
+  background:transparent;
+  color:var(--accent-soft);
+  font-size:13px;
+  font-weight:600;
+}
+.architecture-page .operational-relation-inspect::after { content:"→"; transition:transform var(--motion-fast); }
+.architecture-page .operational-relation-inspect:hover { border:0; background:transparent; color:var(--text); }
+.architecture-page .operational-relation-inspect:hover::after { transform:translateX(3px); }
+.architecture-page .operational-relation-inspect:focus-visible { outline:2px solid var(--accent-soft); outline-offset:3px; }
+body.architecture-page[data-architecture-view="flows"] .operational-relation-inspect { border:0; }
+body.architecture-page[data-architecture-view="flows"] .operational-relation-inspect:hover { border:0; }
+
+/* Let header controls size to their labels instead of reserving empty space. */
+.language-control select { width:82px; min-width:82px; max-width:82px; padding-inline:7px; }
+.language-control select[data-locale="en"] { width:64px; min-width:64px; max-width:64px; }
+.language-control select[data-locale="pt-BR"] { width:82px; min-width:82px; max-width:82px; }
+.account-menu>summary { width:max-content; min-width:0; max-width:220px; justify-content:flex-start; }
+.account-menu>summary>#account-label { flex:0 1 auto; }
+.account-menu-content { width:max-content; min-width:0; max-width:min(300px,calc(100vw - 24px)); }
+.account-menu-content .button { width:auto; justify-content:flex-start; white-space:nowrap; }
+
+@media(max-width:680px) {
+  .overview h1,
+  .roadmap-page .roadmap-hero h1,
+  .architecture-page .architecture-heading h1,
+  .legal-shell h1,
+  body[data-page-view]:not([data-page-view="home"]) main.page-shell>section[id]:not([hidden])>.section-heading h2 { font-size:var(--page-title-size-small); }
+  .language-control select { width:86px; min-width:86px; max-width:86px; }
+  .language-control select[data-locale="en"] { width:64px; min-width:64px; max-width:64px; }
+  .language-control select[data-locale="pt-BR"] { width:86px; min-width:86px; max-width:86px; }
+  .account-menu>summary { width:max-content; min-width:0; max-width:168px; }
+  .account-menu>summary>.account-menu-compact { flex:0 1 auto; }
+}
+
+/* The task count belongs to the bounded result list, not the gap between filters and rows. */
+.task-results { margin-top:16px; overflow:hidden; border:1px solid var(--line); border-radius:var(--radius-card); background:var(--surface); }
+.task-results>#filter-note { margin:0; padding:10px 14px; border-bottom:1px solid var(--line); color:var(--muted); font-size:13px; line-height:1.45; }
+.task-results .task-list-scroll { max-height:min(68vh,760px); min-height:280px; overflow:auto; border:0; border-radius:0; background:transparent; }
+.task-results .task-list-scroll .task-table-wrap { margin:0; border:0; border-radius:0; }
+.task-results .task-list-scroll .task-table th { border-top:0; }
+.task-results[hidden] { display:none; }
+@media(max-width:760px) { .task-results { margin-top:12px; } .task-results .task-list-scroll { max-height:58vh; min-height:240px; } }
+
+@media(max-width:680px) {
+ .task-list-toolbar { align-items:stretch; }
+ .task-list-toolbar .search-field { width:100%; margin-left:0; }
+ .task-view-field { width:100%; }
+}
+
+@media(max-width:420px) {
+ .site-header { gap:8px 10px; }
+ .architecture-page .site-header { gap:8px 10px; padding-inline:12px; }
+}
+
+/* Align the first content label after each page's navigation chrome. */
+:root { --page-content-top-gap:44px; }
+body[data-page-view]:not([data-page-view="home"]) main.page-shell>section[id]:not([hidden])>.section-heading { align-items:flex-start; }
+body.architecture-page .architecture-shell { padding-top:var(--page-content-top-gap); }
+body.roadmap-page .roadmap-shell { padding-top:12px; }
+body.roadmap-page .roadmap-hero { align-items:flex-start; row-gap:20px; padding-top:32px; padding-bottom:0; }
+body.roadmap-page .roadmap-scenario-switch { grid-column:1 / -1; margin:0; }
+body.roadmap-page .roadmap-scenario-switch[hidden] { display:none; }
+body .legal-main { padding-top:var(--page-content-top-gap); }
+@media(max-width:767px) {
+ body.roadmap-page .roadmap-shell { padding-top:24px; }
+ body.roadmap-page .roadmap-hero { padding-top:20px; }
 }
