@@ -314,6 +314,7 @@ body.roadmap-page .roadmap-hero{align-items:flex-start;row-gap:20px;padding-top:
 body.roadmap-page .roadmap-scenario-switch{grid-column:1/-1;margin:0}
 body.roadmap-page .roadmap-scenario-switch[hidden]{display:none}
 @media(max-width:767px){body.roadmap-page .roadmap-shell{padding-top:24px}body.roadmap-page .roadmap-hero{padding-top:20px}body.roadmap-page .roadmap-counts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}body.roadmap-page .roadmap-counts>div{display:grid;min-width:0;padding:0;border:0}body.roadmap-page .roadmap-counts dd{min-width:2em;font-size:24px}body.roadmap-page .roadmap-counts dt{overflow-wrap:anywhere}}
+@media(max-width:420px){body.roadmap-page .roadmap-hero{min-height:24rem}}
 .status-content{position:relative;z-index:0;display:flex;flex:none;min-height:240px;align-items:center;justify-content:flex-start;gap:30px;margin-top:28px;}
 .implementation-donut{flex:0 0 200px;}
 .implementation-legend{flex:1 1 0;}
