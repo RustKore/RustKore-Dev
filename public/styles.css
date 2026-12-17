@@ -474,6 +474,7 @@ body.architecture-page .architecture-heading-actions{min-height:84px}
 @media(min-width:1101px){body.architecture-page .architecture-heading-actions{min-width:425px}}
 body.architecture-page .architecture-presentation-switch{min-width:166px}
 @media(min-width:1101px){body.architecture-page .architecture-controls>.level-switch{width:354px;min-width:354px;flex:0 0 354px}}
+@media(min-width:1200px){body .site-header nav{width:470px;flex:0 0 470px}body .account-actions{width:486px;flex:0 0 486px}body.architecture-page .architecture-heading-actions{width:440px;min-width:440px}body.architecture-page .architecture-controls{min-height:64px}body.architecture-page .architecture-controls>.architecture-presentation-switch{width:166px;flex:0 0 166px}body.architecture-page .diagram-actions>.button{width:174px;flex:0 0 174px}body.architecture-page .diagram-actions>.relationship-switch{width:356px;min-width:356px;flex:0 0 356px}body.architecture-page .diagram-legend .legend-note{width:480px;flex:0 0 480px}}
 body .roadmap-counts dd { height:36px; min-height:36px; font:600 16px/1.137 ui-monospace,monospace; }
 body .roadmap-counts [data-loading-slot="count"] { height:36px; }
 body .roadmap-counts>div { min-height:40.2px; }
