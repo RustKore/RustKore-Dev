@@ -39,6 +39,8 @@ test("Discord delivery, AI, Gateway and M4 remain disabled pending deliberate ac
 		approved: "Approved",
 		integrated: "Integrated",
 	});
+	assert.deepEqual(JSON.parse(configuredString("DISCORD_ISSUES_TAGS")), { open:"Open", resolved:"Resolved", closed:"Closed" });
+	assert.deepEqual(JSON.parse(configuredString("DISCORD_PULL_REQUESTS_TAGS")), { draft:"Draft", open:"Open", changes_requested:"Changes Requested", approved:"Approved", merged:"Merged", closed:"Closed" });
 	assert.deepEqual(discordChannels.channels["pull-requests"], { idEnv: "DISCORD_PULL_REQUESTS_FORUM_CHANNEL_ID", type: 15 });
 	assert.equal(discordChannels.channels.tasks, undefined);
 	assert.equal(discordChannels.channels.general.type, 0); // M1 retains its existing text destination.

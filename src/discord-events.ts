@@ -16,6 +16,8 @@ type EventEnv = {
 	DISCORD_RELEASES_CHANNEL_ID?: string;
 	DISCORD_PULL_REQUESTS_FORUM_CHANNEL_ID?: string;
 	DISCORD_TASKS_TAGS?: string;
+	DISCORD_ISSUES_TAGS?: string;
+	DISCORD_PULL_REQUESTS_TAGS?: string;
 	GITHUB_API_TOKEN?: string;
 	github_api?: { fetch(request: Request): Promise<Response> };
 	discord_api?: { fetch(request: Request): Promise<Response> };
@@ -352,8 +354,11 @@ function clientFor(env: EventEnv, deadline: number, forumId: string, beforeReque
 	return { client: new DiscordClient({ token: env.DISCORD_BOT_TOKEN, fetcher, timeoutMs: MAX_REST_CALL_MS, maxRetries: 0 }), writeMayHaveBeenSent: () => writeMayHaveBeenSent, requestCount: () => calls };
 }
 
-async function preflight(client: DiscordClient, env: EventEnv, forumId: string, useTaskTags = true, verifyCommunityAcl = true): Promise<{ botId: string; forum: ForumChannel; statusTags: Record<string, string> }> {
-	const key = JSON.stringify([env.DISCORD_APPLICATION_ID, forumId, useTaskTags ? env.DISCORD_TASKS_TAGS ?? "" : "", verifyCommunityAcl]);
+type TagMapKey = "tasks" | "issues" | "pull_requests" | null;
+function configuredTagMap(env:EventEnv,key:TagMapKey){return key==="tasks"?env.DISCORD_TASKS_TAGS:key==="issues"?env.DISCORD_ISSUES_TAGS:key==="pull_requests"?env.DISCORD_PULL_REQUESTS_TAGS:undefined;}
+async function preflight(client: DiscordClient, env: EventEnv, forumId: string, tagMapKey:TagMapKey = "tasks", verifyCommunityAcl = true): Promise<{ botId: string; forum: ForumChannel; statusTags: Record<string, string> }> {
+	const tagMap = configuredTagMap(env,tagMapKey);
+	const key = JSON.stringify([env.DISCORD_APPLICATION_ID, forumId, tagMapKey, tagMap ?? "", verifyCommunityAcl]);
 	if (cachedPreflight?.key === key && cachedPreflight.api === env.discord_api && cachedPreflight.expiresAt > Date.now()) return cachedPreflight.result;
 	const result = (async () => {
 		const bot = await client.get<{ id?: string; bot?: boolean }>("/users/@me");
@@ -363,17 +368,19 @@ async function preflight(client: DiscordClient, env: EventEnv, forumId: string, 
 		const forum = await client.get<ForumChannel>(`/channels/${forumId}`);
 		if (forum.id !== forumId || forum.guild_id !== GUILD_ID || forum.type !== 15 || !Number.isInteger(forum.flags) || !Array.isArray(forum.available_tags) || !Array.isArray(forum.permission_overwrites)) throw new Error("destination_mismatch");
 		let statusTags: Record<string, string> = {};
-		if (useTaskTags && env.DISCORD_TASKS_TAGS !== undefined) {
+		if (tagMapKey && tagMap !== undefined) {
 			let labels: Record<string,string>;
-			try { labels = JSON.parse(env.DISCORD_TASKS_TAGS); } catch { throw new Error("configuration"); }
-			const supportedStates = new Set(["available", "blocked", "reserved", "in_review", "approved", "integrated"]);
+			try { labels = JSON.parse(tagMap); } catch { throw new Error("configuration"); }
+			const requiredStates=tagMapKey==="tasks"?["available","blocked","reserved","in_review","approved","integrated"]:tagMapKey==="issues"?["open","resolved","closed"]:["draft","open","changes_requested","approved","merged","closed"];
+			const supportedStates = new Set(requiredStates);
 			if (!labels || typeof labels !== "object" || Array.isArray(labels) || Object.keys(labels).some((state) => !supportedStates.has(state)) || Object.values(labels).some((label) => typeof label !== "string")) throw new Error("configuration");
+			if(requiredStates.some((state)=>typeof labels[state]!=="string"||!labels[state].trim()))throw new Error("configuration");
 			for (const [state, label] of Object.entries(labels)) {
 				const matches = forum.available_tags.filter((tag) => tag.name === label);
-				if (matches.length !== 1 || !validSnowflake(matches[0].id)) throw new Error("configuration");
+				if (matches.length !== 1 || !validSnowflake(matches[0].id) || matches[0].moderated === true) throw new Error("configuration");
 				statusTags[state] = matches[0].id!;
 			}
-			if (labels.approved === labels.integrated || !labels.approved || !labels.integrated) throw new Error("configuration");
+			if (tagMapKey==="tasks"&&(labels.approved===labels.integrated||!labels.approved||!labels.integrated)) throw new Error("configuration");
 		}
 		if ((forum.flags! & REQUIRE_TAG_FLAG) !== 0 && !Object.keys(statusTags).length) throw new Error("configuration");
 		const access = await client.get<{ permissions?: string }>(`/channels/${forumId}/permissions/member/${bot.id}`);
@@ -494,6 +501,15 @@ function issueEmbed(snapshot: PublicGitHubSnapshot, row: ClaimedEvent) {
 		color: snapshot.state === "open" ? EVENT_COLORS.info : snapshot.state === "resolved" || snapshot.state === "merged" ? EVENT_COLORS.success : EVENT_COLORS.neutral,
 		footer: { text: friendlyFooter(row), icon_url:eventCorrelationIcon(row,"snapshot") },
 	};
+}
+function publicGitHubStatusTag(snapshot:PublicGitHubSnapshot,entityType:"issue"|"pull_request"){
+	if(entityType==="issue")return snapshot.state==="open"?"open":snapshot.state==="resolved"?"resolved":"closed";
+	if(snapshot.state==="merged")return "merged";
+	if(snapshot.state==="closed")return "closed";
+	if(snapshot.draft)return "draft";
+	if(snapshot.reviewState==="Changes requested"||snapshot.reviewState?.startsWith("Incomplete · changes requested"))return "changes_requested";
+	if(snapshot.reviewState==="Approved"||snapshot.reviewState==="Approved (reviewer decision)")return "approved";
+	return "open";
 }
 
 function releaseEmbed(snapshot: PublicGitHubSnapshot, row: ClaimedEvent) {
@@ -811,7 +827,7 @@ async function processDecisionEvent(db: Database, env: EventEnv, row: ClaimedEve
 	try {
 		if(!await taskEventIsStillPublic(db,row)){await finishFailure(db,row,"blocked","destination_mismatch");return {processed:true,reason:"decision_not_public"};}
 		const context=clientFor(env,deadline,forumId,()=>taskEventIsStillPublic(db,row),usage?()=>{usage.restCalls++;}:undefined),client=context.client;writeStatus=context.writeMayHaveBeenSent;
-		const {botId,forum}=await preflight(client,env,forumId,false,false),snapshot=await decisionSnapshot(db,row.entityId);
+		const {botId,forum}=await preflight(client,env,forumId,null,false),snapshot=await decisionSnapshot(db,row.entityId);
 		if(!snapshot){await finishFailure(db,row,"blocked","destination_mismatch");return {processed:true,reason:"decision_not_public"};}
 		let link=await db.prepare(`SELECT guild_id AS guildId,channel_id AS channelId,thread_id AS threadId,starter_message_id AS starterMessageId,source_history_id AS sourceActivityId FROM discord_entity_links WHERE entity_type='decision' AND entity_id=? AND destination_key='discussions'`).bind(row.entityId).first<any>();
 		let linkedTopic:{thread:ForumThread;message:ForumMessage}|null=null;
@@ -915,7 +931,7 @@ async function processGitHubEvent(db: Database,env: EventEnv,row: ClaimedEvent,c
 		const context=clientFor(env,deadline,channelId,verify,usage?()=>{if(usage.restCalls>=(usage.restCallBudget??REST_CALL_BUDGET_PER_RUN))throw new Error("budget_exhausted");usage.restCalls++;}:undefined,true);
 		const client=context.client;writeStatus=context.writeMayHaveBeenSent;
 		const forumEntity=row.entityType==="issue"||row.entityType==="pull_request",linkType=row.entityType,dest=row.destinationKey;
-		const {botId}=forumEntity?await (async()=>{const result=await preflight(client,env,channelId,false);return {botId:result.botId};})():await preflightReleaseChannel(client,env,channelId);
+		let botId:string,forum:ForumChannel|undefined,statusTags:Record<string,string>={};if(forumEntity){const checked=await preflight(client,env,channelId,linkType==="issue"?"issues":"pull_requests");botId=checked.botId;forum=checked.forum;statusTags=checked.statusTags;}else{botId=(await preflightReleaseChannel(client,env,channelId)).botId;}
 	if(forumEntity){
 			let link=await db.prepare("SELECT guild_id AS guildId,channel_id AS channelId,thread_id AS threadId,starter_message_id AS starterMessageId,source_github_event_id AS sourceActivityId FROM discord_entity_links WHERE entity_type=? AND entity_id=? AND destination_key=?").bind(linkType,row.entityId,dest).first<any>();
 			let linked:{thread:ForumThread;message:ForumMessage}|null=null;
@@ -930,10 +946,12 @@ async function processGitHubEvent(db: Database,env: EventEnv,row: ClaimedEvent,c
 				const prior=await db.prepare("SELECT 1 AS found FROM discord_event_outbox WHERE entity_type=? AND entity_id=? AND destination_key=? AND aggregate_revision<? AND (status='published' OR snapshot_completed=1 OR reconcile_required=1) LIMIT 1").bind(linkType,row.entityId,dest,row.aggregateRevision).first();
 				if(prior){await finishFailure(db,row,"blocked","destination_mismatch");return {processed:true,reason:"issue_topic_missing_no_recreation"};}
 				const attemptedTopicName=topicNameFor(row,snapshot.title),embed=issueEmbed(snapshot,row),components=entityButton(row,snapshot.url,"View issue");
+				const initialTag=statusTags[publicGitHubStatusTag(snapshot,linkType as "issue"|"pull_request")];
+				if(Object.keys(statusTags).length&&!initialTag)throw new Error("configuration");
 				await assertLeaseAndMarkPossibleWrite(db,row,attemptedTopicName);creating=true;
-				const created=await client.post<any>(`/channels/${channelId}/threads`,{name:attemptedTopicName,auto_archive_duration:1440,message:{content:ISSUE_SNAPSHOT_LABEL,embeds:[embed],components,allowed_mentions:{parse:[]}}});
+				const created=await client.post<any>(`/channels/${forum!.id}/threads`,{name:attemptedTopicName,auto_archive_duration:1440,...(initialTag?{applied_tags:[initialTag]}:{}),message:{content:ISSUE_SNAPSHOT_LABEL,embeds:[embed],components,allowed_mentions:{parse:[]}}});
 				writeMayHaveBeenSent=context.writeMayHaveBeenSent();
-				if(!created.message||created.id!==created.message.id||created.parent_id!==channelId||created.guild_id!==GUILD_ID||created.type!==11||created.message.author?.id!==botId)throw new Error("invalid_response");
+				if(!created.message||created.id!==created.message.id||created.parent_id!==channelId||created.guild_id!==GUILD_ID||created.type!==11||created.message.author?.id!==botId||initialTag&&!created.applied_tags?.includes(initialTag))throw new Error("invalid_response");
 				await publishLink(db,row,created,created.message,channelId,botId);linked={thread:created,message:created.message};creating=false;
 				link={guildId:GUILD_ID,channelId,threadId:created.id,starterMessageId:created.message.id,sourceActivityId:row.sourceActivityId};
 			}
@@ -944,6 +962,7 @@ async function processGitHubEvent(db: Database,env: EventEnv,row: ClaimedEvent,c
 			if(thread.thread_metadata?.archived&&snapshot.state==="open"&&archive?.archiveState==="closed_by_bot"){await assertLease(db,row);thread=await client.patch<ForumThread>(`/channels/${link.threadId}`,{archived:false});if(thread.thread_metadata?.locked||thread.thread_metadata?.archived)throw new Error("destination_mismatch");}
 			if(thread.thread_metadata?.archived&&snapshot.state==="open"&&archive?.archiveState!=="closed_by_bot"){await finishFailure(db,row,"blocked","destination_mismatch");return {processed:true,reason:"issue_topic_archived_by_moderator"};}
 			const name=topicNameFor(row,snapshot.title);if(thread.name!==name){await assertLease(db,row);thread=await client.patch<ForumThread>(`/channels/${link.threadId}`,{name});}
+			if(Object.keys(statusTags).length){const stateTag=statusTags[publicGitHubStatusTag(snapshot,linkType as "issue"|"pull_request")];if(!stateTag)throw new Error("configuration");const configured=new Set(Object.values(statusTags)),manual=(thread.applied_tags??[]).filter((id)=>!configured.has(id)),desired=[...new Set([...manual,stateTag])];if(desired.join(",")!==[...new Set(thread.applied_tags??[])].join(",")){await assertLease(db,row);thread=await client.patch<ForumThread>(`/channels/${link.threadId}`,{applied_tags:desired});if(!thread.applied_tags?.includes(stateTag))throw new Error("invalid_response");}}
 			let starter=linked?.message??await client.get<ForumMessage>(`/channels/${link.threadId}/messages/${link.starterMessageId}`);
 			if(starter.id!==link.starterMessageId||starter.channel_id!==link.threadId||starter.author?.id!==botId||!starterHasTaskMarker(starter,row,link.sourceActivityId))throw new Error("destination_mismatch");
 			if(!row.snapshotCompleted){
@@ -1062,12 +1081,12 @@ export async function processOneDiscordEvent(db: Database, env: EventEnv, usage?
 			const attemptedTopicName = topicNameFor(row, snapshot.title),label=taskSnapshotLabel(row),initialEmbed=taskEmbed(snapshot,row),components=entityButton(row,taskPageUrl(row.entityId),"View task");
 			await assertLeaseAndMarkPossibleWrite(db, row, attemptedTopicName);
 			creatingTopic = true;
-			const response = await client.post<{ id?: string; guild_id?: string; parent_id?: string; type?: number; name?: string; owner_id?: string; message?: ForumMessage }>(`/channels/${forum.id}/threads`, {
+			const response = await client.post<{ id?: string; guild_id?: string; parent_id?: string; type?: number; name?: string; owner_id?: string; applied_tags?: string[]; message?: ForumMessage }>(`/channels/${forum.id}/threads`, {
 				name: attemptedTopicName, auto_archive_duration: 1440, ...(initialTag ? { applied_tags: [initialTag] } : {}),
 				message: { content:label, embeds: [initialEmbed], components, allowed_mentions: { parse: [] } },
 			});
 			writeMayHaveBeenSent = context.writeMayHaveBeenSent();
-			if (!response.message || response.id !== response.message.id || response.parent_id !== forum.id || response.guild_id !== GUILD_ID || response.type !== 11 || response.message.author?.id !== botId) throw new Error("invalid_response");
+			if (!response.message || response.id !== response.message.id || response.parent_id !== forum.id || response.guild_id !== GUILD_ID || response.type !== 11 || response.message.author?.id !== botId || initialTag && !response.applied_tags?.includes(initialTag)) throw new Error("invalid_response");
 			await publishLink(db, row, response, response.message, forumId, botId);
 			linkedTopic = { thread: response, message: response.message };
 			creatingTopic = false;
@@ -1114,7 +1133,8 @@ export async function processOneDiscordEvent(db: Database, env: EventEnv, usage?
 		if (Object.keys(threadUpdate).length) {
 			if (!await taskEventIsStillPublic(db, row)) throw new Error("destination_mismatch");
 			await assertLease(db, row);
-			await client.patch(`/channels/${link.threadId}`, threadUpdate);
+			const updated=await client.patch<ForumThread>(`/channels/${link.threadId}`, threadUpdate);
+			if (threadUpdate.applied_tags && desiredTags.some((tagId)=>!updated.applied_tags?.includes(tagId))) throw new Error("invalid_response");
 		}
 		let starter = linkedTopic?.message ?? await client.get<ForumMessage>(`/channels/${link.threadId}/messages/${link.starterMessageId}`);
 		if (starter.id !== link.starterMessageId || starter.channel_id !== link.threadId || starter.author?.id !== botId || !starterHasTaskMarker(starter,row,link.sourceActivityId)) {
