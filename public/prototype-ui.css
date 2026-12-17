@@ -516,7 +516,7 @@ body.architecture-page[data-architecture-view="flows"] .operational-relation-ins
 /* C4 starts as a navigable hierarchy on narrow screens; diagram stays optional. */
 .architecture-presentation-switch { display:flex; width:max-content; gap:2px; padding:3px; border:1px solid var(--line); border-radius:var(--radius); background:var(--surface); }
 .architecture-presentation-switch button { min-height:38px; padding:0 13px; border:0; border-radius:calc(var(--radius) - 2px); background:transparent; color:var(--muted); font:inherit; cursor:pointer; }
-.architecture-presentation-switch button[aria-pressed="true"] { background:var(--elevated); color:var(--text); box-shadow:inset 0 -2px var(--accent); }
+.architecture-presentation-switch button[aria-pressed="true"] { background:var(--elevated); color:var(--text); }
 .community-section .rank-row { grid-template-columns:36px minmax(0,1fr) auto; }
 .community-section .rank-row .profile-link { grid-column:1; grid-row:1; }
 .community-section .rank-row .person-info { grid-column:2; grid-row:1; min-width:0; }
