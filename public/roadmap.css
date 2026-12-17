@@ -262,3 +262,43 @@
 .category-count{color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
 .coverage-table tr.is-collapsed>td{display:none}
 .coverage-table tr.is-collapsed>th{border-bottom:1px solid var(--line)}
+.coverage-mobile{display:none;}
+
+/* A tighter roadmap shell keeps milestone choice and full feature coverage in view sooner. */
+.roadmap-shell{gap:24px;padding-top:24px;padding-bottom:44px}
+.roadmap-hero{min-height:240px;padding:26px 30px}
+.roadmap-hero h1{font-size:clamp(30px,3.8vw,42px)}
+.roadmap-counts{gap:22px;margin-top:18px}
+.milestone-select{min-height:146px}
+.roadmap-panels{gap:16px}
+.roadmap-panel{min-height:360px;padding:20px}
+.roadmap-section-heading{margin-bottom:13px}
+@media(max-width:767px){.roadmap-shell{gap:20px;padding-top:18px;padding-bottom:34px}.roadmap-hero{min-height:0;padding:20px}.roadmap-panel{min-height:340px;padding:16px}}
+
+/* Keep chart content below its own heading at every width. */
+.roadmap-panel-heading{flex:none;min-height:92px;margin-bottom:0;padding-bottom:4px;}
+.roadmap-panel-heading>div{min-width:0;}
+.roadmap-panel-heading .section-kicker{display:block;max-width:100%;margin-bottom:8px;line-height:1.45;overflow-wrap:anywhere;}
+.status-content{position:relative;z-index:0;display:flex;flex:none;min-height:240px;align-items:center;justify-content:flex-start;gap:30px;margin-top:28px;}
+.implementation-donut{flex:0 0 200px;}
+.implementation-legend{flex:1 1 0;}
+@media(max-width:767px){
+ .status-content{display:grid;grid-template-columns:minmax(0,1fr);justify-items:center;gap:18px;min-height:0;margin-top:24px;}
+ .implementation-donut{width:min(100%,200px);height:auto;aspect-ratio:1;flex:none;}
+ .implementation-donut svg{width:100%;height:auto;}
+ .implementation-legend{width:100%;}
+ .table-scroll{display:none;}
+ .coverage-mobile{display:grid;gap:12px;}
+ .coverage-mobile-category{min-width:0;padding:14px;border:1px solid var(--line);border-radius:var(--radius);background:var(--surface);}
+ .coverage-mobile-category>h3{margin:0 0 10px;color:var(--text);font-size:15px;}
+ .coverage-mobile-milestones{display:grid;gap:8px;margin:0;padding:0;list-style:none;}
+ .coverage-mobile-cell{display:grid;width:100%;min-height:62px;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:3px 10px;padding:9px 10px;border:1px solid var(--line);border-radius:var(--radius);background:var(--elevated);color:var(--text);text-align:left;cursor:pointer;}
+ .coverage-mobile-cell strong{min-width:0;overflow-wrap:anywhere;font-size:13px;}
+ .coverage-mobile-cell span{color:var(--muted);font-size:12px;text-align:right;}
+ .coverage-mobile-cell small{grid-column:1/-1;color:var(--muted);font-size:11px;line-height:1.4;overflow-wrap:anywhere;}
+ .coverage-mobile-cell[data-selected="true"],.coverage-mobile-cell.is-expanded{border-color:var(--accent-soft);}
+ .coverage-mobile-cell:focus-visible{outline:2px solid var(--accent-soft);outline-offset:2px;}
+ .coverage-mobile-cell:disabled{opacity:.55;cursor:default;}
+ .coverage-mobile-empty{display:block;padding:9px 10px;color:var(--muted);font-size:12px;}
+ .coverage-mobile-details{margin-top:10px;padding-top:4px;border-top:1px solid var(--line);}
+}
