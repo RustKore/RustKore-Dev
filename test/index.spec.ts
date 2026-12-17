@@ -5694,7 +5694,7 @@ describe("Discord transactional task outbox", () => {
 				return null;
 			},onMessageRead:async()=>response(starter),
 		},apiEntity);
-		async function enqueue(revision:number,operation:"opened"|"closed"|"reopened",snapshot:any){
+		async function enqueue(revision:number,operation:"opened"|"closed"|"reopened",snapshot:any,expectedReason="published"){
 			const id=crypto.randomUUID();
 			apiEntity.sourceActivityId=id;
 			await db.batch([
@@ -5751,7 +5751,7 @@ describe("Discord transactional task outbox", () => {
 				return null;
 			},onMessageRead:async()=>response(starter),
 		},apiEntity);
-		async function enqueue(revision:number,operation:"opened"|"closed"|"reopened",snapshot:any){
+		async function enqueue(revision:number,operation:"opened"|"closed"|"reopened",snapshot:any,expectedReason="published"){
 			const id=crypto.randomUUID();apiEntity.sourceActivityId=id;
 			await db.batch([
 				db.prepare(`INSERT INTO discord_github_entities(entity_type,entity_id,repository_id,repository_name,remote_id,issue_number,public_json,content_hash,state,created_at,updated_at,active,revision,last_event_id,last_operation,last_notification_required,observed_at)
@@ -5762,7 +5762,7 @@ describe("Discord transactional task outbox", () => {
 					VALUES(?,?,'issue',?,'issue',?,'issues',?,0,0,1,'pending',?,?,?)`).bind(id,id,entityId,entityId,revision,ts,ts,ts),
 			]);
 			const batch=await processDiscordEventBatch(db,{...runtimeEnv,DISCORD_EVENT_DELIVERY_ENABLED:"true",DISCORD_BOT_TOKEN:"synthetic-bot-secret",DISCORD_APPLICATION_ID:botId,DISCORD_TASKS_FORUM_CHANNEL_ID:forumId,DISCORD_ISSUES_FORUM_CHANNEL_ID:issueForum,GITHUB_API_TOKEN:"synthetic-read-token",github_api:githubApi,discord_api:discordApi} as any,{maxEvents:1,restCallBudget:48,d1QueryBudget:300,wallBudgetMs:55_000});
-			expect(batch.results[0].reason).toBe("published");
+			expect(batch.results[0].reason).toBe(expectedReason);
 		}
 		await enqueue(1,"opened",baseSnapshot);expect(creates).toBe(1);expect(starter.embeds[0].description).toContain("Open");
 		const originalThreadId=threadId;
@@ -5779,6 +5779,13 @@ describe("Discord transactional task outbox", () => {
 		expect(messagePatches).toHaveLength(3);expect(threadPatches).toContainEqual({archived:true});expect(threadPatches).toContainEqual({archived:false});
 		const links=await db.prepare("SELECT thread_id AS threadId,processed_revision AS revision,archive_state AS archiveState FROM discord_entity_links WHERE entity_type='issue' AND entity_id=? AND destination_key='issues'").bind(entityId).first<any>();
 		expect(links).toMatchObject({threadId:originalThreadId,revision:4,archiveState:null});expect(communityReply.content).toBe("Keep this community reply intact.");
+		const priorThreadPatches=threadPatches.length;
+		thread={...thread,thread_metadata:{archived:true,locked:false}};
+		await enqueue(5,"reopened",{...baseSnapshot,updatedAt:new Date((ts+4)*1000).toISOString()},"issue_topic_archived_by_moderator");
+		expect(creates).toBe(1);expect(thread.thread_metadata).toMatchObject({archived:true,locked:false});expect(threadPatches).toHaveLength(priorThreadPatches);
+		thread={...thread,thread_metadata:{archived:true,locked:true}};
+		await enqueue(6,"reopened",{...baseSnapshot,updatedAt:new Date((ts+5)*1000).toISOString()},"issue_topic_unavailable_or_moderated");
+		expect(creates).toBe(1);expect(thread.thread_metadata).toMatchObject({archived:true,locked:true});expect(threadPatches).toHaveLength(priorThreadPatches);
 	});
 
 	it("publishes a long-tag release with a useful fallback link and preserves independent footer correlation", async () => {
