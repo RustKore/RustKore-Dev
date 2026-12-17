@@ -22,6 +22,14 @@ const topicPattern = /^https:\/\/discord\.com\/channels\/\d{17,20}\/\d{17,20}$/;
 const safe = (tag, className, text) => { const node = document.createElement(tag); if (className) node.className = className; if (text !== undefined && text !== null) node.textContent = String(text); return node; };
 const values = (text) => text.split(',').map((item) => item.trim()).filter(Boolean);
 const validTopic = (question) => typeof question.discordTopicUrl === 'string' && topicPattern.test(question.discordTopicUrl);
+function questionIdFromHash(hash = location.hash) {
+  const fragment = hash.replace(/^#/, '');
+  const sharedId = new URLSearchParams(fragment).get('question');
+  if (sharedId) return sharedId;
+  const legacyPrefix = 'question-';
+  if (!fragment.startsWith(legacyPrefix)) return '';
+  try { return decodeURIComponent(fragment.slice(legacyPrefix.length)); } catch { return ''; }
+}
 const showNotice = (message) => { if (!notice) return; notice.textContent = message; notice.hidden = false; };
 const queryText = (question) => [question.id, question.title, question.description, question.conclusion,
   ...(question.components ?? []).flatMap((item) => [item.id, item.name]),
@@ -79,7 +87,7 @@ async function load(sessionContext) {
     canMaintain = data.permissions?.maintain === true;
     addButton.hidden = !canMaintain;
     setSummary();
-    const sharedId = new URLSearchParams(location.hash.slice(1)).get('question');
+    const sharedId = questionIdFromHash();
     selectedId = questions.some((question) => question.id === sharedId) ? sharedId : (questions.some((question) => question.id === selectedId) ? selectedId : '');
     render();
   } catch {
@@ -245,7 +253,7 @@ function openForm(question = null) {
 }
 
 function onHashChange() {
-  const id = new URLSearchParams(location.hash.slice(1)).get('question');
+  const id = questionIdFromHash();
   if (id && questions.some((question) => question.id === id)) selectQuestion(id, false);
 }
 
@@ -257,7 +265,7 @@ topicFilter?.addEventListener('change', showFilteredStatus);
 addButton?.addEventListener('click', () => openForm());
 backButton?.addEventListener('click', () => {
   selectedId = null;
-  if (new URLSearchParams(location.hash.slice(1)).has('question')) history.replaceState(null, '', `${location.pathname}${location.search}`);
+  if (questionIdFromHash()) history.replaceState(null, '', `${location.pathname}${location.search}`);
   render();
   list.querySelector('.question-row')?.focus();
 });

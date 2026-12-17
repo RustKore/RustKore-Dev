@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 
 test("visitor dashboard, navigation, seeded catalog, search, and view controls", async ({ page }) => {
 	await page.goto("/");
-	await expect(page.getByRole("heading", { level: 1 })).toHaveText("A Rust automation client for Ragnarok Online.");
+	await expect(page.getByRole("heading", { level: 1 })).toHaveText("Rebuilding OpenKore in Rust.");
 	await expect(page.locator("#current-stage-title")).toHaveText("Development Progress");
 	await expect.poll(async () => {
 		const caption = await page.locator("#progress-caption").textContent();
@@ -91,7 +91,7 @@ test("visitor dashboard, navigation, seeded catalog, search, and view controls",
 
 	await page.locator("#language-select").selectOption("pt-BR");
 	await expect(page.locator("#task-search")).toHaveValue("Acceptance contribution task");
-	await expect(page.locator("#project-title")).toHaveText("Um cliente de automação para Ragnarok Online, feito em Rust.");
+	await expect(page.locator("#project-title")).toHaveText("Reconstruindo o OpenKore em Rust.");
 	await page.locator("#task-search").fill("");
 	const resetCatalog = page.waitForResponse(response => response.url().includes("/api/tasks?") && response.ok());
 	await page.locator("#clear-filters").click();

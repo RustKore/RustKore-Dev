@@ -273,8 +273,7 @@ test("Roadmap preserves the latest search entered while initialization APIs are 
 	expect(await page.evaluate(() => (window as unknown as { __roadmapSearchRenderCount: number }).__roadmapSearchRenderCount)).toBe(1);
 });
 
-test("local MVP v1.2 projection preserves 57 decisions, 72 closure units, and existing approvals", async ({ page }) => {
-	test.skip(!process.env.RK_ACCEPTANCE_MVP_DECISIONS_FILE, "local MVP v1.2 fixture path was not supplied");
+if (process.env.RK_ACCEPTANCE_MVP_DECISIONS_FILE) test("local MVP v1.2 projection preserves 57 decisions, 72 closure units, and existing approvals", async ({ page }) => {
 	await useFixtureSession(page, "COLLAB_ARCH");
 	await page.goto("/architecture.html");
 	const collaboratorIndex = await page.evaluate(async () => { const response = await fetch("/api/architecture/questions", { cache: "no-store" }); return { status: response.status, data: await response.json() }; });
@@ -342,6 +341,11 @@ test("Architecture keeps C4 central and records questions linked to Discord", as
 	await form.getByRole("button", { name: "Save" }).click();
 	expect((await updateResponse).status()).toBe(200);
 	await expect(detail).toContainText("Recorded manually after the Discord discussion.");
+	const questionId = (await row.getAttribute("id"))?.replace(/^question-/, "");
+	expect(questionId).toBeTruthy();
+	await page.goto(`/architecture.html#question-${encodeURIComponent(questionId!)}`);
+	await expect(page.locator("#question-detail")).toContainText("Acceptance architecture question");
+	await expect(page.locator("#question-detail")).toContainText("Recorded manually after the Discord discussion.");
 	await page.locator("#language-select").selectOption("pt-BR");
 	await expect(page.locator("#questions-title")).toHaveText("Questões arquiteturais");
 	await expect(detail).toContainText("Encerrada");
