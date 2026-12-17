@@ -58,7 +58,7 @@ export type BotOperationalMetric =
 	| { event: 'inference_uncertain'; inferenceMs: number; reservedNeurons: number; totalMs: number }
 	| {
 			event: 'inference_failed';
-			reason: 'daily_limit' | 'temporary_limit' | 'provider_rejected' | 'provider_error' | 'invalid_response' | 'delivery_failed';
+			reason: 'daily_limit' | 'temporary_limit' | 'provider_rejected' | 'provider_error' | 'invalid_response' | 'delivery_failed' | 'gateway_repository_tools_required';
 			inferenceMs: number;
 			reservedNeurons: number;
 			totalMs: number;

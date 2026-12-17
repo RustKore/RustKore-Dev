@@ -38,6 +38,7 @@ export const PRIVACY_TREATMENT_POLICY: Record<(typeof PRIVACY_REQUIRED_CATEGORIE
 	"recognition-received": { disposition:"RETENTION REVIEW", automated:false, humanDecisionRequired:true, reason:"Do not remove award history or rationale without a retention and metric decision." },
 	"recognition-authored": { disposition:"RETENTION REVIEW", automated:false, humanDecisionRequired:true, reason:"Preserve awarder attribution pending a decision on administrative provenance and other people's records." },
 	"roadmap-authorship": { disposition:"MANUAL CONTENT REVIEW", automated:false, humanDecisionRequired:true, reason:"Snapshots, reasons and evidence URLs can contain personal or third-party content." },
+	"decision-identity-authorship": { disposition:"MANUAL CONTENT REVIEW", automated:false, humanDecisionRequired:true, reason:"Preserve canonical identity mappings and review private references." },
 	"release-authorship": { disposition:"MANUAL CONTENT REVIEW", automated:false, humanDecisionRequired:true, reason:"Preserve release evidence/history pending item-level review and a retention decision." },
 	"architecture-decisions": { disposition:"MANUAL CONTENT REVIEW", automated:false, humanDecisionRequired:true, reason:"Preserve decision integrity; free text, visibility and references require review." },
 	"architecture-comments-authored": { disposition:"MANUAL CONTENT REVIEW", automated:false, humanDecisionRequired:true, reason:"Do not redact comments automatically; review visibility, third-party context and snapshots." },

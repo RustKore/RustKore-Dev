@@ -1,3 +1,4 @@
+import { mutateReleaseRequirement } from "./admin-release.js";
 type Role = "admin" | "collaborator" | "reviewer";
 type CredentialScope = "collaborate" | "review" | "maintain" | "release" | "admin";
 type Capability = CredentialScope;
@@ -12,7 +13,8 @@ import { applyPrivacyTreatment, buildPrivacyTreatmentPlan, verifyPrivacyTreatmen
 import { enqueueExpiredTaskEvents, inspectDiscordOutbox, processDiscordEventBatch, taskCreatedOutboxStatement, taskEventByActivityStatement, taskEventFromSubmissionStatement, taskEventOutboxStatement, taskEventsForDependencyIntegrationStatement, taskEventsForReleasedLeaseStatement } from "./discord-events.js";
 import { discoverPublicGitHubEvents } from "./github-events.js";
 import { patchAdminTask, updateAdminContext } from "./admin-mutations.js";
-import { taskClaimEligibleSql, taskDashboardStateSql } from "./task-state.js";
+import { taskClaimEligibleSql, taskDashboardStateSql, taskReleaseRequirementsSatisfiedSql } from "./task-state.js";
+import { readTaskReleaseReasons, publicTaskReleaseReasonsJsonSql } from "./task-release.js";
 import { DISCORD_INTERACTION_PATH, handleDiscordInteraction } from "./bot/discord-http.js";
 import { BOT_GATEWAY_MESSAGE_PATH, handleGatewayBotMessage } from "./bot/gateway.js";
 
@@ -53,7 +55,8 @@ const mcpLifecycleInstructions = [
 ].join("\n");
 
 function projectContextWithMcpInstructions(context: { content: string; updatedAt: number | null }) {
-	const content = [typeof context.content === "string" ? context.content.trim() : "", mcpLifecycleInstructions].filter(Boolean).join("\n\n");
+	const releaseGuidance = "Read the canonical client architecture specification and the current task releaseReasons. A closed question does not approve a contract unit. Investigations may proceed independently of the decision they investigate. Stop and release an active lease when stopRequested is returned. Request authorized review for unresolved contracts; never bypass a hard hold.";
+  const content = [typeof context.content === "string" ? context.content.trim() : "", releaseGuidance, mcpLifecycleInstructions].filter(Boolean).join("\n\n");
 	return { ...context, content };
 }
 const json = (body: unknown, status = 200, extraHeaders?: HeadersInit) => {
@@ -78,7 +81,7 @@ const githubDisplayName = (name: unknown, login: string, max = 120): string => {
 	return out.trim();
 };
 const authHeader = (r: Request) => r.headers.get("authorization")?.match(/^Bearer\s+(.+)$/i)?.[1] ?? null;
-const invalidateDashboard = () => { cachedDashboard = null; dashboardGeneration++; dashboardBuild = null; };
+const invalidateDashboard = () => { cachedDashboard = null; dashboardGeneration++; dashboardBuild = null; invalidateRoadmap(); };
 const invalidateRoadmap = () => { cachedRoadmap = null; roadmapGeneration++; roadmapBuild = null; };
 const invalidateContext = () => { cachedContext = null; contextGeneration++; contextBuild = null; };
 
@@ -969,7 +972,7 @@ async function getTask(db: D1Database, taskId: string) {
 	const reclaimed = task.status === "claimed" && task.effective_status === "open";
 		return { ...task, status: task.effective_status, assignee_name: reclaimed ? null : task.assignee_name,
 		lease_until: reclaimed ? null : task.lease_until,
-		dependencies: dependencies.results.map((r) => r.depends_on_id), submissions: submissionRows.results.slice(0, 50), submissionHistoryTruncated: submissionRows.results.length > 50 };
+		releaseReasons: await readTaskReleaseReasons(db, taskId), dependencies: dependencies.results.map((r) => r.depends_on_id), submissions: submissionRows.results.slice(0, 50), submissionHistoryTruncated: submissionRows.results.length > 50 };
 }
 
 function requireAgent(identity: Identity) {
@@ -1034,6 +1037,7 @@ async function callTool(name: string, args: Record<string, any>, identity: Ident
 			const rows = await db.prepare(`SELECT t.id,t.title,t.module,t.description,t.acceptance_criteria AS acceptanceCriteria,t.priority,
 				CASE WHEN EXISTS(SELECT 1 FROM integrations i WHERE i.task_id=t.id) THEN 'integrated' WHEN t.status='claimed' AND t.lease_until<=? THEN 'open' ELSE t.status END AS status,
 				${taskDashboardStateSql("t")} AS state,
+                ${publicTaskReleaseReasonsJsonSql("t")} AS releaseReasonsJson,
 				CASE WHEN t.status='claimed' AND t.lease_until<=? THEN NULL ELSE t.assignee_agent_id END AS assigneeAgentId,
 				CASE WHEN t.status='claimed' AND t.lease_until<=? THEN NULL ELSE t.lease_until END AS leaseUntil,t.created_at AS createdAt
 				FROM tasks t WHERE (? IS NULL OR (CASE WHEN EXISTS(SELECT 1 FROM integrations i WHERE i.task_id=t.id) THEN 'integrated' WHEN t.status='claimed' AND t.lease_until<=? THEN 'open' ELSE t.status END)=?)
@@ -1041,7 +1045,7 @@ async function callTool(name: string, args: Record<string, any>, identity: Ident
 				ORDER BY t.priority DESC,t.created_at ASC,t.id ASC LIMIT ?`).bind(now(), now(), now(), status, now(), status,
 				cursor ? 1 : null, cursor?.priority ?? 0, cursor?.priority ?? 0, cursor?.createdAt ?? 0, cursor?.createdAt ?? 0, cursor?.id ?? "", limit + 1).all<any>();
 			const hasMore = rows.results.length > limit, page = rows.results.slice(0, limit), last = page.at(-1);
-			return { tasks: page, nextCursor: hasMore && last ? btoa(JSON.stringify({ priority: last.priority, createdAt: last.createdAt, id: last.id })) : null };
+			return { tasks: page.map(({ releaseReasonsJson, ...task }) => ({ ...task, releaseReasons: JSON.parse(releaseReasonsJson) })), nextCursor: hasMore && last ? btoa(JSON.stringify({ priority: last.priority, createdAt: last.createdAt, id: last.id })) : null };
 		}
 		case "claim_task": {
 			if (!credentialCapabilities[identity.credentialScope].includes("collaborate")) throw new Error("This credential scope cannot reserve tasks");
@@ -1075,17 +1079,20 @@ async function callTool(name: string, args: Record<string, any>, identity: Ident
 			const row = (claimed[0].results?.[0] ?? claimed[existingReservationIndex].results?.[0]) as any;
 			if (!row) {
 				const state = await db.prepare(`SELECT (SELECT COUNT(*) FROM tasks held JOIN agents owner ON owner.id=held.assignee_agent_id WHERE owner.collaborator_id=? AND held.status='claimed' AND held.lease_until>unixepoch()) AS activeReservations,
-					EXISTS(SELECT 1 FROM tasks t WHERE ${taskClaimEligibleSql("t")}) AS eligibleTasks,EXISTS(SELECT 1 FROM tasks WHERE status='open') AS blockedOpenTasks`).bind(identity.collaboratorId).first<any>();
+					EXISTS(SELECT 1 FROM tasks t WHERE ${taskClaimEligibleSql("t")}) AS eligibleTasks,EXISTS(SELECT 1 FROM tasks t WHERE t.status='open' AND NOT ${taskReleaseRequirementsSatisfiedSql("t")}) AS releaseBlocked,EXISTS(SELECT 1 FROM tasks WHERE status='open') AS blockedOpenTasks`).bind(identity.collaboratorId).first<any>();
 				if (Number(state?.activeReservations ?? 0) >= maxReservations) return { task: null, message: `This collaborator has reached the ${maxReservations}-reservation limit`, reason: "collaborator_reservation_limit", reservationLimit: maxReservations };
 				const attempt = Math.max(0, Math.min(10, Number.isInteger(args.backoffAttempt) ? args.backoffAttempt : 0)), base = Math.min(60, 2 ** attempt);
 				if (state?.eligibleTasks) return { task: null, message: "Eligible work changed while this claim was committed", reason: "claim_race", retryAfterSeconds: 1, nextBackoffAttempt: attempt };
+				if (state?.releaseBlocked) return { task: null, message: "Open tasks have unresolved release requirements", reason: "architecture_or_operational_blocked", retryAfterSeconds: Math.min(60, base), nextBackoffAttempt: Math.min(10, attempt + 1) };
 				if (state?.blockedOpenTasks) return { task: null, message: "Open tasks are waiting for dependencies to be integrated", reason: "dependencies_blocked", retryAfterSeconds: Math.min(60, base), nextBackoffAttempt: Math.min(10, attempt + 1) };
 				const jitter = base >= 5 ? Math.floor((Math.random() * 0.4 - 0.2) * base) : 0;
 				return { task: null, message: "The task queue is empty", reason: "queue_empty", retryAfterSeconds: Math.max(1, Math.min(60, base + jitter)), nextBackoffAttempt: Math.min(10, attempt + 1) };
 			}
 			const newlyClaimed = Boolean(claimed[0].results?.length);
 			if (newlyClaimed) invalidateDashboard();
-			return { task: { ...row, heartbeatIntervalSeconds: jitteredHeartbeatInterval(heartbeatIntervalSeconds) }, alreadyReserved: !newlyClaimed };
+			const releaseReasons = await readTaskReleaseReasons(db, row.id);
+      const mustStop = releaseReasons.some(reason => reason.severity === "hard");
+      return { task: { ...row, releaseReasons, ...(mustStop ? { stopRequested: true, instruction: "Checkpoint and release this lease. A required contract is blocked." } : {}), heartbeatIntervalSeconds: jitteredHeartbeatInterval(heartbeatIntervalSeconds) }, alreadyReserved: !newlyClaimed };
 		}
 		case "get_task":  return getTask(db, text(args.taskId, "taskId", 80));
 		case "heartbeat": {
@@ -1094,14 +1101,16 @@ async function callTool(name: string, args: Record<string, any>, identity: Ident
 			const { duration, threshold } = leaseTiming(env), taskId = text(args.taskId, "taskId", 80), leaseId = text(args.leaseId, "leaseId", 80), auth = credentialCommitGuard(identity);
 			const row = await db.prepare(`UPDATE tasks SET lease_until=MIN(lease_max_until,unixepoch()+?),updated_at=unixepoch()
 				WHERE id=? AND status='claimed' AND assignee_agent_id=? AND lease_id=? AND lease_until>unixepoch() AND lease_max_until>unixepoch()
-				AND lease_until<=unixepoch()+? AND lease_until<MIN(lease_max_until,unixepoch()+?) AND ${auth.sql}
+				AND ${taskReleaseRequirementsSatisfiedSql("tasks")} AND lease_until<=unixepoch()+? AND lease_until<MIN(lease_max_until,unixepoch()+?) AND ${auth.sql}
 				RETURNING id,lease_until AS leaseUntil,lease_max_until AS leaseMaxUntil`)
 				.bind(duration, taskId, identity.agentId, leaseId, threshold, duration, ...auth.bindings).first<any>();
 			if (row) { invalidateDashboard(); return { ...row, renewed: true, maxLifetimeReached: row.leaseUntil >= row.leaseMaxUntil }; }
 			const current = await db.prepare(`SELECT id,lease_until AS leaseUntil,lease_max_until AS leaseMaxUntil FROM tasks WHERE id=? AND status='claimed' AND assignee_agent_id=? AND lease_id=? AND lease_until>unixepoch() AND ${auth.sql}`)
 				.bind(taskId, identity.agentId, leaseId, ...auth.bindings).first<any>();
 			if (!current) throw new Error("Lease is missing, expired, or belongs to another agent");
-			return { ...current, renewed: false, maxLifetimeReached: current.leaseUntil >= current.leaseMaxUntil };
+			const reasons = await readTaskReleaseReasons(db, taskId);
+      if (reasons.some(reason => reason.severity === "hard")) return { ...current, renewed: false, stopRequested: true, releaseReasons: reasons, instruction: "Checkpoint and release this lease." };
+      return { ...current, renewed: false, maxLifetimeReached: current.leaseUntil >= current.leaseMaxUntil };
 		}
 		case "release_task": {
 			if (!credentialCapabilities[identity.credentialScope].includes("collaborate")) throw new Error("This credential scope cannot release reservations");
@@ -1136,11 +1145,15 @@ async function callTool(name: string, args: Record<string, any>, identity: Ident
 			const githubProof = await verifyGitHubSubmissionCoalesced(commitSha, pullRequestUrl, identity.githubUserId, env);
 			const submissionId = id();
 			const submitStatements = [db.prepare(`INSERT INTO submissions (id,task_id,agent_id,commit_sha,pull_request_url,summary,status,created_at,submitted_github_user_id,submitted_github_login)
-				SELECT ?,t.id,?,?,?,?,'pending',unixepoch(),?,? FROM tasks t WHERE t.id=? AND t.status='claimed' AND t.assignee_agent_id=? AND t.lease_id=? AND t.lease_until>unixepoch() AND t.lease_max_until>unixepoch() AND ${auth.sql} RETURNING id`)
+				SELECT ?,t.id,?,?,?,?,'pending',unixepoch(),?,? FROM tasks t WHERE t.id=? AND t.status='claimed' AND t.assignee_agent_id=? AND t.lease_id=? AND t.lease_until>unixepoch() AND t.lease_max_until>unixepoch() AND ${taskReleaseRequirementsSatisfiedSql("t")} AND ${auth.sql} RETURNING id`)
 				.bind(submissionId, identity.agentId, commitSha.toLowerCase(), githubProof.pullRequestUrl, text(args.summary, "summary", 2000), identity.githubUserId, identity.githubLogin, taskId, identity.agentId, leaseId, ...auth.bindings)];
 			if (env.DISCORD_EVENT_DELIVERY_ENABLED === "true") submitStatements.push(taskEventFromSubmissionStatement(db, taskId, submissionId, "task.submitted"));
 			const submitted = await db.batch(submitStatements);
-			if ((submitted[0].results?.length ?? 0) !== 1) throw new Error("A current, unexpired lease is required to submit");
+			if ((submitted[0].results?.length ?? 0) !== 1) {
+        const reasons = await readTaskReleaseReasons(db, taskId);
+        if (reasons.some(reason => reason.severity === "hard")) throw new Error("Task release requirements are blocked; checkpoint and release the lease");
+        throw new Error("A current, unexpired lease is required to submit");
+      }
 			invalidateDashboard();
 			return { submissionId, status: "pending" };
 		}
@@ -1155,8 +1168,8 @@ async function callTool(name: string, args: Record<string, any>, identity: Ident
 			const reviewId = id(), reviewEventId = id();
 			const auth = credentialCommitGuard(identity);
 			const results = await db.batch([
-				db.prepare(`INSERT INTO reviews (id,submission_id,reviewer_id,decision,comment,created_at) SELECT ?,s.id,?,?,?,? FROM submissions s WHERE s.id=? AND s.status='pending' AND ${auth.sql}`)
-					.bind(reviewId, identity.collaboratorId, decision, optText(args.comment, 4000), ts, submissionId, ...auth.bindings),
+				db.prepare(`INSERT INTO reviews (id,submission_id,reviewer_id,decision,comment,created_at) SELECT ?,s.id,?,?,?,? FROM submissions s WHERE s.id=? AND s.status='pending' AND (?='rejected' OR EXISTS(SELECT 1 FROM tasks t WHERE t.id=s.task_id AND ${taskReleaseRequirementsSatisfiedSql('t')})) AND ${auth.sql}`)
+					.bind(reviewId, identity.collaboratorId, decision, optText(args.comment, 4000), ts, submissionId, decision, ...auth.bindings),
 				db.prepare("UPDATE submissions SET status=? WHERE id=? AND status='pending' AND changes()=1").bind(decision, submissionId),
 				db.prepare("UPDATE tasks SET status=?,assignee_agent_id=NULL,lease_id=NULL,lease_until=NULL,lease_started_at=NULL,lease_max_until=NULL,updated_at=? WHERE id=? AND status='submitted' AND changes()=1")
 					.bind(decision === "accepted" ? "accepted" : "open", ts, submission.taskId),
@@ -1214,7 +1227,7 @@ async function callTool(name: string, args: Record<string, any>, identity: Ident
 
 const toolDefinitions = [
 	{ name: "list_tasks", description: "List tasks ordered by priority. Use nextCursor for the next page.", inputSchema: { type: "object", properties: { status: { type: "string" }, limit: { type: "integer", minimum: 1, maximum: 100 }, cursor: { type: "string" } } } },
-	{ name: "claim_task", description: "Atomically reserve the highest-priority eligible task, or return this agent's active reservation without extending it. One active reservation per agent and one per collaborator account by default, for new and established accounts alike. Do not poll concurrently while this agent holds a lease. Heartbeat near the returned heartbeatIntervalSeconds. After claiming, follow the server reservation lifecycle instructions: renew only for active work or a genuine continuation; before permanently stopping, confirm submit_task succeeded or release the lease. A turn ending alone is not finalization. Empty results distinguish queue_empty, dependencies_blocked, collaborator_reservation_limit and claim_race; pass nextBackoffAttempt for bounded exponential backoff with jitter. On HTTP 429, wait the Retry-After header before retrying and retain the last backoffAttempt; do not retry in a tight loop.", inputSchema: { type: "object", properties: { backoffAttempt: { type: "integer", minimum: 0, maximum: 10 } }, additionalProperties: false } },
+	{ name: "claim_task", description: "Atomically reserve the highest-priority eligible task, or return this agent's active reservation without extending it. One active reservation per agent and one per collaborator account by default, for new and established accounts alike. Do not poll concurrently while this agent holds a lease. Heartbeat near the returned heartbeatIntervalSeconds. After claiming, follow the server reservation lifecycle instructions: renew only for active work or a genuine continuation; before permanently stopping, confirm submit_task succeeded or release the lease. A turn ending alone is not finalization. Empty results distinguish queue_empty, dependencies_blocked, architecture_or_operational_blocked, collaborator_reservation_limit and claim_race; pass nextBackoffAttempt for bounded exponential backoff with jitter. On HTTP 429, wait the Retry-After header before retrying and retain the last backoffAttempt; do not retry in a tight loop.", inputSchema: { type: "object", properties: { backoffAttempt: { type: "integer", minimum: 0, maximum: 10 } }, additionalProperties: false } },
 	{ name: "get_task", description: "Get task details, dependencies, and submissions.", inputSchema: { type: "object", properties: { taskId: { type: "string" } }, required: ["taskId"] } },
 	{ name: "heartbeat", description: "Confirm communication and renew a current task lease up to its complexity-based maximum lifetime. Renew only for active work or a genuine continuation, not just to hold a slot. Use the heartbeatIntervalSeconds returned by claim_task; when HTTP 429 is returned, honor Retry-After and retry only while leaseUntil is still in the future. A definitive 'Lease is missing, expired, or belongs to another agent' error means stop every operation that depends on this reservation; heartbeats never bypass expiry or the maximum lifetime. Heartbeats do not prove development progress.", inputSchema: { type: "object", properties: { taskId: { type: "string" }, leaseId: { type: "string" } }, required: ["taskId", "leaseId"] } },
 	{ name: "release_task", description: "Release a task held by your current lease. Call when abandoning work, including when no pull request is authorized, or when permanently ending without a successful submission. Do not release merely because a model turn ended if task work will genuinely continue.", inputSchema: { type: "object", properties: { taskId: { type: "string" }, leaseId: { type: "string" } }, required: ["taskId", "leaseId"] } },
@@ -1361,6 +1374,7 @@ async function publicTaskPage(db: D1Database, url: URL) {
 async function publicTaskDetail(db: D1Database, taskId: string) {
 	const state = taskDashboardStateSql("t");
 	const task = await db.prepare(`SELECT t.id,t.title,t.module,t.description,t.acceptance_criteria AS acceptanceCriteria,t.priority,t.complexity,t.created_at AS createdAt,
+        ${publicTaskReleaseReasonsJsonSql("t")} AS releaseReasonsJson,
 		CASE WHEN EXISTS(SELECT 1 FROM integrations i WHERE i.task_id=t.id) THEN 'integrated' WHEN t.status='claimed' AND t.lease_until<=unixepoch() THEN 'open' ELSE t.status END AS status,
 		${state} AS state,CASE WHEN t.status='claimed' AND t.lease_until>unixepoch() THEN a.name END AS agentName,
 		CASE WHEN t.status='claimed' AND t.lease_until>unixepoch() THEN c.github_login END AS assignee,
@@ -1382,7 +1396,8 @@ async function publicTaskDetail(db: D1Database, taskId: string) {
 			WHERE a.task_id=? AND a.action IN (${PUBLIC_TASK_ACTIVITY_ACTIONS.map(() => "?").join(",")})
 			ORDER BY a.created_at DESC,a.id DESC LIMIT 50`).bind(taskId, ...PUBLIC_TASK_ACTIVITY_ACTIONS).all<any>(),
 	]);
-	return { ...task, dependencies: dependencies.results, dependents: dependents.results, submissions: submissions.results, activity: activity.results };
+	const { releaseReasonsJson, ...publicTask } = task;
+	return { ...publicTask, releaseReasons: JSON.parse(releaseReasonsJson), dependencies: dependencies.results, dependents: dependents.results, submissions: submissions.results, activity: activity.results };
 }
 
 async function publicContributorProfile(db: D1Database, login: string) {
@@ -1581,7 +1596,7 @@ async function publicRoadmap(db: D1Database, scenario: "actual" | "demo" = "actu
 }
 
 async function buildPublicRoadmap(db: D1Database, scenario: "actual" | "demo", generation: number) {
-	const [milestones, categories, coverage, acceptance] = await Promise.all([
+	const [milestones, categories, coverage, acceptance, blockedFeatures] = await Promise.all([
 		db.prepare("SELECT id,name,target_version AS targetVersion,objective,release_acceptance_json AS acceptanceJson,status,position FROM roadmap_milestones ORDER BY position").all<any>(),
 		db.prepare("SELECT id,name,position FROM roadmap_categories ORDER BY position").all<any>(),
 		db.prepare(`SELECT f.category_id AS categoryId,f.milestone_id AS milestoneId,COUNT(*) AS total,
@@ -1597,11 +1612,16 @@ async function buildPublicRoadmap(db: D1Database, scenario: "actual" | "demo", g
 			c.verified_at AS verifiedAt,c.updated_at AS updatedAt,verified.github_login AS verifiedBy
 			FROM release_acceptance_criteria c LEFT JOIN collaborators verified ON verified.id=c.verified_by
 			ORDER BY c.milestone_id,c.id`).all<any>(),
+    db.prepare(`SELECT f.milestone_id AS milestoneId,COUNT(DISTINCT f.id) AS count
+      FROM roadmap_features f JOIN roadmap_feature_tasks ft ON ft.feature_id=f.id
+      JOIN tasks t ON t.id=ft.task_id WHERE f.active=1 AND f.is_required=1
+      AND ft.scenario=? AND ft.active=1 AND ${taskDashboardStateSql("t")}='blocked'
+      GROUP BY f.milestone_id`).bind(scenario).all<any>(),
 	]);
 	const sums = coverage.results.reduce((acc: any, cell: any) => {
 		acc.total += Number(cell.total); acc.verified += Number(cell.verified); acc.requiredTotal += Number(cell.requiredTotal); acc.requiredVerified += Number(cell.requiredVerified); return acc;
 	}, { total: 0, verified: 0, requiredTotal: 0, requiredVerified: 0 });
-	const orderedMilestones = milestones.results.map((m: any) => { const { acceptanceJson: _acceptanceJson, ...milestone } = m; return { ...milestone, acceptanceCriteria: acceptance.results.filter((item: any) => item.milestoneId === m.id), readiness: { verified: 0, total: 0 }, acceptanceReadiness: { verified: 0, total: 0 } }; });
+	const orderedMilestones = milestones.results.map((m: any) => { const { acceptanceJson: _acceptanceJson, ...milestone } = m; return { ...milestone, blockedFeatureCount: Number(blockedFeatures.results.find((row: any) => row.milestoneId === m.id)?.count ?? 0), acceptanceCriteria: acceptance.results.filter((item: any) => item.milestoneId === m.id), readiness: { verified: 0, total: 0 }, acceptanceReadiness: { verified: 0, total: 0 } }; });
 	for (let i = 0; i < orderedMilestones.length; i++) {
 		const accepted = new Set(orderedMilestones.slice(0, i + 1).map((m: any) => m.id));
 		for (const cell of coverage.results) if (accepted.has(cell.milestoneId)) {
@@ -1641,7 +1661,7 @@ async function publicRoadmapFeatures(db: D1Database, url: URL, scenario: "actual
 	const rows = await db.prepare(`SELECT f.id,f.category_id AS categoryId,c.name AS category,f.title,f.description,f.milestone_id AS milestoneId,m.name AS milestone,
 		f.is_required AS required,f.acceptance_criteria_json AS acceptanceCriteriaJson,f.upstream_references_json AS upstreamReferencesJson,
 		COALESCE(s.state,'planned') AS state,s.updated_at AS updatedAt,s.verified_at AS verifiedAt,verified.github_login AS verifiedBy,
-		(SELECT json_group_array(json_object('id',linked.id,'title',linked.title,'module',linked.module)) FROM (SELECT t.id,t.title,t.module FROM roadmap_feature_tasks ft JOIN tasks t ON t.id=ft.task_id WHERE ft.feature_id=f.id AND ft.scenario=? AND ft.active=1 ORDER BY t.created_at DESC,t.id DESC LIMIT 25) linked) AS tasksJson,
+		(SELECT json_group_array(json_object('id',linked.id,'title',linked.title,'module',linked.module,'state',linked.state)) FROM (SELECT t.id,t.title,t.module,${taskDashboardStateSql("t")} AS state FROM roadmap_feature_tasks ft JOIN tasks t ON t.id=ft.task_id WHERE ft.feature_id=f.id AND ft.scenario=? AND ft.active=1 ORDER BY t.created_at DESC,t.id DESC LIMIT 25) linked) AS tasksJson,
 		(SELECT json_group_array(json_object('id',recent.id,'url',recent.url,'label',recent.label,'description',recent.description,'createdAt',recent.created_at,'createdBy',recent.github_login)) FROM (SELECT e.id,e.url,e.label,e.description,e.created_at,creator.github_login FROM roadmap_feature_evidence e JOIN collaborators creator ON creator.id=e.created_by WHERE e.feature_id=f.id AND e.scenario=? AND e.is_valid=1 ORDER BY e.created_at DESC,e.id DESC LIMIT 10) recent) AS evidenceJson
 		FROM roadmap_features f JOIN roadmap_categories c ON c.id=f.category_id JOIN roadmap_milestones m ON m.id=f.milestone_id
 		LEFT JOIN roadmap_feature_status s ON s.feature_id=f.id AND s.scenario=? LEFT JOIN collaborators verified ON verified.id=s.verified_by
@@ -1678,6 +1698,15 @@ async function importRoadmapCatalog(db: D1Database, catalog: any, identity: WebI
 		if (typeof feature.required !== "boolean" || !Array.isArray(feature.acceptanceCriteria) || feature.acceptanceCriteria.length < 1 || feature.acceptanceCriteria.length > 12 || feature.acceptanceCriteria.some((item: any) => typeof item !== "string" || !item.trim() || item.length > 1000)) throw new Error(`Roadmap feature ${feature.id} has invalid acceptance criteria or required flag`);
 		if (!Array.isArray(feature.upstreamReferences) || feature.upstreamReferences.length > 12 || feature.upstreamReferences.some((item: any) => typeof item !== "string" || item.length > 300 || !/^https:\/\//.test(item))) throw new Error(`Roadmap feature ${feature.id} has invalid upstream references`);
 	}
+	// Existing acceptance evidence stays attached to its original criterion.
+  // The normal importer may append criteria, but changes or removals require a reviewed migration.
+  const storedAcceptance = await db.prepare("SELECT id,milestone_id AS milestoneId,description FROM release_acceptance_criteria ORDER BY milestone_id,id").all<{id:string; milestoneId:string; description:string}>();
+  for (const criterion of storedAcceptance.results) {
+    const match = criterion.id.match(/^(.+)\.acceptance\.(\d{3})$/);
+    const position = match ? Number(match[2]) - 1 : -1;
+    if (!match || match[1] !== criterion.milestoneId || catalog.releaseAcceptanceCriteria[criterion.milestoneId]?.[position] !== criterion.description)
+      throw new Error("Release acceptance changes require a reviewed migration: " + criterion.id);
+  }
 	const canonical = canonicalRoadmapJSON(catalog), catalogHash = await sha256(canonical);
 	if (await db.prepare("SELECT 1 AS present FROM roadmap_catalog_imports WHERE catalog_hash=?").bind(catalogHash).first()) return { imported: false, unchanged: true, catalogHash };
 	const current = await db.prepare(`SELECT f.id,f.title,f.category_id AS categoryId,f.milestone_id AS milestoneId,f.is_required AS required,
@@ -1706,6 +1735,11 @@ async function importRoadmapCatalog(db: D1Database, catalog: any, identity: WebI
 		...featureChunks.map((chunk) => db.prepare(`INSERT INTO roadmap_features (id,category_id,title,description,milestone_id,is_required,acceptance_criteria_json,upstream_references_json,created_at,updated_at)
 			SELECT json_extract(value,'$.id'),json_extract(value,'$.categoryId'),json_extract(value,'$.title'),json_extract(value,'$.description'),json_extract(value,'$.milestoneId'),json_extract(value,'$.required'),json_extract(value,'$.acceptanceCriteria'),json_extract(value,'$.upstreamReferences'),unixepoch(),unixepoch() FROM json_each(?) WHERE ${guard.sql}
 			ON CONFLICT(id) DO UPDATE SET category_id=excluded.category_id,title=excluded.title,description=excluded.description,milestone_id=excluded.milestone_id,is_required=excluded.is_required,acceptance_criteria_json=excluded.acceptance_criteria_json,upstream_references_json=excluded.upstream_references_json,active=1,updated_at=unixepoch()`).bind(chunk, ...guard.bindings)),
+    db.prepare(`INSERT OR IGNORE INTO release_acceptance_criteria(id,milestone_id,description,state,created_at,updated_at)
+      SELECT json_extract(m.value,'$.id')||'.acceptance.'||printf('%03d',CAST(c.key AS INTEGER)+1),
+        json_extract(m.value,'$.id'),c.value,'planned',unixepoch(),unixepoch()
+      FROM json_each(?) m JOIN json_each(json_extract(m.value,'$.acceptanceCriteria')) c
+      WHERE ${guard.sql}`).bind(milestonesJson, ...guard.bindings),
 		db.prepare(`INSERT OR IGNORE INTO roadmap_feature_status (feature_id,scenario,state,updated_at) SELECT id,'actual','planned',unixepoch() FROM roadmap_features WHERE active=1 AND ${guard.sql}`).bind(...guard.bindings),
 		db.prepare(`INSERT INTO roadmap_catalog_imports (catalog_hash,catalog_version,source_revision,feature_count,imported_by,imported_at) SELECT ?,?,?,?,?,unixepoch() WHERE ${guard.sql}`).bind(catalogHash, catalog.catalogVersion, catalog.source.reviewedMasterRevision ?? catalog.source.initialResearchRevision, catalog.features.length, identity.collaboratorId, ...guard.bindings),
 	];
@@ -1861,6 +1895,32 @@ async function dashboardApi(request: Request, env: Env) {
 			return json({ error: error instanceof Error ? error.message : "Forbidden" }, 403);
 		}
 	}
+  const releaseTaskMatch = path.match(/^\/api\/admin\/tasks\/([^/]+)\/release-requirements$/);
+  if (releaseTaskMatch && request.method === "GET") {
+    const taskId = decodeURIComponent(releaseTaskMatch[1]);
+    const task = await db.prepare("SELECT id,status FROM tasks WHERE id=?").bind(taskId).first();
+    if (!task) return json({ error: "Task not found" }, 404);
+    const [requirements, holds] = await Promise.all([
+      db.prepare(`SELECT r.requirement_id AS id,r.decision_id AS decisionId,r.closure_key AS closureKey,
+        r.contract_version AS contractVersion,c.state,c.revision FROM task_contract_requirements r
+        JOIN architecture_decisions d ON d.id=r.decision_id
+        LEFT JOIN decision_contract_revisions c ON c.decision_id=r.decision_id AND c.closure_key=r.closure_key AND c.contract_version=r.contract_version
+        WHERE r.task_id=? AND d.visibility='public' LIMIT 100`).bind(taskId).all(),
+      db.prepare(`SELECT id,kind,severity,visibility,title,resolution_action AS actionToResolve,
+        owner_role AS ownerRole,state,revision FROM task_release_holds WHERE task_id=? LIMIT 100`).bind(taskId).all()
+    ]);
+    return json({ task, requirements: requirements.results, holds: holds.results }, 200, { "cache-control": "no-store" });
+  }
+	if ((path === "/api/admin/release-contracts" || path === "/api/admin/tasks/release-requirements") && request.method === "POST") {
+    try {
+      const body = await request.json<Record<string, unknown>>();
+      const result = await mutateReleaseRequirement(db, body, identity.collaboratorId, requestCommitGuard, path === "/api/admin/release-contracts");
+      if (result.changed) invalidateDashboard();
+      return json(result, result.changed ? 200 : 409);
+    } catch (error) {
+      return json({ error: error instanceof Error && !/constraint|SQLITE|D1_ERROR/i.test(error.message) ? error.message : "Release requirement change could not be applied" }, 400);
+    }
+  }
 	if (path === "/api/admin/discord/outbox" && request.method === "GET") {
 		try { return json(await inspectDiscordOutbox(db, env.DISCORD_EVENT_DELIVERY_ENABLED === "true", {
 			tasks: env.DISCORD_TASKS_FORUM_CHANNEL_ID,
@@ -2288,7 +2348,7 @@ async function dashboardApi(request: Request, env: Env) {
 		if (pull.merged !== true || !/^[0-9a-f]{40}$/i.test(pull.merge_commit_sha ?? "")) return json({ error: "The approved pull request is not merged at the verified commit", code: "github_validation_failed" }, 409);
 		const integrationId = id();
 		const integrationStatements = [db.prepare(`INSERT INTO integrations (id,task_id,submission_id,submitted_commit_sha,merge_commit_sha,integrated_by,integrated_at)
-			SELECT ?,s.task_id,s.id,s.commit_sha,?,?,unixepoch() FROM submissions s WHERE s.id=? AND s.status='accepted' AND s.commit_sha=? AND s.pull_request_url=? AND ${requestCommitGuard.sql} RETURNING id`)
+			SELECT ?,s.task_id,s.id,s.commit_sha,?,?,unixepoch() FROM submissions s WHERE s.id=? AND s.status='accepted' AND s.commit_sha=? AND s.pull_request_url=? AND EXISTS(SELECT 1 FROM tasks t WHERE t.id=s.task_id AND ${taskReleaseRequirementsSatisfiedSql('t')}) AND ${requestCommitGuard.sql} RETURNING id`)
 			.bind(integrationId, pull.merge_commit_sha.toLowerCase(), identity.collaboratorId, submissionId, submission.commitSha, submission.pullRequestUrl, ...requestCommitGuard.bindings)];
 		if (env.DISCORD_EVENT_DELIVERY_ENABLED === "true") integrationStatements.push(taskEventFromSubmissionStatement(db, submission.taskId, submissionId, "task.integrated"));
 		integrationStatements.push(db.prepare(`INSERT INTO activity(id,task_id,actor_id,action,details_json,created_at)

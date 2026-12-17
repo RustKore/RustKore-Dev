@@ -420,6 +420,8 @@ input::placeholder, textarea::placeholder { color: #7c828a; opacity: 1; }
 .relation-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px; border: 1px solid var(--line); }
 .relation-row .inline-task-link { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dependency-note { padding: 10px; border-left: 2px solid var(--blocked); background: #3a33224c; }
+.release-warning { padding: 12px; border: 1px solid var(--blocked); border-left-width: 4px; border-radius: 4px; }
+.release-warning h3 { color: var(--blocked); }
 .detail-event { display: flex; align-items: start; justify-content: space-between; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--line); }
 .detail-event-main { display: grid; min-width: 0; gap: 4px; }
 .detail-event-main strong { font-size: 12px; }
