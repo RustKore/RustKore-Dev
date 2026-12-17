@@ -3,10 +3,11 @@
   "applicationIdEnv": "DISCORD_APPLICATION_ID",
   "channels": {
     "rules": { "id": "1578557443049521184", "type": 0 },
-    "roles": { "idEnv": "DISCORD_ROLES_CHANNEL_ID", "type": 0 },
+    "roles": { "id": "1580267878089887946", "idEnv": "DISCORD_ROLES_CHANNEL_ID", "type": 0 },
     "announcements": { "id": "1578594107280859166", "type": 5 },
     "project-status": { "id": "1578604376610709534", "type": 0 },
     "general": { "id": "1578496951165526028", "type": 0 },
-    "introductions": { "id": "1578604317563162735", "type": 0 }
+    "introductions": { "id": "1578604317563162735", "type": 0 },
+    "pull-requests": { "idEnv": "DISCORD_PULL_REQUESTS_FORUM_CHANNEL_ID", "type": 15 }
   }
 }
