@@ -399,7 +399,10 @@ async function preflight(client: DiscordClient, env: EventEnv, forumId: string, 
 			const everyoneAccess = await client.get<{ permissions?: string }>(`/channels/${forumId}/permissions/role/${GUILD_ID}`);
 			if (typeof everyoneAccess.permissions !== "string" || !/^\d+$/.test(everyoneAccess.permissions)) throw new Error("permissions");
 			const everyonePermissions = BigInt(everyoneAccess.permissions);
-			if ((everyonePermissions & permissions.SEND_MESSAGES) !== 0n || (everyonePermissions & permissions.SEND_MESSAGES_IN_THREADS) === 0n) throw new Error("permissions");
+			const everyoneCanView = (everyonePermissions & permissions.VIEW_CHANNEL) !== 0n;
+			// Private destinations are useful for isolated operational tests and do not
+			// expose community posts. Public forums must explicitly allow replies.
+			if ((everyonePermissions & permissions.SEND_MESSAGES) !== 0n || everyoneCanView && (everyonePermissions & permissions.SEND_MESSAGES_IN_THREADS) === 0n) throw new Error("permissions");
 		}
 		return { botId: bot.id, forum, statusTags };
 	})();

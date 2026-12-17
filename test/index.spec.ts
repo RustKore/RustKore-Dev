@@ -6782,6 +6782,10 @@ describe("Discord transactional task outbox", () => {
 		const moderatedRows=Object.values(statusLabels).map((name,index)=>({id:String(1578496955555555700+index),name,moderated:name==="Approved"}));
 		const moderatedApi=baseDiscordApi({channel:{available_tags:moderatedRows},onCreate:async()=>{moderatedWrites++;return response({});}},await eventFor(moderated.body.id));
 		expect((await run({discord_api:moderatedApi,DISCORD_TASKS_TAGS:JSON.stringify(statusLabels)},moderated.body.id)).reason).toBe("configuration");expect(moderatedWrites).toBe(0);
+
+		const privateForum=await createTask(true,`Private validation forum ${crypto.randomUUID()}`);let privateCreates=0;
+		const privateApi=baseDiscordApi({everyonePermissionBits:"0",channel:{available_tags:tagRows},onCreate:async(request,row)=>{privateCreates++;const body=await request.json<any>(),threadId=nextId();return response({...forumThread(row.entityId,row.sourceActivityId,threadId,{name:body.name}),applied_tags:body.applied_tags??[],message:{id:threadId,channel_id:threadId,author:{id:botId},content:body.message.content,embeds:body.message.embeds,components:body.message.components}});}},await eventFor(privateForum.body.id));
+		expect((await run({discord_api:privateApi,DISCORD_TASKS_TAGS:JSON.stringify(statusLabels)},privateForum.body.id)).reason).toBe("published");expect(privateCreates).toBe(1);
 	});
 
 	it("keeps initial task backfill disabled by default and queues bounded snapshots through the shared outbox", async () => {
