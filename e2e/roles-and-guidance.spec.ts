@@ -1,6 +1,14 @@
 import { expect, test, type Page } from "@playwright/test";
+import { mkdirSync } from "node:fs";
+import { resolve } from "node:path";
 
-async function useFixtureSession(page: Page, role: "COLLAB_ACCOUNT" | "COLLAB_ARCH" | "COLLAB_MCP" | "MAINTAINER" | "RELEASE" | "ARCH_REVIEWER" | "ADMIN") {
+async function capturePr87(page: Page, name: string) {
+	const directory = resolve("artifacts/pr87-captures");
+	mkdirSync(directory, { recursive: true });
+	await page.screenshot({ path: resolve(directory, name), fullPage: true });
+}
+
+async function useFixtureSession(page: Page, role: "COLLAB_ACCOUNT" | "COLLAB_ARCH" | "COLLAB_MCP" | "MAINTAINER" | "RELEASE" | "ARCH_REVIEWER" | "ADMIN" | "ONBOARDING") {
 	const prefix = role === "ARCH_REVIEWER" ? "ARCH_REVIEWER" : role;
 	const session = process.env[`RK_ACCEPTANCE_${prefix}_SESSION`];
 	const csrf = process.env[`RK_ACCEPTANCE_${prefix}_CSRF`];
@@ -68,6 +76,8 @@ test("collaborator issues, rotates, revokes a scoped credential and logs out", a
 	await useFixtureSession(page, "COLLAB_ACCOUNT");
 	await page.goto("/#account");
 	await expect(page.locator("#account")).toBeVisible();
+	await expect(page.locator("#onboarding-next-title")).toHaveText("Configure a compatible client");
+	await capturePr87(page, "account-authenticated.png");
 	await page.locator(".account-menu > summary").click();
 	await expect(page.locator("#account-label")).toContainText("acceptance-collaborator");
 	await expect(page.locator("#admin-nav")).toBeHidden();
@@ -79,6 +89,7 @@ test("collaborator issues, rotates, revokes a scoped credential and logs out", a
 	const created = await createResponse;
 	expect(created.ok()).toBeTruthy();
 	await expect(page.locator("#new-token")).toBeVisible();
+	await expect(page.locator("#onboarding-next-title")).toHaveText("Configure a compatible client");
 	const firstToken = await page.locator(".new-token-value").textContent();
 	expect(firstToken).toMatch(/^rk_/);
 	const rotateResponse = page.waitForResponse(response => /\/api\/tokens\/[^/]+\/rotate$/.test(response.url()));
@@ -107,6 +118,8 @@ test("maintainer creates a task while release manager keeps maintainer controls 
 	await expect(page.locator("#admin-nav")).toBeVisible();
 	await page.locator("#admin-nav").click();
 	await expect(page.locator("#administration")).toBeVisible();
+	await page.locator(".account-menu > summary").click();
+	await capturePr87(page, "administration-authenticated.png");
 	await page.locator("#admin-tab-reservations").click();
 	const reservationRow = page.locator("#admin-reservation-list .reservation-admin-row").filter({ hasText: "Acceptance active reservation" });
 	await expect(reservationRow).toContainText("acceptance-collaborator");
@@ -260,6 +273,37 @@ test("Roadmap preserves the latest search entered while initialization APIs are 
 	expect(await page.evaluate(() => (window as unknown as { __roadmapSearchRenderCount: number }).__roadmapSearchRenderCount)).toBe(1);
 });
 
+test("local MVP v1.2 projection preserves 57 decisions, 72 closure units, and existing approvals", async ({ page }) => {
+	test.skip(!process.env.RK_ACCEPTANCE_MVP_DECISIONS_FILE, "local MVP v1.2 fixture path was not supplied");
+	await useFixtureSession(page, "COLLAB_ARCH");
+	await page.goto("/architecture.html");
+	const collaboratorIndex = await page.evaluate(async () => { const response = await fetch("/api/architecture/questions", { cache: "no-store" }); return { status: response.status, data: await response.json() }; });
+	expect(collaboratorIndex.status, JSON.stringify(collaboratorIndex.data)).toBe(200);
+	expect(collaboratorIndex.data.questions.some((question: { id: string }) => question.id === "D11")).toBe(false);
+	await page.context().clearCookies();
+	await useFixtureSession(page, "ARCH_REVIEWER");
+	await page.goto("/architecture.html");
+	await page.getByRole("tab", { name: "Decisions" }).click();
+	await page.setViewportSize({ width: 1470, height: 900 });
+	await expect(page.locator("#question-total")).toHaveText("57");
+	await expect(page.locator("#closure-total")).toHaveText("72");
+	await expect(page.locator("#closure-approved")).toHaveText("7");
+	await expect(page.locator("#closure-pending")).toHaveText("65");
+	await page.locator("#question-search").fill("D11");
+	const decision = page.locator(".question-row").filter({ hasText: "D11" });
+	await expect(decision).toBeVisible();
+	await decision.click();
+	await expect(page.locator("#question-detail")).toContainText("Perfil inicial rAthena");
+	await capturePr87(page, "decisions-authenticated-desktop.png");
+	await page.setViewportSize({ width: 390, height: 844 });
+	await page.locator("#questions-back").click();
+	await expect(page.locator("#question-search")).toBeVisible();
+	await page.locator("#question-search").fill("");
+	await page.locator("#question-D11").click();
+	await expect(page.locator("#question-detail")).toBeVisible();
+	await capturePr87(page, "decisions-authenticated-mobile.png");
+});
+
 test("Architecture keeps C4 central and records questions linked to Discord", async ({ page }) => {
 	test.setTimeout(30_000);
 	await useFixtureSession(page, "MAINTAINER");
@@ -270,6 +314,7 @@ test("Architecture keeps C4 central and records questions linked to Discord", as
 	await expect(page.locator("#tab-c3")).toBeVisible();
 	await page.locator("#tab-c2").click(); await expect(page.locator("#tab-c2")).toHaveAttribute("aria-selected", "true");
 	await page.locator("#tab-c3").click(); await expect(page.locator("#tab-c3")).toHaveAttribute("aria-selected", "true");
+	await capturePr87(page, "architecture-c4-mobile.png");
 	await expect(page.locator("#show-decisions")).toBeHidden();
 	await expect(page.locator("#decisions-panel")).toBeHidden();
 	expect(await page.evaluate(async () => fetch("/api/architecture/decisions").then(response => response.status))).toBe(410);
@@ -363,9 +408,12 @@ test("maintainer imports roadmap catalog and persists requirement state, evidenc
 	await expect(evidenceForm).not.toHaveAttribute("aria-busy", "true");
 	await expect(page.locator("#roadmap-notice")).toContainText(/evidence added/i);
 	const taskForm = feature.locator(".feature-task-form");
-	await taskForm.locator('[name="taskId"]').fill("acceptance-task-main");
+	const taskId = taskForm.locator('[name="taskId"]');
+	await taskId.fill("acceptance-task-main");
+	await expect(taskId).toHaveValue("acceptance-task-main");
+	expect(await taskId.evaluate((input: HTMLInputElement) => input.checkValidity())).toBe(true);
 	const linkResponse = page.waitForResponse(response => response.url().endsWith("/api/admin/roadmap/features/testing.roadmap-import/tasks") && response.request().method() === "POST");
-	await taskForm.getByRole("button").click();
+	await taskForm.locator('button[type="submit"]').click();
 	expect((await linkResponse).ok()).toBeTruthy();
 	await expect(taskForm).not.toHaveAttribute("aria-busy", "true");
 	await expect(page.locator("#roadmap-notice")).toContainText(/task linked/i);
@@ -434,9 +482,28 @@ test("deterministic MCP contribution is independently reviewed, integrated, and 
 	expect(history.body.result.structuredContent.activities.map((item: { action: string }) => item.action)).toContain("task.integrated");
 	await page.goto("/#contributors");
 	await expect(page.locator("#history-list")).toContainText("Acceptance prerequisite task");
-	await page.getByRole("link", { name: /view contribution history/i }).click();
+	await page.locator("#community-history-contributions").click();
+	await expect(page.locator("#community-contribution-view")).toBeVisible();
+	await expect(page.locator("#history-list")).toContainText("Acceptance prerequisite task");
+	await page.locator("#community-contribution-view .history-more").click();
 	await expect(page).toHaveURL(/#contribution-history$/);
 	await expect(page.locator("#contribution-page-list")).toContainText("Acceptance prerequisite task");
+});
+
+test("onboarding highlights credential setup only while the local session has no active credential", async ({ page }) => {
+	await useFixtureSession(page, "ONBOARDING");
+	await page.goto("/#get-started");
+	await expect(page.locator("#onboarding-next-title")).toHaveText("Create an MCP credential");
+	await expect(page.locator('[data-onboarding-step="credential"]')).toHaveAttribute("aria-current", "step");
+	await page.locator("#onboarding-next-link").click();
+	await expect(page).toHaveURL(/#account$/);
+	await page.locator('#token-form [name="name"]').fill("onboarding acceptance client");
+	await page.locator('#token-form [name="scope"]').selectOption("collaborate");
+	const response = page.waitForResponse(item => item.url().endsWith("/api/tokens") && item.request().method() === "POST");
+	await page.locator('#token-form button[type="submit"]').click();
+	expect((await response).status()).toBe(201);
+	await expect(page.locator("#onboarding-next-title")).toHaveText("Configure a compatible client");
+	await expect(page.locator('[data-onboarding-step="client"]')).toHaveAttribute("aria-current", "step");
 });
 
 test("Guidance opens, searches topics, and loads a topic from Architecture", async ({ page }) => {

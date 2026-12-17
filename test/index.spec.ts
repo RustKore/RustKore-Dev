@@ -842,6 +842,11 @@ describe("persistent architecture workspace", () => {
 		const publicList = await responseJson<any>(await webRequest("/api/architecture/questions", "GET", stranger.session));
 		expect(publicList.questions).toContainEqual(expect.objectContaining({ id: record.id, state: "open", components: [{ id: "scheduler", name: "Scheduler" }] }));
 		expect(JSON.stringify(publicList)).not.toContain("alternatives");
+		const privateId = `private-question-${crypto.randomUUID()}`;
+		await db.prepare("INSERT INTO architecture_decisions(id,title,decision_class,problem,visibility,question_state) VALUES(?,?,'C',?,'private','open')").bind(privateId,"Private editorial review fixture","Review-only context; not published.").run();
+		expect((await responseJson<any>(await webRequest("/api/architecture/questions", "GET", stranger.session))).questions.some((question: any) => question.id === privateId)).toBe(false);
+		const reviewer = await webMember("architecture-question-reviewer", "Maintainers");
+		expect((await responseJson<any>(await webRequest("/api/architecture/questions", "GET", reviewer.session))).questions).toContainEqual(expect.objectContaining({ id: privateId, state: "open" }));
 		const closed = await webRequest(`/api/architecture/questions/${record.id}`, "PATCH", maintainer.session, { expectedRevision: record.revision, title: "Question index test", description: "A short public question summary.", discordTopicUrl: "https://discord.com/channels/1578496950393639105/1580297512810717385", componentIds: ["scheduler"], taskIds: [], state: "closed", conclusion: "Recorded manually after Discord discussion." });
 		expect(closed.status).toBe(200);
 		expect((await responseJson<any>(await webRequest("/api/architecture/questions", "GET", stranger.session))).questions).toContainEqual(expect.objectContaining({ id: record.id, state: "closed", conclusion: "Recorded manually after Discord discussion." }));
@@ -3919,9 +3924,20 @@ describe("RustKore coordinator and stateless MCP", () => {
 				db.prepare("INSERT INTO integrations (id,task_id,submission_id,submitted_commit_sha,merge_commit_sha,integrated_by,integrated_at) VALUES (?,?,?,?,?,?,unixepoch())").bind(`rank-page-integration-${String(index).padStart(2,"0")}`,taskId,submissionId,sha,(index+900).toString(16).padStart(40,"0"),collaboratorId),
 			]);
 		}
+		const winningAgentId="rank-page-agent-00",winningCollaboratorId="rank-page-person-00";
+		for(let bonus=0;bonus<3;bonus++){
+			const taskId=`rank-page-bonus-task-${bonus}`,submissionId=`rank-page-bonus-submission-${bonus}`,sha=(950+bonus).toString(16).padStart(40,"0");
+			await db.batch([
+				db.prepare("INSERT INTO tasks (id,title,description,acceptance_criteria,priority,status,created_by,created_at,updated_at,module) VALUES (?,?,?,'Verified',50,'accepted',?,unixepoch(),unixepoch(),'Ranking')").bind(taskId,`Rank bonus integration ${bonus}`,"Ranking metric fixture",adminId),
+				db.prepare("INSERT INTO submissions (id,task_id,agent_id,commit_sha,pull_request_url,summary,status,created_at,submitted_github_user_id,submitted_github_login) VALUES (?,?,?, ?,NULL,'Rank contribution','accepted',unixepoch(),81000,'rank-person-00')").bind(submissionId,taskId,winningAgentId,sha),
+				db.prepare("INSERT INTO integrations (id,task_id,submission_id,submitted_commit_sha,merge_commit_sha,integrated_by,integrated_at) VALUES (?,?,?,?,?,?,unixepoch())").bind(`rank-page-bonus-integration-${bonus}`,taskId,submissionId,sha,(980+bonus).toString(16).padStart(40,"0"),winningCollaboratorId),
+			]);
+		}
 		const pageOne=await json<any>(await request("/api/ranking?measure=integrated&module=Ranking&period=all&limit=10","GET"));
 		const pageTwo=await json<any>(await request(`/api/ranking?measure=integrated&module=Ranking&period=all&limit=10&cursor=${encodeURIComponent(pageOne.nextCursor)}`,"GET"));
 		expect(pageOne.items).toHaveLength(10);expect(pageTwo.items).toHaveLength(2);expect(new Set([...pageOne.items,...pageTwo.items].map((person:any)=>person.login)).size).toBe(12);
+		expect(pageOne.items[0]).toMatchObject({ login:"rank-person-00",metric:4 });
+		expect([...pageOne.items,...pageTwo.items].map((person:any)=>person.login)).toEqual(Array.from({length:12},(_,index)=>`rank-person-${String(index).padStart(2,"0")}`));
 
 		await db.prepare("UPDATE tasks SET status='open',assignee_agent_id=NULL,lease_id=NULL,lease_until=NULL WHERE status='claimed'").run();
 		const reservationOwner=await credential("Reservation page owner","collaborator","lease-demo-agent"), activeTasks=[];

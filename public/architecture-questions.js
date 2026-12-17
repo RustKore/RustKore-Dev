@@ -255,7 +255,12 @@ stateFilter?.addEventListener('change', showFilteredStatus);
 blockingFilter?.addEventListener('change', showFilteredStatus);
 topicFilter?.addEventListener('change', showFilteredStatus);
 addButton?.addEventListener('click', () => openForm());
-backButton?.addEventListener('click', () => { workspace.classList.remove('has-selection'); backButton.hidden = true; list.querySelector('.question-row')?.focus(); });
+backButton?.addEventListener('click', () => {
+  selectedId = null;
+  if (new URLSearchParams(location.hash.slice(1)).has('question')) history.replaceState(null, '', `${location.pathname}${location.search}`);
+  render();
+  list.querySelector('.question-row')?.focus();
+});
 document.querySelectorAll('[data-question-close]').forEach((button) => button.addEventListener('click', () => dialog.close()));
 form?.addEventListener('submit', async (event) => {
   event.preventDefault();
@@ -274,4 +279,5 @@ form?.addEventListener('submit', async (event) => {
 window.addEventListener('hashchange', onHashChange);
 window.addEventListener('rustkore:accountcontextchange', (event) => { load({ session: event.detail?.session ? { authenticated: true } : null }); });
 window.addEventListener('rustkore:languagechange', render);
+window.matchMedia('(max-width: 760px)').addEventListener('change', render);
 window.RustKoreUI?.getSessionContext().then(load).catch(hideSection);

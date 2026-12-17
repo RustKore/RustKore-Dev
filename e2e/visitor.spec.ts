@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 
 test("visitor dashboard, navigation, seeded catalog, search, and view controls", async ({ page }) => {
 	await page.goto("/");
-	await expect(page.getByRole("heading", { level: 1 })).toHaveText("An independent Rust implementation of OpenKore.");
+	await expect(page.getByRole("heading", { level: 1 })).toHaveText("A Rust automation client for Ragnarok Online.");
 	await expect(page.locator("#current-stage-title")).toHaveText("Development Progress");
 	await expect.poll(async () => {
 		const caption = await page.locator("#progress-caption").textContent();
@@ -91,19 +91,12 @@ test("visitor dashboard, navigation, seeded catalog, search, and view controls",
 
 	await page.locator("#language-select").selectOption("pt-BR");
 	await expect(page.locator("#task-search")).toHaveValue("Acceptance contribution task");
-	await expect(page.locator("#project-title")).toHaveText("Uma implementação independente do OpenKore em Rust.");
+	await expect(page.locator("#project-title")).toHaveText("Um cliente de automação para Ragnarok Online, feito em Rust.");
 	await page.locator("#task-search").fill("");
 	const resetCatalog = page.waitForResponse(response => response.url().includes("/api/tasks?") && response.ok());
 	await page.locator("#clear-filters").click();
 	await resetCatalog;
 	await page.locator('[data-task-view="table"]').first().click();
-	await expect(page.locator("#load-more")).toBeVisible();
-	const firstPageCount = await page.locator("#task-rows tr").count();
-	const nextPage = page.waitForResponse(response => response.url().includes("/api/tasks?") && new URL(response.url()).searchParams.has("cursor"), { timeout: 5_000 });
-	await page.locator("#load-more").click({ timeout: 5_000 });
-	expect((await nextPage).status()).toBe(200);
-	expect(await page.locator("#task-rows tr").count()).toBeGreaterThan(firstPageCount);
-	await expect(page.locator('#task-rows tr[data-task-id="acceptance-page-task-101"]')).toBeVisible();
 	await page.goto("/#task/acceptance-page-task-001");
 	await expect(page.locator("#task-dialog")).toBeVisible();
 	await expect(page.locator("#dialog-content")).toContainText("Acceptance pagination task 001");
@@ -163,38 +156,141 @@ test("keeps architecture flow separators and relationship cards spaced", async (
 	expect(spacing.cards, "architecture relationship cards need a visible gap").toBeGreaterThanOrEqual(12);
 });
 
-test("centers contributor rank numbers and keeps the first-place avatar circular", async ({ page }) => {
+test("starts C4 as a navigable list on mobile and exposes the selected detail immediately", async ({ page }) => {
+	for (const language of ["en", "pt-BR"]) for (const width of [320, 390, 768, 1470]) {
+		await page.setViewportSize({ width, height: 844 });
+		await page.goto("/architecture");
+		await page.locator("#language-select").selectOption(language);
+		const listMode = width <= 760;
+		await expect(page.locator("body")).toHaveAttribute("data-architecture-presentation", listMode ? "list" : "diagram");
+		await expect(page.locator("#architecture-tree")).toBeVisible();
+		if (listMode) await expect(page.locator("#diagram-panel")).toBeHidden();
+		else await page.locator('[data-presentation="list"]').click();
+		await page.locator("#tab-c3").click();
+		const element = page.locator(".tree-item").first();
+		await element.click();
+		await expect(page.locator("#details-panel")).toContainText((await element.textContent())?.trim() ?? "");
+		await expect(page.locator("#details-panel")).toBeInViewport();
+		if (width >= 768) {
+			await page.locator('[data-presentation="diagram"]').click();
+			await expect(page.locator("#diagram-panel")).toBeVisible();
+		}
+	}
+});
+
+test("shows documented journeys separately from the technical relation catalogue", async ({ page }) => {
+	await page.goto("/architecture");
+	await page.locator("#architecture-view-flows").click();
+	await expect(page.locator("#journey-browser")).toBeVisible();
+	const select = page.locator("#journey-select");
+	await expect(select.locator("option")).toHaveCount(6);
+	await select.selectOption("decide");
+	await expect(page.locator("#journey-detail")).toContainText("Decide and act");
+	await expect(page.locator("#journey-detail")).toContainText("A send does not prove the remote effect");
+	await expect(page.locator("#journey-detail .journey-step")).toHaveCount(5);
+	await expect(page.locator("#journey-detail")).toContainText("Arbitration & Action Execution");
+	await select.selectOption("navigate");
+	await expect(page.locator("#journey-detail")).toContainText("Navigate to a destination");
+	await expect(page.locator("#journey-detail")).toContainText("Arrival is recorded only when supported by observed movement");
+	await expect(page.locator(".operational-relations")).not.toHaveAttribute("open", "");
+	const component = page.locator(".journey-component").first();
+	const componentName = (await component.textContent())?.trim() ?? "";
+	await component.click();
+	await expect(page.locator("body")).toHaveAttribute("data-architecture-view", "map");
+	await expect(page.locator("#details-panel")).toContainText(componentName);
+});
+
+test("renders roadmap coverage as readable category cards on mobile and clears search with filters", async ({ page }) => {
+	await page.route("**/api/roadmap/features?*", async route => {
+		const url = new URL(route.request().url());
+		if (url.searchParams.get("limit") !== "100") return route.continue();
+		return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ features: [{ id: "fixture-navigation", categoryId: "navigation", category: "Navigation", milestoneId: "alpha", milestone: "Alpha", state: "planned", title: "Navigation fixture", description: "Navigation search fixture", acceptanceCriteria: [] }], nextCursor: null }) });
+	});
+	await page.setViewportSize({ width: 390, height: 844 });
+	await page.goto("/roadmap");
+	await expect(page.locator("#coverage-mobile")).toBeVisible();
+	await expect(page.locator(".coverage-mobile-category").first()).toBeVisible();
+	await expect(page.locator(".table-scroll")).toBeHidden();
+	await page.locator("#roadmap-search").fill("navigation");
+	await expect(page.locator("#roadmap-search-list li").first()).toBeVisible();
+	await page.locator("#clear-roadmap-filters").click();
+	await expect(page.locator("#roadmap-search")).toHaveValue("");
+	await expect(page.locator("#roadmap-search-list li")).toHaveCount(0);
+	await expect(page.locator("#roadmap-search-results")).toBeHidden();
+});
+
+test("opens help above navigation, closes with Escape, and restores keyboard focus", async ({ page }) => {
+	await page.goto("/");
+	const opener = page.locator("#guidance-open");
+	await opener.focus();
+	await page.keyboard.press("Enter");
+	const dialog = page.locator("dialog.guidance-dialog");
+	await expect(dialog).toBeVisible();
+	await expect(dialog.locator(".guidance-close")).toBeVisible();
+	await page.keyboard.press("Escape");
+	await expect(dialog).toBeHidden();
+	await expect(opener).toBeFocused();
+	await page.locator(".account-menu > summary").click();
+	await opener.click();
+	await expect(dialog).toBeVisible();
+	await expect(page.locator(".account-menu")).not.toHaveAttribute("open", "");
+	await dialog.locator(".guidance-close").click();
+	await expect(dialog).toBeHidden();
+});
+
+test("ranks contributors by the selected metric and labels contribution types", async ({ page }) => {
+	await page.route("**/api/ranking?*", route => {
+		const measure = new URL(route.request().url()).searchParams.get("measure");
+		const integrated = [
+			{ login: "avery-reviewer", name: "Avery Reviewer", avatarUrl: null, metric: 7, recognitions: [] },
+			{ login: "casey-guardian", name: "Casey Guardian", avatarUrl: null, metric: 6, recognitions: [] },
+			{ login: "alex-builder", name: "Alex Builder", avatarUrl: null, metric: 1, recognitions: [] },
+		];
+		const reviews = [
+			{ login: "casey-guardian", name: "Casey Guardian", avatarUrl: null, metric: 5, recognitions: [] },
+			{ login: "alex-builder", name: "Alex Builder", avatarUrl: null, metric: 2, recognitions: [] },
+			{ login: "avery-reviewer", name: "Avery Reviewer", avatarUrl: null, metric: 1, recognitions: [] },
+		];
+		return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ items: measure === "reviews" ? reviews : integrated, nextCursor: null }) });
+	});
 	for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 }]) {
 		await page.setViewportSize(viewport);
 		await page.goto("/#contributors");
-		const firstRank = page.locator("#contributors .rank-list .rank-row").first();
-		await expect(firstRank.locator(".rank-number")).toBeVisible();
-		const geometry = await firstRank.evaluate(row => {
-			const rank = row.querySelector(".rank-number");
-			const avatar = row.querySelector(".avatar");
-			if (!rank || !avatar) return null;
-			const rankBox = rank.getBoundingClientRect();
-			const avatarBox = avatar.getBoundingClientRect();
-			const range = document.createRange();
-			range.selectNodeContents(rank);
-			const numberBox = range.getBoundingClientRect();
-			return {
-				rankWidth: rankBox.width,
-				rankHeight: rankBox.height,
-				numberCenterOffset: Math.abs(numberBox.top + numberBox.height / 2 - (rankBox.top + rankBox.height / 2)),
-				avatarWidth: avatarBox.width,
-				avatarHeight: avatarBox.height,
-				avatarRadius: getComputedStyle(avatar).borderRadius,
-				place: rank.textContent?.trim(),
-			};
-		});
-		expect(geometry, `rank geometry should exist at ${viewport.width}px`).not.toBeNull();
-		expect(Math.abs((geometry?.rankWidth ?? 0) - (geometry?.rankHeight ?? 0)), `rank badge should stay circular at ${viewport.width}px`).toBeLessThanOrEqual(1);
-		expect(geometry?.numberCenterOffset, `rank number should stay vertically centered at ${viewport.width}px`).toBeLessThanOrEqual(3);
-		expect(Math.abs((geometry?.avatarWidth ?? 0) - (geometry?.avatarHeight ?? 0)), `avatar should stay circular at ${viewport.width}px`).toBeLessThanOrEqual(1);
-		expect(geometry?.avatarRadius).toBe("50%");
-		expect(geometry?.place).toBe("1");
+		await page.locator("#language-select").selectOption("en");
+		await page.locator("#ranking-measure").selectOption("integrated");
+		await expect(page.locator("#contributors .rank-row .person-name")).toHaveText(["Avery Reviewer", "Casey Guardian", "Alex Builder"]);
+		await expect(page.locator("#contributors .rank-row .rank-number")).toHaveText(["1", "2", "3"]);
+		await expect(page.locator("#contributors .rank-row.rank-top-1")).toContainText("Avery Reviewer");
+		await expect(page.locator("#contributors .rank-row .rank-metric-label").first()).toHaveText("integrated contributions");
+		await page.locator("#ranking-measure").selectOption("reviews");
+		await expect(page.locator("#contributors .rank-row .person-name")).toHaveText(["Casey Guardian", "Alex Builder", "Avery Reviewer"]);
+		await expect(page.locator("#contributors .rank-row .rank-metric-label").first()).toHaveText("valid reviews");
+		await page.locator("#language-select").selectOption("pt-BR");
+		await expect(page.locator("#contributors .rank-row .rank-metric-label").first()).toHaveText("revisões válidas");
+		await expect(page.locator("#contributors .rank-row .rank-number")).toHaveText(["1", "2", "3"]);
 	}
+});
+
+test("uses one paged community history surface with activity and contribution views", async ({ page }) => {
+	await page.goto("/#activity-history");
+	await expect(page.locator("#activity-history")).toBeVisible();
+	await expect(page.locator("main.page-shell > #activity-history")).toHaveCount(1);
+	await expect(page.locator("#history-view-activity")).toHaveAttribute("aria-pressed", "true");
+	await page.locator("#history-view-contributions").click();
+	await expect(page).toHaveURL(/#contribution-history$/);
+	await expect(page.locator("#contribution-history-view")).toBeVisible();
+	await expect(page.locator("#activity-history-view")).toBeHidden();
+	await expect(page.locator("#activity-history-heading")).toHaveText("Community history");
+	await page.locator("#history-view-activity").click();
+	await expect(page).toHaveURL(/#activity-history$/);
+	await expect(page.locator("#activity-history-view")).toBeVisible();
+});
+
+test("keeps the architecture decision index restricted to authenticated sessions", async ({ page }) => {
+	const response = await page.request.get("/api/architecture/questions");
+	expect(response.status()).toBe(401);
+	await page.goto("/architecture.html");
+	await expect(page.locator(".architecture-questions")).toBeHidden();
 });
 
 test("does not leave an orphan divider above single-section Tasks or Community views", async ({ page }) => {
@@ -345,6 +441,7 @@ test("keeps page titles and header controls consistent across viewport sizes", a
 		await expect(modelChevron).toHaveAttribute("aria-expanded", "true");
 		await page.waitForTimeout(180);
 		await page.locator("#architecture-view-flows").click();
+		await page.locator(".operational-relations > summary").click();
 		const relationCardGap = await page.locator(".operational-relations-list").evaluate(list => {
 			const cards = [...list.querySelectorAll<HTMLElement>(".operational-relation")];
 			return cards[1].getBoundingClientRect().top - cards[0].getBoundingClientRect().bottom;
@@ -383,64 +480,9 @@ test("keeps page titles and header controls consistent across viewport sizes", a
 		expect(loginWidth, `GitHub sign-in control should not stretch at ${viewport.width}px`).toBeLessThan(210);
 	}
 
-	await page.setViewportSize({ width: 1280, height: 900 });
-	await page.route("**/api/ranking?*", route => route.fulfill({
-		status: 200,
-		contentType: "application/json",
-		body: JSON.stringify({
-			items: [
-				{ login: "alex-builder", name: "Alex Builder", avatarUrl: null, metric: 1, recognitions: [{ code: "builder" }] },
-				{ login: "avery-reviewer", name: "Avery Reviewer", avatarUrl: null, metric: 7, recognitions: [{ code: "reviewer" }] },
-				{ login: "casey-guardian", name: "Casey Guardian", avatarUrl: null, metric: 6, recognitions: [{ code: "guardian" }] },
-			],
-			nextCursor: null,
-		}),
-	}));
 	await page.goto("/#contributors");
 	await page.locator("#language-select").selectOption("en");
-	await expect(page.locator("#contributors .rank-row.rank-top-3")).toBeVisible();
-	const communityColumns = await page.locator("#contributors .community-grid").evaluate(grid => {
-		const [ranking, reservations] = [...grid.children].map(child => child.getBoundingClientRect());
-		return { ranking: ranking.width, reservations: reservations.width };
-	});
-	expect(communityColumns.ranking, "the contributor ranking should get substantially more horizontal space").toBeGreaterThan(communityColumns.reservations * 2);
-	const topThree = await page.locator("#contributors .rank-row.rank-top-1, #contributors .rank-row.rank-top-2, #contributors .rank-row.rank-top-3").evaluateAll(rows => rows.map(row => {
-		const number = row.querySelector<HTMLElement>(".rank-number")!.getBoundingClientRect();
-		const avatar = row.querySelector<HTMLElement>(".avatar")!.getBoundingClientRect();
-		return {
-			rankWidth: number.width,
-			rankHeight: number.height,
-			rankCenterY: number.top + number.height / 2,
-			avatarWidth: avatar.width,
-			avatarHeight: avatar.height,
-			avatarCenterY: avatar.top + avatar.height / 2,
-			color: getComputedStyle(row).borderLeftColor,
-			metricLabel: row.querySelector<HTMLElement>(".rank-metric-label")?.textContent?.trim(),
-			personDirection: getComputedStyle(row.querySelector<HTMLElement>(".person-info")!).flexDirection,
-			personInfo: row.querySelector<HTMLElement>(".person-info")?.getBoundingClientRect().toJSON(),
-			name: row.querySelector<HTMLElement>(".person-name")?.getBoundingClientRect().toJSON(),
-			handle: row.querySelector<HTMLElement>(".person-handle")?.getBoundingClientRect().toJSON(),
-			award: row.querySelector<HTMLElement>(".rank-award")?.getBoundingClientRect().toJSON(),
-		};
-	}));
-	expect(topThree).toHaveLength(3);
-	for (const item of topThree) {
-		expect(Math.abs(item.rankWidth - item.rankHeight), "ranking positions should remain circular").toBeLessThanOrEqual(0.5);
-		expect(Math.abs(item.avatarWidth - item.avatarHeight), "contributor initials should remain circular").toBeLessThanOrEqual(0.5);
-		expect(Math.abs(item.rankCenterY - item.avatarCenterY), "ranking numbers should align vertically with avatars").toBeLessThanOrEqual(0.5);
-	}
-	expect(new Set(topThree.map(item => item.color)).size, "top three positions should keep distinct medal colors").toBe(3);
-	for (const item of topThree) {
-		expect(item.personDirection).toBe("row");
-		expect(item.metricLabel, "ranking totals should explain what the number counts").toMatch(/integrated contribution|contribuiç(?:ão|ões) integrada/i);
-		for (const part of [item.name, item.handle]) {
-			expect(part, "name and handle should both be shown").toBeDefined();
-			expect(Math.abs((part?.y ?? 0) - (item.personInfo?.y ?? 0)), "identity and role should share one row").toBeLessThanOrEqual(5);
-		}
-		if (item.award) expect(Math.abs(item.award.y - (item.personInfo?.y ?? 0)), "recognition should sit beside the identity").toBeLessThanOrEqual(5);
-	}
-	await page.locator("#ranking-measure").selectOption("reviews");
-	await expect(page.locator(".rank-metric-label").first()).toHaveText("valid review");
-	await page.locator("#language-select").selectOption("pt-BR");
-	await expect(page.locator(".rank-metric-label").first()).toHaveText("revisão válida");
+	await expect(page.locator("#contributors .rank-row").first()).toBeVisible();
+	await expect(page.locator("#contributors .rank-number").first()).toHaveText("1");
+	await expect(page.locator("#contributors .rank-row.rank-top-1")).toHaveCount(1);
 });

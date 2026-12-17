@@ -7,6 +7,22 @@ const STATE = { available: "state.available", blocked: "state.blocked", reserved
 const COMPLEXITY = { small: "complexity.small", medium: "complexity.medium", large: "complexity.large", extra_large: "complexity.extraLarge" };
 const AWARDS = { builder: "award.builder", reviewer: "award.reviewer", specialist: "award.specialist", architect: "award.architect", guardian: "award.guardian", maintainer: "award.maintainer" };
 const ACTIVITY = { "task.claimed": "overview.reservedTask", "task.submitted": "overview.submittedContribution", "submission.accepted": "overview.approvedContribution", "submission.rejected": "overview.requestedChanges", "task.integrated": "overview.integratedContribution" };
+
+function updateOnboardingNextAction(detail = {}) {
+	const card = $("#onboarding-next"); if (!card) return;
+	const { status, session } = detail, activeTokens = Number($("#account")?.dataset.guidanceActiveCredentialCount || 0);
+	let step = "", title = "getStarted.nextExploreTitle", description = "getStarted.nextExploreDescription", action = "getStarted.nextExploreAction", href = "#tasks";
+	if (status === "unavailable") { step = "signin"; title = "getStarted.nextSessionTitle"; description = "getStarted.nextSessionDescription"; action = "getStarted.nextSessionAction"; href = "/auth/github"; }
+	else if (session?.authenticated && activeTokens === 0) { step = "credential"; title = "getStarted.nextCredentialTitle"; description = "getStarted.nextCredentialDescription"; action = "getStarted.nextCredentialAction"; href = "/#account"; }
+	else if (session?.authenticated) { step = "client"; title = "getStarted.nextClientTitle"; description = "getStarted.nextClientDescription"; action = "getStarted.nextClientAction"; href = "#get-started"; }
+	$("#onboarding-next-title").textContent = t(title); $("#onboarding-next-title").dataset.i18n = title;
+	$("#onboarding-next-description").textContent = t(description); $("#onboarding-next-description").dataset.i18n = description;
+	const link = $("#onboarding-next-link"); link.textContent = t(action); link.dataset.i18n = action; link.href = href;
+	card.dataset.sessionState = session?.authenticated ? "authenticated" : status || "visitor";
+	$$('[data-onboarding-step]').forEach(item => { if (step) item.setAttribute("aria-current", item.dataset.onboardingStep === step ? "step" : "false"); else item.removeAttribute("aria-current"); });
+}
+window.addEventListener("rustkore:accountcontextchange", event => updateOnboardingNextAction(event.detail || {}));
+
 let displayedTask = null;
 let taskReturnFocus = null;
 let dashboard = null, csrf = "", account = null, catalog = [], catalogCursor = null, catalogRequest = 0, range = "90", refreshTimer = 0, refreshDelay = 60_000, lastFingerprint = "", lastCatalogQuery = "";
@@ -87,6 +103,7 @@ function renderTaskMap(tasks = []) {
   items.forEach(task => {
    const displayLabel = task.reference || task.publicReference || task.title || task.id;
    const button = el("button", `task-cell state-${task.state}`, displayLabel); button.type = "button"; button.dataset.taskId = task.id;
+   button.append(el("span", "task-cell-state-label", statusLabel(task.state)));
    const complexity = complexityLabel(task.complexity);
    button.title = `${task.title} · ${statusLabel(task.state)} · ${complexity} · ${task.id}`;
    button.setAttribute("aria-label", t("tasks.mapItemAria", { id: task.id, title: task.title, module, state: statusLabel(task.state), complexity, priority: count(task.priority), dependencies: task.hasDependencies ? t("tasks.mapDependencies", { count: count(task.dependencyCount) }) : t("tasks.mapNoDependencies") }));
@@ -131,6 +148,10 @@ function filteredTasks() {
 }
 function renderCatalog() {
 	const visible = filteredTasks();
+	const availabilityOrder = { available:0, blocked:1, reserved:2, in_review:3, approved:4, integrated:5 };
+	visible.sort((a,b) => $("#task-sort").value === "priority"
+		? Number(b.priority || 0)-Number(a.priority || 0) || availabilityOrder[a.state]-availabilityOrder[b.state] || a.id.localeCompare(b.id)
+		: availabilityOrder[a.state]-availabilityOrder[b.state] || Number(b.priority || 0)-Number(a.priority || 0) || a.id.localeCompare(b.id));
 	renderTaskMap(visible); renderTaskTable(visible);
  markTaskSelection();
  const total = Number(dashboard?.summary?.total || 0), more = Boolean(catalogCursor);
@@ -174,6 +195,15 @@ async function loadCatalog(reset = true) {
  const request = ++catalogRequest;
  if (reset) { catalog = []; catalogCursor = null; lastCatalogQuery = queryForCatalog(); }
  try {
+  if (reset && $("#task-sort").value !== "default") {
+   let cursor = null; const all = [];
+   do {
+    const query = queryForCatalog(cursor), result = await api(`/api/tasks?${query}`, { cache: "no-store" });
+    if (request !== catalogRequest) return;
+    all.push(...result.tasks); cursor = result.nextCursor;
+   } while (cursor);
+   catalog = all; catalogCursor = null; renderCatalog(); return;
+  }
   const query = reset ? lastCatalogQuery : queryForCatalog(catalogCursor), result = await api(`/api/tasks?${query}`, { cache: "no-store" });
   if (request !== catalogRequest) return;
   catalog = reset ? result.tasks : [...catalog, ...result.tasks.filter(task => !catalog.some(item => item.id === task.id))];
@@ -216,12 +246,13 @@ function renderContributors(people=[]) {
  const list=$("#contributors-list");list.replaceChildren();
  if(!people.length){list.append(el("li","empty-state",t("overview.noRanking")));return;}
  people.forEach((person,index)=>{
-  const item=el("li",`rank-row${index<3?` rank-top-${index+1}`:""}`),profile=el("a","profile-link"),avatarUrl=safeAvatarUrl(person.avatarUrl);
+  const place=index+1,item=el("li",`rank-row${place<=3?` rank-top-${place}`:""}`),profile=el("a","profile-link"),avatarUrl=safeAvatarUrl(person.avatarUrl);
   profile.href=`#contributor/${encodeURIComponent(person.login)}`;profile.setAttribute("aria-label",t("contributors.showProfile",{name:person.name||person.login}));
   if(avatarUrl){const avatar=el("img","avatar");avatar.src=avatarUrl;avatar.alt="";avatar.loading="lazy";avatar.width=36;avatar.height=36;profile.append(avatar);}else{const avatar=el("span","avatar avatar-fallback",initials(person.name||person.login));avatar.style.setProperty("--avatar-hue",String(loginHue(person.login)));avatar.setAttribute("aria-hidden","true");profile.append(avatar);}
   const info=el("span","person-info"),identity=el("a","person-name",person.name||person.login),handle=el("span","person-handle",`@${person.login}`);identity.href=profile.href;info.append(identity,handle);
   const awards=(person.recognitions||[]).slice(0,2);if(awards.length){const chips=el("span","rank-awards");awards.forEach(award=>chips.append(el("span","rank-award",t(AWARDS[award.code]||"award.other"))));info.append(chips);}
-  const rank=el("span",`rank-number rank-place-${index+1}`,String(index+1));rank.setAttribute("aria-label",t("contributors.rankPosition",{rank:index+1}));const metric=el("span","rank-metric"),value=el("strong","rank-count mono",count(person.metric)),isReview=$("#ranking-measure").value==="reviews",singular=Number(person.metric)===1,metricLabel=t(isReview?(singular?"overview.rankingReviewOne":"overview.rankingReviews"):(singular?"overview.rankingIntegratedOne":"overview.rankingIntegrated"));value.setAttribute("aria-label",`${count(person.metric)} ${metricLabel}`);metric.append(value,el("span","rank-metric-label",metricLabel));item.append(rank,profile,info,metric);list.append(item);
+  const rank=el("span",`rank-number rank-place-${place}`,String(place));rank.setAttribute("aria-label",t("contributors.rankPosition",{rank:place}));
+  const metric=el("span","rank-metric"),value=el("strong","rank-count mono",count(person.metric)),isReview=$("#ranking-measure").value==="reviews",singular=Number(person.metric)===1,metricLabel=t(isReview?(singular?"overview.rankingReviewOne":"overview.rankingReviews"):(singular?"overview.rankingIntegratedOne":"overview.rankingIntegrated"));value.setAttribute("aria-label",`${count(person.metric)} ${metricLabel}`);metric.append(value,el("span","rank-metric-label",metricLabel));item.append(rank,profile,info,metric);list.append(item);
  });
 }
 function initials(value) { return String(value || "?").trim().split(/\s+/).slice(0, 2).map(part => Array.from(part)[0]?.toUpperCase() || "").join("").slice(0, 2) || "?"; }
@@ -267,7 +298,7 @@ async function loadPublicHistory(kind,cursor=null){
  }catch(error){if(requestId!==(activity?activityRequestSeq:contributionRequestSeq))return;status.textContent=t("history.loadError");list.replaceChildren(el("li","error-state",error.message));}
 }
 function moveHistory(kind,direction){const activity=kind==="activity",stack=activity?activityStack:contributionStack,cursor=activity?activityCursor:contributionCursor;if(direction==="older"){if(!$(activity?"#activity-older":"#contribution-older").dataset.cursor)return;stack.push(cursor);loadPublicHistory(kind,$(activity?"#activity-older":"#contribution-older").dataset.cursor);}else{const previous=stack.pop();loadPublicHistory(kind,previous||null);}}
-function openHistoryFromHash(hash){const activity=hash==="activity-history",contributions=hash==="contribution-history";$("#activity-history").hidden=!activity;$("#contribution-history").hidden=!contributions;if(activity){activityStack=[];loadPublicHistory("activity");}if(contributions){contributionStack=[];loadPublicHistory("contributions");}}
+function openHistoryFromHash(hash){const activity=hash==="activity-history",contributions=hash==="contribution-history",active=activity||contributions;$("#activity-history").hidden=!active;$("#activity-history-view").hidden=!activity;$("#contribution-history-view").hidden=!contributions;$("#history-view-activity").setAttribute("aria-pressed",String(activity));$("#history-view-contributions").setAttribute("aria-pressed",String(contributions));if(activity){activityStack=[];loadPublicHistory("activity");}if(contributions){contributionStack=[];loadPublicHistory("contributions");}}
 window.addEventListener("rustkore:languagechange", () => ui.preserveFormState(async () => {
 	if (dashboard) { renderDashboard(dashboard); renderCatalog(); }
  const dataStatus = $("#dashboard-data-status");
@@ -662,8 +693,8 @@ function renderTaskDetail(task) {
  const root = $("#dialog-content"); root.replaceChildren();
  const header = el("div", "detail-header"); header.append(el("p", "section-kicker", t("tasks.modulePriority", { module: task.module || t("overview.moduleFallback"), priority: `P${String(task.priority).padStart(2, "0")}` })));
  const title = el("h2", "", task.title); title.id = "dialog-title"; header.append(title);
- const idRow = el("div", "task-id-row"), idCode = el("code", "mono", task.id), copyId = el("button", "copy-button", t("tasks.copyId")), share = el("a", "copy-button", t("tasks.copyableLink"));
- copyId.type = "button"; copyId.addEventListener("click", () => copyText(task.id)); share.href = location.href; share.addEventListener("click", event => { event.preventDefault(); copyText(`${location.origin}/#task/${encodeURIComponent(task.id)}`); }); idRow.append(idCode, copyId, share); header.append(idRow);
+ const idRow = el("div", "task-id-row"), idCode = el("code", "mono", task.id), copyId = el("button", "copy-button", t("tasks.copyId")), share = el("button", "copy-button", t("tasks.copyLink"));
+ copyId.type = "button"; share.type = "button"; copyId.addEventListener("click", () => copyText(task.id)); share.addEventListener("click", () => copyText(`${location.origin}/#task/${encodeURIComponent(task.id)}`)); idRow.append(idCode, copyId, share); header.append(idRow);
  const meta = el("div", "detail-meta"); meta.append(el("span", "", t("tasks.complexityMeta", { value: task.complexity ? complexityLabel(task.complexity) : t("tasks.complexityUnknown") })), el("span", "", t("tasks.assigneeMeta", { value: task.assignee ? `@${task.assignee} · ${task.agentName || t("overview.taskFallback")}` : t("tasks.unassigned") })), el("span", "", t("tasks.createdMeta", { date: dateTime(task.createdAt) }))); if (task.leaseUntil) meta.append(el("span", "", t("tasks.leaseMeta", { date: dateTime(task.leaseUntil) })));
  root.append(header, meta);
  const hardReasons = (task.releaseReasons || []).filter(reason => reason.severity === "hard" || reason.type === "architecture_decision");
@@ -673,9 +704,9 @@ function renderTaskDetail(task) {
   warning.append(el("h3", "", t("release.activeBlock")), el("p", "", t("release.activeBlockHelp")));
   root.append(warning);
  }
- const description = el("section", "detail-section"); description.append(el("h3", "", t("tasks.description")), el("p", "", task.description || t("tasks.noDescription")));
- const criteria = el("section", "detail-section"); criteria.append(el("h3", "", t("tasks.acceptance")), el("p", "", task.acceptanceCriteria || t("tasks.noAcceptanceRecorded"))); root.append(description, criteria);
- root.append(renderTaskRelations("tasks.dependenciesLabel", task.dependencies || []), renderTaskRelations("tasks.dependents", task.dependents || []));
+ const criteria = el("section", "detail-section"); criteria.append(el("h3", "", t("tasks.expectedOutcome")), el("p", "", task.acceptanceCriteria || t("tasks.noAcceptanceRecorded")));
+ const description = el("section", "detail-section"); description.append(el("h3", "", t("tasks.whyNeeded")), el("p", "", task.description || t("tasks.noDescription"))); root.append(criteria, description);
+ root.append(renderTaskRelations("tasks.dependsOn", task.dependencies || []), renderTaskRelations("tasks.unlocks", task.dependents || []));
  if (task.releaseReasons?.length) {
   const section = el("section", "detail-section"); section.append(el("h3", "", t("release.reasons")));
   for (const reason of task.releaseReasons) {
@@ -689,7 +720,7 @@ function renderTaskDetail(task) {
   }
   root.append(section);
  }
- if (task.state === "blocked" && (!task.releaseReasons?.length || (task.dependencies || []).some(item => item.state !== "integrated"))) { const waiting = (task.dependencies || []).filter(item => item.state !== "integrated"); root.append(el("p", "dependency-note", waiting.length ? t("tasks.blockedUntil", { dependencies: waiting.map(item => item.title).join(", ") }) : t("tasks.waitingDescription"))); }
+ if (task.state === "blocked" && (!task.releaseReasons?.length || (task.dependencies || []).some(item => item.state !== "integrated"))) { const waiting = (task.dependencies || []).filter(item => item.state !== "integrated"); root.append(el("p", "dependency-note", waiting.length ? i18n.plural("tasks.dependenciesPendingSummary", waiting.length, { dependencies: waiting.map(item => item.title).join(", ") }) : t("tasks.waitingDescription"))); }
  if (task.submissions?.length) root.append(renderSubmissions(task.submissions));
  if (task.activity?.length) root.append(renderTaskActivity(task.activity));
  const canMaintain = account?.capabilities?.includes("maintain") || account?.capabilities?.includes("admin");
@@ -800,6 +831,7 @@ function renderContributorProfile(person) {
 async function copyText(value) { await ui.copy(value); }
 
 $("#module-filter").addEventListener("change", () => loadCatalog(true));
+$("#task-sort").addEventListener("change", () => loadCatalog(true));
 ["status-filter", "priority-filter", "complexity-filter", "assignee-filter", "availability-filter", "dependencies-filter"].forEach(id => $("#" + id).addEventListener("change", () => loadCatalog(true)));
 let searchTimer = 0; $("#task-search").addEventListener("input", () => { clearTimeout(searchTimer); searchTimer = setTimeout(() => loadCatalog(true), 280); });
 $("#clear-filters").addEventListener("click", () => { clearTimeout(searchTimer); searchTimer = 0; ["task-search", "module-filter", "status-filter", "priority-filter", "complexity-filter", "assignee-filter", "dependencies-filter"].forEach(id => { $("#" + id).value = ""; }); $("#availability-filter").value = "all"; loadCatalog(true); });
@@ -811,6 +843,18 @@ $$('[data-module-sort]').forEach(button=>button.addEventListener("click",()=>{co
 $$('[data-task-view]').forEach(button => button.addEventListener("click", () => { $$('[data-task-view]').forEach(item => item.setAttribute("aria-pressed", String(item === button))); const table = button.dataset.taskView === "table"; $("#task-map-view").hidden = table; $("#task-results").hidden = !table; $(".task-list-scroll").hidden = !table; $("#task-table-view").hidden = !table; }));
 $$('[data-range]').forEach(button => button.addEventListener("click", () => { range = button.dataset.range; $$('[data-range]').forEach(item => item.setAttribute("aria-pressed", String(item === button))); renderChart(dashboard?.integrationHistory || {}); }));
 $("#ranking-measure").addEventListener("change", () => loadRanking(true)); $("#ranking-module").addEventListener("change", () => loadRanking(true)); $("#ranking-period").addEventListener("change", () => loadRanking(true));
+const communityHistoryButtons = { activity: $("#community-history-activity"), contributions: $("#community-history-contributions") };
+function showCommunityHistory(view) {
+ const activity = view === "activity";
+ $("#community-activity-view").hidden = !activity;
+ $("#community-contribution-view").hidden = activity;
+ communityHistoryButtons.activity.setAttribute("aria-pressed", String(activity));
+ communityHistoryButtons.contributions.setAttribute("aria-pressed", String(!activity));
+}
+communityHistoryButtons.activity.addEventListener("click", () => showCommunityHistory("activity"));
+communityHistoryButtons.contributions.addEventListener("click", () => showCommunityHistory("contributions"));
+$("#history-view-activity").addEventListener("click", () => { if (location.hash !== "#activity-history") location.hash = "activity-history"; else openHistoryFromHash("activity-history"); });
+$("#history-view-contributions").addEventListener("click", () => { if (location.hash !== "#contribution-history") location.hash = "contribution-history"; else openHistoryFromHash("contribution-history"); });
 $("#ranking-more").addEventListener("click", async event=>{const button=event.currentTarget;button.disabled=true;const params=new URLSearchParams(rankingQuery);if(rankingCursor)params.set("cursor",rankingCursor);try{const result=await api(`/api/ranking?${params}`);rankingItems=[...rankingItems,...result.items];rankingCursor=result.nextCursor;renderContributors(rankingItems);button.hidden=!rankingCursor;}catch(error){notice(error.message);}finally{button.disabled=false;}});
 $("#active-more").addEventListener("click",event=>loadMoreReservations(event.currentTarget));$("#active-previous").addEventListener("click",event=>loadPreviousReservations(event.currentTarget));
 ["activity-filters","contribution-filters"].forEach(id=>{const form=$("#"+id);form.addEventListener("change",()=>{if(location.hash===(id==="activity-filters"?"#activity-history":"#contribution-history")){id==="activity-filters"?(activityStack=[]):(contributionStack=[]);loadPublicHistory(id==="activity-filters"?"activity":"contributions");}});form.addEventListener("submit",event=>event.preventDefault());form.querySelectorAll("input").forEach(input=>input.addEventListener("keydown",event=>{if(event.key==="Enter"){event.preventDefault();form.dispatchEvent(new Event("change"));}}));});

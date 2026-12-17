@@ -101,16 +101,14 @@ function refreshLabels() {
 }
 
 function openPanel(topicId = "") {
+	document.querySelectorAll(".account-menu[open]").forEach((menu) => { menu.open = false; });
 	if (dialog.open) syncPanelMode();
 	if (!dialog.open) {
 		returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-		if (canDockPanel()) {
-			document.body.classList.add("guidance-docked-open");
-			dialog.show();
-		} else {
-			document.body.classList.remove("guidance-docked-open");
-			dialog.showModal();
-		}
+		const docked = canDockPanel();
+		document.body.classList.toggle("guidance-docked-open", docked);
+		// Keep the panel in the top layer so sticky section navigation cannot cover its controls.
+		dialog.showModal();
 		search.focus();
 	}
 	if (topicId && getTopic(topicId)) void showTopic(topicId, topicView);
@@ -139,7 +137,7 @@ function syncPanelMode() {
 	skipPanelFocusRestore = true;
 	dialog.close();
 	document.body.classList.toggle("guidance-docked-open", docked);
-	if (docked) dialog.show(); else dialog.showModal();
+	dialog.showModal();
 	if (active?.isConnected) active.focus({ preventScroll: true });
 }
 

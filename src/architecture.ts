@@ -147,8 +147,8 @@ function planChangeSet(patch: unknown, elementRows: any[], relationshipRows: any
 	return { elementOps, relationshipOps, elements, relationships };
 }
 
-/** Shared read models keep public API and BOT results on the same visibility rules. */
-export async function readPublicArchitectureQuestions(db: D1Database, limit?: number) {
+/** Question index remains session-gated; reviewers may also inspect private editorial records. */
+export async function readPublicArchitectureQuestions(db: D1Database, canReview = false, limit?: number) {
 	const limitSql = limit === undefined ? "" : " LIMIT ?";
 	const relatedLimitSql = limit === undefined ? "" : " LIMIT 10";
 	const statement = db.prepare(`SELECT d.id,d.title,d.problem AS description,d.question_state AS state,d.discord_topic_url AS discordTopicUrl,d.conclusion,d.revision,d.updated_at AS updatedAt,
@@ -164,8 +164,8 @@ export async function readPublicArchitectureQuestions(db: D1Database, limit?: nu
           ORDER BY t.id,r.closure_key LIMIT 100
         )) AS blockingTasksJson,
         (SELECT json_group_array(json_object('id',task_id,'title',task_title)) FROM (SELECT t.id AS task_id,t.title AS task_title FROM architecture_work_links w JOIN tasks t ON t.id=w.task_id WHERE w.decision_id=d.id ORDER BY t.created_at,t.id${relatedLimitSql})) AS tasksJson
-		FROM architecture_decisions d WHERE d.visibility='public' AND d.question_state IS NOT NULL ORDER BY CASE d.question_state WHEN 'open' THEN 0 ELSE 1 END,d.updated_at DESC,d.id${limitSql}`);
-	const rows = await (limit === undefined ? statement : statement.bind(Math.max(1, Math.min(50, Math.trunc(limit) || 1)))).all<any>();
+		FROM architecture_decisions d WHERE (d.visibility='public' OR (?=1 AND d.visibility='private')) AND d.question_state IS NOT NULL ORDER BY CASE d.question_state WHEN 'open' THEN 0 ELSE 1 END,d.updated_at DESC,d.id${limitSql}`);
+	const rows = await (limit === undefined ? statement.bind(canReview ? 1 : 0) : statement.bind(canReview ? 1 : 0, Math.max(1, Math.min(50, Math.trunc(limit) || 1)))).all<any>();
 	return rows.results.map((row: any) => ({ ...row, components: parse(row.componentsJson), tasks: parse(row.tasksJson), contracts: parse(row.contractsJson), blockingTasks: parse(row.blockingTasksJson), contractsJson: undefined, blockingTasksJson: undefined, componentsJson: undefined, tasksJson: undefined }));
 }
 
@@ -230,7 +230,8 @@ export async function architectureApi(request: Request, env: { rustkore_db: D1Da
 	if (!deliberationEnabled && (path === "/api/architecture/decisions" || path.startsWith("/api/architecture/decisions/") || path.includes("/comments"))) return response({ error: "Architectural deliberation is disabled" }, 410);
 	if (path === "/api/architecture/questions" && request.method === "GET") {
 		if (!identity) return response({ error: "Authentication required" }, 401);
-		return response({ questions: await readPublicArchitectureQuestions(db), permissions: { maintain: await hooks.authorize(identity, "maintain").then(() => true, () => false) } });
+		const canReview = await hooks.authorize(identity, "review").then(() => true, () => false);
+		return response({ questions: await readPublicArchitectureQuestions(db, canReview), permissions: { maintain: await hooks.authorize(identity, "maintain").then(() => true, () => false) } });
 	}
 	if (path === "/api/architecture/questions" && request.method === "POST") {
 		let actor: ArchitectureSession; try { actor = await guard("maintain"); } catch { return response({ error: "Forbidden" }, 403); }
