@@ -103,6 +103,29 @@ test("visitor dashboard, navigation, seeded catalog, search, and view controls",
 	await expect(page.locator("#dialog-content")).toContainText("Appears in a later catalog page");
 });
 
+test("task catalog keeps server sorted pages and loads more only on request", async ({ page }) => {
+	const requests: URLSearchParams[] = [];
+	const task = (id: string, priority: number) => ({ id, title: `Sorted task ${id}`, module: "Sort fixture", state: "available", priority, complexity: "small", assignee: null, agentName: null, hasDependencies: false, dependencyCount: 0 });
+	await page.route(url => url.pathname === "/api/tasks", async route => {
+		const params = new URL(route.request().url()).searchParams;
+		requests.push(params);
+		const next = params.has("cursor");
+		await route.fulfill({ json: { tasks: next ? [task("sorted-3", 60)] : [task("sorted-1", 100), task("sorted-2", 80)], nextCursor: next ? null : "priority-page-2" } });
+	});
+	await page.goto("/#tasks");
+	await page.locator("#task-sort").selectOption("priority");
+	await expect.poll(() => requests.length).toBe(1);
+	expect(requests[0].get("sort")).toBe("priority");
+	expect(requests[0].has("cursor")).toBe(false);
+	await expect(page.locator("#load-more")).toBeVisible();
+	await page.locator("#load-more").click();
+	await expect.poll(() => requests.length).toBe(2);
+	expect(requests[1].get("sort")).toBe("priority");
+	expect(requests[1].get("cursor")).toBe("priority-page-2");
+	await expect(page.locator("#task-rows .task-title-button")).toHaveCount(3);
+	await expect(page.locator('#task-rows tr[data-task-id="sorted-3"]')).toBeVisible();
+});
+
 test("renders the dashboard without horizontal overflow at desktop and mobile viewports", async ({ page }) => {
 	for (const width of [1280, 390]) {
 		await page.setViewportSize({ width, height: 844 });

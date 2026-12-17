@@ -185,7 +185,7 @@ function renderTaskTable(tasks) {
 }
 function queryForCatalog(cursor = null) {
  const params = new URLSearchParams({ limit: "100" });
- const pairs = { module: "module-filter", state: "status-filter", priority: "priority-filter", complexity: "complexity-filter", assignee: "assignee-filter", availability: "availability-filter", dependencies: "dependencies-filter", q: "task-search" };
+ const pairs = { module: "module-filter", state: "status-filter", priority: "priority-filter", complexity: "complexity-filter", assignee: "assignee-filter", availability: "availability-filter", dependencies: "dependencies-filter", q: "task-search", sort: "task-sort" };
  for (const [key, selector] of Object.entries(pairs)) { const value = $("#" + selector).value.trim(); if (value && !(key === "availability" && value === "all")) params.set(key, value); }
  if (cursor) params.set("cursor", cursor);
  return params.toString();
@@ -195,15 +195,6 @@ async function loadCatalog(reset = true) {
  const request = ++catalogRequest;
  if (reset) { catalog = []; catalogCursor = null; lastCatalogQuery = queryForCatalog(); }
  try {
-  if (reset && $("#task-sort").value !== "default") {
-   let cursor = null; const all = [];
-   do {
-    const query = queryForCatalog(cursor), result = await api(`/api/tasks?${query}`, { cache: "no-store" });
-    if (request !== catalogRequest) return;
-    all.push(...result.tasks); cursor = result.nextCursor;
-   } while (cursor);
-   catalog = all; catalogCursor = null; renderCatalog(); return;
-  }
   const query = reset ? lastCatalogQuery : queryForCatalog(catalogCursor), result = await api(`/api/tasks?${query}`, { cache: "no-store" });
   if (request !== catalogRequest) return;
   catalog = reset ? result.tasks : [...catalog, ...result.tasks.filter(task => !catalog.some(item => item.id === task.id))];

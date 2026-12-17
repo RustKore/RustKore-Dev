@@ -1333,10 +1333,15 @@ async function mcp(request: Request, env: Env) {
 
 async function publicTaskPage(db: D1Database, url: URL) {
 	const limit = Math.max(1, Math.min(100, Number(url.searchParams.get("limit") ?? 100) || 100));
-	let cursor: { createdAt: number; id: string } | null = null;
+	const sort = url.searchParams.get("sort") ?? "created";
+	if (!["created", "availability", "priority"].includes(sort)) throw new Error("Invalid task sort");
+	let cursor: { createdAt: number; id: string } | { sort: "availability" | "priority"; stateRank: number; priority: number; id: string } | null = null;
 	if (url.searchParams.has("cursor")) {
 		try { cursor = JSON.parse(atob(url.searchParams.get("cursor")!)); } catch { throw new Error("Invalid task cursor"); }
-		if (!cursor || !Number.isInteger(cursor.createdAt) || typeof cursor.id !== "string") throw new Error("Invalid task cursor");
+		if (!cursor || typeof cursor.id !== "string") throw new Error("Invalid task cursor");
+		if (sort === "created") {
+			if (!("createdAt" in cursor) || !Number.isInteger(cursor.createdAt)) throw new Error("Invalid task cursor");
+		} else if (!("sort" in cursor) || cursor.sort !== sort || !Number.isInteger(cursor.stateRank) || cursor.stateRank < 0 || cursor.stateRank > 5 || !Number.isInteger(cursor.priority) || cursor.priority < 0 || cursor.priority > 100) throw new Error("Invalid task cursor");
 	}
 	const validStates = new Set(["available", "blocked", "reserved", "in_review", "approved", "integrated"]);
 	const stateFilter = url.searchParams.get("state");
@@ -1350,15 +1355,22 @@ async function publicTaskPage(db: D1Database, url: URL) {
 	const availability = url.searchParams.get("availability");
 	if (availability && !["all", "eligible", "blocked"].includes(availability)) throw new Error("Invalid availability filter");
 	const module = optText(url.searchParams.get("module"), 100), assignee = optText(url.searchParams.get("assignee"), 80), q = optText(url.searchParams.get("q"), 100);
-	const state = taskDashboardStateSql("t"), where = ["(? IS NULL OR t.module=?)", "(? IS NULL OR state=?)", "(? IS NULL OR (?='unassessed' AND t.complexity IS NULL) OR t.complexity=?)",
+	const state = taskDashboardStateSql("t"), stateRank = `CASE ${state} WHEN 'available' THEN 0 WHEN 'blocked' THEN 1 WHEN 'reserved' THEN 2 WHEN 'in_review' THEN 3 WHEN 'approved' THEN 4 ELSE 5 END`;
+	const cursorWhere = sort === "created" ? "(? IS NULL OR t.created_at>? OR (t.created_at=? AND t.id>?))"
+		: sort === "availability" ? `(? IS NULL OR ${stateRank}>? OR (${stateRank}=? AND (t.priority<? OR (t.priority=? AND t.id>?))))`
+			: `(? IS NULL OR t.priority<? OR (t.priority=? AND (${stateRank}>? OR (${stateRank}=? AND t.id>?))))`;
+	const where = ["(? IS NULL OR t.module=?)", "(? IS NULL OR state=?)", "(? IS NULL OR (?='unassessed' AND t.complexity IS NULL) OR t.complexity=?)",
 		"(? IS NULL OR (?='low' AND t.priority<40) OR (?='medium' AND t.priority BETWEEN 40 AND 69) OR (?='high' AND t.priority>=70))",
 		"(? IS NULL OR (?='all') OR (?='eligible' AND state='available') OR (?='blocked' AND state='blocked'))",
 		"(? IS NULL OR (?='any' AND EXISTS(SELECT 1 FROM task_dependencies d WHERE d.task_id=t.id)) OR (?='none' AND NOT EXISTS(SELECT 1 FROM task_dependencies d WHERE d.task_id=t.id)) OR (?='waiting' AND state='blocked'))",
-		"(? IS NULL OR (?='unassigned' AND c.github_login IS NULL) OR c.github_login=?)", "(? IS NULL OR t.id LIKE ? OR t.title LIKE ? OR t.module LIKE ? OR t.description LIKE ? OR t.acceptance_criteria LIKE ?)", "(? IS NULL OR t.created_at>? OR (t.created_at=? AND t.id>?))"];
+		"(? IS NULL OR (?='unassigned' AND c.github_login IS NULL) OR c.github_login=?)", "(? IS NULL OR t.id LIKE ? OR t.title LIKE ? OR t.module LIKE ? OR t.description LIKE ? OR t.acceptance_criteria LIKE ?)", cursorWhere];
 	const values: unknown[] = [module, module, stateFilter, stateFilter, complexity, complexity, complexity, priority, priority, priority, priority,
 		availability, availability, availability, availability, dependencyFilter, dependencyFilter, dependencyFilter, dependencyFilter,
-		assignee, assignee, assignee, q, q ? `%${q}%` : null, q ? `%${q}%` : null, q ? `%${q}%` : null, q ? `%${q}%` : null, q ? `%${q}%` : null,
-		cursor ? 1 : null, cursor?.createdAt ?? 0, cursor?.createdAt ?? 0, cursor?.id ?? ""];
+		assignee, assignee, assignee, q, q ? `%${q}%` : null, q ? `%${q}%` : null, q ? `%${q}%` : null, q ? `%${q}%` : null, q ? `%${q}%` : null];
+	if (sort === "created") values.push(cursor ? 1 : null, cursor && "createdAt" in cursor ? cursor.createdAt : 0, cursor && "createdAt" in cursor ? cursor.createdAt : 0, cursor?.id ?? "");
+	else if (sort === "availability") values.push(cursor ? 1 : null, cursor && "stateRank" in cursor ? cursor.stateRank : 0, cursor && "stateRank" in cursor ? cursor.stateRank : 0, cursor && "priority" in cursor ? cursor.priority : 0, cursor && "priority" in cursor ? cursor.priority : 0, cursor?.id ?? "");
+	else values.push(cursor ? 1 : null, cursor && "priority" in cursor ? cursor.priority : 0, cursor && "priority" in cursor ? cursor.priority : 0, cursor && "stateRank" in cursor ? cursor.stateRank : 0, cursor && "stateRank" in cursor ? cursor.stateRank : 0, cursor?.id ?? "");
+	const orderBy = sort === "created" ? "t.created_at ASC,t.id ASC" : sort === "availability" ? `${stateRank} ASC,t.priority DESC,t.id ASC` : `t.priority DESC,${stateRank} ASC,t.id ASC`;
 	const rows = await db.prepare(`SELECT t.id,t.title,t.module,t.description,t.acceptance_criteria AS acceptanceCriteria,t.priority,t.complexity,t.created_at AS createdAt,
 		CASE WHEN EXISTS(SELECT 1 FROM integrations i WHERE i.task_id=t.id) THEN 'integrated' WHEN t.status='claimed' AND t.lease_until<=unixepoch() THEN 'open' ELSE t.status END AS status,
 		${state} AS state,CASE WHEN t.status='claimed' AND t.lease_until>unixepoch() THEN a.name END AS agentName,
@@ -1366,9 +1378,11 @@ async function publicTaskPage(db: D1Database, url: URL) {
 		EXISTS(SELECT 1 FROM task_dependencies d WHERE d.task_id=t.id) AS hasDependencies,
 		(SELECT COUNT(*) FROM task_dependencies d WHERE d.task_id=t.id) AS dependencyCount
 		FROM tasks t LEFT JOIN agents a ON a.id=t.assignee_agent_id LEFT JOIN collaborators c ON c.id=a.collaborator_id
-		WHERE ${where.join(" AND ")} ORDER BY t.created_at ASC,t.id ASC LIMIT ?`).bind(...values, limit + 1).all<any>();
+		WHERE ${where.join(" AND ")} ORDER BY ${orderBy} LIMIT ?`).bind(...values, limit + 1).all<any>();
 	const hasMore = rows.results.length > limit, tasks = rows.results.slice(0, limit), last = tasks.at(-1);
-	return { tasks, nextCursor: hasMore && last ? btoa(JSON.stringify({ createdAt: last.createdAt, id: last.id })) : null };
+	const stateRankByName: Record<string, number> = { available: 0, blocked: 1, reserved: 2, in_review: 3, approved: 4, integrated: 5 };
+	const nextCursor = !hasMore || !last ? null : sort === "created" ? btoa(JSON.stringify({ createdAt: last.createdAt, id: last.id })) : btoa(JSON.stringify({ sort, stateRank: stateRankByName[last.state] ?? 5, priority: last.priority, id: last.id }));
+	return { tasks, nextCursor };
 }
 
 async function publicTaskDetail(db: D1Database, taskId: string) {
@@ -1524,7 +1538,7 @@ async function publicDashboard(db: D1Database) {
 }
 
 async function buildPublicDashboard(db: D1Database, generation: number) {
-	const state = taskDashboardStateSql("t"), page = await publicTaskPage(db, new URL("https://rustkore.local/api/tasks?limit=100"));
+	const state = taskDashboardStateSql("t"), page = await publicTaskPage(db, new URL("https://rustkore.local/api/tasks?limit=100&sort=availability"));
 	const [summary, modules, moduleDependencies, contributors, agents, history, integrationRows, activity] = await Promise.all([
 		db.prepare(`SELECT COUNT(*) AS total,
 			SUM(state='integrated') AS integrated,SUM(state='available') AS available,SUM(state='blocked') AS blocked,

@@ -3508,11 +3508,12 @@ describe("RustKore coordinator and stateless MCP", () => {
 
 	it("serves paginated task filters, public dependency details, profiles, and real integration history", async () => {
 		const criteriaMarker = "needle-acceptance-only-7f3c";
-		const parent = await request("/admin/tasks", "POST", adminToken, { title: "Catalog root one", module: "Catalog", priority: 50, complexity: "small", description: "A filtered catalog task", acceptanceCriteria: criteriaMarker });
+		const sortMarker = "sorted-catalog-acceptance-only-5a2d";
+		const parent = await request("/admin/tasks", "POST", adminToken, { title: "Catalog root one", module: "Catalog", priority: 50, complexity: "small", description: "A filtered catalog task", acceptanceCriteria: `${criteriaMarker} ${sortMarker}` });
 		const parentTask = await json<any>(parent);
-		const second = await request("/admin/tasks", "POST", adminToken, { title: "Catalog root two", module: "Catalog", priority: 40, complexity: "small", description: "A second filtered task", acceptanceCriteria: criteriaMarker });
+		const second = await request("/admin/tasks", "POST", adminToken, { title: "Catalog root two", module: "Catalog", priority: 40, complexity: "small", description: "A second filtered task", acceptanceCriteria: `${criteriaMarker} ${sortMarker}` });
 		const secondTask = await json<any>(second);
-		const childResponse = await request("/admin/tasks", "POST", adminToken, { title: "Catalog blocked child", module: "Catalog", priority: 60, complexity: "medium", description: "Waits on a parent", acceptanceCriteria: "Shows its prerequisite", dependencies: [parentTask.id] });
+		const childResponse = await request("/admin/tasks", "POST", adminToken, { title: "Catalog blocked child", module: "Catalog", priority: 60, complexity: "medium", description: "Waits on a parent", acceptanceCriteria: sortMarker, dependencies: [parentTask.id] });
 		const child = await json<any>(childResponse);
 
 		const pageOne = await json<any>(await request("/api/tasks?module=Catalog&complexity=small&limit=1", "GET"));
@@ -3533,6 +3534,16 @@ describe("RustKore coordinator and stateless MCP", () => {
 		expect(criteriaPageTwo.tasks).toHaveLength(1);
 		expect([parentTask.id, secondTask.id]).toContain(criteriaPageTwo.tasks[0].id);
 		expect(criteriaPageTwo.tasks[0].acceptanceCriteria).toContain(criteriaMarker);
+		const byPriorityOne = await json<any>(await request(`/api/tasks?q=${sortMarker}&sort=priority&limit=1`, "GET"));
+		const byPriorityTwo = await json<any>(await request(`/api/tasks?q=${sortMarker}&sort=priority&limit=1&cursor=${encodeURIComponent(byPriorityOne.nextCursor)}`, "GET"));
+		const byPriorityThree = await json<any>(await request(`/api/tasks?q=${sortMarker}&sort=priority&limit=1&cursor=${encodeURIComponent(byPriorityTwo.nextCursor)}`, "GET"));
+		expect([byPriorityOne.tasks[0].id, byPriorityTwo.tasks[0].id, byPriorityThree.tasks[0].id]).toEqual([child.id, parentTask.id, secondTask.id]);
+		expect(byPriorityThree.nextCursor).toBeNull();
+		const byAvailabilityOne = await json<any>(await request(`/api/tasks?q=${sortMarker}&sort=availability&limit=1`, "GET"));
+		const byAvailabilityTwo = await json<any>(await request(`/api/tasks?q=${sortMarker}&sort=availability&limit=1&cursor=${encodeURIComponent(byAvailabilityOne.nextCursor)}`, "GET"));
+		const byAvailabilityThree = await json<any>(await request(`/api/tasks?q=${sortMarker}&sort=availability&limit=1&cursor=${encodeURIComponent(byAvailabilityTwo.nextCursor)}`, "GET"));
+		expect([byAvailabilityOne.tasks[0].id, byAvailabilityTwo.tasks[0].id, byAvailabilityThree.tasks[0].id]).toEqual([parentTask.id, secondTask.id, child.id]);
+		expect(byAvailabilityThree.nextCursor).toBeNull();
 		const detail = await json<any>(await request(`/api/tasks/${child.id}`, "GET"));
 		expect(detail.state).toBe("blocked");
 		expect(detail.complexity).toBe("medium");
