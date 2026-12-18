@@ -392,6 +392,29 @@ test("Architecture keeps C4 central and records questions linked to Discord", as
 	expect(communityCardRects).toHaveLength(3); expect(communityCardRects.every(rect => rect.left >= 0 && rect.right <= 390)).toBe(true);
 });
 
+test("Architecture account-context refresh preserves maintainer drafts after a language change", async ({ page }) => {
+	await useFixtureSession(page, "MAINTAINER");
+	await page.goto("/architecture.html");
+	await expect(page.locator("body")).toHaveAttribute("data-architecture-load-state", "ready");
+	await expect(page.locator("#new-element")).toBeVisible();
+	const detailActions = page.locator("#details-panel details.detail-actions");
+	await detailActions.locator("summary").click();
+	const evidence = page.locator('#details-panel form[data-ui-form-state-key^="architecture:element-evidence:"]');
+	const linkedWork = page.locator('#details-panel form[data-ui-form-state-key^="architecture:element-work:"]');
+	await expect(evidence).toBeVisible();
+	await expect(linkedWork).toBeVisible();
+	await evidence.locator('[name="label"]').fill("Unsaved language-change evidence");
+	await evidence.locator('[name="url"]').fill("https://example.org/unsaved-evidence");
+	await linkedWork.locator('[name="taskId"]').fill("unsaved-task-reference");
+	await page.evaluate(() => { (window as any).__accountContextUpdate = new Promise<void>(resolve => window.addEventListener("rustkore:accountcontextchange", () => resolve(), { once: true })); });
+	await page.locator("#language-select").selectOption("pt-BR");
+	await page.evaluate(async () => await (window as any).__accountContextUpdate);
+	await page.locator("#details-panel details.detail-actions > summary").click();
+	await expect(evidence.locator('[name="label"]')).toHaveValue("Unsaved language-change evidence");
+	await expect(evidence.locator('[name="url"]')).toHaveValue("https://example.org/unsaved-evidence");
+	await expect(linkedWork.locator('[name="taskId"]')).toHaveValue("unsaved-task-reference");
+});
+
 test("maintainer imports roadmap catalog and persists requirement state, evidence, and task association", async ({ page }) => {
 	test.setTimeout(90_000);
 	await useFixtureSession(page, "MAINTAINER");
