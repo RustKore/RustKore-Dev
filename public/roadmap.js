@@ -72,6 +72,10 @@ window.addEventListener("rustkore:accountcontextchange", event => {
 	canRelease = Boolean(session?.capabilities?.some(capability => capability === "release" || capability === "admin"));
 	const adminPanel = $("#roadmap-admin");
 	if (adminPanel) adminPanel.hidden = !canMaintain;
+	if (roadmap) {
+		renderAcceptance();
+		if (expandedCell) renderTable();
+	}
 });
 async function request(url, options = {}) {
 	return ui.request(url, { credentials: "same-origin", ...options }, { csrfToken: csrf, csrfHeader: "x-csrf-token" });

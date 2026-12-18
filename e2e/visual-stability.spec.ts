@@ -182,11 +182,13 @@ test("Architecture session retry restores the CSRF credential for editing", asyn
 	});
 	await page.goto("/architecture");
 	const menu = page.locator(".account-menu");
+	await expect(page.locator("#architecture-tree .tree-item").first()).toBeVisible();
 	await expect(menu).toHaveAttribute("data-session-state", "unavailable");
-	await expect(page.locator("#new-element")).toBeVisible();
+	await expect(page.locator("#new-element")).toBeHidden();
 	await page.locator(".account-menu > summary").click();
 	await page.getByRole("button", { name: "Retry" }).click();
 	await expect(menu).toHaveAttribute("data-session-state", "ready");
+	await expect(page.locator("#new-element")).toBeVisible();
 	await page.locator(".account-menu > summary").click();
 	await page.locator("#new-element").click();
 	await page.locator('#element-form [name="name"]').fill("Recovery fixture component");
@@ -196,6 +198,46 @@ test("Architecture session retry restores the CSRF credential for editing", asyn
 	await page.locator(".account-menu > summary").click();
 	await page.locator("#logout-button").click();
 	await expect.poll(() => logoutCsrf).toBe(csrfToken);
+});
+
+test("Architecture keeps mutation controls hidden until delayed session credentials arrive", async ({ page }) => {
+	const sessionToken = process.env.RK_ACCEPTANCE_MAINTAINER_SESSION;
+	const csrfToken = process.env.RK_ACCEPTANCE_MAINTAINER_CSRF;
+	if (!sessionToken || !csrfToken) test.skip(true, "Acceptance maintainer fixture is required");
+	await page.context().addCookies([{ name: "rk_session", value: sessionToken, url: process.env.RK_ACCEPTANCE_BASE_URL! }]);
+	let release!: () => void;
+	const sessionGate = new Promise<void>(resolve => { release = resolve; });
+	await page.route("**/api/me", async route => {
+		await sessionGate;
+		return route.fulfill({ json: { authenticated: true, githubLogin: "fixture-maintainer", collaboratorId: "fixture-maintainer", capabilities: ["maintain"], csrfToken } });
+	});
+	await page.goto("/architecture");
+	await expect(page.locator("#architecture-tree .tree-item").first()).toBeVisible();
+	await expect(page.locator(".account-menu")).toHaveAttribute("aria-busy", "true");
+	await expect(page.locator("#new-element")).toBeHidden();
+	release();
+	await expect(page.locator("#new-element")).toBeVisible();
+	await expect(page.locator("#new-relationship")).toBeVisible();
+});
+
+test("Roadmap rebuilds release controls after account session recovery", async ({ page }) => {
+	const sessionToken = process.env.RK_ACCEPTANCE_RELEASE_SESSION;
+	const csrfToken = process.env.RK_ACCEPTANCE_RELEASE_CSRF;
+	if (!sessionToken || !csrfToken) test.skip(true, "Acceptance release fixture is required");
+	await page.context().addCookies([{ name: "rk_session", value: sessionToken, url: process.env.RK_ACCEPTANCE_BASE_URL! }]);
+	let sessionRequests = 0;
+	await page.route("**/api/me", route => {
+		sessionRequests += 1;
+		if (sessionRequests === 1) return route.abort("failed");
+		return route.fulfill({ json: { authenticated: true, githubLogin: "fixture-release", capabilities: ["release"], csrfToken } });
+	});
+	await page.goto("/roadmap");
+	await expect(page.locator("body")).toHaveAttribute("data-load-state", "ready");
+	await expect(page.locator("#acceptance-list .acceptance-edit")).toHaveCount(0);
+	await page.locator(".account-menu > summary").click();
+	await page.getByRole("button", { name: "Retry" }).click();
+	await expect(page.locator(".account-menu")).toHaveAttribute("data-session-state", "ready");
+	await expect(page.locator("#acceptance-list .acceptance-edit").first()).toBeVisible();
 });
 
 test("Roadmap API failures clear skeletons and expose an error at desktop and mobile widths", async ({ browser }) => {

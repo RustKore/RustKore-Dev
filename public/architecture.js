@@ -10,7 +10,7 @@ import { bindClickWithoutEvent, bindFormSubmission } from "./architecture-form-a
   const ui=window.RustKoreUI,i18n=window.RustKoreI18n,t=(key,values)=>i18n.t(key,values);
   const dom = Object.fromEntries(["architecture-tree","architecture-search","search-results","breadcrumbs","diagram-caption","diagram-content","diagram-empty","diagram-loading","diagram-viewport","relationship-view","details-panel","decisions-panel","decision-list","decision-detail","decision-search","decision-class-filter","decision-state-filter","decision-evidence-filter","show-decisions","decision-total","expand-tree","zoom-readout","focus-diagram","architecture-workspace","journey-browser","journey-select","journey-detail"].map(id => [id, document.getElementById(id)]));
   const state = {level:"C1",selectedId:"rustkore",selectedRelationshipId:null,relationshipView:"operational",query:"",decisionId:"D04",treeCollapsed:false,scale:1,camera:null,baseCamera:null,diagramModel:null,diagramView:null,diagramContentSignature:null,layoutCache:new Map(),layoutGeneration:0,decisionsOpen:false,decisionReturn:null,flowReturn:null,detail:null,csrf:"",permissions:{},collaboratorId:null,editingElement:null,focusAfterRender:null,relationshipFocusAfterRender:null,revealAfterRender:null,focusDiagram:false,alternativeRowSequence:0,resizeFrame:0,viewportSize:null};
-  window.addEventListener("rustkore:accountcontextchange",event=>{const context=event.detail||{},session=context.status==="ready"&&context.session?.authenticated?context.session:null;state.csrf=session?.csrfToken||"";state.collaboratorId=session?.collaboratorId||null;});
+  window.addEventListener("rustkore:accountcontextchange",event=>{const context=event.detail||{},session=context.status==="ready"&&context.session?.authenticated?context.session:null;state.csrf=session?.csrfToken||"";state.collaboratorId=session?.collaboratorId||null;syncMutationAvailability();render();if(document.body.dataset.architectureView==="flows")renderJourneys();});
   const svgEl=(tag,attrs={},label="")=>ui.svg(tag,attrs,label);
   const el=(tag,attrs={},content="",...children)=>ui.el(tag,attrs,content,...children);
   const relatedDecisions=id=>data.decisions.filter(item=>item.elementIds?.includes(id));
@@ -49,17 +49,19 @@ import { bindClickWithoutEvent, bindFormSubmission } from "./architecture-form-a
   function levelLabel(level){return t(`architecture.level.${level}`);}
   const lineList=value=>String(value??"").split(/\r?\n/).map(line=>line.trim()).filter(Boolean);
   function notice(message){ui.notice(message,document.getElementById("architecture-notice"));}
+  function syncMutationAvailability(){data.permissions=state.csrf?state.permissions:{};document.getElementById("new-element").hidden=!data.permissions.maintain;document.getElementById("new-relationship").hidden=!data.permissions.maintain;document.getElementById("new-decision").hidden=!data.permissions.collaborate;}
   async function api(path,method="GET",body){const options={method,credentials:"same-origin"};if(body!==undefined)options.body=JSON.stringify(body);return ui.request(path,options,{csrfToken:state.csrf,csrfHeader:"x-csrf-token"});}
   async function reloadWorkspace(){
     const modelRequest=api("/api/architecture/model"),sessionRequest=ui.getSession();
     const model=await modelRequest;
-    data={...model,decisions:[],permissions:model.permissions||{}};state.permissions=data.permissions;
+    data={...model,decisions:[],permissions:{}};state.permissions=model.permissions||{};
     byId.clear();for(const item of data.elements)byId.set(item.id,item);
     if(document.body.dataset.architectureView!=="flows"&&(!byId.has(state.selectedId)||!isElementVisibleAtLevel(byId.get(state.selectedId),state.level)))state.selectedId=state.level==="C1"?"rustkore":state.level==="C2"?"cli-container":"scheduler";
-    document.getElementById("new-element").hidden=!data.permissions.maintain;document.getElementById("new-relationship").hidden=!data.permissions.maintain;document.getElementById("new-decision").hidden=!data.permissions.collaborate;
+    syncMutationAvailability();
     render();
     if(document.body.dataset.architectureView==="flows")renderJourneys();
     const me=await sessionRequest;state.csrf=me?.csrfToken||"";state.collaboratorId=me?.collaboratorId||null;
+    syncMutationAvailability();render();if(document.body.dataset.architectureView==="flows")renderJourneys();
     const linkedDecision=new URLSearchParams(location.hash.slice(1)).get("decision");if(linkedDecision&&data.decisions.some(item=>item.id===linkedDecision))await openDecision(linkedDecision);
   }
   function populateSelect(select,items,{placeholder=t("architecture.chooseElement"),selected="",includeId=false}={}){select.replaceChildren();if(!select.multiple)select.append(el("option",{value:""},placeholder));for(const item of items){const option=el("option",{value:item.id},includeId?`${elementName(item)} · ${typeLabel(item.type)}`:elementName(item));if(item.id===selected)option.selected=true;select.append(option);}}
