@@ -345,6 +345,26 @@ test("Roadmap retry opens the feature requested by the original deep link", asyn
 	await expect(page.locator('[data-feature-id="networking.authentication"]')).toBeVisible();
 });
 
+test("initial fragment stabilization runs under the production script CSP", async ({ page }) => {
+	await page.addInitScript(() => {
+		(window as any).__sawInitialFragment = false;
+		new MutationObserver(() => {
+			if (document.documentElement?.hasAttribute("data-initial-fragment")) (window as any).__sawInitialFragment = true;
+		}).observe(document, { attributes: true, childList: true, subtree: true });
+	});
+	let loadedFragmentScript = false;
+	await page.route("**/*", async route => {
+		if (new URL(route.request().url()).pathname !== "/") return route.continue();
+		const response = await route.fetch();
+		await route.fulfill({ response, headers: { ...response.headers(), "content-security-policy": "script-src 'self'" } });
+	});
+	page.on("request", request => { if (new URL(request.url()).pathname === "/initial-fragment.js") loadedFragmentScript = true; });
+	await page.goto("/#tasks");
+	await expect.poll(() => loadedFragmentScript).toBe(true);
+	await expect.poll(() => page.evaluate(() => (window as any).__sawInitialFragment)).toBe(true);
+	await expect(page.locator("html")).not.toHaveAttribute("data-initial-fragment", "true");
+});
+
 test("Roadmap values populated from loading slots are exposed to assistive technology", async ({ page }) => {
 	await page.goto("/roadmap");
 	await expect(page.locator("body")).toHaveAttribute("data-load-state", "ready");
