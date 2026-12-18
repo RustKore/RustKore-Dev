@@ -52,6 +52,15 @@ Use the Local Explorer to debug issues by inspecting storage state (KV keys, D1 
 - Preserve conditional/batched D1 writes around claim, submission, and review so quota or database errors cannot leave partial task transitions.
 - Keep queries indexed and paginated. Respect Free limits even when testing Paid compatibility; load tests must use local D1.
 
+## Stable loading as a platform requirement
+
+- Keep page structure, headings, navigation, and controls stable from the first render. Resolve locale before translated content is exposed, without withholding unrelated static content.
+- Reserve responsive space using the same layout rules as the final content. Loading placeholders must not show invented counts, states, roles, or permissions and must transition cleanly to success, empty, error, and retry states.
+- Mark async regions with `aria-busy` while loading, keep decorative placeholders hidden from assistive technology, and respect `prefers-reduced-motion`. Do not block the full page behind a splash screen or overlay.
+- Start independent public requests in parallel where practical. Never put private or authorization-dependent responses in a shared public cache; preserve the freshness of operational state.
+- For changes to loading or page geometry, add browser regression coverage using `PerformanceObserver` and target viewports 320, 390, 768, 1280, and 1470 px in English and Portuguese. Include relevant delayed, failed, and authenticated states, and keep controlled CLS at or below 0.02 with no horizontal overflow.
+- Compare LCP with the same browser, viewport, cache state, network profile, route, and data between baseline and changed builds. Record the configuration and results; do not claim a performance improvement from uncontrolled measurements.
+
 ## Node.js Compatibility
 
 https://developers.cloudflare.com/workers/runtime-apis/nodejs/

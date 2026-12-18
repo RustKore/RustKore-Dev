@@ -1,0 +1,27 @@
+/* Shared geometry-preserving placeholders for async content across public views. */
+[data-loading-slot="text"] {
+	display: block;
+	width: min(70%, 13rem);
+	height: 1.25em;
+	border-radius: 5px;
+	background: var(--elevated);
+}
+
+[data-loading-slot="paragraph"] {
+	display: block;
+	min-height: 2.7em;
+	border-radius: 5px;
+	background: linear-gradient(var(--elevated) 0 10px, transparent 10px 17px, var(--elevated) 17px 27px, transparent 27px);
+}
+
+.loading-skeleton {
+	border-radius: 5px;
+	background: var(--elevated);
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.loading-skeleton,
+	[data-loading-slot] {
+		animation: none !important;
+	}
+}

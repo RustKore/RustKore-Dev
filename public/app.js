@@ -21,7 +21,11 @@ function updateOnboardingNextAction(detail = {}) {
 	card.dataset.sessionState = session?.authenticated ? "authenticated" : status || "visitor";
 	$$('[data-onboarding-step]').forEach(item => { if (step) item.setAttribute("aria-current", item.dataset.onboardingStep === step ? "step" : "false"); else item.removeAttribute("aria-current"); });
 }
-window.addEventListener("rustkore:accountcontextchange", event => updateOnboardingNextAction(event.detail || {}));
+window.addEventListener("rustkore:accountcontextchange", event => {
+	const detail = event.detail || {};
+	updateOnboardingNextAction(detail);
+	if (detail.retry) loadSession({ refresh: false }).catch(error => notice(error.message));
+});
 
 let displayedTask = null;
 let taskReturnFocus = null;
@@ -63,6 +67,7 @@ function updateMetrics(data) {
  $("#progress-caption").textContent = t("overview.tasksIntegrated", { integrated: count(integrated), total: count(total) });
  $("#progress-bar").style.width = `${percent}%`;
  $(".progress-line").setAttribute("aria-valuenow", String(percent));
+ $(".progress-line").removeAttribute("aria-busy");
  $("#contributor-summary").textContent = t("overview.contributors", { count: count(summary.contributors) });
  $("#metric-available").textContent = count(summary.available);
  $("#metric-blocked").textContent = count(summary.blocked);
@@ -363,7 +368,15 @@ function renderAccount(session) {
  if (!person.recognitions?.length) awards.append(el("li", "empty-state", t("account.recognitionsEmpty")));
  (person.recognitions || []).forEach(award => awards.append(renderAward(award)));
  const caps = new Set(session.capabilities || []), isOwner = caps.has("admin"), canMaintain = isOwner || caps.has("maintain");
- if (canMaintain) { $("#admin-nav").hidden = false; $("#administration").hidden = false; }
+	const administration = $("#administration");
+	$("#admin-nav").hidden = !canMaintain;
+	administration.hidden = !canMaintain;
+	administration.toggleAttribute("inert", !canMaintain);
+	if (canMaintain) administration.removeAttribute("aria-hidden");
+	else {
+		administration.setAttribute("aria-hidden", "true");
+		if (location.hash === "#administration") location.hash = "#account";
+	}
  const scopeSelect = $("#token-form [name=scope]");
  scopeSelect.querySelector('[value="review"]').hidden = !caps.has("review");
  scopeSelect.querySelector('[value="maintain"]').hidden = !canMaintain;
@@ -442,7 +455,7 @@ async function loadAdminReservations(cursor=null, append=false) {
   more.hidden=!page.nextCursor;more.onclick=()=>{if(page.nextCursor)loadAdminReservations(page.nextCursor,true);};
  }catch(error){if(!append)list.replaceChildren(el("li","error-state",error.message));more.hidden=true;}
 }
-function createDependencyPicker(root, initial = [], excludeTaskId = null) {
+function createDependencyPicker(root, initial = [], excludeTaskId = null, deferInitialLoad = false) {
 	const draftKey = excludeTaskId || null, selected = new Map(taskDependencyDrafts.get(draftKey) || initial.filter(item=>item?.id&&item.id!==excludeTaskId).map(item=>[item.id,item]));let query=draftKey?taskDependencyQueries.get(draftKey)||"":"",cursor=null,request=0;
 	const saveDraft = () => { if (draftKey) taskDependencyDrafts.set(draftKey, new Map(selected)); };
 	const searchLabel=el("label","dependency-search-label"),searchCopy=el("span","",t("admin.dynamic.searchByTask")),search=el("input","dependency-search-input");search.dataset.uiFormControlKey="dependency-search";search.type="search";search.maxLength=100;search.placeholder=t("admin.dynamic.searchTasks");search.value=query;searchLabel.append(searchCopy,search);
@@ -457,13 +470,14 @@ function createDependencyPicker(root, initial = [], excludeTaskId = null) {
 	const relocalize=()=>{if(!root.isConnected){window.removeEventListener("rustkore:languagechange",relocalize);return;}searchCopy.textContent=t("admin.dynamic.searchByTask");search.placeholder=t("admin.dynamic.searchTasks");selectedBox.setAttribute("aria-label",t("admin.dynamic.selectedDependencies"));results.setAttribute("aria-label",t("admin.dynamic.dependencyResults"));more.textContent=t("admin.dynamic.load20More");renderSelected();if(renderError)results.replaceChildren(el("p","error-state",renderError.message));else if(renderedTasks?.length===0)results.replaceChildren(el("p","field-help",t("admin.dynamic.noMatchingTasks")));};
 	ui.onLanguageChange(relocalize);
  let timer=0;search.addEventListener("input",()=>{clearTimeout(timer);query=search.value.trim();if(draftKey)taskDependencyQueries.set(draftKey,query);timer=setTimeout(()=>renderPage(),180);});more.addEventListener("click",()=>{if(cursor)renderPage(cursor,true);});
- renderSelected();renderPage();
- return {getSelectedIds:()=>[...selected.keys()],clear:()=>{selected.clear();if(draftKey){taskDependencyDrafts.delete(draftKey);taskDependencyQueries.delete(draftKey);}renderSelected();renderCurrentResults();},selected};
+	renderSelected();if(!deferInitialLoad)renderPage();
+	return {getSelectedIds:()=>[...selected.keys()],load:()=>renderPage(),clear:()=>{selected.clear();if(draftKey){taskDependencyDrafts.delete(draftKey);taskDependencyQueries.delete(draftKey);}renderSelected();renderCurrentResults();},selected};
 }
 async function loadAdmin() {
  try {
   const isOwner = account?.capabilities?.includes("admin");
   if(!taskDependencyPicker) taskDependencyPicker=createDependencyPicker($("#task-form [data-dependency-picker]"));
+  taskDependencyPicker.load();
   const [submissions, collaborators, context, catalog, reservations] = await Promise.all([
    api("/api/admin/submissions"), isOwner ? api("/api/admin/collaborators?limit=100") : Promise.resolve({collaborators:[]}),
    isOwner ? api("/api/admin/context") : Promise.resolve({content:""}), api("/api/admin/roadmap/catalog"), api("/api/admin/reservations?limit=100")
@@ -529,12 +543,12 @@ function openPrivacyWorkflow(person) {
  status.setAttribute("role","status");status.setAttribute("aria-live","polite");buttons.append(inventory,exportButton,close,planButton,apply);content.append(referenceLabel,verifiedLabel,pageLabel,el("p","field-help",t("privacy.manualRecordHelp")),buttons,status,output);sync();$("#privacy-title").textContent=t("privacy.adminTitle");dialog.showModal();
 }
 $("#privacy-dialog-close").addEventListener("click",()=>$("#privacy-dialog").close());
-async function loadSession() {
+async function loadSession({ refresh = true } = {}) {
  const recoveryGeneration = ++discordRecoveryGeneration;
  discordPollingExhausted = false; discordIdleChecks = 0;
  $("#account").dataset.guidanceContextStatus = "loading";
  const discordFlow = new URLSearchParams(location.search).get("discord-flow") || "";
- const context = await ui.getSessionContext({ refresh: true, discordFlow });
+	const context = await ui.getSessionContext({ refresh, discordFlow });
  const session = context.session;
  // Sign-in failures reach visitors too, so this notice is handled before the unauthenticated early return.
  const loginParams = new URLSearchParams(location.search), loginResult = loginParams.get("login");
@@ -546,8 +560,11 @@ async function loadSession() {
  }
  if (context.status !== "ready" || !session?.authenticated) {
   if (context.status === "unavailable") retryDiscordSessionRecovery(recoveryGeneration, 0);
-  account = null; csrf = ""; if (displayedTask && $("#task-dialog").open) renderTaskDetail(displayedTask); $("#account").dataset.guidanceContextStatus = context.status; $("#account").dataset.guidanceActiveCredentialCount = "0"; $("#login-link").hidden = false; $("#logout-button").hidden = true; $("#account-label").textContent = t("nav.publicWorkspace"); window.dispatchEvent(new CustomEvent("rustkore:accountcontextchange", { detail: { status: context.status, session: null } }));
-  $("#account-nav").hidden = true; $("#admin-nav").hidden = true; $("#account").hidden = true; $("#administration").hidden = true; return;
+  account = null; csrf = ""; if (displayedTask && $("#task-dialog").open) renderTaskDetail(displayedTask); $("#account").dataset.guidanceContextStatus = context.status; $("#account").dataset.guidanceActiveCredentialCount = "0"; $("#login-link").hidden = context.status !== "visitor"; $("#logout-button").hidden = true; $("#account-label").textContent = t(context.status === "unavailable" ? "nav.sessionUnavailable" : "nav.publicWorkspace"); window.dispatchEvent(new CustomEvent("rustkore:accountcontextchange", { detail: { status: context.status, session: null } }));
+  $("#account-nav").hidden = true; $("#admin-nav").hidden = true; $("#account").hidden = true;
+  const administration = $("#administration"); administration.hidden = true; administration.setAttribute("inert", ""); administration.setAttribute("aria-hidden", "true");
+  if (location.hash === "#administration") location.hash = "#overview";
+  return;
  }
  account = session; csrf = session.csrfToken; if (displayedTask && $("#task-dialog").open) renderTaskDetail(displayedTask); $("#login-link").hidden = true; $("#logout-button").hidden = false; $("#account-label").textContent = `@${session.githubLogin}`;
  renderAccount(session);
@@ -938,9 +955,12 @@ async function boot() {
  $$('[data-mcp-endpoint]').forEach(node => { node.textContent = mcpEndpoint; });
  $$('[data-copy-mcp-endpoint]').forEach(button => { button.dataset.copy = mcpEndpoint; });
  if (["localhost", "127.0.0.1"].includes(location.hostname)) $("#local-data-banner").hidden = false;
- try { const data = await api("/api/dashboard"); lastFingerprint = fingerprint(data); clearDashboardDataStatus(); renderDashboard(data); }
- catch (error) { markSectionsUnavailable(); $("#last-updated").textContent = t("admin.dynamic.dataUnavailable"); setDashboardDataStatus(false); }
- try { await loadSession(); } catch (error) { notice(error.message); }
- setupCompactSections(); handleLocation(); scheduleRefresh(refreshDelay);
+	setupCompactSections();
+	if (!taskDependencyPicker) taskDependencyPicker = createDependencyPicker($("#task-form [data-dependency-picker]"), [], null, true);
+	const dashboardRequest = api("/api/dashboard").then(data => { lastFingerprint = fingerprint(data); clearDashboardDataStatus(); renderDashboard(data); }).catch(() => { markSectionsUnavailable(); $("#last-updated").textContent = t("admin.dynamic.dataUnavailable"); setDashboardDataStatus(false); });
+	const sessionRequest = loadSession({ refresh: Boolean(new URLSearchParams(location.search).get("discord-flow")) }).catch(error => notice(error.message));
+	handleLocation();
+	await Promise.all([dashboardRequest, sessionRequest]);
+	scheduleRefresh(refreshDelay);
 }
 boot();

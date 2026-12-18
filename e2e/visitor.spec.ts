@@ -113,6 +113,7 @@ test("task catalog keeps server sorted pages and loads more only on request", as
 		await route.fulfill({ json: { tasks: next ? [task("sorted-3", 60)] : [task("sorted-1", 100), task("sorted-2", 80)], nextCursor: next ? null : "priority-page-2" } });
 	});
 	await page.goto("/#tasks");
+	await expect(page.locator(".progress-line")).not.toHaveAttribute("aria-busy", "true");
 	await page.locator("#task-sort").selectOption("priority");
 	await expect.poll(() => requests.length).toBe(1);
 	expect(requests[0].get("sort")).toBe("priority");
