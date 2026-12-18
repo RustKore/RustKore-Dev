@@ -581,9 +581,9 @@ async function claim(db: Database, env: EventEnv): Promise<ClaimedEvent | null> 
 		.bind(leaseToken, LEASE_SECONDS, MAX_ATTEMPTS, MAX_ATTEMPTS, env.ARCHITECTURE_DELIBERATION_ENABLED === "true" ? 1 : 0, validSnowflake(env.DISCORD_TASKS_FORUM_CHANNEL_ID)?1:0, validSnowflake(env.DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID)?1:0, validSnowflake(env.DISCORD_ISSUES_FORUM_CHANNEL_ID)?1:0, validSnowflake(env.DISCORD_PULL_REQUESTS_FORUM_CHANNEL_ID)?1:0, validSnowflake(env.DISCORD_RELEASES_CHANNEL_ID)?1:0, MAX_ATTEMPTS, MAX_ATTEMPTS).first<ClaimedEvent>();
 }
 
-async function finishFailure(db: Database, row: ClaimedEvent, state: "pending" | "uncertain" | "blocked", code: string, options: { retryAfterMs?: number; reconcileRequired?: boolean } = {}) {
+async function finishFailure(db: Database, row: ClaimedEvent, state: "pending" | "uncertain" | "blocked" | "disabled", code: string, options: { retryAfterMs?: number; reconcileRequired?: boolean } = {}) {
 	const next = retryTime(row.attempts, options.retryAfterMs);
-	const finalState = row.attempts >= MAX_ATTEMPTS && state !== "blocked" ? "blocked" : state;
+	const finalState = row.attempts >= MAX_ATTEMPTS && state !== "blocked" && state !== "disabled" ? "blocked" : state;
 	await db.prepare(`UPDATE discord_event_outbox SET status=?,next_attempt_at=?,lease_token=NULL,lease_until=NULL,reconcile_required=?,last_error_code=?,updated_at=unixepoch()
 		WHERE id=? AND status='processing' AND lease_token=?`).bind(finalState, next, options.reconcileRequired ? 1 : 0, cleanCode(code), row.id, row.leaseToken).run();
 }
@@ -945,7 +945,7 @@ async function processGitHubEvent(db: Database,env: EventEnv,row: ClaimedEvent,c
 				link={guildId:GUILD_ID,channelId,threadId:recovered.thread.id,starterMessageId:recovered.message.id,sourceActivityId:row.sourceActivityId};
 			}
 			if(!link){
-				if(snapshot.state!=="open"){await finishFailure(db,row,"blocked","destination_mismatch");return {processed:true,reason:"closed_github_entity_without_existing_topic"};}
+				if(snapshot.state!=="open"){await finishFailure(db,row,"disabled","destination_mismatch");return {processed:true,reason:"closed_github_entity_without_existing_topic"};}
 				const prior=await db.prepare("SELECT 1 AS found FROM discord_event_outbox WHERE entity_type=? AND entity_id=? AND destination_key=? AND aggregate_revision<? AND (status='published' OR snapshot_completed=1 OR reconcile_required=1) LIMIT 1").bind(linkType,row.entityId,dest,row.aggregateRevision).first();
 				if(prior){await finishFailure(db,row,"blocked","destination_mismatch");return {processed:true,reason:"issue_topic_missing_no_recreation"};}
 				const attemptedTopicName=topicNameFor(row,snapshot.title),embed=issueEmbed(snapshot,row),components=entityButton(row,snapshot.url,"View issue");
