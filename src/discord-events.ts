@@ -851,6 +851,11 @@ async function finishPublished(db: Database, row: ClaimedEvent) {
 			AND EXISTS(SELECT 1 FROM discord_event_outbox current WHERE current.id=? AND current.status='published' AND current.lease_token IS NULL)
 			AND EXISTS(SELECT 1 FROM discord_entity_links l WHERE l.entity_type=? AND l.entity_id=? AND l.destination_key=? AND l.processed_revision>=?)`)
 			.bind(row.entityType,row.entityId,row.destinationKey,row.aggregateRevision,row.id,row.entityType,row.entityId,row.destinationKey,row.aggregateRevision),
+		...(row.entityType === "decision" ? [db.prepare(`UPDATE discord_event_outbox SET aggregate_revision=aggregate_revision+1,status='pending',attempts=0,next_attempt_at=unixepoch(),published_at=NULL,notification_required=0,snapshot_completed=0,notification_completed=1,notification_reconcile_required=0,last_error_code=NULL,publication_block_reason=NULL,updated_at=unixepoch()
+			WHERE id=? AND status='published' AND EXISTS(SELECT 1 FROM discord_decision_topic_lifecycle lifecycle WHERE lifecycle.decision_id=discord_event_outbox.entity_id AND lifecycle.publication_refresh_requested=1)
+			AND EXISTS(SELECT 1 FROM discord_entity_links link WHERE link.entity_type='decision' AND link.entity_id=discord_event_outbox.entity_id AND link.destination_key='discussions')`).bind(row.id),
+			db.prepare(`UPDATE discord_decision_topic_lifecycle SET publication_refresh_requested=0,updated_at=unixepoch() WHERE decision_id=? AND publication_refresh_requested=1
+			AND EXISTS(SELECT 1 FROM discord_event_outbox event WHERE event.entity_type='decision' AND event.entity_id=? AND event.destination_key='discussions' AND event.status='pending' AND event.aggregate_revision=?)`).bind(row.entityId,row.entityId,row.aggregateRevision+1)] : []),
 	]);
 	if ((result[0]?.meta.changes ?? 0) !== 1) throw new Error("storage");
 }
