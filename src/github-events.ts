@@ -304,11 +304,11 @@ function nextBackfillPage(response: Response, source: BackfillSource, page: numb
 	const next = new URL(match[1]);
 	const collection = source.entity_type === "issue" ? "issues" : "pulls";
 	const perPage = source.entity_type === "issue" ? BACKFILL_PER_PAGE : PR_PER_PAGE;
-	const expectedSort = source.entity_type === "issue" ? "created" : "updated";
+	const expectedSort = "created";
 	const nextPage = Number(next.searchParams.get("page"));
 	const expectedPaths = new Set([`/repos/${source.repository_name}/${collection}`, `/repositories/${source.repository_id}/${collection}`]);
 	if (next.origin !== API || !expectedPaths.has(next.pathname)
-		|| next.searchParams.get("state") !== "open" || next.searchParams.get("sort") !== expectedSort
+		|| next.searchParams.get("state") !== "all" || next.searchParams.get("sort") !== expectedSort
 		|| next.searchParams.get("direction") !== "asc" || next.searchParams.get("per_page") !== String(perPage)
 		|| !Number.isSafeInteger(nextPage) || nextPage !== page + 1) throw new Error("invalid_response");
 	return nextPage;
@@ -319,7 +319,9 @@ async function readBackfillPage(db: Database, source: BackfillSource, env: GitHu
 	if (!repo || repo.name !== source.repository_name) throw new Error("identity_mismatch");
 	const issue = source.entity_type === "issue";
 	const perPage = issue ? BACKFILL_PER_PAGE : PR_PER_PAGE;
-	const query = new URLSearchParams({ per_page: String(perPage), page: String(source.page), state: "open", sort: issue ? "created" : "updated", direction: "asc" });
+	// Scan the immutable creation order across all states. Filtering the endpoint to open
+	// records makes offset pages shift when an issue closes during reconciliation.
+	const query = new URLSearchParams({ per_page: String(perPage), page: String(source.page), state: "all", sort: "created", direction: "asc" });
 	const route = `/repos/${repo.name}/${issue ? "issues" : "pulls"}?${query}`;
 	const { value, response } = await githubGet<Array<PublicIssue | PublicPullRequest>>(route,env,usage,budget);
 	if (!Array.isArray(value) || value.length > perPage) throw new Error("invalid_response");
@@ -335,7 +337,7 @@ async function readBackfillPage(db: Database, source: BackfillSource, env: GitHu
 	return { fetched: snapshots.length, complete: nextPage === null };
 }
 
-async function recordFailure(db: Database, source: PollSource, error: unknown) {
+async function recordFailure(db: Database, source: Pick<PollSource,"source_key">, error: unknown) {
 	const code = error instanceof Error ? error.message : "upstream_uncertain";
 	const retryAfter = Number((error as { retryAfter?: number })?.retryAfter);
 	const delay = code === "rate_limited" && Number.isFinite(retryAfter) ? Math.max(1, Math.min(86_400, retryAfter)) : RETRY_SECONDS;
@@ -343,6 +345,13 @@ async function recordFailure(db: Database, source: PollSource, error: unknown) {
 	await db.prepare("UPDATE discord_github_poll_sources SET next_attempt_at=unixepoch()+?,last_error_code=?,updated_at=unixepoch() WHERE source_key=?")
 		.bind(delay, safeCode, source.source_key).run();
 	return safeCode;
+}
+function failureStatement(db: Database, source: Pick<PollSource,"source_key">, error: unknown) {
+	const code = error instanceof Error ? error.message : "upstream_uncertain";
+	const retryAfter = Number((error as { retryAfter?: number })?.retryAfter);
+	const delay = code === "rate_limited" && Number.isFinite(retryAfter) ? Math.max(1, Math.min(86_400, retryAfter)) : RETRY_SECONDS;
+	const safeCode = ["rate_limited", "upstream_rejected", "upstream_uncertain", "invalid_response", "identity_mismatch", "storage"].includes(code) ? code : "upstream_uncertain";
+	return db.prepare("UPDATE discord_github_poll_sources SET next_attempt_at=unixepoch()+?,last_error_code=?,updated_at=unixepoch() WHERE source_key=?").bind(delay,safeCode,source.source_key);
 }
 
 /** Polls one bounded page per source. Discord delivery runs first; this job only spends the
@@ -362,7 +371,7 @@ export async function discoverPublicGitHubEvents(db: Database, env: GitHubEventE
 	catch (error) {
 		try {
 			const sources = await db.prepare("SELECT * FROM discord_github_poll_sources WHERE next_attempt_at<=unixepoch() ORDER BY CASE entity_type WHEN 'issue' THEN 0 WHEN 'pull_request' THEN 1 WHEN 'release' THEN 2 ELSE 3 END,repository_id LIMIT 5").all<PollSource>(); usage.d1Queries++;
-			for (const source of sources.results) await recordFailure(db, source, error);
+			if(sources.results.length){await db.batch(sources.results.map((source)=>failureStatement(db,source,error)));usage.d1Queries++;}
 		} catch { /* Leave existing checkpoints intact; a later Cron run retries. */ }
 		return { processed: true, reason: validated ? "identity_mismatch" : error instanceof Error ? error.message : "upstream_uncertain" };
 	}
@@ -382,9 +391,10 @@ export async function discoverPublicGitHubEvents(db: Database, env: GitHubEventE
 	// Run one bounded open-record page after the incremental sources. The independent
 	// cursor never resets production watermarks, and incremental closes/merges run first.
 	if (env.DISCORD_INITIAL_BACKFILL_ENABLED === "true" && usage.restCalls < options.restCallBudget
-		&& usage.d1Queries + 2 <= options.d1QueryBudget && performance.now() < options.wallDeadline) {
+		&& usage.d1Queries + 3 <= options.d1QueryBudget && performance.now() < options.wallDeadline) {
+		let scan: BackfillSource | undefined;
 		try {
-			const scan = (await db.prepare("SELECT s.source_key,p.repository_id,p.repository_name,p.entity_type,s.page FROM discord_github_reconciliation_scans s JOIN discord_github_poll_sources p USING(source_key) WHERE s.status='pending' ORDER BY s.updated_at,s.source_key LIMIT 1").all<BackfillSource>()).results[0];
+			scan = (await db.prepare("SELECT s.source_key,p.repository_id,p.repository_name,p.entity_type,s.page FROM discord_github_reconciliation_scans s JOIN discord_github_poll_sources p USING(source_key) WHERE s.status='pending' ORDER BY s.updated_at,s.source_key LIMIT 1").all<BackfillSource>()).results[0];
 			usage.d1Queries++;
 			if (scan) {
 				const result = await readBackfillPage(db,scan,env,usage,options.restCallBudget);
@@ -392,8 +402,7 @@ export async function discoverPublicGitHubEvents(db: Database, env: GitHubEventE
 				results.push({source:scan.source_key + ":backfill",...result});
 			}
 		} catch (error) {
-			const source = await db.prepare("SELECT p.source_key,p.repository_id,p.repository_name,p.entity_type,p.activated_at,p.watermark,p.scan_since,p.page,p.initialized,p.next_attempt_at FROM discord_github_poll_sources p JOIN discord_github_reconciliation_scans s USING(source_key) WHERE s.status='pending' ORDER BY s.updated_at,s.source_key LIMIT 1").first<PollSource>();
-			if (source) { const reason=await recordFailure(db,source,error); usage.d1Queries++; results.push({source:source.source_key + ":backfill",fetched:0,complete:false,reason}); }
+			if (scan) { const reason=await recordFailure(db,scan,error); usage.d1Queries++; results.push({source:scan.source_key + ":backfill",fetched:0,complete:false,reason}); }
 		}
 	}
 	return { processed: true, reason: "polled", results };
