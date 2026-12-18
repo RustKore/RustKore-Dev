@@ -173,6 +173,12 @@ test("maintainer creates a task while release manager keeps maintainer controls 
 	await releasePage.locator("#acceptance-editor-save").click();
 	expect((await releaseEdit).ok()).toBeTruthy();
 	await expect(releasePage.locator("#acceptance-editor")).toBeHidden();
+	const unauthorizedAdminLink = await browser.newPage();
+	await useFixtureSession(unauthorizedAdminLink, "RELEASE");
+	await unauthorizedAdminLink.goto("/#administration");
+	await expect(unauthorizedAdminLink.locator("#administration")).toBeHidden();
+	await expect(unauthorizedAdminLink.locator("#account")).toBeVisible();
+	await expect(unauthorizedAdminLink).toHaveURL(/#account$/);
 	const administratorPage = await browser.newPage();
 	await useFixtureSession(administratorPage, "ADMIN");
 	await administratorPage.goto("/");

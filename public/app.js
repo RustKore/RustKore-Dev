@@ -364,7 +364,15 @@ function renderAccount(session) {
  if (!person.recognitions?.length) awards.append(el("li", "empty-state", t("account.recognitionsEmpty")));
  (person.recognitions || []).forEach(award => awards.append(renderAward(award)));
  const caps = new Set(session.capabilities || []), isOwner = caps.has("admin"), canMaintain = isOwner || caps.has("maintain");
- if (canMaintain) { $("#admin-nav").hidden = false; $("#administration").hidden = false; }
+	const administration = $("#administration");
+	$("#admin-nav").hidden = !canMaintain;
+	administration.hidden = !canMaintain;
+	administration.toggleAttribute("inert", !canMaintain);
+	if (canMaintain) administration.removeAttribute("aria-hidden");
+	else {
+		administration.setAttribute("aria-hidden", "true");
+		if (location.hash === "#administration") location.hash = "#account";
+	}
  const scopeSelect = $("#token-form [name=scope]");
  scopeSelect.querySelector('[value="review"]').hidden = !caps.has("review");
  scopeSelect.querySelector('[value="maintain"]').hidden = !canMaintain;
@@ -548,7 +556,10 @@ async function loadSession({ refresh = true } = {}) {
  if (context.status !== "ready" || !session?.authenticated) {
   if (context.status === "unavailable") retryDiscordSessionRecovery(recoveryGeneration, 0);
   account = null; csrf = ""; if (displayedTask && $("#task-dialog").open) renderTaskDetail(displayedTask); $("#account").dataset.guidanceContextStatus = context.status; $("#account").dataset.guidanceActiveCredentialCount = "0"; $("#login-link").hidden = false; $("#logout-button").hidden = true; $("#account-label").textContent = t("nav.publicWorkspace"); window.dispatchEvent(new CustomEvent("rustkore:accountcontextchange", { detail: { status: context.status, session: null } }));
-  $("#account-nav").hidden = true; $("#admin-nav").hidden = true; $("#account").hidden = true; $("#administration").hidden = true; return;
+  $("#account-nav").hidden = true; $("#admin-nav").hidden = true; $("#account").hidden = true;
+  const administration = $("#administration"); administration.hidden = true; administration.setAttribute("inert", ""); administration.setAttribute("aria-hidden", "true");
+  if (location.hash === "#administration") location.hash = "#overview";
+  return;
  }
  account = session; csrf = session.csrfToken; if (displayedTask && $("#task-dialog").open) renderTaskDetail(displayedTask); $("#login-link").hidden = true; $("#logout-button").hidden = false; $("#account-label").textContent = `@${session.githubLogin}`;
  renderAccount(session);

@@ -55,6 +55,7 @@ body[data-page-view="contribution-history"] main.page-shell>section:not(#activit
 /* Keep authenticated deep-link geometry in place while authorization resolves. */
 body[data-page-view="account"]:has(.account-menu[aria-busy="true"]) #account,
 body[data-page-view="admin"]:has(.account-menu[aria-busy="true"]) #administration { visibility:hidden; }
+body[data-page-view="admin"]:has(.account-menu[aria-busy="true"]) #administration[hidden] { display:block!important; }
 :focus-visible { outline: 2px solid var(--accent-soft); outline-offset: 3px; }
 ::selection { background: #c6744660; color: #fff; }
 .mono, code, .metric strong, .progress-readout strong, .rank-count { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-variant-numeric: tabular-nums; }
