@@ -25,9 +25,11 @@ export async function architecturePublicationDigest(snapshot) {
 
 export function architecturePublicationIsApproved(snapshot, approvals) {
   const approval = approvals?.decisions?.[snapshot.id];
+  const reviewedAt = typeof approval?.reviewed_at === "string" ? new Date(`${approval.reviewed_at}T00:00:00.000Z`) : null;
   return approvals?.version === 1 && typeof approval?.source_sha256 === "string"
     && /^[a-f0-9]{64}$/.test(approval.source_sha256)
     && typeof approval.reviewed_by === "string" && approval.reviewed_by.trim().length > 0
     && typeof approval.reviewed_at === "string" && /^\d{4}-\d{2}-\d{2}$/.test(approval.reviewed_at)
+    && reviewedAt !== null && Number.isFinite(reviewedAt.getTime()) && reviewedAt.toISOString().slice(0, 10) === approval.reviewed_at
     && approval.source_sha256 === snapshot.sourceSha256;
 }

@@ -40,5 +40,6 @@ describe("official architecture Discord publication", () => {
 		expect(architecturePublicationIsApproved(snapshot, { version: 1, decisions: { "synthetic-1": { source_sha256: sourceSha256, reviewed_by: "reviewer", reviewed_at: "2026-12-17" } } })).toBe(true);
 		expect(architecturePublicationIsApproved(snapshot, { version: 1, decisions: {} })).toBe(false);
 		expect(architecturePublicationIsApproved(snapshot, { version: 1, decisions: { "synthetic-1": { source_sha256: "0".repeat(64), reviewed_by: "reviewer", reviewed_at: "2026-12-17" } } })).toBe(false);
+		expect(architecturePublicationIsApproved(snapshot, { version: 1, decisions: { "synthetic-1": { source_sha256: sourceSha256, reviewed_by: "reviewer", reviewed_at: "2026-99-99" } } })).toBe(false);
 	});
 });
