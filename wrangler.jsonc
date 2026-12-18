@@ -32,6 +32,7 @@
 		"DISCORD_TASKS_FORUM_CHANNEL_ID": "1578604882296840242",
 		"DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID": "1578604747609481287",
 		"DISCORD_ISSUES_FORUM_CHANNEL_ID": "1578605271092170822",
+		"DISCORD_PULL_REQUESTS_FORUM_CHANNEL_ID": "1583275018392043650",
 		"DISCORD_RELEASES_CHANNEL_ID": "1578604606991372357",
 		"DISCORD_TASKS_TAGS": "{\"available\":\"Available\",\"blocked\":\"Blocked\",\"reserved\":\"In Progress\",\"in_review\":\"Review\",\"approved\":\"Approved\",\"integrated\":\"Integrated\"}",
 		"DISCORD_ISSUES_TAGS": "{\"open\":\"Open\",\"resolved\":\"Resolved\",\"closed\":\"Closed\"}",

@@ -8,6 +8,6 @@
     "project-status": { "id": "1578604376610709534", "type": 0 },
     "general": { "id": "1578496951165526028", "type": 0 },
     "introductions": { "id": "1578604317563162735", "type": 0 },
-    "pull-requests": { "idEnv": "DISCORD_PULL_REQUESTS_FORUM_CHANNEL_ID", "type": 15 }
+    "pull-requests": { "id": "1583275018392043650", "idEnv": "DISCORD_PULL_REQUESTS_FORUM_CHANNEL_ID", "type": 15 }
   }
 }

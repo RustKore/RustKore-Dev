@@ -30,6 +30,7 @@ test("Discord delivery, AI, Gateway and M4 remain disabled pending deliberate ac
 	assert.equal(configuredString("DISCORD_TASKS_FORUM_CHANNEL_ID"), "1578604882296840242");
 	assert.equal(configuredString("DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID"), "1578604747609481287");
 	assert.equal(configuredString("DISCORD_ISSUES_FORUM_CHANNEL_ID"), "1578605271092170822");
+	assert.equal(configuredString("DISCORD_PULL_REQUESTS_FORUM_CHANNEL_ID"), "1583275018392043650");
 	assert.equal(configuredString("DISCORD_RELEASES_CHANNEL_ID"), "1578604606991372357");
 	assert.deepEqual(JSON.parse(configuredString("DISCORD_TASKS_TAGS")), {
 		available: "Available",
@@ -41,7 +42,7 @@ test("Discord delivery, AI, Gateway and M4 remain disabled pending deliberate ac
 	});
 	assert.deepEqual(JSON.parse(configuredString("DISCORD_ISSUES_TAGS")), { open:"Open", resolved:"Resolved", closed:"Closed" });
 	assert.deepEqual(JSON.parse(configuredString("DISCORD_PULL_REQUESTS_TAGS")), { draft:"Draft", open:"Open", changes_requested:"Changes Requested", approved:"Approved", merged:"Merged", closed:"Closed" });
-	assert.deepEqual(discordChannels.channels["pull-requests"], { idEnv: "DISCORD_PULL_REQUESTS_FORUM_CHANNEL_ID", type: 15 });
+	assert.deepEqual(discordChannels.channels["pull-requests"], { id: "1583275018392043650", idEnv: "DISCORD_PULL_REQUESTS_FORUM_CHANNEL_ID", type: 15 });
 	assert.equal(discordChannels.channels.tasks, undefined);
 	assert.equal(discordChannels.channels.general.type, 0); // M1 retains its existing text destination.
 	assert.deepEqual(discordChannels.channels.roles, { id: "1580267878089887946", idEnv: "DISCORD_ROLES_CHANNEL_ID", type: 0 }); // Verified existing #roles channel.
