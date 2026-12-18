@@ -33,6 +33,7 @@
 
 * { box-sizing: border-box; }
 html { scroll-behavior: smooth; scroll-padding-top: var(--site-header-anchor-offset, 66px); }
+html[data-initial-fragment] { scroll-behavior:auto; }
 body { margin: 0; background: var(--bg); color: var(--text); font-size: 16px; line-height: 1.55; }
 body, button, input, select, textarea { font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
 button, select, a { touch-action: manipulation; }
@@ -55,7 +56,13 @@ body[data-page-view="contribution-history"] main.page-shell>section:not(#activit
 /* Keep authenticated deep-link geometry in place while authorization resolves. */
 body[data-page-view="account"]:has(.account-menu[aria-busy="true"]) #account,
 body[data-page-view="admin"]:has(.account-menu[aria-busy="true"]) #administration { visibility:hidden; }
-body[data-page-view="admin"]:has(.account-menu[aria-busy="true"]) #administration[hidden] { display:block!important; }
+body[data-page-view="account"]:has(.account-menu[aria-busy="true"]) #account[hidden],
+body[data-page-view="admin"]:has(.account-menu[aria-busy="true"]) #administration[hidden] {
+  display:block!important;
+  margin-top:0;
+  border-top:0;
+  padding-top:44px;
+}
 :focus-visible { outline: 2px solid var(--accent-soft); outline-offset: 3px; }
 ::selection { background: #c6744660; color: #fff; }
 .mono, code, .metric strong, .progress-readout strong, .rank-count { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-variant-numeric: tabular-nums; }
@@ -470,7 +477,7 @@ body.architecture-page .architecture-shell { padding-top:44px; }
 @media(min-width:761px) and (max-width:900px){body.architecture-page .account-actions{min-width:465px!important}}
 @media(min-width:761px) and (max-width:1100px){body.architecture-page .architecture-heading{min-height:172px!important}body.architecture-page #architecture-tree{min-height:352px!important}}
 @media(min-width:761px) and (max-width:900px){body.architecture-page .architecture-controls{min-height:88px!important;align-content:flex-start}}
-@media(min-width:1101px){body .site-header nav{min-width:454px}body .account-actions{min-width:466px}}
+@media(min-width:1200px){body .site-header nav{min-width:454px}body .account-actions{min-width:466px}}
 body.architecture-page .architecture-heading-actions{min-height:84px}
 @media(min-width:761px) and (max-width:1100px){body.architecture-page .architecture-heading-actions{min-height:90px!important}}
 @media(min-width:1101px){body.architecture-page .architecture-heading-actions{min-width:425px}}
@@ -534,7 +541,7 @@ body .overview-links .button { min-height:48px; justify-content:center; border-r
 .site-footer > div { gap: 8px 22px; }
 .site-footer > div a strong { font: 600 11px ui-monospace, monospace; }
 
-@media (max-width: 1100px) {
+@media (max-width: 1199px) {
   .site-header { gap: 12px; padding-right: 18px; padding-left: 18px; }
   .site-header nav a { padding: 0 7px; font-size: 12px; }
   .page-shell, .site-footer { width: min(100% - 36px, var(--content)); }
@@ -544,7 +551,7 @@ body .overview-links .button { min-height:48px; justify-content:center; border-r
   .personal-metric:nth-child(n+4) { border-top: 1px solid var(--line); }
   .overview-aside { min-width: 220px; }
 }
-@media (min-width: 901px) and (max-width: 1100px) {
+@media (min-width: 901px) and (max-width: 1199px) {
   html { --site-header-anchor-offset: 104px; }
   .site-header { flex-wrap: wrap; gap: 0 14px; padding: 9px 18px 7px; }
   .brand, .account-actions { min-height: 38px; }

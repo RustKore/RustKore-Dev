@@ -77,6 +77,29 @@ test("page geometry stays within CLS budget across target widths and languages",
 	}
 });
 
+test("desktop header reservations fit at widths just above the tablet breakpoint", async ({ browser }) => {
+	for (const width of [1101, 1150, 1199]) {
+		for (const locale of ["en", "pt-BR"]) {
+			for (const route of ["/", "/roadmap", "/architecture"]) {
+				const page = await browser.newPage({ viewport: { width, height: 900 } });
+				await page.addInitScript(localeValue => localStorage.setItem("rustkore.locale", localeValue), locale);
+				await page.goto(route, { waitUntil: "domcontentloaded" });
+				await expect(page.locator("#language-select")).toHaveValue(locale);
+				await page.evaluate(() => document.fonts.ready);
+				const geometry = await page.evaluate(() => ({
+					viewport: document.documentElement.clientWidth,
+					document: document.documentElement.scrollWidth,
+					header: document.querySelector(".site-header")?.scrollWidth ?? 0,
+					headerClient: document.querySelector(".site-header")?.clientWidth ?? 0,
+				}));
+				expect(geometry.header, `${route}, ${locale}, ${width}px header`).toBeLessThanOrEqual(geometry.headerClient);
+				expect(geometry.document, `${route}, ${locale}, ${width}px document`).toBeLessThanOrEqual(geometry.viewport);
+				await page.close();
+			}
+		}
+	}
+});
+
 test("reserved page geometry stays stable while public APIs are delayed", async ({ browser }) => {
 	for (const width of [390, 1280]) {
 		for (const locale of ["en", "pt-BR"]) {
