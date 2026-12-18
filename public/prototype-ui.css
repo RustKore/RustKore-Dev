@@ -482,11 +482,16 @@ body.architecture-page[data-architecture-view="flows"] .operational-relation-ins
   .architecture-page .architecture-heading h1,
   .legal-shell h1,
   body[data-page-view]:not([data-page-view="home"]) main.page-shell>section[id]:not([hidden])>.section-heading h2 { font-size:var(--page-title-size-small); }
+  body[data-page-view]:not([data-page-view="home"]) main.page-shell>section[id]:not([hidden])>.section-heading h2 { min-height:2.16em; }
   .language-control select { width:86px; min-width:86px; max-width:86px; }
   .language-control select[data-locale="en"] { width:64px; min-width:64px; max-width:64px; }
   .language-control select[data-locale="pt-BR"] { width:86px; min-width:86px; max-width:86px; }
  .account-menu>summary { width:142px; min-width:142px; max-width:168px; }
   .account-menu>summary>.account-menu-compact { flex:0 1 auto; }
+}
+@media(max-width:420px) {
+  body[data-page-view="tasks"] #tasks .section-aside-group { min-height:104px; }
+  body[data-page-view="onboarding"] #get-started #onboarding-next { min-height:224px; }
 }
 
 /* The task count belongs to the bounded result list, not the gap between filters and rows. */

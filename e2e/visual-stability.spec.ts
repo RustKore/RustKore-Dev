@@ -47,6 +47,15 @@ test("page geometry stays within CLS budget across target widths and languages",
 				await context.addInitScript(localeValue => {
 					localStorage.setItem("rustkore.locale", localeValue);
 					window.__layoutShifts = [];
+					(window as any).__initialFrames = [];
+					let frame = 0;
+					const sample = () => {
+						if (frame++ >= 18) return;
+						const rect = (selector: string) => { const box = document.querySelector(selector)?.getBoundingClientRect(); return box ? [box.top, box.height] : null; };
+						(window as any).__initialFrames.push({ time: performance.now(), scrollY: window.scrollY, header: rect(".site-header"), taskHeading: rect("#tasks>.section-heading"), taskAside: rect("#tasks .section-aside-group"), taskToolbar: rect("#tasks .task-list-toolbar"), anchorOffset: getComputedStyle(document.documentElement).getPropertyValue("--site-header-anchor-offset") });
+						requestAnimationFrame(sample);
+					};
+					requestAnimationFrame(sample);
 					new PerformanceObserver(list => {
 						for (const entry of list.getEntries()) {
 							if (entry.entryType === "layout-shift" && !entry.hadRecentInput) window.__layoutShifts.push({ value: entry.value, time: entry.startTime, scrollY:window.scrollY, sources: (entry.sources || []).map(source => ({id:source.node?.id,className:typeof source.node?.className === "string" ? source.node.className : source.node?.tagName,previous:source.previousRect,current:source.currentRect})) });
@@ -68,7 +77,7 @@ test("page geometry stays within CLS budget across target widths and languages",
 					const rect = (selector: string) => { const element = document.querySelector<HTMLElement>(selector); if (!element) return null; const box = element.getBoundingClientRect(); return { top: box.top, bottom: box.bottom, height: box.height, documentTop: box.top + window.scrollY }; };
 					return { cls: maxSession, viewport: document.documentElement.clientWidth, document: document.documentElement.scrollWidth, scrollY: window.scrollY, roadmapHero: rect(".roadmap-hero"), milestones: rect("#milestones"), milestoneList: rect("#milestone-list") };
 				});
-				if (result.cls > 0.02) console.log("layout shift details", route, locale, width, JSON.stringify({ ...result, shifts: await page.evaluate(() => window.__layoutShifts) }));
+				if (result.cls > 0.02) console.log("layout shift details", route, locale, width, JSON.stringify({ ...result, shifts: await page.evaluate(() => window.__layoutShifts), frames: await page.evaluate(() => (window as any).__initialFrames) }));
 				expect(result.cls, `${route}, ${locale}, ${width}px`).toBeLessThanOrEqual(0.02);
 				expect(result.document, `horizontal overflow: ${route}, ${locale}, ${width}px`).toBeLessThanOrEqual(result.viewport);
 				await context.close();
