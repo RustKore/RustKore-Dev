@@ -11,12 +11,15 @@ describe('architecture question session changes', () => {
 		const dialog = { open: true, close: vi.fn() };
 		const workspace = { classList: { remove: vi.fn() } };
 		const backButton = { hidden: false };
-		const setSummary = vi.fn();
+		const summary = {
+			questions: { textContent: '8' }, closures: { textContent: '5' }, approved: { textContent: '2' }, pending: { textContent: '3' },
+			revoked: { hidden: false }, revokedCount: { textContent: '1' },
+		};
 		const showEmptyDetail = vi.fn();
 
 		resetQuestionSessionView({
 			resetState: () => Object.assign(state, { questions: [], selectedId: '', canMaintain: false, canReviewCopy: false }),
-			list, detail, statusLine, addButton, dialog, workspace, backButton, setSummary, showEmptyDetail,
+			list, detail, statusLine, addButton, dialog, workspace, backButton, summary, showEmptyDetail,
 		});
 
 		expect(state).toEqual({ questions: [], selectedId: '', canMaintain: false, canReviewCopy: false });
@@ -27,7 +30,7 @@ describe('architecture question session changes', () => {
 		expect(dialog.close).toHaveBeenCalledOnce();
 		expect(workspace.classList.remove).toHaveBeenCalledWith('has-selection');
 		expect(backButton.hidden).toBe(true);
-		expect(setSummary).toHaveBeenCalledOnce();
+		expect(summary).toMatchObject({ questions: { textContent: '—' }, closures: { textContent: '—' }, approved: { textContent: '—' }, pending: { textContent: '—' }, revoked: { hidden: true }, revokedCount: { textContent: '—' } });
 		expect(showEmptyDetail).toHaveBeenCalledOnce();
 	});
 });

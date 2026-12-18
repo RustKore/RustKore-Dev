@@ -77,7 +77,13 @@ async function load(sessionContext) {
   // This also keeps a failed anonymous refresh from rendering records left by an authenticated session.
   resetQuestionSessionView({
     resetState: () => { questions = []; selectedId = ''; canMaintain = false; canReviewCopy = false; },
-    list, detail, statusLine, addButton, dialog, workspace, backButton, setSummary, showEmptyDetail,
+    list, detail, statusLine, addButton, dialog, workspace, backButton,
+    summary: {
+      questions: document.getElementById('question-total'), closures: document.getElementById('closure-total'),
+      approved: document.getElementById('closure-approved'), pending: document.getElementById('closure-pending'),
+      revoked: document.getElementById('closure-revoked'), revokedCount: document.getElementById('closure-revoked')?.querySelector('strong'),
+    },
+    showEmptyDetail,
   });
   // Public records are available to visitors. The API filters private records server-side and
   // returns edit permissions separately, so anonymous readers never receive mutation controls.
@@ -107,7 +113,7 @@ async function load(sessionContext) {
     const retry = safe('button', 'button button-small button-quiet', t('common.retry'));
     retry.type = 'button'; retry.addEventListener('click', () => load(sessionContext));
     list.append(error, retry);
-    statusLine.textContent = '';
+    statusLine.textContent = t('questions.loadError');
     showEmptyDetail();
   }
 }

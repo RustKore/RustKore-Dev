@@ -1,4 +1,4 @@
-export function resetQuestionSessionView({ resetState, list, detail, statusLine, addButton, dialog, workspace, backButton, setSummary, showEmptyDetail }) {
+export function resetQuestionSessionView({ resetState, list, detail, statusLine, addButton, dialog, workspace, backButton, summary, showEmptyDetail }) {
 	resetState();
 	list.replaceChildren();
 	detail.replaceChildren();
@@ -7,6 +7,7 @@ export function resetQuestionSessionView({ resetState, list, detail, statusLine,
 	if (dialog?.open) dialog.close();
 	workspace.classList.remove('has-selection');
 	backButton.hidden = true;
-	setSummary();
+	for (const value of [summary.questions, summary.closures, summary.approved, summary.pending]) value.textContent = '—';
+	if (summary.revoked) { summary.revoked.hidden = true; summary.revokedCount.textContent = '—'; }
 	showEmptyDetail();
 }
