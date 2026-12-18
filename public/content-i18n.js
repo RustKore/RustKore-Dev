@@ -1,4 +1,4 @@
-import { architectureEnglishText, architectureDecisionTranslations, architectureAlternativeTranslations } from "./architecture-publication-copy.js";
+import { architectureDecisionTranslations, architectureAlternativeTranslations } from "./content-i18n-architecture.js";
 
 const catalog = {
   element: {
@@ -680,8 +680,9 @@ function sourceTranslation(entry, source) {
 }
 
 function sourceEnglishTranslation(entry, source) {
-  if (Array.isArray(entry)) return entry[1] === source ? entry[0] : undefined;
+  if (Array.isArray(entry)) return entry[0] === source ? entry[0] : entry[1] === source ? entry[0] : undefined;
   if (entry && typeof entry === "object") {
+    if (Object.hasOwn(entry, source)) return source;
     for (const [english, localized] of Object.entries(entry)) if (localized === source) return english;
   }
   return undefined;
@@ -707,12 +708,23 @@ export function translatePublicContent(kind, id, field, value, locale = "en") {
   }
   const translate = (source) => {
     if (locale === "pt-BR") return publicTranslation(kind, id, field, source) ?? source;
-    return architectureEnglishText(kind, id, field, source)
-      ?? sourceEnglishTranslation(catalog[kind]?.[id]?.[field], source)
+    return sourceEnglishTranslation(catalog[kind]?.[id]?.[field], source)
       ?? (kind === "element" ? sourceEnglishTranslation(historicalElementTranslations[id]?.[field], source) : kind === "feature" ? sourceEnglishTranslation(historicalFeatureTranslations[id]?.[field], source) : undefined)
       ?? source;
   };
   return Array.isArray(value) ? value.map(translate) : translate(value);
+}
+
+export function reviewedEnglishPublicContent(kind, id, field, value) {
+  if (value == null) return value;
+  const entry = catalog[kind]?.[id]?.[field]
+    ?? (kind === "element" ? historicalElementTranslations[id]?.[field] : kind === "feature" ? historicalFeatureTranslations[id]?.[field] : undefined);
+  const translate = (source) => sourceEnglishTranslation(entry, source);
+  if (Array.isArray(value)) {
+    const translated = value.map(translate);
+    return translated.every((item) => typeof item === "string") ? translated : undefined;
+  }
+  return typeof value === "string" ? translate(value) : undefined;
 }
 
 export function publicSearchValues(kind, id, field, value, locale = "en") {

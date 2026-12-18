@@ -147,7 +147,7 @@ function planChangeSet(patch: unknown, elementRows: any[], relationshipRows: any
 	return { elementOps, relationshipOps, elements, relationships };
 }
 
-/** Question index remains session-gated; reviewers may also inspect private editorial records. */
+/** Public questions are readable without an account; reviewer visibility is added only for authorized users. */
 export async function readPublicArchitectureQuestions(db: D1Database, canReview = false, limit?: number) {
 	const limitSql = limit === undefined ? "" : " LIMIT ?";
 	const relatedLimitSql = limit === undefined ? "" : " LIMIT 10";
@@ -229,9 +229,15 @@ export async function architectureApi(request: Request, env: { rustkore_db: D1Da
 	// The separate question index below is a small manual record, not a proposal workflow.
 	if (!deliberationEnabled && (path === "/api/architecture/decisions" || path.startsWith("/api/architecture/decisions/") || path.includes("/comments"))) return response({ error: "Architectural deliberation is disabled" }, 410);
 	if (path === "/api/architecture/questions" && request.method === "GET") {
-		if (!identity) return response({ error: "Authentication required" }, 401);
-		const canReview = await hooks.authorize(identity, "review").then(() => true, () => false);
-		return response({ questions: await readPublicArchitectureQuestions(db, canReview), permissions: { maintain: await hooks.authorize(identity, "maintain").then(() => true, () => false) } });
+		const canReview = identity ? await hooks.authorize(identity, "review").then(() => true, () => false) : false;
+		return response({ questions: await readPublicArchitectureQuestions(db, canReview), permissions: { maintain: identity ? await hooks.authorize(identity, "maintain").then(() => true, () => false) : false } });
+	}
+	const publicQuestionMatch = path.match(/^\/api\/architecture\/questions\/([^/]+)$/);
+	if (publicQuestionMatch && request.method === "GET") {
+		const id = decodeURIComponent(publicQuestionMatch[1]);
+		const canReview = identity ? await hooks.authorize(identity, "review").then(() => true, () => false) : false;
+		const question = (await readPublicArchitectureQuestions(db, canReview)).find((item) => item.id === id);
+		return question ? response({ question }) : response({ error: "Question not found" }, 404);
 	}
 	if (path === "/api/architecture/questions" && request.method === "POST") {
 		let actor: ArchitectureSession; try { actor = await guard("maintain"); } catch { return response({ error: "Forbidden" }, 403); }

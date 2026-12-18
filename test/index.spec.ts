@@ -50,16 +50,36 @@ import discordTopicArchiveStateMigration from "../migrations/0050_discord_topic_
 import discordPullRequestsMigration from "../migrations/0051_discord_pull_requests.sql?raw";
 import discordInitialBackfillMigration from "../migrations/0052_discord_initial_backfill.sql?raw";
 import discordGitHubReconciliationMigration from "../migrations/0053_discord_github_reconciliation_scan.sql?raw";
+import discordDecisionLifecycleMigration from "../migrations/0054_discord_decision_topic_lifecycle.sql?raw";
 import desktopC4Migration from "../migrations/0048_candidate_desktop_c4.sql?raw";
 import candidateC4Migration from "../migrations/0047_candidate_c4_baseline.sql?raw";
 import releaseRequirementsMigration from "../migrations/0046_task_release_requirements.sql?raw";
 import architectureQuestionIndexMigration from "../migrations/0040_architecture_question_index.sql?raw";
 import { hasPublicTranslation, translatePublicContent } from "../public/content-i18n.js";
+import { architecturePublicationDigest } from "../integrations/discord/architecture-publication-approval.js";
 import roadmapCatalogFixture from "./fixtures/feature-roadmap-import.json";
 import roadmapMigrationReference from "./fixtures/feature-roadmap-migration-reference.json";
 import { createGitHubApiFixture } from "./fixtures/github-api";
 
 const db = (env as any).rustkore_db as D1Database;
+async function reviewedTestApprovals(ids: string[]) {
+	const decisions: Record<string, any> = {};
+	for (const id of ids) {
+		const decision = await db.prepare("SELECT id,title,problem,decision_class AS decisionClass,conclusion FROM architecture_decisions WHERE id=?").bind(id).first<any>();
+		if (!decision) continue;
+		const alternatives = await db.prepare("SELECT id,title FROM architecture_alternatives WHERE decision_id=? ORDER BY position,id").bind(id).all<any>();
+		const source = {
+			id: decision.id,
+			title: translatePublicContent("decision", id, "title", decision.title, "en"),
+			problem: translatePublicContent("decision", id, "question", decision.problem, "en"),
+			decisionClass: decision.decisionClass,
+			conclusion: decision.conclusion ? translatePublicContent("decision", id, "conclusion", decision.conclusion, "en") : null,
+			alternatives: alternatives.results.map((alternative: any) => ({ id: alternative.id, title: translatePublicContent("alternative", alternative.id, "name", alternative.title, "en") })),
+		};
+		decisions[id] = { source_sha256: await architecturePublicationDigest(source), reviewed_by: "test-fixture", reviewed_at: "2026-12-17" };
+	}
+	return { version: 1, decisions };
+}
 let githubHeadSha: string | null = null;
 let nextGithubId = 1000;
 const commitOwners = new Map<string, number>();
@@ -423,6 +443,7 @@ beforeAll(async () => {
 	await applyD1Migrations(db,[{name:"0051_discord_pull_requests.sql",queries:migrationQueries(discordPullRequestsMigration)}]);
 	await applyD1Migrations(db,[{name:"0052_discord_initial_backfill.sql",queries:migrationQueries(discordInitialBackfillMigration)}]);
 	await applyD1Migrations(db,[{name:"0053_discord_github_reconciliation_scan.sql",queries:migrationQueries(discordGitHubReconciliationMigration)}]);
+	await applyD1Migrations(db,[{name:"0054_discord_decision_topic_lifecycle.sql",queries:migrationQueries(discordDecisionLifecycleMigration)}]);
 	const migratedQuestions=await db.prepare("SELECT id,question_state AS state,discord_topic_url AS topic FROM architecture_decisions WHERE id IN (?,?,?,?) ORDER BY id").bind(...questionIds).all<any>();
 	expect(migratedQuestions.results).toEqual([{id:questionClosedId,state:"closed",topic:"https://discord.com/channels/1578496950393639105/1578604747609481289"},{id:questionOpenId,state:"open",topic:"https://discord.com/channels/1578496950393639105/1578604747609481288"},{id:questionPrivateId,state:null,topic:null},{id:questionUnlinkedId,state:null,topic:null}]);
 	await db.batch([db.prepare("DELETE FROM discord_entity_links WHERE entity_id IN (?,?,?,?)").bind(...questionIds),db.prepare("DELETE FROM architecture_history WHERE entity_id IN (?,?,?,?)").bind(...questionIds),db.prepare("DELETE FROM architecture_decisions WHERE id IN (?,?,?,?)").bind(...questionIds)]);
@@ -917,8 +938,9 @@ describe("persistent architecture workspace", () => {
 		const created = await webRequest("/api/architecture/questions", "POST", maintainer.session, { title: "Question index test", description: "A short public question summary.", discordTopicUrl: "https://discord.com/channels/1578496950393639105/1580297512810717385", componentIds: ["scheduler"], taskIds: [], state: "open" });
 		expect(created.status).toBe(201);
 		const record = await responseJson<any>(created);
-		// Visitors are refused and the public model must not expose the question or its links.
-		expect((await worker.fetch(new Request("https://rustkore.test/api/architecture/questions"), runtimeEnv as any)).status).toBe(401);
+		// Anonymous readers can reach the official question without seeing private editorial records.
+		const anonymousQuestions = await responseJson<any>(await worker.fetch(new Request("https://rustkore.test/api/architecture/questions"), runtimeEnv as any));
+		expect(anonymousQuestions.questions).toContainEqual(expect.objectContaining({ id: record.id, state: "open" }));
 		const anonymousModel = await responseJson<any>(await worker.fetch(new Request("https://rustkore.test/api/architecture/model"), runtimeEnv as any));
 		expect(JSON.stringify(anonymousModel)).not.toContain(record.id);
 		const publicList = await responseJson<any>(await webRequest("/api/architecture/questions", "GET", stranger.session));
@@ -926,6 +948,7 @@ describe("persistent architecture workspace", () => {
 		expect(JSON.stringify(publicList)).not.toContain("alternatives");
 		const privateId = `private-question-${crypto.randomUUID()}`;
 		await db.prepare("INSERT INTO architecture_decisions(id,title,decision_class,problem,visibility,question_state) VALUES(?,?,'C',?,'private','open')").bind(privateId,"Private editorial review fixture","Review-only context; not published.").run();
+		expect((await worker.fetch(new Request(`https://rustkore.test/api/architecture/questions/${privateId}`), runtimeEnv as any)).status).toBe(404);
 		expect((await responseJson<any>(await webRequest("/api/architecture/questions", "GET", stranger.session))).questions.some((question: any) => question.id === privateId)).toBe(false);
 		const reviewer = await webMember("architecture-question-reviewer", "Maintainers");
 		expect((await responseJson<any>(await webRequest("/api/architecture/questions", "GET", reviewer.session))).questions).toContainEqual(expect.objectContaining({ id: privateId, state: "open" }));
@@ -5936,9 +5959,9 @@ describe("Discord transactional task outbox", () => {
 		expect(await db.prepare("SELECT id FROM discord_event_outbox WHERE entity_id=?").bind(draft.id).first<any>()).toBeNull();
 		const created=await create("public"),forum="1578496956666666666";
 		await db.prepare("UPDATE discord_event_outbox SET status='blocked',last_error_code='upstream_uncertain' WHERE entity_type='decision' AND entity_id NOT IN (?,?) AND destination_key='discussions' AND status IN ('pending','uncertain')").bind(created.id,draft.id).run();
-		const deliver=async(id:string)=>{const event=await eventFor(id),threadId=nextId();let body:any;const api=baseDiscordApi({forumId:forum,onCreate:async(request)=>{body=await request.json<any>();return response({...forumThread(event.entityId,event.sourceActivityId,threadId,{entityType:"decision",forumId:forum,name:body.name}),message:{id:threadId,channel_id:threadId,author:{id:botId},content:body.message.content,embeds:body.message.embeds,components:body.message.components}});}},event);const result=await processOneDiscordEvent(db,{...deliveryEnv,DISCORD_BOT_TOKEN:"synthetic-bot-secret",DISCORD_APPLICATION_ID:botId,DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID:forum,discord_api:api} as any);return {result,body};};
+		const deliver=async(id:string)=>{const event=await eventFor(id),threadId=nextId();let body:any;const api=baseDiscordApi({forumId:forum,onCreate:async(request)=>{body=await request.json<any>();return response({...forumThread(event.entityId,event.sourceActivityId,threadId,{entityType:"decision",forumId:forum,name:body.name}),message:{id:threadId,channel_id:threadId,author:{id:botId},content:body.message.content,embeds:body.message.embeds,components:body.message.components}});}},event);const approvals=await reviewedTestApprovals([id]);const result=await processOneDiscordEvent(db,{...deliveryEnv,architecture_publication_approvals:approvals,DISCORD_BOT_TOKEN:"synthetic-bot-secret",DISCORD_APPLICATION_ID:botId,DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID:forum,discord_api:api} as any);return {result,body};};
 		const direct=await deliver(created.id);expect(direct.result).toEqual({processed:true,reason:"published"});expect(direct.body.name).toBe("Synthetic public architecture decision");expect(direct.body.message.content).toBe("");expect(direct.body.message.embeds[0].color).toBe(0x8a63c7);
-		const payload=JSON.stringify(direct.body.message.embeds);expect(payload).toContain("A bounded public problem statement");expect(payload).toContain("**Status**\\nProposed");expect(payload).toContain("Options under consideration");expect(payload).not.toContain("Public advantage");expect(payload).not.toContain("decisionClass");expect(payload).not.toContain(privateMarker);
+		const payload=JSON.stringify(direct.body.message.embeds);expect(payload).toContain("A bounded public problem statement");expect(payload).toContain("**Status**\\nDiscussion");expect(payload).toContain("Options under consideration");expect(payload).not.toContain("Public advantage");expect(payload).not.toContain("decisionClass");expect(payload).not.toContain(privateMarker);
 		const reference=direct.body.message.components[0].components[0];expect(reference.label).toBe("Architecture reference");expect(reference.url).toBe(`https://rustkore.dev/architecture.html#decision=${created.id}`);expect(new URL(reference.url).search).toBe("");
 		const decisionCorrelation=new URL(direct.body.message.embeds[0].footer.icon_url);expect(correlationField(decisionCorrelation.toString(),"entity")).toBe(created.id);expect(correlationField(decisionCorrelation.toString(),"type")).toBe("d");
 		const links=await db.prepare("SELECT COUNT(*) AS count,source_history_id AS sourceHistoryId FROM discord_entity_links WHERE entity_type='decision' AND entity_id=? AND destination_key='discussions'").bind(created.id).first<any>();expect(Number(links.count)).toBe(1);
@@ -5953,19 +5976,28 @@ describe("Discord transactional task outbox", () => {
 		const name=`question-discord-${crypto.randomUUID().slice(0,8)}`,maintainer=await credential(name,"collaborator"),login=name.toLowerCase().replaceAll(" ","-");orgMemberships.set(login,"member");organizationTeams.set(login,new Set(["Maintainers"]));const session=await createWebSession(maintainer.collaboratorId),forum="1578496956666666666",reply={id:"1581705193479741597",author:{id:"1581705193479741500",bot:false},content:"Keep this architecture discussion intact."};
 		const create=await webRequest("/api/architecture/questions","POST",session,{title:"Synthetic lifecycle question",description:"Public question for delivery regression.",state:"open",componentIds:[],taskIds:[]},{...runtimeEnv,DISCORD_EVENT_DELIVERY_ENABLED:"true"});
 		expect(create.status).toBe(201);const record=await json<any>(create);expect(record.id).toMatch(/^question-[0-9a-f-]{36}$/);
-		let threadId="",thread:any,starter:any,creates=0;const patches:any[]=[],threadPatches:any[]=[];
+		const publicQuestion=await worker.fetch(new Request(`https://rustkore.test/api/architecture/questions/${record.id}`),{...runtimeEnv,ARCHITECTURE_DELIBERATION_ENABLED:"true"} as any);expect(publicQuestion.status).toBe(200);expect((await publicQuestion.json<any>()).question.id).toBe(record.id);
+		let threadId="",thread:any,starter:any,creates=0,failArchiveResponseOnce=true,failReopenResponseOnce=true;const patches:any[]=[],threadPatches:any[]=[];
 		const api=baseDiscordApi({forumId:forum,onCreate:async(request,row)=>{creates++;const body=await request.json<any>();threadId=nextId();thread={...forumThread(row.entityId,row.sourceActivityId,threadId,{entityType:"decision",forumId:forum,name:body.name}),applied_tags:[]};starter={id:threadId,channel_id:threadId,author:{id:botId},content:body.message.content,embeds:body.message.embeds,components:body.message.components};return response({...thread,message:starter});},
-			extra:async(request,url)=>{if(url.pathname===`/api/v10/channels/${threadId}`){if(request.method==="PATCH"){const body=await request.json<any>();threadPatches.push(body);thread={...thread,...body,thread_metadata:{...thread.thread_metadata,archived:body.archived??thread.thread_metadata.archived}};}return response(thread);}if(url.pathname===`/api/v10/channels/${threadId}/messages/${threadId}`){if(request.method==="PATCH"){const body=await request.json<any>();patches.push(body);starter={...starter,...body};}return response(starter);}if(url.pathname===`/api/v10/channels/${threadId}/messages`&&request.method==="GET")return response([starter,{...reply,channel_id:threadId}]);return null;},
+			extra:async(request,url)=>{if(url.pathname===`/api/v10/channels/${threadId}`){if(request.method==="PATCH"){const body=await request.json<any>();threadPatches.push(body);thread={...thread,...body,thread_metadata:{...thread.thread_metadata,archived:body.archived??thread.thread_metadata.archived,...(body.archived===true?{archive_timestamp:new Date().toISOString()}:body.archived===false?{archive_timestamp:null}:{})}};if(body.archived===true&&failArchiveResponseOnce){failArchiveResponseOnce=false;return response({error:"simulated response lost after archive"},500);}if(body.archived===false&&failReopenResponseOnce){failReopenResponseOnce=false;return response({error:"simulated response lost after reopen"},500);}}return response(thread);}if(url.pathname===`/api/v10/channels/${threadId}/messages/${threadId}`){if(request.method==="PATCH"){const body=await request.json<any>();patches.push(body);starter={...starter,...body};}return response(starter);}if(url.pathname===`/api/v10/channels/${threadId}/messages`&&request.method==="GET")return response([starter,{...reply,channel_id:threadId}]);return null;},
 			onMessageRead:async()=>response(starter)}, {entityType:"decision",entityId:record.id,sourceActivityId:""});
-		const deliver=async()=>{await db.prepare("UPDATE discord_event_outbox SET status='blocked',last_error_code='upstream_uncertain' WHERE entity_id<>? AND status IN ('pending','uncertain')").bind(record.id).run();const result=await processDiscordEventBatch(db,{...runtimeEnv,DISCORD_EVENT_DELIVERY_ENABLED:"true",DISCORD_BOT_TOKEN:"synthetic-bot-secret",DISCORD_APPLICATION_ID:botId,DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID:forum,discord_api:api} as any,{maxEvents:1,restCallBudget:48,d1QueryBudget:300,wallBudgetMs:55_000});expect(result.results[0]?.reason,JSON.stringify({record,events:await db.prepare("SELECT entity_type,entity_id,status,last_error_code FROM discord_event_outbox WHERE entity_id=?").bind(record.id).all<any>(),results:result.results})).toBe("published");};
+		const deliver=async(expectedReason:string|null="published",database:any=db)=>{await db.prepare("UPDATE discord_event_outbox SET status='blocked',last_error_code='upstream_uncertain' WHERE entity_id<>? AND status IN ('pending','uncertain')").bind(record.id).run();const approvals=await reviewedTestApprovals([record.id]);const result=await processDiscordEventBatch(database,{...runtimeEnv,architecture_publication_approvals:approvals,DISCORD_EVENT_DELIVERY_ENABLED:"true",DISCORD_BOT_TOKEN:"synthetic-bot-secret",DISCORD_APPLICATION_ID:botId,DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID:forum,discord_api:api} as any,{maxEvents:1,restCallBudget:48,d1QueryBudget:300,wallBudgetMs:55_000});const reason=result.results[0]?.reason;if(expectedReason!==null)expect(reason,JSON.stringify({record,events:await db.prepare("SELECT entity_type,entity_id,status,last_error_code FROM discord_event_outbox WHERE entity_id=?").bind(record.id).all<any>(),results:result.results})).toBe(expectedReason);return reason;};
 		await deliver();const originalThread=threadId;expect(creates).toBe(1);expect((await db.prepare("SELECT thread_id FROM discord_entity_links WHERE entity_type='decision' AND entity_id=? AND destination_key='discussions'").bind(record.id).all<any>()).results).toHaveLength(1);
+		expect((await db.prepare("SELECT discord_topic_url AS url FROM architecture_decisions WHERE id=?").bind(record.id).first<any>()).url).toBe(`https://discord.com/channels/${guildId}/${originalThread}`);
 		const update=async(state:"open"|"closed",revision:number)=>webRequest(`/api/architecture/questions/${record.id}`,"PATCH",session,{expectedRevision:revision,title:state==="open"?"Synthetic lifecycle question reopened":"Synthetic lifecycle question",description:"Public question for delivery regression.",state,conclusion:state==="closed"?"Closed for regression coverage.":"",discordTopicUrl:`https://discord.com/channels/1578496950393639105/${originalThread}`,componentIds:[],taskIds:[]},{...runtimeEnv,DISCORD_EVENT_DELIVERY_ENABLED:"true"});
-		expect((await update("closed",1)).status).toBe(200);await deliver();expect(thread.thread_metadata.archived).toBe(true);expect(patches.at(-1).embeds[0].description).toContain("Closed discussion");
-		expect((await update("open",2)).status).toBe(200);await deliver();
+		expect((await update("closed",1)).status).toBe(200);
+		for(let attempt=0;attempt<4&&failArchiveResponseOnce;attempt++)await deliver(null);
+		expect(failArchiveResponseOnce).toBe(false);expect(thread.thread_metadata.archived).toBe(true);expect((await db.prepare("SELECT pending_action AS action FROM discord_decision_topic_lifecycle WHERE decision_id=?").bind(record.id).first<any>()).action).toBe("archive");
+		await db.prepare("UPDATE discord_event_outbox SET status='pending',next_attempt_at=unixepoch(),lease_token=NULL,lease_until=NULL,last_error_code='upstream_uncertain' WHERE entity_type='decision' AND entity_id=?").bind(record.id).run();
+		await deliver();expect(thread.thread_metadata.archived).toBe(true);expect((await db.prepare("SELECT pending_action AS action FROM discord_decision_topic_lifecycle WHERE decision_id=?").bind(record.id).first<any>()).action).toBeNull();
+		expect(patches.at(-1).embeds[0].description.replaceAll("\\", "")).toContain("Closed");expect(patches.at(-1).embeds[0].description).not.toContain("Options under consideration");expect(patches.at(-1).embeds[0].description).toContain("Conclusion");
+		expect((await update("open",2)).status).toBe(200);await deliver(null);
+		expect(failReopenResponseOnce).toBe(false);expect(thread.thread_metadata.archived).toBe(false);expect((await db.prepare("SELECT pending_action AS action FROM discord_decision_topic_lifecycle WHERE decision_id=?").bind(record.id).first<any>()).action).toBe("reopen");
+		await db.prepare("UPDATE discord_event_outbox SET status='pending',next_attempt_at=unixepoch(),lease_token=NULL,lease_until=NULL,last_error_code='upstream_uncertain' WHERE entity_type='decision' AND entity_id=?").bind(record.id).run();await deliver();
 		expect(creates).toBe(1);expect(threadId).toBe(originalThread);expect(thread.thread_metadata.archived).toBe(false);expect(threadPatches).toContainEqual({archived:true});expect(threadPatches).toContainEqual({archived:false});expect(reply.content).toBe("Keep this architecture discussion intact.");
 		const links=await db.prepare("SELECT thread_id AS threadId,processed_revision AS revision,archive_state AS archiveState FROM discord_entity_links WHERE entity_type='decision' AND entity_id=? AND destination_key='discussions'").bind(record.id).first<any>();expect(links).toMatchObject({threadId:originalThread,revision:3,archiveState:null});
 		await db.prepare("UPDATE discord_entity_links SET archive_state=NULL WHERE entity_type='decision' AND entity_id=? AND destination_key='discussions'").bind(record.id).run();thread={...thread,thread_metadata:{archived:true,locked:false}};
-		expect((await update("open",3)).status).toBe(200);await deliver();expect(thread.thread_metadata).toMatchObject({archived:true,locked:false});expect(creates).toBe(1);expect(reply.content).toBe("Keep this architecture discussion intact.");
+		expect((await update("open",3)).status).toBe(200);await deliver("moderator_archive_preserved");expect(thread.thread_metadata).toMatchObject({archived:true,locked:false});expect(creates).toBe(1);expect(reply.content).toBe("Keep this architecture discussion intact.");
 	});
 
 	it("rechecks decision visibility before each Discord request and stops after a concurrent privacy change", async () => {
@@ -6001,7 +6033,7 @@ describe("Discord transactional task outbox", () => {
 			}
 			return response({error:"unexpected"},500);
 		}};
-		const result=await processDiscordEventBatch(db,{...runtimeEnv,DISCORD_EVENT_DELIVERY_ENABLED:"true",DISCORD_BOT_TOKEN:"synthetic-bot-secret",DISCORD_APPLICATION_ID:botId,DISCORD_TASKS_FORUM_CHANNEL_ID:forumId,DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID:decisionForum,discord_api:api} as any,{maxEvents:2});
+		const approvals=await reviewedTestApprovals([decision.id]);const result=await processDiscordEventBatch(db,{...runtimeEnv,architecture_publication_approvals:approvals,DISCORD_EVENT_DELIVERY_ENABLED:"true",DISCORD_BOT_TOKEN:"synthetic-bot-secret",DISCORD_APPLICATION_ID:botId,DISCORD_TASKS_FORUM_CHANNEL_ID:forumId,DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID:decisionForum,discord_api:api} as any,{maxEvents:2});
 		expect(result.results.map(item=>item.reason)).toEqual(["published","published"]);
 		expect(createdTopics.sort()).toEqual(["decision","task"]);
 		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM discord_entity_links WHERE entity_id IN (?,?)").bind(decision.id,task.id).first<any>()).count)).toBe(2);
@@ -6931,7 +6963,7 @@ describe("Discord transactional task outbox", () => {
 			}
 			return response({}, 404);
 		} };
-		const envOverride = { ...runtimeEnv, DISCORD_EVENT_DELIVERY_ENABLED: "true", ARCHITECTURE_DELIBERATION_ENABLED:"true", DISCORD_BOT_TOKEN: "synthetic-bot-secret", DISCORD_APPLICATION_ID: botId, DISCORD_TASKS_FORUM_CHANNEL_ID: forumId, DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: discussionsForum, DISCORD_ISSUES_FORUM_CHANNEL_ID: issuesForum, DISCORD_RELEASES_CHANNEL_ID: releaseChannel, GITHUB_API_TOKEN: "synthetic-read-token", github_api: githubApi, discord_api: api } as any;
+		const envOverride = { ...runtimeEnv, architecture_publication_approvals: await reviewedTestApprovals([decision.id]), DISCORD_EVENT_DELIVERY_ENABLED: "true", ARCHITECTURE_DELIBERATION_ENABLED:"true", DISCORD_BOT_TOKEN: "synthetic-bot-secret", DISCORD_APPLICATION_ID: botId, DISCORD_TASKS_FORUM_CHANNEL_ID: forumId, DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID: discussionsForum, DISCORD_ISSUES_FORUM_CHANNEL_ID: issuesForum, DISCORD_RELEASES_CHANNEL_ID: releaseChannel, GITHUB_API_TOKEN: "synthetic-read-token", github_api: githubApi, discord_api: api } as any;
 		const outboxInspection = await webRequest("/api/admin/discord/outbox", "GET", authorSession, undefined, envOverride);
 		const outboxInspectionBody = await outboxInspection.json<any>();
 		expect(outboxInspection.status).toBe(200);

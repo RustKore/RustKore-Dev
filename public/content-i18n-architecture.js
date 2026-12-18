@@ -1,3 +1,4 @@
+// Source-matched UI translations only. These mappings are never imported by the Discord publisher.
 // Shared, source-matched translations for the public architecture questions.
 // The English side is canonical; Discord rendering never reads the UI locale.
 export const architectureDecisionTranslations = {
@@ -30,47 +31,3 @@ export const architectureAlternativeTranslations = {
   "D56-A1": { name: ["Developer opinion", "Opinião de desenvolvedores"] }, "D56-A2": { name: ["Representative tasks across formats", "Tarefas representativas entre formatos"] }, "D56-A3": { name: ["Extensive usability study", "Estudo amplo de usabilidade"] },
 };
 
-export const architectureDiscussionTitles = {
-  D04: "Scheduler evaluation timing",
-  D06: "Navigation responsibilities",
-  D07: "Navigation data and algorithms",
-  D14: "Configuration format",
-  D49: "Configuration file organization",
-  D50: "Configuration defaults and templates",
-  D51: "Configuration rule language",
-  D52: "Rule precedence and conflicts",
-  D53: "Profiles and value overrides",
-  D54: "Configuration updates",
-  D55: "Visual configuration",
-  D56: "Configuration usability criterion",
-};
-
-export const architectureDiscussionQuestions = {
-  D04: "What scheduler cadence or event triggers should the MVP use to evaluate goals and policies?",
-  D06: "How should planning, execution, progress, and route context be organized for inter-map navigation?",
-  D07: "Which map data, cost model, cache strategy, and pathfinding algorithms are needed for MVP inter-map navigation?",
-  D55: "How could visual configuration use the same canonical configuration model after MVP?",
-};
-
-export function architectureDiscussionQuestion(id, sourceQuestion) {
-  return architectureDiscussionQuestions[id] ?? architectureEnglishText("decision", id, "question", sourceQuestion);
-}
-
-export function architectureDiscussionTitle(id, sourceTitle) {
-  const withoutDecisionPrefix = String(sourceTitle ?? "").replace(new RegExp(`^${id}\\s*[·:]\\s*`, "i"), "");
-  const normalized = architectureEnglishText("decision", id, "title", withoutDecisionPrefix);
-  const canonical = architectureDecisionTranslations[id]?.title?.[0];
-  return canonical === normalized ? architectureDiscussionTitles[id] : normalized;
-}
-
-export function architectureEnglishText(kind, id, field, value) {
-  const entry = (kind === "decision" ? architectureDecisionTranslations[id] : kind === "alternative" ? architectureAlternativeTranslations[id] : undefined)?.[field];
-  const translate = (source) => {
-    if (Array.isArray(entry) && entry[1] === source) return entry[0];
-    if (entry && typeof entry === "object" && !Array.isArray(entry)) {
-      for (const [english, localized] of Object.entries(entry)) if (localized === source) return english;
-    }
-    return source;
-  };
-  return Array.isArray(value) ? value.map(translate) : translate(value);
-}
