@@ -1,3 +1,5 @@
+import { resetQuestionSessionView } from './architecture-question-session.js';
+
 const t = (key, values) => window.RustKoreI18n?.t(key, values) ?? key;
 const section = document.querySelector('.architecture-questions');
 const list = document.getElementById('questions-list');
@@ -71,6 +73,12 @@ function hideSection() {
 
 async function load(sessionContext) {
   const current = ++generation;
+  // Drop data and controls from the previous identity before the replacement request starts.
+  // This also keeps a failed anonymous refresh from rendering records left by an authenticated session.
+  resetQuestionSessionView({
+    resetState: () => { questions = []; selectedId = ''; canMaintain = false; canReviewCopy = false; },
+    list, detail, statusLine, addButton, dialog, workspace, backButton, setSummary, showEmptyDetail,
+  });
   // Public records are available to visitors. The API filters private records server-side and
   // returns edit permissions separately, so anonymous readers never receive mutation controls.
   section.hidden = false;
