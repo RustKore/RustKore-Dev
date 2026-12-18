@@ -5,7 +5,7 @@ export const DISCORD_CORRELATION_ICON = "https://rustkore.dev/brand/correlation/
 
 export type Correlation = {
 	kind: "publication" | "snapshot" | "event";
-	entityType: "official" | "task" | "decision" | "issue" | "release";
+	entityType: "official" | "task" | "decision" | "issue" | "pull_request" | "release";
 	entityId: string;
 	revision: string;
 	sourceId: string;
@@ -13,7 +13,7 @@ export type Correlation = {
 };
 export type CorrelationRead = { state: "absent" } | { state: "invalid" } | { state: "valid"; value: Correlation };
 
-const TYPES = new Set<Correlation["entityType"]>(["official", "task", "decision", "issue", "release"]);
+const TYPES = new Set<Correlation["entityType"]>(["official", "task", "decision", "issue", "pull_request", "release"]);
 const KINDS = new Set<Correlation["kind"]>(["publication", "snapshot", "event"]);
 const ID = /^[A-Za-z0-9:_-]{1,160}$/;
 const PUBLICATION_KEYS = new Set(["rules", "community_roles", "welcome", "introductions", "project_status", "announcements"]);
@@ -27,6 +27,7 @@ const EVENT_CODES: Record<Exclude<Correlation["entityType"], "official">, Readon
 	task: new Set(["task_submitted", "submission_accepted", "submission_rejected", "task_integrated"]),
 	decision: new Set(["approved", "rejected", "superseded", "applied_decision", "comment_posted"]),
 	issue: new Set(["closed", "reopened"]),
+	pull_request: new Set(),
 	release: new Set(),
 };
 

@@ -634,7 +634,7 @@ const historicalFeatureTranslations = Object.fromEntries(Object.entries(catalog.
 const historicalElementTranslations = Object.fromEntries(Object.entries(catalog.element).map(([id, fields]) => [id, { ...fields }]));
 
 // Candidate baseline translations retain source matching for public C4 fields.
-Object.assign(catalog.element["rustkore"], {"description": ["Independent Rust client for authorized Ragnarok Online automation.", "Cliente Rust independente para automação autorizada de Ragnarok Online."], "responsibilities": {"Independent Rust client for authorized Ragnarok Online automation.": "Cliente Rust independente para automação autorizada de Ragnarok Online."}, "excludes": {"Product scope is defined by the client architecture specification.": "O escopo do produto está na especificação arquitetural do cliente."}, "contracts": {"Authorized automation client with external coordination.": "Cliente de automação autorizado com coordenação externa."}});
+Object.assign(catalog.element["rustkore"], {"excludes": {"Product scope is defined by the client architecture specification.": "O escopo do produto está na especificação arquitetural do cliente."}, "contracts": {"Authorized automation client with external coordination.": "Cliente de automação autorizado com coordenação externa."}});
 Object.assign(catalog.element["cli-container"], {"description": ["Candidate headless application boundary for the MVP.", "Fronteira candidata da aplicação headless para o MVP."], "responsibilities": {"Candidate headless application boundary for the MVP.": "Fronteira candidata da aplicação headless para o MVP."}, "excludes": {"Process, thread and crate topology remain subject to D08, D09 and D17.": "A topologia de processos, threads e crates depende de D08, D09 e D17."}, "contracts": {"CLI and application operations share semantic contracts.": "CLI e operações da aplicação compartilham contratos semânticos."}});
 Object.assign(catalog.element["cli-presentation"], {"description": ["Adapts CLI input and output to semantic operations shared with automation.", "Adapta a entrada e saída da CLI às operações semânticas compartilhadas com a automação."], "responsibilities": {"Adapts CLI input and output to semantic operations shared with automation.": "Adapta a entrada e saída da CLI às operações semânticas compartilhadas com a automação."}, "excludes": {"GUI is outside MVP. Presentation never mutates session state directly.": "A GUI está fora do MVP. A apresentação não altera diretamente o estado da sessão."}, "contracts": {"Operator input → application request → observable result.": "Entrada do operador → solicitação da aplicação → resultado observável."}});
 Object.assign(catalog.element["application-api"], {"description": ["Provides semantic session and objective operations with explicit results.", "Oferece operações semânticas de sessão e objetivos com resultados explícitos."], "responsibilities": {"Provides semantic session and objective operations with explicit results.": "Oferece operações semânticas de sessão e objetivos com resultados explícitos."}, "excludes": {"Exact public operations remain subject to D17. Reload is post-MVP.": "As operações públicas dependem de D17. Recarga é pós-MVP."}, "contracts": {"Create, start, stop, inspect and request or cancel objectives through typed results.": "Criar, iniciar, parar, consultar e cancelar objetivos com resultados tipados."}});
@@ -686,12 +686,23 @@ function sourceTranslation(entry, source) {
 }
 
 function publicTranslation(kind, id, field, source) {
+  if (kind === "element" && id === "rustkore" && ["description", "responsibilities"].includes(field) && typeof source === "string" && source.startsWith("Independent Rust client for authorized ")) return "Implementação independente do OpenKore em Rust para ambientes autorizados.";
   return sourceTranslation(catalog[kind]?.[id]?.[field], source)
     ?? (kind === "element" ? sourceTranslation(historicalElementTranslations[id]?.[field], source) : kind === "feature" ? sourceTranslation(historicalFeatureTranslations[id]?.[field], source) : undefined);
 }
 
 export function translatePublicContent(kind, id, field, value, locale = "en") {
-  if (locale !== "pt-BR" || value == null) return value;
+  if (value == null) return value;
+  if (kind === "element" && id === "rustkore" && ["description", "responsibilities"].includes(field)) {
+    const safeEnglish = "Independent Rust implementation of OpenKore for authorized environments.";
+    const safePortuguese = "Implementação independente do OpenKore em Rust para ambientes autorizados.";
+    const translate = source => {
+      if (typeof source === "string" && source.startsWith("Independent Rust client for authorized ")) return locale === "pt-BR" ? safePortuguese : safeEnglish;
+      return locale === "pt-BR" ? (publicTranslation(kind, id, field, source) ?? source) : source;
+    };
+    return Array.isArray(value) ? value.map(translate) : translate(value);
+  }
+  if (locale !== "pt-BR") return value;
   const translate = (source) => publicTranslation(kind, id, field, source) ?? source;
   return Array.isArray(value) ? value.map(translate) : translate(value);
 }

@@ -101,16 +101,14 @@ function refreshLabels() {
 }
 
 function openPanel(topicId = "") {
+	document.querySelectorAll(".account-menu[open]").forEach((menu) => { menu.open = false; });
 	if (dialog.open) syncPanelMode();
 	if (!dialog.open) {
 		returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-		if (canDockPanel()) {
-			document.body.classList.add("guidance-docked-open");
-			dialog.show();
-		} else {
-			document.body.classList.remove("guidance-docked-open");
-			dialog.showModal();
-		}
+		const docked = canDockPanel();
+		document.body.classList.toggle("guidance-docked-open", docked);
+		// Keep the panel in the top layer so sticky section navigation cannot cover its controls.
+		dialog.showModal();
 		search.focus();
 	}
 	if (topicId && getTopic(topicId)) void showTopic(topicId, topicView);
@@ -139,7 +137,7 @@ function syncPanelMode() {
 	skipPanelFocusRestore = true;
 	dialog.close();
 	document.body.classList.toggle("guidance-docked-open", docked);
-	if (docked) dialog.show(); else dialog.showModal();
+	dialog.showModal();
 	if (active?.isConnected) active.focus({ preventScroll: true });
 }
 
@@ -475,7 +473,10 @@ function buildPanelTrigger() {
 	const button = el("button", "guidance-open-button");
 	button.id = "guidance-open"; button.type = "button"; button.setAttribute("aria-label", text.open); button.title = text.open;
 	const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg"); icon.setAttribute("viewBox", "0 0 24 24"); icon.setAttribute("aria-hidden", "true"); icon.setAttribute("focusable", "false");
-	const path = document.createElementNS("http://www.w3.org/2000/svg", "path"); path.setAttribute("d", "M12 3.5a8.5 8.5 0 1 0 8.5 8.5A8.5 8.5 0 0 0 12 3.5Zm0 13.1v-.15c0-1.56.71-2.37 1.78-3.25 1-.81 1.6-1.45 1.6-2.6a3.36 3.36 0 0 0-3.56-3.4 3.55 3.55 0 0 0-3.62 2.63l-1.7-.65A5.34 5.34 0 0 1 11.86 5.5c3.2 0 5.55 2.08 5.55 5.05 0 1.97-1.14 3-2.4 4.03-.97.8-1.3 1.35-1.3 2.02h-1.7Zm-.95 3.1v-1.9h1.9v1.9h-1.9Z"); icon.append(path);
+	const circle = document.createElementNS("http://www.w3.org/2000/svg", "circle"); circle.setAttribute("cx", "12"); circle.setAttribute("cy", "12"); circle.setAttribute("r", "9");
+	const question = document.createElementNS("http://www.w3.org/2000/svg", "path"); question.setAttribute("d", "M9.6 9a2.45 2.45 0 1 1 4.35 1.55c-.72.85-1.95 1.25-1.95 2.95");
+	const dot = document.createElementNS("http://www.w3.org/2000/svg", "circle"); dot.setAttribute("cx", "12"); dot.setAttribute("cy", "17"); dot.setAttribute("r", ".7");
+	icon.append(circle, question, dot);
 	const label = el("span", "", locale() === "pt-BR" ? "Ajuda" : "Help"); label.dataset.guidanceOpenLabel = "true";
 	button.append(icon, label);
 	button.addEventListener("click", () => openPanel());

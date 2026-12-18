@@ -7,8 +7,25 @@ const STATE = { available: "state.available", blocked: "state.blocked", reserved
 const COMPLEXITY = { small: "complexity.small", medium: "complexity.medium", large: "complexity.large", extra_large: "complexity.extraLarge" };
 const AWARDS = { builder: "award.builder", reviewer: "award.reviewer", specialist: "award.specialist", architect: "award.architect", guardian: "award.guardian", maintainer: "award.maintainer" };
 const ACTIVITY = { "task.claimed": "overview.reservedTask", "task.submitted": "overview.submittedContribution", "submission.accepted": "overview.approvedContribution", "submission.rejected": "overview.requestedChanges", "task.integrated": "overview.integratedContribution" };
+
+function updateOnboardingNextAction(detail = {}) {
+	const card = $("#onboarding-next"); if (!card) return;
+	const { status, session } = detail, activeTokens = Number($("#account")?.dataset.guidanceActiveCredentialCount || 0);
+	let step = "", title = "getStarted.nextExploreTitle", description = "getStarted.nextExploreDescription", action = "getStarted.nextExploreAction", href = "#tasks";
+	if (status === "unavailable") { step = "signin"; title = "getStarted.nextSessionTitle"; description = "getStarted.nextSessionDescription"; action = "getStarted.nextSessionAction"; href = "/auth/github"; }
+	else if (session?.authenticated && activeTokens === 0) { step = "credential"; title = "getStarted.nextCredentialTitle"; description = "getStarted.nextCredentialDescription"; action = "getStarted.nextCredentialAction"; href = "/#account"; }
+	else if (session?.authenticated) { step = "client"; title = "getStarted.nextClientTitle"; description = "getStarted.nextClientDescription"; action = "getStarted.nextClientAction"; href = "#get-started"; }
+	$("#onboarding-next-title").textContent = t(title); $("#onboarding-next-title").dataset.i18n = title;
+	$("#onboarding-next-description").textContent = t(description); $("#onboarding-next-description").dataset.i18n = description;
+	const link = $("#onboarding-next-link"); link.textContent = t(action); link.dataset.i18n = action; link.href = href;
+	card.dataset.sessionState = session?.authenticated ? "authenticated" : status || "visitor";
+	$$('[data-onboarding-step]').forEach(item => { if (step) item.setAttribute("aria-current", item.dataset.onboardingStep === step ? "step" : "false"); else item.removeAttribute("aria-current"); });
+}
+window.addEventListener("rustkore:accountcontextchange", event => updateOnboardingNextAction(event.detail || {}));
+
 let displayedTask = null;
-let dashboard = null, csrf = "", account = null, catalog = [], catalogCursor = null, catalogRequest = 0, range = "90", refreshTimer = 0, refreshDelay = 60_000, lastFingerprint = "", lastCatalogQuery = "";
+let taskReturnFocus = null;
+let dashboard = null, csrf = "", account = null, catalog = [], catalogCursor = null, catalogRequest = 0, taskDetailRequest = 0, range = "90", refreshTimer = 0, refreshDelay = 60_000, lastFingerprint = "", lastCatalogQuery = "";
 let rankingCursor = null, rankingItems = [], rankingQuery = "", activityCursor = null, activityStack = [], activityRequestSeq = 0, contributionCursor = null, contributionStack = [], contributionRequestSeq = 0, moduleSort = "module", moduleSortDirection = 1;
 let taskDependencyPicker = null;
 const taskDependencyDrafts = new Map();
@@ -46,15 +63,18 @@ function updateMetrics(data) {
  $("#progress-caption").textContent = t("overview.tasksIntegrated", { integrated: count(integrated), total: count(total) });
  $("#progress-bar").style.width = `${percent}%`;
  $(".progress-line").setAttribute("aria-valuenow", String(percent));
- $("#active-agent-summary").textContent = t("overview.activeReservations", { count: count(summary.activeAgents) });
  $("#contributor-summary").textContent = t("overview.contributors", { count: count(summary.contributors) });
- $("#metric-total").textContent = count(summary.total);
  $("#metric-available").textContent = count(summary.available);
  $("#metric-blocked").textContent = count(summary.blocked);
  $("#metric-reserved").textContent = count(summary.reserved);
  $("#metric-review").textContent = count(summary.inReview);
  $("#metric-approved").textContent = count(summary.approved);
  $("#metric-integrated").textContent = count(summary.integrated);
+ $("#community-stat-tasks").textContent = count(summary.total);
+ $("#community-stat-integrated").textContent = count(summary.integrated);
+ $("#community-stat-review").textContent = count(summary.inReview);
+ $("#community-stat-reserved").textContent = count(summary.reserved);
+ $("#community-stat-people").textContent = count(summary.contributors);
  $("#last-updated").textContent = t("common.updatedAt", { time: i18n.dateTime(data.lastUpdatedAt || Date.now() / 1000, { hour: "2-digit", minute: "2-digit" }) });
 }
 function renderModules(modules = []) {
@@ -64,16 +84,14 @@ function renderModules(modules = []) {
  modules.forEach(item => { const module = String(item.module); selects.forEach(select => select.add(ui.option(module, module))); });
  selects.forEach((select, index) => { select.value = modules.some(item => item.module === previous[index]) ? previous[index] : ""; });
 }
-function renderPipeline(data) {
- const root = $("#pipeline-stages"), summary = data.summary || {};
- const stages = [["blocked", summary.blocked], ["available", summary.available], ["reserved", summary.reserved], ["in_review", summary.inReview], ["approved", summary.approved], ["integrated", summary.integrated]];
- root.replaceChildren();
- stages.forEach(([state, value], index) => {
-  const item = el("li", `pipeline-stage state-${state}`), marker = el("span", "pipeline-marker", ["◆", "○", "●", "◷", "✓", "✓"][index]);
-  marker.setAttribute("aria-hidden", "true"); item.append(marker, el("span", "pipeline-name", statusLabel(state)), el("strong", "pipeline-count", count(value)));
-  item.setAttribute("aria-label", `${statusLabel(state)}: ${i18n.plural("common.task", Number(value || 0))}`); root.append(item);
- });
+function applyTaskStateQuickFilter(event) {
+ const link = event.currentTarget, state = link.dataset.taskStateFilter;
+ if (!state || !new Set(["blocked", "available", "reserved", "in_review", "approved", "integrated"]).has(state)) return;
+ $("#status-filter").value = state;
+ $("#availability-filter").value = "all";
+ loadCatalog(true);
 }
+$$('[data-task-state-filter]').forEach(link => link.addEventListener("click", applyTaskStateQuickFilter));
 function renderTaskMap(tasks = []) {
  const root = $("#task-map-view"); root.replaceChildren();
  if (!tasks.length) { root.append(el("p", "empty-state", dashboard?.summary?.total ? t("tasks.emptyFilters") : t("tasks.taskMapEmpty"))); return; }
@@ -84,7 +102,8 @@ function renderTaskMap(tasks = []) {
   const grid = el("div", "task-map-grid");
   items.forEach(task => {
    const displayLabel = task.reference || task.publicReference || task.title || task.id;
-   const button = el("button", `task-cell state-${task.state}`, displayLabel); button.type = "button";
+   const button = el("button", `task-cell state-${task.state}`, displayLabel); button.type = "button"; button.dataset.taskId = task.id;
+   button.append(el("span", "task-cell-state-label", statusLabel(task.state)));
    const complexity = complexityLabel(task.complexity);
    button.title = `${task.title} · ${statusLabel(task.state)} · ${complexity} · ${task.id}`;
    button.setAttribute("aria-label", t("tasks.mapItemAria", { id: task.id, title: task.title, module, state: statusLabel(task.state), complexity, priority: count(task.priority), dependencies: task.hasDependencies ? t("tasks.mapDependencies", { count: count(task.dependencyCount) }) : t("tasks.mapNoDependencies") }));
@@ -129,7 +148,12 @@ function filteredTasks() {
 }
 function renderCatalog() {
 	const visible = filteredTasks();
+	const availabilityOrder = { available:0, blocked:1, reserved:2, in_review:3, approved:4, integrated:5 };
+	visible.sort((a,b) => $("#task-sort").value === "priority"
+		? Number(b.priority || 0)-Number(a.priority || 0) || availabilityOrder[a.state]-availabilityOrder[b.state] || a.id.localeCompare(b.id)
+		: availabilityOrder[a.state]-availabilityOrder[b.state] || Number(b.priority || 0)-Number(a.priority || 0) || a.id.localeCompare(b.id));
 	renderTaskMap(visible); renderTaskTable(visible);
+ markTaskSelection();
  const total = Number(dashboard?.summary?.total || 0), more = Boolean(catalogCursor);
  $("#filter-note").textContent = t("tasks.showingLoaded", { loaded: count(visible.length), total: count(total) }) + (more ? t("tasks.moreAvailable") : "");
  $("#load-more").hidden = !more;
@@ -139,20 +163,29 @@ function renderCatalog() {
  if ([...select.options].some(option => option.value === selected)) select.value = selected;
 }
 function taskLinkButton(task) {
- const button = el("button", "task-title-button", task.title); button.type = "button"; button.addEventListener("click", () => navigateToTask(task.id)); return button;
+ const button = el("button", "task-title-button", task.title); button.type = "button"; button.dataset.taskId = task.id; button.addEventListener("click", () => navigateToTask(task.id)); return button;
+}
+function markTaskSelection() {
+ const selectedId = displayedTask?.id || "";
+ $$(".task-cell[data-task-id], .task-title-button[data-task-id]").forEach(button => {
+  const selected = Boolean(selectedId && button.dataset.taskId === selectedId);
+  button.setAttribute("aria-current", String(selected));
+  button.dataset.selected = String(selected);
+ });
 }
 function renderTaskTable(tasks) {
  const rows = $("#task-rows"); rows.replaceChildren();
  if (!tasks.length) { const row = el("tr"), cell = el("td", "empty-state", t("tasks.emptyFilters")); cell.colSpan = 7; row.append(cell); rows.append(row); return; }
  tasks.forEach(task => {
   const row = el("tr"), title = el("td", "task-title-cell"), module = el("td", "module-tag", task.module), state = el("td"), complexity = el("td", "complexity-label", complexityLabel(task.complexity)), priority = el("td", "priority", `P${String(task.priority).padStart(2, "0")}`), assignee = el("td", "assignee", task.assignee ? `@${task.assignee} · ${task.agentName || t("admin.dynamic.aiAgent")}` : t("tasks.unassigned")), deps = el("td", "task-dependencies-cell", task.hasDependencies ? t("tasks.taskDependencyCount", { count: count(task.dependencyCount) }) : t("tasks.none"));
+  row.dataset.taskId = task.id;
   [module, state, complexity, priority, assignee, deps].forEach((cell, index) => cell.dataset.label = ["tasks.moduleDescription", "tasks.statusLabel", "tasks.complexityLabel", "tasks.priorityLabel", "tasks.assigneeLabel", "tasks.dependencyLabel"].map(key => t(key))[index]);
   title.append(taskLinkButton(task), el("span", "task-id mono", task.id)); state.append(statusBadge(task.state)); row.append(title, module, state, complexity, priority, assignee, deps); rows.append(row);
  });
 }
 function queryForCatalog(cursor = null) {
  const params = new URLSearchParams({ limit: "100" });
- const pairs = { module: "module-filter", state: "status-filter", priority: "priority-filter", complexity: "complexity-filter", assignee: "assignee-filter", availability: "availability-filter", dependencies: "dependencies-filter", q: "task-search" };
+ const pairs = { module: "module-filter", state: "status-filter", priority: "priority-filter", complexity: "complexity-filter", assignee: "assignee-filter", availability: "availability-filter", dependencies: "dependencies-filter", q: "task-search", sort: "task-sort" };
  for (const [key, selector] of Object.entries(pairs)) { const value = $("#" + selector).value.trim(); if (value && !(key === "availability" && value === "all")) params.set(key, value); }
  if (cursor) params.set("cursor", cursor);
  return params.toString();
@@ -204,12 +237,13 @@ function renderContributors(people=[]) {
  const list=$("#contributors-list");list.replaceChildren();
  if(!people.length){list.append(el("li","empty-state",t("overview.noRanking")));return;}
  people.forEach((person,index)=>{
-  const item=el("li",`rank-row${index<3?` rank-top-${index+1}`:""}`),order=el("span",`rank-number${index<3?` rank-place-${index+1}`:""}`,String(index+1).padStart(2,"0")),profile=el("a","profile-link"),avatarUrl=safeAvatarUrl(person.avatarUrl);
+  const place=index+1,item=el("li",`rank-row${place<=3?` rank-top-${place}`:""}`),profile=el("a","profile-link"),avatarUrl=safeAvatarUrl(person.avatarUrl);
   profile.href=`#contributor/${encodeURIComponent(person.login)}`;profile.setAttribute("aria-label",t("contributors.showProfile",{name:person.name||person.login}));
   if(avatarUrl){const avatar=el("img","avatar");avatar.src=avatarUrl;avatar.alt="";avatar.loading="lazy";avatar.width=36;avatar.height=36;profile.append(avatar);}else{const avatar=el("span","avatar avatar-fallback",initials(person.name||person.login));avatar.style.setProperty("--avatar-hue",String(loginHue(person.login)));avatar.setAttribute("aria-hidden","true");profile.append(avatar);}
   const info=el("span","person-info"),identity=el("a","person-name",person.name||person.login),handle=el("span","person-handle",`@${person.login}`);identity.href=profile.href;info.append(identity,handle);
   const awards=(person.recognitions||[]).slice(0,2);if(awards.length){const chips=el("span","rank-awards");awards.forEach(award=>chips.append(el("span","rank-award",t(AWARDS[award.code]||"award.other"))));info.append(chips);}
-  const value=el("strong","rank-count mono",count(person.metric)),label=el("span","rank-label",$("#ranking-measure").value==="reviews"?t("overview.rankingReviews"):t("overview.rankingIntegrated"));item.append(order,profile,info,value,label);list.append(item);
+  const rank=el("span",`rank-number rank-place-${place}`,String(place));rank.setAttribute("aria-label",t("contributors.rankPosition",{rank:place}));
+  const metric=el("span","rank-metric"),value=el("strong","rank-count mono",count(person.metric)),isReview=$("#ranking-measure").value==="reviews",singular=Number(person.metric)===1,metricLabel=t(isReview?(singular?"overview.rankingReviewOne":"overview.rankingReviews"):(singular?"overview.rankingIntegratedOne":"overview.rankingIntegrated"));value.setAttribute("aria-label",`${count(person.metric)} ${metricLabel}`);metric.append(value,el("span","rank-metric-label",metricLabel));item.append(rank,profile,info,metric);list.append(item);
  });
 }
 function initials(value) { return String(value || "?").trim().split(/\s+/).slice(0, 2).map(part => Array.from(part)[0]?.toUpperCase() || "").join("").slice(0, 2) || "?"; }
@@ -255,7 +289,7 @@ async function loadPublicHistory(kind,cursor=null){
  }catch(error){if(requestId!==(activity?activityRequestSeq:contributionRequestSeq))return;status.textContent=t("history.loadError");list.replaceChildren(el("li","error-state",error.message));}
 }
 function moveHistory(kind,direction){const activity=kind==="activity",stack=activity?activityStack:contributionStack,cursor=activity?activityCursor:contributionCursor;if(direction==="older"){if(!$(activity?"#activity-older":"#contribution-older").dataset.cursor)return;stack.push(cursor);loadPublicHistory(kind,$(activity?"#activity-older":"#contribution-older").dataset.cursor);}else{const previous=stack.pop();loadPublicHistory(kind,previous||null);}}
-function openHistoryFromHash(hash){const activity=hash==="activity-history",contributions=hash==="contribution-history";$("#activity-history").hidden=!activity;$("#contribution-history").hidden=!contributions;if(activity){activityStack=[];loadPublicHistory("activity");}if(contributions){contributionStack=[];loadPublicHistory("contributions");}}
+function openHistoryFromHash(hash){const activity=hash==="activity-history",contributions=hash==="contribution-history",active=activity||contributions;$("#activity-history").hidden=!active;$("#activity-history-view").hidden=!activity;$("#contribution-history-view").hidden=!contributions;$("#history-view-activity").setAttribute("aria-pressed",String(activity));$("#history-view-contributions").setAttribute("aria-pressed",String(contributions));if(activity){activityStack=[];loadPublicHistory("activity");}if(contributions){contributionStack=[];loadPublicHistory("contributions");}}
 window.addEventListener("rustkore:languagechange", () => ui.preserveFormState(async () => {
 	if (dashboard) { renderDashboard(dashboard); renderCatalog(); }
  const dataStatus = $("#dashboard-data-status");
@@ -283,7 +317,7 @@ window.addEventListener("rustkore:languagechange", () => ui.preserveFormState(as
 function renderDashboard(data) {
  const hadCatalog = catalog.length > 0;
  const catalogChanged = dashboard && (JSON.stringify(dashboard.tasks) !== JSON.stringify(data.tasks) || JSON.stringify(dashboard.summary) !== JSON.stringify(data.summary));
- dashboard = data; updateMetrics(data); renderModules(data.modules || []); renderModuleMap(data.modules || [], data.moduleDependencies || []); renderPipeline(data); renderChart(data.integrationHistory || {}); loadRanking(true); reservationInitialItems=data.activeAgents||[];reservationInitialNextCursor=data.activeReservationsNextCursor||null;reservationStack=[];reservationPageStart=null;renderAgents(reservationInitialItems,reservationInitialNextCursor); renderActivity(data.recentActivity || []); renderHistory(data.recentContributions || []);
+ dashboard = data; updateMetrics(data); renderModules(data.modules || []); renderModuleMap(data.modules || [], data.moduleDependencies || []); renderChart(data.integrationHistory || {}); loadRanking(true); reservationInitialItems=data.activeAgents||[];reservationInitialNextCursor=data.activeReservationsNextCursor||null;reservationStack=[];reservationPageStart=null;renderAgents(reservationInitialItems,reservationInitialNextCursor); renderActivity(data.recentActivity || []); renderHistory(data.recentContributions || []);
  if (hadCatalog) { if (catalogChanged) loadCatalog(true); }
  else { catalog = data.tasks || []; catalogCursor = data.nextCursor || null; renderCatalog(); }
  if (account) renderAccount(account);
@@ -303,8 +337,8 @@ function markSectionsUnavailable() {
  const progress = document.querySelector(".progress-line"); if (progress) progress.style.display = "none";
  const build = () => { const box = el("div", "section-error"); box.setAttribute("role", "status"); const retry = el("button", "button button-small button-quiet", t("overview.retryDashboard")); retry.type = "button"; retry.addEventListener("click", () => refreshDashboard(true)); box.append(el("p", "", message), retry); return box; };
  ["#project-map-groups", "#task-map-view"].forEach(selector => { const node = $(selector); if (node) node.replaceChildren(build()); });
- ["#contributors-list", "#active-agents", "#activity-list", "#history-list", "#pipeline-stages"].forEach(selector => { const node = $(selector); if (node) { const item = el("li", "section-error-item"); item.append(build()); node.replaceChildren(item); } });
- ["#filter-note", "#map-count", "#progress-caption", "#active-agent-summary", "#contributor-summary", "#integration-chart .chart-empty"].forEach(selector => { const node = document.querySelector(selector); if (!node) return; node.dataset.i18n = "common.sectionUnavailable"; node.textContent = message; });
+ ["#contributors-list", "#active-agents", "#activity-list", "#history-list"].forEach(selector => { const node = $(selector); if (node) { const item = el("li", "section-error-item"); item.append(build()); node.replaceChildren(item); } });
+ ["#filter-note", "#map-count", "#progress-caption", "#contributor-summary", "#integration-chart .chart-empty"].forEach(selector => { const node = document.querySelector(selector); if (!node) return; node.dataset.i18n = "common.sectionUnavailable"; node.textContent = message; });
 }
 function clearDashboardDataStatus() {
  const progress = document.querySelector(".progress-line"); if (progress) progress.style.display = "";
@@ -624,13 +658,26 @@ function selectModuleTasks(module) { $("#module-filter").value = module; loadCat
 function handleLocation() {
  const hash = location.hash.slice(1), taskMatch = hash.match(/^task\/(.+)$/), contributorMatch = hash.match(/^contributor\/(.+)$/); openHistoryFromHash(hash);
  if (taskMatch) openTask(decodeURIComponent(taskMatch[1])); else if (contributorMatch) openContributor(decodeURIComponent(contributorMatch[1]));
- else { if ($("#task-dialog").open) $("#task-dialog").close(); if ($("#contributor-dialog").open) $("#contributor-dialog").close(); }
+ else { if ($("#task-dialog").open) closeTaskInspector(); if ($("#contributor-dialog").open) $("#contributor-dialog").close(); }
+}
+function closeTaskInspector() {
+ taskDetailRequest += 1;
+ const dialog = $("#task-dialog");
+ if (dialog.open) dialog.close();
+ if (taskReturnFocus instanceof HTMLElement && taskReturnFocus.isConnected) taskReturnFocus.focus({ preventScroll: true });
+ taskReturnFocus = null;
 }
 async function openTask(taskId) {
- const dialog = $("#task-dialog"), content = $("#dialog-content"); content.replaceChildren(el("p", "loading", t("tasks.detailLoading")));
- if (!dialog.open) dialog.showModal();
- try { const task = await api(`/api/tasks/${encodeURIComponent(taskId)}`); renderTaskDetail(task); }
- catch (error) { content.replaceChildren(el("p", "empty-state", error.message)); }
+ const request = ++taskDetailRequest, dialog = $("#task-dialog"), content = $("#dialog-content"), priorFocus = document.activeElement; content.replaceChildren(el("p", "loading", t("tasks.detailLoading")));
+ if (priorFocus instanceof HTMLElement && priorFocus !== document.body) taskReturnFocus = priorFocus;
+ if (!dialog.open) {
+  dialog.show();
+  if (priorFocus instanceof HTMLElement && priorFocus !== document.body) priorFocus.focus({ preventScroll: true });
+  else $("#dialog-close").focus({ preventScroll: true });
+ }
+ displayedTask = { id: taskId }; markTaskSelection();
+ try { const task = await api(`/api/tasks/${encodeURIComponent(taskId)}`); if (request !== taskDetailRequest || displayedTask?.id !== taskId) return; renderTaskDetail(task); }
+ catch (error) { if (request === taskDetailRequest && displayedTask?.id === taskId) content.replaceChildren(el("p", "empty-state", error.message)); }
 }
 function renderTaskDetail(task) {
  displayedTask = task;
@@ -638,8 +685,8 @@ function renderTaskDetail(task) {
  const root = $("#dialog-content"); root.replaceChildren();
  const header = el("div", "detail-header"); header.append(el("p", "section-kicker", t("tasks.modulePriority", { module: task.module || t("overview.moduleFallback"), priority: `P${String(task.priority).padStart(2, "0")}` })));
  const title = el("h2", "", task.title); title.id = "dialog-title"; header.append(title);
- const idRow = el("div", "task-id-row"), idCode = el("code", "mono", task.id), copyId = el("button", "copy-button", t("tasks.copyId")), share = el("a", "copy-button", t("tasks.copyableLink"));
- copyId.type = "button"; copyId.addEventListener("click", () => copyText(task.id)); share.href = location.href; share.addEventListener("click", event => { event.preventDefault(); copyText(`${location.origin}/#task/${encodeURIComponent(task.id)}`); }); idRow.append(idCode, copyId, share); header.append(idRow);
+ const idRow = el("div", "task-id-row"), idCode = el("code", "mono", task.id), copyId = el("button", "copy-button", t("tasks.copyId")), share = el("button", "copy-button", t("tasks.copyLink"));
+ copyId.type = "button"; share.type = "button"; copyId.addEventListener("click", () => copyText(task.id)); share.addEventListener("click", () => copyText(`${location.origin}/#task/${encodeURIComponent(task.id)}`)); idRow.append(idCode, copyId, share); header.append(idRow);
  const meta = el("div", "detail-meta"); meta.append(el("span", "", t("tasks.complexityMeta", { value: task.complexity ? complexityLabel(task.complexity) : t("tasks.complexityUnknown") })), el("span", "", t("tasks.assigneeMeta", { value: task.assignee ? `@${task.assignee} · ${task.agentName || t("overview.taskFallback")}` : t("tasks.unassigned") })), el("span", "", t("tasks.createdMeta", { date: dateTime(task.createdAt) }))); if (task.leaseUntil) meta.append(el("span", "", t("tasks.leaseMeta", { date: dateTime(task.leaseUntil) })));
  root.append(header, meta);
  const hardReasons = (task.releaseReasons || []).filter(reason => reason.severity === "hard" || reason.type === "architecture_decision");
@@ -649,9 +696,9 @@ function renderTaskDetail(task) {
   warning.append(el("h3", "", t("release.activeBlock")), el("p", "", t("release.activeBlockHelp")));
   root.append(warning);
  }
- const description = el("section", "detail-section"); description.append(el("h3", "", t("tasks.description")), el("p", "", task.description || t("tasks.noDescription")));
- const criteria = el("section", "detail-section"); criteria.append(el("h3", "", t("tasks.acceptance")), el("p", "", task.acceptanceCriteria || t("tasks.noAcceptanceRecorded"))); root.append(description, criteria);
- root.append(renderTaskRelations("tasks.dependenciesLabel", task.dependencies || []), renderTaskRelations("tasks.dependents", task.dependents || []));
+ const criteria = el("section", "detail-section"); criteria.append(el("h3", "", t("tasks.expectedOutcome")), el("p", "", task.acceptanceCriteria || t("tasks.noAcceptanceRecorded")));
+ const description = el("section", "detail-section"); description.append(el("h3", "", t("tasks.whyNeeded")), el("p", "", task.description || t("tasks.noDescription"))); root.append(criteria, description);
+ root.append(renderTaskRelations("tasks.dependsOn", task.dependencies || []), renderTaskRelations("tasks.unlocks", task.dependents || []));
  if (task.releaseReasons?.length) {
   const section = el("section", "detail-section"); section.append(el("h3", "", t("release.reasons")));
   for (const reason of task.releaseReasons) {
@@ -665,7 +712,7 @@ function renderTaskDetail(task) {
   }
   root.append(section);
  }
- if (task.state === "blocked" && (!task.releaseReasons?.length || (task.dependencies || []).some(item => item.state !== "integrated"))) { const waiting = (task.dependencies || []).filter(item => item.state !== "integrated"); root.append(el("p", "dependency-note", waiting.length ? t("tasks.blockedUntil", { dependencies: waiting.map(item => item.title).join(", ") }) : t("tasks.waitingDescription"))); }
+ if (task.state === "blocked" && (!task.releaseReasons?.length || (task.dependencies || []).some(item => item.state !== "integrated"))) { const waiting = (task.dependencies || []).filter(item => item.state !== "integrated"); root.append(el("p", "dependency-note", waiting.length ? i18n.plural("tasks.dependenciesPendingSummary", waiting.length, { dependencies: waiting.map(item => item.title).join(", ") }) : t("tasks.waitingDescription"))); }
  if (task.submissions?.length) root.append(renderSubmissions(task.submissions));
  if (task.activity?.length) root.append(renderTaskActivity(task.activity));
  const canMaintain = account?.capabilities?.includes("maintain") || account?.capabilities?.includes("admin");
@@ -776,17 +823,30 @@ function renderContributorProfile(person) {
 async function copyText(value) { await ui.copy(value); }
 
 $("#module-filter").addEventListener("change", () => loadCatalog(true));
+$("#task-sort").addEventListener("change", () => loadCatalog(true));
 ["status-filter", "priority-filter", "complexity-filter", "assignee-filter", "availability-filter", "dependencies-filter"].forEach(id => $("#" + id).addEventListener("change", () => loadCatalog(true)));
 let searchTimer = 0; $("#task-search").addEventListener("input", () => { clearTimeout(searchTimer); searchTimer = setTimeout(() => loadCatalog(true), 280); });
-$("#clear-filters").addEventListener("click", () => { ["task-search", "module-filter", "status-filter", "priority-filter", "complexity-filter", "assignee-filter", "dependencies-filter"].forEach(id => { $("#" + id).value = ""; }); $("#availability-filter").value = "all"; loadCatalog(true); });
+$("#clear-filters").addEventListener("click", () => { clearTimeout(searchTimer); searchTimer = 0; ["task-search", "module-filter", "status-filter", "priority-filter", "complexity-filter", "assignee-filter", "dependencies-filter"].forEach(id => { $("#" + id).value = ""; }); $("#availability-filter").value = "all"; loadCatalog(true); });
 $("#load-more").addEventListener("click", async event => { const button = event.currentTarget; button.disabled = true; button.textContent = t("common.loading"); await loadCatalog(false); button.disabled = false; button.textContent = t("tasks.loadMore"); });
 $$('[data-module-view]').forEach(button => button.addEventListener("click", () => { $$('[data-module-view]').forEach(item => item.setAttribute("aria-pressed", String(item === button))); const table = button.dataset.moduleView === "table"; $("#module-map-view").hidden = table; $("#module-table-view").hidden = !table; }));
 function selectAdminTab(tab, focus=false){const tabs=$$('[data-admin-tab]');tabs.forEach(item=>{const active=item.dataset.adminTab===tab;item.setAttribute("aria-selected",String(active));item.tabIndex=active?0:-1;if(active&&focus)item.focus();});$$('[data-admin-panel]').forEach(panel=>{panel.hidden=panel.dataset.adminPanel!==tab;});}
 $$('[data-admin-tab]').forEach((button,index,buttons)=>{button.addEventListener("click",()=>selectAdminTab(button.dataset.adminTab));button.addEventListener("keydown",event=>{const current=buttons.indexOf(button);let next=null;if(event.key==="ArrowRight")next=(current+1)%buttons.length;else if(event.key==="ArrowLeft")next=(current+buttons.length-1)%buttons.length;else if(event.key==="Home")next=0;else if(event.key==="End")next=buttons.length-1;if(next!==null){event.preventDefault();selectAdminTab(buttons[next].dataset.adminTab,true);}});});
 $$('[data-module-sort]').forEach(button=>button.addEventListener("click",()=>{const key=button.dataset.moduleSort;if(moduleSort===key)moduleSortDirection*=-1;else{moduleSort=key;moduleSortDirection=1;}renderModuleTable(dashboard?.modules||[],dashboard?.moduleDependencies||[]);}));
-$$('[data-task-view]').forEach(button => button.addEventListener("click", () => { $$('[data-task-view]').forEach(item => item.setAttribute("aria-pressed", String(item === button))); const table = button.dataset.taskView === "table"; $("#task-map-view").hidden = table; $("#task-table-view").hidden = !table; }));
+$$('[data-task-view]').forEach(button => button.addEventListener("click", () => { $$('[data-task-view]').forEach(item => item.setAttribute("aria-pressed", String(item === button))); const table = button.dataset.taskView === "table"; $("#task-map-view").hidden = table; $("#task-results").hidden = !table; $(".task-list-scroll").hidden = !table; $("#task-table-view").hidden = !table; }));
 $$('[data-range]').forEach(button => button.addEventListener("click", () => { range = button.dataset.range; $$('[data-range]').forEach(item => item.setAttribute("aria-pressed", String(item === button))); renderChart(dashboard?.integrationHistory || {}); }));
 $("#ranking-measure").addEventListener("change", () => loadRanking(true)); $("#ranking-module").addEventListener("change", () => loadRanking(true)); $("#ranking-period").addEventListener("change", () => loadRanking(true));
+const communityHistoryButtons = { activity: $("#community-history-activity"), contributions: $("#community-history-contributions") };
+function showCommunityHistory(view) {
+ const activity = view === "activity";
+ $("#community-activity-view").hidden = !activity;
+ $("#community-contribution-view").hidden = activity;
+ communityHistoryButtons.activity.setAttribute("aria-pressed", String(activity));
+ communityHistoryButtons.contributions.setAttribute("aria-pressed", String(!activity));
+}
+communityHistoryButtons.activity.addEventListener("click", () => showCommunityHistory("activity"));
+communityHistoryButtons.contributions.addEventListener("click", () => showCommunityHistory("contributions"));
+$("#history-view-activity").addEventListener("click", () => { if (location.hash !== "#activity-history") location.hash = "activity-history"; else openHistoryFromHash("activity-history"); });
+$("#history-view-contributions").addEventListener("click", () => { if (location.hash !== "#contribution-history") location.hash = "contribution-history"; else openHistoryFromHash("contribution-history"); });
 $("#ranking-more").addEventListener("click", async event=>{const button=event.currentTarget;button.disabled=true;const params=new URLSearchParams(rankingQuery);if(rankingCursor)params.set("cursor",rankingCursor);try{const result=await api(`/api/ranking?${params}`);rankingItems=[...rankingItems,...result.items];rankingCursor=result.nextCursor;renderContributors(rankingItems);button.hidden=!rankingCursor;}catch(error){notice(error.message);}finally{button.disabled=false;}});
 $("#active-more").addEventListener("click",event=>loadMoreReservations(event.currentTarget));$("#active-previous").addEventListener("click",event=>loadPreviousReservations(event.currentTarget));
 ["activity-filters","contribution-filters"].forEach(id=>{const form=$("#"+id);form.addEventListener("change",()=>{if(location.hash===(id==="activity-filters"?"#activity-history":"#contribution-history")){id==="activity-filters"?(activityStack=[]):(contributionStack=[]);loadPublicHistory(id==="activity-filters"?"activity":"contributions");}});form.addEventListener("submit",event=>event.preventDefault());form.querySelectorAll("input").forEach(input=>input.addEventListener("keydown",event=>{if(event.key==="Enter"){event.preventDefault();form.dispatchEvent(new Event("change"));}}));});
@@ -836,9 +896,11 @@ function updateCatalogFile(){const file=catalogFile.files?.[0];catalogFileName.t
 catalogBrowse.addEventListener("click",()=>catalogFile.click());catalogFile.addEventListener("change",updateCatalogFile);catalogFile.addEventListener("cancel",updateCatalogFile);
 $("#roadmap-import-form").addEventListener("submit", async event => { event.preventDefault(); const file = catalogFile.files?.[0]; if (!file) return; const button = catalogImportButton; button.disabled = true;button.textContent=t("admin.dynamic.importing");catalogImportStatus.textContent=t("admin.dynamic.validatingImport"); try { const catalog = JSON.parse(await file.text()); const result = await api("/api/admin/roadmap/import", { method: "POST", body: JSON.stringify(catalog) }); const message=result.unchanged?t("admin.dynamic.catalogCurrent"):t("admin.dynamic.importedRequirements",{count:i18n.number(result.featureCount)});catalogImportStatus.textContent=message;notice(message);await loadAdmin(); } catch (error) { catalogImportStatus.textContent=error instanceof SyntaxError ? t("admin.dynamic.invalidCatalogJson") : error.message; } finally { button.textContent=t("admin.dynamic.validateImport");button.disabled = !catalogFile.files?.[0]; } });
 $("#context-form").addEventListener("submit", async event => { event.preventDefault(); const button = $("button[type=submit]", event.currentTarget); button.disabled = true; try { await api("/api/admin/context", { method: "PUT", body: JSON.stringify({ content: $("#context-content").value }) }); notice(t("admin.dynamic.contextSaved")); } catch (error) { notice(error.message); } finally { button.disabled = false; } });
-$("#dialog-close").addEventListener("click", () => { $("#task-dialog").close(); location.hash = "tasks"; });
+$("#dialog-close").addEventListener("click", () => { closeTaskInspector(); location.hash = "tasks"; });
 $$('[data-close-dialog]').forEach(button => button.addEventListener("click", () => { $("#" + button.dataset.closeDialog).close(); location.hash = "contributors"; }));
-$("#task-dialog").addEventListener("cancel", () => { location.hash = "tasks"; }); $("#contributor-dialog").addEventListener("cancel", () => { location.hash = "contributors"; });
+$("#task-dialog").addEventListener("cancel", event => { event.preventDefault(); closeTaskInspector(); location.hash = "tasks"; });
+document.addEventListener("keydown", event => { if (event.key === "Escape" && $("#task-dialog").open) { event.preventDefault(); closeTaskInspector(); location.hash = "tasks"; } });
+$("#contributor-dialog").addEventListener("cancel", () => { location.hash = "contributors"; });
 window.addEventListener("hashchange", handleLocation);
 document.addEventListener("visibilitychange", () => { clearTimeout(refreshTimer); if (!document.hidden) refreshDashboard(); });
 document.addEventListener("DOMContentLoaded", () => { if (dashboard) updateMetrics(dashboard); });
