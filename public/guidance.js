@@ -303,7 +303,8 @@ async function updateGuidanceAccountContext(status, session) {
 }
 
 async function topicData(id) {
-	const article = getTopic(id);
+	let article = getTopic(id);
+	if (!article && await loadCatalog()) article = getTopic(id);
 	if (!article) throw new Error(`Unknown guidance topic: ${id}`);
 	let domain = loadedDomains.get(article.group);
 	if (!domain) { domain = await domainLoaders[article.group](); loadedDomains.set(article.group, domain); }
@@ -469,7 +470,15 @@ function announceCopy(button, message) {
 
 function buildPanelTrigger() {
 	const actions = document.querySelector(".account-actions");
-	if (!actions || document.querySelector("#guidance-open")) return;
+	const existing = document.querySelector("#guidance-open");
+	if (existing) {
+		existing.setAttribute("aria-label", text.open); existing.title = text.open;
+		const label = existing.querySelector("[data-guidance-open-label]");
+		if (label) label.textContent = locale() === "pt-BR" ? "Ajuda" : "Help";
+		if (!existing.dataset.guidanceBound) { existing.dataset.guidanceBound = "true"; existing.addEventListener("click", () => openPanel()); }
+		return;
+	}
+	if (!actions) return;
 	const button = el("button", "guidance-open-button");
 	button.id = "guidance-open"; button.type = "button"; button.setAttribute("aria-label", text.open); button.title = text.open;
 	const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg"); icon.setAttribute("viewBox", "0 0 24 24"); icon.setAttribute("aria-hidden", "true"); icon.setAttribute("focusable", "false");
@@ -479,6 +488,7 @@ function buildPanelTrigger() {
 	icon.append(circle, question, dot);
 	const label = el("span", "", locale() === "pt-BR" ? "Ajuda" : "Help"); label.dataset.guidanceOpenLabel = "true";
 	button.append(icon, label);
+	button.dataset.guidanceBound = "true";
 	button.addEventListener("click", () => openPanel());
 	// Keep Help in the same predictable utility position after language and account controls.
 	actions.append(button);
@@ -497,7 +507,7 @@ function installLocalizedInlineHelp() {
 	];
 	for (const [selector, id] of placements) {
 		for (const field of document.querySelectorAll(selector)) {
-			if (!getTopic(id) || field.closest(".guidance-field")?.querySelector(`details[data-guidance-hint="${id}"]`)) continue;
+			if (field.closest(".guidance-field")?.querySelector(`details[data-guidance-hint="${id}"]`)) continue;
 			const wrappingLabel = field.closest("label");
 			let fieldContainer = field.closest(".admin-field-group");
 			let labelNode = wrappingLabel?.querySelector(":scope > span:not(.field-help)") || fieldContainer?.querySelector(":scope > .admin-field-label") || field.closest(".guidance-field")?.querySelector(".guidance-field-label");

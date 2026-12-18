@@ -573,6 +573,8 @@ describe("M3.4 GitHub event schema and discovery", () => {
 		expect((await db.prepare("SELECT source_key,watermark,page FROM discord_github_poll_sources ORDER BY source_key").all<any>()).results).toEqual(beforeIdentityMismatch.results);
 		repositoryIdentity = 1472554035;
 		await db.prepare("UPDATE discord_github_poll_sources SET next_attempt_at=0,last_error_code=NULL").run();
+		repositoryIdentity=7;const errorBudget={restCalls:0,d1Queries:45},boundedFailure=await discoverPublicGitHubEvents(db,{GITHUB_API_TOKEN:"fixture-token",DISCORD_INITIAL_BACKFILL_ENABLED:"true",github_api:api},errorBudget,{...options(),d1QueryBudget:50});
+		expect(boundedFailure.reason).toBe("identity_mismatch");expect(errorBudget.d1Queries).toBe(49);repositoryIdentity=1472554035;await db.prepare("UPDATE discord_github_poll_sources SET next_attempt_at=0,last_error_code=NULL").run();
 		for (const failure of ["rate_limited", "timeout"] as const) {
 			const cursorBefore = await db.prepare("SELECT page,watermark,scan_since FROM discord_github_poll_sources WHERE source_key='1472554035:issue'").first<any>();
 			issueFailure = failure;
@@ -609,6 +611,10 @@ describe("M3.4 GitHub event schema and discovery", () => {
 		expect(initialRecords.results.map((row)=>[row.type,row.destination])).toEqual([["issue","issues"],["pull_request","pull_requests"]]);
 		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM discord_github_entities WHERE entity_type='issue' AND state='closed'").first<any>()).count)).toBe(0);
 		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM discord_github_entities WHERE entity_type='pull_request' AND state='closed'").first<any>()).count)).toBe(0);
+		await db.batch([db.prepare("DELETE FROM discord_event_outbox WHERE entity_type IN ('issue','pull_request')"),db.prepare("DELETE FROM discord_github_events"),db.prepare("UPDATE discord_github_entities SET last_operation='baseline' WHERE entity_type IN ('issue','pull_request')"),db.prepare("DELETE FROM discord_github_reconciliation_scans")]);
+		let existingSourceBackfill:any;for(let attempt=0;attempt<8;attempt++)existingSourceBackfill=await discoverPublicGitHubEvents(db,{GITHUB_API_TOKEN:"fixture-token",DISCORD_INITIAL_BACKFILL_ENABLED:"true",github_api:api},{restCalls:0,d1Queries:0},options());
+		expect(existingSourceBackfill.reason).toBe("polled");
+		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM discord_event_outbox WHERE entity_type IN ('issue','pull_request')").first<any>()).count)).toBeGreaterThan(0);
 		await db.batch([db.prepare("DELETE FROM discord_event_outbox WHERE entity_type IN ('issue','pull_request','release')"),db.prepare("DELETE FROM discord_github_events"),db.prepare("DELETE FROM discord_github_entities"),db.prepare("DELETE FROM discord_github_reconciliation_scans"),db.prepare("DELETE FROM discord_github_poll_sources")]);
 	});
 
@@ -621,15 +627,15 @@ describe("M3.4 GitHub event schema and discovery", () => {
 			if(url.pathname==="/repos/RustKore/RustKore")return new Response(JSON.stringify({id:1472554035,full_name:"RustKore/RustKore",private:false}));
 			if(url.pathname==="/repos/RustKore/RustKore-Dev")return new Response(JSON.stringify({id:1472413946,full_name:"RustKore/RustKore-Dev",private:false}));
 			if(url.pathname==="/repos/RustKore/RustKore/pulls")return new Response(JSON.stringify([{id:990901,number:901,title:"Bounded recovery",body:"Public change summary",state:"open",draft:true,merged_at:null,head:{sha:headSha},html_url:"https://github.com/RustKore/RustKore/pull/901",created_at:createdAt,updated_at:updatedAt,requested_reviewers:[{id:7}],labels:[{name:"client"}]}]));
-			if(url.pathname==="/repos/RustKore/RustKore/pulls/901/reviews"){if(url.searchParams.get("page")==="2")return new Response(JSON.stringify([{id:3,user:{id:41},state:"COMMENTED",submitted_at:new Date(Date.parse(updatedAt)+1000).toISOString()},{id:4,user:{id:42},state:"DISMISSED",submitted_at:new Date(Date.parse(updatedAt)+2000).toISOString()}]));const next=new URL(request.url);next.searchParams.set("page","2");return new Response(JSON.stringify([{id:1,user:{id:41},state:"APPROVED",submitted_at:updatedAt},{id:2,user:{id:42},state:"CHANGES_REQUESTED",submitted_at:updatedAt}]),{headers:{link:`<${next.toString()}>; rel="next"`}});}
-			if(url.pathname===`/repos/RustKore/RustKore/commits/${headSha}/check-runs`)return new Response(JSON.stringify({total_count:4,check_runs:[{status:"completed",conclusion:"success"},{status:"completed",conclusion:"failure"},{status:"in_progress",conclusion:null}]}));
+			if(url.pathname==="/repos/RustKore/RustKore/pulls/901/reviews"){if(url.searchParams.get("page")==="2")return new Response(JSON.stringify([{id:3,user:{id:41},state:"COMMENTED",submitted_at:new Date(Date.parse(updatedAt)+1000).toISOString()},{id:4,user:{id:42},state:"DISMISSED",submitted_at:new Date(Date.parse(updatedAt)+2000).toISOString()}]));const next="https://api.github.com/repositories/1472554035/pulls/901/reviews?per_page=100&page=2";return new Response(JSON.stringify([{id:1,user:{id:41},state:"APPROVED",submitted_at:updatedAt},{id:2,user:{id:42},state:"CHANGES_REQUESTED",submitted_at:updatedAt}]),{headers:{link:`<${next}>; rel="next"`}});}
+			if(url.pathname===`/repos/RustKore/RustKore/commits/${headSha}/check-runs`){if(url.searchParams.get("page")==="2")return new Response(JSON.stringify({total_count:4,check_runs:[{status:"completed",conclusion:"success"}]}));const next=`https://api.github.com/repositories/1472554035/commits/${headSha}/check-runs?per_page=100&page=2`;return new Response(JSON.stringify({total_count:4,check_runs:[{status:"completed",conclusion:"success"},{status:"completed",conclusion:"failure"},{status:"in_progress",conclusion:null}]}),{headers:{link:`<${next}>; rel="next"`}});}
 			return new Response("[]");
 		}};
 		const result=await discoverPublicGitHubEvents(db,{GITHUB_API_TOKEN:"fixture-token",github_api:api},{restCalls:0,d1Queries:0},{restCallBudget:48,d1QueryBudget:50,wallDeadline:performance.now()+10_000});
 		expect(result.results?.map(row=>row.source)).toEqual(["1472554035:pull_request"]);
 		const entity=await db.prepare("SELECT public_json AS publicJson,state FROM discord_github_entities WHERE entity_type='pull_request' AND entity_id='1472554035:901'").first<any>();
 		expect(entity?.state).toBe("open");
-		expect(JSON.parse(entity!.publicJson)).toMatchObject({draft:true,reviewState:"Approved (reviewer decision)",checkState:"Failing (partial)",checksPassed:1,checksFailed:1,checksPending:1,requestedReviewers:1});
+		expect(JSON.parse(entity!.publicJson)).toMatchObject({draft:true,reviewState:"Approved (reviewer decision)",checkState:"Failing",checksPassed:2,checksFailed:1,checksPending:1,requestedReviewers:1});
 		expect(await db.prepare("SELECT destination_key AS destination,status FROM discord_event_outbox WHERE entity_type='pull_request' AND entity_id='1472554035:901'").first<any>()).toMatchObject({destination:"pull_requests",status:"pending"});
 		await db.batch([db.prepare("DELETE FROM discord_event_outbox WHERE entity_type='pull_request'"),db.prepare("DELETE FROM discord_github_events WHERE entity_type='pull_request'"),db.prepare("DELETE FROM discord_github_entities WHERE entity_type='pull_request'"),db.prepare("DELETE FROM discord_github_reconciliation_scans"),db.prepare("DELETE FROM discord_github_poll_sources")]);
 		await db.batch(sources.map(([key,repositoryId,repositoryName,type])=>db.prepare("INSERT INTO discord_github_poll_sources(source_key,repository_id,repository_name,entity_type,activated_at,watermark,page,initialized,next_attempt_at,updated_at) VALUES(?,?,?,?,?,NULL,1,0,?,?)").bind(key,repositoryId,repositoryName,type,ts-60,key==="1472554035:pull_request"?0:ts+3600,ts)));
@@ -654,17 +660,18 @@ describe("M3.4 GitHub event schema and discovery", () => {
 			db.prepare("INSERT INTO discord_github_events(id,entity_type,entity_id,aggregate_revision,operation,notification_required,created_at) VALUES(?,'issue',?,1,'opened',0,?),(?,'pull_request',?,1,'opened',0,?)").bind(issueEvent,issueId,now,prEvent,prId,now),
 			db.prepare("INSERT INTO discord_entity_links(entity_type,entity_id,github_entity_type,github_entity_id,destination_key,target_kind,guild_id,channel_id,thread_id,starter_message_id,source_github_event_id,processed_revision,created_at,updated_at) VALUES('issue',?,'issue',?,'issues','forum_thread','g','c','issue-thread','issue-message',?,1,?,?),( 'pull_request',?,'pull_request',?,'pull_requests','forum_thread','g','c','pr-thread','pr-message',?,1,?,?)").bind(issueId,issueId,issueEvent,now,now,prId,prId,prEvent,now,now),
 		]);
-		const issueRow=(number:number,state:"open"|"closed",id:number)=>({id,number,title:"Issue "+number,body:"",state,html_url:"https://github.com/RustKore/RustKore/issues/"+number,repository_url:"https://api.github.com/repos/RustKore/RustKore",created_at:old,updated_at:current,labels:[]});
+		let backfillPageOneRead=false;const issueRow=(number:number,state:"open"|"closed",id:number)=>({id,number,title:"Issue "+number,body:"",state,html_url:"https://github.com/RustKore/RustKore/issues/"+number,repository_url:"https://api.github.com/repos/RustKore/RustKore",created_at:new Date(Date.parse(old)+number*1000).toISOString(),updated_at:current,labels:[]});
 		const callPaths:string[]=[];const api={async fetch(request:Request){const url=new URL(request.url),path=url.pathname;callPaths.push(path+"?"+url.searchParams.toString());if(path==="/repos/RustKore/RustKore")return new Response(JSON.stringify({id:1472554035,full_name:"RustKore/RustKore",private:false}));if(path==="/repos/RustKore/RustKore-Dev")return new Response(JSON.stringify({id:1472413946,full_name:"RustKore/RustKore-Dev",private:false}));
-			if(path.endsWith("/issues")){if(url.searchParams.get("state")==="open")return new Response(JSON.stringify([issueRow(702,"open",8702)]));if(path.includes("RustKore-Dev"))return new Response("[]");return new Response(JSON.stringify([issueRow(701,"closed",8701)]));}
-			if(path.endsWith("/pulls")){if(path.includes("RustKore-Dev"))return new Response("[]");const number=url.searchParams.get("state")==="open"?802:801,state=url.searchParams.get("state")==="open"?"open":"closed",merged_at=state==="closed"?current:null;return new Response(JSON.stringify([{id:number===801?8801:8802,number,title:"PR "+number,body:"",state,draft:false,merged_at,head:{sha},html_url:"https://github.com/RustKore/RustKore/pull/"+number,created_at:old,updated_at:current,requested_reviewers:[],labels:[]} ]));}
+			if(path.endsWith("/issues")){if(url.searchParams.get("sort")==="created"&&!url.searchParams.has("since")){if(url.searchParams.get("page")==="2")return new Response(JSON.stringify([issueRow(702,"closed",8702),issueRow(722,"open",8722)]));backfillPageOneRead=true;const next=`https://api.github.com/repositories/1472554035/issues?per_page=20&page=2&state=all&sort=created&direction=asc`;const rows=Array.from({length:20},(_,index)=>issueRow(702+index,"open",8702+index));return new Response(JSON.stringify(rows),{headers:{link:`<${next}>; rel="next"`}});}if(path.includes("RustKore-Dev"))return new Response("[]");return new Response(JSON.stringify([issueRow(701,"closed",8701)]));}
+			if(path.endsWith("/pulls")){if(path.includes("RustKore-Dev"))return new Response("[]");const backfill=url.searchParams.get("sort")==="created",number=backfill?802:url.searchParams.get("state")==="open"?802:801,state=backfill||url.searchParams.get("state")==="open"?"open":"closed",merged_at=state==="closed"?current:null;return new Response(JSON.stringify([{id:number===801?8801:8802,number,title:"PR "+number,body:"",state,draft:false,merged_at,head:{sha},html_url:"https://github.com/RustKore/RustKore/pull/"+number,created_at:old,updated_at:current,requested_reviewers:[],labels:[]} ]));}
 			if(path.endsWith("/reviews"))return new Response("[]");if(path.endsWith("/check-runs"))return new Response(JSON.stringify({total_count:0,check_runs:[]}));return new Response("[]");}};
 		const options=()=>({restCallBudget:48,d1QueryBudget:50,wallDeadline:performance.now()+10000}),poll=()=>discoverPublicGitHubEvents(db,{GITHUB_API_TOKEN:"fixture-token",DISCORD_INITIAL_BACKFILL_ENABLED:"true",github_api:api},{restCalls:0,d1Queries:0},options());
 		const first=await poll();expect(first.results?.some(row=>row.source==="1472554035:issue"&&row.complete)).toBe(true);expect(first.results?.some(row=>row.source==="1472554035:pull_request"&&row.complete)).toBe(true);
 		const lifecycle=await db.prepare("SELECT entity_type AS type,entity_id AS id,operation FROM discord_github_events WHERE entity_id IN (?,?) ORDER BY entity_type,aggregate_revision").bind(issueId,prId).all<any>();expect(lifecycle.results.map(row=>[row.type,row.operation])).toEqual([["issue","opened"],["issue","closed"],["pull_request","opened"],["pull_request","closed"]]);
 		const queued=await db.prepare("SELECT entity_type AS type,entity_id AS id,destination_key AS destination FROM discord_event_outbox WHERE entity_id IN ('1472554035:702','1472554035:802') ORDER BY entity_type").all<any>();expect(queued.results).toEqual([{type:"issue",id:"1472554035:702",destination:"issues"}]);
 		const cursors=await db.prepare("SELECT source_key,watermark,page FROM discord_github_poll_sources WHERE source_key IN ('1472554035:issue','1472554035:pull_request') ORDER BY source_key").all<any>();expect(cursors.results).toHaveLength(2);expect(cursors.results.every((row:any)=>row.watermark!==null&&row.page===1)).toBe(true);
-		const second=await poll();expect(second.results?.some(row=>row.source==="1472554035:pull_request:backfill"&&row.complete)).toBe(true);expect(await db.prepare("SELECT entity_id FROM discord_event_outbox WHERE entity_id='1472554035:802'").first<any>()).toBeTruthy();
+		const reconciled:any[]=[];for(let attempt=0;attempt<6;attempt++){const page=await poll();reconciled.push(...(page.results??[]));}
+		expect(reconciled.some(row=>row.source==="1472554035:pull_request:backfill"&&row.complete)).toBe(true);expect(reconciled.some(row=>row.source==="1472554035:issue:backfill"&&row.complete)).toBe(true);expect(backfillPageOneRead).toBe(true);expect(await db.prepare("SELECT entity_id FROM discord_event_outbox WHERE entity_id='1472554035:802'").first<any>()).toBeTruthy();expect(await db.prepare("SELECT entity_id FROM discord_event_outbox WHERE entity_id='1472554035:722'").first<any>()).toBeTruthy();
 		const unlinkedClosed=await db.prepare("SELECT entity_id FROM discord_github_entities WHERE state IN ('closed','merged') AND entity_id NOT IN (?,?)").bind(issueId,prId).all<any>();expect(unlinkedClosed.results).toHaveLength(0);
 		await db.batch([db.prepare("DELETE FROM discord_event_outbox WHERE entity_type IN ('issue','pull_request')"),db.prepare("DELETE FROM discord_entity_links WHERE entity_type IN ('issue','pull_request')"),db.prepare("DELETE FROM discord_github_events"),db.prepare("DELETE FROM discord_github_entities"),db.prepare("DELETE FROM discord_github_reconciliation_scans"),db.prepare("DELETE FROM discord_github_poll_sources")]);
 	});
@@ -5861,11 +5868,11 @@ describe("Discord transactional task outbox", () => {
 		expect(links).toMatchObject({threadId:originalThreadId,revision:4,archiveState:null});expect(communityReply.content).toBe("Keep this community reply intact.");
 		const priorThreadPatches=threadPatches.length;
 		thread={...thread,thread_metadata:{archived:true,locked:false}};
-		await enqueue(5,"reopened",{...baseSnapshot,updatedAt:new Date((ts+4)*1000).toISOString()},"issue_topic_archived_by_moderator");
-		expect(creates).toBe(1);expect(thread.thread_metadata).toMatchObject({archived:true,locked:false});expect(threadPatches).toHaveLength(priorThreadPatches);
+		await enqueue(5,"reopened",{...baseSnapshot,updatedAt:new Date((ts+4)*1000).toISOString()});
+		expect(creates).toBe(1);expect(thread.thread_metadata).toMatchObject({archived:false,locked:false});expect(threadPatches).toHaveLength(priorThreadPatches+1);
 		thread={...thread,thread_metadata:{archived:true,locked:true}};
 		await enqueue(6,"reopened",{...baseSnapshot,updatedAt:new Date((ts+5)*1000).toISOString()},"issue_topic_unavailable_or_moderated");
-		expect(creates).toBe(1);expect(thread.thread_metadata).toMatchObject({archived:true,locked:true});expect(threadPatches).toHaveLength(priorThreadPatches);
+		expect(creates).toBe(1);expect(thread.thread_metadata).toMatchObject({archived:true,locked:true});expect(threadPatches).toHaveLength(priorThreadPatches+1);
 	});
 
 	it("publishes a long-tag release with a useful fallback link and preserves independent footer correlation", async () => {
@@ -6548,7 +6555,7 @@ describe("Discord transactional task outbox", () => {
 		expect(await db.prepare("SELECT status,notification_reconcile_required AS reconcile FROM discord_event_outbox WHERE source_activity_id=?").bind(eventId).first<any>()).toMatchObject({status:"blocked",reconcile:1});
 	});
 
-	it("preserves archived topics and respects moderation locks unless the bot archived an integrated task", async () => {
+	it("reopens unlocked inactivity archives for sync and preserves moderator locks", async () => {
 		for(const locked of [false,true]){
 			const created=await createTask(true,`Archived topic ${locked} ${crypto.randomUUID()}`),taskId=created.body.id,initial=await eventFor(created.body.id),threadId=nextId();
 			const starter=starterMessage(taskId,initial.sourceActivityId,threadId);
@@ -6566,7 +6573,7 @@ describe("Discord transactional task outbox", () => {
 			},onMessageRead:async()=>response(starter)},event);
 			const result=await run({discord_api:api},taskId);
 			if(locked){expect(result.reason).toBe("topic_unavailable_or_moderated");expect(patchCount).toBe(0);}
-			else{expect(result.reason).toBe("task_topic_archived_by_moderator");expect(patchBodies).toHaveLength(0);expect(patchCount).toBe(0);expect(thread.thread_metadata).toMatchObject({archived:true,locked:false});}
+			else{expect(result.reason).toBe("published");expect(patchBodies).toContainEqual({archived:false});expect(patchCount).toBeGreaterThan(0);expect(thread.thread_metadata).toMatchObject({archived:false,locked:false});}
 		}
 	});
 
@@ -6758,8 +6765,8 @@ describe("Discord transactional task outbox", () => {
 		await db.prepare("UPDATE discord_event_outbox SET status='uncertain',reconcile_required=1,next_attempt_at=unixepoch()-1 WHERE entity_id=?").bind(archived.body.id).run();
 		const archivedThread = forumThread(archived.body.id, archivedEvent.sourceActivityId, archivedThreadId);let archivePatches=0;
 		const archivedApi = baseDiscordApi({ archivedPages: [{ threads: [{ ...archivedThread, thread_metadata: { archived: true, locked: false, archive_timestamp: new Date().toISOString() } }], has_more: false }], extra: async (request,url) => {if(url.pathname===`/api/v10/channels/${archivedThreadId}`&&request.method==="PATCH"){archivePatches++;return response({...archivedThread,thread_metadata:{archived:false,locked:false}});}return null;}, onMessageRead: async (_request, id, row) => response(starterMessage(row.entityId, row.sourceActivityId, id)) }, archivedEvent);
-		expect(await run({ discord_api: archivedApi }, archived.body.id)).toMatchObject({ reason: "task_topic_archived_by_moderator" });
-		expect(archivePatches).toBe(0);
+		expect(await run({ discord_api: archivedApi }, archived.body.id)).toMatchObject({ reason: "published" });
+		expect(archivePatches).toBeGreaterThanOrEqual(1);
 		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM discord_entity_links WHERE entity_type='task' AND entity_id=? AND destination_key='tasks'").bind(archived.body.id).first<any>()).count)).toBe(1);
 
 		const ambiguous = await createTask(true, `Ambiguous recovery ${crypto.randomUUID()}`), ambiguousEvent = await eventFor(ambiguous.body.id);
@@ -6891,15 +6898,15 @@ describe("Discord transactional task outbox", () => {
 	it("keeps initial task backfill disabled by default and queues bounded snapshots through the shared outbox", async () => {
 		await db.prepare("DELETE FROM discord_initial_backfill WHERE key='tasks'").run();
 		const created = await createTask(false, `Initial backfill task ${crypto.randomUUID()}`);
-		expect(await enqueueInitialTaskBackfill(db,false)).toMatchObject({ queued:0, complete:false });
+		expect(await enqueueInitialTaskBackfill(db,false)).toMatchObject({ queued:0, complete:false, d1Queries:0 });
 		expect(await db.prepare("SELECT id FROM discord_event_outbox WHERE entity_id=?").bind(created.body.id).first<any>()).toBeNull();
 		let result = { queued:0, complete:false };
 		for (let page=0;page<1000&&!result.complete;page++) result = await enqueueInitialTaskBackfill(db,true,50);
-		expect(result.complete).toBe(true);
+		expect(result.complete).toBe(true);expect(result.d1Queries).toBe(4);
 		const rows = await db.prepare("SELECT id,entity_type AS entityType,destination_key AS destinationKey,status FROM discord_event_outbox WHERE entity_id=?").bind(created.body.id).all<any>();
 		expect(rows.results).toHaveLength(1);
 		expect(rows.results[0]).toMatchObject({ entityType:"task",destinationKey:"tasks",status:"pending" });
-		expect(await enqueueInitialTaskBackfill(db,true)).toMatchObject({ queued:0, complete:true });
+		expect(await enqueueInitialTaskBackfill(db,true)).toMatchObject({ queued:0, complete:true, d1Queries:2 });
 	});
 
 	it("revalidates public task eligibility, lease ownership, and remaining execution budget before forum writes", async () => {
@@ -7023,10 +7030,10 @@ describe("Discord transactional task outbox", () => {
 			totalRestCalls += delivery.restCalls; deliveries.push(...delivery.results.filter((result:any) => result.reason !== "empty"));
 			if (delivery.results.every((result:any) => result.reason === "empty")) break;
 		}
-		expect(deliveries, JSON.stringify(deliveries)).toHaveLength(4);
+		expect(deliveries, JSON.stringify(deliveries)).toHaveLength(5);
 		expect(totalRestCalls).toBeGreaterThan(11);
 		expect(deliveries.filter((result) => result.reason === "published")).toHaveLength(3);
-		expect(deliveries.filter((result) => result.reason === "closed_github_entity_without_existing_topic")).toHaveLength(1);
+		expect(deliveries.filter((result) => result.reason === "closed_github_entity_without_existing_topic")).toHaveLength(2);
 		expect(forumCreates).toBe(2); expect(releaseCreates).toBe(0); expect(releaseReconcileReads).toBe(2); expect(issueNotificationReads).toBe(0);
 		expect(posted.some((payload) => JSON.stringify(payload).includes("@everyone"))).toBe(false);
 		const buttonLabels = posted.flatMap((payload) => (payload.message?.components ?? payload.components ?? []).flatMap((row: any) => row.components ?? []).filter((button: any) => button.style === 5).map((button: any) => button.label));
@@ -7037,7 +7044,7 @@ describe("Discord transactional task outbox", () => {
 		expect(await db.prepare("SELECT target_kind AS kind,thread_id AS threadId,starter_message_id AS starterId,message_id AS messageId FROM discord_entity_links WHERE entity_id=?").bind(releaseId).first<any>()).toMatchObject({ kind: "channel_message", threadId: null, starterId: null, messageId: releaseMessageId });
 		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM discord_entity_links WHERE entity_id IN (?,?,?,?)").bind(issueId, releaseId, task.body.id, decision.id).first<any>()).count)).toBe(3);
 		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM discord_event_outbox WHERE entity_id IN (?,?,?,?) AND status='published'").bind(issueId, releaseId, task.body.id, decision.id).first<any>()).count)).toBe(3);
-		expect((await db.prepare("SELECT status,notification_completed AS completed FROM discord_event_outbox WHERE id=?").bind(closeEvent).first<any>())).toMatchObject({ status: "uncertain", completed: 0 });
+		expect((await db.prepare("SELECT id,status,notification_completed AS completed FROM discord_event_outbox WHERE id IN (?,?)").bind(issueEvent,closeEvent).all<any>()).results).toEqual(expect.arrayContaining([{id:issueEvent,status:"disabled",completed:1},{id:closeEvent,status:"disabled",completed:0}]));
 		await db.batch([db.prepare("DELETE FROM discord_entity_links WHERE entity_id IN (?,?)").bind(issueId, releaseId), db.prepare("DELETE FROM discord_event_outbox WHERE entity_id IN (?,?)").bind(issueId, releaseId), db.prepare("DELETE FROM discord_github_events WHERE id IN (?,?,?)").bind(issueEvent, closeEvent, releaseEvent), db.prepare("DELETE FROM discord_github_entities WHERE entity_id IN (?,?)").bind(issueId, releaseId)]);
 	});
 });

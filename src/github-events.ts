@@ -69,20 +69,21 @@ function safePullRequest(pull: PublicPullRequest, repository: Repository): Snaps
 async function addPullRequestSummary(snapshot: Snapshot, env: GitHubEventEnv, usage: Usage, budget: number): Promise<Snapshot> {
 	if (!snapshot.pullRequest || !snapshot.issueNumber || !snapshot.headSha) return snapshot;
 	const path = "/repos/"+snapshot.repository+"/pulls/"+snapshot.issueNumber;
-	const nextPage=(response:Response,expectedPath:string,page:number)=>{
+	const nextPage=(response:Response,expectedPaths:ReadonlySet<string>,page:number)=>{
 		const match=(response.headers.get("link")??"").match(/<([^>]+)>\s*;\s*rel="next"/i);if(!match)return null;
 		const url=new URL(match[1]),next=Number(url.searchParams.get("page"));
-		if(url.origin!==API||url.pathname!==expectedPath||url.searchParams.get("per_page")!=="100"||!Number.isSafeInteger(next)||next!==page+1)throw new Error("invalid_response");return next;
+		if(url.origin!==API||!expectedPaths.has(url.pathname)||url.searchParams.get("per_page")!=="100"||!Number.isSafeInteger(next)||next!==page+1)throw new Error("invalid_response");return next;
 	};
+	const canonicalPath=(pathname:string)=>new Set([pathname,pathname.replace(`/repos/${snapshot.repository}/`,`/repositories/${snapshot.repositoryId}/`)]);
 	const reviews=new Map<number,{state:string;submitted:number;id:number}>();let reviewComplete=false,reviewObserved=false;
 	try{let page=1;while(page<=5&&usage.restCalls<budget){const result=await githubGet<Array<{id?:number;user?:{id?:number};state?:string;submitted_at?:string}>>(path+"/reviews?per_page=100&page="+page,env,usage,budget);const value=result.value;if(!Array.isArray(value)||value.length>100)throw new Error("invalid_response");reviewObserved=true;
 		for(const review of value){if(!Number.isSafeInteger(review?.user?.id)||!Number.isSafeInteger(review?.id)||typeof review.state!=="string")continue;const state=review.state.toUpperCase();if(!["APPROVED","CHANGES_REQUESTED","DISMISSED","COMMENTED"].includes(state))continue;const submitted=parseEpoch(review.submitted_at)??0,id=review.user!.id!,candidate={state,submitted,id:review.id!},prior=reviews.get(id);if(state==="COMMENTED"&&(prior?.state==="APPROVED"||prior?.state==="CHANGES_REQUESTED"||prior?.state==="DISMISSED"))continue;if(!prior||submitted>prior.submitted||submitted===prior.submitted&&candidate.id>prior.id)reviews.set(id,candidate);}
-		const next=nextPage(result.response,path+"/reviews",page);if(next===null){reviewComplete=true;break;}page=next;}}
+		const next=nextPage(result.response,canonicalPath(path+"/reviews"),page);if(next===null){reviewComplete=true;break;}page=next;}}
 	catch(error){if(!(error instanceof Error)||!["identity_mismatch","upstream_rejected"].includes(error.message))throw error;}
 	const current=[...reviews.values()].filter(row=>row.state==="APPROVED"||row.state==="CHANGES_REQUESTED"),hasChanges=current.some(row=>row.state==="CHANGES_REQUESTED"),hasApproval=current.some(row=>row.state==="APPROVED"),hasOther=[...reviews.values()].some(row=>row.state==="COMMENTED"||row.state==="DISMISSED");
 	const reviewState=!reviewObserved?"Unavailable":!reviewComplete?hasChanges?"Incomplete · changes requested observed":hasApproval?"Incomplete · approval observed":"Incomplete":hasChanges?"Changes requested":hasApproval?"Approved (reviewer decision)":hasOther?"Reviewed":"No review recorded";
 	let checks:{passed:number;failed:number;pending:number}|null=null,checkState="Unavailable";
-	try{let page=1,totalCount:number|null=null,complete=false,unknown=false;const collected:Array<{status?:string;conclusion?:string|null}>=[];while(page<=3&&usage.restCalls<budget){const route="/repos/"+snapshot.repository+"/commits/"+snapshot.headSha+"/check-runs?per_page=100&page="+page;const result=await githubGet<{total_count?:number;check_runs?:Array<{status?:string;conclusion?:string|null}>}>(route,env,usage,budget);const value=result.value;if(!Array.isArray(value.check_runs)||value.check_runs.length>100)throw new Error("invalid_response");if(page===1)totalCount=Number.isSafeInteger(value.total_count)?value.total_count!:null;collected.push(...value.check_runs);const next=nextPage(result.response,"/repos/"+snapshot.repository+"/commits/"+snapshot.headSha+"/check-runs",page);if(next===null){complete=true;break;}page=next;}
+	try{let page=1,totalCount:number|null=null,complete=false,unknown=false;const collected:Array<{status?:string;conclusion?:string|null}>=[];while(page<=3&&usage.restCalls<budget){const route="/repos/"+snapshot.repository+"/commits/"+snapshot.headSha+"/check-runs?per_page=100&page="+page;const result=await githubGet<{total_count?:number;check_runs?:Array<{status?:string;conclusion?:string|null}>}>(route,env,usage,budget);const value=result.value;if(!Array.isArray(value.check_runs)||value.check_runs.length>100)throw new Error("invalid_response");if(page===1)totalCount=Number.isSafeInteger(value.total_count)?value.total_count!:null;collected.push(...value.check_runs);const next=nextPage(result.response,canonicalPath("/repos/"+snapshot.repository+"/commits/"+snapshot.headSha+"/check-runs"),page);if(next===null){complete=true;break;}page=next;}
 		if(totalCount===null)checkState="Unavailable";else if(totalCount===0){checkState="No checks reported";checks={passed:0,failed:0,pending:0};}else{checks={passed:0,failed:0,pending:0};for(const check of collected){if(check.status!=="completed"){checks.pending++;continue;}if(["success","neutral","skipped"].includes(check.conclusion??""))checks.passed++;else if(["failure","timed_out","action_required","cancelled","startup_failure","stale"].includes(check.conclusion??""))checks.failed++;else unknown=true;}const partial=!complete||collected.length<totalCount;if(checks.failed)checkState=partial?"Failing (partial)":"Failing";else if(unknown||partial)checkState="Incomplete";else if(checks.pending)checkState="Pending";else checkState=checks.passed===totalCount?"Passing":"Incomplete";}}
 	catch(error){if(!(error instanceof Error)||!["identity_mismatch","upstream_rejected"].includes(error.message))throw error;}
 	return {...snapshot,reviewState,checkState,checksPassed:checks?.passed,checksFailed:checks?.failed,checksPending:checks?.pending};
@@ -189,10 +190,6 @@ async function ensureSources(db: Database) {
 
 async function snapshotStatements(db: Database, source: PollSource | BackfillSource, snapshot: Snapshot, activatedAt: number, eventId: string, onlyIfMissing = false) {
 	const type = source.entity_type, entityId = `${source.repository_id}:${type === "issue" || type === "pull_request" ? snapshot.issueNumber : snapshot.remoteId}`;
- if (onlyIfMissing) {
-  const known = await db.prepare(`SELECT 1 AS found FROM discord_github_entities WHERE entity_type=? AND entity_id=? UNION ALL SELECT 1 FROM discord_entity_links WHERE entity_type=? AND entity_id=? LIMIT 1`).bind(type,entityId,type,entityId).first();
-  if (known) return [];
- }
 	const state = type === "issue" ? snapshot.state === "open" ? "open" : "closed" : type === "pull_request" ? snapshot.state : "published";
 	const hash = await contentHash(snapshot);
 	const publicJson = JSON.stringify(snapshot);
@@ -200,7 +197,8 @@ async function snapshotStatements(db: Database, source: PollSource | BackfillSou
 	return [
 		db.prepare(`INSERT INTO discord_github_entities(entity_type,entity_id,repository_id,repository_name,remote_id,issue_number,public_json,content_hash,state,created_at,updated_at,published_at,prerelease,active,revision,last_event_id,last_operation,last_notification_required,observed_at)
 			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,1,1,?,CASE WHEN ?='issue' AND unixepoch(?)>=? AND ?='open' THEN 'opened' WHEN ?='release' AND unixepoch(?)>=? THEN 'published' WHEN unixepoch(?)>=? THEN 'updated' ELSE 'baseline' END,0,unixepoch())
-			ON CONFLICT(entity_type,entity_id) ${onlyIfMissing ? "DO NOTHING" : `DO UPDATE SET repository_id=excluded.repository_id,repository_name=excluded.repository_name,remote_id=excluded.remote_id,issue_number=excluded.issue_number,public_json=excluded.public_json,content_hash=excluded.content_hash,state=excluded.state,created_at=excluded.created_at,updated_at=excluded.updated_at,published_at=excluded.published_at,prerelease=excluded.prerelease,active=1,revision=discord_github_entities.revision+1,last_event_id=excluded.last_event_id,
+		ON CONFLICT(entity_type,entity_id) ${onlyIfMissing ? `DO UPDATE SET repository_id=excluded.repository_id,repository_name=excluded.repository_name,remote_id=excluded.remote_id,issue_number=excluded.issue_number,public_json=excluded.public_json,content_hash=excluded.content_hash,state=excluded.state,created_at=excluded.created_at,updated_at=excluded.updated_at,published_at=excluded.published_at,prerelease=excluded.prerelease,active=1,revision=discord_github_entities.revision+1,last_event_id=excluded.last_event_id,last_operation=excluded.last_operation,last_notification_required=excluded.last_notification_required,observed_at=unixepoch()
+			WHERE discord_github_entities.last_operation='baseline' AND NOT EXISTS(SELECT 1 FROM discord_entity_links l WHERE l.entity_type=excluded.entity_type AND l.entity_id=excluded.entity_id) AND NOT EXISTS(SELECT 1 FROM discord_event_outbox o WHERE o.entity_type=excluded.entity_type AND o.entity_id=excluded.entity_id)` : `DO UPDATE SET repository_id=excluded.repository_id,repository_name=excluded.repository_name,remote_id=excluded.remote_id,issue_number=excluded.issue_number,public_json=excluded.public_json,content_hash=excluded.content_hash,state=excluded.state,created_at=excluded.created_at,updated_at=excluded.updated_at,published_at=excluded.published_at,prerelease=excluded.prerelease,active=1,revision=discord_github_entities.revision+1,last_event_id=excluded.last_event_id,
 			last_operation=CASE WHEN excluded.entity_type IN ('issue','pull_request') AND discord_github_entities.state<>excluded.state THEN CASE WHEN excluded.state IN ('closed','merged') THEN 'closed' ELSE 'reopened' END WHEN excluded.entity_type='release' THEN 'edited' ELSE 'updated' END,
 			last_notification_required=CASE WHEN excluded.entity_type='issue' AND discord_github_entities.state<>excluded.state THEN 1 ELSE 0 END,observed_at=unixepoch()
 			WHERE discord_github_entities.content_hash<>excluded.content_hash OR discord_github_entities.active<>1`}`)
@@ -306,10 +304,11 @@ function nextBackfillPage(response: Response, source: BackfillSource, page: numb
 	const next = new URL(match[1]);
 	const collection = source.entity_type === "issue" ? "issues" : "pulls";
 	const perPage = source.entity_type === "issue" ? BACKFILL_PER_PAGE : PR_PER_PAGE;
-	const expectedSort = source.entity_type === "issue" ? "created" : "updated";
+	const expectedSort = "created";
 	const nextPage = Number(next.searchParams.get("page"));
-	if (next.origin !== API || next.pathname !== `/repos/${source.repository_name}/${collection}`
-		|| next.searchParams.get("state") !== "open" || next.searchParams.get("sort") !== expectedSort
+	const expectedPaths = new Set([`/repos/${source.repository_name}/${collection}`, `/repositories/${source.repository_id}/${collection}`]);
+	if (next.origin !== API || !expectedPaths.has(next.pathname)
+		|| next.searchParams.get("state") !== "all" || next.searchParams.get("sort") !== expectedSort
 		|| next.searchParams.get("direction") !== "asc" || next.searchParams.get("per_page") !== String(perPage)
 		|| !Number.isSafeInteger(nextPage) || nextPage !== page + 1) throw new Error("invalid_response");
 	return nextPage;
@@ -320,7 +319,9 @@ async function readBackfillPage(db: Database, source: BackfillSource, env: GitHu
 	if (!repo || repo.name !== source.repository_name) throw new Error("identity_mismatch");
 	const issue = source.entity_type === "issue";
 	const perPage = issue ? BACKFILL_PER_PAGE : PR_PER_PAGE;
-	const query = new URLSearchParams({ per_page: String(perPage), page: String(source.page), state: "open", sort: issue ? "created" : "updated", direction: "asc" });
+	// Scan the immutable creation order across all states. Filtering the endpoint to open
+	// records makes offset pages shift when an issue closes during reconciliation.
+	const query = new URLSearchParams({ per_page: String(perPage), page: String(source.page), state: "all", sort: "created", direction: "asc" });
 	const route = `/repos/${repo.name}/${issue ? "issues" : "pulls"}?${query}`;
 	const { value, response } = await githubGet<Array<PublicIssue | PublicPullRequest>>(route,env,usage,budget);
 	if (!Array.isArray(value) || value.length > perPage) throw new Error("invalid_response");
@@ -336,7 +337,7 @@ async function readBackfillPage(db: Database, source: BackfillSource, env: GitHu
 	return { fetched: snapshots.length, complete: nextPage === null };
 }
 
-async function recordFailure(db: Database, source: PollSource, error: unknown) {
+async function recordFailure(db: Database, source: Pick<PollSource,"source_key">, error: unknown) {
 	const code = error instanceof Error ? error.message : "upstream_uncertain";
 	const retryAfter = Number((error as { retryAfter?: number })?.retryAfter);
 	const delay = code === "rate_limited" && Number.isFinite(retryAfter) ? Math.max(1, Math.min(86_400, retryAfter)) : RETRY_SECONDS;
@@ -344,6 +345,13 @@ async function recordFailure(db: Database, source: PollSource, error: unknown) {
 	await db.prepare("UPDATE discord_github_poll_sources SET next_attempt_at=unixepoch()+?,last_error_code=?,updated_at=unixepoch() WHERE source_key=?")
 		.bind(delay, safeCode, source.source_key).run();
 	return safeCode;
+}
+function failureStatement(db: Database, source: Pick<PollSource,"source_key">, error: unknown) {
+	const code = error instanceof Error ? error.message : "upstream_uncertain";
+	const retryAfter = Number((error as { retryAfter?: number })?.retryAfter);
+	const delay = code === "rate_limited" && Number.isFinite(retryAfter) ? Math.max(1, Math.min(86_400, retryAfter)) : RETRY_SECONDS;
+	const safeCode = ["rate_limited", "upstream_rejected", "upstream_uncertain", "invalid_response", "identity_mismatch", "storage"].includes(code) ? code : "upstream_uncertain";
+	return db.prepare("UPDATE discord_github_poll_sources SET next_attempt_at=unixepoch()+?,last_error_code=?,updated_at=unixepoch() WHERE source_key=?").bind(delay,safeCode,source.source_key);
 }
 
 /** Polls one bounded page per source. Discord delivery runs first; this job only spends the
@@ -363,7 +371,7 @@ export async function discoverPublicGitHubEvents(db: Database, env: GitHubEventE
 	catch (error) {
 		try {
 			const sources = await db.prepare("SELECT * FROM discord_github_poll_sources WHERE next_attempt_at<=unixepoch() ORDER BY CASE entity_type WHEN 'issue' THEN 0 WHEN 'pull_request' THEN 1 WHEN 'release' THEN 2 ELSE 3 END,repository_id LIMIT 5").all<PollSource>(); usage.d1Queries++;
-			for (const source of sources.results) await recordFailure(db, source, error);
+			if(sources.results.length){await db.batch(sources.results.map((source)=>failureStatement(db,source,error)));usage.d1Queries++;}
 		} catch { /* Leave existing checkpoints intact; a later Cron run retries. */ }
 		return { processed: true, reason: validated ? "identity_mismatch" : error instanceof Error ? error.message : "upstream_uncertain" };
 	}
@@ -383,9 +391,10 @@ export async function discoverPublicGitHubEvents(db: Database, env: GitHubEventE
 	// Run one bounded open-record page after the incremental sources. The independent
 	// cursor never resets production watermarks, and incremental closes/merges run first.
 	if (env.DISCORD_INITIAL_BACKFILL_ENABLED === "true" && usage.restCalls < options.restCallBudget
-		&& usage.d1Queries + 2 <= options.d1QueryBudget && performance.now() < options.wallDeadline) {
+		&& usage.d1Queries + 3 <= options.d1QueryBudget && performance.now() < options.wallDeadline) {
+		let scan: BackfillSource | undefined;
 		try {
-			const scan = (await db.prepare("SELECT s.source_key,p.repository_id,p.repository_name,p.entity_type,s.page FROM discord_github_reconciliation_scans s JOIN discord_github_poll_sources p USING(source_key) WHERE s.status='pending' ORDER BY s.updated_at,s.source_key LIMIT 1").all<BackfillSource>()).results[0];
+			scan = (await db.prepare("SELECT s.source_key,p.repository_id,p.repository_name,p.entity_type,s.page FROM discord_github_reconciliation_scans s JOIN discord_github_poll_sources p USING(source_key) WHERE s.status='pending' ORDER BY s.updated_at,s.source_key LIMIT 1").all<BackfillSource>()).results[0];
 			usage.d1Queries++;
 			if (scan) {
 				const result = await readBackfillPage(db,scan,env,usage,options.restCallBudget);
@@ -393,8 +402,7 @@ export async function discoverPublicGitHubEvents(db: Database, env: GitHubEventE
 				results.push({source:scan.source_key + ":backfill",...result});
 			}
 		} catch (error) {
-			const source = await db.prepare("SELECT p.source_key,p.repository_id,p.repository_name,p.entity_type,p.activated_at,p.watermark,p.scan_since,p.page,p.initialized,p.next_attempt_at FROM discord_github_poll_sources p JOIN discord_github_reconciliation_scans s USING(source_key) WHERE s.status='pending' ORDER BY s.updated_at,s.source_key LIMIT 1").first<PollSource>();
-			if (source) { const reason=await recordFailure(db,source,error); usage.d1Queries++; results.push({source:source.source_key + ":backfill",fetched:0,complete:false,reason}); }
+			if (scan) { const reason=await recordFailure(db,scan,error); usage.d1Queries++; results.push({source:scan.source_key + ":backfill",fetched:0,complete:false,reason}); }
 		}
 	}
 	return { processed: true, reason: "polled", results };

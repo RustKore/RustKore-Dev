@@ -282,11 +282,11 @@ export function taskCreatedOutboxStatement(db: Database, taskId: string) {
 
 /** Enqueue a bounded, opt-in snapshot scan for current public tasks into the existing outbox. */
 export async function enqueueInitialTaskBackfill(db: Database, enabled: boolean, batchSize = 20) {
-	if (!enabled) return { queued: 0, complete: false };
+	if (!enabled) return { queued: 0, complete: false, d1Queries: 0 };
 	const limit = Math.max(1, Math.min(50, Math.floor(batchSize)));
 	await db.prepare("INSERT INTO discord_initial_backfill(key,cursor_task_id,completed,updated_at) VALUES('tasks',NULL,0,unixepoch()) ON CONFLICT(key) DO NOTHING").run();
 	const cursor = await db.prepare("SELECT cursor_task_id AS cursorTaskId,completed FROM discord_initial_backfill WHERE key='tasks'").first<any>();
-	if (!cursor || cursor.completed === 1) return { queued: 0, complete: true };
+	if (!cursor || cursor.completed === 1) return { queued: 0, complete: true, d1Queries: 2 };
 	const tasks = await db.prepare(`SELECT t.id,
 		(SELECT a.id FROM activity a WHERE a.task_id=t.id AND a.action IN ('task.created','task.updated','task.dependency_available','task.claimed','task.released','reservation.released','reservation.admin_released','reservation.expired','task.submitted','submission.accepted','submission.rejected','task.integrated') ORDER BY a.created_at DESC,a.id DESC LIMIT 1) AS sourceActivityId
 		FROM tasks t WHERE ${taskDashboardStateSql("t")}<>'integrated' AND (? IS NULL OR t.id>?)
@@ -298,7 +298,7 @@ export async function enqueueInitialTaskBackfill(db: Database, enabled: boolean,
 	const statements = tasks.results.flatMap((task) => task.sourceActivityId ? [taskEventOutboxStatement(db,task.id,task.sourceActivityId)] : []);
 	statements.push(db.prepare("UPDATE discord_initial_backfill SET cursor_task_id=?,completed=?,updated_at=unixepoch() WHERE key='tasks'").bind(last,complete?1:0));
 	await db.batch(statements);
-	return { queued: tasks.results.filter((task) => task.sourceActivityId).length, complete };
+	return { queued: tasks.results.filter((task) => task.sourceActivityId).length, complete, d1Queries: 4 };
 }
 
 // Expired reservations are recorded in the platform history on every run, whether or not Discord
@@ -640,9 +640,9 @@ async function claim(db: Database, env: EventEnv): Promise<ClaimedEvent | null> 
 		.bind(leaseToken, LEASE_SECONDS, MAX_ATTEMPTS, MAX_ATTEMPTS, env.ARCHITECTURE_DELIBERATION_ENABLED === "true" ? 1 : 0, validSnowflake(env.DISCORD_TASKS_FORUM_CHANNEL_ID)?1:0, validSnowflake(env.DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID)?1:0, validSnowflake(env.DISCORD_ISSUES_FORUM_CHANNEL_ID)?1:0, validSnowflake(env.DISCORD_PULL_REQUESTS_FORUM_CHANNEL_ID)?1:0, validSnowflake(env.DISCORD_RELEASES_CHANNEL_ID)?1:0, MAX_ATTEMPTS, MAX_ATTEMPTS).first<ClaimedEvent>();
 }
 
-async function finishFailure(db: Database, row: ClaimedEvent, state: "pending" | "uncertain" | "blocked", code: string, options: { retryAfterMs?: number; reconcileRequired?: boolean; publicationBlockReason?: string } = {}) {
+async function finishFailure(db: Database, row: ClaimedEvent, state: "pending" | "uncertain" | "blocked" | "disabled", code: string, options: { retryAfterMs?: number; reconcileRequired?: boolean; publicationBlockReason?: string } = {}) {
 	const next = retryTime(row.attempts, options.retryAfterMs);
-	const finalState = row.attempts >= MAX_ATTEMPTS && state !== "blocked" ? "blocked" : state;
+	const finalState = row.attempts >= MAX_ATTEMPTS && state !== "blocked" && state !== "disabled" ? "blocked" : state;
 	await db.prepare(`UPDATE discord_event_outbox SET status=?,next_attempt_at=?,lease_token=NULL,lease_until=NULL,reconcile_required=?,last_error_code=?,publication_block_reason=?,updated_at=unixepoch()
 		WHERE id=? AND status='processing' AND lease_token=?`).bind(finalState, next, options.reconcileRequired ? 1 : 0, cleanCode(code), options.publicationBlockReason ?? null, row.id, row.leaseToken).run();
 }
@@ -1048,7 +1048,7 @@ async function processGitHubEvent(db: Database,env: EventEnv,row: ClaimedEvent,c
 				link={guildId:GUILD_ID,channelId,threadId:recovered.thread.id,starterMessageId:recovered.message.id,sourceActivityId:row.sourceActivityId};
 			}
 			if(!link){
-				if(snapshot.state!=="open"){await finishFailure(db,row,"blocked","destination_mismatch");return {processed:true,reason:"closed_github_entity_without_existing_topic"};}
+				if(snapshot.state!=="open"){await finishFailure(db,row,"disabled","destination_mismatch");return {processed:true,reason:"closed_github_entity_without_existing_topic"};}
 				const prior=await db.prepare("SELECT 1 AS found FROM discord_event_outbox WHERE entity_type=? AND entity_id=? AND destination_key=? AND aggregate_revision<? AND (status='published' OR snapshot_completed=1 OR reconcile_required=1) LIMIT 1").bind(linkType,row.entityId,dest,row.aggregateRevision).first();
 				if(prior){await finishFailure(db,row,"blocked","destination_mismatch");return {processed:true,reason:"issue_topic_missing_no_recreation"};}
 				const attemptedTopicName=topicNameFor(row,snapshot.title),embed=issueEmbed(snapshot,row),components=entityButton(row,snapshot.url,"View issue");
@@ -1064,9 +1064,7 @@ async function processGitHubEvent(db: Database,env: EventEnv,row: ClaimedEvent,c
 			if(!link||link.guildId!==GUILD_ID||link.channelId!==channelId||!validSnowflake(link.threadId)||!validSnowflake(link.starterMessageId))throw new Error("destination_mismatch");
 			let thread=linked?.thread??await client.get<ForumThread>(`/channels/${link.threadId}`);
 			if(thread.id!==link.threadId||thread.parent_id!==channelId||thread.guild_id!==GUILD_ID||thread.type!==11||thread.owner_id!==botId||thread.thread_metadata?.locked){await finishFailure(db,row,"blocked","destination_mismatch");return {processed:true,reason:"issue_topic_unavailable_or_moderated"};}
-			const archive=await db.prepare("SELECT archive_state AS archiveState FROM discord_entity_links WHERE entity_type=? AND entity_id=? AND destination_key=?").bind(linkType,row.entityId,dest).first<any>();
-			if(thread.thread_metadata?.archived&&snapshot.state==="open"&&archive?.archiveState==="closed_by_bot"){await assertLease(db,row);thread=await client.patch<ForumThread>(`/channels/${link.threadId}`,{archived:false});if(thread.thread_metadata?.locked||thread.thread_metadata?.archived)throw new Error("destination_mismatch");}
-			if(thread.thread_metadata?.archived&&snapshot.state==="open"&&archive?.archiveState!=="closed_by_bot"){await finishFailure(db,row,"blocked","destination_mismatch");return {processed:true,reason:"issue_topic_archived_by_moderator"};}
+			if(thread.thread_metadata?.archived){await assertLease(db,row);thread=await client.patch<ForumThread>(`/channels/${link.threadId}`,{archived:false});if(thread.thread_metadata?.locked||thread.thread_metadata?.archived)throw new Error("destination_mismatch");await db.prepare("UPDATE discord_entity_links SET archive_state=NULL,updated_at=unixepoch() WHERE entity_type=? AND entity_id=? AND destination_key=?").bind(linkType,row.entityId,dest).run();}
 			const name=topicNameFor(row,snapshot.title);if(thread.name!==name){await assertLease(db,row);thread=await client.patch<ForumThread>(`/channels/${link.threadId}`,{name});}
 			if(Object.keys(statusTags).length){const stateTag=statusTags[publicGitHubStatusTag(snapshot,linkType as "issue"|"pull_request")];if(!stateTag)throw new Error("configuration");const configured=new Set(Object.values(statusTags)),manual=(thread.applied_tags??[]).filter((id)=>!configured.has(id)),desired=[...new Set([...manual,stateTag])];if(desired.join(",")!==[...new Set(thread.applied_tags??[])].join(",")){await assertLease(db,row);thread=await client.patch<ForumThread>(`/channels/${link.threadId}`,{applied_tags:desired});if(!thread.applied_tags?.includes(stateTag))throw new Error("invalid_response");}}
 			let starter=linked?.message??await client.get<ForumMessage>(`/channels/${link.threadId}/messages/${link.starterMessageId}`);
@@ -1081,7 +1079,6 @@ async function processGitHubEvent(db: Database,env: EventEnv,row: ClaimedEvent,c
 				if(send){if(!row.notificationReconcileRequired)await markNotificationCheckpoint(db,row);const presentation=issueNotificationEmbed(row,operationRow.operation,snapshot);const before=context.requestCount();let sent:ForumMessage;try{sent=await client.post<ForumMessage>(`/channels/${link.threadId}/messages`,{content:presentation.content,embeds:[presentation.embed],components:entityButton(row,snapshot.url,"View issue"),allowed_mentions:{parse:[]}});}catch(error){if(error instanceof DiscordApiError&&error.status===429){await finishNotificationNotSent(db,row,"rate_limited",error.retryAfterMs);return {processed:true,reason:"rate_limited"};}if(context.requestCount()===before){await finishNotificationNotSent(db,row,error instanceof Error&&safeCodes.has(error.message)?error.message:"upstream_uncertain");return {processed:true,reason:"upstream_uncertain"};}throw error;}if(sent.channel_id!==link.threadId||sent.author?.id!==botId||!hasCorrelation(sent,row,"event",operationRow.operation))throw new Error("invalid_response");await markNotificationComplete(db,row);}
 			}
 			if(snapshot.state!=="open"&&!thread.thread_metadata?.archived){await assertLease(db,row);thread=await client.patch<ForumThread>(`/channels/${link.threadId}`,{archived:true});if(thread.thread_metadata?.archived!==true)throw new Error("invalid_response");await db.prepare("UPDATE discord_entity_links SET archive_state='closed_by_bot',updated_at=unixepoch() WHERE entity_type=? AND entity_id=? AND destination_key=?").bind(linkType,row.entityId,dest).run();}
-			if(snapshot.state==="open"&&archive?.archiveState==="closed_by_bot")await db.prepare("UPDATE discord_entity_links SET archive_state=NULL,updated_at=unixepoch() WHERE entity_type=? AND entity_id=? AND destination_key=?").bind(linkType,row.entityId,dest).run();
 			await finishPublished(db,row);return {processed:true,reason:"published"};
 		}
 		const releaseLink=await db.prepare("SELECT guild_id AS guildId,channel_id AS channelId,message_id AS messageId FROM discord_entity_links WHERE entity_type='release' AND entity_id=? AND destination_key='releases'").bind(row.entityId).first<any>();
@@ -1208,21 +1205,14 @@ export async function processOneDiscordEvent(db: Database, env: EventEnv, usage?
 			await finishFailure(db, row, "blocked", "destination_mismatch");
 			return { processed: true, reason: "topic_unavailable_or_moderated" };
 		}
-		const taskArchive=await db.prepare("SELECT archive_state AS archiveState FROM discord_entity_links WHERE entity_type='task' AND entity_id=? AND destination_key='tasks'").bind(row.entityId).first<any>();
-		if (thread.thread_metadata?.archived && snapshot.state === "integrated" && taskArchive?.archiveState === "integrated_by_bot") {
-			// Already archived by the bot for this terminal task state; update metadata without opening the discussion.
-		} else if (thread.thread_metadata?.archived && snapshot.state === "integrated" && taskArchive?.archiveState !== "integrated_by_bot") {
-			await finishFailure(db,row,"blocked","destination_mismatch"); return {processed:true,reason:"task_topic_archived_by_moderator"};
-		} else if (thread.thread_metadata?.archived && taskArchive?.archiveState === "integrated_by_bot" && snapshot.state !== "integrated") {
+		if (thread.thread_metadata?.archived) {
+			// Unlocked archived threads are Discord's normal inactivity archive. Locked threads
+			// were rejected above as moderator-managed; reopen only for the bounded update.
 			if (!await taskEventIsStillPublic(db, row)) throw new Error("destination_mismatch");
 			await assertLease(db, row);
 			thread=await client.patch<ForumThread>(`/channels/${link.threadId}`, { archived: false });
 			if(thread.thread_metadata?.archived||thread.thread_metadata?.locked)throw new Error("destination_mismatch");
 			await db.prepare("UPDATE discord_entity_links SET archive_state=NULL,updated_at=unixepoch() WHERE entity_type='task' AND entity_id=? AND destination_key='tasks'").bind(row.entityId).run();
-		} else if (thread.thread_metadata?.archived && snapshot.state !== "integrated") {
-			await finishFailure(db,row,"blocked","destination_mismatch"); return {processed:true,reason:"task_topic_archived_by_moderator"};
-		} else if (thread.thread_metadata?.archived) {
-			await finishFailure(db,row,"blocked","destination_mismatch"); return {processed:true,reason:"task_topic_archived_by_moderator"};
 		}
 		const configuredTagIds = new Set(Object.values(statusTags));
 		const manualTags = (thread.applied_tags ?? []).filter((tagId) => !configuredTagIds.has(tagId));

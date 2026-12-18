@@ -27,6 +27,8 @@ function render() {
   $("home-next-objective").textContent = next ? publicText(next, "objective") : i18n.t("home.noNextMilestone");
   const blockers = Number(current?.blockedFeatureCount || 0);
   $("home-blocker-count").textContent = i18n.t(blockers === 1 ? "home.blockedFeatureOne" : "home.blockedFeatureCount", { count: i18n.number(blockers) });
+  $("home-release-summary").removeAttribute("aria-busy");
+  document.querySelectorAll("#home-release-summary [data-loading-slot]").forEach(node => { node.removeAttribute("data-loading-slot"); node.removeAttribute("aria-hidden"); });
 }
 
 async function load() {
@@ -38,9 +40,10 @@ async function load() {
     roadmap = await response.json();
     render();
   } catch {
+    document.getElementById("home-release-summary")?.removeAttribute("aria-busy");
     for (const id of ["home-current-milestone", "home-current-objective", "home-next-milestone", "home-next-objective", "home-blocker-count"]) {
       const element = document.getElementById(id);
-      if (element) element.textContent = i18n.t("home.statusUnavailable");
+      if (element) { element.textContent = i18n.t("home.statusUnavailable"); element.removeAttribute("data-loading-slot"); element.removeAttribute("aria-hidden"); }
     }
   }
 }

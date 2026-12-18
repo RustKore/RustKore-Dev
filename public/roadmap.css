@@ -9,7 +9,19 @@
 .roadmap-counts div{display:grid;gap:1px;min-width:86px}
 .roadmap-counts dd{order:-1;margin:0;color:var(--text);font-size:26px;font-weight:600;line-height:1.15;font-variant-numeric:tabular-nums}
 .roadmap-counts dt{color:var(--muted);font-size:12px;line-height:1.4}
-.roadmap-hero-art{display:grid;min-width:0;place-items:center}
+.roadmap-counts [data-loading-slot="count"]{display:block;width:2.1em;height:1.15em;border-radius:5px;background:linear-gradient(90deg,var(--elevated),var(--line),var(--elevated));background-size:200% 100%}
+.milestone-skeleton{display:flex;min-width:0;min-height:192px;flex-direction:column;align-items:center;padding:12px 8px 8px}
+.roadmap-page #milestone-list{min-height:192px}
+.milestone-skeleton span{width:36px;height:36px;flex:none;border:1px solid var(--line);border-radius:50%;background:var(--elevated)}
+.milestone-skeleton i,.coverage-skeleton i,.implementation-legend[aria-hidden="true"] i,.flow-skeleton i,.acceptance-skeleton{display:block;border-radius:5px;background:var(--elevated)}
+.milestone-skeleton i{width:min(100%,100px);height:9px;margin-top:12px}.milestone-skeleton i+i{width:min(80%,74px);height:7px;margin-top:7px}
+.donut-skeleton{width:156px;height:156px;border:16px solid var(--elevated);border-radius:50%}
+.implementation-legend[aria-hidden="true"]{display:grid;gap:14px}.implementation-legend[aria-hidden="true"] i{height:12px}
+.flow-skeleton{display:grid;width:min(100%,360px);height:210px;grid-template-columns:repeat(3,1fr);align-items:center;gap:12px}.flow-skeleton i{height:70px;border:1px solid var(--line)}
+.coverage-skeleton th,.coverage-skeleton td{padding:12px}.coverage-skeleton i{width:100%;height:22px}
+.coverage-mobile[aria-hidden="true"] i{display:block;height:92px;border:1px solid var(--line);border-radius:var(--radius);background:var(--surface)}
+.acceptance-skeleton{height:18px;margin:12px 0}.acceptance-skeleton:nth-child(2){width:82%}.acceptance-skeleton:nth-child(3){width:91%}.acceptance-skeleton:nth-child(4){width:73%}
+.roadmap-hero-art{display:grid;width:100%;min-width:0;aspect-ratio:3/2;place-items:center}
 .roadmap-hero-art svg{display:block;width:85%;max-width:420px;height:auto;overflow:visible}
 .milestone-platform-top{fill:var(--elevated);stroke:var(--accent-soft);stroke-opacity:.64;stroke-width:1}
 .milestone-platform-side-x{fill:var(--surface);stroke:var(--accent-soft);stroke-opacity:.56;stroke-width:1}
@@ -145,7 +157,9 @@
 .roadmap-history-list{margin:0;padding:0;list-style:none}
 .roadmap-history-list li{display:flex;justify-content:space-between;gap:12px;padding:12px 0;border-bottom:1px solid var(--line);color:var(--text);font-size:13px}
 .roadmap-history-list small{color:var(--muted)}
-.roadmap-scenario-switch{display:flex;align-items:center;flex-wrap:wrap;gap:8px 10px;margin:-8px 0 -8px;padding:8px 12px;border:1px solid var(--line);border-radius:var(--radius);background:var(--surface);color:var(--muted);font-size:12px}
+.roadmap-scenario-switch{display:none;align-items:center;flex-wrap:wrap;gap:8px 10px;margin:-8px 0 -8px;padding:8px 12px;border:1px solid var(--line);border-radius:var(--radius);background:var(--surface);color:var(--muted);font-size:12px}
+html[data-local-preview="true"] .roadmap-scenario-switch{display:flex}
+.roadmap-scenario-slot{min-height:0}
 .roadmap-scenario-switch button{min-height:32px;padding:4px 9px;border:1px solid var(--line-strong);border-radius:var(--radius);background:transparent;color:var(--text);font:inherit;cursor:pointer}
 .roadmap-scenario-switch button[aria-pressed="true"]{border-color:var(--accent);color:var(--accent-soft)}
 .roadmap-scenario-switch [role="status"]{color:var(--blocked)}
@@ -196,6 +210,14 @@
  .milestone-state{grid-column:1/-1;grid-row:3;margin:0}
  .milestone-legend{grid-column:1/-1;grid-row:4;min-height:16px;height:16px;margin:2px 0 0;line-height:16px}
 }
+
+.roadmap-load-error{display:flex;max-width:680px;align-items:center;justify-content:space-between;gap:12px;margin:16px 0 0;padding:12px 14px;border:1px solid var(--line-strong);border-left:3px solid var(--accent);border-radius:8px;background:var(--elevated);color:var(--text);font-size:14px;line-height:1.5}
+.roadmap-load-error[hidden],.roadmap-load-error [hidden]{display:none!important}
+body.roadmap-page[data-load-state="error"] .roadmap-hero{min-height:0;grid-template-columns:minmax(0,1fr)}
+body.roadmap-page[data-load-state="error"] .roadmap-hero-art{display:none}
+body.roadmap-page[data-load-state="error"] #milestone-list{min-height:0}
+body.roadmap-page[data-load-state="error"] .roadmap-panel{min-height:0}
+body.roadmap-page[data-load-state="error"] .status-content,body.roadmap-page[data-load-state="error"] .first-release-flow{display:none}
 @media(max-width:1023px){
  .roadmap-panels{grid-template-columns:1fr}
  .roadmap-panel{min-height:390px}
@@ -206,7 +228,8 @@
 }
 @media(max-width:767px){
  .roadmap-shell{gap:24px;padding-top:20px;padding-bottom:40px}
- .roadmap-hero{grid-template-columns:minmax(0,1fr);gap:18px;min-height:0;padding:20px}
+ .roadmap-hero{grid-template-columns:minmax(0,1fr);gap:18px;min-height:320px;align-items:start;padding:20px}
+ .milestone-skeleton{min-height:57px}
  .roadmap-hero h1{max-width:440px;font-size:clamp(32px,9vw,40px)}
  .roadmap-hero-art svg{width:min(100%,320px)}
  .roadmap-counts{gap:20px;margin-top:20px}
@@ -279,6 +302,27 @@
 .roadmap-panel-heading{flex:none;min-height:92px;margin-bottom:0;padding-bottom:4px;}
 .roadmap-panel-heading>div{min-width:0;}
 .roadmap-panel-heading .section-kicker{display:block;max-width:100%;margin-bottom:8px;line-height:1.45;overflow-wrap:anywhere;}
+
+/* Match the prototype composition in this page sheet so later shared styles do not reflow it. */
+.roadmap-shell{gap:0;padding-top:28px}
+.roadmap-hero{min-height:0;grid-template-columns:minmax(0,1fr);gap:0;padding:12px 0 0;border:0;border-radius:0;background:transparent;align-items:flex-start}
+.roadmap-hero-art,.roadmap-eyebrow{display:none}
+.roadmap-hero h1{max-width:none;margin:0 0 10px;font-size:clamp(34px,4vw,48px);letter-spacing:-.05em}
+.roadmap-hero-description{max-width:900px;font-size:17px;line-height:1.55}
+.roadmap-counts{display:flex;gap:0;margin:15px 0 0}
+.roadmap-counts>div{display:flex;align-items:baseline;gap:7px;padding:0 17px;border-left:1px solid var(--line)}
+.roadmap-counts>div:first-child{padding-left:0;border-left:0}
+.roadmap-counts dt{color:var(--muted);font-size:13px}
+.roadmap-counts dd{color:var(--text);font:600 16px ui-monospace,monospace}
+.roadmap-counts dd{line-height:1.15}
+.roadmap-counts [data-loading-slot="count"]{width:2em;height:1.15em;flex:none}
+@media(max-width:767px){.roadmap-shell{gap:20px;padding-top:24px;padding-bottom:34px}.roadmap-hero{min-height:0;padding:20px}.roadmap-hero h1{font-size:clamp(34px,11vw,46px)}.roadmap-hero-description{font-size:17px}.roadmap-counts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-top:18px}.roadmap-counts>div{display:grid;min-width:0;gap:1px;padding:0;border:0}.roadmap-counts dd{min-width:2em;font-size:24px}.roadmap-counts dt{overflow-wrap:anywhere}}
+body.roadmap-page .roadmap-shell{padding-top:12px}
+body.roadmap-page .roadmap-hero{align-items:flex-start;row-gap:20px;padding-top:32px;padding-bottom:0}
+body.roadmap-page .roadmap-scenario-switch{grid-column:1/-1;margin:0}
+body.roadmap-page .roadmap-scenario-switch[hidden]{display:none}
+@media(max-width:767px){body.roadmap-page .roadmap-shell{padding-top:24px}body.roadmap-page .roadmap-hero{padding-top:20px}body.roadmap-page .roadmap-counts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}body.roadmap-page .roadmap-counts>div{display:grid;min-width:0;padding:0;border:0}body.roadmap-page .roadmap-counts dd{min-width:2em;font-size:24px}body.roadmap-page .roadmap-counts dt{overflow-wrap:anywhere}}
+@media(max-width:420px){body.roadmap-page .roadmap-hero{min-height:24rem}}
 .status-content{position:relative;z-index:0;display:flex;flex:none;min-height:240px;align-items:center;justify-content:flex-start;gap:30px;margin-top:28px;}
 .implementation-donut{flex:0 0 200px;}
 .implementation-legend{flex:1 1 0;}

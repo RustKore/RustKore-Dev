@@ -73,7 +73,7 @@ describe("shared control indicators", () => {
 		]);
 		const [stylesSource, controlsSource] = await Promise.all([stylesResponse.text(), controlsResponse.text()]);
 		expect(stylesSource).toMatch(/\.account-menu > summary\s*\{[^}]*width:\s*176px/);
-		expect(stylesSource).toMatch(/@media \(min-width: 901px\) and \(max-width: 1100px\) \{[^}]*\}[^]*?\.account-menu > summary\s*\{\s*width:\s*150px;/);
+		expect(stylesSource).toMatch(/@media \(min-width: 901px\) and \(max-width: 1199px\) \{[^}]*\}[^]*?\.account-menu > summary\s*\{\s*width:\s*150px;/);
 		expect(stylesSource).toMatch(/@media \(max-width: 900px\) \{[^}]*\}[^]*?\.account-menu > summary\s*\{\s*width:\s*150px;/);
 		expect(stylesSource).toMatch(/@media \(max-width: 420px\) \{[^}]*\}[^]*?\.account-menu > summary\s*\{\s*width:\s*126px;/);
 		expect(controlsSource).toContain("#account-label{min-width:0;overflow:hidden;overflow-wrap:normal;text-overflow:ellipsis;white-space:nowrap}");
@@ -90,7 +90,7 @@ describe("shared control indicators", () => {
 		return (env as any).ASSETS.fetch(new Request("https://rustkore.test/styles.css")).then(async (response: Response) => {
 			const styles = await response.text();
 			expect(response.status).toBe(200);
-			expect(styles).toMatch(/@media\s*\(min-width:\s*901px\)\s*and\s*\(max-width:\s*1100px\)\s*\{[\s\S]*?\.site-header\s*\{[^}]*flex-wrap:\s*wrap[\s\S]*?\.site-header nav\s*\{[^}]*order:\s*3/);
+			expect(styles).toMatch(/@media\s*\(min-width:\s*901px\)\s*and\s*\(max-width:\s*1199px\)\s*\{[\s\S]*?\.site-header\s*\{[^}]*flex-wrap:\s*wrap[\s\S]*?\.site-header nav\s*\{[^}]*order:\s*3/);
 		});
 	});
 

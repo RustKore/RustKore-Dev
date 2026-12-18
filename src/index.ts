@@ -2541,8 +2541,11 @@ export default {
 		const discordEnabled = env.DISCORD_EVENT_DELIVERY_ENABLED === "true";
 		await enqueueExpiredTaskEvents(env.rustkore_db, discordEnabled);
 		if (discordEnabled) {
-			if (env.DISCORD_INITIAL_BACKFILL_ENABLED === "true") await enqueueInitialTaskBackfill(env.rustkore_db,true);
-			const { results, restCalls, d1Queries } = await processDiscordEventBatch(env.rustkore_db, env, { d1QueriesAlreadyUsed: 2, restCallBudget: 40, d1QueryBudget: 50, wallBudgetMs: 40_000 });
+			if (env.DISCORD_INITIAL_BACKFILL_ENABLED === "true") {
+				const taskBackfill = await enqueueInitialTaskBackfill(env.rustkore_db,true);
+				usage.d1Queries += taskBackfill.d1Queries;
+			}
+			const { results, restCalls, d1Queries } = await processDiscordEventBatch(env.rustkore_db, env, { d1QueriesAlreadyUsed: usage.d1Queries, restCallBudget: 40, d1QueryBudget: 50, wallBudgetMs: 40_000 });
 			usage.restCalls = restCalls; usage.d1Queries = d1Queries;
 			for (const result of results) if (result.processed && result.reason !== "published") console.log(JSON.stringify({ event: "discord.outbox", outcome: result.reason }));
 			const github = await discoverPublicGitHubEvents(env.rustkore_db, env, usage, { restCallBudget: 44, d1QueryBudget: 50, wallDeadline: cronStarted + 55_000 });
