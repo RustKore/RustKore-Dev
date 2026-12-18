@@ -1,9 +1,15 @@
-function canonicalJson(value) {
+export function canonicalJson(value) {
   if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
   if (value && typeof value === "object") {
     return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${canonicalJson(value[key])}`).join(",")}}`;
   }
   return JSON.stringify(value);
+}
+
+export async function sha256Json(value) {
+  const bytes = new TextEncoder().encode(canonicalJson(value));
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
 export function architecturePublicationSource(snapshot) {
@@ -18,9 +24,7 @@ export function architecturePublicationSource(snapshot) {
 }
 
 export async function architecturePublicationDigest(snapshot) {
-  const bytes = new TextEncoder().encode(canonicalJson(architecturePublicationSource(snapshot)));
-  const digest = await crypto.subtle.digest("SHA-256", bytes);
-  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+  return sha256Json(architecturePublicationSource(snapshot));
 }
 
 export function architecturePublicationIsApproved(snapshot, approvals) {

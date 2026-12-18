@@ -1,5 +1,6 @@
 import { taskDashboardStateSql } from "./task-state.js";
 import channelConfig from "../integrations/discord/channels.json";
+import { sha256Json } from "../integrations/discord/architecture-publication-approval.js";
 
 type ArchitectureSession = { collaboratorId: string; githubLogin: string; sessionHash: string };
 type ArchitectureHooks = {
@@ -224,6 +225,62 @@ export async function architectureApi(request: Request, env: { rustkore_db: D1Da
 		AND (?=1 OR h.operation IN ('question_recorded','question_updated')) AND ((h.entity_type='decision' AND h.entity_id=d.id AND h.operation IN ('proposed','published','edited','alternative_added','approved','rejected','deferred','superseded')) OR (h.entity_type='model' AND h.operation='applied_decision' AND json_extract(h.snapshot_json,'$.decisionId')=d.id) OR (h.entity_type='decision' AND h.entity_id=d.id AND h.operation IN ('question_recorded','question_updated') AND d.question_state IS NOT NULL))
 		ON CONFLICT(source_history_id) DO NOTHING`).bind(decisionId,historyId,deliberationEnabled ? 1 : 0);
 	const modelRevisionAfterHistory = (historyId: string) => db.prepare(`UPDATE architecture_sequences SET next_value=next_value+1 WHERE name='model_revision' AND EXISTS(SELECT 1 FROM architecture_history WHERE id=?)`).bind(historyId);
+
+	const publicationCopyMatch = path.match(/^\/api\/architecture\/publication-copies\/([^/]+)$/);
+	if (publicationCopyMatch) {
+		const decisionId = decodeURIComponent(publicationCopyMatch[1]);
+		if (!identity) return response({ error: "Forbidden" }, 403);
+		const canMaintainCopy = await hooks.authorize(identity, "maintain").then(() => true, () => false);
+		const canApproveCopy = await hooks.authorize(identity, "review").then(() => true, () => false);
+		const loadSource = async () => {
+			const [decision, alternatives] = await Promise.all([
+				db.prepare("SELECT id,title,problem,decision_class AS decisionClass,conclusion,revision FROM architecture_decisions WHERE id=? AND visibility='public' AND question_state IS NULL").bind(decisionId).first<any>(),
+				db.prepare("SELECT id,title FROM architecture_alternatives WHERE decision_id=? ORDER BY position,id").bind(decisionId).all<any>(),
+			]);
+			if (!decision) return null;
+			const source = { id: decision.id, revision: Number(decision.revision), title: decision.title, problem: decision.problem, decisionClass: decision.decisionClass, conclusion: decision.conclusion ?? null, alternatives: alternatives.results };
+			return { decision, alternatives: alternatives.results, source, sourceSha256: await sha256Json(source) };
+		};
+		if (request.method === "GET") {
+			if (!canMaintainCopy && !canApproveCopy) return response({ error: "Forbidden" }, 403);
+			const current = await loadSource(); if (!current) return response({ error: "Decision not found" }, 404);
+			const [saved, audit] = await Promise.all([
+				db.prepare("SELECT source_revision AS sourceRevision,source_sha256 AS sourceSha256,content_json AS contentJson,content_sha256 AS contentSha256,approval_state AS approvalState,updated_by AS updatedBy,reviewed_by AS reviewedBy,reviewed_at AS reviewedAt FROM discord_architecture_publication_copies WHERE decision_id=?").bind(decisionId).first<any>(),
+				db.prepare("SELECT h.action,h.source_revision AS sourceRevision,h.source_sha256 AS sourceSha256,h.content_sha256 AS contentSha256,h.created_at AS createdAt,COALESCE(c.github_login,c.name,'Collaborator') AS actor FROM discord_architecture_publication_review_history h JOIN collaborators c ON c.id=h.actor_id WHERE h.decision_id=? ORDER BY h.created_at,h.id LIMIT 100").bind(decisionId).all<any>(),
+			]);
+			let copy: unknown = null; try { copy = saved ? JSON.parse(saved.contentJson) : null; } catch { /* invalid content is never exposed as approved */ }
+			return response({ source: current.source, sourceSha256: current.sourceSha256, copy, review: saved ? { sourceRevision: saved.sourceRevision, sourceSha256: saved.sourceSha256, contentSha256: saved.contentSha256, approvalState: saved.approvalState, updatedBy: saved.updatedBy, reviewedBy: saved.reviewedBy, reviewedAt: saved.reviewedAt, stale: Number(saved.sourceRevision) !== current.source.revision || saved.sourceSha256 !== current.sourceSha256 } : null, reviewHistory: audit.results });
+		}
+		if (request.method !== "PUT") return response({ error: "Method not allowed" }, 405);
+		let body: any; try { body = await request.json(); } catch { return response({ error: "Invalid JSON" }, 400); }
+		const action = body?.action;
+		if (action !== "save" && action !== "approve") return response({ error: "action must be save or approve" }, 400);
+		if (action === "save" ? !canMaintainCopy : !canApproveCopy) return response({ error: "Forbidden" }, 403);
+		try {
+			await hooks.requireWrite(request, identity);
+			const current = await loadSource(); if (!current) return response({ error: "Decision not found" }, 404);
+			if (Number(body.sourceRevision) !== current.source.revision) return response({ error: "Official record changed; reload before saving or approving" }, 409);
+			const input = body.copy;
+			if (!isRecord(input)) return response({ error: "copy must be an object" }, 400);
+			const title = validText(input.title, "title", 200), question = validText(input.question, "question", 2000), discussion = validText(input.discussion, "discussion", 2000), conclusion = validText(input.conclusion ?? "", "conclusion", 2000, true);
+			if (!Array.isArray(input.alternatives) || input.alternatives.length !== current.alternatives.length || input.alternatives.length > 20) return response({ error: "Translate every official alternative exactly once" }, 400);
+			const official = new Set(current.alternatives.map((item: any) => item.id)), seen = new Set<string>();
+			const alternatives = input.alternatives.map((item: any) => {
+				if (!isRecord(item) || typeof item.id !== "string" || !official.has(item.id) || seen.has(item.id)) throw new Error("Each English alternative must map to one official alternative");
+				seen.add(item.id); return { id: item.id, title: validText(item.title, "alternative title", 200) };
+			});
+			const copy = { title, question, discussion, conclusion, alternatives }, contentSha256 = await sha256Json(copy), approved = action === "approve", eventId = randomId(), ts = epoch();
+			const result = await db.batch([
+				db.prepare(`INSERT INTO discord_architecture_publication_copies(decision_id,source_revision,source_sha256,content_json,content_sha256,approval_state,updated_by,reviewed_by,reviewed_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)
+					ON CONFLICT(decision_id) DO UPDATE SET source_revision=excluded.source_revision,source_sha256=excluded.source_sha256,content_json=excluded.content_json,content_sha256=excluded.content_sha256,approval_state=excluded.approval_state,updated_by=excluded.updated_by,reviewed_by=excluded.reviewed_by,reviewed_at=excluded.reviewed_at,updated_at=excluded.updated_at`)
+					.bind(decisionId, current.source.revision, current.sourceSha256, JSON.stringify(copy), contentSha256, approved ? "approved" : "draft", identity.collaboratorId, approved ? identity.collaboratorId : null, approved ? ts : null, ts, ts),
+				db.prepare("INSERT INTO discord_architecture_publication_review_history(id,decision_id,action,source_revision,source_sha256,content_sha256,content_json,actor_id,created_at) VALUES(?,?,?,?,?,?,?,?,?)").bind(eventId, decisionId, approved ? "approved" : "draft_saved", current.source.revision, current.sourceSha256, contentSha256, JSON.stringify(copy), identity.collaboratorId, ts),
+				...(approved ? [db.prepare("UPDATE discord_event_outbox SET status='pending',next_attempt_at=unixepoch(),last_error_code=NULL,publication_block_reason=NULL,updated_at=unixepoch() WHERE entity_type='decision' AND entity_id=? AND destination_key='discussions' AND status='blocked' AND publication_block_reason='architecture_copy_not_reviewed'").bind(decisionId)] : []),
+			]);
+			if ((result[0].meta.changes ?? 0) !== 1) return response({ error: "Copy could not be saved" }, 409);
+			return response({ saved: true, approved, contentSha256, resumedEvents: approved ? result[2]?.meta.changes ?? 0 : 0 });
+		} catch (error) { if (/Forbidden|session|authoriz/i.test(error instanceof Error ? error.message : "")) return response({ error: "Forbidden" }, 403); return response({ error: error instanceof Error ? error.message : "Copy could not be saved" }, 400); }
+	}
 
 	// Formal proposals remain stored for history, but their write API is deliberately dormant.
 	// The separate question index below is a small manual record, not a proposal workflow.

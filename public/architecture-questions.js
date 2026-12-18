@@ -69,9 +69,8 @@ function hideSection() {
 
 async function load(sessionContext) {
   const current = ++generation;
-  const authenticated = Boolean(sessionContext?.session?.authenticated);
-  if (!authenticated) { hideSection(); return; }
-  // This endpoint is intentionally requested only after the authenticated session context is known.
+  // Public records are available to visitors. The API filters private records server-side and
+  // returns edit permissions separately, so anonymous readers never receive mutation controls.
   section.hidden = false;
   list.replaceChildren(safe('p', 'field-help', t('common.loading')));
   try {
