@@ -331,6 +331,20 @@ test("Roadmap retry restores searchable and filterable controls after a failed r
 	await expect(page.locator("#roadmap-search-results")).toBeHidden();
 });
 
+test("Roadmap retry opens the feature requested by the original deep link", async ({ page }) => {
+	let requests = 0;
+	await page.route("**/api/roadmap*", async route => {
+		requests += 1;
+		if (requests === 1) return route.abort("failed");
+		return route.continue();
+	});
+	await page.goto("/roadmap#feature/networking.authentication");
+	await expect(page.locator("body")).toHaveAttribute("data-load-state", "error");
+	await page.getByRole("button", { name: "Retry" }).click();
+	await expect(page.locator("body")).toHaveAttribute("data-load-state", "ready");
+	await expect(page.locator('[data-feature-id="networking.authentication"]')).toBeVisible();
+});
+
 test("Roadmap values populated from loading slots are exposed to assistive technology", async ({ page }) => {
 	await page.goto("/roadmap");
 	await expect(page.locator("body")).toHaveAttribute("data-load-state", "ready");

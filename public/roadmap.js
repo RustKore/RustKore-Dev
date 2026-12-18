@@ -614,7 +614,7 @@ $("#roadmap-retry")?.addEventListener("click", async (event) => {
 	message.textContent = t("common.loading");
 	$("#roadmap-load-error").setAttribute("aria-busy", "true");
 	document.body.dataset.loadState = "loading";
-	try { await refresh(); }
+	try { await refresh(); handleFeatureHash(); }
 	catch (error) { showRoadmapLoadError(error); }
 	finally { $("#roadmap-load-error").removeAttribute("aria-busy"); }
 });
