@@ -803,16 +803,33 @@ describe("persistent architecture workspace", () => {
 			db.prepare("UPDATE discord_event_outbox SET status='published',snapshot_completed=1,notification_completed=1,published_at=unixepoch() WHERE id=?").bind(historyId),
 			db.prepare("INSERT INTO discord_entity_links(entity_type,entity_id,decision_id,destination_key,target_kind,guild_id,channel_id,thread_id,starter_message_id,source_history_id,processed_revision,created_at,updated_at) VALUES('decision',?,?,'discussions','forum_thread','synthetic-guild','synthetic-forum','synthetic-thread','synthetic-starter',?,1,unixepoch(),unixepoch())").bind(id,id,historyId),
 		]);
+		const tiedApprovalTime=1_700_000_000,olderApprovalId="ffffffff-ffff-4fff-8fff-ffffffffffff",newerApprovalId="00000000-0000-4000-8000-000000000000";
+		await db.prepare("UPDATE discord_architecture_publication_review_history SET id=?,created_at=? WHERE decision_id=? AND action='approved'").bind(olderApprovalId,tiedApprovalTime,id).run();
+		const correctedCopy={...copy,discussion:"A corrected discussion prompt for the published topic."};
+		expect((await webRequest(path,"PUT",maintainer.session,{action:"save",sourceRevision:loaded.source.revision,copy:correctedCopy})).status).toBe(200);
+		const correctedApproval=await responseJson<any>(await webRequest(path,"PUT",reviewer.session,{action:"approve",sourceRevision:loaded.source.revision,copy:correctedCopy}));expect(correctedApproval).toMatchObject({approved:true,resumedEvents:1});
+		expect(await db.prepare("SELECT aggregate_revision AS revision,status FROM discord_event_outbox WHERE id=?").bind(historyId).first<any>()).toEqual({revision:2,status:"pending"});
+		await db.batch([
+			db.prepare("UPDATE discord_architecture_publication_review_history SET id=?,created_at=? WHERE rowid=(SELECT MAX(rowid) FROM discord_architecture_publication_review_history WHERE decision_id=? AND action='approved')").bind(newerApprovalId,tiedApprovalTime,id),
+			db.prepare("UPDATE discord_event_outbox SET status='published',snapshot_completed=1,notification_completed=1,published_at=unixepoch() WHERE id=?").bind(historyId),
+			db.prepare("UPDATE discord_entity_links SET processed_revision=2 WHERE entity_type='decision' AND entity_id=? AND destination_key='discussions'").bind(id),
+		]);
+		expect((await webRequest(path,"PUT",maintainer.session,{action:"save",sourceRevision:loaded.source.revision,copy})).status).toBe(200);
+		const restoredApproval=await responseJson<any>(await webRequest(path,"PUT",reviewer.session,{action:"approve",sourceRevision:loaded.source.revision,copy}));expect(restoredApproval).toMatchObject({approved:true,resumedEvents:1});
+		expect(await db.prepare("SELECT aggregate_revision AS revision,status FROM discord_event_outbox WHERE id=?").bind(historyId).first<any>()).toEqual({revision:3,status:"pending"});
+		await db.batch([
+			db.prepare("UPDATE discord_event_outbox SET status='published',snapshot_completed=1,notification_completed=1,published_at=unixepoch() WHERE id=?").bind(historyId),
+			db.prepare("UPDATE discord_entity_links SET processed_revision=3 WHERE entity_type='decision' AND entity_id=? AND destination_key='discussions'").bind(id),
+		]);
 		await db.prepare("UPDATE architecture_decisions SET revision=revision+1,updated_at=unixepoch() WHERE id=?").bind(id).run();
 		const stale=await responseJson<any>(await webRequest(path,"GET",maintainer.session));expect(stale.review.stale).toBe(true);
 		expect((await webRequest(path,"PUT",reviewer.session,{action:"approve",sourceRevision:loaded.source.revision,copy})).status).toBe(409);
-		const correctedCopy={...copy,discussion:"A corrected discussion prompt for the published topic."};
 		expect((await webRequest(path,"PUT",maintainer.session,{action:"save",sourceRevision:stale.source.revision,copy:correctedCopy})).status).toBe(200);
 		const reapproved=await responseJson<any>(await webRequest(path,"PUT",reviewer.session,{action:"approve",sourceRevision:stale.source.revision,copy:correctedCopy}));expect(reapproved.approved).toBe(true);
 		expect(reapproved.resumedEvents).toBe(1);
-		expect(await db.prepare("SELECT aggregate_revision AS revision,status,attempts,notification_required AS notificationRequired,snapshot_completed AS snapshotCompleted,notification_completed AS notificationCompleted FROM discord_event_outbox WHERE id=?").bind(historyId).first<any>()).toEqual({revision:2,status:"pending",attempts:0,notificationRequired:0,snapshotCompleted:0,notificationCompleted:1});
-		expect(await db.prepare("SELECT thread_id AS threadId,starter_message_id AS starterId,processed_revision AS revision FROM discord_entity_links WHERE entity_type='decision' AND entity_id=? AND destination_key='discussions'").bind(id).first<any>()).toEqual({threadId:"synthetic-thread",starterId:"synthetic-starter",revision:1});
-		const audit=await db.prepare("SELECT action,actor_id AS actor FROM discord_architecture_publication_review_history WHERE decision_id=? ORDER BY rowid").bind(id).all<any>();expect(audit.results.map((entry:any)=>entry.action)).toEqual(["draft_saved","approved","draft_saved","approved"]);expect(audit.results[1].actor).toBe(reviewer.collaboratorId);expect(audit.results[3].actor).toBe(reviewer.collaboratorId);
+		expect(await db.prepare("SELECT aggregate_revision AS revision,status,attempts,notification_required AS notificationRequired,snapshot_completed AS snapshotCompleted,notification_completed AS notificationCompleted FROM discord_event_outbox WHERE id=?").bind(historyId).first<any>()).toEqual({revision:4,status:"pending",attempts:0,notificationRequired:0,snapshotCompleted:0,notificationCompleted:1});
+		expect(await db.prepare("SELECT thread_id AS threadId,starter_message_id AS starterId,processed_revision AS revision FROM discord_entity_links WHERE entity_type='decision' AND entity_id=? AND destination_key='discussions'").bind(id).first<any>()).toEqual({threadId:"synthetic-thread",starterId:"synthetic-starter",revision:3});
+		const audit=await db.prepare("SELECT action,actor_id AS actor FROM discord_architecture_publication_review_history WHERE decision_id=? ORDER BY rowid").bind(id).all<any>();expect(audit.results.map((entry:any)=>entry.action)).toEqual(["draft_saved","approved","draft_saved","approved","draft_saved","approved","draft_saved","approved"]);expect(audit.results[1].actor).toBe(reviewer.collaboratorId);expect(audit.results[3].actor).toBe(reviewer.collaboratorId);expect(audit.results[5].actor).toBe(reviewer.collaboratorId);expect(audit.results[7].actor).toBe(reviewer.collaboratorId);
 		await db.batch([db.prepare("DELETE FROM discord_entity_links WHERE entity_id=?").bind(id),db.prepare("DELETE FROM discord_event_outbox WHERE entity_id=?").bind(id),db.prepare("DELETE FROM architecture_history WHERE entity_id=?").bind(id),db.prepare("DELETE FROM architecture_decisions WHERE id=?").bind(id)]);
 	});
   it("edits editorial copies for public open and closed questions that carry a question state", async () => {

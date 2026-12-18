@@ -246,7 +246,7 @@ export async function architectureApi(request: Request, env: { rustkore_db: D1Da
 			const current = await loadSource(); if (!current) return response({ error: "Decision not found" }, 404);
 			const [saved, audit] = await Promise.all([
 				db.prepare("SELECT source_revision AS sourceRevision,source_sha256 AS sourceSha256,content_json AS contentJson,content_sha256 AS contentSha256,approval_state AS approvalState,updated_by AS updatedBy,reviewed_by AS reviewedBy,reviewed_at AS reviewedAt FROM discord_architecture_publication_copies WHERE decision_id=?").bind(decisionId).first<any>(),
-				db.prepare("SELECT h.action,h.source_revision AS sourceRevision,h.source_sha256 AS sourceSha256,h.content_sha256 AS contentSha256,h.created_at AS createdAt,COALESCE(c.github_login,c.name,'Collaborator') AS actor FROM discord_architecture_publication_review_history h JOIN collaborators c ON c.id=h.actor_id WHERE h.decision_id=? ORDER BY h.created_at,h.id LIMIT 100").bind(decisionId).all<any>(),
+					db.prepare("SELECT h.action,h.source_revision AS sourceRevision,h.source_sha256 AS sourceSha256,h.content_sha256 AS contentSha256,h.created_at AS createdAt,COALESCE(c.github_login,c.name,'Collaborator') AS actor FROM discord_architecture_publication_review_history h JOIN collaborators c ON c.id=h.actor_id WHERE h.decision_id=? ORDER BY h.rowid LIMIT 100").bind(decisionId).all<any>(),
 			]);
 			let copy: unknown = null; try { copy = saved ? JSON.parse(saved.contentJson) : null; } catch { /* invalid content is never exposed as approved */ }
 			return response({ source: current.source, sourceSha256: current.sourceSha256, copy, review: saved ? { sourceRevision: saved.sourceRevision, sourceSha256: saved.sourceSha256, contentSha256: saved.contentSha256, approvalState: saved.approvalState, updatedBy: saved.updatedBy, reviewedBy: saved.reviewedBy, reviewedAt: saved.reviewedAt, stale: Number(saved.sourceRevision) !== current.source.revision || saved.sourceSha256 !== current.sourceSha256 } : null, reviewHistory: audit.results });
@@ -259,7 +259,7 @@ export async function architectureApi(request: Request, env: { rustkore_db: D1Da
 		try {
 			await hooks.requireWrite(request, identity);
 			const current = await loadSource(); if (!current) return response({ error: "Decision not found" }, 404);
-			const priorApproval = await db.prepare("SELECT source_revision AS sourceRevision,source_sha256 AS sourceSha256,content_sha256 AS contentSha256 FROM discord_architecture_publication_review_history WHERE decision_id=? AND action='approved' ORDER BY created_at DESC,id DESC LIMIT 1").bind(decisionId).first<any>();
+			const priorApproval = await db.prepare("SELECT source_revision AS sourceRevision,source_sha256 AS sourceSha256,content_sha256 AS contentSha256 FROM discord_architecture_publication_review_history WHERE decision_id=? AND action='approved' ORDER BY rowid DESC LIMIT 1").bind(decisionId).first<any>();
 			if (Number(body.sourceRevision) !== current.source.revision) return response({ error: "Official record changed; reload before saving or approving" }, 409);
 			const input = body.copy;
 			if (!isRecord(input)) return response({ error: "copy must be an object" }, 400);
