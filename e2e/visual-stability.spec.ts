@@ -160,6 +160,36 @@ test("account menu exposes an accessible retry after session lookup fails", asyn
 	expect(sessionRequests).toBe(2);
 });
 
+test("Architecture session retry restores the CSRF credential for editing", async ({ page }) => {
+	const sessionToken = process.env.RK_ACCEPTANCE_MAINTAINER_SESSION;
+	const csrfToken = process.env.RK_ACCEPTANCE_MAINTAINER_CSRF;
+	if (!sessionToken || !csrfToken) test.skip(true, "Acceptance maintainer fixture is required");
+	await page.context().addCookies([{ name: "rk_session", value: sessionToken, url: process.env.RK_ACCEPTANCE_BASE_URL! }]);
+	let sessionRequests = 0, postedCsrf = "";
+	await page.route("**/api/me", route => {
+		sessionRequests += 1;
+		if (sessionRequests === 1) return route.abort("failed");
+		return route.fulfill({ json: { authenticated: true, githubLogin: "fixture-maintainer", collaboratorId: "fixture-maintainer", capabilities: ["maintain"], csrfToken } });
+	});
+	await page.route("**/api/architecture/elements", route => {
+		if (route.request().method() !== "POST") return route.continue();
+		postedCsrf = route.request().headers()["x-csrf-token"] || "";
+		return route.fulfill({ json: { id: "recovered-session-element" } });
+	});
+	await page.goto("/architecture");
+	const menu = page.locator(".account-menu");
+	await expect(menu).toHaveAttribute("data-session-state", "unavailable");
+	await expect(page.locator("#new-element")).toBeVisible();
+	await page.locator(".account-menu > summary").click();
+	await page.getByRole("button", { name: "Retry" }).click();
+	await expect(menu).toHaveAttribute("data-session-state", "ready");
+	await page.locator("#new-element").click();
+	await page.locator('#element-form [name="name"]').fill("Recovery fixture component");
+	await page.locator('#element-form [name="description"]').fill("Verifies recovered architecture credentials.");
+	await page.locator('#element-form [type="submit"]').click();
+	await expect.poll(() => postedCsrf).toBe(csrfToken);
+});
+
 test("Roadmap API failures clear skeletons and expose an error at desktop and mobile widths", async ({ browser }) => {
 	for (const width of [320, 1280]) {
 		const page = await browser.newPage({ viewport: { width, height: 900 } });
