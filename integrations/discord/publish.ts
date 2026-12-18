@@ -91,8 +91,8 @@ function publicationCorrelation(message: Message): { key: string; revision: stri
 export function validateContent(publications: Publication[], config: ChannelConfig): string[] {
 	const problems: string[] = [];
 	if (!/^\d{17,20}$/.test(config.guildId)) problems.push("Configured guild ID must be a snowflake string");
-	const channelIds = Object.values(config.channels).map((channel) => channel.id);
-	if (channelIds.some((id) => typeof id !== "string" || !/^\d{17,20}$/.test(id))) problems.push("Every configured channel ID must be a snowflake string; create the approved roles channel and set DISCORD_ROLES_CHANNEL_ID");
+	const channelIds = Object.values(config.channels).map((channel) => channel.id).filter(Boolean);
+	if (channelIds.some((id) => typeof id !== "string" || !/^\d{17,20}$/.test(id))) problems.push("Every configured channel ID must be a snowflake string");
 	if (new Set(channelIds).size !== channelIds.length) problems.push("Configured channel IDs must be unique");
 	if (!/^[A-Z][A-Z0-9_]+$/.test(config.applicationIdEnv)) problems.push("Application ID environment variable name is invalid");
 	if (publications.length !== 6) problems.push(`Expected six publications; found ${publications.length}`);
@@ -102,6 +102,7 @@ export function validateContent(publications: Publication[], config: ChannelConf
 		if (seen.has(publication.key)) problems.push(`${publication.key}: duplicate publication key`);
 		seen.add(publication.key);
 		if (!config.channels[publication.channel]) problems.push(`${publication.key}: destination is not allowlisted`);
+		if (!/^\d{17,20}$/.test(config.channels[publication.channel]?.id ?? "")) problems.push(`${publication.key}: destination channel ID is not configured`);
 		const embed = renderEmbed(publication, config.channels, config.channels[publication.channel]?.id, config.guildId);
 		const description = embed.description ?? "";
 		if ((publication.content?.length ?? 0) > 2000) problems.push(`${publication.key}: message content exceeds 2000 characters`);
@@ -130,7 +131,7 @@ export async function loadChannelConfig(): Promise<ChannelConfig> {
 	const source = channelConfigFile as ChannelConfig;
 	return { ...source, channels: Object.fromEntries(Object.entries(source.channels).map(([name, channel]) => [name, {
 		...channel,
-		id: channel.id ?? (channel.idEnv ? process.env[channel.idEnv] ?? "" : ""),
+		id: (channel.idEnv ? process.env[channel.idEnv] : undefined) ?? channel.id ?? "",
 	}])) };
 }
 
@@ -188,6 +189,7 @@ async function inspectEnvironment(client: DiscordClient, config: ChannelConfig, 
 	const guild = await client.get<Record<string, unknown>>(`/guilds/${config.guildId}`);
 	if (guild.id !== config.guildId) throw new Error("Discord returned a different guild than configured");
 	for (const [name, definition] of Object.entries(config.channels)) {
+		if (!definition.id) continue; // Prepared navigation links may reference a channel not created yet.
 		const channel = await client.get<Record<string, unknown>>(`/channels/${definition.id}`);
 		if (channel.id !== definition.id || channel.guild_id !== config.guildId) throw new Error(`${name} channel does not belong to the configured guild`);
 		if (channel.type !== definition.type) throw new Error(`${name} channel has type ${String(channel.type)}; expected ${definition.type}`);
@@ -556,6 +558,7 @@ export async function transferCommunityRoles(options: { confirm: boolean; fetche
 	if (problems.length) throw new Error(problems.join("\n"));
 	const publication = publications.find((candidate) => candidate.key === "community_roles")!;
 	const oldChannel = config.channels.rules, newChannel = config.channels.roles;
+	if (oldChannel.id === newChannel.id) throw new Error("Community roles already use the existing #roles channel; no transfer is required");
 	const embed = renderEmbed(publication, config.channels, newChannel.id, config.guildId), hash = publicationContentHash(publication.content ?? "",embed);
 	const token = process.env.DISCORD_BOT_TOKEN;
 	if (!token) throw new TypeError("DISCORD_BOT_TOKEN is required for this operation");
@@ -591,7 +594,7 @@ export async function transferCommunityRoles(options: { confirm: boolean; fetche
 		newMessage = verified;
 		registry.entries.community_roles = { key: "community_roles", guildId: config.guildId, channelId: newChannel.id, messageId: newMessage.id, botId: inspection.botId, contentHash: hash, marker: markerFor("community_roles"), status: "published" };
 		await saveRegistry(registryPath, registry);
-		console.log(`TRANSFERRED community_roles: ${oldChannel.id}/${oldMessage.id} -> ${newChannel.id}/${newMessage.id}; old message retained for separate authorized removal`);
+		console.log(`TRANSFERRED community_roles: ${oldChannel.id}/${oldMessage.id} -> ${newChannel.id}/${newMessage.id}; old message retained for reviewed redirect and unpin`);
 		return { oldMessageId: oldMessage.id, newMessageId: newMessage.id };
 	});
 }
