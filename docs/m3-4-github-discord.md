@@ -38,7 +38,7 @@ Opening creates the topic with the configured state tag (`Draft`, `Open`, `Chang
 
 ## Releases
 
-The existing official-release path remains in place: a published release from the software repository creates or updates one bot-authored message in the verified announcements destination. Release notes, the official tag and validated asset links are bounded and rendered as untrusted text. Draft releases are excluded. The existing release association and reconciliation logic prevent duplicate messages after uncertain writes.
+The existing official-release path remains in place: a published release from the software repository creates or updates one bot-authored message in `#announcements` (`1578594107280859166`, Discord channel type 5). The legacy `#releases` channel is not the delivery destination. Release notes, the official tag and validated asset links are bounded and rendered as untrusted text. Draft releases are excluded. The existing release association and reconciliation logic prevent duplicate messages after uncertain writes.
 
 ## Forum permissions
 
@@ -56,8 +56,8 @@ Before writing, the Worker verifies bot identity, guild, forum type and effectiv
 | `#pull-requests` | `1583275018392043650` | Draft `1583275283501547529`; Open `1583275432839749844`; Changes Requested `1583275614985785487`; Approved `1583275857278017607`; Merged `1583276084512817163`; Closed `1583276217841361090` | New forum under DEVELOPMENT. Require Tags remains off. |
 | `#github` | `1578604531934298174` | Text channel; public View Channel denied | Retired and hidden. Historic message retained; topic directs issue/PR discussion to their forums. |
 | `#workers` | `1578604475990671562` | Text channel; public View Channel denied | Retired and hidden. Historic message retained; topic directs official task/progress to RustKore-DEV. |
-| `#releases` | `1578604606991372357` | Existing announcement channel | Retained as the official release feed. |
-| `#announcements` | `1578594107280859166` | Existing announcement channel | Institutional announcements only; release feed is separate. |
+| `#announcements` | `1578594107280859166` | Existing announcement channel | Institutional announcements and official release feed. |
+| `#releases` | `1578604606991372357` | Legacy announcement channel | Not used for new release publications; preserve existing content when retired from public navigation. |
 | `#bot-testing-forum` | `1583234386122514532` | Private in INTERNAL | Preserved with its synthetic lifecycle topic and community reply used for isolated validation. |
 
 In the three synchronized forums, `@everyone` has Create Posts denied and Send Messages in Posts, View Channel and Read Post History allowed. Contributors and maintainers do not override the create denial. Core Team has the native Administrator exception. The bot member overwrite explicitly grants View Channel, Send Messages, Embed Links, Read Message History and Send Messages in Posts on issues and PRs. On tasks it additionally has Manage Posts for the task close/archive lifecycle. I removed the broad RustKore-role channel overwrites from tasks and pull-requests; issues already had no such role overwrite. The live effective-permissions endpoint still reports permissions inherited from the bot's guild role beyond this channel contract. Do not change global or administrator permissions in this preparation. Add channel-scoped denies for inherited capabilities not required by the Worker and repeat the effective-permission check before activation. This is the remaining concrete least-privilege blocker.
