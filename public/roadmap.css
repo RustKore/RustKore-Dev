@@ -210,6 +210,13 @@ html[data-local-preview="true"] .roadmap-scenario-switch{display:flex}
  .milestone-state{grid-column:1/-1;grid-row:3;margin:0}
  .milestone-legend{grid-column:1/-1;grid-row:4;min-height:16px;height:16px;margin:2px 0 0;line-height:16px}
 }
+
+.roadmap-load-error{max-width:680px;margin:16px 0 0;padding:12px 14px;border:1px solid var(--line-strong);border-left:3px solid var(--accent);border-radius:8px;background:var(--elevated);color:var(--text);font-size:14px;line-height:1.5}
+body.roadmap-page[data-load-state="error"] .roadmap-hero{min-height:0;grid-template-columns:minmax(0,1fr)}
+body.roadmap-page[data-load-state="error"] .roadmap-hero-art{display:none}
+body.roadmap-page[data-load-state="error"] #milestone-list{min-height:0}
+body.roadmap-page[data-load-state="error"] .roadmap-panel{min-height:0}
+body.roadmap-page[data-load-state="error"] .status-content,body.roadmap-page[data-load-state="error"] .first-release-flow{display:none}
 @media(max-width:1023px){
  .roadmap-panels{grid-template-columns:1fr}
  .roadmap-panel{min-height:390px}

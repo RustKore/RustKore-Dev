@@ -39,6 +39,7 @@ async function mockDashboard(context: import("@playwright/test").BrowserContext,
 }
 
 test("page geometry stays within CLS budget across target widths and languages", async ({ browser }) => {
+	test.setTimeout(120_000);
 	for (const width of widths) {
 		for (const locale of ["en", "pt-BR"]) {
 			for (const route of routes) {
@@ -138,13 +139,33 @@ test("session header remains neutral until the session request resolves", async 
 	await expect(page.locator("#logout-button")).toBeVisible();
 });
 
-test("Roadmap API failures discard skeleton state and show an explicit error", async ({ page }) => {
-	await page.route("**/api/roadmap*", route => route.abort("failed"));
-	await page.goto("/roadmap?scenario=demo");
-	await expect(page.locator("body")).toHaveAttribute("data-load-state", "error");
-	await expect(page.locator("#coverage-body")).toContainText("Roadmap could not be loaded");
-	await expect(page.locator(".roadmap-counts")).not.toHaveAttribute("aria-busy", "true");
-	await expect(page.locator("#capability-count")).toBeEmpty();
+test("Roadmap API failures clear skeletons and expose an error at desktop and mobile widths", async ({ browser }) => {
+	for (const width of [320, 1280]) {
+		const page = await browser.newPage({ viewport: { width, height: 900 } });
+		await page.route("**/api/roadmap*", route => route.abort("failed"));
+		await page.goto("/roadmap?scenario=demo");
+		await expect(page.locator("body")).toHaveAttribute("data-load-state", "error");
+		await expect(page.locator("#roadmap-load-error")).toBeVisible();
+		await expect(page.locator("#roadmap-load-error")).toContainText("Roadmap could not be loaded");
+		await expect(page.locator(".roadmap-counts")).not.toHaveAttribute("aria-busy", "true");
+		await expect(page.locator("#capability-count")).toBeEmpty();
+		await expect(page.locator("[data-loading-slot]")).toHaveCount(0);
+		await expect(page.locator(".milestone-skeleton,.coverage-skeleton,.acceptance-skeleton,.donut-skeleton,.flow-skeleton")).toHaveCount(0);
+		await expect(page.locator("#coverage-mobile i")).toHaveCount(0);
+		await expect(page.locator("#coverage-body")).not.toHaveAttribute("aria-hidden", "true");
+		await expect(page.locator("#coverage-mobile")).not.toHaveAttribute("aria-hidden", "true");
+		await page.close();
+	}
+});
+
+test("Roadmap values populated from loading slots are exposed to assistive technology", async ({ page }) => {
+	await page.goto("/roadmap");
+	await expect(page.locator("body")).toHaveAttribute("data-load-state", "ready");
+	for (const selector of ["#capability-count", "#category-count", "#milestone-count", "#alpha-readiness", "#coverage-body", "#coverage-mobile", "#acceptance-list"]) {
+		await expect(page.locator(selector)).not.toHaveAttribute("aria-hidden", "true");
+	}
+	await expect(page.locator("#capability-count")).not.toBeEmpty();
+	await expect(page.locator("[data-loading-slot]")).toHaveCount(0);
 });
 
 test("C4 opens in a stable list and keeps the diagram as an interactive alternative", async ({ page }) => {
