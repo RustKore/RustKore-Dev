@@ -624,6 +624,12 @@ async function claim(db: Database, env: EventEnv): Promise<ClaimedEvent | null> 
 				SELECT 1 FROM architecture_history h JOIN architecture_decisions d ON d.id=h.entity_id
 				WHERE h.id=q.source_history_id AND h.entity_type='decision' AND h.operation IN ('question_recorded','question_updated')
 				AND d.question_state IS NOT NULL AND d.visibility='public'
+			) OR EXISTS(
+				SELECT 1 FROM architecture_history h JOIN architecture_decisions d ON d.id=h.entity_id
+				JOIN discord_architecture_publication_copies c ON c.decision_id=d.id
+				WHERE h.id=q.source_history_id AND h.entity_type='decision'
+				AND d.question_state IS NOT NULL AND d.visibility='public'
+				AND c.approval_state='approved' AND c.source_revision=d.revision
 			))
 			AND ((q.destination_key='tasks' AND ?=1) OR (q.destination_key='discussions' AND ?=1) OR (q.destination_key='issues' AND ?=1) OR (q.destination_key='pull_requests' AND ?=1) OR (q.destination_key='releases' AND ?=1))
 			AND NOT EXISTS (SELECT 1 FROM discord_event_outbox active WHERE active.entity_type=q.entity_type AND active.entity_id=q.entity_id AND active.destination_key=q.destination_key AND active.status='processing' AND active.id<>q.id AND active.lease_until>unixepoch())
