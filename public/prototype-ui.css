@@ -491,6 +491,7 @@ body.architecture-page[data-architecture-view="flows"] .operational-relation-ins
 }
 @media(max-width:420px) {
   body[data-page-view="tasks"] #tasks .section-aside-group { min-height:104px; }
+  body[data-page-view="onboarding"] #get-started .section-heading>.section-aside { min-height:4.65em; }
   body[data-page-view="onboarding"] #get-started #onboarding-next { min-height:224px; }
 }
 
