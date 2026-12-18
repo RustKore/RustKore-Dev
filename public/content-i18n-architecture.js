@@ -30,4 +30,3 @@ export const architectureAlternativeTranslations = {
   "D55-A1": { name: ["Assisted text editor", "Editor de texto assistido"] }, "D55-A2": { name: ["Form per area", "Formulário por área"] }, "D55-A3": { name: ["Independent UI model", "Modelo de interface independente"] },
   "D56-A1": { name: ["Developer opinion", "Opinião de desenvolvedores"] }, "D56-A2": { name: ["Representative tasks across formats", "Tarefas representativas entre formatos"] }, "D56-A3": { name: ["Extensive usability study", "Estudo amplo de usabilidade"] },
 };
-
