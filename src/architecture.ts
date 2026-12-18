@@ -495,7 +495,7 @@ const decisionMatch = path.match(/^\/api\/architecture\/decisions\/([^/]+)(?:\/(
 			const actor = await guard("collaborate"), d = await visibleDecision(decisionId); if (!d || !["discussion", "draft"].includes(d.status)) return response({ error: "Decision is not open for discussion" }, 409);
 			if (d.visibility === "private" && d.author_id !== actor.collaboratorId && !canReview) return response({ error: "Decision not found" }, 404);
 			const body = await request.json<any>(), commentId = randomId(), content = validText(body.body, "body", 4000), kind = ["note", "question", "objection", "suggestion"].includes(body.kind) ? body.kind : "note";
-			const forumId = env.DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID ?? "";
+			const forumId = env.DISCORD_DECISIONS_FORUM_CHANNEL_ID ?? env.DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID ?? "";
 			const statements = [db.prepare(`INSERT INTO architecture_comments(id,decision_id,author_id,body,visibility,kind) SELECT ?,?,?,?,d.visibility,? FROM architecture_decisions d WHERE d.id=? AND d.status IN ('draft','discussion') AND d.revision=?
 				AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL)`)
 				.bind(commentId, decisionId, actor.collaboratorId, content, kind, decisionId, d.revision, actor.sessionHash, actor.collaboratorId)];
