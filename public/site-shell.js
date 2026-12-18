@@ -37,8 +37,12 @@
 		if ("title" in summary) summary.title = value;
 	}
 
-	function syncAnchorOffset() {
+	function syncAnchorOffset(force = false) {
 		if (!header || !root) return;
+		// Preserve the CSS viewport offset while an initial deep link is settling.
+		// A translated header can resize after the browser positions the fragment;
+		// rewriting scroll-padding then moves the whole page a second time.
+		if (location.hash && !force) return;
 		const height = Math.ceil(header.getBoundingClientRect().height);
 		root.style.setProperty("--site-header-anchor-offset", `${height}px`);
 	}
@@ -49,8 +53,9 @@
 			const headerObserver = new ResizeObserver(syncAnchorOffset);
 			headerObserver.observe(header);
 		} else {
-			window.addEventListener("resize", syncAnchorOffset, { passive: true });
+			window.addEventListener("resize", () => syncAnchorOffset(true), { passive: true });
 		}
+		if (typeof ResizeObserver === "function") window.addEventListener("resize", () => syncAnchorOffset(true), { passive: true });
 	}
 
 	(function setupMobileNavigation() {
