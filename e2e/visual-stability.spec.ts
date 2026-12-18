@@ -165,7 +165,7 @@ test("Architecture session retry restores the CSRF credential for editing", asyn
 	const csrfToken = process.env.RK_ACCEPTANCE_MAINTAINER_CSRF;
 	if (!sessionToken || !csrfToken) test.skip(true, "Acceptance maintainer fixture is required");
 	await page.context().addCookies([{ name: "rk_session", value: sessionToken, url: process.env.RK_ACCEPTANCE_BASE_URL! }]);
-	let sessionRequests = 0, postedCsrf = "";
+	let sessionRequests = 0, postedCsrf = "", logoutCsrf = "";
 	await page.route("**/api/me", route => {
 		sessionRequests += 1;
 		if (sessionRequests === 1) return route.abort("failed");
@@ -176,6 +176,10 @@ test("Architecture session retry restores the CSRF credential for editing", asyn
 		postedCsrf = route.request().headers()["x-csrf-token"] || "";
 		return route.fulfill({ json: { id: "recovered-session-element" } });
 	});
+	await page.route("**/api/logout", route => {
+		logoutCsrf = route.request().headers()["x-csrf-token"] || "";
+		return route.fulfill({ status: 204, body: "" });
+	});
 	await page.goto("/architecture");
 	const menu = page.locator(".account-menu");
 	await expect(menu).toHaveAttribute("data-session-state", "unavailable");
@@ -183,11 +187,15 @@ test("Architecture session retry restores the CSRF credential for editing", asyn
 	await page.locator(".account-menu > summary").click();
 	await page.getByRole("button", { name: "Retry" }).click();
 	await expect(menu).toHaveAttribute("data-session-state", "ready");
+	await page.locator(".account-menu > summary").click();
 	await page.locator("#new-element").click();
 	await page.locator('#element-form [name="name"]').fill("Recovery fixture component");
 	await page.locator('#element-form [name="description"]').fill("Verifies recovered architecture credentials.");
 	await page.locator('#element-form [type="submit"]').click();
 	await expect.poll(() => postedCsrf).toBe(csrfToken);
+	await page.locator(".account-menu > summary").click();
+	await page.locator("#logout-button").click();
+	await expect.poll(() => logoutCsrf).toBe(csrfToken);
 });
 
 test("Roadmap API failures clear skeletons and expose an error at desktop and mobile widths", async ({ browser }) => {
@@ -240,6 +248,22 @@ test("C4 defaults to the diagram on desktop and the list on narrow screens", asy
 		await expect(page.locator(`[data-presentation="${expected}"]`)).toHaveAttribute("aria-pressed", "true");
 		await page.close();
 	}
+});
+
+test("Architecture view keyboard navigation stays on tabs and preserves search arrows", async ({ page }) => {
+	await page.goto("/architecture");
+	const tabs = page.locator(".architecture-view-tabs [role=tab]");
+	await expect(tabs).toHaveCount(3);
+	await page.locator("#architecture-view-flows").focus();
+	await page.keyboard.press("ArrowRight");
+	await expect(page.locator("#architecture-view-decisions")).toHaveAttribute("aria-selected", "true");
+	await page.locator("#architecture-view-map").click();
+	const search = page.locator("#architecture-search");
+	await search.fill("scheduler");
+	await search.focus();
+	await page.keyboard.press("ArrowLeft");
+	await expect(page.locator("#architecture-view-map")).toHaveAttribute("aria-selected", "true");
+	await expect(search).toBeFocused();
 });
 
 test("architecture question rows grow with content and only the final row rounds the bottom edge", async ({ page }) => {

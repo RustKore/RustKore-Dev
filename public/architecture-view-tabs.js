@@ -1,4 +1,4 @@
-const viewTabs = [...document.querySelectorAll('[data-architecture-view]')];
+const viewTabs = [...document.querySelectorAll('button[data-architecture-view]')];
 const viewSection = document.querySelector('.architecture-questions');
 const accessNote = document.getElementById('decisions-access-note');
 

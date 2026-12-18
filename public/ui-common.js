@@ -93,9 +93,12 @@
 	}
 	function getSessionContext({ refresh = false, discordFlow = "" } = {}) {
 		const query = /^[A-Za-z0-9_-]{32,64}$/.test(discordFlow) ? `?discordFlow=${encodeURIComponent(discordFlow)}` : "";
-		if (refresh || !sessionContextPromise) sessionContextPromise = request(`/api/me${query}`)
-			.then(value => value?.authenticated ? { status: "ready", session: value } : { status: "visitor", session: null })
-			.catch(() => ({ status: "unavailable", session: null }));
+		if (refresh || !sessionContextPromise) {
+			sessionContextPromise = request(`/api/me${query}`)
+				.then(value => value?.authenticated ? { status: "ready", session: value } : { status: "visitor", session: null })
+				.catch(() => ({ status: "unavailable", session: null }));
+			if (refresh) sessionPromise = sessionContextPromise.then(context => context.session);
+		}
 		return sessionContextPromise;
 	}
 	function getSession({ refresh = false } = {}) {
