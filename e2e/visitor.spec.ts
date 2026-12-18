@@ -328,11 +328,18 @@ test("uses one paged community history surface with activity and contribution vi
 	await expect(page.locator("#activity-history-view")).toBeVisible();
 });
 
-test("keeps the architecture decision index restricted to authenticated sessions", async ({ page }) => {
+test("shows only public architecture questions to visitors and keeps the sign-in notice accurate", async ({ page }) => {
 	const response = await page.request.get("/api/architecture/questions");
-	expect(response.status()).toBe(401);
-	await page.goto("/architecture.html");
-	await expect(page.locator(".architecture-questions")).toBeHidden();
+	expect(response.status()).toBe(200);
+	const body = await response.json();
+	expect(body.permissions).toEqual({ maintain: false, review: false });
+	expect(JSON.stringify(body.questions)).not.toMatch(/"visibility":"private"/);
+	await page.goto("/architecture.html?view=decisions");
+	await expect(page.locator(".architecture-questions")).toBeVisible();
+	await expect(page.locator("#decisions-access-public")).toBeVisible();
+	await expect(page.locator("#decisions-access-signin")).toBeHidden();
+	await expect(page.locator("#question-add, #add-question")).toBeHidden();
+	await expect(page.locator(".question-editorial")).toHaveCount(0);
 });
 
 test("does not leave an orphan divider above single-section Tasks or Community views", async ({ page }) => {

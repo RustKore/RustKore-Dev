@@ -494,7 +494,7 @@ async function adoptOfficialDecisionTopic(db:Database,client:DiscordClient,row:C
 	const threadId=discordThreadIdFromOfficialUrl(snapshot.discordTopicUrl);if(!threadId)return null;
 	const thread=await client.get<ForumThread>(`/channels/${threadId}`),message=await client.get<ForumMessage>(`/channels/${threadId}/messages/${threadId}`);
 	if(thread.id!==threadId||thread.parent_id!==forumId||thread.guild_id!==GUILD_ID||thread.type!==11||thread.owner_id!==botId||thread.thread_metadata?.locked||message.id!==threadId||message.channel_id!==threadId||message.author?.id!==botId||!hasEntityCorrelation(message,row))return null;
-	await publishLink(db,row,thread,message,forumId,botId);
+	await publishLink(db,row,thread,message,forumId,botId,false);
 	return {thread,message};
 }
 
@@ -677,9 +677,9 @@ async function publishLink(db: Database, row: ClaimedEvent, thread: ForumThread,
 	const sourceMatch = row.entityType === "issue" ? "1=1" : `l.${sourceColumn}=discord_event_outbox.${sourceColumn}`;
 	const result = await db.batch([
 		db.prepare(`INSERT INTO discord_entity_links(entity_type,entity_id,task_id,decision_id,github_entity_type,github_entity_id,destination_key,target_kind,guild_id,channel_id,thread_id,starter_message_id,message_id,source_activity_id,source_history_id,source_github_event_id,processed_revision,created_at,updated_at)
-			SELECT entity_type,entity_id,task_id,decision_id,github_entity_type,github_entity_id,destination_key,'forum_thread',?,?,?, ?,NULL,source_activity_id,source_history_id,source_github_event_id,aggregate_revision,unixepoch(),unixepoch() FROM discord_event_outbox
+			SELECT entity_type,entity_id,task_id,decision_id,github_entity_type,github_entity_id,destination_key,'forum_thread',?,?,?, ?,NULL,source_activity_id,source_history_id,source_github_event_id,CASE WHEN ?=1 THEN aggregate_revision ELSE 1 END,unixepoch(),unixepoch() FROM discord_event_outbox
 			WHERE id=? AND status='processing' AND lease_token=? AND lease_until>unixepoch() ON CONFLICT(entity_type,entity_id,destination_key) DO NOTHING`)
-			.bind(GUILD_ID, forumId, thread.id, message.id, row.id, row.leaseToken),
+			.bind(GUILD_ID, forumId, thread.id, message.id, completeSnapshot ? 1 : 0, row.id, row.leaseToken),
 		db.prepare(`UPDATE discord_event_outbox SET snapshot_completed=?,attempted_topic_name=NULL,updated_at=unixepoch(),reconcile_required=0,last_error_code=NULL
 			WHERE id=? AND status='processing' AND lease_token=? AND lease_until>unixepoch() AND EXISTS(SELECT 1 FROM discord_entity_links l WHERE l.entity_type=discord_event_outbox.entity_type AND l.entity_id=discord_event_outbox.entity_id AND l.destination_key=discord_event_outbox.destination_key AND l.guild_id=? AND l.channel_id=? AND l.thread_id=? AND l.starter_message_id=? AND ${sourceMatch})`)
 			.bind(completeSnapshot ? 1 : 0, row.id, row.leaseToken, GUILD_ID, forumId, thread.id, message.id),
@@ -902,18 +902,17 @@ async function processDecisionEvent(db: Database, env: EventEnv, row: ClaimedEve
 		if(correlation.action==="blocked"){await finishFailure(db,row,"blocked","destination_mismatch");return {processed:true,reason:"decision_link_diverged"};}
 		const officialThreadId=correlation.threadId;
 		let linkedTopic:{thread:ForumThread;message:ForumMessage}|null=null;
-		let forceSnapshotUpdate=false;
 		if(!link&&officialThreadId){
 			const adopted=await adoptOfficialDecisionTopic(db,client,row,forumId,botId,snapshot);
 			if(!adopted){await finishFailure(db,row,"blocked","destination_mismatch");return {processed:true,reason:"official_topic_unverified"};}
-			linkedTopic=adopted;forceSnapshotUpdate=true;row.snapshotCompleted=0;link={guildId:GUILD_ID,channelId:forumId,threadId:adopted.thread.id,starterMessageId:adopted.message.id,sourceActivityId:row.sourceActivityId,archiveState:null};
+			linkedTopic=adopted;row.snapshotCompleted=0;link={guildId:GUILD_ID,channelId:forumId,threadId:adopted.thread.id,starterMessageId:adopted.message.id,sourceActivityId:row.sourceActivityId,archiveState:null};
 		}
 		if(row.reconcileRequired&&!linkedTopic){
 			const recovered=await reconcileForumTopic(db,client,row,forumId,botId,decisionTopicTitle(snapshot));
 			if(recovered.state==="blocked"){await finishFailure(db,row,"blocked","upstream_uncertain",{reconcileRequired:true});return {processed:true,reason:"forum_reconciliation_inconclusive"};}
 			if(recovered.thread.thread_metadata?.locked){await finishFailure(db,row,"blocked","destination_mismatch",{reconcileRequired:true});return {processed:true,reason:"topic_unavailable_or_moderated"};}
 			if(officialThreadId&&recovered.thread.id!==officialThreadId){await finishFailure(db,row,"blocked","destination_mismatch");return {processed:true,reason:"decision_link_diverged"};}
-			await publishLink(db,row,recovered.thread,recovered.message,forumId,botId);linkedTopic={thread:recovered.thread,message:recovered.message};row.reconcileRequired=0;
+			await publishLink(db,row,recovered.thread,recovered.message,forumId,botId,false);linkedTopic={thread:recovered.thread,message:recovered.message};row.reconcileRequired=0;row.snapshotCompleted=0;
 			link={guildId:GUILD_ID,channelId:forumId,threadId:recovered.thread.id,starterMessageId:recovered.message.id,sourceActivityId:row.sourceActivityId,archiveState:null};
 		}
 		if(!link){
@@ -926,7 +925,7 @@ async function processDecisionEvent(db: Database, env: EventEnv, row: ClaimedEve
 			const created=await client.post<any>(`/channels/${forum.id}/threads`,{name:attemptedTopicName,auto_archive_duration:1440,message:{content:label,embeds:[embed],components,allowed_mentions:{parse:[]}}});
 			writeMayHaveBeenSent=context.writeMayHaveBeenSent();
 			if(!created.message||created.id!==created.message.id||created.parent_id!==forum.id||created.guild_id!==GUILD_ID||created.type!==11||created.message.author?.id!==botId)throw new Error("invalid_response");
-			await publishLink(db,row,created,created.message,forumId,botId);linkedTopic={thread:created,message:created.message};creatingTopic=false;
+			await publishLink(db,row,created,created.message,forumId,botId);linkedTopic={thread:created,message:created.message};creatingTopic=false;row.snapshotCompleted=1;
 			link={guildId:GUILD_ID,channelId:forumId,threadId:created.id,starterMessageId:created.message.id,sourceActivityId:row.sourceActivityId,archiveState:null};
 		}
 		if(!link||link.guildId!==GUILD_ID||link.channelId!==forumId||!validSnowflake(link.threadId)||!validSnowflake(link.starterMessageId))throw new Error("destination_mismatch");
@@ -957,8 +956,8 @@ async function processDecisionEvent(db: Database, env: EventEnv, row: ClaimedEve
 		}
 		const desiredName=decisionTopicTitle(snapshot);if(thread.name!==desiredName){if(!await taskEventIsStillPublic(db,row))throw new Error("destination_mismatch");await assertLease(db,row);thread=await client.patch<ForumThread>(`/channels/${link.threadId}`,{name:desiredName});}
 		if(!row.snapshotCompleted){
-			const current=await db.prepare("SELECT processed_revision FROM discord_entity_links WHERE entity_type='decision' AND entity_id=? AND destination_key='discussions'").bind(row.entityId).first<{processed_revision:number}>();
-			if(forceSnapshotUpdate||Number(current?.processed_revision??0)<row.aggregateRevision){if(!await taskEventIsStillPublic(db,row))throw new Error("destination_mismatch");await assertLease(db,row);const label=decisionSnapshotLabel(snapshot),embed=decisionEmbed(snapshot,row);starter=await client.patch<ForumMessage>(`/channels/${link.threadId}/messages/${link.starterMessageId}`,{content:label,embeds:[embed],components:entityButton(row,decisionPageUrl(row.entityId,snapshot.questionState),"Architecture reference"),allowed_mentions:{parse:[]}});}
+			// The starter is refreshed before the snapshot is marked complete, so a lost update is retried on the same topic.
+		if(!await taskEventIsStillPublic(db,row))throw new Error("destination_mismatch");await assertLease(db,row);const label=decisionSnapshotLabel(snapshot),embed=decisionEmbed(snapshot,row);starter=await client.patch<ForumMessage>(`/channels/${link.threadId}/messages/${link.starterMessageId}`,{content:label,embeds:[embed],components:entityButton(row,decisionPageUrl(row.entityId,snapshot.questionState),"Architecture reference"),allowed_mentions:{parse:[]}});
 			await markSnapshotComplete(db,row,forumId,link.threadId,link.starterMessageId);
 		}
 		if(snapshot.questionState === "closed" && !thread.thread_metadata?.archived){

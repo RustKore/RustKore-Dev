@@ -234,7 +234,7 @@ export async function architectureApi(request: Request, env: { rustkore_db: D1Da
 		const canApproveCopy = await hooks.authorize(identity, "review").then(() => true, () => false);
 		const loadSource = async () => {
 			const [decision, alternatives] = await Promise.all([
-				db.prepare("SELECT id,title,problem,decision_class AS decisionClass,conclusion,revision FROM architecture_decisions WHERE id=? AND visibility='public' AND question_state IS NULL").bind(decisionId).first<any>(),
+				db.prepare("SELECT id,title,problem,decision_class AS decisionClass,conclusion,revision FROM architecture_decisions WHERE id=? AND visibility='public'").bind(decisionId).first<any>(),
 				db.prepare("SELECT id,title FROM architecture_alternatives WHERE decision_id=? ORDER BY position,id").bind(decisionId).all<any>(),
 			]);
 			if (!decision) return null;
@@ -287,7 +287,7 @@ export async function architectureApi(request: Request, env: { rustkore_db: D1Da
 	if (!deliberationEnabled && (path === "/api/architecture/decisions" || path.startsWith("/api/architecture/decisions/") || path.includes("/comments"))) return response({ error: "Architectural deliberation is disabled" }, 410);
 	if (path === "/api/architecture/questions" && request.method === "GET") {
 		const canReview = identity ? await hooks.authorize(identity, "review").then(() => true, () => false) : false;
-		return response({ questions: await readPublicArchitectureQuestions(db, canReview), permissions: { maintain: identity ? await hooks.authorize(identity, "maintain").then(() => true, () => false) : false } });
+		return response({ questions: await readPublicArchitectureQuestions(db, canReview), permissions: { maintain: identity ? await hooks.authorize(identity, "maintain").then(() => true, () => false) : false, review: canReview } });
 	}
 	const publicQuestionMatch = path.match(/^\/api\/architecture\/questions\/([^/]+)$/);
 	if (publicQuestionMatch && request.method === "GET") {
