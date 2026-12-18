@@ -332,17 +332,24 @@ test("Roadmap retry restores searchable and filterable controls after a failed r
 });
 
 test("Roadmap retry opens the feature requested by the original deep link", async ({ page }) => {
-	let requests = 0;
-	await page.route("**/api/roadmap*", async route => {
-		requests += 1;
-		if (requests === 1) return route.abort("failed");
-		return route.continue();
+	let roadmapRequests = 0;
+	let category: { id: string; name: string } | undefined;
+	let milestone: { id: string; name: string } | undefined;
+	const featureId = "test.deep-link-recovery";
+	await page.route(url => new URL(url).pathname === "/api/roadmap", async route => {
+		if (++roadmapRequests === 1) return route.abort("failed");
+		const response = await route.fetch(), data = await response.json();
+		category = data.categories?.[0]; milestone = data.milestones?.[0];
+		return route.fulfill({ response, body: JSON.stringify(data) });
 	});
-	await page.goto("/roadmap#feature/networking.authentication");
+	await page.route(url => new URL(url).pathname === "/api/roadmap/features", route => {
+		return route.fulfill({ json: { features: [{ id: featureId, scenario: "actual", categoryId: category?.id, category: category?.name, milestoneId: milestone?.id, milestone: milestone?.name, title: "Retry deep-link fixture", description: "Local acceptance fixture for a recovered feature fragment.", acceptanceCriteria: [], state: "planned", required: false, verifiedBy: null, tasks: [], evidence: [] }], nextCursor: null } });
+	});
+	await page.goto(`/roadmap#feature/${featureId}`);
 	await expect(page.locator("body")).toHaveAttribute("data-load-state", "error");
 	await page.getByRole("button", { name: "Retry" }).click();
 	await expect(page.locator("body")).toHaveAttribute("data-load-state", "ready");
-	await expect(page.locator('[data-feature-id="networking.authentication"]')).toBeVisible();
+	await expect(page.locator(`[data-feature-id="${featureId}"]`)).toBeVisible();
 });
 
 test("initial fragment stabilization runs under the production script CSP", async ({ page }) => {
