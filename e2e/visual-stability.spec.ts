@@ -49,7 +49,7 @@ test("page geometry stays within CLS budget across target widths and languages",
 					window.__layoutShifts = [];
 					new PerformanceObserver(list => {
 						for (const entry of list.getEntries()) {
-							if (entry.entryType === "layout-shift" && !entry.hadRecentInput) window.__layoutShifts.push({ value: entry.value, time: entry.startTime, sources: (entry.sources || []).map(source => ({id:source.node?.id,className:typeof source.node?.className === "string" ? source.node.className : source.node?.tagName,previous:source.previousRect,current:source.currentRect})) });
+							if (entry.entryType === "layout-shift" && !entry.hadRecentInput) window.__layoutShifts.push({ value: entry.value, time: entry.startTime, scrollY:window.scrollY, sources: (entry.sources || []).map(source => ({id:source.node?.id,className:typeof source.node?.className === "string" ? source.node.className : source.node?.tagName,previous:source.previousRect,current:source.currentRect})) });
 						}
 					}).observe({ type: "layout-shift", buffered: true });
 				}, locale);
@@ -86,6 +86,10 @@ test("reserved page geometry stays stable while public APIs are delayed", async 
 				await context.addInitScript(localeValue => {
 					localStorage.setItem("rustkore.locale", localeValue);
 					window.__layoutShifts = [];
+					(window as any).__frames = [];
+					let frame = 0;
+					const sample = () => { if (frame++ < 24) { const rect = (selector: string) => { const r=document.querySelector(selector)?.getBoundingClientRect(); return r ? [r.top,r.height] : null; }; (window as any).__frames.push({time:performance.now(),header:rect(".site-header"),main:rect("main"),task:rect("#tasks"),heading:rect("#tasks>.section-heading"),toolbar:rect(".task-list-toolbar")}); requestAnimationFrame(sample); } };
+					requestAnimationFrame(sample);
 					new PerformanceObserver(list => {
 						for (const entry of list.getEntries()) {
 							if (entry.entryType === "layout-shift" && !entry.hadRecentInput) window.__layoutShifts.push({ value: entry.value, time: entry.startTime });
@@ -166,6 +170,12 @@ test("Architecture session retry restores the CSRF credential for editing", asyn
 	if (!sessionToken || !csrfToken) test.skip(true, "Acceptance maintainer fixture is required");
 	await page.context().addCookies([{ name: "rk_session", value: sessionToken, url: process.env.RK_ACCEPTANCE_BASE_URL! }]);
 	let sessionRequests = 0, postedCsrf = "", logoutCsrf = "";
+	let releaseModel!: () => void, delayedModelPending = true;
+	const modelGate = new Promise<void>(resolve => { releaseModel = resolve; });
+	await page.route("**/api/architecture/model", async route => {
+		if (delayedModelPending) { delayedModelPending = false; await modelGate; }
+		return route.continue();
+	});
 	await page.route("**/api/me", route => {
 		sessionRequests += 1;
 		if (sessionRequests === 1) return route.abort("failed");
@@ -182,12 +192,13 @@ test("Architecture session retry restores the CSRF credential for editing", asyn
 	});
 	await page.goto("/architecture");
 	const menu = page.locator(".account-menu");
-	await expect(page.locator("#architecture-tree .tree-item").first()).toBeVisible();
 	await expect(menu).toHaveAttribute("data-session-state", "unavailable");
 	await expect(page.locator("#new-element")).toBeHidden();
 	await page.locator(".account-menu > summary").click();
 	await page.getByRole("button", { name: "Retry" }).click();
 	await expect(menu).toHaveAttribute("data-session-state", "ready");
+	releaseModel();
+	await expect(page.locator("#architecture-tree .tree-item").first()).toBeVisible();
 	await expect(page.locator("#new-element")).toBeVisible();
 	await page.locator(".account-menu > summary").click();
 	await page.locator("#new-element").click();
@@ -367,7 +378,7 @@ test("task, community, onboarding, account and administration views keep stable 
 				await context.addInitScript(localeValue => {
 					localStorage.setItem("rustkore.locale", localeValue);
 					window.__layoutShifts = [];
-					new PerformanceObserver(list => { for (const entry of list.getEntries()) if (entry.entryType === "layout-shift" && !entry.hadRecentInput) window.__layoutShifts.push({ value: entry.value, time: entry.startTime, sources: (entry.sources || []).map(source => ({id:source.node?.id,className:typeof source.node?.className === "string" ? source.node.className : source.node?.tagName,previous:source.previousRect,current:source.currentRect})) }); }).observe({ type: "layout-shift", buffered: true });
+					new PerformanceObserver(list => { for (const entry of list.getEntries()) if (entry.entryType === "layout-shift" && !entry.hadRecentInput) window.__layoutShifts.push({ value: entry.value, time: entry.startTime }); }).observe({ type: "layout-shift", buffered: true });
 				}, locale);
 				const page = await context.newPage();
 				await page.goto(`/${view.hash}`, { waitUntil: "domcontentloaded" });
@@ -375,11 +386,9 @@ test("task, community, onboarding, account and administration views keep stable 
 				await expect(page.locator(view.selector)).toBeVisible();
 				await expect(page.locator(".progress-line")).not.toHaveAttribute("aria-busy", "true");
 				await page.evaluate(() => document.fonts.ready);
-				await page.evaluate(() => { window.__layoutShifts = []; });
 				await page.waitForTimeout(100);
 				const metrics = await page.evaluate(() => ({ shifts: window.__layoutShifts as { value: number; time: number }[], width: document.documentElement.clientWidth, documentWidth: document.documentElement.scrollWidth }));
 				const result = { ...metrics, cls: maxLayoutShiftSession(metrics.shifts) };
-				if (result.cls > 0.02) console.log("view shift", view.hash, locale, width, JSON.stringify(await page.evaluate(() => window.__layoutShifts)));
 				expect(result.cls, `${view.hash}, ${locale}, ${width}px`).toBeLessThanOrEqual(0.02);
 				expect(result.documentWidth, `horizontal overflow: ${view.hash}, ${locale}, ${width}px`).toBeLessThanOrEqual(result.width);
 				await context.close();
@@ -390,9 +399,14 @@ test("task, community, onboarding, account and administration views keep stable 
 				await context.addInitScript(localeValue => {
 					localStorage.setItem("rustkore.locale", localeValue);
 					window.__layoutShifts = [];
-					new PerformanceObserver(list => { for (const entry of list.getEntries()) if (entry.entryType === "layout-shift" && !entry.hadRecentInput) window.__layoutShifts.push({ value: entry.value, time: entry.startTime, sources: (entry.sources || []).map(source => ({id:source.node?.id,className:typeof source.node?.className === "string" ? source.node.className : source.node?.tagName,previous:source.previousRect,current:source.currentRect})) }); }).observe({ type: "layout-shift", buffered: true });
+					new PerformanceObserver(list => { for (const entry of list.getEntries()) if (entry.entryType === "layout-shift" && !entry.hadRecentInput) window.__layoutShifts.push({ value: entry.value, time: entry.startTime }); }).observe({ type: "layout-shift", buffered: true });
 				}, locale);
-				await context.route("**/api/me", route => route.fulfill({ json: { authenticated: true, githubLogin: "visual-fixture", capabilities: view.capabilities, csrfToken: "fixture", personal: {} } }));
+				let releaseSession!: () => void;
+				const sessionGate = new Promise<void>(resolve => { releaseSession = resolve; });
+				await context.route("**/api/me", async route => {
+					await sessionGate;
+					return route.fulfill({ json: { authenticated: true, githubLogin: "visual-fixture", capabilities: view.capabilities, csrfToken: "fixture", personal: {} } });
+				});
 				await context.route("**/api/tokens", route => route.fulfill({ json: { tokens: [] } }));
 				await context.route("**/api/admin/**", route => {
 					const path = new URL(route.request().url()).pathname;
@@ -404,15 +418,15 @@ test("task, community, onboarding, account and administration views keep stable 
 					return route.fulfill({ json });
 				});
 				const page = await context.newPage();
-				await page.goto("/", { waitUntil: "domcontentloaded" });
+				await page.goto(`/${view.hash}`, { waitUntil: "domcontentloaded" });
+				await expect(page.locator(".account-menu")).toHaveAttribute("aria-busy", "true");
+				await page.waitForTimeout(300);
+				releaseSession();
 				await expect(page.locator(".account-menu")).not.toHaveAttribute("aria-busy", "true");
-				await page.locator(".account-menu > summary").click();
-				await page.locator(view.hash === "#account" ? "#account-nav" : "#admin-nav").click();
 				await expect(page.locator(view.selector)).toBeVisible();
 				if (view.hash === "#account") await expect(page.locator("#token-list > li").first()).toBeVisible();
 				else await expect(page.locator("#roadmap-catalog-metadata > .catalog-meta-row")).toHaveCount(4);
 				await page.evaluate(() => document.fonts.ready);
-				await page.evaluate(() => { window.__layoutShifts = []; });
 				await page.waitForTimeout(100);
 				const metrics = await page.evaluate(() => ({ shifts: window.__layoutShifts as { value: number; time: number }[], width: document.documentElement.clientWidth, documentWidth: document.documentElement.scrollWidth }));
 				const result = { ...metrics, cls: maxLayoutShiftSession(metrics.shifts) };
