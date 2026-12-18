@@ -281,7 +281,8 @@ test("Roadmap API failures clear skeletons and expose an error at desktop and mo
 		await page.goto("/roadmap?scenario=demo");
 		await expect(page.locator("body")).toHaveAttribute("data-load-state", "error");
 		await expect(page.locator("#roadmap-load-error")).toBeVisible();
-		await expect(page.locator("#roadmap-load-error")).toContainText("Roadmap could not be loaded");
+				await expect(page.locator("#roadmap-load-error-message")).toContainText("Roadmap could not be loaded");
+				await expect(page.getByRole("button", { name: "Retry" })).toBeVisible();
 		await expect(page.locator(".roadmap-counts")).not.toHaveAttribute("aria-busy", "true");
 		await expect(page.locator("#capability-count")).toBeEmpty();
 		await expect(page.locator("[data-loading-slot]")).toHaveCount(0);
@@ -291,6 +292,34 @@ test("Roadmap API failures clear skeletons and expose an error at desktop and mo
 		await expect(page.locator("#coverage-mobile")).not.toHaveAttribute("aria-hidden", "true");
 		await page.close();
 	}
+});
+
+test("Roadmap retry restores searchable and filterable controls after a failed request", async ({ page }) => {
+	let requests = 0;
+	await page.route("**/api/roadmap*", async route => {
+		requests += 1;
+		if (requests === 1) return route.abort("failed");
+		return route.continue();
+	});
+	await page.goto("/roadmap");
+	await expect(page.locator("body")).toHaveAttribute("data-load-state", "error");
+	const search = page.locator("#roadmap-search");
+	await search.fill("navigation");
+	await page.locator("#filter-state").selectOption("developing");
+	const retry = page.getByRole("button", { name: "Retry" });
+	await retry.focus();
+	await retry.press("Enter");
+	await expect(page.locator("#roadmap-load-error")).toHaveAttribute("aria-busy", "true");
+	await expect(page.locator("body")).toHaveAttribute("data-load-state", "ready");
+	await expect.poll(() => page.locator("#filter-category option").count(), { timeout: 15_000 }).toBeGreaterThan(1);
+	await expect(search).toHaveValue("navigation");
+	await expect(page.locator("#filter-state")).toHaveValue("developing");
+	await expect(page.locator("#roadmap-search-status")).not.toBeEmpty();
+	await expect(page.locator("#roadmap-search-more")).toBeAttached();
+	await page.locator("#clear-roadmap-filters").click();
+	await expect(search).toHaveValue("");
+	await expect(page.locator("#filter-state")).toHaveValue("");
+	await expect(page.locator("#roadmap-search-results")).toBeHidden();
 });
 
 test("Roadmap values populated from loading slots are exposed to assistive technology", async ({ page }) => {
@@ -384,6 +413,7 @@ test("architecture question rows grow with content and only the final row rounds
 
 test("task, community, onboarding, account and administration views keep stable page geometry", async ({ browser }) => {
 	test.setTimeout(120_000);
+	const failures: string[] = [];
 	const publicViews = [
 		{ hash: "#tasks", selector: "#tasks" },
 		{ hash: "#contributors", selector: "#contributors" },
@@ -401,7 +431,11 @@ test("task, community, onboarding, account and administration views keep stable 
 				await context.addInitScript(localeValue => {
 					localStorage.setItem("rustkore.locale", localeValue);
 					window.__layoutShifts = [];
-					new PerformanceObserver(list => { for (const entry of list.getEntries()) if (entry.entryType === "layout-shift" && !entry.hadRecentInput) window.__layoutShifts.push({ value: entry.value, time: entry.startTime }); }).observe({ type: "layout-shift", buffered: true });
+					(window as any).__frames = [];
+					let frame = 0;
+					const sample = () => { if (frame++ < 18) { const rect = (selector: string) => { const r=document.querySelector(selector)?.getBoundingClientRect(); return r ? [r.top,r.height] : null; }; (window as any).__frames.push({time:performance.now(),heading:rect("#contributors>.section-heading"),summary:rect("#contributors .community-summary"),grid:rect("#contributors .community-grid"),activeHeading:rect("#contributors .community-grid>.community-panel:nth-child(2)>.panel-heading"),activeNote:rect("#contributors .community-grid>.community-panel:nth-child(2)>.panel-note"),activeList:rect("#active-agents"),history:rect("#contributors .activity-grid")}); requestAnimationFrame(sample); } };
+					requestAnimationFrame(sample);
+				new PerformanceObserver(list => { for (const entry of list.getEntries()) if (entry.entryType === "layout-shift" && !entry.hadRecentInput) window.__layoutShifts.push({ value: entry.value, time: entry.startTime, sources: (entry.sources || []).map(source => ({ id:source.node?.id, className:typeof source.node?.className === "string" ? source.node.className : source.node?.tagName, text:source.node?.textContent?.trim().slice(0,80), previous:source.previousRect, current:source.currentRect })) }); }).observe({ type: "layout-shift", buffered: true });
 				}, locale);
 				const page = await context.newPage();
 				await page.goto(`/${view.hash}`, { waitUntil: "domcontentloaded" });
@@ -412,18 +446,22 @@ test("task, community, onboarding, account and administration views keep stable 
 				await page.waitForTimeout(100);
 				const metrics = await page.evaluate(() => ({ shifts: window.__layoutShifts as { value: number; time: number }[], width: document.documentElement.clientWidth, documentWidth: document.documentElement.scrollWidth }));
 				const result = { ...metrics, cls: maxLayoutShiftSession(metrics.shifts) };
-				expect(result.cls, `${view.hash}, ${locale}, ${width}px`).toBeLessThanOrEqual(0.02);
-				expect(result.documentWidth, `horizontal overflow: ${view.hash}, ${locale}, ${width}px`).toBeLessThanOrEqual(result.width);
+				if (result.cls > 0.02) failures.push(`${view.hash}, ${locale}, ${width}px CLS ${result.cls}; layout shifts: ${JSON.stringify(metrics.shifts)}; frames: ${JSON.stringify(await page.evaluate(() => (window as any).__frames))}`);
+				if (result.documentWidth > result.width) failures.push(`${view.hash}, ${locale}, ${width}px horizontal overflow ${result.documentWidth}/${result.width}`);
 				await context.close();
 			}
 			for (const view of privateViews) {
 				const context = await browser.newContext({ viewport: { width, height: width < 600 ? 844 : 900 } });
 				await mockDashboard(context);
-				await context.addInitScript(localeValue => {
+				await context.addInitScript(({ localeValue, viewHash }) => {
 					localStorage.setItem("rustkore.locale", localeValue);
 					window.__layoutShifts = [];
-					new PerformanceObserver(list => { for (const entry of list.getEntries()) if (entry.entryType === "layout-shift" && !entry.hadRecentInput) window.__layoutShifts.push({ value: entry.value, time: entry.startTime }); }).observe({ type: "layout-shift", buffered: true });
-				}, locale);
+					(window as any).__privateFrames = [];
+					let frame = 0;
+					const sample = () => { if (frame++ < 40) { const rect = (selector: string) => { const r=document.querySelector(selector)?.getBoundingClientRect(); return r ? [r.top,r.height] : null; }; (window as any).__privateFrames.push({time:performance.now(),header:rect(".site-header"),main:rect("main"),section:rect(viewHash === "#account" ? "#account" : "#administration"),adminBlock:rect("#administration .admin-block"),taskForm:rect("#task-form"),dependencyResults:rect("#task-form .dependency-results"),taskPanelHidden:document.querySelector("#admin-panel-tasks")?.hidden,adminHidden:document.querySelector("#administration")?.hidden,taskCatalog:rect("#roadmap-catalog-metadata"), accountDetails:rect("#token-list")}); requestAnimationFrame(sample); } };
+					requestAnimationFrame(sample);
+					new PerformanceObserver(list => { for (const entry of list.getEntries()) if (entry.entryType === "layout-shift" && !entry.hadRecentInput) window.__layoutShifts.push({ value: entry.value, time: entry.startTime, sources: (entry.sources || []).map(source => ({id:source.node?.id,className:typeof source.node?.className === "string" ? source.node.className : source.node?.tagName,text:source.node?.textContent?.trim().slice(0,80),previous:source.previousRect,current:source.currentRect})) }); }).observe({ type: "layout-shift", buffered: true });
+				}, { localeValue: locale, viewHash: view.hash });
 				let releaseSession!: () => void;
 				const sessionGate = new Promise<void>(resolve => { releaseSession = resolve; });
 				await context.route("**/api/me", async route => {
@@ -453,11 +491,11 @@ test("task, community, onboarding, account and administration views keep stable 
 				await page.waitForTimeout(100);
 				const metrics = await page.evaluate(() => ({ shifts: window.__layoutShifts as { value: number; time: number }[], width: document.documentElement.clientWidth, documentWidth: document.documentElement.scrollWidth }));
 				const result = { ...metrics, cls: maxLayoutShiftSession(metrics.shifts) };
-				if (result.cls > 0.02) console.log("private view shift", view.hash, locale, width, JSON.stringify(await page.evaluate(() => window.__layoutShifts)));
-				expect(result.cls, `${view.hash}, ${locale}, ${width}px`).toBeLessThanOrEqual(0.02);
-				expect(result.documentWidth, `horizontal overflow: ${view.hash}, ${locale}, ${width}px`).toBeLessThanOrEqual(result.width);
+				if (result.cls > 0.02) failures.push(`${view.hash}, ${locale}, ${width}px CLS ${result.cls}; layout shifts: ${JSON.stringify(metrics.shifts)}; frames: ${JSON.stringify(await page.evaluate(() => (window as any).__privateFrames))}`);
+				if (result.documentWidth > result.width) failures.push(`${view.hash}, ${locale}, ${width}px horizontal overflow ${result.documentWidth}/${result.width}`);
 				await context.close();
 			}
 		}
 	}
+	expect(failures, "All public/private locale and viewport combinations must stay within CLS and overflow budgets").toEqual([]);
 });

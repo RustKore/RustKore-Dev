@@ -455,7 +455,7 @@ async function loadAdminReservations(cursor=null, append=false) {
   more.hidden=!page.nextCursor;more.onclick=()=>{if(page.nextCursor)loadAdminReservations(page.nextCursor,true);};
  }catch(error){if(!append)list.replaceChildren(el("li","error-state",error.message));more.hidden=true;}
 }
-function createDependencyPicker(root, initial = [], excludeTaskId = null) {
+function createDependencyPicker(root, initial = [], excludeTaskId = null, deferInitialLoad = false) {
 	const draftKey = excludeTaskId || null, selected = new Map(taskDependencyDrafts.get(draftKey) || initial.filter(item=>item?.id&&item.id!==excludeTaskId).map(item=>[item.id,item]));let query=draftKey?taskDependencyQueries.get(draftKey)||"":"",cursor=null,request=0;
 	const saveDraft = () => { if (draftKey) taskDependencyDrafts.set(draftKey, new Map(selected)); };
 	const searchLabel=el("label","dependency-search-label"),searchCopy=el("span","",t("admin.dynamic.searchByTask")),search=el("input","dependency-search-input");search.dataset.uiFormControlKey="dependency-search";search.type="search";search.maxLength=100;search.placeholder=t("admin.dynamic.searchTasks");search.value=query;searchLabel.append(searchCopy,search);
@@ -470,13 +470,14 @@ function createDependencyPicker(root, initial = [], excludeTaskId = null) {
 	const relocalize=()=>{if(!root.isConnected){window.removeEventListener("rustkore:languagechange",relocalize);return;}searchCopy.textContent=t("admin.dynamic.searchByTask");search.placeholder=t("admin.dynamic.searchTasks");selectedBox.setAttribute("aria-label",t("admin.dynamic.selectedDependencies"));results.setAttribute("aria-label",t("admin.dynamic.dependencyResults"));more.textContent=t("admin.dynamic.load20More");renderSelected();if(renderError)results.replaceChildren(el("p","error-state",renderError.message));else if(renderedTasks?.length===0)results.replaceChildren(el("p","field-help",t("admin.dynamic.noMatchingTasks")));};
 	ui.onLanguageChange(relocalize);
  let timer=0;search.addEventListener("input",()=>{clearTimeout(timer);query=search.value.trim();if(draftKey)taskDependencyQueries.set(draftKey,query);timer=setTimeout(()=>renderPage(),180);});more.addEventListener("click",()=>{if(cursor)renderPage(cursor,true);});
- renderSelected();renderPage();
- return {getSelectedIds:()=>[...selected.keys()],clear:()=>{selected.clear();if(draftKey){taskDependencyDrafts.delete(draftKey);taskDependencyQueries.delete(draftKey);}renderSelected();renderCurrentResults();},selected};
+	renderSelected();if(!deferInitialLoad)renderPage();
+	return {getSelectedIds:()=>[...selected.keys()],load:()=>renderPage(),clear:()=>{selected.clear();if(draftKey){taskDependencyDrafts.delete(draftKey);taskDependencyQueries.delete(draftKey);}renderSelected();renderCurrentResults();},selected};
 }
 async function loadAdmin() {
  try {
   const isOwner = account?.capabilities?.includes("admin");
   if(!taskDependencyPicker) taskDependencyPicker=createDependencyPicker($("#task-form [data-dependency-picker]"));
+  taskDependencyPicker.load();
   const [submissions, collaborators, context, catalog, reservations] = await Promise.all([
    api("/api/admin/submissions"), isOwner ? api("/api/admin/collaborators?limit=100") : Promise.resolve({collaborators:[]}),
    isOwner ? api("/api/admin/context") : Promise.resolve({content:""}), api("/api/admin/roadmap/catalog"), api("/api/admin/reservations?limit=100")
@@ -955,6 +956,7 @@ async function boot() {
  $$('[data-copy-mcp-endpoint]').forEach(button => { button.dataset.copy = mcpEndpoint; });
  if (["localhost", "127.0.0.1"].includes(location.hostname)) $("#local-data-banner").hidden = false;
 	setupCompactSections();
+	if (!taskDependencyPicker) taskDependencyPicker = createDependencyPicker($("#task-form [data-dependency-picker]"), [], null, true);
 	const dashboardRequest = api("/api/dashboard").then(data => { lastFingerprint = fingerprint(data); clearDashboardDataStatus(); renderDashboard(data); }).catch(() => { markSectionsUnavailable(); $("#last-updated").textContent = t("admin.dynamic.dataUnavailable"); setDashboardDataStatus(false); });
 	const sessionRequest = loadSession({ refresh: Boolean(new URLSearchParams(location.search).get("discord-flow")) }).catch(error => notice(error.message));
 	handleLocation();

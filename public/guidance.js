@@ -303,7 +303,8 @@ async function updateGuidanceAccountContext(status, session) {
 }
 
 async function topicData(id) {
-	const article = getTopic(id);
+	let article = getTopic(id);
+	if (!article && await loadCatalog()) article = getTopic(id);
 	if (!article) throw new Error(`Unknown guidance topic: ${id}`);
 	let domain = loadedDomains.get(article.group);
 	if (!domain) { domain = await domainLoaders[article.group](); loadedDomains.set(article.group, domain); }
@@ -506,7 +507,7 @@ function installLocalizedInlineHelp() {
 	];
 	for (const [selector, id] of placements) {
 		for (const field of document.querySelectorAll(selector)) {
-			if (!getTopic(id) || field.closest(".guidance-field")?.querySelector(`details[data-guidance-hint="${id}"]`)) continue;
+			if (field.closest(".guidance-field")?.querySelector(`details[data-guidance-hint="${id}"]`)) continue;
 			const wrappingLabel = field.closest("label");
 			let fieldContainer = field.closest(".admin-field-group");
 			let labelNode = wrappingLabel?.querySelector(":scope > span:not(.field-help)") || fieldContainer?.querySelector(":scope > .admin-field-label") || field.closest(".guidance-field")?.querySelector(".guidance-field-label");
