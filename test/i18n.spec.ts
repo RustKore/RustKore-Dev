@@ -149,6 +149,15 @@ describe("interface translations", () => {
     expect(translatePublicContent("alternative", "D14-A1", "tradeoffs", ["A different, newer trade-off."], "pt-BR")).toEqual(["A different, newer trade-off."]);
   });
 
+  it("renders canonical English architecture copy independently of the selected interface locale", () => {
+    expect(translatePublicContent("decision", "D04", "title", "Quando a IA deve ser avaliada?", "en")).toBe("When should the AI be evaluated?");
+    expect(translatePublicContent("decision", "D14", "question", "Qual formato textual atende melhor à direção modular de configuração já acordada?", "en")).toBe("Which textual format best serves the agreed modular configuration direction?");
+    expect(translatePublicContent("decision", "D49", "title", "Quais arquivos canônicos e responsabilidades devem ser apresentados aos usuários?", "en")).toBe("What canonical files and responsibilities should users see?");
+    expect(translatePublicContent("alternative", "D49-A1", "name", "Um arquivo por função", "en")).toBe("File per function");
+    expect(translatePublicContent("decision", "D56", "question", "A revised question not in the translation catalog.", "en")).toBe("A revised question not in the translation catalog.");
+    expect(translatePublicContent("decision", "D04", "title", "Quando a IA deve ser avaliada?", "pt-BR")).toBe("Quando a IA deve ser avaliada?");
+  });
+
   it("translates curated public Roadmap content and release criteria with source-matched fallback", () => {
     const criterion = "Connect to a server.";
     expect(translatePublicContent("releaseAcceptance", "prototype.acceptance.001", "description", criterion, "pt-BR")).toBe("Conecte-se a um servidor.");

@@ -40,6 +40,8 @@ describe("Discord footer correlation", () => {
 	it("accepts the platform's prefixed architectural decision identifiers", () => {
 		const decision = { ...base, entityType: "decision" as const, entityId: "decision-84a5a86c-9fcb-4380-962f-3e51ddb6f345" };
 		expect(parseCorrelationIconUrl(correlationIconUrl(decision))).toEqual({ state: "valid", value: decision });
+		const question = { ...base, entityType: "decision" as const, entityId: "question-84a5a86c-9fcb-4380-962f-3e51ddb6f345" };
+		expect(parseCorrelationIconUrl(correlationIconUrl(question))).toEqual({ state: "valid", value: question });
 	});
 
 	it("accepts preserved seeded decision IDs while rejecting other short IDs", () => {

@@ -221,7 +221,7 @@ export async function architectureApi(request: Request, env: { rustkore_db: D1Da
 		CASE WHEN h.operation IN ('approved','rejected','superseded','applied_decision') THEN 1 ELSE 0 END,0,
 		CASE WHEN h.operation IN ('approved','rejected','superseded','applied_decision') THEN 0 ELSE 1 END,'pending',unixepoch(),unixepoch(),unixepoch()
 		FROM architecture_history h JOIN architecture_decisions d ON d.id=? WHERE h.id=? AND h.visibility='public' AND d.visibility='public' AND d.status<>'draft'
-		AND ?=1 AND ((h.entity_type='decision' AND h.entity_id=d.id AND h.operation IN ('proposed','published','edited','alternative_added','approved','rejected','deferred','superseded')) OR (h.entity_type='model' AND h.operation='applied_decision' AND json_extract(h.snapshot_json,'$.decisionId')=d.id))
+		AND (?=1 OR h.operation IN ('question_recorded','question_updated')) AND ((h.entity_type='decision' AND h.entity_id=d.id AND h.operation IN ('proposed','published','edited','alternative_added','approved','rejected','deferred','superseded')) OR (h.entity_type='model' AND h.operation='applied_decision' AND json_extract(h.snapshot_json,'$.decisionId')=d.id) OR (h.entity_type='decision' AND h.entity_id=d.id AND h.operation IN ('question_recorded','question_updated') AND d.question_state IS NOT NULL))
 		ON CONFLICT(source_history_id) DO NOTHING`).bind(decisionId,historyId,deliberationEnabled ? 1 : 0);
 	const modelRevisionAfterHistory = (historyId: string) => db.prepare(`UPDATE architecture_sequences SET next_value=next_value+1 WHERE name='model_revision' AND EXISTS(SELECT 1 FROM architecture_history WHERE id=?)`).bind(historyId);
 
@@ -256,6 +256,7 @@ export async function architectureApi(request: Request, env: { rustkore_db: D1Da
 			statements.push(db.prepare(`UPDATE architecture_sequences SET next_value=next_value+1 WHERE name='model_revision' AND EXISTS(SELECT 1 FROM architecture_history WHERE id=?) AND EXISTS(SELECT 1 FROM architecture_apply_assertions WHERE decision_id=?) AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL)`).bind(historyId,id,actor.sessionHash,actor.collaboratorId));
 			statements.push(db.prepare(`UPDATE architecture_apply_assertions SET assertion_ok=CASE WHEN changes()=1 AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL) AND (SELECT COUNT(*) FROM architecture_decision_elements WHERE decision_id=?)=? AND (SELECT COUNT(*) FROM architecture_work_links WHERE decision_id=? AND link_kind='tracks')=? THEN 1 ELSE 0 END WHERE decision_id=?`).bind(actor.sessionHash,actor.collaboratorId,id,components.length,id,tasks.length,id));
 			statements.push(db.prepare(`DELETE FROM architecture_apply_assertions WHERE decision_id=?`).bind(id));
+			if (discordDeliveryEnabled) statements.push(architectureEventOutbox(historyId,id));
 			try {
 				const result = await db.batch(statements);
 				if (result[0].meta.changes !== 1) return response({ error: "Write authorization expired" }, 403);
@@ -294,6 +295,7 @@ export async function architectureApi(request: Request, env: { rustkore_db: D1Da
 			statements.push(db.prepare(`UPDATE architecture_sequences SET next_value=next_value+1 WHERE name='model_revision' AND EXISTS(SELECT 1 FROM architecture_history WHERE id=?) AND EXISTS(SELECT 1 FROM architecture_apply_assertions WHERE decision_id=?) AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL)`).bind(historyId,id,actor.sessionHash,actor.collaboratorId));
 			statements.push(db.prepare(`UPDATE architecture_apply_assertions SET assertion_ok=CASE WHEN changes()=1 AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL) AND (SELECT COUNT(*) FROM architecture_decision_elements WHERE decision_id=?)=? AND (SELECT COUNT(*) FROM architecture_work_links WHERE decision_id=? AND link_kind='tracks')=? THEN 1 ELSE 0 END WHERE decision_id=?`).bind(actor.sessionHash,actor.collaboratorId,id,components.length,id,tasks.length,id));
 			statements.push(db.prepare(`DELETE FROM architecture_apply_assertions WHERE decision_id=?`).bind(id));
+			if (discordDeliveryEnabled) statements.push(architectureEventOutbox(historyId,id));
 			try {
 				const result = await db.batch(statements);
 				if (result[1].meta.changes !== 1) return response({ error: "Question changed or write authorization expired" }, 409);

@@ -1,3 +1,5 @@
+import { architectureEnglishText, architectureDecisionTranslations, architectureAlternativeTranslations } from "./architecture-publication-copy.js";
+
 const catalog = {
   element: {
     "rustkore": { name: ["RustKore", "RustKore"], description: ["A community-built Rust reimplementation of useful OpenKore capabilities, with a new architecture and no promise of legacy compatibility.", "Uma reimplementação comunitária em Rust de recursos úteis do OpenKore, com uma nova arquitetura e sem promessa de compatibilidade legada."] },
@@ -37,20 +39,7 @@ const catalog = {
     companions: { name: ["Companions", "Companheiros"] }, crafting: { name: ["Crafting & Special Systems", "Criação e sistemas especiais"] }, configuration: { name: ["Configuration & Data", "Configuração e dados"] },
     scripting: { name: ["Scripting & Extensions", "Scripts e extensões"] }, ui: { name: ["User Interface", "Interface do usuário"] }, reliability: { name: ["Reliability & Performance", "Confiabilidade e desempenho"] }
   },
-  decision: {
-    D04: { title: ["When should the AI be evaluated?", "Quando a IA deve ser avaliada?"], question: ["When should the AI evaluate goals and policies?", "Quando a IA deve avaliar metas e políticas?"] },
-    D06: { title: ["How should local and future global navigation be structured?", "Como estruturar a navegação local e a futura navegação global?"], question: ["How should local and future global navigation be structured?", "Como estruturar a navegação local e a futura navegação global?"] },
-    D07: { title: ["Which navigation data, cost, and algorithms are needed?", "Quais dados, custos e algoritmos de navegação são necessários?"], question: ["Which map data, costs, and navigation algorithms are useful?", "Quais dados de mapa, custos e algoritmos de navegação são úteis?"] },
-    D14: { title: ["Which text format fits modular configuration?", "Qual formato de texto atende à configuração modular?"], question: ["Which textual format best serves the agreed modular configuration direction?", "Qual formato textual atende melhor à direção modular de configuração já acordada?"] },
-    D49: { title: ["What canonical files and responsibilities should users see?", "Quais arquivos canônicos e responsabilidades devem ser apresentados aos usuários?"], question: ["Which files and responsibility boundaries should be canonical?", "Quais arquivos e limites de responsabilidade devem ser canônicos?"] },
-    D50: { title: ["What defaults and templates should be delivered?", "Quais padrões e modelos devem ser fornecidos?"], question: ["Which defaults and templates should ship, and how will users discover options?", "Quais padrões e modelos devem ser incluídos, e como os usuários descobrirão as opções?"] },
-    D51: { title: ["How should conditions, targets, units, and language be expressed?", "Como expressar condições, alvos, unidades e linguagem?"], question: ["What grammar should represent conditions, targets, units, and language?", "Qual gramática deve representar condições, alvos, unidades e linguagem?"] },
-    D52: { title: ["How should priorities and overlapping rules be resolved?", "Como resolver prioridades e regras sobrepostas?"], question: ["How should priorities, overlapping rules, and conflicts between files be resolved?", "Como resolver prioridades, regras sobrepostas e conflitos entre arquivos?"] },
-    D53: { title: ["How should profiles, absence, disablement, lists, and overrides work?", "Como devem funcionar perfis, ausência, desativação, listas e substituições?"], question: ["How should users reuse profiles and represent absent, disabled, list, and override values?", "Como os usuários devem reutilizar perfis e representar valores ausentes, desativados, listas e substituições?"] },
-    D54: { title: ["How should config evolve without losing preferences?", "Como evoluir a configuração sem perder preferências?"], question: ["How should configuration be versioned, validated, diagnosed, and updated without losing user preferences?", "Como versionar, validar, diagnosticar e atualizar a configuração sem perder preferências do usuário?"] },
-    D55: { title: ["Optional visual configuration", "Configuração visual opcional"], question: ["How could optional visual editing use the same configuration model?", "Como uma edição visual opcional poderia usar o mesmo modelo de configuração?"] },
-    D56: { title: ["How will configuration usability be demonstrated?", "Como demonstrar a usabilidade da configuração?"], question: ["What evidence will show that configuration is genuinely user friendly?", "Quais evidências demonstrarão que a configuração é realmente fácil de usar?"] }
-  }
+  decision: { ...architectureDecisionTranslations }
 };
 
 const curatedDetails = {
@@ -326,44 +315,44 @@ const curatedDetails = {
       D56: { motivation: ["Developer opinion is quick but biased; representative tasks provide observable evidence.", "A opinião de desenvolvedores é rápida, mas tendenciosa; tarefas representativas fornecem evidências observáveis."], recommendation: ["Compare representative tasks across formats. Set criteria in advance and measure completion time, errors, and requests for help.", "Comparar tarefas representativas entre formatos. Definir critérios com antecedência e medir tempo de conclusão, erros e pedidos de ajuda."], evidence: { "Compare representative edits across candidate formats.": "Comparar edições representativas nos formatos candidatos.", "Test error recovery, existing values, and localization of diagnostics.": "Testar recuperação de erros, valores existentes e localização dos diagnósticos.", "Measure task completion time, errors, and requests for assistance.": "Medir o tempo de conclusão das tarefas, os erros e os pedidos de ajuda." } }
     },
     alternative: {
-      "D04-A1": { name: ["Fixed tick", "Tick fixo"], tradeoffs: { "Predictable cadence; pays idle cost.": "Ritmo previsível; consome recursos mesmo em repouso." } },
-      "D04-A2": { name: ["Pure events", "Somente eventos"], tradeoffs: { "Reactive; risks reentrancy and packet-driven storms.": "Reativo; pode causar reentrância e tempestades acionadas por pacotes." } },
-      "D04-A3": { name: ["Hybrid", "Híbrido"], tradeoffs: { "Timers and event grouping; adds scheduling policy.": "Temporizadores e agrupamento de eventos; acrescenta regras de agendamento." } },
-      "D06-A1": { name: ["Monolithic routine", "Rotina monolítica"], tradeoffs: { "Fast at first; couples planning, execution, and progress.": "Rápida no início; acopla planejamento, execução e progresso." } },
-      "D06-A2": { name: ["Separate planning and execution", "Planejamento e execução separados"], tradeoffs: { "Reusable boundary; requires a clear result/progress contract.": "Limite reutilizável; exige um contrato claro para resultados e progresso." } },
-      "D06-A3": { name: ["Universal graph framework", "Framework universal de grafos"], tradeoffs: { "Premature breadth and framework cost.": "Amplitude prematura e custo de manutenção do framework." } },
-      "D07-A1": { name: ["Conventional A*", "A* convencional"], tradeoffs: { "Simple baseline; optimizes its configured path cost only.": "Base simples; otimiza apenas o custo de caminho configurado." } },
-      "D07-A2": { name: ["Precomputed connectivity", "Conectividade pré-calculada"], tradeoffs: { "Can speed global reachability; needs data generation and maintenance.": "Pode acelerar o cálculo de alcançabilidade global; requer geração e manutenção dos dados." } },
-      "D07-A3": { name: ["Cache or hierarchy", "Cache ou hierarquia"], tradeoffs: { "Can reduce repeated work; consumes memory and needs invalidation.": "Pode reduzir trabalho repetido; consome memória e exige invalidação." } },
-      "D07-A4": { name: ["Resource-weighted planner", "Planejador ponderado por recursos"], tradeoffs: { "Can reflect resource constraints; adds policy and cost semantics.": "Pode considerar restrições de recursos; acrescenta políticas e semântica de custos." } },
-      "D14-A1": { name: ["Restricted YAML", "YAML restrito"], tradeoffs: { "Readable hierarchy; indentation and ambiguity risks.": "Hierarquia legível; há riscos ligados à indentação e à ambiguidade." } },
-      "D14-A2": { name: ["TOML", "TOML"], tradeoffs: { "Clear types; nested lists can be more verbose.": "Tipos claros; listas aninhadas podem ser mais verbosas." } },
-      "D14-A3": { name: ["JSON", "JSON"], tradeoffs: { "Interoperable; no standard comments.": "Interoperável; não possui comentários padronizados." } },
-      "D14-A4": { name: ["Purpose-built DSL", "Linguagem específica de domínio"], tradeoffs: { "Potentially ergonomic; creates parser and maintenance cost.": "Pode ser ergonômica; cria custos de parser e manutenção." } },
-      "D49-A1": { name: ["File per function", "Um arquivo por função"], tradeoffs: { "Easy to locate; requires agreement on capability boundaries.": "Fácil de localizar; exige acordo sobre os limites das capacidades." } },
-      "D49-A2": { name: ["File per entity", "Um arquivo por entidade"], tradeoffs: { "Entity cohesion; can fragment policies across files.": "Coesão por entidade; pode fragmentar políticas entre arquivos." } },
-      "D49-A3": { name: ["Many files per detail", "Vários arquivos por detalhe"], tradeoffs: { "Fine grained; raises discovery and maintenance complexity.": "Granular; aumenta a complexidade de descoberta e manutenção." } },
-      "D50-A1": { name: ["Everything populated", "Tudo preenchido"], tradeoffs: { "Visible and discoverable; can be noisy.": "Visível e fácil de descobrir; pode gerar excesso de informação." } },
-      "D50-A2": { name: ["Overrides only", "Somente substituições"], tradeoffs: { "Compact; hides available configuration.": "Compacta; oculta as opções de configuração disponíveis." } },
-      "D50-A3": { name: ["Essentials active, advanced options commented", "Essenciais ativos, opções avançadas comentadas"], tradeoffs: { "Balanced; needs clear canonical defaults/schema.": "Equilibrada; requer padrões e schema canônicos claros." } },
-      "D51-A1": { name: ["Typed predicates", "Predicados tipados"], tradeoffs: { "Simple and extensible; requires a defined vocabulary.": "Simples e extensíveis; exigem um vocabulário definido." } },
-      "D51-A2": { name: ["Text expressions", "Expressões textuais"], tradeoffs: { "Compact; adds a parser and expression semantics.": "Compactas; acrescentam parser e semântica de expressões." } },
-      "D51-A3": { name: ["Full DSL", "DSL completa"], tradeoffs: { "Expressive; raises power and maintenance cost.": "Expressiva; aumenta o poder e o custo de manutenção." } },
-      "D52-A1": { name: ["First matching rule", "Primeira regra correspondente"], tradeoffs: { "Simple; sensitive to file/order changes.": "Simples; sensível a mudanças nos arquivos e na ordem." } },
-      "D52-A2": { name: ["Explicit priority and tie-break", "Prioridade e desempate explícitos"], tradeoffs: { "Predictable; requires more fields and a deterministic rule.": "Previsível; exige mais campos e uma regra determinística." } },
-      "D52-A3": { name: ["Policy arbitration", "Arbitragem de políticas"], tradeoffs: { "Useful for action conflicts; should not replace config precedence.": "Útil para conflitos entre ações; não deve substituir a precedência da configuração." } },
-      "D53-A1": { name: ["No profiles", "Sem perfis"], tradeoffs: { "Minimal semantics; repeats settings.": "Semântica mínima; repete configurações." } },
-      "D53-A2": { name: ["Partial profiles", "Perfis parciais"], tradeoffs: { "Reusable; needs explicit composition.": "Reutilizáveis; exigem composição explícita." } },
-      "D53-A3": { name: ["Implicit inheritance", "Herança implícita"], tradeoffs: { "Flexible; adds complexity.": "Flexível; acrescenta complexidade." } },
-      "D54-A1": { name: ["Regenerate everything", "Regenerar tudo"], tradeoffs: { "Easy to implement; risks losing preferences.": "Fácil de implementar; pode apagar preferências." } },
-      "D54-A2": { name: ["Explicit migration/diff", "Migração/diff explícito"], tradeoffs: { "Safer; takes more implementation effort.": "Mais seguro; exige maior esforço de implementação." } },
-      "D54-A3": { name: ["Localized editing", "Edição localizada"], tradeoffs: { "Preserves comments; may require a specialized library.": "Preserva comentários; pode exigir uma biblioteca especializada." } },
-      "D55-A1": { name: ["Assisted text editor", "Editor de texto assistido"], tradeoffs: { "Low cost; relies on text fluency.": "Baixo custo; depende da familiaridade com texto." } },
-      "D55-A2": { name: ["Form per area", "Formulário por área"], tradeoffs: { "Accessible; must round-trip the same model.": "Acessível; deve preservar o mesmo modelo na leitura e gravação." } },
-      "D55-A3": { name: ["Independent UI model", "Modelo de interface independente"], tradeoffs: { "Can diverge from user files and validation.": "Pode divergir dos arquivos do usuário e de suas validações." } },
-      "D56-A1": { name: ["Developer opinion", "Opinião de desenvolvedores"], tradeoffs: { "Low cost; high bias.": "Baixo custo; alto viés." } },
-      "D56-A2": { name: ["Representative tasks across formats", "Tarefas representativas entre formatos"], tradeoffs: { "Relevant comparison; requires a prepared test and participants.": "Comparação relevante; exige teste preparado e participantes." } },
-      "D56-A3": { name: ["Extensive usability study", "Estudo amplo de usabilidade"], tradeoffs: { "Broader evidence; higher time and cost.": "Evidências mais abrangentes; maior custo e duração." } }
+      "D04-A1": { tradeoffs: { "Predictable cadence; pays idle cost.": "Ritmo previsível; consome recursos mesmo em repouso." } },
+      "D04-A2": { tradeoffs: { "Reactive; risks reentrancy and packet-driven storms.": "Reativo; pode causar reentrância e tempestades acionadas por pacotes." } },
+      "D04-A3": { tradeoffs: { "Timers and event grouping; adds scheduling policy.": "Temporizadores e agrupamento de eventos; acrescenta regras de agendamento." } },
+      "D06-A1": { tradeoffs: { "Fast at first; couples planning, execution, and progress.": "Rápida no início; acopla planejamento, execução e progresso." } },
+      "D06-A2": { tradeoffs: { "Reusable boundary; requires a clear result/progress contract.": "Limite reutilizável; exige um contrato claro para resultados e progresso." } },
+      "D06-A3": { tradeoffs: { "Premature breadth and framework cost.": "Amplitude prematura e custo de manutenção do framework." } },
+      "D07-A1": { tradeoffs: { "Simple baseline; optimizes its configured path cost only.": "Base simples; otimiza apenas o custo de caminho configurado." } },
+      "D07-A2": { tradeoffs: { "Can speed global reachability; needs data generation and maintenance.": "Pode acelerar o cálculo de alcançabilidade global; requer geração e manutenção dos dados." } },
+      "D07-A3": { tradeoffs: { "Can reduce repeated work; consumes memory and needs invalidation.": "Pode reduzir trabalho repetido; consome memória e exige invalidação." } },
+      "D07-A4": { tradeoffs: { "Can reflect resource constraints; adds policy and cost semantics.": "Pode considerar restrições de recursos; acrescenta políticas e semântica de custos." } },
+      "D14-A1": { tradeoffs: { "Readable hierarchy; indentation and ambiguity risks.": "Hierarquia legível; há riscos ligados à indentação e à ambiguidade." } },
+      "D14-A2": { tradeoffs: { "Clear types; nested lists can be more verbose.": "Tipos claros; listas aninhadas podem ser mais verbosas." } },
+      "D14-A3": { tradeoffs: { "Interoperable; no standard comments.": "Interoperável; não possui comentários padronizados." } },
+      "D14-A4": { tradeoffs: { "Potentially ergonomic; creates parser and maintenance cost.": "Pode ser ergonômica; cria custos de parser e manutenção." } },
+      "D49-A1": { tradeoffs: { "Easy to locate; requires agreement on capability boundaries.": "Fácil de localizar; exige acordo sobre os limites das capacidades." } },
+      "D49-A2": { tradeoffs: { "Entity cohesion; can fragment policies across files.": "Coesão por entidade; pode fragmentar políticas entre arquivos." } },
+      "D49-A3": { tradeoffs: { "Fine grained; raises discovery and maintenance complexity.": "Granular; aumenta a complexidade de descoberta e manutenção." } },
+      "D50-A1": { tradeoffs: { "Visible and discoverable; can be noisy.": "Visível e fácil de descobrir; pode gerar excesso de informação." } },
+      "D50-A2": { tradeoffs: { "Compact; hides available configuration.": "Compacta; oculta as opções de configuração disponíveis." } },
+      "D50-A3": { tradeoffs: { "Balanced; needs clear canonical defaults/schema.": "Equilibrada; requer padrões e schema canônicos claros." } },
+      "D51-A1": { tradeoffs: { "Simple and extensible; requires a defined vocabulary.": "Simples e extensíveis; exigem um vocabulário definido." } },
+      "D51-A2": { tradeoffs: { "Compact; adds a parser and expression semantics.": "Compactas; acrescentam parser e semântica de expressões." } },
+      "D51-A3": { tradeoffs: { "Expressive; raises power and maintenance cost.": "Expressiva; aumenta o poder e o custo de manutenção." } },
+      "D52-A1": { tradeoffs: { "Simple; sensitive to file/order changes.": "Simples; sensível a mudanças nos arquivos e na ordem." } },
+      "D52-A2": { tradeoffs: { "Predictable; requires more fields and a deterministic rule.": "Previsível; exige mais campos e uma regra determinística." } },
+      "D52-A3": { tradeoffs: { "Useful for action conflicts; should not replace config precedence.": "Útil para conflitos entre ações; não deve substituir a precedência da configuração." } },
+      "D53-A1": { tradeoffs: { "Minimal semantics; repeats settings.": "Semântica mínima; repete configurações." } },
+      "D53-A2": { tradeoffs: { "Reusable; needs explicit composition.": "Reutilizáveis; exigem composição explícita." } },
+      "D53-A3": { tradeoffs: { "Flexible; adds complexity.": "Flexível; acrescenta complexidade." } },
+      "D54-A1": { tradeoffs: { "Easy to implement; risks losing preferences.": "Fácil de implementar; pode apagar preferências." } },
+      "D54-A2": { tradeoffs: { "Safer; takes more implementation effort.": "Mais seguro; exige maior esforço de implementação." } },
+      "D54-A3": { tradeoffs: { "Preserves comments; may require a specialized library.": "Preserva comentários; pode exigir uma biblioteca especializada." } },
+      "D55-A1": { tradeoffs: { "Low cost; relies on text fluency.": "Baixo custo; depende da familiaridade com texto." } },
+      "D55-A2": { tradeoffs: { "Accessible; must round-trip the same model.": "Acessível; deve preservar o mesmo modelo na leitura e gravação." } },
+      "D55-A3": { tradeoffs: { "Can diverge from user files and validation.": "Pode divergir dos arquivos do usuário e de suas validações." } },
+      "D56-A1": { tradeoffs: { "Low cost; high bias.": "Baixo custo; alto viés." } },
+      "D56-A2": { tradeoffs: { "Relevant comparison; requires a prepared test and participants.": "Comparação relevante; exige teste preparado e participantes." } },
+      "D56-A3": { tradeoffs: { "Broader evidence; higher time and cost.": "Evidências mais abrangentes; maior custo e duração." } }
     },
   relationship: {
     "resource-runtime": { meaning: ["Shared Resource Registry → Session Runtime. Provides immutable versioned resource views; session state remains separately owned.", "Shared Resource Registry → Session Runtime. Disponibiliza visões imutáveis e versionadas dos recursos; o estado da sessão continua sob responsabilidade própria."] },
@@ -398,6 +387,11 @@ const curatedDetails = {
     "supervisor-runtime": { meaning: ["Supervisor → Session Runtime. Supervisor creates and coordinates session handles and lifecycle generations, not per-session world mutation.", "Supervisor → Session Runtime. Supervisor cria e coordena handles e gerações do ciclo de vida, não alterações no mundo de cada sessão."] }
   }
 };
+
+for (const [id, entry] of Object.entries(architectureAlternativeTranslations)) {
+	  curatedDetails.alternative[id] ??= {};
+	  curatedDetails.alternative[id].name = entry.name;
+}
 
 for (const [kind, records] of Object.entries(curatedDetails)) {
   catalog[kind] ??= {};
@@ -685,6 +679,14 @@ function sourceTranslation(entry, source) {
   return entry && typeof entry === "object" ? entry[source] : undefined;
 }
 
+function sourceEnglishTranslation(entry, source) {
+  if (Array.isArray(entry)) return entry[1] === source ? entry[0] : undefined;
+  if (entry && typeof entry === "object") {
+    for (const [english, localized] of Object.entries(entry)) if (localized === source) return english;
+  }
+  return undefined;
+}
+
 function publicTranslation(kind, id, field, source) {
   if (kind === "element" && id === "rustkore" && ["description", "responsibilities"].includes(field) && typeof source === "string" && source.startsWith("Independent Rust client for authorized ")) return "Implementação independente do OpenKore em Rust para ambientes autorizados.";
   return sourceTranslation(catalog[kind]?.[id]?.[field], source)
@@ -698,12 +700,18 @@ export function translatePublicContent(kind, id, field, value, locale = "en") {
     const safePortuguese = "Implementação independente do OpenKore em Rust para ambientes autorizados.";
     const translate = source => {
       if (typeof source === "string" && source.startsWith("Independent Rust client for authorized ")) return locale === "pt-BR" ? safePortuguese : safeEnglish;
-      return locale === "pt-BR" ? (publicTranslation(kind, id, field, source) ?? source) : source;
+      if (locale === "pt-BR") return publicTranslation(kind, id, field, source) ?? source;
+      return sourceEnglishTranslation(catalog.element?.rustkore?.[field], source) ?? source;
     };
     return Array.isArray(value) ? value.map(translate) : translate(value);
   }
-  if (locale !== "pt-BR") return value;
-  const translate = (source) => publicTranslation(kind, id, field, source) ?? source;
+  const translate = (source) => {
+    if (locale === "pt-BR") return publicTranslation(kind, id, field, source) ?? source;
+    return architectureEnglishText(kind, id, field, source)
+      ?? sourceEnglishTranslation(catalog[kind]?.[id]?.[field], source)
+      ?? (kind === "element" ? sourceEnglishTranslation(historicalElementTranslations[id]?.[field], source) : kind === "feature" ? sourceEnglishTranslation(historicalFeatureTranslations[id]?.[field], source) : undefined)
+      ?? source;
+  };
   return Array.isArray(value) ? value.map(translate) : translate(value);
 }
 
