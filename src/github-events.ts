@@ -305,7 +305,8 @@ function nextBackfillPage(response: Response, source: BackfillSource, page: numb
 	const perPage = source.entity_type === "issue" ? BACKFILL_PER_PAGE : PR_PER_PAGE;
 	const expectedSort = source.entity_type === "issue" ? "created" : "updated";
 	const nextPage = Number(next.searchParams.get("page"));
-	if (next.origin !== API || next.pathname !== `/repos/${source.repository_name}/${collection}`
+	const expectedPaths = new Set([`/repos/${source.repository_name}/${collection}`, `/repositories/${source.repository_id}/${collection}`]);
+	if (next.origin !== API || !expectedPaths.has(next.pathname)
 		|| next.searchParams.get("state") !== "open" || next.searchParams.get("sort") !== expectedSort
 		|| next.searchParams.get("direction") !== "asc" || next.searchParams.get("per_page") !== String(perPage)
 		|| !Number.isSafeInteger(nextPage) || nextPage !== page + 1) throw new Error("invalid_response");

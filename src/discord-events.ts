@@ -260,11 +260,11 @@ export function taskCreatedOutboxStatement(db: Database, taskId: string) {
 
 /** Enqueue a bounded, opt-in snapshot scan for current public tasks into the existing outbox. */
 export async function enqueueInitialTaskBackfill(db: Database, enabled: boolean, batchSize = 20) {
-	if (!enabled) return { queued: 0, complete: false };
+	if (!enabled) return { queued: 0, complete: false, d1Queries: 0 };
 	const limit = Math.max(1, Math.min(50, Math.floor(batchSize)));
 	await db.prepare("INSERT INTO discord_initial_backfill(key,cursor_task_id,completed,updated_at) VALUES('tasks',NULL,0,unixepoch()) ON CONFLICT(key) DO NOTHING").run();
 	const cursor = await db.prepare("SELECT cursor_task_id AS cursorTaskId,completed FROM discord_initial_backfill WHERE key='tasks'").first<any>();
-	if (!cursor || cursor.completed === 1) return { queued: 0, complete: true };
+	if (!cursor || cursor.completed === 1) return { queued: 0, complete: true, d1Queries: 2 };
 	const tasks = await db.prepare(`SELECT t.id,
 		(SELECT a.id FROM activity a WHERE a.task_id=t.id AND a.action IN ('task.created','task.updated','task.dependency_available','task.claimed','task.released','reservation.released','reservation.admin_released','reservation.expired','task.submitted','submission.accepted','submission.rejected','task.integrated') ORDER BY a.created_at DESC,a.id DESC LIMIT 1) AS sourceActivityId
 		FROM tasks t WHERE ${taskDashboardStateSql("t")}<>'integrated' AND (? IS NULL OR t.id>?)
@@ -276,7 +276,7 @@ export async function enqueueInitialTaskBackfill(db: Database, enabled: boolean,
 	const statements = tasks.results.flatMap((task) => task.sourceActivityId ? [taskEventOutboxStatement(db,task.id,task.sourceActivityId)] : []);
 	statements.push(db.prepare("UPDATE discord_initial_backfill SET cursor_task_id=?,completed=?,updated_at=unixepoch() WHERE key='tasks'").bind(last,complete?1:0));
 	await db.batch(statements);
-	return { queued: tasks.results.filter((task) => task.sourceActivityId).length, complete };
+	return { queued: tasks.results.filter((task) => task.sourceActivityId).length, complete, d1Queries: 4 };
 }
 
 // Expired reservations are recorded in the platform history on every run, whether or not Discord
