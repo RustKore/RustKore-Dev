@@ -192,7 +192,7 @@ export async function readPublicArchitectureModel(db: D1Database, identityId = "
 	};
 }
 
-export async function architectureApi(request: Request, env: { rustkore_db: D1Database; DISCORD_EVENT_DELIVERY_ENABLED?: string; ARCHITECTURE_DELIBERATION_ENABLED?: string; M4_COMMENT_SYNC_ENABLED?: string; DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID?: string }, hooks: ArchitectureHooks) {
+export async function architectureApi(request: Request, env: { rustkore_db: D1Database; DISCORD_EVENT_DELIVERY_ENABLED?: string; ARCHITECTURE_DELIBERATION_ENABLED?: string; M4_COMMENT_SYNC_ENABLED?: string; DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID?: string; DISCORD_DECISIONS_FORUM_CHANNEL_ID?: string }, hooks: ArchitectureHooks) {
 	const db = env.rustkore_db, url = new URL(request.url), path = url.pathname;
 	const discordDeliveryEnabled = env.DISCORD_EVENT_DELIVERY_ENABLED === "true";
 	const commentSyncEnabled = env.M4_COMMENT_SYNC_ENABLED === "true";

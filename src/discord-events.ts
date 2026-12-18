@@ -14,7 +14,7 @@ type EventEnv = {
 	DISCORD_BOT_TOKEN?: string;
 	DISCORD_APPLICATION_ID?: string;
 	DISCORD_TASKS_FORUM_CHANNEL_ID?: string;
-	DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID?: string;
+	DISCORD_DECISIONS_FORUM_CHANNEL_ID?: string;
 	DISCORD_ISSUES_FORUM_CHANNEL_ID?: string;
 	DISCORD_RELEASES_CHANNEL_ID?: string;
 	DISCORD_PULL_REQUESTS_FORUM_CHANNEL_ID?: string;
@@ -349,7 +349,7 @@ export async function inspectDiscordOutbox(db: Database, enabled = false, destin
 
 type ClientContext = { client: DiscordClient; writeMayHaveBeenSent: () => boolean; requestCount: () => number };
 function destinationIdFor(env: EventEnv, row: Pick<ClaimedEvent,"destinationKey">) {
-	if (row.destinationKey === "discussions") return env.DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID;
+	if (row.destinationKey === "discussions") return env.DISCORD_DECISIONS_FORUM_CHANNEL_ID;
 	if (row.destinationKey === "issues") return env.DISCORD_ISSUES_FORUM_CHANNEL_ID;
 	if (row.destinationKey === "pull_requests") return env.DISCORD_PULL_REQUESTS_FORUM_CHANNEL_ID;
 	if (row.destinationKey === "releases") return env.DISCORD_RELEASES_CHANNEL_ID;
@@ -637,7 +637,7 @@ async function claim(db: Database, env: EventEnv): Promise<ClaimedEvent | null> 
 		AND ((status IN ('pending','uncertain') AND attempts<? AND next_attempt_at<=unixepoch()) OR (status='processing' AND lease_until<=unixepoch() AND attempts<?))
 		RETURNING id,COALESCE(source_activity_id,source_history_id,source_github_event_id) AS sourceActivityId,entity_type AS entityType,entity_id AS entityId,destination_key AS destinationKey,aggregate_revision AS aggregateRevision,status,attempts,reconcile_required AS reconcileRequired,attempted_topic_name AS attemptedTopicName,lease_token AS leaseToken,
 			notification_required AS notificationRequired,snapshot_completed AS snapshotCompleted,notification_completed AS notificationCompleted,notification_reconcile_required AS notificationReconcileRequired`)
-		.bind(leaseToken, LEASE_SECONDS, MAX_ATTEMPTS, MAX_ATTEMPTS, env.ARCHITECTURE_DELIBERATION_ENABLED === "true" ? 1 : 0, validSnowflake(env.DISCORD_TASKS_FORUM_CHANNEL_ID)?1:0, validSnowflake(env.DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID)?1:0, validSnowflake(env.DISCORD_ISSUES_FORUM_CHANNEL_ID)?1:0, validSnowflake(env.DISCORD_PULL_REQUESTS_FORUM_CHANNEL_ID)?1:0, validSnowflake(env.DISCORD_RELEASES_CHANNEL_ID)?1:0, MAX_ATTEMPTS, MAX_ATTEMPTS).first<ClaimedEvent>();
+		.bind(leaseToken, LEASE_SECONDS, MAX_ATTEMPTS, MAX_ATTEMPTS, env.ARCHITECTURE_DELIBERATION_ENABLED === "true" ? 1 : 0, validSnowflake(env.DISCORD_TASKS_FORUM_CHANNEL_ID)?1:0, validSnowflake(env.DISCORD_DECISIONS_FORUM_CHANNEL_ID)?1:0, validSnowflake(env.DISCORD_ISSUES_FORUM_CHANNEL_ID)?1:0, validSnowflake(env.DISCORD_PULL_REQUESTS_FORUM_CHANNEL_ID)?1:0, validSnowflake(env.DISCORD_RELEASES_CHANNEL_ID)?1:0, MAX_ATTEMPTS, MAX_ATTEMPTS).first<ClaimedEvent>();
 }
 
 async function finishFailure(db: Database, row: ClaimedEvent, state: "pending" | "uncertain" | "blocked" | "disabled", code: string, options: { retryAfterMs?: number; reconcileRequired?: boolean; publicationBlockReason?: string } = {}) {
@@ -1108,7 +1108,7 @@ async function processGitHubEvent(db: Database,env: EventEnv,row: ClaimedEvent,c
 
 export async function processOneDiscordEvent(db: Database, env: EventEnv, usage?: DeliveryUsage) {
 	if (env.DISCORD_EVENT_DELIVERY_ENABLED !== "true") return { processed: false, reason: "disabled" };
-	if(!validSnowflake(env.DISCORD_TASKS_FORUM_CHANNEL_ID)&&!validSnowflake(env.DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID)&&!validSnowflake(env.DISCORD_ISSUES_FORUM_CHANNEL_ID)&&!validSnowflake(env.DISCORD_PULL_REQUESTS_FORUM_CHANNEL_ID)&&!validSnowflake(env.DISCORD_RELEASES_CHANNEL_ID))return {processed:false,reason:"configuration"};
+	if(!validSnowflake(env.DISCORD_TASKS_FORUM_CHANNEL_ID)&&!validSnowflake(env.DISCORD_DECISIONS_FORUM_CHANNEL_ID)&&!validSnowflake(env.DISCORD_ISSUES_FORUM_CHANNEL_ID)&&!validSnowflake(env.DISCORD_PULL_REQUESTS_FORUM_CHANNEL_ID)&&!validSnowflake(env.DISCORD_RELEASES_CHANNEL_ID))return {processed:false,reason:"configuration"};
 	let row: ClaimedEvent | null;
 	try { row = await claim(db,env); }
 	catch { return { processed: false, reason: "storage" }; }
