@@ -8,6 +8,8 @@
 	const account = $("#account-nav");
 	const admin = $("#admin-nav");
 	const logout = $("#logout-button");
+	const sessionError = $("#account-session-error");
+	const sessionRetry = $("#session-retry");
 	const label = $("#account-label");
 	const menu = $(".account-menu");
 	const root = document.documentElement;
@@ -78,23 +80,32 @@
 		}
 	}
 
-	async function updateAccount() {
-		const { status, session } = await ui.getSessionContext();
+	async function updateAccount({ refresh = false, retry = false } = {}) {
+		const { status, session } = await ui.getSessionContext({ refresh });
 		if (!login || !logout) return;
 		const authenticated = Boolean(session?.authenticated);
 		accountSession = authenticated ? session : null;
 		const visitor = status === "visitor";
 		login.hidden = !visitor;
 		logout.hidden = !authenticated;
+		if (sessionError) sessionError.hidden = status !== "unavailable";
+		if (sessionRetry) sessionRetry.hidden = status !== "unavailable";
 		if (account) account.hidden = !authenticated;
 		const capabilities = new Set(session?.capabilities || []);
 		if (admin) admin.hidden = !(capabilities.has("maintain") || capabilities.has("admin"));
-		setAccountLabel(authenticated ? `@${session.githubLogin}` : visitor ? i18n.t("nav.publicWorkspace") : "");
+		setAccountLabel(authenticated ? `@${session.githubLogin}` : visitor ? i18n.t("nav.publicWorkspace") : i18n.t("nav.sessionUnavailable"));
 		if (typeof menu?.setAttribute === "function") menu.setAttribute("data-session-state", status);
 		if (typeof menu?.removeAttribute === "function") menu.removeAttribute("aria-busy");
-		if (menu) menu.open = false;
-		window.dispatchEvent(new CustomEvent("rustkore:accountcontextchange", { detail: { status, session: authenticated ? session : null } }));
+		if (menu && !retry) menu.open = false;
+		window.dispatchEvent(new CustomEvent("rustkore:accountcontextchange", { detail: { status, session: authenticated ? session : null, retry } }));
 	}
+
+	sessionRetry?.addEventListener("click", async () => {
+		sessionRetry.disabled = true;
+		menu?.setAttribute("aria-busy", "true");
+		try { await updateAccount({ refresh: true, retry: true }); }
+		finally { sessionRetry.disabled = false; }
+	});
 
 	document.addEventListener("DOMContentLoaded", () => {
 		if (accountSession && label) {

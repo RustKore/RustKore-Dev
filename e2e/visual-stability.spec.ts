@@ -139,6 +139,27 @@ test("session header remains neutral until the session request resolves", async 
 	await expect(page.locator("#logout-button")).toBeVisible();
 });
 
+test("account menu exposes an accessible retry after session lookup fails", async ({ page }) => {
+	let sessionRequests = 0;
+	await page.route("**/api/me", route => {
+		sessionRequests += 1;
+		if (sessionRequests === 1) return route.abort("failed");
+		return route.fulfill({ json: { authenticated: true, githubLogin: "recovered-member", capabilities: [], csrfToken: "fixture" } });
+	});
+	await page.goto("/roadmap");
+	const menu = page.locator(".account-menu");
+	await expect(menu).toHaveAttribute("data-session-state", "unavailable");
+	await expect(page.locator("#account-label")).toHaveText("Account unavailable");
+	await page.locator(".account-menu > summary").click();
+	await expect(page.locator("#account-session-error")).toBeVisible();
+	await expect(page.getByRole("button", { name: "Retry" })).toBeVisible();
+	await page.getByRole("button", { name: "Retry" }).click();
+	await expect(menu).toHaveAttribute("data-session-state", "ready");
+	await expect(page.locator("#account-label")).toHaveText("@recovered-member");
+	await expect(page.locator("#account-nav")).toBeVisible();
+	expect(sessionRequests).toBe(2);
+});
+
 test("Roadmap API failures clear skeletons and expose an error at desktop and mobile widths", async ({ browser }) => {
 	for (const width of [320, 1280]) {
 		const page = await browser.newPage({ viewport: { width, height: 900 } });

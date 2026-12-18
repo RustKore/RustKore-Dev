@@ -21,7 +21,11 @@ function updateOnboardingNextAction(detail = {}) {
 	card.dataset.sessionState = session?.authenticated ? "authenticated" : status || "visitor";
 	$$('[data-onboarding-step]').forEach(item => { if (step) item.setAttribute("aria-current", item.dataset.onboardingStep === step ? "step" : "false"); else item.removeAttribute("aria-current"); });
 }
-window.addEventListener("rustkore:accountcontextchange", event => updateOnboardingNextAction(event.detail || {}));
+window.addEventListener("rustkore:accountcontextchange", event => {
+	const detail = event.detail || {};
+	updateOnboardingNextAction(detail);
+	if (detail.retry) loadSession({ refresh: false }).catch(error => notice(error.message));
+});
 
 let displayedTask = null;
 let taskReturnFocus = null;
@@ -555,7 +559,7 @@ async function loadSession({ refresh = true } = {}) {
  }
  if (context.status !== "ready" || !session?.authenticated) {
   if (context.status === "unavailable") retryDiscordSessionRecovery(recoveryGeneration, 0);
-  account = null; csrf = ""; if (displayedTask && $("#task-dialog").open) renderTaskDetail(displayedTask); $("#account").dataset.guidanceContextStatus = context.status; $("#account").dataset.guidanceActiveCredentialCount = "0"; $("#login-link").hidden = false; $("#logout-button").hidden = true; $("#account-label").textContent = t("nav.publicWorkspace"); window.dispatchEvent(new CustomEvent("rustkore:accountcontextchange", { detail: { status: context.status, session: null } }));
+  account = null; csrf = ""; if (displayedTask && $("#task-dialog").open) renderTaskDetail(displayedTask); $("#account").dataset.guidanceContextStatus = context.status; $("#account").dataset.guidanceActiveCredentialCount = "0"; $("#login-link").hidden = context.status !== "visitor"; $("#logout-button").hidden = true; $("#account-label").textContent = t(context.status === "unavailable" ? "nav.sessionUnavailable" : "nav.publicWorkspace"); window.dispatchEvent(new CustomEvent("rustkore:accountcontextchange", { detail: { status: context.status, session: null } }));
   $("#account-nav").hidden = true; $("#admin-nav").hidden = true; $("#account").hidden = true;
   const administration = $("#administration"); administration.hidden = true; administration.setAttribute("inert", ""); administration.setAttribute("aria-hidden", "true");
   if (location.hash === "#administration") location.hash = "#overview";

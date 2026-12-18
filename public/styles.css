@@ -84,6 +84,7 @@ body[data-page-view="admin"]:has(.account-menu[aria-busy="true"]) #administratio
 .account-menu-content > a:not(.button), .account-menu-content > button { display: flex; min-height: 38px; align-items: center; padding: 0 10px; border: 0; background: transparent; color: var(--text); text-align: left; font-size: 13px; }
 .account-menu-content > a:not(.button):hover, .account-menu-content > button:hover { background: #ffffff0d; color: var(--accent-soft); }
 .account-menu-content .button { width: 100%; }
+.account-session-error { max-width: 260px; margin: 4px 8px; color: var(--danger); font-size: 12px; }
 .local-data-banner { padding: 7px 16px; border-bottom: 1px solid #786744; background: #3a3322; color: var(--blocked); font: 10px ui-monospace, monospace; text-align: center; }
 #local-data-banner[hidden] { display: block !important; visibility: hidden; }
 .account-label { color: var(--muted); font-size: 12px; }

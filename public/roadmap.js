@@ -65,6 +65,14 @@ function iconSvg(name, className = "", size = 24) {
 	return svg;
 }
 function notice(message) { ui.notice(message, $("#roadmap-notice")); }
+window.addEventListener("rustkore:accountcontextchange", event => {
+	const context = event.detail || {}, session = context.status === "ready" && context.session?.authenticated ? context.session : null;
+	csrf = session?.csrfToken || "";
+	canMaintain = Boolean(session?.capabilities?.some(capability => capability === "maintain" || capability === "admin"));
+	canRelease = Boolean(session?.capabilities?.some(capability => capability === "release" || capability === "admin"));
+	const adminPanel = $("#roadmap-admin");
+	if (adminPanel) adminPanel.hidden = !canMaintain;
+});
 async function request(url, options = {}) {
 	return ui.request(url, { credentials: "same-origin", ...options }, { csrfToken: csrf, csrfHeader: "x-csrf-token" });
 }
