@@ -938,9 +938,10 @@ async function processDecisionEvent(db: Database, env: EventEnv, row: ClaimedEve
 			if((stored.meta.changes??0)!==1)throw new Error("destination_mismatch");
 		}
 		const lifecycle=await db.prepare("SELECT pending_action AS pendingAction,archive_timestamp AS archiveTimestamp FROM discord_decision_topic_lifecycle WHERE decision_id=?").bind(row.entityId).first<any>();
-		if(thread.thread_metadata?.archived && snapshot.questionState === "open" && link.archiveState === "closed_by_bot"){
+		if(thread.thread_metadata?.archived && link.archiveState === "closed_by_bot"){
 			const timestamp=thread.thread_metadata.archive_timestamp??null;
 			if(!timestamp||!sameArchiveInstant(timestamp,lifecycle?.archiveTimestamp)){await finishFailure(db,row,"blocked","destination_mismatch");return {processed:true,reason:"moderator_archive_preserved"};}
+			// Reopen a verified bot archive while refreshing its starter. Closed records are archived again below.
 			await db.batch([db.prepare("UPDATE discord_decision_topic_lifecycle SET pending_action='reopen',updated_at=unixepoch() WHERE decision_id=?").bind(row.entityId)]);
 			if(!await taskEventIsStillPublic(db,row))throw new Error("destination_mismatch");await assertLease(db,row);thread=await client.patch<ForumThread>(`/channels/${link.threadId}`,{archived:false});if(thread.thread_metadata?.locked||thread.thread_metadata?.archived)throw new Error("destination_mismatch");
 			await db.batch([db.prepare("UPDATE discord_entity_links SET archive_state=NULL,updated_at=unixepoch() WHERE entity_type='decision' AND entity_id=? AND destination_key='discussions' AND thread_id=? AND archive_state='closed_by_bot'").bind(row.entityId,link.threadId),db.prepare("UPDATE discord_decision_topic_lifecycle SET pending_action=NULL,archive_timestamp=NULL,updated_at=unixepoch() WHERE decision_id=? AND pending_action='reopen'").bind(row.entityId)]);
