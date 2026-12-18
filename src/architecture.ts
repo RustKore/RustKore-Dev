@@ -259,6 +259,7 @@ export async function architectureApi(request: Request, env: { rustkore_db: D1Da
 		try {
 			await hooks.requireWrite(request, identity);
 			const current = await loadSource(); if (!current) return response({ error: "Decision not found" }, 404);
+			const priorApproval = await db.prepare("SELECT source_revision AS sourceRevision,source_sha256 AS sourceSha256,content_sha256 AS contentSha256 FROM discord_architecture_publication_review_history WHERE decision_id=? AND action='approved' ORDER BY created_at DESC,id DESC LIMIT 1").bind(decisionId).first<any>();
 			if (Number(body.sourceRevision) !== current.source.revision) return response({ error: "Official record changed; reload before saving or approving" }, 409);
 			const input = body.copy;
 			if (!isRecord(input)) return response({ error: "copy must be an object" }, 400);
@@ -270,15 +271,20 @@ export async function architectureApi(request: Request, env: { rustkore_db: D1Da
 				seen.add(item.id); return { id: item.id, title: validText(item.title, "alternative title", 200) };
 			});
 			const copy = { title, question, discussion, conclusion, alternatives }, contentSha256 = await sha256Json(copy), approved = action === "approve", eventId = randomId(), ts = epoch();
+			const refreshPublishedSnapshot = approved && (!priorApproval || Number(priorApproval.sourceRevision) !== current.source.revision || priorApproval.sourceSha256 !== current.sourceSha256 || priorApproval.contentSha256 !== contentSha256);
 			const result = await db.batch([
 				db.prepare(`INSERT INTO discord_architecture_publication_copies(decision_id,source_revision,source_sha256,content_json,content_sha256,approval_state,updated_by,reviewed_by,reviewed_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)
 					ON CONFLICT(decision_id) DO UPDATE SET source_revision=excluded.source_revision,source_sha256=excluded.source_sha256,content_json=excluded.content_json,content_sha256=excluded.content_sha256,approval_state=excluded.approval_state,updated_by=excluded.updated_by,reviewed_by=excluded.reviewed_by,reviewed_at=excluded.reviewed_at,updated_at=excluded.updated_at`)
 					.bind(decisionId, current.source.revision, current.sourceSha256, JSON.stringify(copy), contentSha256, approved ? "approved" : "draft", identity.collaboratorId, approved ? identity.collaboratorId : null, approved ? ts : null, ts, ts),
 				db.prepare("INSERT INTO discord_architecture_publication_review_history(id,decision_id,action,source_revision,source_sha256,content_sha256,content_json,actor_id,created_at) VALUES(?,?,?,?,?,?,?,?,?)").bind(eventId, decisionId, approved ? "approved" : "draft_saved", current.source.revision, current.sourceSha256, contentSha256, JSON.stringify(copy), identity.collaboratorId, ts),
 				...(approved ? [db.prepare("UPDATE discord_event_outbox SET status='pending',attempts=0,next_attempt_at=unixepoch(),last_error_code=NULL,publication_block_reason=NULL,updated_at=unixepoch() WHERE entity_type='decision' AND entity_id=? AND destination_key='discussions' AND status='blocked' AND publication_block_reason='architecture_copy_not_reviewed'").bind(decisionId)] : []),
+				...(refreshPublishedSnapshot ? [db.prepare(`UPDATE discord_event_outbox SET aggregate_revision=(SELECT COALESCE(MAX(revision.aggregate_revision),0)+1 FROM discord_event_outbox revision WHERE revision.entity_type='decision' AND revision.entity_id=? AND revision.destination_key='discussions'),status='pending',attempts=0,next_attempt_at=unixepoch(),lease_token=NULL,lease_until=NULL,reconcile_required=0,last_error_code=NULL,publication_block_reason=NULL,published_at=NULL,notification_required=0,snapshot_completed=0,notification_completed=1,notification_reconcile_required=0,updated_at=unixepoch()
+					WHERE id=(SELECT published.id FROM discord_event_outbox published WHERE published.entity_type='decision' AND published.entity_id=? AND published.destination_key='discussions' AND published.status='published' ORDER BY published.aggregate_revision DESC LIMIT 1)
+					AND EXISTS(SELECT 1 FROM discord_entity_links link WHERE link.entity_type='decision' AND link.entity_id=? AND link.destination_key='discussions')`).bind(decisionId, decisionId, decisionId)] : []),
 			]);
 			if ((result[0].meta.changes ?? 0) !== 1) return response({ error: "Copy could not be saved" }, 409);
-			return response({ saved: true, approved, contentSha256, resumedEvents: approved ? result[2]?.meta.changes ?? 0 : 0 });
+			const resumedEvents = approved ? (result[2]?.meta.changes ?? 0) + (result[3]?.meta.changes ?? 0) : 0;
+			return response({ saved: true, approved, contentSha256, resumedEvents });
 		} catch (error) { if (/Forbidden|session|authoriz/i.test(error instanceof Error ? error.message : "")) return response({ error: "Forbidden" }, 403); return response({ error: error instanceof Error ? error.message : "Copy could not be saved" }, 400); }
 	}
 
