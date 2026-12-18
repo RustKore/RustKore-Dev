@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const discord = join(root, "integrations/discord");
 const config = JSON.parse(await readFile(join(discord, "channels.json"), "utf8"));
-config.channels = Object.fromEntries(Object.entries(config.channels).map(([name, channel]) => [name, { ...channel, id: channel.id ?? process.env[channel.idEnv] ?? "" }]));
+config.channels = Object.fromEntries(Object.entries(config.channels).map(([name, channel]) => [name, { ...channel, id: (channel.idEnv ? process.env[channel.idEnv] : undefined) ?? channel.id ?? "" }]));
 const files = ["rules.json", "community-roles.json", "welcome.json", "introductions.json", "project-status.json", "announcements.json"];
 const publications = await Promise.all(files.map(async (file) => JSON.parse(await readFile(join(discord, "content", file), "utf8"))));
 const registryPath = process.env.RUSTKORE_DISCORD_REGISTRY;
