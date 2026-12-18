@@ -128,3 +128,5 @@ details:not(.account-menu)[open] > summary::before {
 }
 
 #account-label{min-width:0;overflow:hidden;overflow-wrap:normal;text-overflow:ellipsis;white-space:nowrap}
+
+.account-menu[data-session-state="pending"] #account-label{visibility:hidden}

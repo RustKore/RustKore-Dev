@@ -31,6 +31,7 @@
 }
 .diagram-viewport:active { cursor: grabbing; }
 .diagram-content { position: absolute; inset: 0; }
+body[data-architecture-load-state="loading"] .diagram-viewport::after{position:absolute;inset:0;pointer-events:none;background:linear-gradient(var(--arch-group-fill) 0 12px,transparent 12px 100%),linear-gradient(90deg,transparent 0 8%,var(--arch-node-fill) 8% 25%,transparent 25% 37%,var(--arch-node-fill) 37% 54%,transparent 54% 68%,var(--arch-node-fill) 68% 87%,transparent 87%);background-size:72% 88px,100% 54px;background-repeat:no-repeat;background-position:14% 18%,center 45%;opacity:.8;content:""}
 .diagram-svg { display: block; width: 100%; height: 100%; overflow: visible; user-select: none; }
 
 .architecture-container-group {

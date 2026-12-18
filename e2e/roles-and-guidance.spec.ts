@@ -173,6 +173,12 @@ test("maintainer creates a task while release manager keeps maintainer controls 
 	await releasePage.locator("#acceptance-editor-save").click();
 	expect((await releaseEdit).ok()).toBeTruthy();
 	await expect(releasePage.locator("#acceptance-editor")).toBeHidden();
+	const unauthorizedAdminLink = await browser.newPage();
+	await useFixtureSession(unauthorizedAdminLink, "RELEASE");
+	await unauthorizedAdminLink.goto("/#administration");
+	await expect(unauthorizedAdminLink.locator("#administration")).toBeHidden();
+	await expect(unauthorizedAdminLink.locator("#account")).toBeVisible();
+	await expect(unauthorizedAdminLink).toHaveURL(/#account$/);
 	const administratorPage = await browser.newPage();
 	await useFixtureSession(administratorPage, "ADMIN");
 	await administratorPage.goto("/");
@@ -384,6 +390,29 @@ test("Architecture keeps C4 central and records questions linked to Discord", as
 	await expect(page.locator('#community a[href="https://github.com/RustKore/RustKore-Dev/issues"]')).toBeVisible();
 	const communityCardRects = await page.locator(".community-path").evaluateAll(nodes => nodes.map(node => { const rect = node.getBoundingClientRect(); return { left: rect.left, right: rect.right }; }));
 	expect(communityCardRects).toHaveLength(3); expect(communityCardRects.every(rect => rect.left >= 0 && rect.right <= 390)).toBe(true);
+});
+
+test("Architecture account-context refresh preserves maintainer drafts after a language change", async ({ page }) => {
+	await useFixtureSession(page, "MAINTAINER");
+	await page.goto("/architecture.html");
+	await expect(page.locator("body")).toHaveAttribute("data-architecture-load-state", "ready");
+	await expect(page.locator("#new-element")).toBeVisible();
+	const detailActions = page.locator("#details-panel details.detail-actions");
+	await detailActions.locator("summary").click();
+	const evidence = page.locator('#details-panel form[data-ui-form-state-key^="architecture:element-evidence:"]');
+	const linkedWork = page.locator('#details-panel form[data-ui-form-state-key^="architecture:element-work:"]');
+	await expect(evidence).toBeVisible();
+	await expect(linkedWork).toBeVisible();
+	await evidence.locator('[name="label"]').fill("Unsaved language-change evidence");
+	await evidence.locator('[name="url"]').fill("https://example.org/unsaved-evidence");
+	await linkedWork.locator('[name="taskId"]').fill("unsaved-task-reference");
+	await page.evaluate(() => { (window as any).__accountContextUpdate = new Promise<void>(resolve => window.addEventListener("rustkore:accountcontextchange", () => resolve(), { once: true })); });
+	await page.locator("#language-select").selectOption("pt-BR");
+	await page.evaluate(async () => await (window as any).__accountContextUpdate);
+	await page.locator("#details-panel details.detail-actions > summary").click();
+	await expect(evidence.locator('[name="label"]')).toHaveValue("Unsaved language-change evidence");
+	await expect(evidence.locator('[name="url"]')).toHaveValue("https://example.org/unsaved-evidence");
+	await expect(linkedWork.locator('[name="taskId"]')).toHaveValue("unsaved-task-reference");
 });
 
 test("maintainer imports roadmap catalog and persists requirement state, evidence, and task association", async ({ page }) => {
