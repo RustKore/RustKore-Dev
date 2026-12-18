@@ -189,10 +189,6 @@ async function ensureSources(db: Database) {
 
 async function snapshotStatements(db: Database, source: PollSource | BackfillSource, snapshot: Snapshot, activatedAt: number, eventId: string, onlyIfMissing = false) {
 	const type = source.entity_type, entityId = `${source.repository_id}:${type === "issue" || type === "pull_request" ? snapshot.issueNumber : snapshot.remoteId}`;
- if (onlyIfMissing) {
-  const known = await db.prepare(`SELECT 1 AS found FROM discord_github_entities WHERE entity_type=? AND entity_id=? UNION ALL SELECT 1 FROM discord_entity_links WHERE entity_type=? AND entity_id=? LIMIT 1`).bind(type,entityId,type,entityId).first();
-  if (known) return [];
- }
 	const state = type === "issue" ? snapshot.state === "open" ? "open" : "closed" : type === "pull_request" ? snapshot.state : "published";
 	const hash = await contentHash(snapshot);
 	const publicJson = JSON.stringify(snapshot);
@@ -200,7 +196,8 @@ async function snapshotStatements(db: Database, source: PollSource | BackfillSou
 	return [
 		db.prepare(`INSERT INTO discord_github_entities(entity_type,entity_id,repository_id,repository_name,remote_id,issue_number,public_json,content_hash,state,created_at,updated_at,published_at,prerelease,active,revision,last_event_id,last_operation,last_notification_required,observed_at)
 			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,1,1,?,CASE WHEN ?='issue' AND unixepoch(?)>=? AND ?='open' THEN 'opened' WHEN ?='release' AND unixepoch(?)>=? THEN 'published' WHEN unixepoch(?)>=? THEN 'updated' ELSE 'baseline' END,0,unixepoch())
-			ON CONFLICT(entity_type,entity_id) ${onlyIfMissing ? "DO NOTHING" : `DO UPDATE SET repository_id=excluded.repository_id,repository_name=excluded.repository_name,remote_id=excluded.remote_id,issue_number=excluded.issue_number,public_json=excluded.public_json,content_hash=excluded.content_hash,state=excluded.state,created_at=excluded.created_at,updated_at=excluded.updated_at,published_at=excluded.published_at,prerelease=excluded.prerelease,active=1,revision=discord_github_entities.revision+1,last_event_id=excluded.last_event_id,
+		ON CONFLICT(entity_type,entity_id) ${onlyIfMissing ? `DO UPDATE SET repository_id=excluded.repository_id,repository_name=excluded.repository_name,remote_id=excluded.remote_id,issue_number=excluded.issue_number,public_json=excluded.public_json,content_hash=excluded.content_hash,state=excluded.state,created_at=excluded.created_at,updated_at=excluded.updated_at,published_at=excluded.published_at,prerelease=excluded.prerelease,active=1,revision=discord_github_entities.revision+1,last_event_id=excluded.last_event_id,last_operation=excluded.last_operation,last_notification_required=excluded.last_notification_required,observed_at=unixepoch()
+			WHERE discord_github_entities.last_operation='baseline' AND NOT EXISTS(SELECT 1 FROM discord_entity_links l WHERE l.entity_type=excluded.entity_type AND l.entity_id=excluded.entity_id) AND NOT EXISTS(SELECT 1 FROM discord_event_outbox o WHERE o.entity_type=excluded.entity_type AND o.entity_id=excluded.entity_id)` : `DO UPDATE SET repository_id=excluded.repository_id,repository_name=excluded.repository_name,remote_id=excluded.remote_id,issue_number=excluded.issue_number,public_json=excluded.public_json,content_hash=excluded.content_hash,state=excluded.state,created_at=excluded.created_at,updated_at=excluded.updated_at,published_at=excluded.published_at,prerelease=excluded.prerelease,active=1,revision=discord_github_entities.revision+1,last_event_id=excluded.last_event_id,
 			last_operation=CASE WHEN excluded.entity_type IN ('issue','pull_request') AND discord_github_entities.state<>excluded.state THEN CASE WHEN excluded.state IN ('closed','merged') THEN 'closed' ELSE 'reopened' END WHEN excluded.entity_type='release' THEN 'edited' ELSE 'updated' END,
 			last_notification_required=CASE WHEN excluded.entity_type='issue' AND discord_github_entities.state<>excluded.state THEN 1 ELSE 0 END,observed_at=unixepoch()
 			WHERE discord_github_entities.content_hash<>excluded.content_hash OR discord_github_entities.active<>1`}`)

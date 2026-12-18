@@ -585,6 +585,10 @@ describe("M3.4 GitHub event schema and discovery", () => {
 		expect(initialRecords.results.map((row)=>[row.type,row.destination])).toEqual([["issue","issues"],["pull_request","pull_requests"]]);
 		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM discord_github_entities WHERE entity_type='issue' AND state='closed'").first<any>()).count)).toBe(0);
 		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM discord_github_entities WHERE entity_type='pull_request' AND state='closed'").first<any>()).count)).toBe(0);
+		await db.batch([db.prepare("DELETE FROM discord_event_outbox WHERE entity_type IN ('issue','pull_request')"),db.prepare("DELETE FROM discord_github_events"),db.prepare("UPDATE discord_github_entities SET last_operation='baseline' WHERE entity_type IN ('issue','pull_request')"),db.prepare("DELETE FROM discord_github_reconciliation_scans")]);
+		let existingSourceBackfill:any;for(let attempt=0;attempt<8;attempt++)existingSourceBackfill=await discoverPublicGitHubEvents(db,{GITHUB_API_TOKEN:"fixture-token",DISCORD_INITIAL_BACKFILL_ENABLED:"true",github_api:api},{restCalls:0,d1Queries:0},options());
+		expect(existingSourceBackfill.reason).toBe("polled");
+		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM discord_event_outbox WHERE entity_type IN ('issue','pull_request')").first<any>()).count)).toBeGreaterThan(0);
 		await db.batch([db.prepare("DELETE FROM discord_event_outbox WHERE entity_type IN ('issue','pull_request','release')"),db.prepare("DELETE FROM discord_github_events"),db.prepare("DELETE FROM discord_github_entities"),db.prepare("DELETE FROM discord_github_reconciliation_scans"),db.prepare("DELETE FROM discord_github_poll_sources")]);
 	});
 
@@ -5815,11 +5819,11 @@ describe("Discord transactional task outbox", () => {
 		expect(links).toMatchObject({threadId:originalThreadId,revision:4,archiveState:null});expect(communityReply.content).toBe("Keep this community reply intact.");
 		const priorThreadPatches=threadPatches.length;
 		thread={...thread,thread_metadata:{archived:true,locked:false}};
-		await enqueue(5,"reopened",{...baseSnapshot,updatedAt:new Date((ts+4)*1000).toISOString()},"issue_topic_archived_by_moderator");
-		expect(creates).toBe(1);expect(thread.thread_metadata).toMatchObject({archived:true,locked:false});expect(threadPatches).toHaveLength(priorThreadPatches);
+		await enqueue(5,"reopened",{...baseSnapshot,updatedAt:new Date((ts+4)*1000).toISOString()});
+		expect(creates).toBe(1);expect(thread.thread_metadata).toMatchObject({archived:false,locked:false});expect(threadPatches).toHaveLength(priorThreadPatches+1);
 		thread={...thread,thread_metadata:{archived:true,locked:true}};
 		await enqueue(6,"reopened",{...baseSnapshot,updatedAt:new Date((ts+5)*1000).toISOString()},"issue_topic_unavailable_or_moderated");
-		expect(creates).toBe(1);expect(thread.thread_metadata).toMatchObject({archived:true,locked:true});expect(threadPatches).toHaveLength(priorThreadPatches);
+		expect(creates).toBe(1);expect(thread.thread_metadata).toMatchObject({archived:true,locked:true});expect(threadPatches).toHaveLength(priorThreadPatches+1);
 	});
 
 	it("publishes a long-tag release with a useful fallback link and preserves independent footer correlation", async () => {
@@ -6448,7 +6452,7 @@ describe("Discord transactional task outbox", () => {
 		expect(await db.prepare("SELECT status,notification_reconcile_required AS reconcile FROM discord_event_outbox WHERE source_activity_id=?").bind(eventId).first<any>()).toMatchObject({status:"blocked",reconcile:1});
 	});
 
-	it("preserves archived topics and respects moderation locks unless the bot archived an integrated task", async () => {
+	it("reopens unlocked inactivity archives for sync and preserves moderator locks", async () => {
 		for(const locked of [false,true]){
 			const created=await createTask(true,`Archived topic ${locked} ${crypto.randomUUID()}`),taskId=created.body.id,initial=await eventFor(created.body.id),threadId=nextId();
 			const starter=starterMessage(taskId,initial.sourceActivityId,threadId);
@@ -6466,7 +6470,7 @@ describe("Discord transactional task outbox", () => {
 			},onMessageRead:async()=>response(starter)},event);
 			const result=await run({discord_api:api},taskId);
 			if(locked){expect(result.reason).toBe("topic_unavailable_or_moderated");expect(patchCount).toBe(0);}
-			else{expect(result.reason).toBe("task_topic_archived_by_moderator");expect(patchBodies).toHaveLength(0);expect(patchCount).toBe(0);expect(thread.thread_metadata).toMatchObject({archived:true,locked:false});}
+			else{expect(result.reason).toBe("published");expect(patchBodies).toContainEqual({archived:false});expect(patchCount).toBeGreaterThan(0);expect(thread.thread_metadata).toMatchObject({archived:false,locked:false});}
 		}
 	});
 
@@ -6658,8 +6662,8 @@ describe("Discord transactional task outbox", () => {
 		await db.prepare("UPDATE discord_event_outbox SET status='uncertain',reconcile_required=1,next_attempt_at=unixepoch()-1 WHERE entity_id=?").bind(archived.body.id).run();
 		const archivedThread = forumThread(archived.body.id, archivedEvent.sourceActivityId, archivedThreadId);let archivePatches=0;
 		const archivedApi = baseDiscordApi({ archivedPages: [{ threads: [{ ...archivedThread, thread_metadata: { archived: true, locked: false, archive_timestamp: new Date().toISOString() } }], has_more: false }], extra: async (request,url) => {if(url.pathname===`/api/v10/channels/${archivedThreadId}`&&request.method==="PATCH"){archivePatches++;return response({...archivedThread,thread_metadata:{archived:false,locked:false}});}return null;}, onMessageRead: async (_request, id, row) => response(starterMessage(row.entityId, row.sourceActivityId, id)) }, archivedEvent);
-		expect(await run({ discord_api: archivedApi }, archived.body.id)).toMatchObject({ reason: "task_topic_archived_by_moderator" });
-		expect(archivePatches).toBe(0);
+		expect(await run({ discord_api: archivedApi }, archived.body.id)).toMatchObject({ reason: "published" });
+		expect(archivePatches).toBeGreaterThanOrEqual(1);
 		expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM discord_entity_links WHERE entity_type='task' AND entity_id=? AND destination_key='tasks'").bind(archived.body.id).first<any>()).count)).toBe(1);
 
 		const ambiguous = await createTask(true, `Ambiguous recovery ${crypto.randomUUID()}`), ambiguousEvent = await eventFor(ambiguous.body.id);
