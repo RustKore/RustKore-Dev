@@ -168,7 +168,7 @@ async function runPlaywright(run, evidenceDir, persistDir, index) {
 		const playwrightArgs = ["playwright", "test", "--config=playwright.config.ts", "--reporter=json", ...(process.env.RK_ACCEPTANCE_GREP ? ["--grep", process.env.RK_ACCEPTANCE_GREP] : []), ...repeatEach];
 		e2eResult = await runManagedProcess("npx", playwrightArgs, { timeoutMs: 180_000,
 			cwd: root,
-			env: { ...process.env, RK_ACCEPTANCE_BASE_URL: `http://127.0.0.1:${port}`, RK_ACCEPTANCE_COLLAB_ACCOUNT_SESSION: run.fixture.collaboratorAccount.session, RK_ACCEPTANCE_COLLAB_ACCOUNT_CSRF: run.fixture.collaboratorAccount.csrf, RK_ACCEPTANCE_COLLAB_ARCH_SESSION: run.fixture.collaboratorArchitecture.session, RK_ACCEPTANCE_COLLAB_ARCH_CSRF: run.fixture.collaboratorArchitecture.csrf, RK_ACCEPTANCE_COLLAB_MCP_SESSION: run.fixture.collaboratorMcp.session, RK_ACCEPTANCE_COLLAB_MCP_CSRF: run.fixture.collaboratorMcp.csrf, RK_ACCEPTANCE_MAINTAINER_SESSION: run.fixture.maintainer.session, RK_ACCEPTANCE_MAINTAINER_CSRF: run.fixture.maintainer.csrf, RK_ACCEPTANCE_RELEASE_SESSION: run.fixture.release.session, RK_ACCEPTANCE_RELEASE_CSRF: run.fixture.release.csrf, RK_ACCEPTANCE_ARCH_REVIEWER_SESSION: run.fixture.architectureReviewer.session, RK_ACCEPTANCE_ARCH_REVIEWER_CSRF: run.fixture.architectureReviewer.csrf, RK_ACCEPTANCE_ADMIN_SESSION: run.fixture.administrator.session, RK_ACCEPTANCE_ADMIN_CSRF: run.fixture.administrator.csrf, CI: process.env.CI ?? "1" },
+			env: { ...process.env, RK_ACCEPTANCE_BASE_URL: `http://127.0.0.1:${port}`, RK_ACCEPTANCE_COLLAB_ACCOUNT_SESSION: run.fixture.collaboratorAccount.session, RK_ACCEPTANCE_COLLAB_ACCOUNT_CSRF: run.fixture.collaboratorAccount.csrf, RK_ACCEPTANCE_COLLAB_ARCH_SESSION: run.fixture.collaboratorArchitecture.session, RK_ACCEPTANCE_COLLAB_ARCH_CSRF: run.fixture.collaboratorArchitecture.csrf, RK_ACCEPTANCE_COLLAB_MCP_SESSION: run.fixture.collaboratorMcp.session, RK_ACCEPTANCE_COLLAB_MCP_CSRF: run.fixture.collaboratorMcp.csrf, RK_ACCEPTANCE_MAINTAINER_SESSION: run.fixture.maintainer.session, RK_ACCEPTANCE_MAINTAINER_CSRF: run.fixture.maintainer.csrf, RK_ACCEPTANCE_RELEASE_SESSION: run.fixture.release.session, RK_ACCEPTANCE_RELEASE_CSRF: run.fixture.release.csrf, RK_ACCEPTANCE_ARCH_REVIEWER_SESSION: run.fixture.architectureReviewer.session, RK_ACCEPTANCE_ARCH_REVIEWER_CSRF: run.fixture.architectureReviewer.csrf, RK_ACCEPTANCE_ADMIN_SESSION: run.fixture.administrator.session, RK_ACCEPTANCE_ADMIN_CSRF: run.fixture.administrator.csrf, RK_ACCEPTANCE_ONBOARDING_SESSION: run.fixture.onboarding.session, RK_ACCEPTANCE_ONBOARDING_CSRF: run.fixture.onboarding.csrf, CI: process.env.CI ?? "1" },
 		});
 	} catch (error) {
 		e2eResult.stderr += `${error.message}\n`;
@@ -209,10 +209,11 @@ async function seedBrowserFixture(persistDir, evidenceDir) {
 		{ key: "release", id: "acceptance-release", name: "Acceptance Release Manager", login: "acceptance-release", githubId: 1003 },
 		{ key: "reviewer", id: "acceptance-architecture-reviewer", name: "Acceptance Architecture Reviewer", login: "acceptance-architecture-reviewer", githubId: 1004 },
 		{ key: "administrator", id: "acceptance-administrator", name: "Acceptance Administrator", login: "acceptance-administrator", githubId: 1005 },
+		{ key: "onboarding", id: "acceptance-onboarding", name: "Acceptance Onboarding", login: "acceptance-onboarding", githubId: 1006 },
 	];
 	const sessionSpecs = [
 		{ key: "collaboratorAccount", identityKey: "collaborator" }, { key: "collaboratorArchitecture", identityKey: "collaborator" }, { key: "collaboratorMcp", identityKey: "collaborator" },
-		{ key: "maintainer", identityKey: "maintainer" }, { key: "release", identityKey: "release" }, { key: "architectureReviewer", identityKey: "reviewer" }, { key: "administrator", identityKey: "administrator" },
+		{ key: "maintainer", identityKey: "maintainer" }, { key: "release", identityKey: "release" }, { key: "architectureReviewer", identityKey: "reviewer" }, { key: "administrator", identityKey: "administrator" }, { key: "onboarding", identityKey: "onboarding" },
 	];
 	const sessions = Object.fromEntries(sessionSpecs.map(({ key }) => [key, { session: randomBytes(32).toString("hex"), csrf: randomBytes(32).toString("hex") }]));
 	const hash = value => createHash("sha256").update(value).digest("hex");
@@ -231,6 +232,27 @@ async function seedBrowserFixture(persistDir, evidenceDir) {
 	statements.push("INSERT INTO tasks(id,title,description,acceptance_criteria,priority,status,created_by,module,created_at,updated_at) VALUES('acceptance-task-prerequisite','Acceptance prerequisite task','Synthetic prerequisite for browser acceptance.','Visible after integration.',80,'open','acceptance-collaborator','Testing',unixepoch(),unixepoch());");
 	statements.push("INSERT INTO tasks(id,title,description,acceptance_criteria,priority,status,created_by,module,created_at,updated_at) VALUES('acceptance-task-main','Acceptance contribution task','Synthetic task used by a local browser and MCP client.','Claim, submit and verify a contribution.',90,'open','acceptance-collaborator','Testing',unixepoch(),unixepoch());");
 	statements.push("INSERT INTO task_dependencies(task_id,depends_on_id) VALUES('acceptance-task-main','acceptance-task-prerequisite');");
+	if (process.env.RK_ACCEPTANCE_MVP_DECISIONS_FILE) {
+		const baseline = JSON.parse(await readFile(process.env.RK_ACCEPTANCE_MVP_DECISIONS_FILE, "utf8"));
+		const decisions = baseline.decisions;
+		const decisionIds = new Set(decisions.map(item => item.id));
+		const closureUnits = decisions.flatMap(item => item.closure_units.map(unit => ({ decision: item, unit })));
+		if (decisions.length !== 57 || decisionIds.size !== 57 || closureUnits.length !== 72) throw new Error("local MVP v1.2 decision fixture must contain 57 unique decisions and 72 closure units");
+		for (const decision of decisions) {
+			const closed = decision.site_question_state === "closed";
+			const evidence = JSON.stringify(decision.closure_units.map(unit => unit.evidence));
+			const values = [decision.id, decision.title, "B", decision.question, decision.alternatives, decision.baseline_recommendation, evidence, "MVP v1.2 local review fixture; production visibility and state are unchanged", "discussion", "private", closed ? decision.baseline_recommendation : null, decision.site_question_state];
+			statements.push(`INSERT INTO architecture_decisions(id,title,decision_class,problem,motivation,recommendation,evidence_json,state_note,status,visibility,conclusion,revision,author_id,owner_id,created_at,updated_at,published_at,question_state) VALUES(${values.slice(0,10).map(value => value === null ? "NULL" : quote(value)).join(",")},${values[10] === null ? "NULL" : quote(values[10])},1,NULL,NULL,unixepoch(),unixepoch(),NULL,${quote(values[11])}) ON CONFLICT(id) DO UPDATE SET title=excluded.title,decision_class=excluded.decision_class,problem=excluded.problem,motivation=excluded.motivation,recommendation=excluded.recommendation,evidence_json=excluded.evidence_json,state_note=excluded.state_note,status='discussion',visibility='private',conclusion=excluded.conclusion,question_state=excluded.question_state,updated_at=unixepoch(),published_at=NULL;`);
+			for (const unit of decision.closure_units) {
+				const approved = unit.status === "approved";
+				const contractRef = `MVP v1.2 local projection:${decision.id}:${unit.key}`;
+				const evidenceRef = approved ? unit.evidence : null;
+				const reviewerId = approved ? "acceptance-architecture-reviewer" : null;
+				const reviewedAt = approved ? "unixepoch()" : "NULL";
+				statements.push(`INSERT INTO decision_contract_revisions(decision_id,closure_key,contract_version,state,contract_ref,evidence_ref,reviewed_by,reviewed_at,revision) VALUES(${quote(decision.id)},${quote(unit.key)},'MVP v1.2',${quote(unit.status)},${quote(contractRef)},${evidenceRef === null ? "NULL" : quote(evidenceRef)},${reviewerId === null ? "NULL" : quote(reviewerId)},${reviewedAt},1) ON CONFLICT(decision_id,closure_key,contract_version) DO UPDATE SET state=excluded.state,contract_ref=excluded.contract_ref,evidence_ref=excluded.evidence_ref,reviewed_by=excluded.reviewed_by,reviewed_at=excluded.reviewed_at,revision=decision_contract_revisions.revision+1;`);
+			}
+		}
+	}
 	const result = await runManagedProcess("npx", ["wrangler", "d1", "execute", "rustkore-db", "--config", "test/wrangler.jsonc", "--local", `--persist-to=${persistDir}`, "--command", statements.join(" ")], { cwd: root, timeoutMs: 30_000, env: { ...process.env, WRANGLER_SEND_METRICS: "false", CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV: "false", CLOUDFLARE_INCLUDE_PROCESS_ENV: "false" } });
 	await writeFile(join(evidenceDir, "fixture-seed.log"), sanitizeLog(`${result.stdout}${result.stderr}`));
 	if (result.exitCode !== 0) throw new Error(`could not seed disposable browser fixture (exit ${result.exitCode})`);

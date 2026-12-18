@@ -1,23 +1,67 @@
-const t = (key) => window.RustKoreI18n?.t(key) ?? key;
+const t = (key, values) => window.RustKoreI18n?.t(key, values) ?? key;
 const section = document.querySelector('.architecture-questions');
 const list = document.getElementById('questions-list');
+const detail = document.getElementById('question-detail');
+const workspace = document.getElementById('question-workspace');
 const addButton = document.getElementById('add-question');
 const dialog = document.getElementById('question-dialog');
 const form = document.getElementById('question-form');
 const notice = document.getElementById('architecture-notice');
+const search = document.getElementById('question-search');
+const stateFilter = document.getElementById('question-state-filter');
+const blockingFilter = document.getElementById('question-blocking-filter');
+const topicFilter = document.getElementById('question-topic-filter');
+const statusLine = document.getElementById('question-results-status');
+const backButton = document.getElementById('questions-back');
 let canMaintain = false;
 let questions = [];
+let selectedId = '';
 // Bumped on every session change so responses from an earlier session cannot repaint restricted content.
 let generation = 0;
-const safe = (tag, className, text) => { const node = document.createElement(tag); if (className) node.className = className; if (text) node.textContent = text; return node; };
+const topicPattern = /^https:\/\/discord\.com\/channels\/\d{17,20}\/\d{17,20}$/;
+const safe = (tag, className, text) => { const node = document.createElement(tag); if (className) node.className = className; if (text !== undefined && text !== null) node.textContent = String(text); return node; };
 const values = (text) => text.split(',').map((item) => item.trim()).filter(Boolean);
+const validTopic = (question) => typeof question.discordTopicUrl === 'string' && topicPattern.test(question.discordTopicUrl);
+function questionIdFromHash(hash = location.hash) {
+  const fragment = hash.replace(/^#/, '');
+  const sharedId = new URLSearchParams(fragment).get('question');
+  if (sharedId) return sharedId;
+  const legacyPrefix = 'question-';
+  if (!fragment.startsWith(legacyPrefix)) return '';
+  try { return decodeURIComponent(fragment.slice(legacyPrefix.length)); } catch { return ''; }
+}
 const showNotice = (message) => { if (!notice) return; notice.textContent = message; notice.hidden = false; };
+const queryText = (question) => [question.id, question.title, question.description, question.conclusion,
+  ...(question.components ?? []).flatMap((item) => [item.id, item.name]),
+  ...(question.tasks ?? []).flatMap((item) => [item.id, item.title]),
+  ...(question.contracts ?? []).flatMap((item) => [item.key, item.version]),
+  ...(question.blockingTasks ?? []).flatMap((item) => [item.id, item.title, item.closureKey, item.version])]
+  .filter(Boolean).join(' ').toLocaleLowerCase();
+
+function setSummary() {
+  const contracts = questions.flatMap((question) => question.contracts ?? []);
+  document.getElementById('question-total').textContent = window.RustKoreI18n.number(questions.length);
+  document.getElementById('closure-total').textContent = window.RustKoreI18n.number(contracts.length);
+  document.getElementById('closure-approved').textContent = window.RustKoreI18n.number(contracts.filter((item) => item.state === 'approved').length);
+  document.getElementById('closure-pending').textContent = window.RustKoreI18n.number(contracts.filter((item) => item.state === 'pending').length);
+  const revoked = contracts.filter((item) => item.state === 'revoked').length;
+  const revokedNode = document.getElementById('closure-revoked');
+  if (revokedNode) { revokedNode.hidden = revoked === 0; revokedNode.querySelector('strong').textContent = window.RustKoreI18n.number(revoked); }
+}
+
+function showEmptyDetail() {
+  const placeholder = safe('p', 'details-placeholder');
+  placeholder.append(safe('strong', '', t('questions.selectTitle')), safe('span', '', t('questions.selectHelp')));
+  detail.replaceChildren(placeholder);
+}
 
 function hideSection() {
   generation += 1;
   questions = [];
+  selectedId = '';
   canMaintain = false;
   list.replaceChildren();
+  detail.replaceChildren();
   if (addButton) addButton.hidden = true;
   if (dialog?.open) dialog.close();
   section.hidden = true;
@@ -27,58 +71,173 @@ async function load(sessionContext) {
   const current = ++generation;
   const authenticated = Boolean(sessionContext?.session?.authenticated);
   if (!authenticated) { hideSection(); return; }
-  // Visitors never reach this point, so no protected request is made for them.
+  // This endpoint is intentionally requested only after the authenticated session context is known.
   section.hidden = false;
-  list.replaceChildren(safe('p', '', t('common.loading')));
+  list.replaceChildren(safe('p', 'field-help', t('common.loading')));
   try {
     const response = await fetch('/api/architecture/questions', { headers: { accept: 'application/json' }, credentials: 'same-origin', cache: 'no-store' });
     if (current !== generation) return;
-    if (!response.ok) { hideSection(); return; }
+    if (!response.ok) {
+      if (response.status === 401 || response.status === 403) { hideSection(); return; }
+      throw new Error(t('questions.loadError'));
+    }
     const data = await response.json();
     if (current !== generation) return;
-    questions = data.questions ?? [];
+    questions = Array.isArray(data.questions) ? data.questions : [];
     canMaintain = data.permissions?.maintain === true;
     addButton.hidden = !canMaintain;
+    setSummary();
+    const sharedId = questionIdFromHash();
+    selectedId = questions.some((question) => question.id === sharedId) ? sharedId : (questions.some((question) => question.id === selectedId) ? selectedId : '');
     render();
   } catch {
     if (current !== generation) return;
-    hideSection();
+    list.replaceChildren();
+    const error = safe('p', 'question-load-error', t('questions.loadError'));
+    const retry = safe('button', 'button button-small button-quiet', t('common.retry'));
+    retry.type = 'button'; retry.addEventListener('click', () => load(sessionContext));
+    list.append(error, retry);
+    statusLine.textContent = '';
+    showEmptyDetail();
   }
 }
 
-function render() {
+function filteredQuestions() {
+  const query = search.value.trim().toLocaleLowerCase();
+  return questions.filter((question) => {
+    if (query && !queryText(question).includes(query)) return false;
+    if (stateFilter.value && question.state !== stateFilter.value) return false;
+    if (blockingFilter.checked && !(question.blockingTasks?.length)) return false;
+    if (topicFilter.value === 'available' && !validTopic(question)) return false;
+    if (topicFilter.value === 'missing' && validTopic(question)) return false;
+    return true;
+  }).sort((a, b) => Number(Boolean(b.blockingTasks?.length)) - Number(Boolean(a.blockingTasks?.length)) ||
+    Number(b.state === 'open') - Number(a.state === 'open') || String(a.id).localeCompare(String(b.id)));
+}
+
+function renderList() {
+  const matches = filteredQuestions();
   list.replaceChildren();
-  if (!questions.length) { list.append(safe('p', 'field-help', t('questions.empty'))); return; }
-  const blocking = questions.filter(q => q.blockingTasks?.length);
-  if (blocking.length) list.append(safe('h3', 'section-kicker', t('release.blockingDevelopment')));
-  for (const question of [...blocking, ...questions.filter(q => !q.blockingTasks?.length)]) {
-    if (blocking.length && question === questions.filter(q => !q.blockingTasks?.length)[0])
-      list.append(safe('h3', 'section-kicker', t('release.otherQuestions')));
-    const card = safe('article', 'question-card'); card.id = 'question-' + question.id;
-    const top = safe('div', 'question-card-heading');
-    top.append(safe('h3', '', question.title), safe('span', `question-state question-state-${question.state}`, t(question.state === 'open' ? 'questions.open' : 'questions.closed')));
-    card.append(top, safe('p', 'question-description', question.description));
-    const related = safe('p', 'question-related');
-    for (const component of question.components ?? []) { const label = safe('span', 'question-component', component.name); label.title = component.id; related.append(label); }
-    for (const task of question.tasks ?? []) { const link = safe('a', '', task.title || task.id); link.href = `/#task/${encodeURIComponent(task.id)}`; related.append(link); }
-    if (related.childElementCount) card.append(related);
-    for (const contract of question.contracts ?? []) {
-      card.append(safe('p', 'field-help', `${contract.key} · ${contract.version} · ${t('release.' + contract.state)}`));
+  statusLine.textContent = t('questions.filteredCount', { shown: window.RustKoreI18n.number(matches.length), total: window.RustKoreI18n.number(questions.length) });
+  if (!matches.length) { list.append(safe('p', 'question-empty', t(questions.length ? 'questions.noMatches' : 'questions.empty'))); return; }
+  let lastGroup = '';
+  for (const question of matches) {
+    const group = question.blockingTasks?.length ? 'blocking' : 'other';
+    if (group !== lastGroup) {
+      list.append(safe('h3', 'question-group-label', t(group === 'blocking' ? 'questions.blockingGroup' : 'questions.otherGroup')));
+      lastGroup = group;
     }
-    for (const task of question.blockingTasks ?? []) {
-      const line = safe('p', 'dependency-note', `${t('release.requiredContract')} ${task.closureKey} · ${task.version} — `);
-      const link = safe('a', 'text-link', task.title || task.id);
-      link.href = `/#task/${encodeURIComponent(task.id)}`; line.append(link); card.append(line);
-    }
-    const actions = safe('div', 'question-card-actions');
-    if (question.discordTopicUrl && /^https:\/\/discord\.com\/channels\/\d{17,20}\/\d{17,20}$/.test(question.discordTopicUrl)) {
-      const topic = safe('a', 'text-link', t('questions.discordTopic')); topic.href = question.discordTopicUrl; topic.target = '_blank'; topic.rel = 'noreferrer'; actions.append(topic);
-    } else actions.append(safe('span', 'field-help', t('release.noTopic')));
-    if (question.state === 'closed' && question.conclusion) card.append(safe('p', 'question-conclusion', question.conclusion));
-    if (canMaintain) { const edit = safe('button', 'text-button', t('questions.edit')); edit.type = 'button'; edit.addEventListener('click', () => openForm(question)); actions.append(edit); }
-    card.append(actions); list.append(card);
+    const button = safe('button', 'question-row');
+    button.type = 'button';
+    button.id = `question-${question.id}`;
+    button.setAttribute('aria-current', String(question.id === selectedId));
+    button.setAttribute('aria-controls', 'question-detail');
+    const top = safe('span', 'question-row-top');
+    top.append(safe('strong', 'question-id mono', question.id), safe('span', `question-state question-state-${question.state}`, t(question.state === 'open' ? 'questions.open' : 'questions.closed')));
+    const title = safe('span', 'question-row-title', question.title);
+    const metadata = safe('span', 'question-row-meta');
+    const componentNames = (question.components ?? []).map((item) => item.name).filter(Boolean);
+    metadata.append(safe('span', '', componentNames.length ? componentNames.join(' · ') : t('questions.noComponent')));
+    if (question.blockingTasks?.length) metadata.append(safe('span', 'question-blocking-label', t('questions.blocksCount', { count: window.RustKoreI18n.number(question.blockingTasks.length) })));
+    metadata.append(safe('span', validTopic(question) ? 'topic-state topic-available' : 'topic-state', t(validTopic(question) ? 'questions.topicAvailable' : 'questions.topicMissing')));
+    button.append(top, title, metadata);
+    button.addEventListener('click', () => selectQuestion(question.id, true));
+    list.append(button);
   }
 }
+
+function detailSection(title, content) {
+  const section = safe('section', 'question-detail-section');
+  section.append(safe('h3', '', title));
+  if (content instanceof Node) section.append(content);
+  else section.append(safe('p', '', content));
+  return section;
+}
+
+function taskLink(task) {
+  const link = safe('a', 'question-related-link', task.title || task.id);
+  link.href = `/#task/${encodeURIComponent(task.id)}`;
+  return link;
+}
+
+function renderDetail() {
+  const question = questions.find((item) => item.id === selectedId);
+  if (!question) { showEmptyDetail(); workspace.classList.remove('has-selection'); backButton.hidden = true; return; }
+  workspace.classList.add('has-selection');
+  const mobile = window.matchMedia('(max-width: 760px)').matches;
+  backButton.hidden = !mobile;
+  const article = document.createElement('div');
+  const header = safe('header', 'question-detail-header');
+  const identity = safe('div', 'question-detail-identity');
+  identity.append(safe('span', 'question-id mono', question.id), safe('span', `question-state question-state-${question.state}`, t(question.state === 'open' ? 'questions.open' : 'questions.closed')));
+  if (question.blockingTasks?.length) identity.append(safe('span', 'question-blocking-label', t('questions.blocksCount', { count: window.RustKoreI18n.number(question.blockingTasks.length) })));
+  identity.append(safe('span', 'topic-state', t(validTopic(question) ? 'questions.topicAvailable' : 'questions.topicMissing')));
+  header.append(identity, safe('h2', '', question.title));
+  article.append(header, detailSection(t('questions.context'), question.description));
+
+  const components = document.createElement('div'); components.className = 'question-detail-links';
+  for (const component of question.components ?? []) {
+    const button = safe('button', 'question-related-link', component.name);
+    button.type = 'button'; button.title = component.id;
+    button.addEventListener('click', () => window.dispatchEvent(new CustomEvent('rustkore:select-architecture-element', { detail: { id: component.id } })));
+    components.append(button);
+  }
+  if (components.childElementCount) article.append(detailSection(t('questions.relatedComponents'), components));
+
+  if (question.blockingTasks?.length) {
+    const tasks = document.createElement('div'); tasks.className = 'question-detail-links';
+    for (const task of question.blockingTasks) {
+      const row = safe('div', 'question-blocked-task');
+      row.append(safe('span', '', `${task.closureKey} · ${task.version}`), taskLink(task));
+      tasks.append(row);
+    }
+    article.append(detailSection(t('questions.blocks'), tasks));
+  }
+  if (question.tasks?.length) {
+    const tasks = document.createElement('div'); tasks.className = 'question-detail-links';
+    for (const task of question.tasks) tasks.append(taskLink(task));
+    article.append(detailSection(t('questions.relatedTasks'), tasks));
+  }
+  if (question.state === 'closed' && question.conclusion) article.append(detailSection(t('questions.conclusion'), question.conclusion));
+
+  const contracts = question.contracts ?? [];
+  if (contracts.length) {
+    const disclosure = document.createElement('details'); disclosure.className = 'question-contracts';
+    const summary = safe('summary', '', t('questions.technicalDetailsCount', { count: window.RustKoreI18n.number(contracts.length) }));
+    const table = document.createElement('table');
+    const head = document.createElement('thead'), headerRow = document.createElement('tr');
+    for (const key of ['questions.contractKey', 'questions.contractVersion', 'questions.contractState']) { const th = safe('th', '', t(key)); th.scope = 'col'; headerRow.append(th); }
+    head.append(headerRow); table.append(head);
+    const body = document.createElement('tbody');
+    for (const contract of contracts) { const row = document.createElement('tr'); row.append(safe('th', '', contract.key), safe('td', '', contract.version), safe('td', '', t(`release.${contract.state}`))); body.append(row); }
+    table.append(body); disclosure.append(summary, table); article.append(disclosure);
+  }
+
+  const actions = safe('div', 'question-detail-actions');
+  if (validTopic(question)) {
+    const topic = safe('a', 'button', t('questions.discordTopic'));
+    topic.href = question.discordTopicUrl; topic.target = '_blank'; topic.rel = 'noreferrer';
+    actions.append(topic);
+  } else actions.append(safe('p', 'question-no-topic', t('questions.noTopicHelp')));
+  const direct = safe('a', 'question-share-link', t('questions.directLink'));
+  direct.href = `#question=${encodeURIComponent(question.id)}`; direct.addEventListener('click', () => { selectedId = question.id; });
+  actions.append(direct);
+  if (canMaintain) { const edit = safe('button', 'button button-quiet', t('questions.edit')); edit.type = 'button'; edit.addEventListener('click', () => openForm(question)); actions.append(edit); }
+  article.append(actions);
+  detail.replaceChildren(article);
+}
+
+function render() { renderList(); renderDetail(); }
+
+function selectQuestion(id, updateUrl) {
+  if (!questions.some((question) => question.id === id)) return;
+  selectedId = id;
+  if (updateUrl) history.replaceState(null, '', `#question=${encodeURIComponent(id)}`);
+  render();
+  if (window.matchMedia('(max-width: 760px)').matches) detail.focus({ preventScroll: true });
+  else document.getElementById(`question-${CSS.escape(id)}`)?.scrollIntoView({ block: 'nearest' });
+}
+
 function openForm(question = null) {
   form.reset();
   form.elements.id.value = question?.id ?? '';
@@ -92,7 +251,24 @@ function openForm(question = null) {
   form.elements.conclusion.value = question?.conclusion ?? '';
   dialog.showModal();
 }
+
+function onHashChange() {
+  const id = questionIdFromHash();
+  if (id && questions.some((question) => question.id === id)) selectQuestion(id, false);
+}
+
+function showFilteredStatus() { render(); }
+search?.addEventListener('input', showFilteredStatus);
+stateFilter?.addEventListener('change', showFilteredStatus);
+blockingFilter?.addEventListener('change', showFilteredStatus);
+topicFilter?.addEventListener('change', showFilteredStatus);
 addButton?.addEventListener('click', () => openForm());
+backButton?.addEventListener('click', () => {
+  selectedId = null;
+  if (questionIdFromHash()) history.replaceState(null, '', `${location.pathname}${location.search}`);
+  render();
+  list.querySelector('.question-row')?.focus();
+});
 document.querySelectorAll('[data-question-close]').forEach((button) => button.addEventListener('click', () => dialog.close()));
 form?.addEventListener('submit', async (event) => {
   event.preventDefault();
@@ -101,13 +277,15 @@ form?.addEventListener('submit', async (event) => {
   if (id) payload.expectedRevision = Number(form.elements.expectedRevision.value);
   try {
     const session = await window.RustKoreUI.getSession({ refresh: true });
-    const response = await fetch(id ? `/api/architecture/questions/${encodeURIComponent(id)}` : '/api/architecture/questions', { method: id ? 'PATCH' : 'POST', headers: { 'content-type': 'application/json', 'x-csrf-token': session?.csrfToken ?? '' }, body: JSON.stringify(payload) });
+    const response = await fetch(id ? `/api/architecture/questions/${encodeURIComponent(id)}` : '/api/architecture/questions', { method: id ? 'PATCH' : 'POST', headers: { 'content-type': 'application/json', 'x-csrf-token': session?.csrfToken ?? '' }, body: JSON.stringify(payload), credentials: 'same-origin' });
     if (!response.ok) { const error = await response.json().catch(() => ({})); throw new Error(error.error || t('questions.saveError')); }
     dialog.close();
     await load(await window.RustKoreUI.getSessionContext());
     showNotice(t('questions.saved'));
   } catch (error) { showNotice(error.message); }
 });
+window.addEventListener('hashchange', onHashChange);
 window.addEventListener('rustkore:accountcontextchange', (event) => { load({ session: event.detail?.session ? { authenticated: true } : null }); });
 window.addEventListener('rustkore:languagechange', render);
+window.matchMedia('(max-width: 760px)').addEventListener('change', render);
 window.RustKoreUI?.getSessionContext().then(load).catch(hideSection);

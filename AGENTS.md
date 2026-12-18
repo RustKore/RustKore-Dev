@@ -1,5 +1,9 @@
 # Cloudflare Workers
 
+## Repository scope and workflow
+
+This repository contains RustKore-DEV, the coordination platform. Changes to this platform are coordinated independently through the maintainer's direct instructions and GitHub: use an isolated branch or worktree, run the applicable local checks, prepare a pull request, and wait for independent review. The RustKore software repository's task reservation workflow through the RustKore MCP applies only to work on that software; do not register RustKore-DEV maintenance as a RustKore software task or claim a software task for platform work. Platform changes must preserve the MCP service's existing authorization, task, reservation, review, and integration behavior unless a separately approved platform change explicitly requires otherwise.
+
 STOP. Your knowledge of Cloudflare Workers APIs and limits may be outdated. Always retrieve current documentation before any Workers, KV, R2, D1, Durable Objects, Queues, Vectorize, AI, or Agents SDK task.
 
 ## Docs

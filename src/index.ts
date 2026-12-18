@@ -3,14 +3,14 @@ type Role = "admin" | "collaborator" | "reviewer";
 type CredentialScope = "collaborate" | "review" | "maintain" | "release" | "admin";
 type Capability = CredentialScope;
 type OrganizationPermissions = { capabilities: Capability[]; teams: string[]; expiresAt: number };
-type Env = { rustkore_db: D1Database; ASSETS?: { fetch(request: Request): Promise<Response> }; API_RATE_LIMITER?: { limit(input: { key: string; delta?: number }): Promise<{ success: boolean }> }; PRIVACY_TREATMENT_ENABLED?: string; DISCORD_EVENT_DELIVERY_ENABLED?: string; M4_COMMENT_SYNC_ENABLED?: string; ARCHITECTURE_DELIBERATION_ENABLED?: string; DISCORD_SYNC_HMAC_SECRET?: string; DISCORD_BOT_TOKEN?: string; DISCORD_APPLICATION_ID?: string; DISCORD_APPLICATION_PUBLIC_KEY?: string; BOT_ENABLED?: string; BOT_AI_ENABLED?: string; BOT_GATEWAY_ENABLED?: string; BOT_LEDGER_HMAC_SECRET?: string; BOT_GATEWAY_HMAC_SECRET?: string; BOT_GATEWAY_SERVER_ID?: string; BOT_GATEWAY_CHANNEL_IDS?: string; BOT_DAILY_REQUEST_LIMIT?: string; BOT_DAILY_ACTOR_LIMIT?: string; DISCORD_TASKS_FORUM_CHANNEL_ID?: string; DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID?: string; DISCORD_ISSUES_FORUM_CHANNEL_ID?: string; DISCORD_RELEASES_CHANNEL_ID?: string; DISCORD_TASKS_TAG_IDS?: string; GITHUB_REPOSITORY?: string; GITHUB_REPOSITORY_ID?: string; GITHUB_API_TOKEN?: string; GITHUB_OAUTH_CLIENT_ID?: string; GITHUB_OAUTH_CLIENT_SECRET?: string; GITHUB_OAUTH_CALLBACK_URL?: string; DISCORD_OAUTH_CLIENT_ID?: string; DISCORD_OAUTH_CLIENT_SECRET?: string; DISCORD_OAUTH_CALLBACK_URL?: string; github_api?: { fetch(request: Request): Promise<Response> }; discord_api?: { fetch(request: Request): Promise<Response> }; HEARTBEAT_INTERVAL_SECONDS?: string; LEASE_DURATION_SECONDS?: string; MAX_RESERVATIONS_PER_COLLABORATOR?: string; CREDENTIAL_TTL_COLLABORATOR_SECONDS?: string; CREDENTIAL_TTL_REVIEWER_SECONDS?: string; CREDENTIAL_TTL_ADMIN_SECONDS?: string; LEASE_MAX_SMALL_SECONDS?: string; LEASE_MAX_MEDIUM_SECONDS?: string; LEASE_MAX_LARGE_SECONDS?: string; LEASE_MAX_EXTRA_LARGE_SECONDS?: string };
+type Env = { rustkore_db: D1Database; ASSETS?: { fetch(request: Request): Promise<Response> }; API_RATE_LIMITER?: { limit(input: { key: string; delta?: number }): Promise<{ success: boolean }> }; PRIVACY_TREATMENT_ENABLED?: string; DISCORD_EVENT_DELIVERY_ENABLED?: string; M4_COMMENT_SYNC_ENABLED?: string; ARCHITECTURE_DELIBERATION_ENABLED?: string; DISCORD_SYNC_HMAC_SECRET?: string; DISCORD_BOT_TOKEN?: string; DISCORD_APPLICATION_ID?: string; DISCORD_APPLICATION_PUBLIC_KEY?: string; BOT_ENABLED?: string; BOT_AI_ENABLED?: string; BOT_GATEWAY_ENABLED?: string; BOT_LEDGER_HMAC_SECRET?: string; BOT_GATEWAY_HMAC_SECRET?: string; BOT_GATEWAY_SERVER_ID?: string; BOT_GATEWAY_CHANNEL_IDS?: string; BOT_DAILY_REQUEST_LIMIT?: string; BOT_DAILY_ACTOR_LIMIT?: string; DISCORD_TASKS_FORUM_CHANNEL_ID?: string; DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID?: string; DISCORD_ISSUES_FORUM_CHANNEL_ID?: string; DISCORD_PULL_REQUESTS_FORUM_CHANNEL_ID?: string; DISCORD_RELEASES_CHANNEL_ID?: string; DISCORD_TASKS_TAGS?: string; DISCORD_ISSUES_TAGS?: string; DISCORD_PULL_REQUESTS_TAGS?: string; DISCORD_INITIAL_BACKFILL_ENABLED?: string; GITHUB_REPOSITORY?: string; GITHUB_REPOSITORY_ID?: string; GITHUB_API_TOKEN?: string; GITHUB_OAUTH_CLIENT_ID?: string; GITHUB_OAUTH_CLIENT_SECRET?: string; GITHUB_OAUTH_CALLBACK_URL?: string; DISCORD_OAUTH_CLIENT_ID?: string; DISCORD_OAUTH_CLIENT_SECRET?: string; DISCORD_OAUTH_CALLBACK_URL?: string; github_api?: { fetch(request: Request): Promise<Response> }; discord_api?: { fetch(request: Request): Promise<Response> }; HEARTBEAT_INTERVAL_SECONDS?: string; LEASE_DURATION_SECONDS?: string; MAX_RESERVATIONS_PER_COLLABORATOR?: string; CREDENTIAL_TTL_COLLABORATOR_SECONDS?: string; CREDENTIAL_TTL_REVIEWER_SECONDS?: string; CREDENTIAL_TTL_ADMIN_SECONDS?: string; LEASE_MAX_SMALL_SECONDS?: string; LEASE_MAX_MEDIUM_SECONDS?: string; LEASE_MAX_LARGE_SECONDS?: string; LEASE_MAX_EXTRA_LARGE_SECONDS?: string };
 type Identity = { id: string; role: Role; credentialScope: CredentialScope; collaboratorId: string; agentId: string | null; name: string; githubUserId: number; githubLogin: string; expiresAt: number | null };
 type WebIdentity = { collaboratorId: string; githubUserId: number; githubLogin: string; name: string; avatarUrl: string | null; sessionHash: string };
 import { architectureApi } from "./architecture.js";
 import { discordCommentSyncApi, processDiscordCommentBatch, processDiscordCommentLifecycleOne } from "./discord-comment-sync.js";
 import { buildPrivacyInventory } from "./privacy.js";
 import { applyPrivacyTreatment, buildPrivacyTreatmentPlan, verifyPrivacyTreatment } from "./privacy-treatment.js";
-import { enqueueExpiredTaskEvents, inspectDiscordOutbox, processDiscordEventBatch, taskCreatedOutboxStatement, taskEventByActivityStatement, taskEventFromSubmissionStatement, taskEventOutboxStatement, taskEventsForDependencyIntegrationStatement, taskEventsForReleasedLeaseStatement } from "./discord-events.js";
+import { enqueueExpiredTaskEvents, enqueueInitialTaskBackfill, inspectDiscordOutbox, processDiscordEventBatch, taskCreatedOutboxStatement, taskEventByActivityStatement, taskEventFromSubmissionStatement, taskEventOutboxStatement, taskEventsForDependencyIntegrationStatement, taskEventsForReleasedLeaseStatement } from "./discord-events.js";
 import { discoverPublicGitHubEvents } from "./github-events.js";
 import { patchAdminTask, updateAdminContext } from "./admin-mutations.js";
 import { taskClaimEligibleSql, taskDashboardStateSql, taskReleaseRequirementsSatisfiedSql } from "./task-state.js";
@@ -1333,10 +1333,15 @@ async function mcp(request: Request, env: Env) {
 
 async function publicTaskPage(db: D1Database, url: URL) {
 	const limit = Math.max(1, Math.min(100, Number(url.searchParams.get("limit") ?? 100) || 100));
-	let cursor: { createdAt: number; id: string } | null = null;
+	const sort = url.searchParams.get("sort") ?? "created";
+	if (!["created", "availability", "priority"].includes(sort)) throw new Error("Invalid task sort");
+	let cursor: { createdAt: number; id: string } | { sort: "availability" | "priority"; stateRank: number; priority: number; id: string } | null = null;
 	if (url.searchParams.has("cursor")) {
 		try { cursor = JSON.parse(atob(url.searchParams.get("cursor")!)); } catch { throw new Error("Invalid task cursor"); }
-		if (!cursor || !Number.isInteger(cursor.createdAt) || typeof cursor.id !== "string") throw new Error("Invalid task cursor");
+		if (!cursor || typeof cursor.id !== "string") throw new Error("Invalid task cursor");
+		if (sort === "created") {
+			if (!("createdAt" in cursor) || !Number.isInteger(cursor.createdAt)) throw new Error("Invalid task cursor");
+		} else if (!("sort" in cursor) || cursor.sort !== sort || !Number.isInteger(cursor.stateRank) || cursor.stateRank < 0 || cursor.stateRank > 5 || !Number.isInteger(cursor.priority) || cursor.priority < 0 || cursor.priority > 100) throw new Error("Invalid task cursor");
 	}
 	const validStates = new Set(["available", "blocked", "reserved", "in_review", "approved", "integrated"]);
 	const stateFilter = url.searchParams.get("state");
@@ -1350,15 +1355,22 @@ async function publicTaskPage(db: D1Database, url: URL) {
 	const availability = url.searchParams.get("availability");
 	if (availability && !["all", "eligible", "blocked"].includes(availability)) throw new Error("Invalid availability filter");
 	const module = optText(url.searchParams.get("module"), 100), assignee = optText(url.searchParams.get("assignee"), 80), q = optText(url.searchParams.get("q"), 100);
-	const state = taskDashboardStateSql("t"), where = ["(? IS NULL OR t.module=?)", "(? IS NULL OR state=?)", "(? IS NULL OR (?='unassessed' AND t.complexity IS NULL) OR t.complexity=?)",
+	const state = taskDashboardStateSql("t"), stateRank = `CASE ${state} WHEN 'available' THEN 0 WHEN 'blocked' THEN 1 WHEN 'reserved' THEN 2 WHEN 'in_review' THEN 3 WHEN 'approved' THEN 4 ELSE 5 END`;
+	const cursorWhere = sort === "created" ? "(? IS NULL OR t.created_at>? OR (t.created_at=? AND t.id>?))"
+		: sort === "availability" ? `(? IS NULL OR ${stateRank}>? OR (${stateRank}=? AND (t.priority<? OR (t.priority=? AND t.id>?))))`
+			: `(? IS NULL OR t.priority<? OR (t.priority=? AND (${stateRank}>? OR (${stateRank}=? AND t.id>?))))`;
+	const where = ["(? IS NULL OR t.module=?)", "(? IS NULL OR state=?)", "(? IS NULL OR (?='unassessed' AND t.complexity IS NULL) OR t.complexity=?)",
 		"(? IS NULL OR (?='low' AND t.priority<40) OR (?='medium' AND t.priority BETWEEN 40 AND 69) OR (?='high' AND t.priority>=70))",
 		"(? IS NULL OR (?='all') OR (?='eligible' AND state='available') OR (?='blocked' AND state='blocked'))",
 		"(? IS NULL OR (?='any' AND EXISTS(SELECT 1 FROM task_dependencies d WHERE d.task_id=t.id)) OR (?='none' AND NOT EXISTS(SELECT 1 FROM task_dependencies d WHERE d.task_id=t.id)) OR (?='waiting' AND state='blocked'))",
-		"(? IS NULL OR (?='unassigned' AND c.github_login IS NULL) OR c.github_login=?)", "(? IS NULL OR t.id LIKE ? OR t.title LIKE ? OR t.module LIKE ? OR t.description LIKE ? OR t.acceptance_criteria LIKE ?)", "(? IS NULL OR t.created_at>? OR (t.created_at=? AND t.id>?))"];
+		"(? IS NULL OR (?='unassigned' AND c.github_login IS NULL) OR c.github_login=?)", "(? IS NULL OR t.id LIKE ? OR t.title LIKE ? OR t.module LIKE ? OR t.description LIKE ? OR t.acceptance_criteria LIKE ?)", cursorWhere];
 	const values: unknown[] = [module, module, stateFilter, stateFilter, complexity, complexity, complexity, priority, priority, priority, priority,
 		availability, availability, availability, availability, dependencyFilter, dependencyFilter, dependencyFilter, dependencyFilter,
-		assignee, assignee, assignee, q, q ? `%${q}%` : null, q ? `%${q}%` : null, q ? `%${q}%` : null, q ? `%${q}%` : null, q ? `%${q}%` : null,
-		cursor ? 1 : null, cursor?.createdAt ?? 0, cursor?.createdAt ?? 0, cursor?.id ?? ""];
+		assignee, assignee, assignee, q, q ? `%${q}%` : null, q ? `%${q}%` : null, q ? `%${q}%` : null, q ? `%${q}%` : null, q ? `%${q}%` : null];
+	if (sort === "created") values.push(cursor ? 1 : null, cursor && "createdAt" in cursor ? cursor.createdAt : 0, cursor && "createdAt" in cursor ? cursor.createdAt : 0, cursor?.id ?? "");
+	else if (sort === "availability") values.push(cursor ? 1 : null, cursor && "stateRank" in cursor ? cursor.stateRank : 0, cursor && "stateRank" in cursor ? cursor.stateRank : 0, cursor && "priority" in cursor ? cursor.priority : 0, cursor && "priority" in cursor ? cursor.priority : 0, cursor?.id ?? "");
+	else values.push(cursor ? 1 : null, cursor && "priority" in cursor ? cursor.priority : 0, cursor && "priority" in cursor ? cursor.priority : 0, cursor && "stateRank" in cursor ? cursor.stateRank : 0, cursor && "stateRank" in cursor ? cursor.stateRank : 0, cursor?.id ?? "");
+	const orderBy = sort === "created" ? "t.created_at ASC,t.id ASC" : sort === "availability" ? `${stateRank} ASC,t.priority DESC,t.id ASC` : `t.priority DESC,${stateRank} ASC,t.id ASC`;
 	const rows = await db.prepare(`SELECT t.id,t.title,t.module,t.description,t.acceptance_criteria AS acceptanceCriteria,t.priority,t.complexity,t.created_at AS createdAt,
 		CASE WHEN EXISTS(SELECT 1 FROM integrations i WHERE i.task_id=t.id) THEN 'integrated' WHEN t.status='claimed' AND t.lease_until<=unixepoch() THEN 'open' ELSE t.status END AS status,
 		${state} AS state,CASE WHEN t.status='claimed' AND t.lease_until>unixepoch() THEN a.name END AS agentName,
@@ -1366,9 +1378,11 @@ async function publicTaskPage(db: D1Database, url: URL) {
 		EXISTS(SELECT 1 FROM task_dependencies d WHERE d.task_id=t.id) AS hasDependencies,
 		(SELECT COUNT(*) FROM task_dependencies d WHERE d.task_id=t.id) AS dependencyCount
 		FROM tasks t LEFT JOIN agents a ON a.id=t.assignee_agent_id LEFT JOIN collaborators c ON c.id=a.collaborator_id
-		WHERE ${where.join(" AND ")} ORDER BY t.created_at ASC,t.id ASC LIMIT ?`).bind(...values, limit + 1).all<any>();
+		WHERE ${where.join(" AND ")} ORDER BY ${orderBy} LIMIT ?`).bind(...values, limit + 1).all<any>();
 	const hasMore = rows.results.length > limit, tasks = rows.results.slice(0, limit), last = tasks.at(-1);
-	return { tasks, nextCursor: hasMore && last ? btoa(JSON.stringify({ createdAt: last.createdAt, id: last.id })) : null };
+	const stateRankByName: Record<string, number> = { available: 0, blocked: 1, reserved: 2, in_review: 3, approved: 4, integrated: 5 };
+	const nextCursor = !hasMore || !last ? null : sort === "created" ? btoa(JSON.stringify({ createdAt: last.createdAt, id: last.id })) : btoa(JSON.stringify({ sort, stateRank: stateRankByName[last.state] ?? 5, priority: last.priority, id: last.id }));
+	return { tasks, nextCursor };
 }
 
 async function publicTaskDetail(db: D1Database, taskId: string) {
@@ -1495,10 +1509,10 @@ async function publicRankingPage(db: D1Database, url: URL) {
 	const measure = url.searchParams.get("measure") ?? "integrated";
 	if (!["integrated", "reviews"].includes(measure)) throw new Error("Invalid ranking measure");
 	const module = optText(url.searchParams.get("module"), 100), start = periodStart(url.searchParams.get("period"));
-	let cursor: { metric: number; login: string } | null = null;
+	let cursor: { metric: number; login: string; id: string } | null = null;
 	if (url.searchParams.has("cursor")) {
 		try { cursor = JSON.parse(atob(url.searchParams.get("cursor")!)); } catch { throw new Error("Invalid ranking cursor"); }
-		if (!cursor || !Number.isInteger(cursor.metric) || typeof cursor.login !== "string") throw new Error("Invalid ranking cursor");
+		if (!cursor || !Number.isSafeInteger(cursor.metric) || cursor.metric < 0 || typeof cursor.login !== "string" || typeof cursor.id !== "string") throw new Error("Invalid ranking cursor");
 	}
 	const score = measure === "integrated"
 		? `(SELECT COUNT(*) FROM integrations i JOIN submissions s ON s.id=i.submission_id JOIN agents a ON a.id=s.agent_id JOIN tasks t ON t.id=i.task_id WHERE a.collaborator_id=c.id AND (? IS NULL OR t.module=?) AND (? IS NULL OR i.integrated_at>=?))`
@@ -1508,11 +1522,11 @@ async function publicRankingPage(db: D1Database, url: URL) {
 		SELECT c.id,c.name,c.github_login AS login,c.avatar_url AS avatarUrl,c.created_at AS joinedAt,${score} AS metric,
 		(SELECT json_group_array(json_object('id',r.id,'code',r.code,'rationale',r.rationale,'awardedAt',r.awarded_at)) FROM (SELECT id,code,rationale,awarded_at FROM collaborator_recognitions WHERE collaborator_id=c.id ORDER BY awarded_at DESC,id DESC LIMIT 20) r) AS recognitionsJson
 		FROM collaborators c WHERE c.github_user_id IS NOT NULL AND c.suspended_at IS NULL AND c.operationally_closed_at IS NULL)
-		SELECT * FROM ranked WHERE metric>0 AND (? IS NULL OR metric<? OR (metric=? AND login>? COLLATE NOCASE))
-		ORDER BY metric DESC,login COLLATE NOCASE ASC LIMIT ?`).bind(...values,cursor?1:null,cursor?.metric??0,cursor?.metric??0,cursor?.login??"",limit+1).all<any>();
+		SELECT * FROM ranked WHERE metric>0 AND (? IS NULL OR metric<? OR (metric=? AND (login>? COLLATE NOCASE OR (login=? COLLATE NOCASE AND id>?))))
+		ORDER BY metric DESC,login COLLATE NOCASE ASC,id ASC LIMIT ?`).bind(...values,cursor?1:null,cursor?.metric??0,cursor?.metric??0,cursor?.login??"",cursor?.login??"",cursor?.id??"",limit+1).all<any>();
 	const hasMore = rows.results.length > limit, items = rows.results.slice(0, limit), last = items.at(-1);
 	return { items: items.map((item: any) => { let recognitions = []; try { recognitions = JSON.parse(item.recognitionsJson ?? "[]"); } catch {} const { recognitionsJson: _hidden, ...person } = item; return { ...person, recognitions }; }),
-		nextCursor: hasMore && last ? encodeCursor({ metric: last.metric, login: last.login }) : null, limit, measure, module, period: url.searchParams.get("period") ?? "all" };
+		nextCursor: hasMore && last ? encodeCursor({ metric: last.metric, login: last.login, id: last.id }) : null, limit, measure, module, period: url.searchParams.get("period") ?? "all" };
 }
 
 async function publicDashboard(db: D1Database) {
@@ -1524,7 +1538,7 @@ async function publicDashboard(db: D1Database) {
 }
 
 async function buildPublicDashboard(db: D1Database, generation: number) {
-	const state = taskDashboardStateSql("t"), page = await publicTaskPage(db, new URL("https://rustkore.local/api/tasks?limit=100"));
+	const state = taskDashboardStateSql("t"), page = await publicTaskPage(db, new URL("https://rustkore.local/api/tasks?limit=100&sort=availability"));
 	const [summary, modules, moduleDependencies, contributors, agents, history, integrationRows, activity] = await Promise.all([
 		db.prepare(`SELECT COUNT(*) AS total,
 			SUM(state='integrated') AS integrated,SUM(state='available') AS available,SUM(state='blocked') AS blocked,
@@ -1926,6 +1940,7 @@ async function dashboardApi(request: Request, env: Env) {
 			tasks: env.DISCORD_TASKS_FORUM_CHANNEL_ID,
 			discussions: env.DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID,
 			issues: env.DISCORD_ISSUES_FORUM_CHANNEL_ID,
+			pull_requests: env.DISCORD_PULL_REQUESTS_FORUM_CHANNEL_ID,
 			releases: env.DISCORD_RELEASES_CHANNEL_ID,
 		}), 200, { "cache-control": "no-store" }); }
 		catch { return json({ error: "Outbox inspection is temporarily unavailable" }, 503, { "cache-control": "no-store", "retry-after": "30" }); }
@@ -2526,7 +2541,11 @@ export default {
 		const discordEnabled = env.DISCORD_EVENT_DELIVERY_ENABLED === "true";
 		await enqueueExpiredTaskEvents(env.rustkore_db, discordEnabled);
 		if (discordEnabled) {
-			const { results, restCalls, d1Queries } = await processDiscordEventBatch(env.rustkore_db, env, { d1QueriesAlreadyUsed: 2, restCallBudget: 40, d1QueryBudget: 50, wallBudgetMs: 40_000 });
+			if (env.DISCORD_INITIAL_BACKFILL_ENABLED === "true") {
+				const taskBackfill = await enqueueInitialTaskBackfill(env.rustkore_db,true);
+				usage.d1Queries += taskBackfill.d1Queries;
+			}
+			const { results, restCalls, d1Queries } = await processDiscordEventBatch(env.rustkore_db, env, { d1QueriesAlreadyUsed: usage.d1Queries, restCallBudget: 40, d1QueryBudget: 50, wallBudgetMs: 40_000 });
 			usage.restCalls = restCalls; usage.d1Queries = d1Queries;
 			for (const result of results) if (result.processed && result.reason !== "published") console.log(JSON.stringify({ event: "discord.outbox", outcome: result.reason }));
 			const github = await discoverPublicGitHubEvents(env.rustkore_db, env, usage, { restCallBudget: 44, d1QueryBudget: 50, wallDeadline: cronStarted + 55_000 });

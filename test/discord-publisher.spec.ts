@@ -46,6 +46,7 @@ async function setup() {
 	vi.stubEnv("DISCORD_APPLICATION_ID", BOT_ID);
 	vi.stubEnv("DISCORD_ROLES_CHANNEL_ID", "1571111111111111111");
 	const config = await loadChannelConfig();
+	config.channels.roles.id = process.env.DISCORD_ROLES_CHANNEL_ID!; // Isolate the legacy transfer fixture from the production alias.
 	const channels = new Map(Object.entries(config.channels).map(([name, entry]) => [entry.id, { id: entry.id, guild_id: config.guildId, type: entry.type, permission_overwrites: [], name }]));
 	const messages = new Map<string, Record<string, unknown>>();
 	const calls: Array<{ method: string; path: string; body?: Record<string, unknown> }> = [];
@@ -110,9 +111,9 @@ describe("institutional content", () => {
 		expect(validateContent(content, config)).toEqual([]);
 		expect(renderEmbed(content[0]).color).toBe(BRAND_COLOR);
 		expect(renderEmbed(content[0]).footer.text).toBe("RustKore · Community Rules");
-		expect(renderEmbed(content[2], config.channels).description).toContain("<#1571111111111111111> · Roles and responsibilities");
+		expect(renderEmbed(content[2], config.channels).description).toContain("<#1571111111111111111> · Responsibilities of community roles");
 		expect(renderEmbed(content[0]).title).toMatch(/^🤝 /);
-		expect(renderEmbed(content[0]).description).toContain("**🤝 Be kind**");
+		expect(renderEmbed(content[0]).description).toContain("**🤝 Be respectful**");
 		expect(renderEmbed(content[0]).color).toBe(0xc67446);
 		expect(content.every((publication) => !renderEmbed(publication, config.channels).footer.text.includes("rk:") && renderEmbed(publication, config.channels).footer.text.startsWith("RustKore · "))).toBe(true);
 		expect(content[1].content).toContain("<@&1578558167413952512>");
@@ -121,7 +122,7 @@ describe("institutional content", () => {
 		expect(renderEmbed(content[1], config.channels).fields).toBeUndefined();
 		expect(content[1].content).toContain("<@&1578558167413952512>\nCore Team");
 		expect(content[1].content).toContain("\n\n<@&1578565739718385724>\nMaintainers");
-		expect(renderEmbed(content[1]).description).toContain("Everyone is welcome");
+		expect(renderEmbed(content[1]).description).toContain("everyone may join discussions");
 		expect(renderEmbed(content[2], config.channels).description).toContain("https://github.com/RustKore/RustKore");
 		expect(validateContent(content.map((entry) => entry.key === "community_roles" ? { ...entry, content: entry.content?.replace("1578563782463952512", "1578560000000000000") } : entry), config)).toEqual([]);
 		expect(validateContent(content.map((entry) => entry.key === "community_roles" ? { ...entry, content: entry.content?.replace("1578558167413952512", "1578560000000000000") } : entry), config).join(" ")).toContain("approved role references");

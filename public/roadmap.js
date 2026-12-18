@@ -272,12 +272,39 @@ function renderTable() {
 			button.addEventListener("click", () => toggleCell(category.id, milestone.id)); td.append(button);
 		});
 		tbody.append(row);
-		if (!collapsed && expandedCell?.categoryId === category.id) {
+		if (!collapsed && !window.matchMedia("(max-width: 767px)").matches && expandedCell?.categoryId === category.id) {
 			const expanded = node("tr", "coverage-expand-row"), td = node("td"); td.colSpan = 7; td.dataset.milestoneColumn = expandedCell.milestoneId; td.dataset.selectedColumn = String(expandedCell.milestoneId === selectedId); td.append(renderFeatureExpansion()); expanded.append(td); tbody.append(expanded);
 		}
 	});
 	if (!visibleCats.length) { const row = node("tr"), cell = node("td", "", t("roadmap.noCategories")); cell.colSpan = 7; row.append(cell); tbody.append(row); }
 	document.querySelectorAll(".coverage-table thead th[data-milestone-column]").forEach((header) => { header.dataset.selectedColumn = String(header.dataset.milestoneColumn === selectedId); });
+	renderMobileCoverage(visibleCats, cells, selectedMilestone, selectedState, selectedId);
+}
+
+function renderMobileCoverage(visibleCats, cells, selectedMilestone, selectedState, selectedId) {
+	const container = $("#coverage-mobile"); container.replaceChildren();
+	if (!visibleCats.length) { container.append(node("p", "roadmap-note", t("roadmap.noCategories"))); return; }
+	const milestones = roadmap.milestones.filter((milestone) => !selectedMilestone || milestone.id === selectedMilestone);
+	visibleCats.forEach((category) => {
+		const card = node("section", "coverage-mobile-category"), title = node("h3", "", publicText("category", category, "name")), list = node("ul", "coverage-mobile-milestones");
+		card.append(title);
+		milestones.forEach((milestone) => {
+			const cell = cells.get(`${category.id}|${milestone.id}`), li = node("li");
+			if (!cell || !Number(cell.total)) { li.append(node("span", "coverage-mobile-empty", `${publicText("milestone", milestone, "name")} · —`)); list.append(li); return; }
+			const counts = { planned: Number(cell.planned || 0), developing: Number(cell.developing || 0), testing: Number(cell.testing || 0), verified: Number(cell.verified || 0) }, available = selectedState ? counts[selectedState] : Object.values(counts).reduce((sum, amount) => sum + amount, 0);
+			const button = node("button", `coverage-mobile-cell${expandedCell?.categoryId === category.id && expandedCell?.milestoneId === milestone.id ? " is-expanded" : ""}`);
+			button.type = "button"; button.setAttribute("aria-expanded", String(expandedCell?.categoryId === category.id && expandedCell?.milestoneId === milestone.id));
+			button.append(node("strong", "", publicText("milestone", milestone, "name")), node("span", "", `${fmt(counts.verified)} / ${fmt(Number(cell.total))} ${t("roadmap.verifiedCount")}`));
+			const summary = stateOrder.filter((state) => counts[state] > 0).map((state) => `${counts[state]} ${stateName(state).toLocaleLowerCase(i18n.locale)}`).join(" · ");
+			button.append(node("small", "", summary || t("roadmap.noRequirements")));
+			if (!available) button.disabled = true;
+			if (milestone.id === selectedId) button.dataset.selected = "true";
+			button.addEventListener("click", () => toggleCell(category.id, milestone.id)); li.append(button); list.append(li);
+		});
+		card.append(list);
+		if (window.matchMedia("(max-width: 767px)").matches && expandedCell?.categoryId === category.id) { const details = node("div", "coverage-mobile-details"); details.append(renderFeatureExpansion()); card.append(details); }
+		container.append(card);
+	});
 }
 
 async function toggleCell(categoryId, milestoneId) {
@@ -370,7 +397,8 @@ function localizedFeatureSearchText(feature) {
 async function searchFeatures(append = false, focusId = null) {
 	const input = $("#roadmap-search"), queryText = input.value.trim(), panel = $("#roadmap-search-results"), status = $("#roadmap-search-status"), generation = ++searchGeneration;
 	if (!queryText) { panel.hidden = true; $("#roadmap-search-list").replaceChildren(); $("#roadmap-search-more").hidden = true; searchCursor = null; return; }
-	panel.hidden = false; status.textContent = t("roadmap.searching");
+	panel.hidden = false; status.textContent = t("roadmap.searching"); if (!append) searchCursor = null; $("#roadmap-search-more").hidden = true;
+	if (!append) $("#roadmap-search-list").replaceChildren();
 	const state = $("#filter-state").value;
 	try {
 		const all = await allFeaturesForLocalizedSearch();
@@ -378,11 +406,11 @@ async function searchFeatures(append = false, focusId = null) {
 		const query = normalizeSearchText(queryText), selectedCategory = $("#filter-category").value, selectedMilestone = $("#filter-milestone").value;
 		const matches = all.filter((feature) => (!selectedCategory || feature.categoryId === selectedCategory) && (!selectedMilestone || feature.milestoneId === selectedMilestone) && (!state || feature.state === state) && normalizeSearchText(localizedFeatureSearchText(feature)).includes(query));
 		const offset = append && searchCursor ? Number(searchCursor) : 0, page = matches.slice(offset, offset + 25);
-		renderFeatureSearchResults(page, append); searchCursor = offset + page.length < matches.length ? String(offset + page.length) : null;
+		renderFeatureSearchResults(page, true); searchCursor = offset + page.length < matches.length ? String(offset + page.length) : null;
 		$("#roadmap-search-more").hidden = !searchCursor;
 		status.textContent = page.length ? t("roadmap.searchCount", { count: fmt($("#roadmap-search-list").childElementCount) }) : t("roadmap.searchEmpty");
 		if (focusId) { const feature = matches.find((item) => item.id === focusId); if (feature) openFeatureInCoverage(feature); else status.textContent = t("roadmap.searchFeatureMissing"); }
-	} catch (error) { if (generation !== searchGeneration) return; status.textContent = t("roadmap.searchError", { error: error.message }); $("#roadmap-search-more").hidden = true; }
+	} catch (error) { if (generation !== searchGeneration) return; const list = $("#roadmap-search-list"); if (list.childElementCount) list.replaceChildren(); searchCursor = null; status.textContent = t("roadmap.searchError", { error: error.message }); $("#roadmap-search-more").hidden = true; }
 }
 
 function searchWhenReady() {
@@ -524,7 +552,7 @@ async function init() {
 	try {
 		if (localHost) {
 			$("#scenario-switch").hidden = false;
-			 document.querySelectorAll("[data-scenario]").forEach((button) => { button.setAttribute("aria-pressed", String(button.dataset.scenario === scenario)); button.addEventListener("click", () => { scenario = button.dataset.scenario; searchGeneration += 1; invalidateFeatureSearchCatalog(); const url = new URL(location.href); scenario === "demo" ? url.searchParams.set("scenario", "demo") : url.searchParams.delete("scenario"); history.replaceState(null, "", url); $("#scenario-banner").hidden = scenario !== "demo"; document.querySelectorAll("[data-scenario]").forEach((item) => item.setAttribute("aria-pressed", String(item.dataset.scenario === scenario))); refresh(); }); });
+			 document.querySelectorAll("[data-scenario]").forEach((button) => { button.setAttribute("aria-pressed", String(button.dataset.scenario === scenario)); button.addEventListener("click", () => { scenario = button.dataset.scenario; searchGeneration += 1; invalidateFeatureSearchCatalog(); $("#roadmap-search-list").replaceChildren(); $("#roadmap-search-status").textContent = ""; $("#roadmap-search-results").hidden = true; $("#roadmap-search-more").hidden = true; searchCursor = null; const url = new URL(location.href); scenario === "demo" ? url.searchParams.set("scenario", "demo") : url.searchParams.delete("scenario"); history.replaceState(null, "", url); $("#scenario-banner").hidden = scenario !== "demo"; document.querySelectorAll("[data-scenario]").forEach((item) => item.setAttribute("aria-pressed", String(item.dataset.scenario === scenario))); refresh(); }); });
 		}
 		$("#scenario-banner").hidden = scenario !== "demo";
 		const session = await ui.getSession({ refresh: true });
@@ -541,7 +569,7 @@ async function init() {
 		$("#acceptance-editor-form").noValidate = true;
 		$("#acceptance-editor-form").addEventListener("input", (event) => event.target.removeAttribute("aria-invalid"));
 		$("#acceptance-editor-form").addEventListener("submit", submitAcceptanceEditor);
-		$("#clear-roadmap-filters").addEventListener("click", () => { ["#filter-category", "#filter-milestone", "#filter-state"].forEach((selector) => { $(selector).value = ""; }); expandedCell = null; expandedFeatures = []; featureCursor = null; renderTable(); if ($("#roadmap-search").value.trim()) searchFeatures(false); });
+		$("#clear-roadmap-filters").addEventListener("click", () => { ["#filter-category", "#filter-milestone", "#filter-state"].forEach((selector) => { $(selector).value = ""; }); $("#roadmap-search").value = ""; searchGeneration += 1; clearTimeout(searchTimer); searchTimer = null; pendingSearch = false; searchCursor = null; $("#roadmap-search-results").hidden = true; $("#roadmap-search-list").replaceChildren(); $("#roadmap-search-status").textContent = ""; $("#roadmap-search-more").hidden = true; expandedCell = null; expandedFeatures = []; featureCursor = null; renderTable(); });
 		$("#load-roadmap-history").addEventListener("click", () => loadHistory(false)); $("#roadmap-history-more").addEventListener("click", () => loadHistory(true));
 		finishRoadmapInitialization();
 	} catch (error) {
