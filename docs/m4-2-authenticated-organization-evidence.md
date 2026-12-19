@@ -1,4 +1,4 @@
-> **Current status:** This historical M4 implementation and its evidence are preserved for possible future reuse. Formal architecture deliberation and comment synchronization are inactive; M4.3 remains in Draft PR #71 and has not been accepted, merged, or deployed. See [the operating model](platform-simplification.md).
+> **Historical reference only.** M4 comment synchronization was removed from the active Worker and Gateway; the old contract cannot be activated. This evidence is retained for audit history. Use the [current Discord operating model](discord-operating-model.md).
 
 # M4.2 authenticated organization verification
 

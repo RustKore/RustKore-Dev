@@ -12,7 +12,7 @@ The local selector tests use synthetic output and prove the contract boundary, n
 
 ## BOT-M6.2 — Gateway conversation
 
-The resident Node Gateway has an independent `BOT_ENABLED && BOT_GATEWAY_ENABLED` mode. It does not depend on `M4_COMMENT_SYNC_ENABLED`; conversely, the existing comment-sync mode retains its own allowlist, queues, and delivery behavior. Gateway conversation events are never inserted into the M4 comment queue.
+The optional Node Gateway conversation experiment has an independent `BOT_ENABLED && BOT_GATEWAY_ENABLED` mode. It is read-only and disabled; it is not an event publisher or technical operations interface.
 
 The event filter accepts ordinary human messages only when they directly mention the bot or reply to a bot message in the explicitly configured guild and channel IDs. Replies are resolved by one exact message ID in the same channel. The Gateway keeps at most three message snippets per participant, channel, and reply chain in process memory for ten minutes, caps a snippet at 300 characters, and limits the number of cached conversations. It does not query channel history or persist this context. A context reset, Gateway restart, or disconnected Worker may lose a response; duplicate message IDs are admitted once in-process and are also deduplicated by the shared D1 request ledger. Delivery is not exactly-once.
 
@@ -23,3 +23,6 @@ The Gateway requests `Guilds`, `GuildMessages`, `MessageContent`, and `GuildMess
 The default remains disabled in both `wrangler.jsonc` and the Gateway example environment. Do not put private, internal, or administrative channels in `BOT_GATEWAY_CHANNEL_IDS`. The Gateway service can run locally for development. Cloudflare Workers cannot host this resident Gateway process; a $0 Oracle Always Free VM is conditional on region capacity and can be reclaimed, so it is not a reliable no-cost production guarantee. A continuously powered operator machine is also $0 incremental but has no uptime guarantee. The existing Gateway README records hosting options and their limits.
 
 Tests use a synthetic Gateway client, a local Worker/D1 binding, and a simulated AI binding. They do not connect to Discord or invoke Workers AI remotely.
+# Historical read-only Gateway experiment
+
+> The Gateway is disabled and not part of official Discord publication. Its former M4 comment relay was removed; this document's references to M4 queues are historical only. See the [current operating model](discord-operating-model.md).

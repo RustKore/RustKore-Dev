@@ -4,7 +4,6 @@ services:
     ports:
       - '8080:8080'
     volumes:
-      - gateway-data:/data
       - type: bind
         source: ${BOT_REPOSITORY_OPENKORE_HOST_PATH:-${HOME}/Documents/GitHub/openkore}
         target: /repositories/openkore
@@ -24,13 +23,10 @@ services:
         bind:
           create_host_path: false
     environment:
-      M4_COMMENT_SYNC_ENABLED: ${M4_COMMENT_SYNC_ENABLED:-false}
       BOT_ENABLED: ${BOT_ENABLED:-false}
       BOT_GATEWAY_ENABLED: ${BOT_GATEWAY_ENABLED:-false}
       DISCORD_BOT_TOKEN: ${DISCORD_BOT_TOKEN:-}
       DISCORD_APPLICATION_ID: ${DISCORD_APPLICATION_ID:-}
-      DISCORD_SYNC_HMAC_SECRET: ${DISCORD_SYNC_HMAC_SECRET:-}
-      DISCORD_SYNC_WORKER_URL: ${DISCORD_SYNC_WORKER_URL:-}
       BOT_GATEWAY_HMAC_SECRET: ${BOT_GATEWAY_HMAC_SECRET:-}
       BOT_GATEWAY_WORKER_URL: ${BOT_GATEWAY_WORKER_URL:-}
       BOT_GATEWAY_SERVER_ID: ${BOT_GATEWAY_SERVER_ID:-}
@@ -38,9 +34,5 @@ services:
       BOT_REPOSITORY_OPENKORE_PATH: /repositories/openkore
       BOT_REPOSITORY_RUSTKORE_PATH: /repositories/rustkore
       BOT_REPOSITORY_RUSTKORE_DEV_PATH: /repositories/rustkore-dev
-      DISCORD_SYNC_STATE_PATH: /data/gateway-state.sqlite
       PORT: '8080'
     restart: unless-stopped
-
-volumes:
-  gateway-data:

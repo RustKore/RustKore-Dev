@@ -1,4 +1,4 @@
-> **Current status:** This historical M4 implementation and its evidence are preserved for possible future reuse. Formal architecture deliberation and comment synchronization are inactive; M4.3 remains in Draft PR #71 and has not been accepted, merged, or deployed. See [the operating model](platform-simplification.md).
+> **Historical reference only.** M4 comment synchronization has been removed from the active Worker and Gateway. This note records an old migration-validation experiment and is not an activation procedure. Preserve its schema history; use the [current Discord operating model](discord-operating-model.md).
 
 # M4.3 D1 migration validation
 
