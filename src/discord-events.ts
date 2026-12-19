@@ -71,6 +71,9 @@ function eventSubtext(label:string) { return `-# ${label}`; }
 const TASK_SNAPSHOT_LABEL = eventSubtext("🧩 New task");
 const TASK_UPDATED_LABEL = eventSubtext("🧩 Development task");
 const ISSUE_SNAPSHOT_LABEL = eventSubtext("🐛 GitHub issue");
+const PULL_REQUEST_SNAPSHOT_LABEL = eventSubtext("🔀 GitHub pull request");
+function gitHubSnapshotLabel(entityType: "issue" | "pull_request") { return entityType === "pull_request" ? PULL_REQUEST_SNAPSHOT_LABEL : ISSUE_SNAPSHOT_LABEL; }
+function gitHubButtonLabel(entityType: "issue" | "pull_request") { return entityType === "pull_request" ? "View pull request" : "View issue"; }
 const permissions = { VIEW_CHANNEL: 1n << 10n, SEND_MESSAGES: 1n << 11n, EMBED_LINKS: 1n << 14n, READ_MESSAGE_HISTORY: 1n << 16n, MANAGE_THREADS: 1n << 34n, SEND_MESSAGES_IN_THREADS: 1n << 38n };
 const requiredPermissions = Object.values(permissions).reduce((all, permission) => all | permission, 0n);
 const ADMINISTRATOR = 1n << 3n;
@@ -590,7 +593,10 @@ function releaseEmbed(snapshot: PublicGitHubSnapshot, row: ClaimedEvent) {
 
 function issueNotificationEmbed(row: ClaimedEvent, operation: string, snapshot: PublicGitHubSnapshot) {
 	if (operation !== "closed" && operation !== "reopened") throw new Error("destination_mismatch");
-	const content = eventSubtext(operation === "closed" ? "⚪ Issue closed" : "🔵 Issue reopened");
+	const label = row.entityType === "pull_request"
+		? operation === "reopened" ? "🔵 Pull request reopened" : snapshot.state === "merged" ? "🟣 Pull request merged" : "⚪ Pull request closed"
+		: operation === "closed" ? "⚪ Issue closed" : "🔵 Issue reopened";
+	const content = eventSubtext(label);
 	return { content, embed:{ title:safeDiscordText(snapshot.title,256), description: `${snapshot.repository} #${snapshot.issueNumber}`, color: operation === "closed" ? EVENT_COLORS.neutral : EVENT_COLORS.info, footer: { text: friendlyFooter(row), icon_url:eventCorrelationIcon(row,"event",operation) } } };
 }
 
@@ -1070,11 +1076,11 @@ async function processGitHubEvent(db: Database,env: EventEnv,row: ClaimedEvent,c
 				if(snapshot.state!=="open"){await finishFailure(db,row,"disabled","destination_mismatch");return {processed:true,reason:"closed_github_entity_without_existing_topic"};}
 				const prior=await db.prepare("SELECT 1 AS found FROM discord_event_outbox WHERE entity_type=? AND entity_id=? AND destination_key=? AND aggregate_revision<? AND (status='published' OR snapshot_completed=1 OR reconcile_required=1) LIMIT 1").bind(linkType,row.entityId,dest,row.aggregateRevision).first();
 				if(prior){await finishFailure(db,row,"blocked","destination_mismatch");return {processed:true,reason:"issue_topic_missing_no_recreation"};}
-				const attemptedTopicName=topicNameFor(row,snapshot.title),embed=issueEmbed(snapshot,row),components=entityButton(row,snapshot.url,"View issue");
+				const attemptedTopicName=topicNameFor(row,snapshot.title),embed=issueEmbed(snapshot,row),components=entityButton(row,snapshot.url,gitHubButtonLabel(linkType as "issue"|"pull_request"));
 				const initialTag=statusTags[publicGitHubStatusTag(snapshot,linkType as "issue"|"pull_request")];
 				if(Object.keys(statusTags).length&&!initialTag)throw new Error("configuration");
 				await assertLeaseAndMarkPossibleWrite(db,row,attemptedTopicName);creating=true;
-				const created=await client.post<any>(`/channels/${forum!.id}/threads`,{name:attemptedTopicName,auto_archive_duration:1440,...(initialTag?{applied_tags:[initialTag]}:{}),message:{content:ISSUE_SNAPSHOT_LABEL,embeds:[embed],components,allowed_mentions:{parse:[]}}});
+				const created=await client.post<any>(`/channels/${forum!.id}/threads`,{name:attemptedTopicName,auto_archive_duration:1440,...(initialTag?{applied_tags:[initialTag]}:{}),message:{content:gitHubSnapshotLabel(linkType as "issue"|"pull_request"),embeds:[embed],components,allowed_mentions:{parse:[]}}});
 				writeMayHaveBeenSent=context.writeMayHaveBeenSent();
 				if(!created.message||created.id!==created.message.id||created.parent_id!==channelId||created.guild_id!==GUILD_ID||created.type!==11||created.message.author?.id!==botId||initialTag&&!created.applied_tags?.includes(initialTag))throw new Error("invalid_response");
 				await publishLink(db,row,created,created.message,channelId,botId);linked={thread:created,message:created.message};creating=false;
@@ -1090,12 +1096,12 @@ async function processGitHubEvent(db: Database,env: EventEnv,row: ClaimedEvent,c
 			if(starter.id!==link.starterMessageId||starter.channel_id!==link.threadId||starter.author?.id!==botId||!starterHasTaskMarker(starter,row,link.sourceActivityId))throw new Error("destination_mismatch");
 			if(!row.snapshotCompleted){
 				const current=await db.prepare("SELECT processed_revision AS revision FROM discord_entity_links WHERE entity_type=? AND entity_id=? AND destination_key=?").bind(linkType,row.entityId,dest).first<any>();
-				if(Number(current?.revision??0)<row.aggregateRevision){await assertLease(db,row);const embed=issueEmbed(snapshot,row);starter=await client.patch<ForumMessage>(`/channels/${link.threadId}/messages/${link.starterMessageId}`,{content:ISSUE_SNAPSHOT_LABEL,embeds:[embed],components:entityButton(row,snapshot.url,"View issue"),allowed_mentions:{parse:[]}});}
+				if(Number(current?.revision??0)<row.aggregateRevision){await assertLease(db,row);const embed=issueEmbed(snapshot,row);starter=await client.patch<ForumMessage>(`/channels/${link.threadId}/messages/${link.starterMessageId}`,{content:gitHubSnapshotLabel(linkType as "issue"|"pull_request"),embeds:[embed],components:entityButton(row,snapshot.url,gitHubButtonLabel(linkType as "issue"|"pull_request")),allowed_mentions:{parse:[]}});}
 				await markSnapshotComplete(db,row,channelId,link.threadId,link.starterMessageId);
 			}
 			if(row.notificationRequired&&!row.notificationCompleted){
 				let send=true;if(row.notificationReconcileRequired){const found=await reconcileNotification(client,row,link.threadId,botId,context.requestCount);if(found==="found"){await markNotificationComplete(db,row);send=false;}else{await finishFailure(db,row,"blocked","upstream_uncertain");return {processed:true,reason:"issue_notification_reconciliation_inconclusive"};}}
-				if(send){if(!row.notificationReconcileRequired)await markNotificationCheckpoint(db,row);const presentation=issueNotificationEmbed(row,operationRow.operation,snapshot);const before=context.requestCount();let sent:ForumMessage;try{sent=await client.post<ForumMessage>(`/channels/${link.threadId}/messages`,{content:presentation.content,embeds:[presentation.embed],components:entityButton(row,snapshot.url,"View issue"),allowed_mentions:{parse:[]}});}catch(error){if(error instanceof DiscordApiError&&error.status===429){await finishNotificationNotSent(db,row,"rate_limited",error.retryAfterMs);return {processed:true,reason:"rate_limited"};}if(context.requestCount()===before){await finishNotificationNotSent(db,row,error instanceof Error&&safeCodes.has(error.message)?error.message:"upstream_uncertain");return {processed:true,reason:"upstream_uncertain"};}throw error;}if(sent.channel_id!==link.threadId||sent.author?.id!==botId||!hasCorrelation(sent,row,"event",operationRow.operation))throw new Error("invalid_response");await markNotificationComplete(db,row);}
+				if(send){if(!row.notificationReconcileRequired)await markNotificationCheckpoint(db,row);const presentation=issueNotificationEmbed(row,operationRow.operation,snapshot);const before=context.requestCount();let sent:ForumMessage;try{sent=await client.post<ForumMessage>(`/channels/${link.threadId}/messages`,{content:presentation.content,embeds:[presentation.embed],components:entityButton(row,snapshot.url,gitHubButtonLabel(linkType as "issue"|"pull_request")),allowed_mentions:{parse:[]}});}catch(error){if(error instanceof DiscordApiError&&error.status===429){await finishNotificationNotSent(db,row,"rate_limited",error.retryAfterMs);return {processed:true,reason:"rate_limited"};}if(context.requestCount()===before){await finishNotificationNotSent(db,row,error instanceof Error&&safeCodes.has(error.message)?error.message:"upstream_uncertain");return {processed:true,reason:"upstream_uncertain"};}throw error;}if(sent.channel_id!==link.threadId||sent.author?.id!==botId||!hasCorrelation(sent,row,"event",operationRow.operation))throw new Error("invalid_response");await markNotificationComplete(db,row);}
 			}
 			if(snapshot.state!=="open"&&!thread.thread_metadata?.archived){await assertLease(db,row);thread=await client.patch<ForumThread>(`/channels/${link.threadId}`,{archived:true});if(thread.thread_metadata?.archived!==true)throw new Error("invalid_response");await db.prepare("UPDATE discord_entity_links SET archive_state='closed_by_bot',updated_at=unixepoch() WHERE entity_type=? AND entity_id=? AND destination_key=?").bind(linkType,row.entityId,dest).run();}
 			await finishPublished(db,row);return {processed:true,reason:"published"};

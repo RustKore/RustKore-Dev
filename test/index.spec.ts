@@ -5481,11 +5481,13 @@ describe("Discord transactional task outbox", () => {
 			expect(result.reason,JSON.stringify({state,githubPaths,discordPaths})).toBe("published");
 		}
 		await enqueue(1,"opened",baseSnapshot);expect(thread.applied_tags).toEqual([tagId("Draft")]);
+		expect(starter.content).toBe("-# 🔀 GitHub pull request");expect(starter.components[0].components[0]).toMatchObject({label:"View pull request",url:baseSnapshot.url});
 		expect(creates).toBe(1);expect(starter.embeds[0].description).toContain("Public PR summary\n\nRustKore/RustKore #901 · client\n\n🟢 Open\nDraft · head aaaaaaa\nReview: Changes requested\nCI: Failing (1 failing)");expect(starter.embeds[0].description).toContain("Changes requested");expect(starter.embeds[0].description).toContain("CI: Failing");
 		const originalThreadId=threadId;
 		remoteState="closed";mergedAt=timestamp;
 		thread.applied_tags=[...thread.applied_tags,"1578496955555555799"];await enqueue(2,"closed",{...baseSnapshot,draft:false,mergedAt,state:"merged",reviewState:"Approved",checkState:"Passing",checksPassed:3,checksFailed:0,checksPending:0});
 		expect(creates).toBe(1);expect(threadId).toBe(originalThreadId);expect(thread.thread_metadata.archived).toBe(true);expect(thread.applied_tags).toEqual(["1578496955555555799",tagId("Merged")]);expect(starter.embeds[0].description).toContain("Merged");
+		expect(messagePatches.at(-1)).toMatchObject({content:"-# 🔀 GitHub pull request",components:[{components:[{label:"View pull request",url:baseSnapshot.url}]}]});
 		remoteState="open";mergedAt=null;
 		await enqueue(3,"reopened",{...baseSnapshot,draft:false,mergedAt:null,state:"open",reviewState:"Approved",checkState:"Passing",checksPassed:3,checksFailed:0,checksPending:0});
 		expect(creates).toBe(1);expect(threadId).toBe(originalThreadId);expect(thread.thread_metadata.archived).toBe(false);expect(thread.applied_tags).toEqual(["1578496955555555799",tagId("Approved")]);expect(starter.embeds[0].description).toContain("Ready for review");expect(posts).toBe(0);expect(messagePatches).toHaveLength(2);expect(threadPatches).toContainEqual({archived:true});expect(threadPatches).toContainEqual({archived:false});
@@ -5534,7 +5536,7 @@ describe("Discord transactional task outbox", () => {
 			const batch=await processDiscordEventBatch(db,{...runtimeEnv,DISCORD_EVENT_DELIVERY_ENABLED:"true",DISCORD_BOT_TOKEN:"synthetic-bot-secret",DISCORD_APPLICATION_ID:botId,DISCORD_TASKS_FORUM_CHANNEL_ID:forumId,DISCORD_ISSUES_FORUM_CHANNEL_ID:issueForum,DISCORD_ISSUES_TAGS:JSON.stringify(tagNames),GITHUB_API_TOKEN:"synthetic-read-token",github_api:githubApi,discord_api:discordApi} as any,{maxEvents:1,restCallBudget:48,d1QueryBudget:300,wallBudgetMs:55_000});
 			expect(batch.results[0].reason).toBe(expectedReason);
 		}
-		await enqueue(1,"opened",baseSnapshot);expect(creates).toBe(1);expect(thread.applied_tags).toEqual([tagId("Open")]);expect(starter.embeds[0].description).toContain("Public issue description\n\nRustKore/RustKore #902 · bug\n\n🟢 Open");
+		await enqueue(1,"opened",baseSnapshot);expect(creates).toBe(1);expect(thread.applied_tags).toEqual([tagId("Open")]);expect(starter.content).toBe("-# 🐛 GitHub issue");expect(starter.components[0].components[0]).toMatchObject({label:"View issue",url:baseSnapshot.url});expect(starter.embeds[0].description).toContain("Public issue description\n\nRustKore/RustKore #902 · bug\n\n🟢 Open");
 		const originalThreadId=threadId;
 		thread.applied_tags=[...thread.applied_tags,tagId("Bug")];remoteState="closed";stateReason="completed";
 		await enqueue(2,"closed",{...baseSnapshot,state:"resolved",updatedAt:new Date((ts+1)*1000).toISOString()});
