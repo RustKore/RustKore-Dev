@@ -2,7 +2,7 @@
 
 The Architecture page now presents the C4 model (C1/C2/C3) and an index of open/closed questions linked to Discord topics. The C4 model is public; the question index requires a signed-in RustKore session (`GET /api/architecture/questions` returns 401 to visitors). Community discussion is in Discord; authorized maintainers manually update the index and architecture model. Participation does not require platform sign-in. See [the current operating model and reactivation conditions](platform-simplification.md).
 
-The rest of this document describes the retained proposal, alternative, comment, review, approval and synchronization implementation for maintainers who need to audit or deliberately reactivate it. It is not a description of the current user workflow. Existing private/public records and migrations remain preserved; the simplified index reuses the existing model and does not surface private drafts.
+The formal proposal, alternative, comment, review and approval workflow belongs to RustKore-DEV and remains separate from Discord. Its existing site feature gate stays off unless changed through a separately reviewed product decision. Discord comment synchronization was removed from the active Worker and Gateway; its old migrations and records remain preserved for audit and compatibility. The simplified public question index does not surface private drafts. See the [current Discord operating model](discord-operating-model.md).
 
 ## Run locally
 

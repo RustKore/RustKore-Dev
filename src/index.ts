@@ -3,11 +3,10 @@ type Role = "admin" | "collaborator" | "reviewer";
 type CredentialScope = "collaborate" | "review" | "maintain" | "release" | "admin";
 type Capability = CredentialScope;
 type OrganizationPermissions = { capabilities: Capability[]; teams: string[]; expiresAt: number };
-type Env = { rustkore_db: D1Database; ASSETS?: { fetch(request: Request): Promise<Response> }; API_RATE_LIMITER?: { limit(input: { key: string; delta?: number }): Promise<{ success: boolean }> }; PRIVACY_TREATMENT_ENABLED?: string; DISCORD_EVENT_DELIVERY_ENABLED?: string; M4_COMMENT_SYNC_ENABLED?: string; ARCHITECTURE_DELIBERATION_ENABLED?: string; DISCORD_SYNC_HMAC_SECRET?: string; DISCORD_BOT_TOKEN?: string; DISCORD_APPLICATION_ID?: string; DISCORD_APPLICATION_PUBLIC_KEY?: string; BOT_ENABLED?: string; BOT_AI_ENABLED?: string; BOT_GATEWAY_ENABLED?: string; BOT_LEDGER_HMAC_SECRET?: string; BOT_GATEWAY_HMAC_SECRET?: string; BOT_GATEWAY_SERVER_ID?: string; BOT_GATEWAY_CHANNEL_IDS?: string; BOT_DAILY_REQUEST_LIMIT?: string; BOT_DAILY_ACTOR_LIMIT?: string; DISCORD_TASKS_FORUM_CHANNEL_ID?: string; DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID?: string; DISCORD_ISSUES_FORUM_CHANNEL_ID?: string; DISCORD_PULL_REQUESTS_FORUM_CHANNEL_ID?: string; DISCORD_RELEASES_CHANNEL_ID?: string; DISCORD_TASKS_TAGS?: string; DISCORD_ISSUES_TAGS?: string; DISCORD_PULL_REQUESTS_TAGS?: string; DISCORD_INITIAL_BACKFILL_ENABLED?: string; GITHUB_REPOSITORY?: string; GITHUB_REPOSITORY_ID?: string; GITHUB_API_TOKEN?: string; GITHUB_OAUTH_CLIENT_ID?: string; GITHUB_OAUTH_CLIENT_SECRET?: string; GITHUB_OAUTH_CALLBACK_URL?: string; DISCORD_OAUTH_CLIENT_ID?: string; DISCORD_OAUTH_CLIENT_SECRET?: string; DISCORD_OAUTH_CALLBACK_URL?: string; github_api?: { fetch(request: Request): Promise<Response> }; discord_api?: { fetch(request: Request): Promise<Response> }; HEARTBEAT_INTERVAL_SECONDS?: string; LEASE_DURATION_SECONDS?: string; MAX_RESERVATIONS_PER_COLLABORATOR?: string; CREDENTIAL_TTL_COLLABORATOR_SECONDS?: string; CREDENTIAL_TTL_REVIEWER_SECONDS?: string; CREDENTIAL_TTL_ADMIN_SECONDS?: string; LEASE_MAX_SMALL_SECONDS?: string; LEASE_MAX_MEDIUM_SECONDS?: string; LEASE_MAX_LARGE_SECONDS?: string; LEASE_MAX_EXTRA_LARGE_SECONDS?: string };
+type Env = { rustkore_db: D1Database; ASSETS?: { fetch(request: Request): Promise<Response> }; API_RATE_LIMITER?: { limit(input: { key: string; delta?: number }): Promise<{ success: boolean }> }; PRIVACY_TREATMENT_ENABLED?: string; DISCORD_EVENT_DELIVERY_ENABLED?: string; ARCHITECTURE_DELIBERATION_ENABLED?: string; DISCORD_BOT_TOKEN?: string; DISCORD_APPLICATION_ID?: string; DISCORD_APPLICATION_PUBLIC_KEY?: string; BOT_ENABLED?: string; BOT_AI_ENABLED?: string; BOT_GATEWAY_ENABLED?: string; BOT_LEDGER_HMAC_SECRET?: string; BOT_GATEWAY_HMAC_SECRET?: string; BOT_GATEWAY_SERVER_ID?: string; BOT_GATEWAY_CHANNEL_IDS?: string; BOT_DAILY_REQUEST_LIMIT?: string; BOT_DAILY_ACTOR_LIMIT?: string; DISCORD_TASKS_FORUM_CHANNEL_ID?: string; DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID?: string; DISCORD_ISSUES_FORUM_CHANNEL_ID?: string; DISCORD_PULL_REQUESTS_FORUM_CHANNEL_ID?: string; DISCORD_RELEASES_CHANNEL_ID?: string; DISCORD_TASKS_TAGS?: string; DISCORD_ISSUES_TAGS?: string; DISCORD_PULL_REQUESTS_TAGS?: string; DISCORD_INITIAL_BACKFILL_ENABLED?: string; GITHUB_REPOSITORY?: string; GITHUB_REPOSITORY_ID?: string; GITHUB_API_TOKEN?: string; GITHUB_OAUTH_CLIENT_ID?: string; GITHUB_OAUTH_CLIENT_SECRET?: string; GITHUB_OAUTH_CALLBACK_URL?: string; DISCORD_OAUTH_CLIENT_ID?: string; DISCORD_OAUTH_CLIENT_SECRET?: string; DISCORD_OAUTH_CALLBACK_URL?: string; github_api?: { fetch(request: Request): Promise<Response> }; discord_api?: { fetch(request: Request): Promise<Response> }; HEARTBEAT_INTERVAL_SECONDS?: string; LEASE_DURATION_SECONDS?: string; MAX_RESERVATIONS_PER_COLLABORATOR?: string; CREDENTIAL_TTL_COLLABORATOR_SECONDS?: string; CREDENTIAL_TTL_REVIEWER_SECONDS?: string; CREDENTIAL_TTL_ADMIN_SECONDS?: string; LEASE_MAX_SMALL_SECONDS?: string; LEASE_MAX_MEDIUM_SECONDS?: string; LEASE_MAX_LARGE_SECONDS?: string; LEASE_MAX_EXTRA_LARGE_SECONDS?: string };
 type Identity = { id: string; role: Role; credentialScope: CredentialScope; collaboratorId: string; agentId: string | null; name: string; githubUserId: number; githubLogin: string; expiresAt: number | null };
 type WebIdentity = { collaboratorId: string; githubUserId: number; githubLogin: string; name: string; avatarUrl: string | null; sessionHash: string };
 import { architectureApi } from "./architecture.js";
-import { discordCommentSyncApi, processDiscordCommentBatch, processDiscordCommentLifecycleOne } from "./discord-comment-sync.js";
 import { buildPrivacyInventory } from "./privacy.js";
 import { applyPrivacyTreatment, buildPrivacyTreatmentPlan, verifyPrivacyTreatment } from "./privacy-treatment.js";
 import { enqueueExpiredTaskEvents, enqueueInitialTaskBackfill, inspectDiscordOutbox, processDiscordEventBatch, taskCreatedOutboxStatement, taskEventByActivityStatement, taskEventFromSubmissionStatement, taskEventOutboxStatement, taskEventsForDependencyIntegrationStatement, taskEventsForReleasedLeaseStatement } from "./discord-events.js";
@@ -2418,18 +2417,13 @@ async function handleFetch(request: Request, env: Env, ctx?: ExecutionContext): 
 		if (url.pathname.startsWith("/admin/") && !await requestAdmission(request, env, "credential-probe")) return json({ error: "Rate limit exceeded; retry after 60 seconds" }, 429, { "retry-after": "60" });
 		if (url.pathname.startsWith("/api/")) {
 			if (!["GET", "POST", "PUT", "PATCH", "DELETE"].includes(request.method)) return json({ error: "Method not allowed" }, 405, { allow: "GET, POST, PUT, PATCH, DELETE" });
-			const internalDiscordComment = url.pathname.startsWith("/api/internal/discord/comments/");
 			const internalBotGateway = url.pathname === BOT_GATEWAY_MESSAGE_PATH;
 			const publicApi = new Set(["/api/dashboard", "/api/roadmap", "/api/activity", "/api/contributions", "/api/reservations", "/api/ranking", "/api/tasks"]), isPublic = publicApi.has(url.pathname) || /^\/api\/(tasks|contributors)\/[^/]+$/.test(url.pathname) || url.pathname === "/api/roadmap/features" || (request.method === "GET" && url.pathname.startsWith("/api/architecture/") && url.pathname !== "/api/architecture/questions");
 			const admissionBucket = internalBotGateway ? "bot-gateway" : isPublic ? "public-api" : "web-session-probe";
-			if (!internalDiscordComment && !await requestAdmission(request, env, admissionBucket)) return json({ error: "Rate limit exceeded; retry after 60 seconds" }, 429, { "retry-after": "60" });
+			if (!await requestAdmission(request, env, admissionBucket)) return json({ error: "Rate limit exceeded; retry after 60 seconds" }, 429, { "retry-after": "60" });
 			if (internalBotGateway) {
 				const botResponse = await handleGatewayBotMessage(request, env);
 				if (botResponse) return botResponse;
-			}
-			if (url.pathname.startsWith("/api/internal/discord/comments/")) {
-				const internalResponse = await discordCommentSyncApi(request, env, (identity, capability, refresh) => authorizeCapability(identity as WebIdentity, capability, env, refresh));
-				if (internalResponse) return internalResponse;
 			}
 		}
 		if ((url.pathname.startsWith("/api/") || url.pathname.startsWith("/admin/")) && ["POST", "PUT", "PATCH", "DELETE"].includes(request.method)) {
@@ -2550,33 +2544,6 @@ export default {
 			for (const result of results) if (result.processed && result.reason !== "published") console.log(JSON.stringify({ event: "discord.outbox", outcome: result.reason }));
 			const github = await discoverPublicGitHubEvents(env.rustkore_db, env, usage, { restCallBudget: 44, d1QueryBudget: 50, wallDeadline: cronStarted + 55_000 });
 			if (github.processed && github.reason !== "polled") console.log(JSON.stringify({ event: "github.discovery", outcome: github.reason }));
-		}
-		if (env.M4_COMMENT_SYNC_ENABLED === "true" && env.ARCHITECTURE_DELIBERATION_ENABLED === "true") {
-			try {
-				let remainingD1 = Math.max(0, 50 - usage.d1Queries);
-				for (let item = 0; item < 3 && remainingD1 >= 5 && usage.restCalls < usage.restCallBudget; item++) {
-					const result = await processDiscordCommentLifecycleOne(env.rustkore_db, env, (identity, capability, refresh, budget) => authorizeCapability(identity, capability, env, refresh, budget), Math.min(8, usage.restCallBudget - usage.restCalls));
-					usage.restCalls += result.requests;
-					usage.d1Queries += 5;
-					remainingD1 -= 5;
-					if (result.reason !== "empty") console.log(JSON.stringify({ event: "discord.comment_lifecycle", outcome: result.reason, requests: result.requests, ...("discordDurationMs" in result ? { discordDurationMs: result.discordDurationMs } : {}), ...("errorCategory" in result ? { errorCategory: result.errorCategory } : {}), ...("errorOperation" in result ? { errorOperation: result.errorOperation } : {}), ...("diagnostic" in result ? { diagnostic: result.diagnostic } : {}) }));
-					if (!result.processed) break;
-				}
-				remainingD1 = Math.max(0, 50 - usage.d1Queries);
-				// Candidate SELECT + lease UPDATE + uncertain batch (2) + destination SELECT + terminal batch (2).
-				// Authorization uses the shared GitHub REST budget and does not issue D1 queries.
-				const maxCommentD1Statements = 7;
-				const result = await processDiscordCommentBatch(env.rustkore_db, env, (identity, capability, refresh, budget) => authorizeCapability(identity, capability, env, refresh, budget), {
-					maxRequests: Math.min(36, Math.max(0, 48 - usage.restCalls)),
-					maxItems: Math.min(4, Math.floor(remainingD1 / maxCommentD1Statements)),
-					wallDeadline: cronStarted + 55_000,
-				});
-				usage.restCalls += result.requests;
-				usage.d1Queries += result.itemsChecked * maxCommentD1Statements;
-				if (result.itemsChecked > 0) console.log(JSON.stringify({ event: "discord.comment_sync", outcomes: result.outcomes, requests: result.requests, reservedD1Statements: result.itemsChecked * maxCommentD1Statements }));
-			} catch (error) {
-				console.error(JSON.stringify({ event: "discord.comment_sync", outcome: isStorageError(error) ? "storage" : "internal" }));
-			}
 		}
 	},
 	async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {

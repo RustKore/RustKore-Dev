@@ -20,10 +20,12 @@ test("Discord OAuth public settings are versioned in Wrangler and the secret is 
 	assert.doesNotMatch(wranglerConfig, /"(?:DISCORD_BOT_TOKEN|GITHUB_API_TOKEN|GITHUB_OAUTH_CLIENT_SECRET|DISCORD_OAUTH_CLIENT_SECRET)"\s*:/);
 });
 
-test("Discord delivery, AI, Gateway and M4 remain disabled pending deliberate activation", () => {
-	for (const flag of ["BOT_ENABLED", "BOT_AI_ENABLED", "BOT_GATEWAY_ENABLED", "DISCORD_EVENT_DELIVERY_ENABLED", "DISCORD_INITIAL_BACKFILL_ENABLED", "M4_COMMENT_SYNC_ENABLED", "ARCHITECTURE_DELIBERATION_ENABLED"]) {
+test("informational event delivery stays disabled while AI and Gateway remain independently off", () => {
+	for (const flag of ["BOT_ENABLED", "BOT_AI_ENABLED", "BOT_GATEWAY_ENABLED", "DISCORD_EVENT_DELIVERY_ENABLED", "DISCORD_INITIAL_BACKFILL_ENABLED", "ARCHITECTURE_DELIBERATION_ENABLED"]) {
 		assert.equal(configuredString(flag), "false", `${flag} must remain disabled in versioned configuration`);
 	}
+	assert.doesNotMatch(wranglerConfig, /"M4_COMMENT_SYNC_ENABLED"\s*:/, "retired comment synchronization must not have an activation switch");
+	assert.doesNotMatch(wranglerConfig, /"DISCORD_SYNC_HMAC_SECRET"\s*:/, "retired comment synchronization must not require its secret");
 	assert.match(wranglerConfig, /"PRIVACY_TREATMENT_ENABLED"\s*:\s*"false"/);
 	assert.doesNotMatch(wranglerConfig, /"DISCORD_BOT_TOKEN"\s*:/);
 	assert.equal(configuredString("DISCORD_APPLICATION_ID"), "1578814293993066649");
