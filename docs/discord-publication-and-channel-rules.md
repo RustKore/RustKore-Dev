@@ -11,7 +11,7 @@
 
 - `#project-status` is the single canonical explanation of what RustKore is, its milestones, and official project links.
 - `#general` is a short orientation with links to `#rules`, `#project-status`, and `#announcements`. Do not repeat the complete channel list or task-system explanation there.
-- `#roles` has one embed: a concise introduction followed by one field for Core Team, Maintainer, and Contributor. Use bold role names rather than role mentions.
+- `#roles` has one embed with a concise introduction and one section each for Core Team, Maintainer, and Contributor. Use each role's actual Discord mention inside the embed, with no repeated role-name heading; disable mention notifications with `allowed_mentions: { parse: [] }`.
 - `#introductions` invites each person to post one brief introduction. Further conversation is optional.
 - `#announcements` carries institutional announcements and official releases.
 - `#discussions` is for open technical conversation. `#decisions` is for official architecture records and their individual discussions.
