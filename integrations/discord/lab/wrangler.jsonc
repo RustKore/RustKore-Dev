@@ -7,7 +7,6 @@
 	"vars": {
 		"PRIVACY_TREATMENT_ENABLED": "false",
 		"DISCORD_EVENT_DELIVERY_ENABLED": "false",
-		"M4_COMMENT_SYNC_ENABLED": "true",
 		"GITHUB_REPOSITORY": "RustKore/RustKore",
 		"GITHUB_REPOSITORY_ID": "0"
 	},

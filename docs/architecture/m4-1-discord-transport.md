@@ -60,3 +60,6 @@ M4 stays disabled in production. Before activation, privacy review must update t
 ## Changes in this stage
 
 This document records the audit and technical contract. The implementation is held behind `M4_COMMENT_SYNC_ENABLED=false`; the production flag, M3 configuration, bindings, application scopes, bot permissions, remote D1 and hosting plan are not modified. `MESSAGE_CONTENT` alone was enabled for authorized isolated testing. Simulated local tests do not establish production or real Discord acceptance.
+# Historical M4 transport proposal — retired
+
+> M4 comment transport is no longer part of the active runtime. This document is retained as historical design evidence only. Do not treat its proposed inbound comment transport as current behavior; see the [current Discord operating model](../discord-operating-model.md).

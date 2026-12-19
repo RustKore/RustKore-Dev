@@ -1,4 +1,4 @@
-> **Current status:** This historical M4 implementation and its evidence are preserved for possible future reuse. Formal architecture deliberation and comment synchronization are inactive; M4.3 remains in Draft PR #71 and has not been accepted, merged, or deployed. See [the operating model](platform-simplification.md).
+> **Historical reference only.** M4 comment synchronization has been removed from the active Worker and Gateway, and must not be reactivated. This document records an old implementation contract; it is not a current feature or activation plan. The official site discussion and Discord community discussion are independent. See the [current operating model](discord-operating-model.md).
 
 # Contrato de edição e exclusão de comentários Discord — M4.2
 

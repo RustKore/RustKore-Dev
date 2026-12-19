@@ -18,7 +18,7 @@ This is a proposed operating procedure for the candidate changes. It grants no d
 3. Apply the guarded C4 migrations only against the expected revisions. On drift, stop and prepare a reviewed forward delta. Preserve history and implementation states. Import the matching product catalog using the authenticated importer and verify a repeat is idempotent.
 4. Reconcile decision closure units, task IDs, actual prerequisites and holds through the existing authorized administration flows. Keep administrative preparation separate from software integration. Do not create links from logical planning keys alone. Independent research must not require its own conclusion. Require evidence and the applicable product approval before approving a contract.
 5. Verify task eligibility, active lease stop guidance, rejection of blocked submissions, site views and MCP responses. Check the published product revision and hashes, then update the MCP context. Release only individually verified work.
-6. Publish approved Discord announcements and public topic links last through the existing publisher. Verify actual message identities and links. Keep private records private. Do not enable discontinued deliberation or comment synchronization.
+6. Publish approved Discord announcements and public topic links last through the existing publisher. Verify actual message identities and links. Keep private records private. M4 comment synchronization is retired; the formal architecture workflow remains a site-only concern.
 
 ## Failure and recovery
 

@@ -192,10 +192,9 @@ export async function readPublicArchitectureModel(db: D1Database, identityId = "
 	};
 }
 
-export async function architectureApi(request: Request, env: { rustkore_db: D1Database; DISCORD_EVENT_DELIVERY_ENABLED?: string; ARCHITECTURE_DELIBERATION_ENABLED?: string; M4_COMMENT_SYNC_ENABLED?: string; DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID?: string; DISCORD_DECISIONS_FORUM_CHANNEL_ID?: string }, hooks: ArchitectureHooks) {
+export async function architectureApi(request: Request, env: { rustkore_db: D1Database; DISCORD_EVENT_DELIVERY_ENABLED?: string; ARCHITECTURE_DELIBERATION_ENABLED?: string }, hooks: ArchitectureHooks) {
 	const db = env.rustkore_db, url = new URL(request.url), path = url.pathname;
 	const discordDeliveryEnabled = env.DISCORD_EVENT_DELIVERY_ENABLED === "true";
-	const commentSyncEnabled = env.M4_COMMENT_SYNC_ENABLED === "true";
 	const deliberationEnabled = env.ARCHITECTURE_DELIBERATION_ENABLED === "true";
 	const identity = await hooks.getIdentity(request);
 	const canReview = identity ? await hooks.authorize(identity, "review").then(() => true, () => false) : false;
@@ -398,12 +397,9 @@ if (commentLifecycleMatch && (request.method === "PATCH" || request.method === "
 	const actor = await guard(request.method === "DELETE" && canReview ? "review" : "collaborate");
 	const decisionId = decodeURIComponent(commentLifecycleMatch[1]), commentId = decodeURIComponent(commentLifecycleMatch[2]);
 	const deleting = request.method === "DELETE";
-	const current = await db.prepare(`SELECT c.body,c.author_id AS authorId,c.visibility,c.archived_at AS archivedAt,d.status AS decisionStatus,d.visibility AS decisionVisibility,
-		COALESCE(l.revision,1) AS lifecycleRevision,s.origin,s.message_id AS messageId,o.status AS deliveryStatus
-		FROM architecture_comments c JOIN architecture_decisions d ON d.id=c.decision_id
-		LEFT JOIN discord_comment_lifecycle l ON l.comment_id=c.id LEFT JOIN discord_comment_sync s ON s.comment_id=c.id
-		LEFT JOIN discord_comment_outbox o ON o.comment_id=c.id
-		WHERE c.id=? AND c.decision_id=?`).bind(commentId, decisionId).first<any>();
+	const current = await db.prepare(`SELECT c.body,c.author_id AS authorId,c.visibility,c.archived_at AS archivedAt,d.status AS decisionStatus,
+		(SELECT COALESCE(MAX(h.revision),1) FROM architecture_comment_history h WHERE h.comment_id=c.id) AS revision
+		FROM architecture_comments c JOIN architecture_decisions d ON d.id=c.decision_id WHERE c.id=? AND c.decision_id=?`).bind(commentId, decisionId).first<any>();
 	if (!current || current.archivedAt !== null) return response({ error: "Comment not found" }, 404);
 	if (!deleting && current.decisionStatus !== "discussion" && current.decisionStatus !== "draft") return response({ error: "Decision is closed" }, 409);
 	if (current.visibility === "private" && current.authorId !== actor.collaboratorId && !canReview) return response({ error: "Comment not found" }, 404);
@@ -413,37 +409,20 @@ if (commentLifecycleMatch && (request.method === "PATCH" || request.method === "
 		await hooks.authorize(actor, "review");
 	}
 	const body = await request.json<any>().catch(() => null);
-	if (!body || !Number.isSafeInteger(Number(body.expectedRevision)) || Number(body.expectedRevision) !== Number(current.lifecycleRevision)) return response({ error: "Comment changed; reload before editing" }, 409);
-	const nextRevision = Number(current.lifecycleRevision) + 1, timestamp = epoch(), siteEditTime = Date.now(), historyId = randomId();
+	if (!body || !Number.isSafeInteger(Number(body.expectedRevision)) || Number(body.expectedRevision) !== Number(current.revision)) return response({ error: "Comment changed; reload before editing" }, 409);
+	const nextRevision = Number(current.revision) + 1, timestamp = epoch(), historyId = randomId();
 	const nextBody = deleting ? "[deleted]" : validText(body.body, "body", 4000);
-	const statements = [
+	const result = await db.batch([
 		db.prepare(`UPDATE architecture_comments SET body=?,edited_at=?,archived_at=CASE WHEN ?=1 THEN ? ELSE archived_at END
-			WHERE id=? AND decision_id=? AND body=? AND archived_at IS NULL AND COALESCE((SELECT revision FROM discord_comment_lifecycle WHERE comment_id=?),1)=?
+			WHERE id=? AND decision_id=? AND body=? AND archived_at IS NULL AND (SELECT COALESCE(MAX(h.revision),1) FROM architecture_comment_history h WHERE h.comment_id=architecture_comments.id)=?
 			AND EXISTS(SELECT 1 FROM architecture_decisions d WHERE d.id=? AND (?=1 OR d.status IN ('draft','discussion')))
 			AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL AND c.operationally_closed_at IS NULL)`)
-			.bind(nextBody, timestamp, deleting ? 1 : 0, timestamp, commentId, decisionId, current.body, commentId, Number(current.lifecycleRevision), decisionId, deleting ? 1 : 0, actor.sessionHash, actor.collaboratorId),
-		db.prepare(`INSERT INTO discord_comment_lifecycle(comment_id,revision,site_edited_at,state,updated_at)
-			SELECT ?,? ,?, ?,? WHERE changes()=1
-			ON CONFLICT(comment_id) DO UPDATE SET revision=excluded.revision,site_edited_at=excluded.site_edited_at,state=excluded.state,updated_at=excluded.updated_at
-			WHERE discord_comment_lifecycle.revision=?`)
-			.bind(commentId,nextRevision,siteEditTime,deleting ? "deleted" : current.origin === "discord" ? "site_edit_not_reflected" : current.origin === "site" && commentSyncEnabled ? "pending" : "synced",timestamp,Number(current.lifecycleRevision)),
+			.bind(nextBody, timestamp, deleting ? 1 : 0, timestamp, commentId, decisionId, current.body, Number(current.revision), decisionId, deleting ? 1 : 0, actor.sessionHash, actor.collaboratorId),
 		db.prepare(`INSERT INTO architecture_comment_history(id,comment_id,revision,operation,actor_id,source,created_at)
 			SELECT ?,?,?,?,?,'site',? WHERE changes()=1`).bind(historyId,commentId,nextRevision,deleting ? "deleted" : "edited",actor.collaboratorId,timestamp),
-	];
-	const publicationInFlight = current.deliveryStatus === "processing" || current.deliveryStatus === "uncertain";
-	const canQueueDiscord = commentSyncEnabled && current.visibility === "public" && current.origin === "site" && (current.messageId || deleting || publicationInFlight);
-	if (canQueueDiscord) statements.push(db.prepare(`INSERT INTO discord_comment_lifecycle_outbox(comment_id,operation,revision,status,next_attempt_at,updated_at)
-		SELECT ?,?,?, 'pending',unixepoch(),unixepoch() WHERE changes()=1
-		ON CONFLICT(comment_id) DO UPDATE SET operation=excluded.operation,revision=excluded.revision,
-			status=CASE WHEN discord_comment_lifecycle_outbox.status='processing' AND discord_comment_lifecycle_outbox.lease_until>unixepoch() THEN 'processing' ELSE 'pending' END,
-			attempts=CASE WHEN discord_comment_lifecycle_outbox.status='processing' AND discord_comment_lifecycle_outbox.lease_until>unixepoch() THEN discord_comment_lifecycle_outbox.attempts ELSE 0 END,
-			next_attempt_at=unixepoch(),lease_token=CASE WHEN discord_comment_lifecycle_outbox.status='processing' AND discord_comment_lifecycle_outbox.lease_until>unixepoch() THEN discord_comment_lifecycle_outbox.lease_token ELSE NULL END,
-			lease_until=CASE WHEN discord_comment_lifecycle_outbox.status='processing' AND discord_comment_lifecycle_outbox.lease_until>unixepoch() THEN discord_comment_lifecycle_outbox.lease_until ELSE NULL END,
-			last_error=NULL,updated_at=unixepoch()
-		`).bind(commentId,deleting ? "delete" : "edit",nextRevision));
-	const result = await db.batch(statements);
-	if ((result[0]?.meta.changes ?? 0) !== 1 || (result[1]?.meta.changes ?? 0) !== 1 || (result[2]?.meta.changes ?? 0) !== 1) return response({ error: "Comment changed or write authorization expired" }, 409);
-	return response({ ok: true, revision: nextRevision, syncState: deleting ? current.origin === "discord" ? "discord_message_preserved" : "deleted" : current.origin === "discord" ? "site_edit_not_reflected" : current.origin === "site" && commentSyncEnabled ? "pending" : "local" });
+	]);
+	if ((result[0]?.meta.changes ?? 0) !== 1 || (result[1]?.meta.changes ?? 0) !== 1) return response({ error: "Comment changed or write authorization expired" }, 409);
+	return response({ ok: true, revision: nextRevision });
 }
 const commentResolveMatch = path.match(/^\/api\/architecture\/decisions\/([^/]+)\/comments\/([^/]+)\/resolve$/);
 if (commentResolveMatch && request.method === "POST") {
@@ -464,13 +443,13 @@ const decisionMatch = path.match(/^\/api\/architecture\/decisions\/([^/]+)(?:\/(
 				db.prepare(`SELECT element_id AS id FROM architecture_decision_elements WHERE decision_id=?`).bind(decisionId).all<any>(),
 				db.prepare(`SELECT l.related_decision_id AS id,l.relation FROM architecture_decision_links l JOIN architecture_decisions related_decision ON related_decision.id=l.related_decision_id WHERE l.decision_id=? AND (related_decision.visibility='public' OR related_decision.author_id=? OR ?=1)`).bind(decisionId, identity?.collaboratorId ?? "", canReview ? 1 : 0).all<any>(),
 				db.prepare(`SELECT c.id,c.body,c.created_at AS createdAt,c.edited_at AS editedAt,c.kind AS kind,c.resolved_at AS resolvedAt,COALESCE(p.github_login,'Collaborator') AS author,
-					CASE WHEN c.author_id=? THEN 1 ELSE 0 END AS canEdit,COALESCE(l.revision,1) AS revision,COALESCE(l.state,'synced') AS syncState
-					FROM architecture_comments c JOIN architecture_decisions d ON d.id=c.decision_id LEFT JOIN collaborators p ON p.id=c.author_id LEFT JOIN discord_comment_lifecycle l ON l.comment_id=c.id
+					CASE WHEN c.author_id=? THEN 1 ELSE 0 END AS canEdit,(SELECT COALESCE(MAX(h.revision),1) FROM architecture_comment_history h WHERE h.comment_id=c.id) AS revision
+					FROM architecture_comments c JOIN architecture_decisions d ON d.id=c.decision_id LEFT JOIN collaborators p ON p.id=c.author_id
 					WHERE c.decision_id=? AND c.archived_at IS NULL AND (c.visibility='public' OR d.author_id=? OR ?=1) ORDER BY c.created_at,c.id`).bind(identity?.collaboratorId ?? "",decisionId, identity?.collaboratorId ?? "", canReview ? 1 : 0).all<any>(),
 				db.prepare(`SELECT changes_json,expected_model_revision,applied_at FROM architecture_changes WHERE decision_id=?`).bind(decisionId).first<any>(),
 				db.prepare(`SELECT id,task_id,element_id,feature_id,link_kind FROM architecture_work_links WHERE decision_id=? ORDER BY created_at DESC`).bind(decisionId).all<any>(),
 			]);
-			return response({ commentSyncEnabled: commentSyncEnabled && d.visibility === "public" && d.status === "discussion", decision: { ...publicDecisionFields(d), isAuthor: Boolean(identity && d.author_id === identity.collaboratorId), class: d.decision_class, question: d.problem, workflowStatus: d.status, state: d.state_note, evidence: parse(d.evidence_json), alternatives: alts.results.map((a: any) => ({ ...a, advantages: parse(a.advantages_json), disadvantages: parse(a.disadvantages_json), tradeoffs: parse(a.tradeoffs_json) })), elementIds: affected.results.map((x: any) => x.id), related: related.results, comments: comments.results, proposedChanges: change ? parse(change.changes_json) : null, expectedModelRevision: change?.expected_model_revision ?? null, appliedAt: change?.applied_at ?? null, tasks: links.results } });
+			return response({ decision: { ...publicDecisionFields(d), isAuthor: Boolean(identity && d.author_id === identity.collaboratorId), class: d.decision_class, question: d.problem, workflowStatus: d.status, state: d.state_note, evidence: parse(d.evidence_json), alternatives: alts.results.map((a: any) => ({ ...a, advantages: parse(a.advantages_json), disadvantages: parse(a.disadvantages_json), tradeoffs: parse(a.tradeoffs_json) })), elementIds: affected.results.map((x: any) => x.id), related: related.results, comments: comments.results, proposedChanges: change ? parse(change.changes_json) : null, expectedModelRevision: change?.expected_model_revision ?? null, appliedAt: change?.applied_at ?? null, tasks: links.results } });
 		}
 		if (action === "history" && request.method === "GET") {
 			const d = await visibleDecision(decisionId); if (!d) return response({ error: "Decision not found" }, 404);
@@ -498,24 +477,10 @@ const decisionMatch = path.match(/^\/api\/architecture\/decisions\/([^/]+)(?:\/(
 			const actor = await guard("collaborate"), d = await visibleDecision(decisionId); if (!d || !["discussion", "draft"].includes(d.status)) return response({ error: "Decision is not open for discussion" }, 409);
 			if (d.visibility === "private" && d.author_id !== actor.collaboratorId && !canReview) return response({ error: "Decision not found" }, 404);
 			const body = await request.json<any>(), commentId = randomId(), content = validText(body.body, "body", 4000), kind = ["note", "question", "objection", "suggestion"].includes(body.kind) ? body.kind : "note";
-			const forumId = env.DISCORD_DECISIONS_FORUM_CHANNEL_ID ?? env.DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID ?? "";
-			const statements = [db.prepare(`INSERT INTO architecture_comments(id,decision_id,author_id,body,visibility,kind) SELECT ?,?,?,?,d.visibility,? FROM architecture_decisions d WHERE d.id=? AND d.status IN ('draft','discussion') AND d.revision=?
+			const result = await db.prepare(`INSERT INTO architecture_comments(id,decision_id,author_id,body,visibility,kind) SELECT ?,?,?,?,d.visibility,? FROM architecture_decisions d WHERE d.id=? AND d.status IN ('draft','discussion') AND d.revision=?
 				AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL)`)
-				.bind(commentId, decisionId, actor.collaboratorId, content, kind, decisionId, d.revision, actor.sessionHash, actor.collaboratorId)];
-			if (commentSyncEnabled && d.visibility === "public") {
-				statements.push(db.prepare(`INSERT INTO discord_comment_sync(comment_id,decision_id,guild_id,forum_channel_id,thread_id,author_collaborator_id,origin,ordinal,revision,sync_state,created_at,updated_at)
-					SELECT c.id,c.decision_id,l.guild_id,l.channel_id,l.thread_id,c.author_id,'site',COALESCE((SELECT MAX(s.ordinal)+1 FROM discord_comment_sync s WHERE s.decision_id=c.decision_id),1),1,CASE WHEN l.thread_id IS NULL THEN 'awaiting_topic' ELSE 'pending' END,c.created_at,unixepoch() FROM architecture_comments c
-					LEFT JOIN discord_entity_links l ON l.entity_type='decision' AND l.entity_id=c.decision_id AND l.destination_key='discussions' AND l.channel_id=?
-					JOIN architecture_decisions d ON d.id=c.decision_id WHERE changes()=1 AND c.id=? AND c.visibility='public' AND d.visibility='public'`)
-					.bind(forumId, commentId));
-				statements.push(db.prepare(`INSERT INTO discord_comment_outbox(id,comment_id,decision_id,guild_id,forum_channel_id,thread_id,status,attempts,next_attempt_at,created_at,updated_at)
-					SELECT ?,s.comment_id,s.decision_id,s.guild_id,s.forum_channel_id,s.thread_id,s.sync_state,0,unixepoch(),unixepoch(),unixepoch() FROM discord_comment_sync s WHERE changes()=1 AND s.comment_id=? AND s.origin='site' AND s.sync_state IN ('pending','awaiting_topic')
-					ON CONFLICT(comment_id) DO NOTHING`).bind(randomId(), commentId));
-				statements.push(db.prepare(`DELETE FROM architecture_comments WHERE id=? AND (NOT EXISTS(SELECT 1 FROM discord_comment_sync WHERE comment_id=?) OR NOT EXISTS(SELECT 1 FROM discord_comment_outbox WHERE comment_id=?))`).bind(commentId, commentId, commentId));
-			}
-			const result = await db.batch(statements);
-			if (result[0]?.meta.changes !== 1) return response({ error: "Decision changed or topic authorization expired while adding the comment" }, 409);
-			if (commentSyncEnabled && d.visibility === "public" && (result[1]?.meta.changes !== 1 || result[2]?.meta.changes !== 1 || result[3]?.meta.changes !== 0)) return response({ error: "Comment synchronization could not be persisted" }, 503);
+				.bind(commentId, decisionId, actor.collaboratorId, content, kind, decisionId, d.revision, actor.sessionHash, actor.collaboratorId).run();
+			if (result.meta.changes !== 1) return response({ error: "Decision changed or write authorization expired" }, 409);
 			return response({ id: commentId, body: content, kind }, 201);
 		}
 		if (action === "approve" && request.method === "POST") {
