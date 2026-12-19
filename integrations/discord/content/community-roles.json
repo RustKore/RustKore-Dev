@@ -6,15 +6,15 @@
   "fields": [
     {
       "name": "Core Team",
-      "value": "Stewards project direction, infrastructure, security and official releases."
+      "value": "<@&1578558167413952512>\nStewards project direction, infrastructure, security and official releases."
     },
     {
       "name": "Maintainer",
-      "value": "Reviews technical work, integrates contributions and helps care for project quality."
+      "value": "<@&1578565739718385724>\nReviews technical work, integrates contributions and helps care for project quality."
     },
     {
       "name": "Contributor",
-      "value": "Recognized for meaningful contributions. This role carries no authority or ongoing obligation."
+      "value": "<@&1578563782462931105>\nRecognized for meaningful contributions. This role carries no authority or ongoing obligation."
     }
   ],
   "pin": true
