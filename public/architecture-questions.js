@@ -371,4 +371,4 @@ window.addEventListener('hashchange', onHashChange);
 window.addEventListener('rustkore:accountcontextchange', (event) => { load({ session: event.detail?.session ? { authenticated: true } : null }); });
 window.addEventListener('rustkore:languagechange', render);
 window.matchMedia('(max-width: 760px)').addEventListener('change', render);
-window.RustKoreUI?.getSessionContext().then(load).catch(hideSection);
+window.RustKoreUI?.getSessionContext().then(load).catch(() => load({ session: null }));
