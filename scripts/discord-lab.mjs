@@ -10,7 +10,7 @@ const gateway = resolve(root, 'integrations/discord/gateway');
 const stateDir = resolve(root, '.discord-lab');
 const varsPath = resolve(lab, '.dev.vars');
 const gatewayEnvPath = resolve(lab, '.env');
-const officialIds = new Set(['1578814293993066649', '1578604747609481287', '1578604882296840242', '1578605271092170822', '1578604606991372357']);
+const officialIds = new Set(['1578814293993066649', '1578604747609481287', '1578604882296840242', '1578605271092170822', '1578594107280859166', '1578604606991372357']);
 
 function writeSecure(path, value) {
 	writeFileSync(path, value, { mode: 0o600, flag: 'wx' });
