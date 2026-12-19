@@ -973,14 +973,6 @@ async function processDecisionEvent(db: Database, env: EventEnv, row: ClaimedEve
 		if(!await taskEventIsStillPublic(db,row))throw new Error("destination_mismatch");await assertLease(db,row);const label=decisionSnapshotLabel(snapshot),embed=decisionEmbed(snapshot,row);starter=await client.patch<ForumMessage>(`/channels/${link.threadId}/messages/${link.starterMessageId}`,{content:label,embeds:[embed],components:entityButton(row,decisionPageUrl(row.entityId,snapshot.questionState),"Architecture reference"),allowed_mentions:{parse:[]}});
 			await markSnapshotComplete(db,row,forumId,link.threadId,link.starterMessageId);
 		}
-		if(snapshot.questionState === "closed" && !thread.thread_metadata?.archived){
-			await db.prepare("INSERT INTO discord_decision_topic_lifecycle(decision_id,pending_action,updated_at) VALUES(?,'archive',unixepoch()) ON CONFLICT(decision_id) DO UPDATE SET pending_action='archive',updated_at=unixepoch()").bind(row.entityId).run();
-			if(!await taskEventIsStillPublic(db,row))throw new Error("destination_mismatch");await assertLease(db,row);thread=await client.patch<ForumThread>(`/channels/${link.threadId}`,{archived:true});if(thread.thread_metadata?.archived!==true)throw new Error("invalid_response");
-			await db.batch([db.prepare("UPDATE discord_entity_links SET archive_state='closed_by_bot',updated_at=unixepoch() WHERE entity_type='decision' AND entity_id=? AND destination_key='discussions' AND thread_id=?").bind(row.entityId,link.threadId),db.prepare("UPDATE discord_decision_topic_lifecycle SET pending_action=NULL,archive_timestamp=?,updated_at=unixepoch() WHERE decision_id=? AND pending_action='archive'").bind(thread.thread_metadata.archive_timestamp??null,row.entityId)]);
-		} else if(snapshot.questionState === "closed" && thread.thread_metadata?.archived && lifecycle?.pendingAction==="archive") {
-			// The request outcome is ambiguous. Preserve the archive without attributing it to the bot.
-			await finishFailure(db,row,"blocked","destination_mismatch");return {processed:true,reason:"archive_origin_ambiguous"};
-		}
 		if(row.notificationRequired&&!row.notificationCompleted){
 			let send=true;
 			if(row.notificationReconcileRequired){const state=await reconcileNotification(client,row,link.threadId,botId,context.requestCount);if(state==="found"){await markNotificationComplete(db,row);send=false;}else{await finishFailure(db,row,"blocked","upstream_uncertain");return {processed:true,reason:"notification_reconciliation_inconclusive"};}}
@@ -989,6 +981,15 @@ async function processDecisionEvent(db: Database, env: EventEnv, row: ClaimedEve
 				const presentation=decisionNotificationEmbed(row,history.operation,snapshot);const before=context.requestCount();let sent:ForumMessage;try{sent=await client.post<ForumMessage>(`/channels/${link.threadId}/messages`,{content:presentation.content,embeds:[presentation.embed],components:entityButton(row,decisionPageUrl(row.entityId,snapshot.questionState),"Architecture reference"),allowed_mentions:{parse:[]}});}catch(error){if(error instanceof DiscordApiError&&error.status===429){await finishNotificationNotSent(db,row,"rate_limited",error.retryAfterMs);return {processed:true,reason:"rate_limited"};}if(context.requestCount()===before){const code=error instanceof Error&&safeCodes.has(error.message)?error.message:"upstream_uncertain";await finishNotificationNotSent(db,row,code);return {processed:true,reason:code};}throw error;}
 				if(sent.channel_id!==link.threadId||sent.author?.id!==botId||!hasCorrelation(sent,row,"event",history.operation))throw new Error("invalid_response");await markNotificationComplete(db,row);
 			}
+		}
+		if(snapshot.questionState === "closed" && !thread.thread_metadata?.archived){
+			// Discord unarchives a thread when the transition notification is posted, so archive last.
+			await db.prepare("INSERT INTO discord_decision_topic_lifecycle(decision_id,pending_action,updated_at) VALUES(?,'archive',unixepoch()) ON CONFLICT(decision_id) DO UPDATE SET pending_action='archive',updated_at=unixepoch()").bind(row.entityId).run();
+			if(!await taskEventIsStillPublic(db,row))throw new Error("destination_mismatch");await assertLease(db,row);thread=await client.patch<ForumThread>(`/channels/${link.threadId}`,{archived:true});if(thread.thread_metadata?.archived!==true)throw new Error("invalid_response");
+			await db.batch([db.prepare("UPDATE discord_entity_links SET archive_state='closed_by_bot',updated_at=unixepoch() WHERE entity_type='decision' AND entity_id=? AND destination_key='discussions' AND thread_id=?").bind(row.entityId,link.threadId),db.prepare("UPDATE discord_decision_topic_lifecycle SET pending_action=NULL,archive_timestamp=?,updated_at=unixepoch() WHERE decision_id=? AND pending_action='archive'").bind(thread.thread_metadata.archive_timestamp??null,row.entityId)]);
+		} else if(snapshot.questionState === "closed" && thread.thread_metadata?.archived && lifecycle?.pendingAction==="archive") {
+			// The request outcome is ambiguous. Preserve the archive without attributing it to the bot.
+			await finishFailure(db,row,"blocked","destination_mismatch");return {processed:true,reason:"archive_origin_ambiguous"};
 		}
 		await finishPublished(db,row);return {processed:true,reason:"published"};
 	}catch(error){writeMayHaveBeenSent||=writeStatus();if(error instanceof Error&&error.message==="lease_lost")return {processed:false,reason:"lease_lost"};if(error instanceof Error&&error.message==="decision_private"){try{await finishFailure(db,row,"blocked","destination_mismatch");}catch{}return {processed:true,reason:"decision_not_public"};}const failure=upstreamFailure(error,creatingTopic&&writeMayHaveBeenSent,row.reconcileRequired===1);try{await finishFailure(db,row,failure.status,failure.code,{retryAfterMs:failure.retryAfterMs,reconcileRequired:failure.reconcileRequired});}catch{}return {processed:true,reason:failure.code};}
