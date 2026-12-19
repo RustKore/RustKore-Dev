@@ -52,4 +52,6 @@ window.RustKoreUI?.getSessionContext().then(applyAccountContext).catch(() => app
 if (viewSection) new MutationObserver(() => syncAccessNote()).observe(viewSection, { attributes: true, attributeFilter: ['hidden'] });
 window.addEventListener('popstate', () => setArchitectureView(new URL(location.href).searchParams.get('view'), { updateUrl: false }));
 window.addEventListener('rustkore:languagechange', () => setArchitectureView(document.body.dataset.architectureView, { updateUrl: false }));
-setArchitectureView(new URL(location.href).searchParams.get('view'), { updateUrl: false });
+const initialUrl = new URL(location.href);
+const initialView = initialUrl.searchParams.get('view') ?? (initialUrl.hash.startsWith('#question=') ? 'decisions' : null);
+setArchitectureView(initialView, { updateUrl: false });

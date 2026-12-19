@@ -102,7 +102,8 @@ function markerFor(row: Pick<ClaimedEvent, "entityId" | "entityType">) { return 
 function friendlyFooter(row: Pick<ClaimedEvent, "entityType">) { return row.entityType === "decision" ? "RustKore · Architecture" : row.entityType === "issue" ? "RustKore · GitHub Issues" : row.entityType === "pull_request" ? "RustKore · Pull Requests" : row.entityType === "release" ? "RustKore · Releases" : "RustKore · Development Tasks"; }
 export function buildEntityNavigationUrl(baseUrl: string, row: Pick<ClaimedEvent, "entityType" | "entityId">) {
 	const url = new URL(baseUrl);
-	if (url.protocol !== "https:" || url.username || url.password || url.search || !isAllowedEntityUrl(url, row)) throw new Error("identity_mismatch");
+	const questionView = row.entityType === "decision" && url.searchParams.size === 1 && url.searchParams.getAll("view").length === 1 && url.searchParams.get("view") === "decisions" && url.hash.startsWith("#question=");
+	if (url.protocol !== "https:" || url.username || url.password || url.search && !questionView || !isAllowedEntityUrl(url, row)) throw new Error("identity_mismatch");
 	if(url.toString().length<=512)return url.toString();
 	if(row.entityType==="release")return `https://github.com/${url.pathname.split("/").slice(1,3).join("/")}/releases`;
 	throw new Error("link_too_long");
@@ -127,7 +128,7 @@ function eventCorrelationIcon(row: DiscordCorrelationIdentity, kind: "snapshot" 
 	return correlationIconUrl({ kind, entityType: row.entityType, entityId: row.entityId, revision: String(row.aggregateRevision), sourceId: row.sourceActivityId, event: correlationEvent(action) });
 }
 function taskPageUrl(id: string) { return `https://rustkore.dev/#task/${encodeURIComponent(id)}`; }
-function decisionPageUrl(id: string, questionState?: "open" | "closed" | null) { return `https://rustkore.dev/architecture.html#${questionState ? "question" : "decision"}=${encodeURIComponent(id)}`; }
+function decisionPageUrl(id: string, questionState?: "open" | "closed" | null) { return questionState ? `https://rustkore.dev/architecture.html?view=decisions#question=${encodeURIComponent(id)}` : `https://rustkore.dev/architecture.html#decision=${encodeURIComponent(id)}`; }
 function discordThreadIdFromOfficialUrl(value:string|null|undefined) {
 	if(!value)return null;
 	try{const url=new URL(value),match=url.pathname.match(/^\/channels\/(\d{17,20})\/(\d{17,20})$/);if(url.protocol!=="https:"||url.hostname!=="discord.com"||url.username||url.password||url.search||url.hash||!match||match[1]!==GUILD_ID)return null;return match[2];}catch{return null;}

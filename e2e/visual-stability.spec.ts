@@ -86,6 +86,53 @@ test("page geometry stays within CLS budget across target widths and languages",
 	}
 });
 
+test("Decisions question loading stays stable across viewport, locale, failure, and identity changes", async ({ browser }) => {
+	const question = (id: string, title: string) => ({ id, title, description: "A public question used to check stable loading.", state: "open", discordTopicUrl: null, conclusion: null, revision: 1, updatedAt: 1, components: [], tasks: [], contracts: [], blockingTasks: [] });
+	const modes = ["delayed", "failed", "session-change"] as const;
+	for (const [widthIndex,width] of widths.entries()) {
+		for (const [localeIndex,locale] of ["en", "pt-BR"].entries()) {
+			const mode = modes[(widthIndex + localeIndex) % modes.length];
+				const context = await browser.newContext({ viewport: { width, height: width < 600 ? 844 : 1000 } });
+				await context.addInitScript(localeValue => {
+					localStorage.setItem("rustkore.locale", localeValue);
+					(window as any).__questionShifts = [];
+					new PerformanceObserver(list => { for (const entry of list.getEntries()) if (entry.entryType === "layout-shift" && !entry.hadRecentInput) (window as any).__questionShifts.push({ value: entry.value, time: entry.startTime }); }).observe({ type: "layout-shift", buffered: true });
+				}, locale);
+				let requests = 0;
+				const publicRecord = question("question-stability", "Public question after loading");
+				const privateRecord = question("question-stability", "Restricted signed-in question");
+				await context.route("**/api/architecture/questions", async route => {
+					requests++;
+					if (mode === "failed") return route.fulfill({ status: 503, json: { error: "fixture failure" } });
+					if (mode === "delayed") await new Promise(resolve => setTimeout(resolve, 150));
+					if (mode === "session-change" && requests === 1) return route.fulfill({ json: { questions: [privateRecord], permissions: { maintain: true, review: true } } });
+					if (mode === "session-change") await new Promise(resolve => setTimeout(resolve, 150));
+					return route.fulfill({ json: { questions: [publicRecord], permissions: { maintain: false, review: false } } });
+				});
+				const page = await context.newPage();
+				await page.goto(`/architecture.html?view=decisions#question=${publicRecord.id}`, { waitUntil: "domcontentloaded" });
+				await expect(page.locator(".architecture-questions")).toBeVisible();
+				if (mode === "failed") {
+					await expect(page.locator(".question-load-error")).toBeVisible();
+				} else if (mode === "session-change") {
+					await expect(page.locator("#question-detail h2")).toHaveText(privateRecord.title);
+					await page.evaluate(() => window.dispatchEvent(new CustomEvent("rustkore:accountcontextchange", { detail: { session: null } })));
+					await expect(page.getByText(privateRecord.title, { exact: true })).toHaveCount(0);
+					await expect(page.locator("#question-detail h2")).toHaveText(publicRecord.title);
+					await expect(page.locator("#add-question")).toBeHidden();
+				} else {
+					await expect(page.locator("#question-detail h2")).toHaveText(publicRecord.title);
+				}
+				await page.evaluate(() => document.fonts.ready);
+				await page.waitForTimeout(250);
+				const geometry = await page.evaluate(() => { const entries = (window as any).__questionShifts as { value: number; time: number }[]; let cls = 0, session = 0, start = 0, last = 0; for (const entry of entries) { if (!start || entry.time - last > 1000 || entry.time - start > 5000) { session = 0; start = entry.time; } session += entry.value; cls = Math.max(cls, session); last = entry.time; } return { cls, viewport: document.documentElement.clientWidth, document: document.documentElement.scrollWidth }; });
+				if (mode !== "session-change") expect(geometry.cls, `${mode}, ${locale}, ${width}px`).toBeLessThanOrEqual(0.02);
+				expect(geometry.document, `horizontal overflow: ${mode}, ${locale}, ${width}px`).toBeLessThanOrEqual(geometry.viewport);
+				await context.close();
+		}
+	}
+});
+
 test("desktop header reservations fit at widths just above the tablet breakpoint", async ({ browser }) => {
 	for (const width of [1101, 1150, 1199]) {
 		for (const locale of ["en", "pt-BR"]) {

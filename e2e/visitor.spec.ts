@@ -342,6 +342,15 @@ test("shows only public architecture questions to visitors and keeps the sign-in
 	await expect(page.locator(".question-editorial")).toHaveCount(0);
 });
 
+test("a shared question link opens the Decisions view and selects its public record", async ({ page }) => {
+	const question = { id: "question-public-link", title: "Public linked question", description: "A shared link must open this record.", state: "open", discordTopicUrl: null, conclusion: null, revision: 1, updatedAt: 1, components: [], tasks: [], contracts: [], blockingTasks: [] };
+	await page.route("**/api/architecture/questions", route => route.fulfill({ json: { questions: [question], permissions: { maintain: false, review: false } } }));
+	await page.goto(`/architecture.html#question=${question.id}`);
+	await expect(page.locator("body")).toHaveAttribute("data-architecture-view", "decisions");
+	await expect(page.locator(`#question-${question.id}`)).toHaveAttribute("aria-current", "true");
+	await expect(page.locator("#question-detail h2")).toHaveText(question.title);
+});
+
 test("does not leave an orphan divider above single-section Tasks or Community views", async ({ page }) => {
 	for (const [hash, id] of [["#tasks", "tasks"], ["#contributors", "contributors"]]) {
 		await page.goto(`/${hash}`);
