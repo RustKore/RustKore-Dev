@@ -121,11 +121,10 @@ describe("institutional content", () => {
 		expect(renderEmbed(content[0]).color).toBe(0xc67446);
 		expect(content.every((publication) => !renderEmbed(publication, config.channels).footer.text.includes("rk:") && renderEmbed(publication, config.channels).footer.text.startsWith("RustKore · "))).toBe(true);
 		expect(content[1].content).toBeUndefined();
-		expect(renderEmbed(content[1], config.channels).fields).toEqual([
-			{ name: "Core Team", value: "<@&1578558167413952512>\nStewards project direction, infrastructure, security and official releases." },
-			{ name: "Maintainer", value: "<@&1578565739718385724>\nReviews technical work, integrates contributions and helps care for project quality." },
-			{ name: "Contributor", value: "<@&1578563782462931105>\nRecognized for meaningful contributions. This role carries no authority or ongoing obligation." },
-		]);
+		expect(renderEmbed(content[1], config.channels).fields).toBeUndefined();
+		expect(renderEmbed(content[1], config.channels).description).toContain("**<@&1578558167413952512>**\nStewards project direction, infrastructure, security and official releases.");
+		expect(renderEmbed(content[1], config.channels).description).toContain("**<@&1578565739718385724>**\nReviews technical work, integrates contributions and helps care for project quality.");
+		expect(renderEmbed(content[1], config.channels).description).toContain("**<@&1578563782462931105>**\nRecognized for meaningful contributions. This role carries no authority or ongoing obligation.");
 		expect([...JSON.stringify(content[1]).matchAll(/<@&(\d+)>/g)].map((match) => match[1])).toEqual(["1578558167413952512", "1578565739718385724", "1578563782462931105"]);
 		expect(renderEmbed(content[1]).description).toContain("everyone may join discussions");
 		expect(JSON.stringify(renderEmbed(content[2], config.channels))).not.toContain("https://github.com/RustKore/RustKore");
@@ -442,8 +441,9 @@ describe("publisher operations", () => {
 		expect(rolePost?.body?.embeds).toHaveLength(1);
 		const rolesEmbed = (rolePost?.body?.embeds as any[])[0];
 		expect(rolesEmbed.color).toBe(BRAND_COLOR);
-		expect(rolesEmbed.fields.map((field: { name: string }) => field.name)).toEqual(["Core Team", "Maintainer", "Contributor"]);
-		expect(rolesEmbed.fields.map((field: { value: string }) => field.value.match(/^<@&(\d+)>/)?.[1])).toEqual(["1578558167413952512", "1578565739718385724", "1578563782462931105"]);
+		expect(rolesEmbed.fields ?? []).toEqual([]);
+		expect(rolesEmbed.description.match(/\*\*<@&(\d+)>\*\*/g)).toEqual(["**<@&1578558167413952512>**", "**<@&1578565739718385724>**", "**<@&1578563782462931105>**"]);
+		expect(rolesEmbed.description).not.toContain("**Core Team**");
 		expect(rolePost?.body?.components).toEqual([]);
 		expect(rolePost?.body?.allowed_mentions).toEqual({ parse: [] });
 		const rulesPost = env.calls.find((entry) => entry.method === "POST" && entry.path.endsWith(`/channels/${env.config.channels.rules.id}/messages`));

@@ -2,20 +2,6 @@
   "key": "community_roles",
   "channel": "roles",
   "title": "🧭 Community roles",
-  "description": "Roles describe responsibilities or recognize contributions. They are not jobs, activity requirements or prerequisites for taking part. Participation is voluntary; everyone may join discussions at their own pace.",
-  "fields": [
-    {
-      "name": "Core Team",
-      "value": "<@&1578558167413952512>\nStewards project direction, infrastructure, security and official releases."
-    },
-    {
-      "name": "Maintainer",
-      "value": "<@&1578565739718385724>\nReviews technical work, integrates contributions and helps care for project quality."
-    },
-    {
-      "name": "Contributor",
-      "value": "<@&1578563782462931105>\nRecognized for meaningful contributions. This role carries no authority or ongoing obligation."
-    }
-  ],
+  "description": "Roles describe responsibilities or recognize contributions. They are not jobs, activity requirements or prerequisites for taking part. Participation is voluntary; everyone may join discussions at their own pace.\n\n**<@&1578558167413952512>**\nStewards project direction, infrastructure, security and official releases.\n\n**<@&1578565739718385724>**\nReviews technical work, integrates contributions and helps care for project quality.\n\n**<@&1578563782462931105>**\nRecognized for meaningful contributions. This role carries no authority or ongoing obligation.",
   "pin": true
 }
