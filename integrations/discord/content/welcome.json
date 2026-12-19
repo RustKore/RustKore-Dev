@@ -2,6 +2,20 @@
   "key": "welcome",
   "channel": "general",
   "title": "👋 Welcome to RustKore",
-  "description": "RustKore is an open-source Rust project building a cross-platform Ragnarok Online automation client. Everyone is welcome to read, ask questions and join discussions.\n\n**Find your way around**\n<#1578557443049521184> · Community rules\n{{channel:roles}} · Responsibilities of community roles\n<#1578604317563162735> · Optional introductions\n<#1578604680479641600> · Architecture discussions\n<#1578604747609481287> · Open technical discussion\n<#1578604882296840242> · Official development tasks\n<#1578605271092170822> · GitHub issues\n{{channel:pull-requests}} · Public GitHub pull requests\n\nPublic issues are created in GitHub and discussed in <#1578605271092170822>. The bot keeps the issue record visible there; start the conversation in its topic. Pull requests are also created in GitHub and discussed in {{channel:pull-requests}}. Discord is for discussion, not a parallel issue or task system.\n\n[RustKore on GitHub](https://github.com/RustKore/RustKore) · [RustKore-DEV](https://rustkore.dev)",
+  "description": "Welcome to the RustKore community. Start here:",
+  "fields": [
+    {
+      "name": "Rules",
+      "value": "{{channel:rules}}"
+    },
+    {
+      "name": "Project status",
+      "value": "{{channel:project-status}}"
+    },
+    {
+      "name": "Announcements",
+      "value": "{{channel:announcements}}"
+    }
+  ],
   "pin": true
 }
