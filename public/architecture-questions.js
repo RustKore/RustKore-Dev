@@ -255,6 +255,7 @@ function editorialPanel(question) {
 
 async function loadEditorial(id, panel, disclosure) {
   const current = generation;
+  panel.setAttribute('aria-busy', 'true');
   panel.replaceChildren(safe('p', 'field-help', t('editorial.loading')));
   try {
     const result = await window.RustKoreUI.request(`/api/architecture/publication-copies/${encodeURIComponent(id)}`, { credentials: 'same-origin' });
@@ -304,6 +305,8 @@ async function loadEditorial(id, panel, disclosure) {
     if (current !== generation) return;
     disclosure.dataset.loaded = '';
     panel.replaceChildren(safe('p', 'field-help', error.message));
+  } finally {
+    panel.setAttribute('aria-busy', 'false');
   }
 }
 
