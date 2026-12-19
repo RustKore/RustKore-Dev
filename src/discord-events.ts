@@ -556,10 +556,10 @@ function issueEmbed(snapshot: PublicGitHubSnapshot, row: ClaimedEvent) {
 	const description = safeDiscordText(snapshot.body.replace(/\s+/g, " "), 1600);
 	const labels = snapshot.labels.map((label) => safeDiscordText(label, 40)).slice(0, 5).join(" · ");
 	const state = row.entityType === "pull_request" ? snapshot.state === "merged" ? "🟣 Merged" : snapshot.state === "open" ? "🟢 Open" : "⚪ Closed" : snapshot.state === "open" ? "🟢 Open" : snapshot.state === "resolved" ? "✅ Resolved" : "⚪ Closed · other reason";
-	const pullStatus = row.entityType === "pull_request" ? `\n${snapshot.draft ? "Draft" : "Ready for review"}${snapshot.headSha ? ` · head ${snapshot.headSha.slice(0, 7)}` : ""}${snapshot.reviewState ? `\nReview: ${safeDiscordText(snapshot.reviewState,40)}` : ""}${snapshot.checkState ? ` · CI: ${safeDiscordText(snapshot.checkState,24)}${Number.isFinite(snapshot.checksFailed) && snapshot.checksFailed! > 0 ? ` (${snapshot.checksFailed} failing)` : ""}` : ""}` : "";
+	const pullStatus = row.entityType === "pull_request" ? `\n${snapshot.draft ? "Draft" : "Ready for review"}${snapshot.headSha ? ` · head ${snapshot.headSha.slice(0, 7)}` : ""}${snapshot.reviewState ? `\nReview: ${safeDiscordText(snapshot.reviewState,40)}` : ""}${snapshot.checkState ? `\nCI: ${safeDiscordText(snapshot.checkState,24)}${Number.isFinite(snapshot.checksFailed) && snapshot.checksFailed! > 0 ? ` (${snapshot.checksFailed} failing)` : ""}` : ""}` : "";
 	return {
 		title: safeDiscordText(snapshot.title, 256),
-		description: `${description}\n\n${safeDiscordText(snapshot.repository,80)} #${snapshot.issueNumber}${labels ? ` · ${labels}` : ""}\n${state}${pullStatus}`,
+		description: [description, `${safeDiscordText(snapshot.repository,80)} #${snapshot.issueNumber}${labels ? ` · ${labels}` : ""}`, `${state}${pullStatus}`].filter(Boolean).join("\n\n"),
 		color: snapshot.state === "open" ? EVENT_COLORS.info : snapshot.state === "resolved" || snapshot.state === "merged" ? EVENT_COLORS.success : EVENT_COLORS.neutral,
 		footer: { text: friendlyFooter(row), icon_url:eventCorrelationIcon(row,"snapshot") },
 	};
@@ -595,7 +595,7 @@ function issueNotificationEmbed(row: ClaimedEvent, operation: string, snapshot: 
 }
 
 function taskEmbed(snapshot: TaskSnapshot, row: Pick<ClaimedEvent, "entityId" | "entityType" | "aggregateRevision" | "sourceActivityId">) {
-	const description = safeDiscordText(snapshot.description.replace(/\s+/g, " "), 700);
+	const taskDescription = safeDiscordText(snapshot.description.replace(/\s+/g, " "), 700);
 	const state = snapshot.state.toLowerCase();
 	const stateDisplay:Record<string,{label:string;color:number}> = {
 		available:{label:"🟢 Available",color:EVENT_COLORS.brand}, reserved:{label:"🔵 Reserved",color:EVENT_COLORS.info},
@@ -606,10 +606,13 @@ function taskEmbed(snapshot: TaskSnapshot, row: Pick<ClaimedEvent, "entityId" | 
 	const priority = snapshot.priority >= 70 ? "High" : snapshot.priority >= 40 ? "Normal" : "Low";
 	const size = safeDiscordText(snapshot.complexity ?? "Unassessed", 24);
 	const dependencies = snapshot.dependencies.slice(0,4).map((dependency) => safeDiscordText(dependency.title,70)).join(" · ");
-	const descriptionLines = [description, `${safeDiscordText(snapshot.module,80)} · ${priority} priority · ${size}`, status.label,
+	const metadata = `${safeDiscordText(snapshot.module,80)} · ${priority} priority · ${size}`;
+	const additionalDetails = [
 		...(snapshot.agentName ? [`Reserved by ${safeDiscordText(snapshot.agentName,60)}`] : []),
-		...(dependencies ? [`Depends on ${dependencies}`] : [])].filter(Boolean);
-	return { title: safeDiscordText(snapshot.title, 256), description: descriptionLines.join("\n"), color:status.color, footer: { text: friendlyFooter(row), icon_url:eventCorrelationIcon(row,"snapshot") } };
+		...(dependencies ? [`Depends on ${dependencies}`] : []),
+	].join("\n");
+	const description = [taskDescription, metadata, status.label, additionalDetails].filter(Boolean).join("\n\n");
+	return { title: safeDiscordText(snapshot.title, 256), description, color:status.color, footer: { text: friendlyFooter(row), icon_url:eventCorrelationIcon(row,"snapshot") } };
 }
 
 async function sourceActivity(db: Database, row: ClaimedEvent) {
