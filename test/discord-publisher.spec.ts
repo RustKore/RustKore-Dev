@@ -111,21 +111,25 @@ describe("institutional content", () => {
 		expect(validateContent(content, config)).toEqual([]);
 		expect(renderEmbed(content[0]).color).toBe(BRAND_COLOR);
 		expect(renderEmbed(content[0]).footer.text).toBe("RustKore · Community Rules");
-		expect(renderEmbed(content[2], config.channels).description).toContain("<#1571111111111111111> · Responsibilities of community roles");
+		expect(renderEmbed(content[2], config.channels).fields).toEqual([
+			{ name: "Rules", value: "<#1578557443049521184>" },
+			{ name: "Project status", value: "<#1578604376610709534>" },
+			{ name: "Announcements", value: "<#1578594107280859166>" },
+		]);
 		expect(renderEmbed(content[0]).title).toMatch(/^🤝 /);
 		expect(renderEmbed(content[0]).description).toContain("**🤝 Be respectful**");
 		expect(renderEmbed(content[0]).color).toBe(0xc67446);
 		expect(content.every((publication) => !renderEmbed(publication, config.channels).footer.text.includes("rk:") && renderEmbed(publication, config.channels).footer.text.startsWith("RustKore · "))).toBe(true);
-		expect(content[1].content).toContain("<@&1578558167413952512>");
-		expect(content[1].content).toContain("<@&1578565739718385724>");
-		expect(content[1].content).toContain("<@&1578563782462931105>");
-		expect(renderEmbed(content[1], config.channels).fields).toBeUndefined();
-		expect(content[1].content).toContain("<@&1578558167413952512>\nCore Team");
-		expect(content[1].content).toContain("\n\n<@&1578565739718385724>\nMaintainers");
+		expect(content[1].content).toBeUndefined();
+		expect(renderEmbed(content[1], config.channels).fields).toEqual([
+			{ name: "Core Team", value: "<@&1578558167413952512>\nStewards project direction, infrastructure, security and official releases." },
+			{ name: "Maintainer", value: "<@&1578565739718385724>\nReviews technical work, integrates contributions and helps care for project quality." },
+			{ name: "Contributor", value: "<@&1578563782462931105>\nRecognized for meaningful contributions. This role carries no authority or ongoing obligation." },
+		]);
+		expect([...JSON.stringify(content[1]).matchAll(/<@&(\d+)>/g)].map((match) => match[1])).toEqual(["1578558167413952512", "1578565739718385724", "1578563782462931105"]);
 		expect(renderEmbed(content[1]).description).toContain("everyone may join discussions");
-		expect(renderEmbed(content[2], config.channels).description).toContain("https://github.com/RustKore/RustKore");
-		expect(validateContent(content.map((entry) => entry.key === "community_roles" ? { ...entry, content: entry.content?.replace("1578563782463952512", "1578560000000000000") } : entry), config)).toEqual([]);
-		expect(validateContent(content.map((entry) => entry.key === "community_roles" ? { ...entry, content: entry.content?.replace("1578558167413952512", "1578560000000000000") } : entry), config).join(" ")).toContain("approved role references");
+		expect(JSON.stringify(renderEmbed(content[2], config.channels))).not.toContain("https://github.com/RustKore/RustKore");
+		expect(validateContent(content, config)).toEqual([]);
 	});
 
 	it("rejects an unknown destination before making API writes", async () => {
@@ -434,7 +438,13 @@ describe("publisher operations", () => {
 		expect([...env.messages.values()].filter((message) => message.pinned).length).toBe(5);
 		for (const call of env.calls.filter((entry) => entry.method === "POST")) expect(call.body?.allowed_mentions).toEqual({ parse: [] });
 		const rolePost = env.calls.find((entry) => entry.method === "POST" && entry.path.endsWith(`/channels/${env.config.channels.roles.id}/messages`));
-		expect(rolePost?.body?.content).toContain("<@&1578558167413952512>");
+		expect(rolePost?.body?.content).toBe("");
+		expect(rolePost?.body?.embeds).toHaveLength(1);
+		const rolesEmbed = (rolePost?.body?.embeds as any[])[0];
+		expect(rolesEmbed.color).toBe(BRAND_COLOR);
+		expect(rolesEmbed.fields.map((field: { name: string }) => field.name)).toEqual(["Core Team", "Maintainer", "Contributor"]);
+		expect(rolesEmbed.fields.map((field: { value: string }) => field.value.match(/^<@&(\d+)>/)?.[1])).toEqual(["1578558167413952512", "1578565739718385724", "1578563782462931105"]);
+		expect(rolePost?.body?.components).toEqual([]);
 		expect(rolePost?.body?.allowed_mentions).toEqual({ parse: [] });
 		const rulesPost = env.calls.find((entry) => entry.method === "POST" && entry.path.endsWith(`/channels/${env.config.channels.rules.id}/messages`));
 		expect(rulesPost?.body?.components).toEqual([]);
