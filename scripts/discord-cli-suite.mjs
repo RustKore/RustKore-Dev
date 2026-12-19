@@ -4,13 +4,23 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
-import { loadChannelConfig, loadContent, markerFor } from "../integrations/discord/publish.ts";
+import { loadChannelConfig, loadContent, markerFor, validateContent } from "../integrations/discord/publish.ts";
 
 const root = resolve(new URL("..", import.meta.url).pathname);
 const publishPath = join(root, "integrations/discord/publish.ts");
 const preloadPath = join(root, "test/fixtures/discord-cli-fetch.mjs");
 const botId = "1578496950393639105";
 process.env.DISCORD_ROLES_CHANNEL_ID ??= "1571111111111111111";
+
+test("community roles use the approved in-embed role mentions without redundant headings", async () => {
+	const [publications, config] = await Promise.all([loadContent(), loadChannelConfig()]);
+	const communityRoles = publications.find((publication) => publication.key === "community_roles");
+	assert.ok(communityRoles);
+	const expectedRoleIds = ["1578558167413952512", "1578565739718385724", "1578563782462931105"];
+	const copy = `${communityRoles.description ?? ""}\n${communityRoles.content ?? ""}\n${(communityRoles.fields ?? []).map((field) => `${field.name}\n${field.value}`).join("\n")}`;
+	assert.deepEqual([...copy.matchAll(/<@&(\d+)>/g)].map((match) => match[1]), expectedRoleIds);
+	assert.deepEqual(validateContent(publications, config), []);
+});
 
 async function withRegistry(callback) {
 	const directory = await mkdtemp(join(tmpdir(), "rustkore-discord-cli-test-"));

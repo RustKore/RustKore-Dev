@@ -117,7 +117,9 @@ export function validateContent(publications: Publication[], config: ChannelConf
 		if (total > 6000) problems.push(`${publication.key}: combined embed text exceeds 6000 characters`);
 		const messageText = `${publication.content ?? ""}\n${description}\n${(publication.fields ?? []).map((f) => `${f.name}\n${f.value}`).join("\n")}`;
 		const roleRefs = [...messageText.matchAll(/<@&(\d+)>/g)].map((match) => match[1]);
-		const allowedRoleRefs = publication.key === "community_roles" ? new Set(["1578558167413952512", "1578565739718385724", "1578563782462931105"]) : new Set<string>();
+		const requiredRoleRefs = ["1578558167413952512", "1578565739718385724", "1578563782462931105"];
+		const allowedRoleRefs = publication.key === "community_roles" ? new Set(requiredRoleRefs) : new Set<string>();
+		if (publication.key === "community_roles" && stableJson(roleRefs) !== stableJson(requiredRoleRefs)) problems.push("community_roles: the Core Team, Maintainer and Contributor role mentions must each appear exactly once in the approved order");
 		if (roleRefs.some((id) => !allowedRoleRefs.has(id)) || /@(everyone|here)|<@!?\d+>/i.test(messageText.replace(/<@&\d+>/g, ""))) problems.push(`${publication.key}: only the approved role references may appear, and notification mentions are not allowed`);
 	}
 	return problems;
