@@ -56,7 +56,7 @@ Before writing, the Worker verifies bot identity, guild, forum type and effectiv
 | `#pull-requests` | `1583275018392043650` | Draft `1583275283501547529`; Open `1583275432839749844`; Changes Requested `1583275614985785487`; Approved `1583275857278017607`; Merged `1583276084512817163`; Closed `1583276217841361090` | New forum under DEVELOPMENT. Require Tags remains off. |
 | `#github` | `1578604531934298174` | Text channel; public View Channel denied | Retired and hidden. Historic message retained; topic directs issue/PR discussion to their forums. |
 | `#workers` | `1578604475990671562` | Text channel; public View Channel denied | Retired and hidden. Historic message retained; topic directs official task/progress to RustKore-DEV. |
-| `#releases` | `1578604606991372357` | Existing announcement channel | Retained as the official release feed. |
+| `#announcements` | `1578594107280859166` | Existing announcement channel | Official releases will share this channel with concise project announcements. The legacy `#releases` channel (`1578604606991372357`) remains untouched until its retirement is authorized and the server administrator can change its navigation/permissions. |
 | `#announcements` | `1578594107280859166` | Existing announcement channel | Institutional announcements only; release feed is separate. |
 | `#bot-testing-forum` | `1583234386122514532` | Private in INTERNAL | Preserved with its synthetic lifecycle topic and community reply used for isolated validation. |
 

@@ -32,7 +32,7 @@ test("Discord delivery, AI, Gateway and M4 remain disabled pending deliberate ac
 	assert.equal(configuredString("DISCORD_DECISIONS_FORUM_CHANNEL_ID"), "1578604680479641600");
 	assert.equal(configuredString("DISCORD_ISSUES_FORUM_CHANNEL_ID"), "1578605271092170822");
 	assert.equal(configuredString("DISCORD_PULL_REQUESTS_FORUM_CHANNEL_ID"), "1583275018392043650");
-	assert.equal(configuredString("DISCORD_RELEASES_CHANNEL_ID"), "1578604606991372357");
+	assert.equal(configuredString("DISCORD_RELEASES_CHANNEL_ID"), discordChannels.channels.announcements.id);
 	assert.deepEqual(JSON.parse(configuredString("DISCORD_TASKS_TAGS")), {
 		available: "Available",
 		blocked: "Blocked",
