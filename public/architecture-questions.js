@@ -1,3 +1,5 @@
+import { resetQuestionSessionView } from './architecture-question-session.js';
+
 const t = (key, values) => window.RustKoreI18n?.t(key, values) ?? key;
 const section = document.querySelector('.architecture-questions');
 const list = document.getElementById('questions-list');
@@ -14,6 +16,7 @@ const topicFilter = document.getElementById('question-topic-filter');
 const statusLine = document.getElementById('question-results-status');
 const backButton = document.getElementById('questions-back');
 let canMaintain = false;
+let canReviewCopy = false;
 let questions = [];
 let selectedId = '';
 // Bumped on every session change so responses from an earlier session cannot repaint restricted content.
@@ -60,6 +63,7 @@ function hideSection() {
   questions = [];
   selectedId = '';
   canMaintain = false;
+  canReviewCopy = false;
   list.replaceChildren();
   detail.replaceChildren();
   if (addButton) addButton.hidden = true;
@@ -69,9 +73,20 @@ function hideSection() {
 
 async function load(sessionContext) {
   const current = ++generation;
-  const authenticated = Boolean(sessionContext?.session?.authenticated);
-  if (!authenticated) { hideSection(); return; }
-  // This endpoint is intentionally requested only after the authenticated session context is known.
+  // Drop data and controls from the previous identity before the replacement request starts.
+  // This also keeps a failed anonymous refresh from rendering records left by an authenticated session.
+  resetQuestionSessionView({
+    resetState: () => { questions = []; selectedId = ''; canMaintain = false; canReviewCopy = false; },
+    list, detail, statusLine, addButton, dialog, workspace, backButton,
+    summary: {
+      questions: document.getElementById('question-total'), closures: document.getElementById('closure-total'),
+      approved: document.getElementById('closure-approved'), pending: document.getElementById('closure-pending'),
+      revoked: document.getElementById('closure-revoked'), revokedCount: document.getElementById('closure-revoked')?.querySelector('strong'),
+    },
+    showEmptyDetail,
+  });
+  // Public records are available to visitors. The API filters private records server-side and
+  // returns edit permissions separately, so anonymous readers never receive mutation controls.
   section.hidden = false;
   list.replaceChildren(safe('p', 'field-help', t('common.loading')));
   try {
@@ -85,6 +100,7 @@ async function load(sessionContext) {
     if (current !== generation) return;
     questions = Array.isArray(data.questions) ? data.questions : [];
     canMaintain = data.permissions?.maintain === true;
+    canReviewCopy = data.permissions?.review === true;
     addButton.hidden = !canMaintain;
     setSummary();
     const sharedId = questionIdFromHash();
@@ -97,7 +113,7 @@ async function load(sessionContext) {
     const retry = safe('button', 'button button-small button-quiet', t('common.retry'));
     retry.type = 'button'; retry.addEventListener('click', () => load(sessionContext));
     list.append(error, retry);
-    statusLine.textContent = '';
+    statusLine.textContent = t('questions.loadError');
     showEmptyDetail();
   }
 }
@@ -224,7 +240,74 @@ function renderDetail() {
   actions.append(direct);
   if (canMaintain) { const edit = safe('button', 'button button-quiet', t('questions.edit')); edit.type = 'button'; edit.addEventListener('click', () => openForm(question)); actions.append(edit); }
   article.append(actions);
+  if (canMaintain || canReviewCopy) article.append(editorialPanel(question));
   detail.replaceChildren(article);
+}
+
+// Editorial copy for public questions. The API enforces maintain/review rules; this panel only mirrors them.
+function editorialPanel(question) {
+  const disclosure = document.createElement('details'); disclosure.className = 'decision-action question-editorial';
+  const panel = safe('section', 'discussion-comments');
+  disclosure.append(safe('summary', '', t('editorial.summary')), panel);
+  disclosure.addEventListener('toggle', () => { if (disclosure.open && !disclosure.dataset.loaded) { disclosure.dataset.loaded = 'true'; loadEditorial(question.id, panel, disclosure); } });
+  return disclosure;
+}
+
+async function loadEditorial(id, panel, disclosure) {
+  const current = generation;
+  panel.setAttribute('aria-busy', 'true');
+  panel.replaceChildren(safe('p', 'field-help', t('editorial.loading')));
+  try {
+    const result = await window.RustKoreUI.request(`/api/architecture/publication-copies/${encodeURIComponent(id)}`, { credentials: 'same-origin' });
+    if (current !== generation) return;
+    const review = result.review;
+    const stateLabel = review ? t(review.approvalState === 'approved' ? 'editorial.approved' : 'editorial.draft') : t('editorial.notReviewed');
+    const meta = [`${t('editorial.sourceRevision')} ${result.source.revision}`, stateLabel];
+    if (review?.stale) meta.push(t('editorial.stale'));
+    const status = safe('p', 'field-help', meta.join(' · '));
+    panel.replaceChildren(status);
+    for (const entry of result.reviewHistory ?? []) {
+      panel.append(safe('p', 'field-help', `${t(`editorial.action.${entry.action}`)} · ${entry.actor} · ${window.RustKoreI18n.dateTime(Number(entry.createdAt))} · ${t('editorial.sourceRevision')} ${entry.sourceRevision}`));
+    }
+    const form = document.createElement('form'); form.className = 'discussion-form';
+    const copy = result.copy ?? { title: '', question: '', discussion: '', conclusion: '', alternatives: [] };
+    const inputs = {};
+    for (const [key, label, max] of [['title', 'editorial.titleField', 200], ['question', 'editorial.questionField', 2000], ['discussion', 'editorial.discussionField', 2000], ['conclusion', 'editorial.conclusionField', 2000]]) {
+      const wrap = safe('label', 'field'), control = key === 'title' ? document.createElement('input') : document.createElement('textarea');
+      control.maxLength = max; control.value = copy[key] ?? ''; inputs[key] = control;
+      wrap.append(safe('span', '', t(label)), control); form.append(wrap);
+    }
+    const alternatives = result.source.alternatives.map((option) => {
+      const wrap = safe('label', 'field'), control = document.createElement('input'); control.maxLength = 200;
+      control.value = copy.alternatives?.find((entry) => entry.id === option.id)?.title ?? '';
+      wrap.append(safe('span', '', `${t('editorial.alternativeField')} · ${option.title}`), control); form.append(wrap);
+      return { id: option.id, control };
+    });
+    const formStatus = safe('p', 'field-help'), buttons = safe('div', 'button-row');
+    const save = safe('button', 'button button-small', t('editorial.save')); save.type = 'submit';
+    const approve = safe('button', 'button button-small button-quiet', t('editorial.approve')); approve.type = 'button';
+    save.disabled = !canMaintain; approve.disabled = !canReviewCopy;
+    buttons.append(save, approve); form.append(formStatus, buttons); panel.append(form);
+    const submit = async (action) => {
+      save.disabled = approve.disabled = true;
+      try {
+        const session = await window.RustKoreUI.getSession({ refresh: true });
+        const body = { action, sourceRevision: result.source.revision, copy: { title: inputs.title.value, question: inputs.question.value, discussion: inputs.discussion.value, conclusion: inputs.conclusion.value, alternatives: alternatives.map((entry) => ({ id: entry.id, title: entry.control.value })) } };
+        const saved = await window.RustKoreUI.request(`/api/architecture/publication-copies/${encodeURIComponent(id)}`, { method: 'PUT', credentials: 'same-origin', body: JSON.stringify(body) }, { csrfToken: session?.csrfToken ?? '', csrfHeader: 'x-csrf-token' });
+        formStatus.textContent = action === 'approve' ? t('editorial.approvedDone', { count: saved.resumedEvents ?? 0 }) : t('editorial.draftSaved');
+        disclosure.dataset.loaded = ''; loadEditorial(id, panel, disclosure);
+      } catch (error) { formStatus.textContent = error.message; }
+      finally { save.disabled = !canMaintain; approve.disabled = !canReviewCopy; }
+    };
+    form.addEventListener('submit', (event) => { event.preventDefault(); void submit('save'); });
+    approve.addEventListener('click', () => void submit('approve'));
+  } catch (error) {
+    if (current !== generation) return;
+    disclosure.dataset.loaded = '';
+    panel.replaceChildren(safe('p', 'field-help', error.message));
+  } finally {
+    panel.setAttribute('aria-busy', 'false');
+  }
 }
 
 function render() { renderList(); renderDetail(); }
@@ -288,4 +371,4 @@ window.addEventListener('hashchange', onHashChange);
 window.addEventListener('rustkore:accountcontextchange', (event) => { load({ session: event.detail?.session ? { authenticated: true } : null }); });
 window.addEventListener('rustkore:languagechange', render);
 window.matchMedia('(max-width: 760px)').addEventListener('change', render);
-window.RustKoreUI?.getSessionContext().then(load).catch(hideSection);
+window.RustKoreUI?.getSessionContext().then(load).catch(() => load({ session: null }));

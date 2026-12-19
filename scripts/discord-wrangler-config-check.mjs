@@ -29,6 +29,7 @@ test("Discord delivery, AI, Gateway and M4 remain disabled pending deliberate ac
 	assert.equal(configuredString("DISCORD_APPLICATION_ID"), "1578814293993066649");
 	assert.equal(configuredString("DISCORD_TASKS_FORUM_CHANNEL_ID"), "1578604882296840242");
 	assert.equal(configuredString("DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID"), "1578604747609481287");
+	assert.equal(configuredString("DISCORD_DECISIONS_FORUM_CHANNEL_ID"), "1578604680479641600");
 	assert.equal(configuredString("DISCORD_ISSUES_FORUM_CHANNEL_ID"), "1578605271092170822");
 	assert.equal(configuredString("DISCORD_PULL_REQUESTS_FORUM_CHANNEL_ID"), "1583275018392043650");
 	assert.equal(configuredString("DISCORD_RELEASES_CHANNEL_ID"), "1578604606991372357");
