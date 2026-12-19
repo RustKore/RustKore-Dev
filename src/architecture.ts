@@ -1,5 +1,6 @@
 import { taskDashboardStateSql } from "./task-state.js";
 import channelConfig from "../integrations/discord/channels.json";
+import { sha256Json } from "../integrations/discord/architecture-publication-approval.js";
 
 type ArchitectureSession = { collaboratorId: string; githubLogin: string; sessionHash: string };
 type ArchitectureHooks = {
@@ -147,7 +148,7 @@ function planChangeSet(patch: unknown, elementRows: any[], relationshipRows: any
 	return { elementOps, relationshipOps, elements, relationships };
 }
 
-/** Question index remains session-gated; reviewers may also inspect private editorial records. */
+/** Public questions are readable without an account; reviewer visibility is added only for authorized users. */
 export async function readPublicArchitectureQuestions(db: D1Database, canReview = false, limit?: number) {
 	const limitSql = limit === undefined ? "" : " LIMIT ?";
 	const relatedLimitSql = limit === undefined ? "" : " LIMIT 10";
@@ -191,7 +192,7 @@ export async function readPublicArchitectureModel(db: D1Database, identityId = "
 	};
 }
 
-export async function architectureApi(request: Request, env: { rustkore_db: D1Database; DISCORD_EVENT_DELIVERY_ENABLED?: string; ARCHITECTURE_DELIBERATION_ENABLED?: string; M4_COMMENT_SYNC_ENABLED?: string; DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID?: string }, hooks: ArchitectureHooks) {
+export async function architectureApi(request: Request, env: { rustkore_db: D1Database; DISCORD_EVENT_DELIVERY_ENABLED?: string; ARCHITECTURE_DELIBERATION_ENABLED?: string; M4_COMMENT_SYNC_ENABLED?: string; DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID?: string; DISCORD_DECISIONS_FORUM_CHANNEL_ID?: string }, hooks: ArchitectureHooks) {
 	const db = env.rustkore_db, url = new URL(request.url), path = url.pathname;
 	const discordDeliveryEnabled = env.DISCORD_EVENT_DELIVERY_ENABLED === "true";
 	const commentSyncEnabled = env.M4_COMMENT_SYNC_ENABLED === "true";
@@ -221,17 +222,88 @@ export async function architectureApi(request: Request, env: { rustkore_db: D1Da
 		CASE WHEN h.operation IN ('approved','rejected','superseded','applied_decision') THEN 1 ELSE 0 END,0,
 		CASE WHEN h.operation IN ('approved','rejected','superseded','applied_decision') THEN 0 ELSE 1 END,'pending',unixepoch(),unixepoch(),unixepoch()
 		FROM architecture_history h JOIN architecture_decisions d ON d.id=? WHERE h.id=? AND h.visibility='public' AND d.visibility='public' AND d.status<>'draft'
-		AND ?=1 AND ((h.entity_type='decision' AND h.entity_id=d.id AND h.operation IN ('proposed','published','edited','alternative_added','approved','rejected','deferred','superseded')) OR (h.entity_type='model' AND h.operation='applied_decision' AND json_extract(h.snapshot_json,'$.decisionId')=d.id))
+		AND (?=1 OR h.operation IN ('question_recorded','question_updated')) AND ((h.entity_type='decision' AND h.entity_id=d.id AND h.operation IN ('proposed','published','edited','alternative_added','approved','rejected','deferred','superseded')) OR (h.entity_type='model' AND h.operation='applied_decision' AND json_extract(h.snapshot_json,'$.decisionId')=d.id) OR (h.entity_type='decision' AND h.entity_id=d.id AND h.operation IN ('question_recorded','question_updated') AND d.question_state IS NOT NULL))
 		ON CONFLICT(source_history_id) DO NOTHING`).bind(decisionId,historyId,deliberationEnabled ? 1 : 0);
 	const modelRevisionAfterHistory = (historyId: string) => db.prepare(`UPDATE architecture_sequences SET next_value=next_value+1 WHERE name='model_revision' AND EXISTS(SELECT 1 FROM architecture_history WHERE id=?)`).bind(historyId);
+
+	const publicationCopyMatch = path.match(/^\/api\/architecture\/publication-copies\/([^/]+)$/);
+	if (publicationCopyMatch) {
+		const decisionId = decodeURIComponent(publicationCopyMatch[1]);
+		if (!identity) return response({ error: "Forbidden" }, 403);
+		const canMaintainCopy = await hooks.authorize(identity, "maintain").then(() => true, () => false);
+		const canApproveCopy = await hooks.authorize(identity, "review").then(() => true, () => false);
+		const loadSource = async () => {
+			const [decision, alternatives] = await Promise.all([
+				db.prepare("SELECT id,title,problem,decision_class AS decisionClass,conclusion,revision FROM architecture_decisions WHERE id=? AND visibility='public'").bind(decisionId).first<any>(),
+				db.prepare("SELECT id,title FROM architecture_alternatives WHERE decision_id=? ORDER BY position,id").bind(decisionId).all<any>(),
+			]);
+			if (!decision) return null;
+			const source = { id: decision.id, revision: Number(decision.revision), title: decision.title, problem: decision.problem, decisionClass: decision.decisionClass, conclusion: decision.conclusion ?? null, alternatives: alternatives.results };
+			return { decision, alternatives: alternatives.results, source, sourceSha256: await sha256Json(source) };
+		};
+		if (request.method === "GET") {
+			if (!canMaintainCopy && !canApproveCopy) return response({ error: "Forbidden" }, 403);
+			const current = await loadSource(); if (!current) return response({ error: "Decision not found" }, 404);
+			const [saved, audit] = await Promise.all([
+				db.prepare("SELECT source_revision AS sourceRevision,source_sha256 AS sourceSha256,content_json AS contentJson,content_sha256 AS contentSha256,approval_state AS approvalState,updated_by AS updatedBy,reviewed_by AS reviewedBy,reviewed_at AS reviewedAt FROM discord_architecture_publication_copies WHERE decision_id=?").bind(decisionId).first<any>(),
+					db.prepare("SELECT h.action,h.source_revision AS sourceRevision,h.source_sha256 AS sourceSha256,h.content_sha256 AS contentSha256,h.created_at AS createdAt,COALESCE(c.github_login,c.name,'Collaborator') AS actor FROM discord_architecture_publication_review_history h JOIN collaborators c ON c.id=h.actor_id WHERE h.decision_id=? ORDER BY h.rowid LIMIT 100").bind(decisionId).all<any>(),
+			]);
+			let copy: unknown = null; try { copy = saved ? JSON.parse(saved.contentJson) : null; } catch { /* invalid content is never exposed as approved */ }
+			return response({ source: current.source, sourceSha256: current.sourceSha256, copy, review: saved ? { sourceRevision: saved.sourceRevision, sourceSha256: saved.sourceSha256, contentSha256: saved.contentSha256, approvalState: saved.approvalState, updatedBy: saved.updatedBy, reviewedBy: saved.reviewedBy, reviewedAt: saved.reviewedAt, stale: Number(saved.sourceRevision) !== current.source.revision || saved.sourceSha256 !== current.sourceSha256 } : null, reviewHistory: audit.results });
+		}
+		if (request.method !== "PUT") return response({ error: "Method not allowed" }, 405);
+		let body: any; try { body = await request.json(); } catch { return response({ error: "Invalid JSON" }, 400); }
+		const action = body?.action;
+		if (action !== "save" && action !== "approve") return response({ error: "action must be save or approve" }, 400);
+		if (action === "save" ? !canMaintainCopy : !canApproveCopy) return response({ error: "Forbidden" }, 403);
+		try {
+			await hooks.requireWrite(request, identity);
+			const current = await loadSource(); if (!current) return response({ error: "Decision not found" }, 404);
+			const priorApproval = await db.prepare("SELECT source_revision AS sourceRevision,source_sha256 AS sourceSha256,content_sha256 AS contentSha256 FROM discord_architecture_publication_review_history WHERE decision_id=? AND action='approved' ORDER BY rowid DESC LIMIT 1").bind(decisionId).first<any>();
+			if (Number(body.sourceRevision) !== current.source.revision) return response({ error: "Official record changed; reload before saving or approving" }, 409);
+			const input = body.copy;
+			if (!isRecord(input)) return response({ error: "copy must be an object" }, 400);
+			const title = validText(input.title, "title", 200), question = validText(input.question, "question", 2000), discussion = validText(input.discussion, "discussion", 2000), conclusion = validText(input.conclusion ?? "", "conclusion", 2000, true);
+			if (!Array.isArray(input.alternatives) || input.alternatives.length !== current.alternatives.length || input.alternatives.length > 20) return response({ error: "Translate every official alternative exactly once" }, 400);
+			const official = new Set(current.alternatives.map((item: any) => item.id)), seen = new Set<string>();
+			const alternatives = input.alternatives.map((item: any) => {
+				if (!isRecord(item) || typeof item.id !== "string" || !official.has(item.id) || seen.has(item.id)) throw new Error("Each English alternative must map to one official alternative");
+				seen.add(item.id); return { id: item.id, title: validText(item.title, "alternative title", 200) };
+			});
+			const copy = { title, question, discussion, conclusion, alternatives }, contentSha256 = await sha256Json(copy), approved = action === "approve", eventId = randomId(), ts = epoch();
+			const refreshPublishedSnapshot = approved && (!priorApproval || Number(priorApproval.sourceRevision) !== current.source.revision || priorApproval.sourceSha256 !== current.sourceSha256 || priorApproval.contentSha256 !== contentSha256);
+			const result = await db.batch([
+				db.prepare(`INSERT INTO discord_architecture_publication_copies(decision_id,source_revision,source_sha256,content_json,content_sha256,approval_state,updated_by,reviewed_by,reviewed_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)
+					ON CONFLICT(decision_id) DO UPDATE SET source_revision=excluded.source_revision,source_sha256=excluded.source_sha256,content_json=excluded.content_json,content_sha256=excluded.content_sha256,approval_state=excluded.approval_state,updated_by=excluded.updated_by,reviewed_by=excluded.reviewed_by,reviewed_at=excluded.reviewed_at,updated_at=excluded.updated_at`)
+					.bind(decisionId, current.source.revision, current.sourceSha256, JSON.stringify(copy), contentSha256, approved ? "approved" : "draft", identity.collaboratorId, approved ? identity.collaboratorId : null, approved ? ts : null, ts, ts),
+				db.prepare("INSERT INTO discord_architecture_publication_review_history(id,decision_id,action,source_revision,source_sha256,content_sha256,content_json,actor_id,created_at) VALUES(?,?,?,?,?,?,?,?,?)").bind(eventId, decisionId, approved ? "approved" : "draft_saved", current.source.revision, current.sourceSha256, contentSha256, JSON.stringify(copy), identity.collaboratorId, ts),
+				...(approved ? [db.prepare("UPDATE discord_event_outbox SET status='pending',attempts=0,next_attempt_at=unixepoch(),last_error_code=NULL,publication_block_reason=NULL,updated_at=unixepoch() WHERE entity_type='decision' AND entity_id=? AND destination_key='discussions' AND status='blocked' AND publication_block_reason='architecture_copy_not_reviewed'").bind(decisionId)] : []),
+				...(refreshPublishedSnapshot ? [db.prepare(`UPDATE discord_event_outbox SET aggregate_revision=CASE WHEN status IN ('pending','uncertain') THEN aggregate_revision ELSE (SELECT COALESCE(MAX(revision.aggregate_revision),0)+1 FROM discord_event_outbox revision WHERE revision.entity_type='decision' AND revision.entity_id=? AND revision.destination_key='discussions') END,status='pending',attempts=0,next_attempt_at=unixepoch(),lease_token=NULL,lease_until=NULL,reconcile_required=0,last_error_code=NULL,publication_block_reason=NULL,published_at=NULL,notification_required=CASE WHEN status IN ('pending','uncertain') THEN notification_required ELSE 0 END,snapshot_completed=0,notification_completed=CASE WHEN status IN ('pending','uncertain') THEN notification_completed ELSE 1 END,notification_reconcile_required=CASE WHEN status IN ('pending','uncertain') THEN notification_reconcile_required ELSE 0 END,updated_at=unixepoch()
+					WHERE id=(SELECT refresh.id FROM discord_event_outbox refresh WHERE refresh.entity_type='decision' AND refresh.entity_id=? AND refresh.destination_key='discussions' AND refresh.status IN ('published','pending','uncertain') ORDER BY refresh.aggregate_revision DESC LIMIT 1)
+					AND EXISTS(SELECT 1 FROM discord_entity_links link WHERE link.entity_type='decision' AND link.entity_id=? AND link.destination_key='discussions')`).bind(decisionId, decisionId, decisionId), db.prepare(`INSERT INTO discord_decision_topic_lifecycle(decision_id,publication_refresh_requested,updated_at)
+					SELECT ?,1,unixepoch() WHERE EXISTS(SELECT 1 FROM discord_event_outbox active WHERE active.entity_type='decision' AND active.entity_id=? AND active.destination_key='discussions' AND active.status='processing')
+					AND NOT EXISTS(SELECT 1 FROM discord_event_outbox refresh WHERE refresh.entity_type='decision' AND refresh.entity_id=? AND refresh.destination_key='discussions' AND refresh.status IN ('published','pending','uncertain'))
+					ON CONFLICT(decision_id) DO UPDATE SET publication_refresh_requested=1,updated_at=unixepoch()`).bind(decisionId,decisionId,decisionId)] : []),
+			]);
+			if ((result[0].meta.changes ?? 0) !== 1) return response({ error: "Copy could not be saved" }, 409);
+			const resumedEvents = approved ? (result[2]?.meta.changes ?? 0) + (result[3]?.meta.changes ?? 0) + (result[4]?.meta.changes ?? 0) : 0;
+			return response({ saved: true, approved, contentSha256, resumedEvents });
+		} catch (error) { if (/Forbidden|session|authoriz/i.test(error instanceof Error ? error.message : "")) return response({ error: "Forbidden" }, 403); return response({ error: error instanceof Error ? error.message : "Copy could not be saved" }, 400); }
+	}
 
 	// Formal proposals remain stored for history, but their write API is deliberately dormant.
 	// The separate question index below is a small manual record, not a proposal workflow.
 	if (!deliberationEnabled && (path === "/api/architecture/decisions" || path.startsWith("/api/architecture/decisions/") || path.includes("/comments"))) return response({ error: "Architectural deliberation is disabled" }, 410);
 	if (path === "/api/architecture/questions" && request.method === "GET") {
-		if (!identity) return response({ error: "Authentication required" }, 401);
-		const canReview = await hooks.authorize(identity, "review").then(() => true, () => false);
-		return response({ questions: await readPublicArchitectureQuestions(db, canReview), permissions: { maintain: await hooks.authorize(identity, "maintain").then(() => true, () => false) } });
+		const canReview = identity ? await hooks.authorize(identity, "review").then(() => true, () => false) : false;
+		return response({ questions: await readPublicArchitectureQuestions(db, canReview), permissions: { maintain: identity ? await hooks.authorize(identity, "maintain").then(() => true, () => false) : false, review: canReview } });
+	}
+	const publicQuestionMatch = path.match(/^\/api\/architecture\/questions\/([^/]+)$/);
+	if (publicQuestionMatch && request.method === "GET") {
+		const id = decodeURIComponent(publicQuestionMatch[1]);
+		const canReview = identity ? await hooks.authorize(identity, "review").then(() => true, () => false) : false;
+		const question = (await readPublicArchitectureQuestions(db, canReview)).find((item) => item.id === id);
+		return question ? response({ question }) : response({ error: "Question not found" }, 404);
 	}
 	if (path === "/api/architecture/questions" && request.method === "POST") {
 		let actor: ArchitectureSession; try { actor = await guard("maintain"); } catch { return response({ error: "Forbidden" }, 403); }
@@ -256,6 +328,7 @@ export async function architectureApi(request: Request, env: { rustkore_db: D1Da
 			statements.push(db.prepare(`UPDATE architecture_sequences SET next_value=next_value+1 WHERE name='model_revision' AND EXISTS(SELECT 1 FROM architecture_history WHERE id=?) AND EXISTS(SELECT 1 FROM architecture_apply_assertions WHERE decision_id=?) AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL)`).bind(historyId,id,actor.sessionHash,actor.collaboratorId));
 			statements.push(db.prepare(`UPDATE architecture_apply_assertions SET assertion_ok=CASE WHEN changes()=1 AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL) AND (SELECT COUNT(*) FROM architecture_decision_elements WHERE decision_id=?)=? AND (SELECT COUNT(*) FROM architecture_work_links WHERE decision_id=? AND link_kind='tracks')=? THEN 1 ELSE 0 END WHERE decision_id=?`).bind(actor.sessionHash,actor.collaboratorId,id,components.length,id,tasks.length,id));
 			statements.push(db.prepare(`DELETE FROM architecture_apply_assertions WHERE decision_id=?`).bind(id));
+			if (discordDeliveryEnabled) statements.push(architectureEventOutbox(historyId,id));
 			try {
 				const result = await db.batch(statements);
 				if (result[0].meta.changes !== 1) return response({ error: "Write authorization expired" }, 403);
@@ -294,6 +367,7 @@ export async function architectureApi(request: Request, env: { rustkore_db: D1Da
 			statements.push(db.prepare(`UPDATE architecture_sequences SET next_value=next_value+1 WHERE name='model_revision' AND EXISTS(SELECT 1 FROM architecture_history WHERE id=?) AND EXISTS(SELECT 1 FROM architecture_apply_assertions WHERE decision_id=?) AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL)`).bind(historyId,id,actor.sessionHash,actor.collaboratorId));
 			statements.push(db.prepare(`UPDATE architecture_apply_assertions SET assertion_ok=CASE WHEN changes()=1 AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL) AND (SELECT COUNT(*) FROM architecture_decision_elements WHERE decision_id=?)=? AND (SELECT COUNT(*) FROM architecture_work_links WHERE decision_id=? AND link_kind='tracks')=? THEN 1 ELSE 0 END WHERE decision_id=?`).bind(actor.sessionHash,actor.collaboratorId,id,components.length,id,tasks.length,id));
 			statements.push(db.prepare(`DELETE FROM architecture_apply_assertions WHERE decision_id=?`).bind(id));
+			if (discordDeliveryEnabled) statements.push(architectureEventOutbox(historyId,id));
 			try {
 				const result = await db.batch(statements);
 				if (result[1].meta.changes !== 1) return response({ error: "Question changed or write authorization expired" }, 409);
@@ -424,7 +498,7 @@ const decisionMatch = path.match(/^\/api\/architecture\/decisions\/([^/]+)(?:\/(
 			const actor = await guard("collaborate"), d = await visibleDecision(decisionId); if (!d || !["discussion", "draft"].includes(d.status)) return response({ error: "Decision is not open for discussion" }, 409);
 			if (d.visibility === "private" && d.author_id !== actor.collaboratorId && !canReview) return response({ error: "Decision not found" }, 404);
 			const body = await request.json<any>(), commentId = randomId(), content = validText(body.body, "body", 4000), kind = ["note", "question", "objection", "suggestion"].includes(body.kind) ? body.kind : "note";
-			const forumId = env.DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID ?? "";
+			const forumId = env.DISCORD_DECISIONS_FORUM_CHANNEL_ID ?? env.DISCORD_DISCUSSIONS_FORUM_CHANNEL_ID ?? "";
 			const statements = [db.prepare(`INSERT INTO architecture_comments(id,decision_id,author_id,body,visibility,kind) SELECT ?,?,?,?,d.visibility,? FROM architecture_decisions d WHERE d.id=? AND d.status IN ('draft','discussion') AND d.revision=?
 				AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL)`)
 				.bind(commentId, decisionId, actor.collaboratorId, content, kind, decisionId, d.revision, actor.sessionHash, actor.collaboratorId)];

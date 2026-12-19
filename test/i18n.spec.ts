@@ -149,6 +149,26 @@ describe("interface translations", () => {
     expect(translatePublicContent("alternative", "D14-A1", "tradeoffs", ["A different, newer trade-off."], "pt-BR")).toEqual(["A different, newer trade-off."]);
   });
 
+  it("renders canonical English architecture copy independently of the selected interface locale", () => {
+    expect(translatePublicContent("decision", "D04", "title", "Quando a IA deve ser avaliada?", "en")).toBe("When should the AI be evaluated?");
+    expect(translatePublicContent("decision", "D14", "question", "Qual formato textual atende melhor à direção modular de configuração já acordada?", "en")).toBe("Which textual format best serves the agreed modular configuration direction?");
+    expect(translatePublicContent("decision", "D49", "title", "Quais arquivos canônicos e responsabilidades devem ser apresentados aos usuários?", "en")).toBe("What canonical files and responsibilities should users see?");
+    expect(translatePublicContent("alternative", "D49-A1", "name", "Um arquivo por função", "en")).toBe("File per function");
+    expect(translatePublicContent("decision", "D56", "question", "A revised question not in the translation catalog.", "en")).toBe("A revised question not in the translation catalog.");
+    expect(translatePublicContent("decision", "D04", "title", "Quando a IA deve ser avaliada?", "pt-BR")).toBe("Quando a IA deve ser avaliada?");
+  });
+
+  it("resolves English from the reviewed catalog for catalog, elements, alternatives, relationships, and historical entries", () => {
+    expect(translatePublicContent("decision", "D49", "title", "Quais arquivos canônicos e responsabilidades devem ser apresentados aos usuários?", "en")).toBe("What canonical files and responsibilities should users see?");
+    expect(translatePublicContent("element", "protocol", "description", "Enquadra e decodifica tráfego específico do perfil em eventos semânticos tipados.", "en")).toBe("Frames and decodes profile-specific traffic into typed semantic events.");
+    expect(translatePublicContent("alternative", "D49-A1", "name", "Um arquivo por função", "en")).toBe("File per function");
+    const relation = "Transport → Protocol. Blocos de bytes entram no limite Sans-I/O de framing e codecs; Transport não interpreta a semântica dos pacotes.";
+    expect(translatePublicContent("relationship", "transport-protocol-inbound", "meaning", relation, "en")).toBe("Transport → Protocol. Byte chunks enter the Sans-I/O framing and codec boundary; Transport does not interpret packet semantics.");
+    const historicalPortuguese = "Autenticação";
+    expect(translatePublicContent("feature", "networking.authentication", "title", historicalPortuguese, "en")).toBe("Authentication");
+    expect(translatePublicContent("element", "missing-record", "name", "Conteúdo português sem revisão", "en")).toBe("Conteúdo português sem revisão");
+  });
+
   it("translates curated public Roadmap content and release criteria with source-matched fallback", () => {
     const criterion = "Connect to a server.";
     expect(translatePublicContent("releaseAcceptance", "prototype.acceptance.001", "description", criterion, "pt-BR")).toBe("Conecte-se a um servidor.");
