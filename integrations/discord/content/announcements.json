@@ -2,6 +2,6 @@
   "key": "announcements",
   "channel": "announcements",
   "title": "📣 RustKore announcements",
-  "description": "Important project announcements, official releases, and service changes belong here. Day-to-day progress is maintained on RustKore-DEV; technical discussion belongs in the relevant Discord forum. See #project-status for authoritative project links.\\n\\nAnnouncements will stay concise and link to the relevant record.",
+  "description": "Important project announcements, official releases, and service changes belong here. Day-to-day progress is maintained on RustKore-DEV; technical discussion belongs in the relevant Discord forum. See #project-status for authoritative project links.\n\nAnnouncements will stay concise and link to the relevant record.",
   "pin": false
 }
