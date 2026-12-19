@@ -71,9 +71,10 @@ function eventSubtext(label:string) { return `-# ${label}`; }
 const TASK_SNAPSHOT_LABEL = eventSubtext("🧩 New task");
 const TASK_UPDATED_LABEL = eventSubtext("🧩 Development task");
 const ISSUE_SNAPSHOT_LABEL = eventSubtext("🐛 GitHub issue");
-const permissions = { VIEW_CHANNEL: 1n << 10n, SEND_MESSAGES: 1n << 11n, EMBED_LINKS: 1n << 14n, READ_MESSAGE_HISTORY: 1n << 16n, SEND_MESSAGES_IN_THREADS: 1n << 38n };
+const permissions = { VIEW_CHANNEL: 1n << 10n, SEND_MESSAGES: 1n << 11n, EMBED_LINKS: 1n << 14n, READ_MESSAGE_HISTORY: 1n << 16n, MANAGE_THREADS: 1n << 34n, SEND_MESSAGES_IN_THREADS: 1n << 38n };
 const requiredPermissions = Object.values(permissions).reduce((all, permission) => all | permission, 0n);
 const ADMINISTRATOR = 1n << 3n;
+const FORBIDDEN_BOT_PERMISSIONS = ADMINISTRATOR | (1n << 4n) | (1n << 28n); // Manage Channels and Manage Roles.
 const REQUIRE_TAG_FLAG = 1 << 4;
 const safeCodes = new Set(["configuration", "identity_mismatch", "destination_mismatch", "permissions", "rate_limited", "upstream_rejected", "upstream_uncertain", "invalid_response", "link_too_long", "storage"]);
 const EVENT_COLORS = { brand: 0xc67446, info: 0x4f8bd6, success: 0x3d9b72, rejection: 0xc94b4b, discussion: 0x8a63c7, neutral: 0x747f8d } as const;
@@ -407,7 +408,9 @@ async function preflight(client: DiscordClient, env: EventEnv, forumId: string, 
 		}
 		if ((forum.flags! & REQUIRE_TAG_FLAG) !== 0 && !Object.keys(statusTags).length) throw new Error("configuration");
 		const access = await client.get<{ permissions?: string }>(`/channels/${forumId}/permissions/member/${bot.id}`);
-		if (typeof access.permissions !== "string" || !/^\d+$/.test(access.permissions) || (BigInt(access.permissions) & requiredPermissions) !== requiredPermissions) throw new Error("permissions");
+		if (typeof access.permissions !== "string" || !/^\d+$/.test(access.permissions)) throw new Error("permissions");
+		const effectivePermissions = BigInt(access.permissions);
+		if ((effectivePermissions & requiredPermissions) !== requiredPermissions || (effectivePermissions & FORBIDDEN_BOT_PERMISSIONS) !== 0n) throw new Error("permissions");
 		if (verifyCommunityAcl) {
 			let guildRoles: Array<{id?:string;permissions?:string;managed?:boolean}> | null = null;
 			for (const overwrite of forum.permission_overwrites) {
