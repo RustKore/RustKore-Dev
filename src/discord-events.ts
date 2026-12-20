@@ -204,6 +204,7 @@ function hasEntityCorrelation(message:ForumMessage,row:Pick<ClaimedEvent,"entity
 	return urls.length===1&&urls.some((raw)=>{try{const url=new URL(raw),p=url.searchParams;if(url.protocol!=="https:"||url.username||url.password||!isAllowedEntityUrl(url,row))return false;if(p.size===1&&p.getAll("rk").length===1){const[version,ref,type,rawEntity,revision,rawSource,actionCode,...extra]=p.get("rk")!.split(".");const types:Record<string,string>={t:"task",d:"decision",i:"issue",r:"release"};return extra.length===0&&!actionCode&&version==="1"&&ref==="s"&&types[type]===row.entityType&&decodeURIComponent(rawEntity??"")===row.entityId&&/^\d+$/.test(revision??"")&&Boolean(decodeURIComponent(rawSource??""));}return p.size===5&&["rk_ref","rk_type","rk_entity","rk_revision","rk_source"].every((key)=>p.getAll(key).length===1)&&[...p.keys()].every((key)=>["rk_ref","rk_type","rk_entity","rk_revision","rk_source"].includes(key))&&p.get("rk_ref")==="snapshot"&&p.get("rk_type")==row.entityType&&p.get("rk_entity")==row.entityId&&/^\d+$/.test(p.get("rk_revision")??"")&&Boolean(p.get("rk_source"));}catch{return false;}});
 }
 function legacyFooterHasEntityMarker(footer:string|undefined,row:Pick<ClaimedEvent,"entityId"|"entityType">) { const marker=markerFor(row);return footer===marker||footer?.startsWith(`${marker} · `)===true; }
+function hasLegacyEntityFooterMarker(message:ForumMessage) { return message.embeds?.some((embed)=>/^(?:rk-(?:decision|task|issue|pull-request|release):[^ ·]+)(?: · |$)/.test(embed.footer?.text??""))===true; }
 function legacyMarkerFor(entityId: string, sourceActivityId: string) { return `rk:t:${entityId}:${sourceActivityId}`; }
 function legacyStarterContent(entityId: string, sourceActivityId: string) {
 	return `A new RustKore task is available to discuss: https://rustkore.dev/#task/${encodeURIComponent(entityId)}\n${legacyMarkerFor(entityId,sourceActivityId)}`;
@@ -500,8 +501,8 @@ async function decisionSnapshot(db: Database, decisionId: string, approvals = pu
 async function adoptOfficialDecisionTopic(db:Database,client:DiscordClient,row:ClaimedEvent,forumId:string,botId:string,snapshot:DecisionSnapshot) {
 	const threadId=discordThreadIdFromOfficialUrl(snapshot.discordTopicUrl);if(!threadId)return null;
 	const thread=await client.get<ForumThread>(`/channels/${threadId}`),message=await client.get<ForumMessage>(`/channels/${threadId}/messages/${threadId}`);
-	const hasVerifiedCorrelation=hasEntityCorrelation(message,row);
-	const hasNoLegacyCorrelation=readEmbedCorrelation(message.embeds).state==="absent"&&messageCorrelationUrls(message).length===0;
+	const hasVerifiedCorrelation=hasEntityCorrelation(message,row)||message.embeds?.some((embed)=>legacyFooterHasEntityMarker(embed.footer?.text,row))===true;
+	const hasNoLegacyCorrelation=readEmbedCorrelation(message.embeds).state==="absent"&&messageCorrelationUrls(message).length===0&&!hasLegacyEntityFooterMarker(message);
 	if(thread.id!==threadId||thread.parent_id!==forumId||thread.guild_id!==GUILD_ID||thread.type!==11||thread.owner_id!==botId||thread.thread_metadata?.locked||message.id!==threadId||message.channel_id!==threadId||message.author?.id!==botId||(!hasVerifiedCorrelation&&!hasNoLegacyCorrelation))return null;
 	await publishLink(db,row,thread,message,forumId,botId,false,!hasVerifiedCorrelation&&hasNoLegacyCorrelation);
 	return {thread,message};
@@ -958,7 +959,7 @@ async function processDecisionEvent(db: Database, env: EventEnv, row: ClaimedEve
 		let thread=linkedTopic?.thread??await client.get<ForumThread>(`/channels/${link.threadId}`);
 		if(thread.id!==link.threadId||thread.parent_id!==forumId||thread.guild_id!==GUILD_ID||thread.type!==11||thread.owner_id!==botId||thread.thread_metadata?.locked){await finishFailure(db,row,"blocked","destination_mismatch");return {processed:true,reason:"topic_unavailable_or_moderated"};}
 		let starter=linkedTopic?.message??await client.get<ForumMessage>(`/channels/${link.threadId}/messages/${link.starterMessageId}`);
-		adoptedLegacyTopic ||= row.entityType==="decision"&&officialThreadId===link.threadId&&readEmbedCorrelation(starter.embeds).state==="absent"&&messageCorrelationUrls(starter).length===0;
+		adoptedLegacyTopic ||= row.entityType==="decision"&&officialThreadId===link.threadId&&readEmbedCorrelation(starter.embeds).state==="absent"&&messageCorrelationUrls(starter).length===0&&!hasLegacyEntityFooterMarker(starter);
 		if(starter.id!==link.starterMessageId||starter.channel_id!==link.threadId||starter.author?.id!==botId||(!adoptedLegacyTopic&&!starterHasTaskMarker(starter,row,link.sourceActivityId))){await finishFailure(db,row,"blocked","destination_mismatch");return {processed:true,reason:"topic_correlation_invalid"};}
 		if(row.entityType==="decision"&&!snapshot.discordTopicUrl){
 			const stored=await db.prepare(`UPDATE architecture_decisions SET discord_topic_url='https://discord.com/channels/'||?||'/'||?,updated_at=unixepoch() WHERE id=? AND visibility='public' AND (discord_topic_url IS NULL OR discord_topic_url='https://discord.com/channels/'||?||'/'||?) AND EXISTS(SELECT 1 FROM discord_entity_links l WHERE l.entity_type='decision' AND l.entity_id=? AND l.destination_key='discussions' AND l.guild_id=? AND l.channel_id=? AND l.thread_id=? AND l.starter_message_id=?)`).bind(GUILD_ID,link.threadId,row.entityId,GUILD_ID,link.threadId,row.entityId,GUILD_ID,forumId,link.threadId,link.starterMessageId).run();
