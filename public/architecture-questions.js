@@ -34,7 +34,7 @@ function questionIdFromHash(hash = location.hash) {
   try { return decodeURIComponent(fragment.slice(legacyPrefix.length)); } catch { return ''; }
 }
 const showNotice = (message) => { if (!notice) return; notice.textContent = message; notice.hidden = false; };
-const queryText = (question) => [question.id, question.title, question.description, question.conclusion,
+const queryText = (question) => [question.canonicalId, question.id, question.title, question.description, question.conclusion,
   ...(question.components ?? []).flatMap((item) => [item.id, item.name]),
   ...(question.tasks ?? []).flatMap((item) => [item.id, item.title]),
   ...(question.contracts ?? []).flatMap((item) => [item.key, item.version]),
@@ -149,7 +149,7 @@ function renderList() {
     button.setAttribute('aria-current', String(question.id === selectedId));
     button.setAttribute('aria-controls', 'question-detail');
     const top = safe('span', 'question-row-top');
-    top.append(safe('strong', 'question-id mono', question.id), safe('span', `question-state question-state-${question.state}`, t(question.state === 'open' ? 'questions.open' : 'questions.closed')));
+    top.append(safe('strong', 'question-id mono', question.canonicalId ?? question.id), safe('span', `question-state question-state-${question.state}`, t(question.state === 'open' ? 'questions.open' : 'questions.closed')));
     const title = safe('span', 'question-row-title', question.title);
     const metadata = safe('span', 'question-row-meta');
     const componentNames = (question.components ?? []).map((item) => item.name).filter(Boolean);
@@ -185,7 +185,7 @@ function renderDetail() {
   const article = document.createElement('div');
   const header = safe('header', 'question-detail-header');
   const identity = safe('div', 'question-detail-identity');
-  identity.append(safe('span', 'question-id mono', question.id), safe('span', `question-state question-state-${question.state}`, t(question.state === 'open' ? 'questions.open' : 'questions.closed')));
+  identity.append(safe('span', 'question-id mono', question.canonicalId ?? question.id), safe('span', `question-state question-state-${question.state}`, t(question.state === 'open' ? 'questions.open' : 'questions.closed')));
   if (question.blockingTasks?.length) identity.append(safe('span', 'question-blocking-label', t('questions.blocksCount', { count: window.RustKoreI18n.number(question.blockingTasks.length) })));
   identity.append(safe('span', 'topic-state', t(validTopic(question) ? 'questions.topicAvailable' : 'questions.topicMissing')));
   header.append(identity, safe('h2', '', question.title));

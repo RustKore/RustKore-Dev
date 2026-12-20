@@ -1098,7 +1098,7 @@ describe("persistent architecture workspace", () => {
   });
 	it("keeps formal deliberation dormant and serves an admin-maintained public question index", async () => {
 		const staleQuestions = await db.prepare("SELECT id FROM architecture_decisions WHERE title='Question index test'").all<any>();
-		for (const row of staleQuestions.results) await db.batch([db.prepare("DELETE FROM architecture_history WHERE entity_id=?").bind(row.id),db.prepare("DELETE FROM architecture_work_links WHERE decision_id=?").bind(row.id),db.prepare("DELETE FROM architecture_decision_elements WHERE decision_id=?").bind(row.id),db.prepare("DELETE FROM architecture_decisions WHERE id=?").bind(row.id)]);
+		for (const row of staleQuestions.results) await db.batch([db.prepare("DELETE FROM architecture_history WHERE entity_id=?").bind(row.id),db.prepare("DELETE FROM architecture_work_links WHERE decision_id=?").bind(row.id),db.prepare("DELETE FROM architecture_decision_elements WHERE decision_id=?").bind(row.id),db.prepare("DELETE FROM decision_identity_associations WHERE decision_id=?").bind(row.id),db.prepare("DELETE FROM architecture_decisions WHERE id=?").bind(row.id)]);
 		const disabled = { ...runtimeEnv, ARCHITECTURE_DELIBERATION_ENABLED: "false" };
 		expect((await worker.fetch(new Request("https://rustkore.test/api/architecture/decisions"), disabled as any)).status).toBe(410);
 		expect((await worker.fetch(new Request("https://rustkore.test/api/architecture/decisions/D04/comments", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ body: "disabled" }) }), disabled as any)).status).toBe(410);
@@ -1110,10 +1110,11 @@ describe("persistent architecture workspace", () => {
 		const created = await webRequest("/api/architecture/questions", "POST", maintainer.session, approvedQuestionPayload({ title: "Question index test", description: "A short public question summary.", discordTopicUrl: "https://discord.com/channels/1578496950393639105/1580297512810717385", componentIds: ["scheduler"], taskIds: [], state: "open" }));
 		expect(created.status).toBe(201);
 		const record = await responseJson<any>(created);
+		await db.prepare("INSERT INTO decision_identity_associations(canonical_id,decision_id,source_digest,created_by) VALUES('D98',?,?,?)").bind(record.id,"x".repeat(64),maintainer.collaboratorId).run();
 		expect(await db.prepare("SELECT approval_state AS state,authorization_reference AS reference FROM discord_architecture_publication_copies c JOIN discord_architecture_publication_review_history h ON h.decision_id=c.decision_id AND h.action='approved' WHERE c.decision_id=?").bind(record.id).first<any>()).toMatchObject({state:"approved",reference:"Approved synthetic test fixture"});
 		// Anonymous readers can reach the official question without seeing private editorial records.
 		const anonymousQuestions = await responseJson<any>(await worker.fetch(new Request("https://rustkore.test/api/architecture/questions"), runtimeEnv as any));
-		expect(anonymousQuestions.questions).toContainEqual(expect.objectContaining({ id: record.id, state: "open" }));
+		expect(anonymousQuestions.questions).toContainEqual(expect.objectContaining({ id: record.id, canonicalId: "D98", state: "open" }));
 		const anonymousModel = await responseJson<any>(await worker.fetch(new Request("https://rustkore.test/api/architecture/model"), runtimeEnv as any));
 		expect(JSON.stringify(anonymousModel)).not.toContain(record.id);
 		const publicList = await responseJson<any>(await webRequest("/api/architecture/questions", "GET", stranger.session));
@@ -1121,16 +1122,19 @@ describe("persistent architecture workspace", () => {
 		expect(JSON.stringify(publicList)).not.toContain("alternatives");
 		const privateId = `private-question-${crypto.randomUUID()}`;
 		await db.prepare("INSERT INTO architecture_decisions(id,title,decision_class,problem,visibility,question_state) VALUES(?,?,'C',?,'private','open')").bind(privateId,"Private editorial review fixture","Review-only context; not published.").run();
+		await db.prepare("INSERT INTO decision_identity_associations(canonical_id,decision_id,source_digest,created_by) VALUES('D99',?,?,?)").bind(privateId,"y".repeat(64),maintainer.collaboratorId).run();
 		expect((await worker.fetch(new Request(`https://rustkore.test/api/architecture/questions/${privateId}`), runtimeEnv as any)).status).toBe(404);
 		expect((await responseJson<any>(await webRequest("/api/architecture/questions", "GET", stranger.session))).questions.some((question: any) => question.id === privateId)).toBe(false);
+		const anonymousAfterPrivateInsert = await responseJson<any>(await worker.fetch(new Request("https://rustkore.test/api/architecture/questions"), runtimeEnv as any));
+		expect(anonymousAfterPrivateInsert.questions.some((question: any) => question.canonicalId === "D99")).toBe(false);
 		const reviewer = await webMember("architecture-question-reviewer", "Maintainers");
-		expect((await responseJson<any>(await webRequest("/api/architecture/questions", "GET", reviewer.session))).questions).toContainEqual(expect.objectContaining({ id: privateId, state: "open" }));
+		expect((await responseJson<any>(await webRequest("/api/architecture/questions", "GET", reviewer.session))).questions).toContainEqual(expect.objectContaining({ id: privateId, canonicalId: "D99", state: "open" }));
 		expect((await webRequest(`/api/architecture/questions/${record.id}`, "PATCH", maintainer.session, { expectedRevision: record.revision, title: "Question index test", description: "A short public question summary.", state: "open", visibility: "private" })).status).toBe(409);
 		expect((await db.prepare("SELECT visibility FROM architecture_decisions WHERE id=?").bind(record.id).first<any>()).visibility).toBe("public");
 		const closed = await webRequest(`/api/architecture/questions/${record.id}`, "PATCH", maintainer.session, { expectedRevision: record.revision, title: "Question index test", description: "A short public question summary.", discordTopicUrl: "https://discord.com/channels/1578496950393639105/1580297512810717385", componentIds: ["scheduler"], taskIds: [], state: "closed", conclusion: "Recorded manually after Discord discussion." });
 		expect(closed.status).toBe(200);
 		expect((await responseJson<any>(await webRequest("/api/architecture/questions", "GET", stranger.session))).questions).toContainEqual(expect.objectContaining({ id: record.id, state: "closed", conclusion: "Recorded manually after Discord discussion." }));
-		await db.batch([db.prepare("DELETE FROM architecture_history WHERE entity_id=?").bind(record.id),db.prepare("DELETE FROM architecture_work_links WHERE decision_id=?").bind(record.id),db.prepare("DELETE FROM architecture_decision_elements WHERE decision_id=?").bind(record.id),db.prepare("DELETE FROM architecture_decisions WHERE id=?").bind(record.id)]);
+		await db.batch([db.prepare("DELETE FROM architecture_history WHERE entity_id=?").bind(record.id),db.prepare("DELETE FROM architecture_work_links WHERE decision_id=?").bind(record.id),db.prepare("DELETE FROM architecture_decision_elements WHERE decision_id=?").bind(record.id),db.prepare("DELETE FROM decision_identity_associations WHERE decision_id IN (?,?)").bind(record.id,privateId),db.prepare("DELETE FROM architecture_decisions WHERE id IN (?,?)").bind(record.id,privateId)]);
 	});
 
 	it("applies question edits and associations atomically across stale revisions and session expiry", async () => {
