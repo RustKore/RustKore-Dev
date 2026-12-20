@@ -1,7 +1,7 @@
 type Database = D1Database;
 type GitHubEventEnv = { GITHUB_API_TOKEN?: string; DISCORD_INITIAL_BACKFILL_ENABLED?: string; github_api?: { fetch(request: Request): Promise<Response> } };
 type Usage = { restCalls: number; d1Queries: number };
-type Repository = { id: string; name: "RustKore/RustKore" | "RustKore/RustKore-Dev" };
+type Repository = { id: string; name: "RustKore/RustKore" };
 type PollSource = {
 	source_key: string; repository_id: string; repository_name: Repository["name"]; entity_type: "issue" | "pull_request" | "release";
 	activated_at: number; watermark: string | null; scan_since: string | null; page: number; initialized: number; next_attempt_at: number;
@@ -12,7 +12,6 @@ type BackfillSource = { source_key: string; repository_id: string; repository_na
 // retained as a second identity check so a transfer, rename, or lookalike repo fails closed.
 export const GITHUB_PUBLIC_REPOSITORIES: readonly Repository[] = [
 	{ id: "1472554035", name: "RustKore/RustKore" },
-	{ id: "1472413946", name: "RustKore/RustKore-Dev" },
 ];
 const API = "https://api.github.com";
 const API_VERSION = "2026-03-10";
@@ -360,9 +359,11 @@ export async function discoverPublicGitHubEvents(db: Database, env: GitHubEventE
 	if (!env.GITHUB_API_TOKEN || usage.restCalls >= options.restCallBudget || usage.d1Queries + 5 > options.d1QueryBudget || performance.now() >= options.wallDeadline) return { processed: false, reason: "budget_or_configuration" };
 	try { await ensureSources(db); usage.d1Queries++; }
 	catch { return { processed: false, reason: "storage" }; }
+	const repositoryIds = GITHUB_PUBLIC_REPOSITORIES.map((repository) => repository.id);
+	const repositoryFilter = repositoryIds.map(() => "?").join(",");
 	if (env.DISCORD_INITIAL_BACKFILL_ENABLED === "true") {
 		try {
-			await db.prepare("INSERT OR IGNORE INTO discord_github_reconciliation_scans(source_key,page,status,updated_at) SELECT source_key,1,'pending',unixepoch() FROM discord_github_poll_sources WHERE initialized=1 AND entity_type IN ('issue','pull_request')").run();
+			await db.prepare(`INSERT OR IGNORE INTO discord_github_reconciliation_scans(source_key,page,status,updated_at) SELECT source_key,1,'pending',unixepoch() FROM discord_github_poll_sources WHERE initialized=1 AND entity_type IN ('issue','pull_request') AND repository_id IN (${repositoryFilter})`).bind(...repositoryIds).run();
 			usage.d1Queries++;
 		} catch { return { processed: false, reason: "storage" }; }
 	}
@@ -370,13 +371,13 @@ export async function discoverPublicGitHubEvents(db: Database, env: GitHubEventE
 	try { await validateRepositories(env, usage, options.restCallBudget); validated = true; }
 	catch (error) {
 		try {
-			const sources = await db.prepare("SELECT * FROM discord_github_poll_sources WHERE next_attempt_at<=unixepoch() ORDER BY CASE entity_type WHEN 'issue' THEN 0 WHEN 'pull_request' THEN 1 WHEN 'release' THEN 2 ELSE 3 END,repository_id LIMIT 5").all<PollSource>(); usage.d1Queries++;
+			const sources = await db.prepare(`SELECT * FROM discord_github_poll_sources WHERE repository_id IN (${repositoryFilter}) AND next_attempt_at<=unixepoch() ORDER BY CASE entity_type WHEN 'issue' THEN 0 WHEN 'pull_request' THEN 1 WHEN 'release' THEN 2 ELSE 3 END,repository_id LIMIT 5`).bind(...repositoryIds).all<PollSource>(); usage.d1Queries++;
 			if(sources.results.length){await db.batch(sources.results.map((source)=>failureStatement(db,source,error)));usage.d1Queries++;}
 		} catch { /* Leave existing checkpoints intact; a later Cron run retries. */ }
 		return { processed: true, reason: validated ? "identity_mismatch" : error instanceof Error ? error.message : "upstream_uncertain" };
 	}
 	let rows: PollSource[];
-	try { rows = (await db.prepare("SELECT * FROM discord_github_poll_sources WHERE next_attempt_at<=unixepoch() ORDER BY CASE entity_type WHEN 'issue' THEN 0 WHEN 'pull_request' THEN 1 WHEN 'release' THEN 2 ELSE 3 END,repository_id LIMIT 5").all<PollSource>()).results; usage.d1Queries++; }
+	try { rows = (await db.prepare(`SELECT * FROM discord_github_poll_sources WHERE repository_id IN (${repositoryFilter}) AND next_attempt_at<=unixepoch() ORDER BY CASE entity_type WHEN 'issue' THEN 0 WHEN 'pull_request' THEN 1 WHEN 'release' THEN 2 ELSE 3 END,repository_id LIMIT 5`).bind(...repositoryIds).all<PollSource>()).results; usage.d1Queries++; }
 	catch { return { processed: false, reason: "storage" }; }
 	const results: Array<{ source: string; fetched: number; complete: boolean; reason?: string }> = [];
 	for (const source of rows) {
@@ -394,7 +395,7 @@ export async function discoverPublicGitHubEvents(db: Database, env: GitHubEventE
 		&& usage.d1Queries + 3 <= options.d1QueryBudget && performance.now() < options.wallDeadline) {
 		let scan: BackfillSource | undefined;
 		try {
-			scan = (await db.prepare("SELECT s.source_key,p.repository_id,p.repository_name,p.entity_type,s.page FROM discord_github_reconciliation_scans s JOIN discord_github_poll_sources p USING(source_key) WHERE s.status='pending' ORDER BY s.updated_at,s.source_key LIMIT 1").all<BackfillSource>()).results[0];
+			scan = (await db.prepare(`SELECT s.source_key,p.repository_id,p.repository_name,p.entity_type,s.page FROM discord_github_reconciliation_scans s JOIN discord_github_poll_sources p USING(source_key) WHERE s.status='pending' AND p.repository_id IN (${repositoryFilter}) ORDER BY s.updated_at,s.source_key LIMIT 1`).bind(...repositoryIds).all<BackfillSource>()).results[0];
 			usage.d1Queries++;
 			if (scan) {
 				const result = await readBackfillPage(db,scan,env,usage,options.restCallBudget);
