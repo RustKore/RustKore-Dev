@@ -1,7 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { inspectSpecDrift, validateManifest } from './architecture-spec-drift.mjs';
 
 const hash = (text) => createHash('sha256').update(text).digest('hex');
@@ -80,4 +83,31 @@ test('the public traceability manifest and review package cover the same 53 publ
 	assert.deepEqual(manifestIds, [...reviewIds].sort());
 	assert.ok(manifestIds.every((id) => manifest.questions[id].sourceReferences.length > 0));
 	assert.ok(!['D25', 'D36', 'D57', 'D59'].some((id) => manifestIds.includes(id)));
+});
+
+test('the CLI entrypoint runs from a checkout path containing spaces', () => {
+	const temporaryRoot = path.join(tmpdir(), `architecture drift ${process.pid}`);
+	const scriptsDirectory = path.join(temporaryRoot, 'checkout with spaces', 'scripts');
+	const manifestDirectory = path.join(temporaryRoot, 'checkout with spaces', 'integrations', 'discord');
+	mkdirSync(scriptsDirectory, { recursive: true });
+	mkdirSync(manifestDirectory, { recursive: true });
+	copyFileSync(new URL('./architecture-spec-drift.mjs', import.meta.url), path.join(scriptsDirectory, 'architecture-spec-drift.mjs'));
+	copyFileSync(
+		new URL('../integrations/discord/architecture-spec-traceability.json', import.meta.url),
+		path.join(manifestDirectory, 'architecture-spec-traceability.json'),
+	);
+	try {
+		const result = spawnSync(
+			process.execPath,
+			[path.join(scriptsDirectory, 'architecture-spec-drift.mjs'), '--client-root', temporaryRoot],
+			{
+				encoding: 'utf8',
+			},
+		);
+		assert.equal(result.status, 2);
+		assert.match(result.stdout, /Baseline: RK-MVP-2026-12-15-r1\.2/);
+		assert.match(result.stdout, /D01: REVIEW REQUIRED/);
+	} finally {
+		rmSync(temporaryRoot, { recursive: true, force: true });
+	}
 });
