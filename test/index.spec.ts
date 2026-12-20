@@ -6989,7 +6989,16 @@ describe("consolidated architecture editorial review", () => {
 			expect(currentQuestion.translations.en.title).toBe(proposal.officialRecord.en.title);
 			expect(await db.prepare("SELECT operation FROM architecture_history WHERE entity_id=? ORDER BY created_at DESC LIMIT 1").bind(decisionId).first<any>()).toEqual({ operation: "publication_copy_approved" });
 			expect(PUBLIC_DECISION_HISTORY_OPERATIONS).toContain("publication_copy_approved");
-			await db.prepare("UPDATE architecture_decisions SET title=?,problem=?,revision=revision+1 WHERE id=?").bind("Edited after editorial approval", "Official wording changed after approval.", decisionId).run();
+			const questionPath = `/api/architecture/questions/${encodeURIComponent(decisionId)}`, questionSession = await createWebSession(reviewer.id);
+			const lifecycleUpdate = await webRequest(questionPath, "PATCH", questionSession, { expectedRevision: 1, title, description: problem, state: "open", discordTopicUrl: "https://discord.com/channels/1578496950393639105/1578604747609481288", conclusion: "", componentIds: [], taskIds: [] });
+			expect(lifecycleUpdate.status).toBe(200);
+			const afterLifecycleUpdateResponse = await webRequest("/api/architecture/questions", "GET", questionSession);
+			const afterLifecycleUpdate = (await afterLifecycleUpdateResponse.json<any>()).questions.find((item: any) => item.id === decisionId);
+			expect(afterLifecycleUpdate.translations.en.title).toBe(proposal.officialRecord.en.title);
+			const revisedQuestion = await db.prepare("SELECT revision,revision AS sourceRevision FROM architecture_decisions d JOIN architecture_decision_translations t ON t.decision_id=d.id WHERE d.id=? AND t.locale='en'").bind(decisionId).first<any>();
+			expect(revisedQuestion.sourceRevision).toBe(revisedQuestion.revision);
+			const wordingUpdate = await webRequest(questionPath, "PATCH", questionSession, { expectedRevision: revisedQuestion.revision, title: "Edited after editorial approval", description: "Official wording changed after approval.", state: "open", discordTopicUrl: "https://discord.com/channels/1578496950393639105/1578604747609481288", conclusion: "", componentIds: [], taskIds: [] });
+			expect(wordingUpdate.status).toBe(200);
 			const afterSourceEditResponse = await webRequest("/api/architecture/questions", "GET", { collaboratorId: reviewer.id, sessionHash: "synthetic-session" });
 			const afterSourceEdit = (await afterSourceEditResponse.json<any>()).questions.find((item: any) => item.id === decisionId);
 			expect(afterSourceEdit.translations).toEqual({});

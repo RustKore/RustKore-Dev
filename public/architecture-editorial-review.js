@@ -838,7 +838,16 @@ async function load() {
 		renderDetail(active);
 	} catch (error) {
 		if (current !== generation) return;
-		if (/403|Forbidden/i.test(error.message)) {
+		if (error?.status === 403) {
+			items = [];
+			selectedIds.clear();
+			selectedKey = '';
+			permissions = { maintain: false, review: false };
+			list.replaceChildren();
+			detail.replaceChildren();
+			renderCounts({});
+			document.getElementById('editorial-review-import').hidden = true;
+			setStatus('', '');
 			panel.hidden = true;
 			launchButton.hidden = true;
 			if (reviewWindow.open) reviewWindow.close();

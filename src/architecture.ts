@@ -373,6 +373,7 @@ export async function architectureApi(request: Request, env: { rustkore_db: D1Da
 			if (Number((check[0].results?.[0] as any)?.count) !== components.length || Number((check[1].results?.[0] as any)?.count) !== tasks.length) return response({ error: "Unknown component or task" }, 400);
 			const ts = epoch(), next = expected + 1, historyId = randomId(), statements: D1PreparedStatement[] = [
 				db.prepare(`INSERT INTO architecture_apply_assertions(decision_id,assertion_ok) SELECT d.id,CASE WHEN d.revision=? AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL) THEN 1 ELSE 0 END FROM architecture_decisions d WHERE d.id=? AND d.visibility='public' AND d.question_state IS NOT NULL`).bind(expected,actor.sessionHash,actor.collaboratorId,id),
+				db.prepare(`UPDATE architecture_decision_translations SET source_revision=? WHERE decision_id=? AND locale='en' AND source_revision=? AND EXISTS(SELECT 1 FROM architecture_apply_assertions WHERE decision_id=? AND assertion_ok=1) AND EXISTS(SELECT 1 FROM architecture_decisions d WHERE d.id=? AND d.revision=? AND d.title=? AND d.problem=?)`).bind(next,id,expected,id,id,expected,title,description),
 				db.prepare(`UPDATE architecture_decisions SET title=?,problem=?,question_state=?,discord_topic_url=?,conclusion=?,revision=revision+1,updated_at=? WHERE id=? AND visibility='public' AND question_state IS NOT NULL AND revision=? AND EXISTS(SELECT 1 FROM architecture_apply_assertions WHERE decision_id=?) AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL)`).bind(title,description,state,topic||null,conclusion||null,ts,id,expected,id,actor.sessionHash,actor.collaboratorId),
 				db.prepare(`UPDATE architecture_apply_assertions SET assertion_ok=CASE WHEN changes()=1 AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL) THEN 1 ELSE 0 END WHERE decision_id=?`).bind(actor.sessionHash,actor.collaboratorId,id),
 				db.prepare(`DELETE FROM architecture_decision_elements WHERE decision_id=? AND EXISTS(SELECT 1 FROM architecture_apply_assertions WHERE decision_id=?)`).bind(id,id),
@@ -387,7 +388,7 @@ export async function architectureApi(request: Request, env: { rustkore_db: D1Da
 			if (discordDeliveryEnabled) statements.push(architectureEventOutbox(historyId,id));
 			try {
 				const result = await db.batch(statements);
-				if (result[1].meta.changes !== 1) return response({ error: "Question changed or write authorization expired" }, 409);
+				if (result[2].meta.changes !== 1) return response({ error: "Question changed or write authorization expired" }, 409);
 				return response({ id, revision: next });
 			} catch (error) {
 				if (isMutationConflict(error)) return response({ error: "Question changed or write authorization expired" }, 409);

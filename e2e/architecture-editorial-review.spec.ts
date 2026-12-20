@@ -169,6 +169,28 @@ test('partial package import remains available so a maintainer can resume missin
 	expect(importRequest).toMatchObject({ packageId: 'architecture-question-semantic-review-2026-12-20' });
 });
 
+test('a 403 clears protected review data and hides the launcher after access expires', async ({ page }) => {
+	let denied = false;
+	const item = proposal('D49', 'Configuration file organization');
+	await page.route('**/api/**', async (route) => {
+		const url = new URL(route.request().url());
+		if (url.pathname === '/api/architecture/editorial-review' && route.request().method() === 'GET') {
+			if (denied) return route.fulfill({ status: 403, json: { error: 'Forbidden' } });
+			return route.fulfill({ json: { permissions: { maintain: true, review: true }, counts: { total: 1 }, items: [item] } });
+		}
+		if (url.pathname === '/api/architecture/questions') return route.fulfill({ json: { questions: [], permissions: {} } });
+		return route.fulfill({ json: {} });
+	});
+
+	await page.goto('/architecture.html?view=decisions');
+	await page.getByRole('button', { name: 'Open editorial review' }).click();
+	await expect(page.getByText('Configuration file organization', { exact: true })).toBeVisible();
+	denied = true;
+	await page.evaluate(() => window.dispatchEvent(new CustomEvent('rustkore:accountcontextchange')));
+	await expect(page.getByRole('button', { name: 'Open editorial review' })).toBeHidden();
+	await expect(page.locator('.editorial-review-row')).toHaveCount(0);
+});
+
 test('editorial review loading and failure keep page layout stable across locales and narrow viewports', async ({ browser }) => {
 	for (const width of [320, 768, 1470]) {
 		for (const locale of ['en', 'pt-BR']) {
