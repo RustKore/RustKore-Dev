@@ -6,6 +6,7 @@ const selectedIds = new Set();
 let items = [];
 let selectedKey = '';
 let permissions = { maintain: false, review: false };
+let queueCounts = {};
 let generation = 0;
 let pendingOperation = null;
 
@@ -827,9 +828,10 @@ async function load() {
 		launchButton.hidden = false;
 		launchButton.textContent = t('openReview');
 		items = data.items ?? [];
+		queueCounts = data.counts ?? {};
 		const importButton = document.getElementById('editorial-review-import');
 		importButton.hidden = !permissions.maintain;
-		renderCounts(data.counts ?? {});
+		renderCounts(queueCounts);
 		updateHorizonFilter();
 		renderList();
 		const active = items.find((item) => keyOf(item) === selectedKey) ?? items[0];
@@ -843,6 +845,7 @@ async function load() {
 			selectedIds.clear();
 			selectedKey = '';
 			permissions = { maintain: false, review: false };
+			queueCounts = {};
 			list.replaceChildren();
 			detail.replaceChildren();
 			renderCounts({});
@@ -950,20 +953,7 @@ document.getElementById('editorial-review-confirm-form')?.addEventListener('subm
 });
 window.addEventListener('rustkore:accountcontextchange', () => load());
 window.addEventListener('rustkore:languagechange', () => {
-	renderCounts({
-		...items.reduce(
-			(acc, item) => {
-				acc.total++;
-				acc[item.reviewState] = (acc[item.reviewState] ?? 0) + 1;
-				if (item.appliedAt) acc.applied++;
-				return acc;
-			},
-			{ total: 0 },
-		),
-		publicationPending: 0,
-		publicationFailed: 0,
-		published: 0,
-	});
+	renderCounts(queueCounts);
 	updateHorizonFilter();
 	renderList();
 	renderDetail(items.find((item) => keyOf(item) === selectedKey));

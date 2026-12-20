@@ -191,6 +191,38 @@ test('a 403 clears protected review data and hides the launcher after access exp
 	await expect(page.locator('.editorial-review-row')).toHaveCount(0);
 });
 
+test('changing language preserves publication outcome counts from the server', async ({ page }) => {
+	const item = proposal('D50', 'Configuration validation');
+	item.reviewState = 'applied';
+	item.latestOutboxState = 'failed';
+	item.appliedAt = 1;
+	await page.route('**/api/**', async (route) => {
+		const url = new URL(route.request().url());
+		if (url.pathname === '/api/architecture/editorial-review') {
+			return route.fulfill({
+				json: {
+					permissions: { maintain: true, review: true },
+					counts: { total: 1, pending: 0, approved: 0, rejected: 0, stale: 0, applied: 1, published: 0, publicationPending: 0, publicationFailed: 1 },
+					items: [item],
+				},
+			});
+		}
+		if (url.pathname === '/api/architecture/questions') return route.fulfill({ json: { questions: [], permissions: {} } });
+		return route.fulfill({ json: {} });
+	});
+
+	await page.goto('/architecture.html?view=decisions');
+	await page.getByRole('button', { name: 'Open editorial review' }).click();
+	const counts = page.locator('#editorial-review-counts');
+	await expect(counts.locator('.editorial-review-count').nth(5)).toHaveText('1Applied');
+	await expect(counts.locator('.editorial-review-count').nth(8)).toHaveText('1Publication failed');
+	const before = await counts.innerText();
+	await page.evaluate(() => window.dispatchEvent(new CustomEvent('rustkore:languagechange')));
+	await expect(counts.locator('.editorial-review-count').nth(5)).toHaveText('1Applied');
+	await expect(counts.locator('.editorial-review-count').nth(8)).toHaveText('1Publication failed');
+	expect(await counts.innerText()).toBe(before);
+});
+
 test('editorial review loading and failure keep page layout stable across locales and narrow viewports', async ({ browser }) => {
 	for (const width of [320, 768, 1470]) {
 		for (const locale of ['en', 'pt-BR']) {
