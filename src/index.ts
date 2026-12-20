@@ -9,7 +9,7 @@ type WebIdentity = { collaboratorId: string; githubUserId: number; githubLogin: 
 import { architectureApi } from "./architecture.js";
 import { buildPrivacyInventory } from "./privacy.js";
 import { applyPrivacyTreatment, buildPrivacyTreatmentPlan, verifyPrivacyTreatment } from "./privacy-treatment.js";
-import { enqueueExpiredTaskEvents, enqueueInitialTaskBackfill, inspectDiscordOutbox, processDiscordEventBatch, taskCreatedOutboxStatement, taskEventByActivityStatement, taskEventFromSubmissionStatement, taskEventOutboxStatement, taskEventsForDependencyIntegrationStatement, taskEventsForReleasedLeaseStatement } from "./discord-events.js";
+import { enqueueExpiredTaskEvents, enqueueInitialTaskBackfill, enqueuePublicArchitectureQuestionEvents, inspectDiscordOutbox, processDiscordEventBatch, taskCreatedOutboxStatement, taskEventByActivityStatement, taskEventFromSubmissionStatement, taskEventOutboxStatement, taskEventsForDependencyIntegrationStatement, taskEventsForReleasedLeaseStatement } from "./discord-events.js";
 import { discoverPublicGitHubEvents } from "./github-events.js";
 import { patchAdminTask, updateAdminContext } from "./admin-mutations.js";
 import { taskClaimEligibleSql, taskDashboardStateSql, taskReleaseRequirementsSatisfiedSql } from "./task-state.js";
@@ -2535,6 +2535,8 @@ export default {
 		const discordEnabled = env.DISCORD_EVENT_DELIVERY_ENABLED === "true";
 		await enqueueExpiredTaskEvents(env.rustkore_db, discordEnabled);
 		if (discordEnabled) {
+			const architectureQuestions = await enqueuePublicArchitectureQuestionEvents(env.rustkore_db, true, 10);
+			usage.d1Queries += architectureQuestions.d1Queries;
 			if (env.DISCORD_INITIAL_BACKFILL_ENABLED === "true") {
 				const taskBackfill = await enqueueInitialTaskBackfill(env.rustkore_db,true);
 				usage.d1Queries += taskBackfill.d1Queries;

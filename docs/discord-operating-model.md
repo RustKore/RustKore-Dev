@@ -18,7 +18,7 @@ Discord OAuth account linking remains an identity feature. It does not grant tec
 | Record | Authoritative source | Discord destination | Update behavior |
 | --- | --- | --- | --- |
 | Tasks and official task states | RustKore-DEV | `#tasks` | One associated post per task; updates reuse it. |
-| Public architecture questions and approved editorial snapshots | RustKore-DEV | `#decisions` | One associated post per question; incomplete or unapproved English content waits for editorial preparation. |
+| Public architecture questions and approved editorial snapshots | RustKore-DEV | `#decisions` | Every public question has one associated post. Editorial review is required before an English snapshot is published; a pending copy is shown as awaiting publication. Closed questions archive the associated post and reopening reuses it. |
 | Human-intervention requests | RustKore-DEV, when represented by an eligible official record | `#decision-requests` | Informational routing only. No independent request entity or publisher exists yet; manual moderator triage is not authoritative. |
 | Issues | GitHub | `#issues` | One associated topic per issue; close archives it and reopening reuses it. |
 | Pull requests | GitHub | `#pull-requests` | One associated topic per PR; draft/review/check state is summarized, close or merge archives it, and reopening reuses it. |
@@ -36,9 +36,9 @@ Discord replies are independent community discussions. No Discord message is imp
 
 The bot's channel-scoped `Manage Posts` permission is limited to `#decisions`, `#tasks`, `#issues`, and `#pull-requests`; it exists only to maintain official associated posts. The preserved private test forum retains its pre-existing test-only overwrite. The bot has no `Administrator`, `Manage Channels`, or `Manage Roles` grant. Community discussion and Maintainer moderation remain governed by Discord channel permissions.
 
-The Worker publisher uses the existing five-minute Cron, outbox, associations and reconciliation. It does not require the Gateway, IA, M4, or formal-deliberation switches. The optional Gateway conversation experiment is separately disabled and read-only; it is not part of publication, request routing, or activation. The signed Worker interaction endpoint is also disabled by default and supports informational queries only. No component accepts Discord commands to run platform or GitHub operations.
+The Worker publisher uses the existing five-minute Cron, outbox, associations and reconciliation. A bounded scan queues public architecture records whose latest public history is missing from the outbox; it does not create a second queue or checkpoint. Editorial approval is tied to source wording and its alternatives, so lifecycle-only changes do not invalidate a valid translation. It does not require the Gateway, IA, M4, or formal-deliberation switches. The optional Gateway conversation experiment is separately disabled and read-only; it is not part of publication, request routing, or activation. The signed Worker interaction endpoint is also disabled by default and supports informational queries only. No component accepts Discord commands to run platform or GitHub operations.
 
-Private records must not be included in public publication. Only approved public source records may be queued, linked, reconciled, or backfilled. Historical schema and records are retained; no destructive migration removes comment-sync tables.
+Private records must not be included in public publication. The queue and publisher both recheck public visibility. The public-question API currently has no public-to-private transition. Discord public forum posts cannot be made private while retaining their community replies; if a future supported workflow permits that transition, it needs an explicit moderator policy for the existing public thread before the source visibility can change. Historical schema and records are retained; no destructive migration removes comment-sync tables.
 
 ## Request routing limitation
 

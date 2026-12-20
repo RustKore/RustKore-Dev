@@ -307,6 +307,29 @@ export async function enqueueInitialTaskBackfill(db: Database, enabled: boolean,
 	return { queued: tasks.results.filter((task) => task.sourceActivityId).length, complete, d1Queries: 4 };
 }
 
+/** Queue public architecture questions whose latest public record has not reached the shared outbox.
+ * The query is bounded and idempotent: the source-history uniqueness constraint makes each cron
+ * pass resume at the next missing record without a second checkpoint or a parallel queue.
+ */
+export async function enqueuePublicArchitectureQuestionEvents(db: Database, enabled: boolean, batchSize = 10) {
+	if (!enabled) return { queued: 0, d1Queries: 0 };
+	const limit = Math.max(1, Math.min(20, Math.floor(batchSize)));
+	const rows = await db.prepare(`SELECT d.id AS decisionId,h.id AS historyId
+		FROM architecture_decisions d JOIN architecture_history h ON h.entity_type='decision' AND h.entity_id=d.id AND h.revision=d.revision
+		WHERE d.visibility='public' AND d.status<>'draft' AND d.question_state IS NOT NULL AND h.visibility='public'
+		AND h.operation IN ('question_recorded','question_updated','identity_imported','seeded')
+		AND NOT EXISTS(SELECT 1 FROM discord_event_outbox q WHERE q.source_history_id=h.id)
+		ORDER BY d.id LIMIT ${limit}`).all<{decisionId:string;historyId:string}>();
+	if (!rows.results.length) return { queued: 0, d1Queries: 1 };
+	const statements = rows.results.map(({decisionId,historyId}) => db.prepare(`INSERT INTO discord_event_outbox(id,source_history_id,entity_type,entity_id,decision_id,destination_key,aggregate_revision,notification_required,snapshot_completed,notification_completed,status,next_attempt_at,created_at,updated_at)
+		SELECT h.id,h.id,'decision',d.id,d.id,'discussions',COALESCE((SELECT MAX(q.aggregate_revision)+1 FROM discord_event_outbox q WHERE q.entity_type='decision' AND q.entity_id=d.id AND q.destination_key='discussions'),1),0,0,1,'pending',unixepoch(),unixepoch(),unixepoch()
+		FROM architecture_history h JOIN architecture_decisions d ON d.id=? WHERE h.id=? AND h.entity_type='decision' AND h.visibility='public' AND h.operation IN ('question_recorded','question_updated','identity_imported','seeded')
+		AND d.visibility='public' AND d.status<>'draft' AND d.question_state IS NOT NULL
+		ON CONFLICT(source_history_id) DO NOTHING`).bind(decisionId,historyId));
+	const result=await db.batch(statements);
+	return { queued: result.reduce((total,item)=>total+(item.meta.changes??0),0), d1Queries: 2 };
+}
+
 // Expired reservations are recorded in the platform history on every run, whether or not Discord
 // delivery is enabled; only the Discord outbox rows are gated on the delivery flag.
 const EXPIRED_RESERVATIONS_PER_RUN = 100;
@@ -456,7 +479,7 @@ async function preflightReleaseChannel(client: DiscordClient, env: EventEnv, cha
 
 async function taskEventIsStillPublic(db: Database, row: ClaimedEvent) {
 	if (row.entityType === "decision") return Boolean(await db.prepare(`SELECT d.id FROM architecture_decisions d JOIN architecture_history h ON (h.entity_type='decision' AND h.entity_id=d.id OR h.entity_type='model' AND json_extract(h.snapshot_json,'$.decisionId')=d.id)
-		WHERE d.id=? AND d.visibility='public' AND d.status<>'draft' AND h.id=? AND h.visibility='public' AND h.operation IN ('proposed','published','edited','alternative_added','approved','rejected','deferred','superseded','applied_decision','question_recorded','question_updated') LIMIT 1`).bind(row.entityId,row.sourceActivityId).first<{id:string}>());
+		WHERE d.id=? AND d.visibility='public' AND d.status<>'draft' AND h.id=? AND h.visibility='public' AND h.operation IN ('proposed','published','edited','alternative_added','approved','rejected','deferred','superseded','applied_decision','question_recorded','question_updated','identity_imported','seeded') LIMIT 1`).bind(row.entityId,row.sourceActivityId).first<{id:string}>());
 	// Tasks have no visibility column: the public task list and detail endpoints expose every task.
 	return Boolean(await db.prepare(`SELECT t.id FROM tasks t JOIN activity a ON a.task_id=t.id
 		WHERE t.id=? AND a.id=? AND a.action IN ('task.created','task.updated','task.dependency_available','task.claimed','task.released','reservation.released','reservation.admin_released','reservation.expired','task.submitted','submission.accepted','submission.rejected','task.integrated') LIMIT 1`).bind(row.entityId, row.sourceActivityId).first<{ id: string }>());
@@ -480,11 +503,14 @@ async function decisionSnapshot(db: Database, decisionId: string, approvals = pu
 		FROM architecture_decisions d WHERE d.id=? AND d.visibility='public' AND d.status<>'draft'`).bind(decisionId).first<any>();
 	if (!d) return null;
 	const alternatives = await db.prepare("SELECT id,title,advantages_json,disadvantages_json,tradeoffs_json FROM architecture_alternatives WHERE decision_id=? ORDER BY position,id LIMIT 20").bind(decisionId).all<any>();
-	const source = { id: d.id, revision: Number(d.revision), title: d.title, problem: d.problem, decisionClass: d.decisionClass, conclusion: d.conclusion ?? null, alternatives: alternatives.results.map((a:any)=>({id:a.id,title:a.title})) };
+	// Editorial approval follows the source wording and alternatives, not lifecycle-only revision
+	// changes such as closing or reopening the question. Those changes still publish via the outbox.
+	const source = { id: d.id, title: d.title, problem: d.problem, decisionClass: d.decisionClass, conclusion: d.conclusion ?? null, alternatives: alternatives.results.map((a:any)=>({id:a.id,title:a.title})) };
 	const sourceSha256=await sha256Json(source);
 	const reviewed=await db.prepare("SELECT source_revision AS sourceRevision,source_sha256 AS sourceSha256,content_json AS contentJson,content_sha256 AS contentSha256,approval_state AS approvalState FROM discord_architecture_publication_copies WHERE decision_id=?").bind(decisionId).first<any>();
 	let canonical:any=null;
-	if(reviewed?.approvalState==="approved"&&Number(reviewed.sourceRevision)===Number(d.revision)&&reviewed.sourceSha256===sourceSha256){
+	const legacySourceStillMatches=reviewed?await sha256Json({...source,revision:Number(reviewed.sourceRevision)})===reviewed.sourceSha256:false;
+	if(reviewed?.approvalState==="approved"&&(reviewed.sourceSha256===sourceSha256||legacySourceStillMatches)){
 		try{const parsed=JSON.parse(reviewed.contentJson);if(await sha256Json(parsed)===reviewed.contentSha256&&typeof parsed.title==="string"&&typeof parsed.question==="string"&&typeof parsed.discussion==="string"&&Array.isArray(parsed.alternatives)&&parsed.alternatives.length===alternatives.results.length&&parsed.alternatives.every((item:any)=>typeof item.id==="string"&&typeof item.title==="string"))canonical=parsed;}catch{/* invalid or stale canonical copy is not publishable */}
 	}
 	const alternativesEnglish=canonical?canonical.alternatives:alternatives.results.map((a:any)=>({id:a.id,title:translatePublicContent("alternative",a.id,"name",a.title,"en")}));
