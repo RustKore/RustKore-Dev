@@ -61,6 +61,7 @@ test('architecture editorial queue filters and reviews a selected batch without 
 	await page.setViewportSize({ width: 1280, height: 900 });
 	await page.goto('/architecture.html?view=decisions');
 	const panel = page.locator('#editorial-review-panel');
+	await page.getByRole('button', { name: 'Open editorial review' }).click();
 	await expect(panel).toBeVisible();
 	await expect(page.locator('.editorial-review-count')).toHaveCount(9);
 	await expect(page.getByText('Prepared as: Codex (automated editorial preparation; human review pending)')).toBeVisible();
@@ -87,4 +88,98 @@ test('architecture editorial queue filters and reviews a selected batch without 
 	await page.setViewportSize({ width: 390, height: 844 });
 	const geometry = await page.evaluate(() => ({ width: document.documentElement.clientWidth, scrollWidth: document.documentElement.scrollWidth }));
 	expect(geometry.scrollWidth).toBeLessThanOrEqual(geometry.width);
+});
+
+test('proposal with no source alternatives can be saved without manufacturing an empty alternative', async ({ page }) => {
+	const item = proposal('D14', 'Configuration format');
+	item.discordCopyCurrent = { title: 'Configuration format', question: 'Which format?', discussion: '', conclusion: '', alternatives: [] };
+	item.discordCopyProposed = { title: 'D14 · Configuration format', question: 'YAML is the approved native format.', discussion: 'Other configuration details remain open.', conclusion: '', alternatives: [] };
+	item.alternativeLabels = [];
+	let saved: Record<string, unknown> | null = null;
+	await page.route('**/api/**', async (route) => {
+		const url = new URL(route.request().url());
+		if (url.pathname === '/api/architecture/editorial-review' && route.request().method() === 'GET') {
+			return route.fulfill({ json: { permissions: { review: true, maintain: true }, counts: { total: 1, pending: 1 }, items: [item] } });
+		}
+		if (url.pathname.endsWith('/synthetic-d14') && route.request().method() === 'PUT') {
+			saved = route.request().postDataJSON() as Record<string, unknown>;
+			return route.fulfill({ json: { saved: true } });
+		}
+		if (url.pathname === '/api/architecture/questions') return route.fulfill({ json: { questions: [], permissions: {} } });
+		return route.fulfill({ json: {} });
+	});
+	await page.goto('/architecture.html?view=decisions');
+	await page.getByRole('button', { name: 'Open editorial review' }).click();
+	await page.locator('.editorial-review-row-content').click();
+	await page.getByRole('button', { name: 'Save proposal' }).click();
+	await expect(page.locator('#editorial-review-status')).toContainText('Proposal saved');
+	expect(saved).not.toBeNull();
+	expect((saved?.proposal as any).discordCopy.alternatives).toEqual([]);
+});
+
+test('empty editorial queue can import the prepared package without proposal-selection checkboxes', async ({ page }) => {
+	let importRequest: Record<string, unknown> | null = null;
+	await page.route('**/api/**', async (route) => {
+		const url = new URL(route.request().url());
+		if (url.pathname === '/api/architecture/editorial-review' && route.request().method() === 'GET') {
+			return route.fulfill({ json: { permissions: { maintain: true, review: true }, counts: { total: 0 }, items: [] } });
+		}
+		if (url.pathname === '/api/architecture/editorial-review/import' && route.request().method() === 'POST') {
+			importRequest = route.request().postDataJSON() as Record<string, unknown>;
+			return route.fulfill({ json: { importedCount: 53 } });
+		}
+		if (url.pathname === '/api/architecture/questions') return route.fulfill({ json: { questions: [], permissions: {} } });
+		return route.fulfill({ json: {} });
+	});
+
+	await page.goto('/architecture.html?view=decisions');
+	await page.getByRole('button', { name: 'Open editorial review' }).click();
+	await page.getByRole('button', { name: 'Import prepared public package' }).click();
+	const dialog = page.locator('#editorial-review-dialog');
+	await expect(dialog.locator('#editorial-review-confirm-content input')).toHaveCount(0);
+	await dialog.locator('#editorial-review-confirm-auth').fill('authorized package import fixture');
+	await dialog.getByRole('button', { name: 'Confirm' }).click();
+	await expect(page.locator('#editorial-review-status')).toContainText('Public proposal package imported');
+	expect(importRequest).toMatchObject({ packageId: 'architecture-question-semantic-review-2026-12-20' });
+});
+
+test('editorial review loading and failure keep page layout stable across locales and narrow viewports', async ({ browser }) => {
+	for (const width of [320, 768, 1470]) {
+		for (const locale of ['en', 'pt-BR']) {
+			for (const mode of ['delayed', 'failed']) {
+				const context = await browser.newContext({ viewport: { width, height: 900 } });
+				await context.addInitScript((localeValue) => {
+					localStorage.setItem('rustkore.locale', localeValue);
+					window.__editorialShifts = [];
+					new PerformanceObserver((list) => {
+						for (const entry of list.getEntries()) if (entry.entryType === 'layout-shift' && !entry.hadRecentInput) window.__editorialShifts.push(entry.value);
+					}).observe({ type: 'layout-shift', buffered: true });
+				}, locale);
+				await context.route('**/api/**', async (route) => {
+					const url = new URL(route.request().url());
+					if (url.pathname === '/api/architecture/editorial-review') {
+						if (mode === 'failed') return route.fulfill({ status: 503, json: { error: 'fixture failure' } });
+						await new Promise((resolve) => setTimeout(resolve, 180));
+						return route.fulfill({ json: { permissions: { review: true, maintain: true }, counts: { total: 0 }, items: [] } });
+					}
+					if (url.pathname === '/api/architecture/questions') return route.fulfill({ json: { questions: [], permissions: {} } });
+					return route.fulfill({ json: {} });
+				});
+				const page = await context.newPage();
+				await page.goto('/architecture.html?view=decisions', { waitUntil: 'domcontentloaded' });
+				await page.waitForTimeout(450);
+				await expect(page.locator('#editorial-review-open')).toBeVisible();
+				const layout = await page.evaluate(() => ({
+					width: document.documentElement.clientWidth,
+					scrollWidth: document.documentElement.scrollWidth,
+					cls: (window.__editorialShifts as number[]).reduce((sum, value) => sum + value, 0),
+				}));
+				expect(layout.scrollWidth, `${mode}, ${locale}, ${width}px overflow`).toBeLessThanOrEqual(layout.width);
+				expect(layout.cls, `${mode}, ${locale}, ${width}px CLS`).toBeLessThanOrEqual(0.02);
+				await page.locator('#editorial-review-open').click();
+				await expect(page.locator('#editorial-review-window')).toBeVisible();
+				await context.close();
+			}
+		}
+	}
 });

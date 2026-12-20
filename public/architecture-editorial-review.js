@@ -97,6 +97,8 @@ const copy = {
 		remove: 'Remove',
 		include: 'Include',
 		pendingImport: 'No imported package. Import the reviewed public package to start.',
+		openReview: 'Open editorial review',
+		closeReview: 'Close editorial review',
 		history: 'Review history',
 		noHistory: 'No review actions recorded.',
 		importSummary:
@@ -190,6 +192,8 @@ const copy = {
 		remove: 'Remover',
 		include: 'Incluir',
 		pendingImport: 'Ainda não há pacote importado. Importe o pacote público revisado para começar.',
+		openReview: 'Abrir revisão editorial',
+		closeReview: 'Fechar revisão editorial',
 		history: 'Histórico de revisão',
 		noHistory: 'Nenhuma ação de revisão registrada.',
 		importSummary:
@@ -646,7 +650,7 @@ function renderDetail(item) {
 			const fields = Object.fromEntries(
 				[...form.querySelectorAll('[data-field]')].map((control) => [control.dataset.field, control.value]),
 			);
-			const altLines = fields.alternatives.split(/\r?\n/);
+			const altLines = item.alternativeLabels.length ? fields.alternatives.split(/\r?\n/) : [];
 			if (altLines.length !== item.alternativeLabels.length) {
 				setStatus(
 					locale() === 'pt-BR'
@@ -802,6 +806,9 @@ async function runOperation(action, selection, authorizationReference, rationale
 	await load();
 }
 
+const reviewWindow = document.getElementById('editorial-review-window');
+const launchButton = document.getElementById('editorial-review-open');
+
 async function load() {
 	const current = ++generation;
 	if (!panel) return;
@@ -812,9 +819,13 @@ async function load() {
 		permissions = data.permissions ?? { maintain: false, review: false };
 		if (!permissions.maintain && !permissions.review) {
 			panel.hidden = true;
+			launchButton.hidden = true;
+			if (reviewWindow.open) reviewWindow.close();
 			return;
 		}
 		panel.hidden = false;
+		launchButton.hidden = false;
+		launchButton.textContent = t('openReview');
 		items = data.items ?? [];
 		const importButton = document.getElementById('editorial-review-import');
 		importButton.hidden = !permissions.maintain || items.length > 0;
@@ -829,9 +840,13 @@ async function load() {
 		if (current !== generation) return;
 		if (/403|Forbidden/i.test(error.message)) {
 			panel.hidden = true;
+			launchButton.hidden = true;
+			if (reviewWindow.open) reviewWindow.close();
 			return;
 		}
 		panel.hidden = false;
+		launchButton.hidden = false;
+		launchButton.textContent = t('openReview');
 		setStatus(error.message || t('loadError'), 'error');
 		const retry = el('button', 'button button-small button-quiet', t('retry'));
 		retry.type = 'button';
@@ -864,6 +879,8 @@ document.getElementById('editorial-review-clear')?.addEventListener('click', () 
 	selectedIds.clear();
 	renderList();
 });
+launchButton?.addEventListener('click', () => reviewWindow.showModal());
+document.getElementById('editorial-review-close')?.addEventListener('click', () => reviewWindow.close());
 document.getElementById('editorial-review-approve')?.addEventListener('click', () => {
 	const selected = selectedFor('approve');
 	if (selected.length) showConfirmation('approve', selected);
@@ -889,7 +906,7 @@ document.getElementById('editorial-review-confirm-form')?.addEventListener('subm
 		action = dialog.dataset.action;
 	const chosenKeys = [...dialog.querySelectorAll('#editorial-review-confirm-content input:checked')].map((input) => input.dataset.key);
 	const chosen = items.filter((item) => chosenKeys.includes(keyOf(item)));
-	if (!chosen.length) {
+	if (action !== 'import' && !chosen.length) {
 		dialog.close();
 		setStatus(t('noOperation'));
 		return;

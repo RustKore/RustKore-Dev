@@ -91,8 +91,30 @@
   </div>
   <section class="architecture-questions" aria-labelledby="questions-title" hidden>
     <div class="questions-heading"><div><p class="section-kicker" data-i18n="questions.eyebrow">ARCHITECTURE / QUESTIONS</p><h2 id="questions-title" data-i18n="questions.title">Architecture questions</h2><p data-i18n="questions.intro">The index records context and conclusions. Discussions happen in the linked Discord topic.</p></div><button id="add-question" class="button button-small" type="button" hidden data-i18n="questions.add">Record a question</button></div>
-    <section id="editorial-review-panel" class="editorial-review" hidden aria-labelledby="editorial-review-title" aria-busy="true">
-      <header class="editorial-review-heading"><div><p class="section-kicker">EDITORIAL / REVIEW QUEUE</p><h2 id="editorial-review-title">Consolidated editorial review</h2><p>Review bilingual source text and its English Discord copy. Editorial approval never approves or closes an architectural decision.</p></div><div class="editorial-review-actions"><button id="editorial-review-import" class="button button-small" type="button" hidden>Import prepared public package</button><button id="editorial-review-refresh" class="button button-small button-quiet" type="button">Refresh</button></div></header>
+    <div class="question-summary" aria-label="Authorized question summary" data-i18n-aria-label="questions.summaryLabel">
+      <div><strong id="question-total">—</strong><span data-i18n="questions.total">Questions</span></div>
+      <div><strong id="closure-total">—</strong><span data-i18n="questions.closureUnits">Closure units</span></div>
+      <div><strong id="closure-approved">—</strong><span data-i18n="questions.approvedUnits">Approved</span></div>
+      <div><strong id="closure-pending">—</strong><span data-i18n="questions.pendingUnits">Pending</span></div>
+      <div id="closure-revoked" hidden><strong>—</strong><span data-i18n="questions.revokedUnits">Revoked</span></div>
+    </div>
+    <div class="question-controls">
+      <label class="question-search" for="question-search"><span data-i18n="questions.search">Search questions</span><input id="question-search" type="search" autocomplete="off" data-i18n-placeholder="questions.searchPlaceholder" placeholder="ID, title, component or task"></label>
+      <label class="decision-filter" for="question-state-filter"><span data-i18n="questions.stateFilter">State</span><select id="question-state-filter"><option value="" data-i18n="questions.allStates">All states</option><option value="open" data-i18n="questions.open">Open</option><option value="closed" data-i18n="questions.closed">Closed</option></select></label>
+      <label class="question-check"><input id="question-blocking-filter" type="checkbox"><span data-i18n="questions.blockingFilter">Blocks development</span></label>
+      <label class="decision-filter" for="question-topic-filter"><span data-i18n="questions.topicFilter">Discord discussion</span><select id="question-topic-filter"><option value="" data-i18n="questions.allTopics">All</option><option value="available" data-i18n="questions.topicAvailable">Topic available</option><option value="missing" data-i18n="questions.topicMissing">No topic yet</option></select></label>
+    </div>
+    <p id="question-results-status" class="question-results-status" role="status" aria-live="polite"></p>
+    <div class="question-workspace" id="question-workspace">
+      <nav id="questions-list" class="questions-list" aria-label="Architecture question list" data-i18n-aria-label="questions.listLabel"><p data-i18n="common.loading">Loading…</p></nav>
+      <article id="question-detail" class="question-detail" aria-live="polite" tabindex="-1"><p class="details-placeholder"><strong data-i18n="questions.selectTitle">Select a question</strong><span data-i18n="questions.selectHelp">Its context and related records will appear here.</span></p></article>
+    </div>
+    <button id="questions-back" class="button button-quiet questions-back" type="button" hidden data-i18n="questions.backToList">Back to questions</button>
+  </section>
+  <button id="editorial-review-open" class="editorial-review-open button" type="button" aria-haspopup="dialog" aria-controls="editorial-review-window" hidden></button>
+  <dialog id="editorial-review-window" class="editorial-review-window" aria-labelledby="editorial-review-title">
+    <section id="editorial-review-panel" class="editorial-review" hidden aria-busy="true">
+      <header class="editorial-review-heading"><div><p class="section-kicker">EDITORIAL / REVIEW QUEUE</p><h2 id="editorial-review-title">Consolidated editorial review</h2><p>Review bilingual source text and its English Discord copy. Editorial approval never approves or closes an architectural decision.</p></div><div class="editorial-review-actions"><button id="editorial-review-import" class="button button-small" type="button" hidden>Import prepared public package</button><button id="editorial-review-refresh" class="button button-small button-quiet" type="button">Refresh</button><button id="editorial-review-close" class="button button-small button-quiet" type="button">Close</button></div></header>
       <div id="editorial-review-counts" class="editorial-review-counts" aria-label="Editorial review counts"></div>
       <p id="editorial-review-status" class="editorial-review-status" role="status" aria-live="polite"></p>
       <div class="editorial-review-controls">
@@ -116,26 +138,7 @@
         <article id="editorial-review-detail" class="editorial-review-detail" aria-live="polite"><p class="details-placeholder">Select a proposal to compare its source and publication copy.</p></article>
       </div>
     </section>
-    <div class="question-summary" aria-label="Authorized question summary" data-i18n-aria-label="questions.summaryLabel">
-      <div><strong id="question-total">—</strong><span data-i18n="questions.total">Questions</span></div>
-      <div><strong id="closure-total">—</strong><span data-i18n="questions.closureUnits">Closure units</span></div>
-      <div><strong id="closure-approved">—</strong><span data-i18n="questions.approvedUnits">Approved</span></div>
-      <div><strong id="closure-pending">—</strong><span data-i18n="questions.pendingUnits">Pending</span></div>
-      <div id="closure-revoked" hidden><strong>—</strong><span data-i18n="questions.revokedUnits">Revoked</span></div>
-    </div>
-    <div class="question-controls">
-      <label class="question-search" for="question-search"><span data-i18n="questions.search">Search questions</span><input id="question-search" type="search" autocomplete="off" data-i18n-placeholder="questions.searchPlaceholder" placeholder="ID, title, component or task"></label>
-      <label class="decision-filter" for="question-state-filter"><span data-i18n="questions.stateFilter">State</span><select id="question-state-filter"><option value="" data-i18n="questions.allStates">All states</option><option value="open" data-i18n="questions.open">Open</option><option value="closed" data-i18n="questions.closed">Closed</option></select></label>
-      <label class="question-check"><input id="question-blocking-filter" type="checkbox"><span data-i18n="questions.blockingFilter">Blocks development</span></label>
-      <label class="decision-filter" for="question-topic-filter"><span data-i18n="questions.topicFilter">Discord discussion</span><select id="question-topic-filter"><option value="" data-i18n="questions.allTopics">All</option><option value="available" data-i18n="questions.topicAvailable">Topic available</option><option value="missing" data-i18n="questions.topicMissing">No topic yet</option></select></label>
-    </div>
-    <p id="question-results-status" class="question-results-status" role="status" aria-live="polite"></p>
-    <div class="question-workspace" id="question-workspace">
-      <nav id="questions-list" class="questions-list" aria-label="Architecture question list" data-i18n-aria-label="questions.listLabel"><p data-i18n="common.loading">Loading…</p></nav>
-      <article id="question-detail" class="question-detail" aria-live="polite" tabindex="-1"><p class="details-placeholder"><strong data-i18n="questions.selectTitle">Select a question</strong><span data-i18n="questions.selectHelp">Its context and related records will appear here.</span></p></article>
-    </div>
-    <button id="questions-back" class="button button-quiet questions-back" type="button" hidden data-i18n="questions.backToList">Back to questions</button>
-  </section>
+  </dialog>
   <dialog id="editorial-review-dialog" class="editorial-review-dialog" aria-labelledby="editorial-review-confirm-title">
     <form id="editorial-review-confirm-form">
       <h2 id="editorial-review-confirm-title">Confirm editorial operation</h2>

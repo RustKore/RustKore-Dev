@@ -154,7 +154,7 @@ export async function readPublicArchitectureQuestions(db: D1Database, canReview 
 	const limitSql = limit === undefined ? "" : " LIMIT ?";
 	const relatedLimitSql = limit === undefined ? "" : " LIMIT 10";
 	const statement = db.prepare(`SELECT d.id,identity.canonical_id AS canonicalId,d.title,d.problem AS description,d.question_state AS state,d.discord_topic_url AS discordTopicUrl,d.conclusion,d.revision,d.updated_at AS updatedAt,
-		(SELECT json_object('en',json_object('title',t.title,'description',t.problem,'sourceRevision',t.source_revision)) FROM architecture_decision_translations t WHERE t.decision_id=d.id AND t.locale='en') AS translationsJson,
+		(SELECT json_object('en',json_object('title',t.title,'description',t.problem,'sourceRevision',t.source_revision)) FROM architecture_decision_translations t WHERE t.decision_id=d.id AND t.locale='en' AND t.source_revision=d.revision) AS translationsJson,
 		(SELECT json_group_array(json_object('id',component_id,'name',component_name)) FROM (SELECT e.id AS component_id,e.name AS component_name FROM architecture_decision_elements de JOIN architecture_elements e ON e.id=de.element_id WHERE de.decision_id=d.id AND e.archived_at IS NULL ORDER BY e.name,e.id${relatedLimitSql})) AS componentsJson,
 		(SELECT json_group_array(json_object('key',closure_key,'version',contract_version,'state',state)) FROM decision_contract_revisions WHERE decision_id=d.id) AS contractsJson,
         (SELECT json_group_array(json_object('id',task_id,'title',task_title,'closureKey',closure_key,'version',contract_version)) FROM (

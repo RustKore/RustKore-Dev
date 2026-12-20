@@ -6971,6 +6971,13 @@ describe("consolidated architecture editorial review", () => {
 			expect(applied?.status).toBe(200);
 			expect(await db.prepare("SELECT problem,status,visibility,question_state AS questionState FROM architecture_decisions WHERE id=?").bind(decisionId).first<any>()).toEqual({ problem: "Revised synthetic question.", status: "discussion", visibility: "public", questionState: "open" });
 			expect(await db.prepare("SELECT action,actor_id AS reviewer,authorization_reference AS reference FROM discord_architecture_publication_review_history WHERE decision_id=?").bind(decisionId).first<any>()).toEqual({ action: "approved", reviewer: reviewer.id, reference });
+			const currentQuestionResponse = await webRequest("/api/architecture/questions", "GET", { collaboratorId: reviewer.id, sessionHash: "synthetic-session" });
+			const currentQuestion = (await currentQuestionResponse.json<any>()).questions.find((item: any) => item.id === decisionId);
+			expect(currentQuestion.translations.en.title).toBe(proposal.officialRecord.en.title);
+			await db.prepare("UPDATE architecture_decisions SET title=?,problem=?,revision=revision+1 WHERE id=?").bind("Edited after editorial approval", "Official wording changed after approval.", decisionId).run();
+			const afterSourceEditResponse = await webRequest("/api/architecture/questions", "GET", { collaboratorId: reviewer.id, sessionHash: "synthetic-session" });
+			const afterSourceEdit = (await afterSourceEditResponse.json<any>()).questions.find((item: any) => item.id === decisionId);
+			expect(afterSourceEdit.translations).toEqual({});
 			expect(await db.prepare("SELECT status FROM discord_event_outbox WHERE entity_type='decision' AND entity_id=? AND destination_key='discussions'").bind(decisionId).first<any>()).toEqual({ status: "pending" });
 			const replay = await request("apply",applyOperation);
 			expect((await replay!.json<any>()).idempotent).toBe(true);

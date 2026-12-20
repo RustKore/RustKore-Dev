@@ -497,6 +497,20 @@ async function taskSnapshot(db: Database, taskId: string): Promise<TaskSnapshot 
 
 type DecisionSnapshot = { id:string; publicId:string|null; sourceSha256:string; discordTopicUrl:string|null; title:string; problem:string; discussion?:string; decisionClass:string; state:string; questionState:"open"|"closed"|null; conclusion:string|null; alternatives:Array<{id:string;title:string;advantages:string[];disadvantages:string[];tradeoffs:string[]}> };
 type DecisionSnapshotResult = DecisionSnapshot | { unpublishable:true } | null;
+export function reviewedAlternativeSubsetIsValid(reviewed: unknown, sourceAlternativeIds: readonly string[]): reviewed is Array<{ id: string; title: string }> {
+	if (!Array.isArray(reviewed) || reviewed.length > sourceAlternativeIds.length) return false;
+	const sourceOrder = new Map(sourceAlternativeIds.map((id, index) => [id, index]));
+	const seen = new Set<string>();
+	let lastIndex = -1;
+	return reviewed.every((item: any) => {
+		if (!item || typeof item.id !== "string" || typeof item.title !== "string" || seen.has(item.id)) return false;
+		const index = sourceOrder.get(item.id);
+		if (index === undefined || index <= lastIndex) return false;
+		seen.add(item.id);
+		lastIndex = index;
+		return true;
+	});
+}
 async function decisionSnapshot(db: Database, decisionId: string, approvals = publicationApprovals): Promise<DecisionSnapshotResult> {
 	const d = await db.prepare(`SELECT d.id,d.title,d.problem,d.decision_class AS decisionClass,d.status AS state,d.question_state AS questionState,d.conclusion,d.revision,d.discord_topic_url AS discordTopicUrl,
 		COALESCE((SELECT canonical_id FROM decision_identity_associations a WHERE a.decision_id=d.id LIMIT 1),CASE WHEN d.id GLOB 'D[0-9][0-9]' THEN d.id END) AS publicId
@@ -511,7 +525,7 @@ async function decisionSnapshot(db: Database, decisionId: string, approvals = pu
 	let canonical:any=null;
 	const legacySourceStillMatches=reviewed?await sha256Json({...source,revision:Number(reviewed.sourceRevision)})===reviewed.sourceSha256:false;
 	if(reviewed?.approvalState==="approved"&&(reviewed.sourceSha256===sourceSha256||legacySourceStillMatches)){
-		try{const parsed=JSON.parse(reviewed.contentJson);if(await sha256Json(parsed)===reviewed.contentSha256&&typeof parsed.title==="string"&&typeof parsed.question==="string"&&typeof parsed.discussion==="string"&&Array.isArray(parsed.alternatives)&&parsed.alternatives.length===alternatives.results.length&&parsed.alternatives.every((item:any)=>typeof item.id==="string"&&typeof item.title==="string"))canonical=parsed;}catch{/* invalid or stale canonical copy is not publishable */}
+		try{const parsed=JSON.parse(reviewed.contentJson);if(await sha256Json(parsed)===reviewed.contentSha256&&typeof parsed.title==="string"&&typeof parsed.question==="string"&&typeof parsed.discussion==="string"&&reviewedAlternativeSubsetIsValid(parsed.alternatives,alternatives.results.map((item:any)=>item.id)))canonical=parsed;}catch{/* invalid or stale canonical copy is not publishable */}
 	}
 	const alternativesEnglish=canonical?canonical.alternatives:alternatives.results.map((a:any)=>({id:a.id,title:translatePublicContent("alternative",a.id,"name",a.title,"en")}));
 	const title=canonical?.title??translatePublicContent("decision",decisionId,"title",d.title,"en"),problem=canonical?.question??translatePublicContent("decision",decisionId,"question",d.problem,"en"),conclusion=canonical?.conclusion??(d.conclusion?translatePublicContent("decision",decisionId,"conclusion",d.conclusion,"en"):null);

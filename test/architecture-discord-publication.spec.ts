@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { decisionEmbed, resolveDecisionTopicCorrelation } from "../src/discord-events.js";
+import { decisionEmbed, resolveDecisionTopicCorrelation, reviewedAlternativeSubsetIsValid } from "../src/discord-events.js";
 import { architecturePublicationDigest, architecturePublicationIsApproved } from "../integrations/discord/architecture-publication-approval.js";
 
 const row = { entityType: "decision", entityId: "decision-11111111-1111-4111-8111-111111111111", aggregateRevision: 2, sourceActivityId: "22222222-2222-4222-8222-222222222222" } as any;
@@ -41,5 +41,14 @@ describe("official architecture Discord publication", () => {
 		expect(architecturePublicationIsApproved(snapshot, { version: 1, decisions: {} })).toBe(false);
 		expect(architecturePublicationIsApproved(snapshot, { version: 1, decisions: { "synthetic-1": { source_sha256: "0".repeat(64), reviewed_by: "reviewer", reviewed_at: "2026-12-17" } } })).toBe(false);
 		expect(architecturePublicationIsApproved(snapshot, { version: 1, decisions: { "synthetic-1": { source_sha256: sourceSha256, reviewed_by: "reviewer", reviewed_at: "2026-99-99" } } })).toBe(false);
+	});
+
+	it("publishes an approved subset of source alternatives in source order", () => {
+		const ids = ["yaml", "toml", "json"];
+		expect(reviewedAlternativeSubsetIsValid([{ id: "yaml", title: "YAML" }, { id: "json", title: "JSON" }], ids)).toBe(true);
+		expect(reviewedAlternativeSubsetIsValid([], ids)).toBe(true);
+		expect(reviewedAlternativeSubsetIsValid([{ id: "json", title: "JSON" }, { id: "yaml", title: "YAML" }], ids)).toBe(false);
+		expect(reviewedAlternativeSubsetIsValid([{ id: "yaml", title: "YAML" }, { id: "yaml", title: "Duplicate" }], ids)).toBe(false);
+		expect(reviewedAlternativeSubsetIsValid([{ id: "not-official", title: "Invented" }], ids)).toBe(false);
 	});
 });
