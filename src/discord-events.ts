@@ -477,9 +477,11 @@ async function preflightReleaseChannel(client: DiscordClient, env: EventEnv, cha
 	return { botId: bot.id, channel };
 }
 
+export const PUBLIC_DECISION_HISTORY_OPERATIONS = ['proposed','published','edited','alternative_added','approved','rejected','deferred','superseded','applied_decision','question_recorded','question_updated','identity_imported','seeded','publication_copy_approved'] as const;
+
 async function taskEventIsStillPublic(db: Database, row: ClaimedEvent) {
 	if (row.entityType === "decision") return Boolean(await db.prepare(`SELECT d.id FROM architecture_decisions d JOIN architecture_history h ON (h.entity_type='decision' AND h.entity_id=d.id OR h.entity_type='model' AND json_extract(h.snapshot_json,'$.decisionId')=d.id)
-		WHERE d.id=? AND d.visibility='public' AND d.status<>'draft' AND h.id=? AND h.visibility='public' AND h.operation IN ('proposed','published','edited','alternative_added','approved','rejected','deferred','superseded','applied_decision','question_recorded','question_updated','identity_imported','seeded') LIMIT 1`).bind(row.entityId,row.sourceActivityId).first<{id:string}>());
+		WHERE d.id=? AND d.visibility='public' AND d.status<>'draft' AND h.id=? AND h.visibility='public' AND h.operation IN (${PUBLIC_DECISION_HISTORY_OPERATIONS.map(() => '?').join(',')}) LIMIT 1`).bind(row.entityId,row.sourceActivityId,...PUBLIC_DECISION_HISTORY_OPERATIONS).first<{id:string}>());
 	// Tasks have no visibility column: the public task list and detail endpoints expose every task.
 	return Boolean(await db.prepare(`SELECT t.id FROM tasks t JOIN activity a ON a.task_id=t.id
 		WHERE t.id=? AND a.id=? AND a.action IN ('task.created','task.updated','task.dependency_available','task.claimed','task.released','reservation.released','reservation.admin_released','reservation.expired','task.submitted','submission.accepted','submission.rejected','task.integrated') LIMIT 1`).bind(row.entityId, row.sourceActivityId).first<{ id: string }>());

@@ -2,7 +2,7 @@ import { taskClaimEligibleSql } from "../src/task-state";
 import { applyD1Migrations, env } from "cloudflare:test";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import worker from "../src/index";
-import { buildEntityNavigationUrl, enqueueExpiredTaskEvents, processDiscordEventBatch, processOneDiscordEvent, enqueueInitialTaskBackfill, enqueuePublicArchitectureQuestionEvents, taskEventOutboxStatement, taskEventsForReleasedLeaseStatement } from "../src/discord-events";
+import { buildEntityNavigationUrl, enqueueExpiredTaskEvents, processDiscordEventBatch, processOneDiscordEvent, enqueueInitialTaskBackfill, enqueuePublicArchitectureQuestionEvents, taskEventOutboxStatement, taskEventsForReleasedLeaseStatement, PUBLIC_DECISION_HISTORY_OPERATIONS } from "../src/discord-events";
 import { discoverPublicGitHubEvents } from "../src/github-events";
 import { buildPrivacyInventory, inspectPrivacyQueryPlans, validatePrivacyCoverage } from "../src/privacy";
 import { applyPrivacyTreatment, buildPrivacyTreatmentPlan, validatePrivacyTreatmentCoverage, verifyPrivacyTreatment } from "../src/privacy-treatment";
@@ -6955,9 +6955,10 @@ describe("consolidated architecture editorial review", () => {
 		const reviewer = await db.prepare("SELECT id FROM collaborators WHERE github_user_id=99999").first<any>();
 		const batchId = crypto.randomUUID(), decisionId = `editorial-apply-${crypto.randomUUID()}`, timestamp = Math.floor(Date.now()/1000), reviewOperation = crypto.randomUUID(), applyOperation = crypto.randomUUID();
 		const title = "Synthetic editorial question", problem = "Original synthetic question.", source = { id: decisionId, title, problem, decisionClass: "C", conclusion: null, alternatives: [] };
-		const sourceHash = await sha256Json(source), proposal = { officialRecord: { ptBR: { title, problem: "Revised synthetic question." }, en: { title, problem: "Revised synthetic question." } }, discordCopy: { title, question: "What is the revised editorial question?", discussion: "Editorial only.", conclusion: "", alternatives: [] }, evidence: ["https://github.com/RustKore/RustKore/blob/main/docs/architecture.md"], horizon: "MVP", formalUnits: "None", rationale: "Synthetic regression fixture" };
+		const sourceHash = await sha256Json(source), proposal = { officialRecord: { ptBR: { title, problem }, en: { title, problem: "Revised synthetic question." } }, discordCopy: { title, question: "What is the revised editorial question?", discussion: "Editorial only.", conclusion: "", alternatives: [] }, evidence: ["https://github.com/RustKore/RustKore/blob/main/docs/architecture.md"], horizon: "MVP", formalUnits: "None", rationale: "Synthetic regression fixture" };
 		const proposalHash = await sha256Json(proposal), reference = "Synthetic test authorization";
-		const request = (action: "approve" | "apply", operationId: string) => architectureEditorialReviewApi(new Request(`https://rustkore.dev/api/architecture/editorial-review/${action}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ operationId, authorizationReference: reference, items: [{ batchId, decisionId, proposalSha256: proposalHash }] }) }), db, { collaboratorId: reviewer.id, githubLogin: "synthetic-reviewer", sessionHash: "synthetic-session" }, hooks as any);
+		const rationale = "Long audited reviewer rationale for safe batch test. ".repeat(30).slice(0, 1500);
+		const request = (action: "approve" | "apply", operationId: string) => architectureEditorialReviewApi(new Request(`https://rustkore.dev/api/architecture/editorial-review/${action}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ operationId, authorizationReference: reference, items: [{ batchId, decisionId, proposalSha256: proposalHash, ...(action === "approve" ? { rationale } : {}) }] }) }), db, { collaboratorId: reviewer.id, githubLogin: "synthetic-reviewer", sessionHash: "synthetic-session" }, hooks as any);
 		await db.batch([
 			db.prepare("INSERT INTO architecture_decisions(id,title,problem,status,visibility,created_at,updated_at,question_state,discord_topic_url) VALUES(?,?,?,'discussion','public',?,?,'open',?)").bind(decisionId,title,problem,timestamp,timestamp,"https://discord.com/channels/1578496950393639105/1578604747609481288"),
 			db.prepare("INSERT INTO architecture_editorial_review_batches(id,package_id,package_sha256,prepared_as,imported_by,imported_at,authorization_reference) VALUES(?,?,?,'synthetic preparation',?,?,?)").bind(batchId,`synthetic-${batchId}`,"f".repeat(64),reviewer.id,timestamp,reference),
@@ -6967,13 +6968,17 @@ describe("consolidated architecture editorial review", () => {
 			const approval = await request("approve",reviewOperation);
 			expect(approval?.status).toBe(200);
 			expect(await db.prepare("SELECT review_state AS state,reviewed_by AS reviewer,review_authorization_reference AS reference FROM architecture_editorial_review_proposals WHERE batch_id=? AND decision_id=?").bind(batchId,decisionId).first<any>()).toEqual({ state: "approved", reviewer: reviewer.id, reference });
+			expect(await db.prepare("SELECT length(review_rationale) AS rationaleLength FROM architecture_editorial_review_proposals WHERE batch_id=? AND decision_id=?").bind(batchId,decisionId).first<any>()).toEqual({ rationaleLength: rationale.length });
+			expect(await db.prepare("SELECT length(detail) AS detailLength FROM architecture_editorial_review_operation_items WHERE operation_id=? AND decision_id=?").bind(reviewOperation,decisionId).first<any>()).toEqual({ detailLength: 1000 });
 			const applied = await request("apply",applyOperation);
 			expect(applied?.status).toBe(200);
-			expect(await db.prepare("SELECT problem,status,visibility,question_state AS questionState FROM architecture_decisions WHERE id=?").bind(decisionId).first<any>()).toEqual({ problem: "Revised synthetic question.", status: "discussion", visibility: "public", questionState: "open" });
+			expect(await db.prepare("SELECT problem,status,visibility,question_state AS questionState FROM architecture_decisions WHERE id=?").bind(decisionId).first<any>()).toEqual({ problem, status: "discussion", visibility: "public", questionState: "open" });
 			expect(await db.prepare("SELECT action,actor_id AS reviewer,authorization_reference AS reference FROM discord_architecture_publication_review_history WHERE decision_id=?").bind(decisionId).first<any>()).toEqual({ action: "approved", reviewer: reviewer.id, reference });
 			const currentQuestionResponse = await webRequest("/api/architecture/questions", "GET", { collaboratorId: reviewer.id, sessionHash: "synthetic-session" });
 			const currentQuestion = (await currentQuestionResponse.json<any>()).questions.find((item: any) => item.id === decisionId);
 			expect(currentQuestion.translations.en.title).toBe(proposal.officialRecord.en.title);
+			expect(await db.prepare("SELECT operation FROM architecture_history WHERE entity_id=? ORDER BY created_at DESC LIMIT 1").bind(decisionId).first<any>()).toEqual({ operation: "publication_copy_approved" });
+			expect(PUBLIC_DECISION_HISTORY_OPERATIONS).toContain("publication_copy_approved");
 			await db.prepare("UPDATE architecture_decisions SET title=?,problem=?,revision=revision+1 WHERE id=?").bind("Edited after editorial approval", "Official wording changed after approval.", decisionId).run();
 			const afterSourceEditResponse = await webRequest("/api/architecture/questions", "GET", { collaboratorId: reviewer.id, sessionHash: "synthetic-session" });
 			const afterSourceEdit = (await afterSourceEditResponse.json<any>()).questions.find((item: any) => item.id === decisionId);

@@ -41,6 +41,7 @@ const isRecord = (value: unknown): value is Record<string, any> => !!value && ty
 const publicIdPattern = /^D\d{2}$/;
 const shaPattern = /^[a-f0-9]{64}$/;
 const operationPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const boundedOperationDetail = (value: string) => Array.from(value).slice(0, 1000).join('');
 const pack = reviewPack as any;
 
 function normalizeProposal(value: unknown): EditorialProposal {
@@ -671,7 +672,7 @@ export async function architectureEditorialReviewApi(
 							.prepare(
 								'INSERT INTO architecture_editorial_review_operation_items(operation_id,batch_id,decision_id,proposal_sha256,result,detail,created_at) VALUES(?,?,?,?,?,?,?) ON CONFLICT(operation_id,batch_id,decision_id) DO NOTHING',
 							)
-							.bind(operationId, item.batchId, item.decisionId, item.proposalSha256, 'conflict', detail, timestamp),
+							.bind(operationId, item.batchId, item.decisionId, item.proposalSha256, 'conflict', boundedOperationDetail(detail), timestamp),
 					);
 					const row = proposalByKey.get(`${item.batchId}:${item.decisionId}`);
 					if (row)
@@ -888,7 +889,7 @@ export async function architectureEditorialReviewApi(
 					} else {
 						const reviewResult = action === 'approve' ? 'approved' : action === 'reject' ? 'rejected' : 'changes_requested';
 						const rationale = item.rationale,
-							detail = rationale || 'Editorial copy approved for separate application.';
+							detail = boundedOperationDetail(rationale || 'Editorial copy approved for separate application.');
 						statements.push(
 							db
 								.prepare(
@@ -970,7 +971,7 @@ export async function architectureEditorialReviewApi(
 								.prepare(
 									'INSERT INTO architecture_editorial_review_operation_items(operation_id,batch_id,decision_id,proposal_sha256,result,detail,created_at) VALUES(?,?,?,?,?,?,?) ON CONFLICT(operation_id,batch_id,decision_id) DO NOTHING',
 								)
-								.bind(operationId, item.batchId, item.decisionId, item.proposalSha256, 'conflict', detail.slice(0, 1000), now()),
+								.bind(operationId, item.batchId, item.decisionId, item.proposalSha256, 'conflict', boundedOperationDetail(detail), now()),
 						);
 						results.push({ ...item, result: 'conflict', detail });
 					}
