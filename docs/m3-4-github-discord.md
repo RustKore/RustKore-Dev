@@ -1,6 +1,6 @@
 # GitHub records in Discord
 
-GitHub remains authoritative for issues, pull requests and releases in `RustKore/RustKore`; public issues are also read from `RustKore/RustKore-Dev`. RustKore-DEV remains authoritative for tasks, reservations, progress, roadmap and architecture records. Discord carries a bot-maintained summary and the community discussion. Comments are not synchronized.
+GitHub remains authoritative for issues, pull requests and releases in `RustKore/RustKore`. RustKore-DEV remains authoritative for tasks, reservations, progress, roadmap and architecture records. Discord carries a bot-maintained summary and the community discussion. Comments are not synchronized.
 
 ## Implementation and activation state
 
