@@ -500,8 +500,10 @@ async function decisionSnapshot(db: Database, decisionId: string, approvals = pu
 async function adoptOfficialDecisionTopic(db:Database,client:DiscordClient,row:ClaimedEvent,forumId:string,botId:string,snapshot:DecisionSnapshot) {
 	const threadId=discordThreadIdFromOfficialUrl(snapshot.discordTopicUrl);if(!threadId)return null;
 	const thread=await client.get<ForumThread>(`/channels/${threadId}`),message=await client.get<ForumMessage>(`/channels/${threadId}/messages/${threadId}`);
-	if(thread.id!==threadId||thread.parent_id!==forumId||thread.guild_id!==GUILD_ID||thread.type!==11||thread.owner_id!==botId||thread.thread_metadata?.locked||message.id!==threadId||message.channel_id!==threadId||message.author?.id!==botId||!hasEntityCorrelation(message,row))return null;
-	await publishLink(db,row,thread,message,forumId,botId,false);
+	const hasVerifiedCorrelation=hasEntityCorrelation(message,row);
+	const hasNoLegacyCorrelation=readEmbedCorrelation(message.embeds).state==="absent"&&messageCorrelationUrls(message).length===0;
+	if(thread.id!==threadId||thread.parent_id!==forumId||thread.guild_id!==GUILD_ID||thread.type!==11||thread.owner_id!==botId||thread.thread_metadata?.locked||message.id!==threadId||message.channel_id!==threadId||message.author?.id!==botId||(!hasVerifiedCorrelation&&!hasNoLegacyCorrelation))return null;
+	await publishLink(db,row,thread,message,forumId,botId,false,!hasVerifiedCorrelation&&hasNoLegacyCorrelation);
 	return {thread,message};
 }
 
@@ -688,10 +690,10 @@ async function assertLease(db: Database, row: ClaimedEvent) {
 	if (!lease) throw new Error("lease_lost");
 }
 
-async function publishLink(db: Database, row: ClaimedEvent, thread: ForumThread, message: ForumMessage, forumId: string, botId: string, completeSnapshot = true) {
+async function publishLink(db: Database, row: ClaimedEvent, thread: ForumThread, message: ForumMessage, forumId: string, botId: string, completeSnapshot = true, allowUnmarkedOfficialTopic = false) {
 	if (thread.id !== message.id || !validSnowflake(thread.id) || message.channel_id !== thread.id || message.author?.id !== botId
 		|| thread.guild_id !== GUILD_ID || thread.parent_id !== forumId || thread.type !== 11 || thread.owner_id !== botId
-		|| !starterHasTaskMarker(message,row,row.sourceActivityId)) throw new Error("destination_mismatch");
+		|| (!allowUnmarkedOfficialTopic&&!starterHasTaskMarker(message,row,row.sourceActivityId))) throw new Error("destination_mismatch");
 	const sourceColumn = row.entityType === "task" ? "source_activity_id" : row.entityType === "decision" ? "source_history_id" : "source_github_event_id";
 	const sourceMatch = row.entityType === "issue" ? "1=1" : `l.${sourceColumn}=discord_event_outbox.${sourceColumn}`;
 	const result = await db.batch([
@@ -914,7 +916,7 @@ function countingDatabase(db: Database, usage: DeliveryUsage): Database {
 
 async function processDecisionEvent(db: Database, env: EventEnv, row: ClaimedEvent, forumId: string, usage?: DeliveryUsage) {
 	const deadline=performance.now()+DELIVERY_WALL_BUDGET_MS;
-	let writeMayHaveBeenSent=false,writeStatus=()=>false,creatingTopic=false;
+	let writeMayHaveBeenSent=false,writeStatus=()=>false,creatingTopic=false,adoptedLegacyTopic=false;
 	try {
 		if(!await taskEventIsStillPublic(db,row)){await finishFailure(db,row,"blocked","destination_mismatch");return {processed:true,reason:"decision_not_public"};}
 		const context=clientFor(env,deadline,forumId,()=>taskEventIsStillPublic(db,row),usage?()=>{usage.restCalls++;}:undefined),client=context.client;writeStatus=context.writeMayHaveBeenSent;
@@ -929,7 +931,7 @@ async function processDecisionEvent(db: Database, env: EventEnv, row: ClaimedEve
 		if(!link&&officialThreadId){
 			const adopted=await adoptOfficialDecisionTopic(db,client,row,forumId,botId,snapshot);
 			if(!adopted){await finishFailure(db,row,"blocked","destination_mismatch");return {processed:true,reason:"official_topic_unverified"};}
-			linkedTopic=adopted;row.snapshotCompleted=0;link={guildId:GUILD_ID,channelId:forumId,threadId:adopted.thread.id,starterMessageId:adopted.message.id,sourceActivityId:row.sourceActivityId,archiveState:null};
+			adoptedLegacyTopic=!hasEntityCorrelation(adopted.message,row);linkedTopic=adopted;row.snapshotCompleted=0;link={guildId:GUILD_ID,channelId:forumId,threadId:adopted.thread.id,starterMessageId:adopted.message.id,sourceActivityId:row.sourceActivityId,archiveState:null};
 		}
 		if(row.reconcileRequired&&!linkedTopic){
 			const recovered=await reconcileForumTopic(db,client,row,forumId,botId,decisionTopicTitle(snapshot));
@@ -956,7 +958,7 @@ async function processDecisionEvent(db: Database, env: EventEnv, row: ClaimedEve
 		let thread=linkedTopic?.thread??await client.get<ForumThread>(`/channels/${link.threadId}`);
 		if(thread.id!==link.threadId||thread.parent_id!==forumId||thread.guild_id!==GUILD_ID||thread.type!==11||thread.owner_id!==botId||thread.thread_metadata?.locked){await finishFailure(db,row,"blocked","destination_mismatch");return {processed:true,reason:"topic_unavailable_or_moderated"};}
 		let starter=linkedTopic?.message??await client.get<ForumMessage>(`/channels/${link.threadId}/messages/${link.starterMessageId}`);
-		if(starter.id!==link.starterMessageId||starter.channel_id!==link.threadId||starter.author?.id!==botId||!starterHasTaskMarker(starter,row,link.sourceActivityId)){await finishFailure(db,row,"blocked","destination_mismatch");return {processed:true,reason:"topic_correlation_invalid"};}
+		if(starter.id!==link.starterMessageId||starter.channel_id!==link.threadId||starter.author?.id!==botId||(!adoptedLegacyTopic&&!starterHasTaskMarker(starter,row,link.sourceActivityId))){await finishFailure(db,row,"blocked","destination_mismatch");return {processed:true,reason:"topic_correlation_invalid"};}
 		if(row.entityType==="decision"&&!snapshot.discordTopicUrl){
 			const stored=await db.prepare(`UPDATE architecture_decisions SET discord_topic_url='https://discord.com/channels/'||?||'/'||?,updated_at=unixepoch() WHERE id=? AND visibility='public' AND (discord_topic_url IS NULL OR discord_topic_url='https://discord.com/channels/'||?||'/'||?) AND EXISTS(SELECT 1 FROM discord_entity_links l WHERE l.entity_type='decision' AND l.entity_id=? AND l.destination_key='discussions' AND l.guild_id=? AND l.channel_id=? AND l.thread_id=? AND l.starter_message_id=?)`).bind(GUILD_ID,link.threadId,row.entityId,GUILD_ID,link.threadId,row.entityId,GUILD_ID,forumId,link.threadId,link.starterMessageId).run();
 			if((stored.meta.changes??0)!==1)throw new Error("destination_mismatch");
@@ -982,7 +984,8 @@ async function processDecisionEvent(db: Database, env: EventEnv, row: ClaimedEve
 		const desiredName=decisionTopicTitle(snapshot);if(thread.name!==desiredName){if(!await taskEventIsStillPublic(db,row))throw new Error("destination_mismatch");await assertLease(db,row);thread=await client.patch<ForumThread>(`/channels/${link.threadId}`,{name:desiredName});}
 		if(!row.snapshotCompleted){
 			// The starter is refreshed before the snapshot is marked complete, so a lost update is retried on the same topic.
-		if(!await taskEventIsStillPublic(db,row))throw new Error("destination_mismatch");await assertLease(db,row);const label=decisionSnapshotLabel(snapshot),embed=decisionEmbed(snapshot,row);starter=await client.patch<ForumMessage>(`/channels/${link.threadId}/messages/${link.starterMessageId}`,{content:label,embeds:[embed],components:entityButton(row,decisionPageUrl(row.entityId,snapshot.questionState),"Architecture reference"),allowed_mentions:{parse:[]}});
+			if(!await taskEventIsStillPublic(db,row))throw new Error("destination_mismatch");await assertLease(db,row);const label=decisionSnapshotLabel(snapshot),embed=decisionEmbed(snapshot,row);starter=await client.patch<ForumMessage>(`/channels/${link.threadId}/messages/${link.starterMessageId}`,{content:label,embeds:[embed],components:entityButton(row,decisionPageUrl(row.entityId,snapshot.questionState),"Architecture reference"),allowed_mentions:{parse:[]}});
+			if(starter.id!==link.starterMessageId||starter.channel_id!==link.threadId||starter.author?.id!==botId||!starterHasTaskMarker(starter,row,link.sourceActivityId))throw new Error("invalid_response");
 			await markSnapshotComplete(db,row,forumId,link.threadId,link.starterMessageId);
 		}
 		if(row.notificationRequired&&!row.notificationCompleted){
