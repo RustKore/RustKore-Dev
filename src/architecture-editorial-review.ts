@@ -737,7 +737,7 @@ export async function architectureEditorialReviewApi(
 						statements.push(
 							db
 								.prepare(
-									"INSERT INTO architecture_editorial_review_assertions(operation_id,batch_id,decision_id,assertion_ok) SELECT ?,?,?,CASE WHEN EXISTS(SELECT 1 FROM architecture_editorial_review_proposals p JOIN architecture_decisions d ON d.id=p.decision_id WHERE p.batch_id=? AND p.decision_id=? AND p.proposal_sha256=? AND p.review_state='approved' AND p.reviewed_content_sha256=p.proposal_sha256 AND p.source_revision=d.revision AND p.source_sha256=? AND d.visibility='public' AND d.question_state IS NOT NULL AND d.revision=?) THEN 1 ELSE 0 END",
+									"INSERT INTO architecture_editorial_review_assertions(operation_id,batch_id,decision_id,assertion_ok) SELECT ?,?,?,CASE WHEN EXISTS(SELECT 1 FROM architecture_editorial_review_proposals p JOIN architecture_decisions d ON d.id=p.decision_id WHERE p.batch_id=? AND p.decision_id=? AND p.proposal_sha256=? AND p.review_state='approved' AND p.reviewed_content_sha256=p.proposal_sha256 AND p.source_revision=d.revision AND p.source_sha256=? AND d.visibility='public' AND d.question_state IS NOT NULL AND d.revision=? AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL)) THEN 1 ELSE 0 END",
 								)
 								.bind(
 									operationId,
@@ -748,10 +748,12 @@ export async function architectureEditorialReviewApi(
 									item.proposalSha256,
 									current.sourceSha256,
 									current.decision.revision,
+									identity.sessionHash,
+									identity.collaboratorId,
 								),
 							db
 								.prepare(
-									"UPDATE architecture_decisions SET title=?,problem=?,revision=revision+?,updated_at=? WHERE id=? AND visibility='public' AND question_state IS NOT NULL AND revision=? AND EXISTS(SELECT 1 FROM architecture_editorial_review_assertions WHERE operation_id=? AND batch_id=? AND decision_id=?)",
+									"UPDATE architecture_decisions SET title=?,problem=?,revision=revision+?,updated_at=? WHERE id=? AND visibility='public' AND question_state IS NOT NULL AND revision=? AND EXISTS(SELECT 1 FROM architecture_editorial_review_assertions WHERE operation_id=? AND batch_id=? AND decision_id=? AND assertion_ok=1)",
 								)
 								.bind(
 									proposal.officialRecord.ptBR.title,
@@ -766,7 +768,7 @@ export async function architectureEditorialReviewApi(
 								),
 							db
 								.prepare(
-									"INSERT INTO discord_architecture_publication_review_history(id,decision_id,action,source_revision,source_sha256,content_sha256,content_json,actor_id,created_at,authorization_reference) SELECT ?,?,'approved',?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM architecture_editorial_review_assertions WHERE operation_id=? AND batch_id=? AND decision_id=?)",
+									"INSERT INTO discord_architecture_publication_review_history(id,decision_id,action,source_revision,source_sha256,content_sha256,content_json,actor_id,created_at,authorization_reference) SELECT ?,?,'approved',?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM architecture_editorial_review_assertions WHERE operation_id=? AND batch_id=? AND decision_id=? AND assertion_ok=1)",
 								)
 								.bind(
 									publicationReviewHistoryId,
@@ -784,7 +786,7 @@ export async function architectureEditorialReviewApi(
 								),
 							db
 								.prepare(
-									"INSERT INTO architecture_decision_translations(decision_id,locale,source_revision,title,problem,conclusion,updated_by,updated_at) SELECT ?,'en',?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM architecture_editorial_review_assertions WHERE operation_id=? AND batch_id=? AND decision_id=?) ON CONFLICT(decision_id,locale) DO UPDATE SET source_revision=excluded.source_revision,title=excluded.title,problem=excluded.problem,conclusion=excluded.conclusion,updated_by=excluded.updated_by,updated_at=excluded.updated_at",
+									"INSERT INTO architecture_decision_translations(decision_id,locale,source_revision,title,problem,conclusion,updated_by,updated_at) SELECT ?,'en',?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM architecture_editorial_review_assertions WHERE operation_id=? AND batch_id=? AND decision_id=? AND assertion_ok=1) ON CONFLICT(decision_id,locale) DO UPDATE SET source_revision=excluded.source_revision,title=excluded.title,problem=excluded.problem,conclusion=excluded.conclusion,updated_by=excluded.updated_by,updated_at=excluded.updated_at",
 								)
 								.bind(
 									item.decisionId,
@@ -800,7 +802,7 @@ export async function architectureEditorialReviewApi(
 								),
 							db
 								.prepare(
-									"INSERT INTO discord_architecture_publication_copies(decision_id,source_revision,source_sha256,content_json,content_sha256,approval_state,updated_by,reviewed_by,reviewed_at,created_at,updated_at) SELECT ?,?,?,?,?, 'approved',?,?,?, ?,? WHERE EXISTS(SELECT 1 FROM architecture_editorial_review_assertions WHERE operation_id=? AND batch_id=? AND decision_id=?) ON CONFLICT(decision_id) DO UPDATE SET source_revision=excluded.source_revision,source_sha256=excluded.source_sha256,content_json=excluded.content_json,content_sha256=excluded.content_sha256,approval_state='approved',updated_by=excluded.updated_by,reviewed_by=excluded.reviewed_by,reviewed_at=excluded.reviewed_at,updated_at=excluded.updated_at",
+									"INSERT INTO discord_architecture_publication_copies(decision_id,source_revision,source_sha256,content_json,content_sha256,approval_state,updated_by,reviewed_by,reviewed_at,created_at,updated_at) SELECT ?,?,?,?,?, 'approved',?,?,?, ?,? WHERE EXISTS(SELECT 1 FROM architecture_editorial_review_assertions WHERE operation_id=? AND batch_id=? AND decision_id=? AND assertion_ok=1) ON CONFLICT(decision_id) DO UPDATE SET source_revision=excluded.source_revision,source_sha256=excluded.source_sha256,content_json=excluded.content_json,content_sha256=excluded.content_sha256,approval_state='approved',updated_by=excluded.updated_by,reviewed_by=excluded.reviewed_by,reviewed_at=excluded.reviewed_at,updated_at=excluded.updated_at",
 								)
 								.bind(
 									item.decisionId,
@@ -819,7 +821,7 @@ export async function architectureEditorialReviewApi(
 								),
 							db
 								.prepare(
-									"INSERT INTO architecture_history(id,entity_type,entity_id,revision,actor_id,operation,reason,snapshot_json,created_at,visibility) SELECT ?,'decision',d.id,?,?,?,'Editorial copy applied; no decision or question state is changed',?,?,'public' FROM architecture_decisions d WHERE d.id=? AND d.visibility='public' AND EXISTS(SELECT 1 FROM architecture_editorial_review_assertions WHERE operation_id=? AND batch_id=? AND decision_id=?)",
+									"INSERT INTO architecture_history(id,entity_type,entity_id,revision,actor_id,operation,reason,snapshot_json,created_at,visibility) SELECT ?,'decision',d.id,?,?,?,'Editorial copy applied; no decision or question state is changed',?,?,'public' FROM architecture_decisions d WHERE d.id=? AND d.visibility='public' AND EXISTS(SELECT 1 FROM architecture_editorial_review_assertions WHERE operation_id=? AND batch_id=? AND decision_id=? AND assertion_ok=1)",
 								)
 								.bind(
 									historyId,
@@ -839,7 +841,7 @@ export async function architectureEditorialReviewApi(
 								),
 							db
 								.prepare(
-									"UPDATE architecture_editorial_review_proposals SET review_state='applied',applied_by=?,applied_at=?,publication_state='pending',last_error='',updated_at=? WHERE batch_id=? AND decision_id=? AND proposal_sha256=? AND review_state='approved' AND EXISTS(SELECT 1 FROM architecture_editorial_review_assertions WHERE operation_id=? AND batch_id=? AND decision_id=?)",
+									"UPDATE architecture_editorial_review_proposals SET review_state='applied',applied_by=?,applied_at=?,publication_state='pending',last_error='',updated_at=? WHERE batch_id=? AND decision_id=? AND proposal_sha256=? AND review_state='approved' AND EXISTS(SELECT 1 FROM architecture_editorial_review_assertions WHERE operation_id=? AND batch_id=? AND decision_id=? AND assertion_ok=1)",
 								)
 								.bind(
 									identity.collaboratorId,
@@ -854,12 +856,12 @@ export async function architectureEditorialReviewApi(
 								),
 							db
 								.prepare(
-									"INSERT INTO discord_event_outbox(id,source_history_id,entity_type,entity_id,decision_id,destination_key,aggregate_revision,notification_required,snapshot_completed,notification_completed,status,next_attempt_at,created_at,updated_at) SELECT ?,h.id,'decision',d.id,d.id,'discussions',COALESCE((SELECT MAX(o.aggregate_revision)+1 FROM discord_event_outbox o WHERE o.entity_type='decision' AND o.entity_id=d.id AND o.destination_key='discussions'),1),0,0,1,'pending',unixepoch(),unixepoch(),unixepoch() FROM architecture_history h JOIN architecture_decisions d ON d.id=? WHERE h.id=? AND h.visibility='public' AND d.visibility='public' AND d.status<>'draft' ON CONFLICT(source_history_id) DO NOTHING",
+									"INSERT INTO discord_event_outbox(id,source_history_id,entity_type,entity_id,decision_id,destination_key,aggregate_revision,notification_required,snapshot_completed,notification_completed,status,next_attempt_at,created_at,updated_at) SELECT ?,h.id,'decision',d.id,d.id,'discussions',COALESCE((SELECT MAX(o.aggregate_revision)+1 FROM discord_event_outbox o WHERE o.entity_type='decision' AND o.entity_id=d.id AND o.destination_key='discussions'),1),0,0,1,'pending',unixepoch(),unixepoch(),unixepoch() FROM architecture_history h JOIN architecture_decisions d ON d.id=? WHERE h.id=? AND h.visibility='public' AND d.visibility='public' AND d.status<>'draft' AND EXISTS(SELECT 1 FROM architecture_editorial_review_assertions WHERE operation_id=? AND batch_id=? AND decision_id=? AND assertion_ok=1) ON CONFLICT(source_history_id) DO NOTHING",
 								)
-								.bind(historyId, item.decisionId, historyId),
+								.bind(historyId, item.decisionId, historyId, operationId, item.batchId, item.decisionId),
 							db
 								.prepare(
-									'INSERT INTO architecture_editorial_review_operation_items(operation_id,batch_id,decision_id,proposal_sha256,result,detail,created_at) VALUES(?,?,?,?,?,?,?)',
+									'INSERT INTO architecture_editorial_review_operation_items(operation_id,batch_id,decision_id,proposal_sha256,result,detail,created_at) SELECT ?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM architecture_editorial_review_assertions WHERE operation_id=? AND batch_id=? AND decision_id=? AND assertion_ok=1)',
 								)
 								.bind(
 									operationId,
@@ -869,10 +871,13 @@ export async function architectureEditorialReviewApi(
 									'applied',
 									'Applied; publication is pending in the existing outbox.',
 									timestamp,
+									operationId,
+									item.batchId,
+									item.decisionId,
 								),
 							db
 								.prepare(
-									'INSERT INTO architecture_editorial_proposal_history(id,batch_id,decision_id,action,source_revision,source_sha256,proposal_sha256,actor_id,actor_label,operation_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+									'INSERT INTO architecture_editorial_proposal_history(id,batch_id,decision_id,action,source_revision,source_sha256,proposal_sha256,actor_id,actor_label,operation_id,created_at) SELECT ?,?,?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM architecture_editorial_review_assertions WHERE operation_id=? AND batch_id=? AND decision_id=? AND assertion_ok=1)',
 								)
 								.bind(
 									randomId(),
@@ -886,6 +891,9 @@ export async function architectureEditorialReviewApi(
 									identity.githubLogin,
 									operationId,
 									timestamp,
+									operationId,
+									item.batchId,
+									item.decisionId,
 								),
 							db
 								.prepare('DELETE FROM architecture_editorial_review_assertions WHERE operation_id=? AND batch_id=? AND decision_id=?')
@@ -898,12 +906,12 @@ export async function architectureEditorialReviewApi(
 						statements.push(
 							db
 								.prepare(
-									"INSERT INTO architecture_editorial_review_assertions(operation_id,batch_id,decision_id,assertion_ok) SELECT ?,?,?,CASE WHEN EXISTS(SELECT 1 FROM architecture_editorial_review_proposals p JOIN architecture_decisions d ON d.id=p.decision_id WHERE p.batch_id=? AND p.decision_id=? AND p.proposal_sha256=? AND p.review_state='pending' AND p.source_revision=d.revision AND p.source_sha256=? AND d.visibility='public') THEN 1 ELSE 0 END",
+									"INSERT INTO architecture_editorial_review_assertions(operation_id,batch_id,decision_id,assertion_ok) SELECT ?,?,?,CASE WHEN EXISTS(SELECT 1 FROM architecture_editorial_review_proposals p JOIN architecture_decisions d ON d.id=p.decision_id WHERE p.batch_id=? AND p.decision_id=? AND p.proposal_sha256=? AND p.review_state='pending' AND p.source_revision=d.revision AND p.source_sha256=? AND d.visibility='public' AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL)) THEN 1 ELSE 0 END",
 								)
-								.bind(operationId, item.batchId, item.decisionId, item.batchId, item.decisionId, item.proposalSha256, current.sourceSha256),
+								.bind(operationId, item.batchId, item.decisionId, item.batchId, item.decisionId, item.proposalSha256, current.sourceSha256, identity.sessionHash, identity.collaboratorId),
 							db
 								.prepare(
-									"UPDATE architecture_editorial_review_proposals SET review_state=?,reviewed_by=?,reviewed_at=?,reviewed_content_sha256=proposal_sha256,review_result=?,review_rationale=?,review_operation_id=?,review_authorization_reference=?,updated_at=? WHERE batch_id=? AND decision_id=? AND proposal_sha256=? AND review_state='pending' AND EXISTS(SELECT 1 FROM architecture_editorial_review_assertions WHERE operation_id=? AND batch_id=? AND decision_id=?)",
+									"UPDATE architecture_editorial_review_proposals SET review_state=?,reviewed_by=?,reviewed_at=?,reviewed_content_sha256=proposal_sha256,review_result=?,review_rationale=?,review_operation_id=?,review_authorization_reference=?,updated_at=? WHERE batch_id=? AND decision_id=? AND proposal_sha256=? AND review_state='pending' AND EXISTS(SELECT 1 FROM architecture_editorial_review_assertions WHERE operation_id=? AND batch_id=? AND decision_id=? AND assertion_ok=1)",
 								)
 								.bind(
 									reviewResult,
@@ -923,12 +931,12 @@ export async function architectureEditorialReviewApi(
 								),
 							db
 								.prepare(
-									'INSERT INTO architecture_editorial_review_operation_items(operation_id,batch_id,decision_id,proposal_sha256,result,detail,created_at) VALUES(?,?,?,?,?,?,?)',
+									'INSERT INTO architecture_editorial_review_operation_items(operation_id,batch_id,decision_id,proposal_sha256,result,detail,created_at) SELECT ?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM architecture_editorial_review_assertions WHERE operation_id=? AND batch_id=? AND decision_id=? AND assertion_ok=1)',
 								)
-								.bind(operationId, item.batchId, item.decisionId, item.proposalSha256, reviewResult, detail, timestamp),
+								.bind(operationId, item.batchId, item.decisionId, item.proposalSha256, reviewResult, detail, timestamp, operationId, item.batchId, item.decisionId),
 							db
 								.prepare(
-									'INSERT INTO architecture_editorial_proposal_history(id,batch_id,decision_id,action,source_revision,source_sha256,proposal_sha256,actor_id,actor_label,operation_id,rationale,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
+									'INSERT INTO architecture_editorial_proposal_history(id,batch_id,decision_id,action,source_revision,source_sha256,proposal_sha256,actor_id,actor_label,operation_id,rationale,created_at) SELECT ?,?,?,?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM architecture_editorial_review_assertions WHERE operation_id=? AND batch_id=? AND decision_id=? AND assertion_ok=1)',
 								)
 								.bind(
 									randomId(),
@@ -943,6 +951,9 @@ export async function architectureEditorialReviewApi(
 									operationId,
 									rationale,
 									timestamp,
+									operationId,
+									item.batchId,
+									item.decisionId,
 								),
 							db
 								.prepare('DELETE FROM architecture_editorial_review_assertions WHERE operation_id=? AND batch_id=? AND decision_id=?')
@@ -953,7 +964,7 @@ export async function architectureEditorialReviewApi(
 				try {
 					const chunkResult = await db.batch(statements);
 					for (let index = 0; index < chunk.length; index++) {
-						if (chunkResult[index * (action === 'apply' ? 11 : 5)].meta.changes !== 1)
+						if (chunkResult[index * (action === 'apply' ? 11 : 5) + 1].meta.changes !== 1)
 							throw new Error('The batch operation assertion did not hold');
 					}
 					for (const { item } of chunk)
