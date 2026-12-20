@@ -20,13 +20,12 @@ test("Discord OAuth public settings are versioned in Wrangler and the secret is 
 	assert.doesNotMatch(wranglerConfig, /"(?:DISCORD_BOT_TOKEN|GITHUB_API_TOKEN|GITHUB_OAUTH_CLIENT_SECRET|DISCORD_OAUTH_CLIENT_SECRET)"\s*:/);
 });
 
-test("informational publishers are enabled without enabling conversation, AI, Gateway, or deliberation", () => {
+test("informational delivery is enabled without initial backfill, conversation, AI, Gateway, or deliberation", () => {
 	for (const flag of ["BOT_ENABLED", "BOT_AI_ENABLED", "BOT_GATEWAY_ENABLED", "ARCHITECTURE_DELIBERATION_ENABLED"]) {
 		assert.equal(configuredString(flag), "false", `${flag} must remain disabled in versioned configuration`);
 	}
-	for (const flag of ["DISCORD_EVENT_DELIVERY_ENABLED", "DISCORD_INITIAL_BACKFILL_ENABLED"]) {
-		assert.equal(configuredString(flag), "true", `${flag} must enable the approved informational publishers`);
-	}
+	assert.equal(configuredString("DISCORD_EVENT_DELIVERY_ENABLED"), "true", "approved informational publishers remain enabled");
+	assert.equal(configuredString("DISCORD_INITIAL_BACKFILL_ENABLED"), "false", "general backfill stays disabled unless explicitly activated after reconciliation");
 	assert.doesNotMatch(wranglerConfig, /"M4_COMMENT_SYNC_ENABLED"\s*:/, "retired comment synchronization must not have an activation switch");
 	assert.doesNotMatch(wranglerConfig, /"DISCORD_SYNC_HMAC_SECRET"\s*:/, "retired comment synchronization must not require its secret");
 	assert.match(wranglerConfig, /"PRIVACY_TREATMENT_ENABLED"\s*:\s*"false"/);
