@@ -1,0 +1,1057 @@
+{
+	"formatVersion": 1,
+	"sourceRepository": "RustKore/RustKore",
+	"sourceBranch": "main",
+	"sourceCommit": "06bd838a279fcab0bbc0d4e7c62782b4ac59e950",
+	"baseline": "RK-MVP-2026-12-15-r1.2",
+	"specificationVersion": "0.8.0",
+	"baselinePackageSha256": "8e97ab8b96b647cc4c853f951c537cf8088c85f59cfd489eab5fad8fb844b7aa",
+	"questions": {
+		"D01": {
+			"sourceReferences": [
+				{
+					"path": "docs/architecture.md",
+					"lineSha256": "0adc043c946e3004bcc8c36f11bf6af643c2be674cee1e871c33c73b7e6f189c",
+					"baselineOccurrences": 1,
+					"relation": "contextual"
+				},
+				{
+					"path": "docs/architecture.md",
+					"lineSha256": "13380a837913414951c7f1961ccfe376c2084dd447e2764d79113c990c96806d",
+					"baselineOccurrences": 1,
+					"relation": "contextual"
+				}
+			]
+		},
+		"D02": {
+			"sourceReferences": [
+				{
+					"path": "docs/architecture.md",
+					"lineSha256": "326e3917fea0590dc2ba71ad510d8c630359a0ecad7084841046f31c18c2525a",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				},
+				{
+					"path": "docs/feature-roadmap.md",
+					"lineSha256": "9b298a3a063e3a68ec5b8c2f40e0adaa2bc9964d0bcf87288e7707bccab5039f",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				},
+				{
+					"path": "docs/desktop.md",
+					"lineSha256": "2abba4c03c1c36d1abe3676896316be7ecdc8a4a97b5e608c370fb0c7e6bcd9f",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				}
+			]
+		},
+		"D03": {
+			"sourceReferences": [
+				{
+					"path": "docs/architecture.md",
+					"lineSha256": "326e3917fea0590dc2ba71ad510d8c630359a0ecad7084841046f31c18c2525a",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				},
+				{
+					"path": "docs/desktop.md",
+					"lineSha256": "2abba4c03c1c36d1abe3676896316be7ecdc8a4a97b5e608c370fb0c7e6bcd9f",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				}
+			]
+		},
+		"D04": {
+			"sourceReferences": [
+				{
+					"path": "docs/architecture.md",
+					"lineSha256": "326e3917fea0590dc2ba71ad510d8c630359a0ecad7084841046f31c18c2525a",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				},
+				{
+					"path": "docs/desktop.md",
+					"lineSha256": "2abba4c03c1c36d1abe3676896316be7ecdc8a4a97b5e608c370fb0c7e6bcd9f",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				}
+			]
+		},
+		"D05": {
+			"sourceReferences": [
+				{
+					"path": "docs/architecture.md",
+					"lineSha256": "fdce4491605c4b8506824b41b73d7f0d4aa66b6ea9d5794629fa19d272159408",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				},
+				{
+					"path": "docs/desktop.md",
+					"lineSha256": "338a30cf273d1be149cbfd3872b8762f61b462e006a72714af2005fdfc0660c2",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				},
+				{
+					"path": "docs/desktop.md",
+					"lineSha256": "5983bafef88c94f7de86ca0baf0c596a26559e2ae42d8a7bbf525179fd25fd5c",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				},
+				{
+					"path": "docs/desktop.md",
+					"lineSha256": "039219b97a4ac347ec6b9b3aae4c30c7d5fd433643aeb5d790d3af1c2542042d",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				}
+			]
+		},
+		"D06": {
+			"sourceReferences": [
+				{
+					"path": "docs/architecture.md",
+					"lineSha256": "a89f78551dc6f9b94347273186072bcfb47c6e781c6e247f4f753fb452c861ad",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				}
+			]
+		},
+		"D07": {
+			"sourceReferences": [
+				{
+					"path": "docs/architecture.md",
+					"lineSha256": "a89f78551dc6f9b94347273186072bcfb47c6e781c6e247f4f753fb452c861ad",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				}
+			]
+		},
+		"D08": {
+			"sourceReferences": [
+				{
+					"path": "docs/architecture.md",
+					"lineSha256": "839278cbf0a58efe15180897f806aa666b0d5885bbaa532275d0a2b66fce606c",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				}
+			]
+		},
+		"D09": {
+			"sourceReferences": [
+				{
+					"path": "docs/architecture.md",
+					"lineSha256": "839278cbf0a58efe15180897f806aa666b0d5885bbaa532275d0a2b66fce606c",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				},
+				{
+					"path": "docs/desktop.md",
+					"lineSha256": "934169078f92af639a0bff018f28199decb0e9019c755b0d69c487b928482c17",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				},
+				{
+					"path": "docs/desktop.md",
+					"lineSha256": "8a0dcac112c21f66fd1641fdfca1e114be1a7f2b5778db8b1989d20b8fc4fb70",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				}
+			]
+		},
+		"D10": {
+			"sourceReferences": [
+				{
+					"path": "docs/desktop.md",
+					"lineSha256": "71c861f78713e370a60f7d0f12c99d8efc615e46ad1a17a6c82dbb7c06a74571",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				}
+			]
+		},
+		"D11": {
+			"sourceReferences": [
+				{
+					"path": "docs/architecture.md",
+					"lineSha256": "c58d78f12b78baa8073fdc7c346923c3ecca2fb2e6260807da17dc9f0d896390",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				},
+				{
+					"path": "docs/architecture.md",
+					"lineSha256": "b282cc3cba589b2ebf47350a031469e5d72661caa64c4b8725425f4fd56c8da0",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				},
+				{
+					"path": "docs/architecture.md",
+					"lineSha256": "51e6ef566a90c4cd95fb86e973c4761d1368d94fe0a40010b9b8d166ec20acdc",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				},
+				{
+					"path": "docs/roadmap.md",
+					"lineSha256": "3575dea051886cf3c7e44900606b8550865fe86e5fd9a81589a7691054766f23",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				}
+			]
+		},
+		"D12": {
+			"sourceReferences": [
+				{
+					"path": "docs/architecture.md",
+					"lineSha256": "131e96cb5999e8520c26e205b25849bb4bc4f7e69eb600f8e269b4bffe4b01a8",
+					"baselineOccurrences": 1,
+					"relation": "contextual"
+				}
+			]
+		},
+		"D13": {
+			"sourceReferences": [
+				{
+					"path": "docs/desktop.md",
+					"lineSha256": "a2c8722e42fbb85fe4db3ee16975f5aba4ef1857b01d5eebd4d299c766e85dc4",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				},
+				{
+					"path": "docs/desktop.md",
+					"lineSha256": "18f738563c27dfe0e5a5514049f4ff7661d160b7ae57dcf7afa9f7ac291b7872",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				},
+				{
+					"path": "docs/desktop.md",
+					"lineSha256": "5970cce2b59bddf8ef1afc73766ce3bc94001e6d67ed7fb1a53dcfbe24e89bd3",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				}
+			]
+		},
+		"D14": {
+			"sourceReferences": [
+				{
+					"path": "docs/architecture.md",
+					"lineSha256": "f9c7402c5f6664d0f3aada0cddb5fa51a452d94dffb9a7202da244c31593f49b",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				},
+				{
+					"path": "docs/desktop.md",
+					"lineSha256": "87c03b31120e313364d95186bb8319017d6ee822385698125ac7b27cf36dc88c",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				}
+			]
+		},
+		"D15": {
+			"sourceReferences": [
+				{
+					"path": "docs/feature-roadmap.md",
+					"lineSha256": "db03e29e3a428d5ce49b2d014abe2c7edbb152f46343d9e8ba1800199db555df",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				}
+			]
+		},
+		"D16": {
+			"sourceReferences": [
+				{
+					"path": "docs/desktop.md",
+					"lineSha256": "7028a0cbbdc7e7369458c48d7e8d11da07360a0ddf5fff6cd1b6bd549c40777a",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				},
+				{
+					"path": "docs/desktop.md",
+					"lineSha256": "9db1e22c8696bd0866efda1489f094e0b36a2bc84130425141f5c454839b2ac0",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				},
+				{
+					"path": "docs/desktop.md",
+					"lineSha256": "ed9cab956d8d050d9138d3ec75fc6714981d4ff2013b45add545d494c06a9aab",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				}
+			]
+		},
+		"D17": {
+			"sourceReferences": [
+				{
+					"path": "docs/architecture.md",
+					"lineSha256": "839278cbf0a58efe15180897f806aa666b0d5885bbaa532275d0a2b66fce606c",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				},
+				{
+					"path": "docs/architecture.md",
+					"lineSha256": "648656cd6cbc572438e2ad3b2dd1000db1bfa7a8c243955ef5bec198eb52fac1",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				},
+				{
+					"path": "docs/desktop.md",
+					"lineSha256": "934169078f92af639a0bff018f28199decb0e9019c755b0d69c487b928482c17",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				},
+				{
+					"path": "docs/desktop.md",
+					"lineSha256": "5983bafef88c94f7de86ca0baf0c596a26559e2ae42d8a7bbf525179fd25fd5c",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				},
+				{
+					"path": "docs/desktop.md",
+					"lineSha256": "2ae632e11aa85b532421904e31515cb50ddb3f4c21b0b32cc97f47df2a032c94",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				},
+				{
+					"path": "docs/desktop.md",
+					"lineSha256": "18f738563c27dfe0e5a5514049f4ff7661d160b7ae57dcf7afa9f7ac291b7872",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				},
+				{
+					"path": "docs/desktop.md",
+					"lineSha256": "5970cce2b59bddf8ef1afc73766ce3bc94001e6d67ed7fb1a53dcfbe24e89bd3",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				},
+				{
+					"path": "docs/desktop.md",
+					"lineSha256": "dfbfd9744cd13cf9f6bf6fc588d6c8fdada37a218d72368bbde2c6cb792c844b",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				}
+			]
+		},
+		"D18": {
+			"sourceReferences": [
+				{
+					"path": "docs/architecture.md",
+					"lineSha256": "648656cd6cbc572438e2ad3b2dd1000db1bfa7a8c243955ef5bec198eb52fac1",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				},
+				{
+					"path": "docs/desktop.md",
+					"lineSha256": "bb0f74559864d5f6fbb4eda059ddcd8c26c758199a144910c0d1425b3748de80",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				}
+			]
+		},
+		"D19": {
+			"sourceReferences": [
+				{
+					"path": "docs/architecture.md",
+					"lineSha256": "78abb211cbdfbffbfd2f23f7106bec3a0f3c665f321540aa2830a80dc54d3c7a",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				},
+				{
+					"path": "docs/architecture.md",
+					"lineSha256": "78abb211cbdfbffbfd2f23f7106bec3a0f3c665f321540aa2830a80dc54d3c7a",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				},
+				{
+					"path": "docs/desktop.md",
+					"lineSha256": "874a8d2b886efdb726070270c4a8a2bbb168322e332c3e269cfe849137b7ac96",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				},
+				{
+					"path": "docs/desktop.md",
+					"lineSha256": "a4f8455628f69f915bf1effa659d0f94e33bbd5fc2df599fd71145fda4be3f34",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				}
+			]
+		},
+		"D20": {
+			"sourceReferences": [
+				{
+					"path": "docs/architecture.md",
+					"lineSha256": "13380a837913414951c7f1961ccfe376c2084dd447e2764d79113c990c96806d",
+					"baselineOccurrences": 1,
+					"relation": "contextual"
+				}
+			]
+		},
+		"D21": {
+			"sourceReferences": [
+				{
+					"path": "docs/architecture.md",
+					"lineSha256": "6aacc6608a68637b8761e7f6c822770081cf27773ad872f23dbfa4e245decf4f",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				},
+				{
+					"path": "docs/architecture.md",
+					"lineSha256": "63605b5a8506cb94039307948a72884ff06e663faa83cf678b28394f0c27cefb",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				},
+				{
+					"path": "docs/architecture.md",
+					"lineSha256": "51e6ef566a90c4cd95fb86e973c4761d1368d94fe0a40010b9b8d166ec20acdc",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				},
+				{
+					"path": "docs/roadmap.md",
+					"lineSha256": "96f3edaccef11b56a8a53025198eb5bd4f0a0ea397a7754a08fbd3a3e8d69084",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				},
+				{
+					"path": "docs/desktop.md",
+					"lineSha256": "a61ce54e1995d471914f486a3cd108b036862f170710b8f1647a9d2ba5679083",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				},
+				{
+					"path": "docs/desktop.md",
+					"lineSha256": "6ed089856ebcb87dcaf9417544213a7df097aaf4c1ba90c77ed162f17a0ca18b",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				},
+				{
+					"path": "docs/desktop.md",
+					"lineSha256": "6454c5e2ab997ee39f80df34bdfdfa87807ea2419233a03f2175aa9af9050adf",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				}
+			]
+		},
+		"D22": {
+			"sourceReferences": [
+				{
+					"path": "docs/architecture.md",
+					"lineSha256": "ab651a1c18ce46d98310d40ed0b5428cb7d6f2335416121bfaa58b78bc276a7e",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				},
+				{
+					"path": "docs/architecture.md",
+					"lineSha256": "51e6ef566a90c4cd95fb86e973c4761d1368d94fe0a40010b9b8d166ec20acdc",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				},
+				{
+					"path": "docs/feature-roadmap.md",
+					"lineSha256": "036116b74889d4905be1d4a353c6d65704d5448eb32fef98bd100f20703a5c6c",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				},
+				{
+					"path": "docs/roadmap.md",
+					"lineSha256": "1c1e4d6bad71bd5755305e463cfe4de69b4cf5d7769cee4e8bb269548b4bf135",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				},
+				{
+					"path": "docs/roadmap.md",
+					"lineSha256": "d4b20043c56e1aa6f18660fa839f34a192a5453a5f6851146a391f6b4cbce5c1",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				}
+			]
+		},
+		"D23": {
+			"sourceReferences": [
+				{
+					"path": "docs/architecture.md",
+					"lineSha256": "dcdb2843fac6b55d89a7b957288d871fb77e9c6ad9a375f940d457a788298e13",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				}
+			]
+		},
+		"D26": {
+			"sourceReferences": [
+				{
+					"path": "docs/architecture.md",
+					"lineSha256": "63605b5a8506cb94039307948a72884ff06e663faa83cf678b28394f0c27cefb",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				},
+				{
+					"path": "docs/desktop.md",
+					"lineSha256": "e9362fbcbdbe5546e3e0fdda85505c94690b172bbcc5007cf6301a3081708565",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				},
+				{
+					"path": "docs/desktop.md",
+					"lineSha256": "b52a3dc3afc27b8c4c862084a7551ad18f278c3a7cb4ad051e0f2dc4351d72e7",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				},
+				{
+					"path": "docs/desktop.md",
+					"lineSha256": "71c861f78713e370a60f7d0f12c99d8efc615e46ad1a17a6c82dbb7c06a74571",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				}
+			]
+		},
+		"D27": {
+			"sourceReferences": [
+				{
+					"path": "docs/architecture.md",
+					"lineSha256": "a89f78551dc6f9b94347273186072bcfb47c6e781c6e247f4f753fb452c861ad",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				}
+			]
+		},
+		"D28": {
+			"sourceReferences": [
+				{
+					"path": "docs/architecture.md",
+					"lineSha256": "c58d78f12b78baa8073fdc7c346923c3ecca2fb2e6260807da17dc9f0d896390",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				},
+				{
+					"path": "docs/architecture.md",
+					"lineSha256": "63605b5a8506cb94039307948a72884ff06e663faa83cf678b28394f0c27cefb",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				},
+				{
+					"path": "docs/architecture.md",
+					"lineSha256": "51e6ef566a90c4cd95fb86e973c4761d1368d94fe0a40010b9b8d166ec20acdc",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				},
+				{
+					"path": "docs/roadmap.md",
+					"lineSha256": "3575dea051886cf3c7e44900606b8550865fe86e5fd9a81589a7691054766f23",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				},
+				{
+					"path": "docs/desktop.md",
+					"lineSha256": "18cfe843fe59ff51388b91b7b1aaa80c556dd9b69c3cc537ce1de3a29f00a7ac",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				},
+				{
+					"path": "docs/desktop.md",
+					"lineSha256": "c7a0b4c443dc57b53cbd08d75d5f4d77848b20f3e79b326a6fb313fc1d7e2645",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				},
+				{
+					"path": "docs/desktop.md",
+					"lineSha256": "bd42495743adbe0b9f453a0dedcbd3cfe1262449bf6dc4a02ada58fb9ec44781",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				},
+				{
+					"path": "docs/desktop.md",
+					"lineSha256": "43b22382e22db6034a33cbd04681777ad162c96e37e71696a9dbd6b30bc016c6",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				}
+			]
+		},
+		"D29": {
+			"sourceReferences": [
+				{
+					"path": "docs/architecture.md",
+					"lineSha256": "dcdb2843fac6b55d89a7b957288d871fb77e9c6ad9a375f940d457a788298e13",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				},
+				{
+					"path": "docs/desktop.md",
+					"lineSha256": "b52a3dc3afc27b8c4c862084a7551ad18f278c3a7cb4ad051e0f2dc4351d72e7",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				},
+				{
+					"path": "docs/desktop.md",
+					"lineSha256": "8602bcb2230cd563f7d17cf67c160ed2c7eb98011dcc12b7faa9224611276fde",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				}
+			]
+		},
+		"D30": {
+			"sourceReferences": [
+				{
+					"path": "docs/architecture.md",
+					"lineSha256": "63605b5a8506cb94039307948a72884ff06e663faa83cf678b28394f0c27cefb",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				},
+				{
+					"path": "docs/desktop.md",
+					"lineSha256": "934169078f92af639a0bff018f28199decb0e9019c755b0d69c487b928482c17",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				},
+				{
+					"path": "docs/desktop.md",
+					"lineSha256": "7028a0cbbdc7e7369458c48d7e8d11da07360a0ddf5fff6cd1b6bd549c40777a",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				},
+				{
+					"path": "docs/desktop.md",
+					"lineSha256": "8a0dcac112c21f66fd1641fdfca1e114be1a7f2b5778db8b1989d20b8fc4fb70",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				},
+				{
+					"path": "docs/desktop.md",
+					"lineSha256": "ed9cab956d8d050d9138d3ec75fc6714981d4ff2013b45add545d494c06a9aab",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				}
+			]
+		},
+		"D31": {
+			"sourceReferences": [
+				{
+					"path": "docs/architecture.md",
+					"lineSha256": "6aacc6608a68637b8761e7f6c822770081cf27773ad872f23dbfa4e245decf4f",
+					"baselineOccurrences": 1,
+					"relation": "contextual"
+				}
+			]
+		},
+		"D32": {
+			"sourceReferences": [
+				{
+					"path": "docs/architecture.md",
+					"lineSha256": "6aacc6608a68637b8761e7f6c822770081cf27773ad872f23dbfa4e245decf4f",
+					"baselineOccurrences": 1,
+					"relation": "contextual"
+				},
+				{
+					"path": "docs/architecture.md",
+					"lineSha256": "51e6ef566a90c4cd95fb86e973c4761d1368d94fe0a40010b9b8d166ec20acdc",
+					"baselineOccurrences": 1,
+					"relation": "contextual"
+				}
+			]
+		},
+		"D34": {
+			"sourceReferences": [
+				{
+					"path": "docs/architecture.md",
+					"lineSha256": "ab651a1c18ce46d98310d40ed0b5428cb7d6f2335416121bfaa58b78bc276a7e",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				},
+				{
+					"path": "docs/roadmap.md",
+					"lineSha256": "d4b20043c56e1aa6f18660fa839f34a192a5453a5f6851146a391f6b4cbce5c1",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				},
+				{
+					"path": "docs/desktop.md",
+					"lineSha256": "c7a0b4c443dc57b53cbd08d75d5f4d77848b20f3e79b326a6fb313fc1d7e2645",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				},
+				{
+					"path": "docs/desktop.md",
+					"lineSha256": "bd42495743adbe0b9f453a0dedcbd3cfe1262449bf6dc4a02ada58fb9ec44781",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				}
+			]
+		},
+		"D37": {
+			"sourceReferences": [
+				{
+					"path": "docs/architecture.md",
+					"lineSha256": "63605b5a8506cb94039307948a72884ff06e663faa83cf678b28394f0c27cefb",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				},
+				{
+					"path": "docs/roadmap.md",
+					"lineSha256": "96f3edaccef11b56a8a53025198eb5bd4f0a0ea397a7754a08fbd3a3e8d69084",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				},
+				{
+					"path": "docs/desktop.md",
+					"lineSha256": "a61ce54e1995d471914f486a3cd108b036862f170710b8f1647a9d2ba5679083",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				},
+				{
+					"path": "docs/desktop.md",
+					"lineSha256": "6ed089856ebcb87dcaf9417544213a7df097aaf4c1ba90c77ed162f17a0ca18b",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				},
+				{
+					"path": "docs/desktop.md",
+					"lineSha256": "6454c5e2ab997ee39f80df34bdfdfa87807ea2419233a03f2175aa9af9050adf",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				}
+			]
+		},
+		"D38": {
+			"sourceReferences": [
+				{
+					"path": "docs/architecture.md",
+					"lineSha256": "a89f78551dc6f9b94347273186072bcfb47c6e781c6e247f4f753fb452c861ad",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				}
+			]
+		},
+		"D41": {
+			"sourceReferences": [
+				{
+					"path": "docs/architecture.md",
+					"lineSha256": "a89f78551dc6f9b94347273186072bcfb47c6e781c6e247f4f753fb452c861ad",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				},
+				{
+					"path": "docs/desktop.md",
+					"lineSha256": "1f3ea03bc18466509f876c8e17b0171118afdf4a13ffa870292f800a675be4d5",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				}
+			]
+		},
+		"D42": {
+			"sourceReferences": [
+				{
+					"path": "docs/desktop.md",
+					"lineSha256": "7fe5fc2311e91df2f0635971e0eafd5fcbe5151e76442684e66113b33e96d598",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				}
+			]
+		},
+		"D43": {
+			"sourceReferences": [
+				{
+					"path": "docs/architecture.md",
+					"lineSha256": "0adc043c946e3004bcc8c36f11bf6af643c2be674cee1e871c33c73b7e6f189c",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				},
+				{
+					"path": "docs/architecture.md",
+					"lineSha256": "51e6ef566a90c4cd95fb86e973c4761d1368d94fe0a40010b9b8d166ec20acdc",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				},
+				{
+					"path": "docs/roadmap.md",
+					"lineSha256": "3575dea051886cf3c7e44900606b8550865fe86e5fd9a81589a7691054766f23",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				}
+			]
+		},
+		"D44": {
+			"sourceReferences": [
+				{
+					"path": "docs/architecture.md",
+					"lineSha256": "a89f78551dc6f9b94347273186072bcfb47c6e781c6e247f4f753fb452c861ad",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				}
+			]
+		},
+		"D45": {
+			"sourceReferences": [
+				{
+					"path": "docs/architecture.md",
+					"lineSha256": "a89f78551dc6f9b94347273186072bcfb47c6e781c6e247f4f753fb452c861ad",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				}
+			]
+		},
+		"D46": {
+			"sourceReferences": [
+				{
+					"path": "docs/architecture.md",
+					"lineSha256": "b282cc3cba589b2ebf47350a031469e5d72661caa64c4b8725425f4fd56c8da0",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				}
+			]
+		},
+		"D47": {
+			"sourceReferences": [
+				{
+					"path": "docs/architecture.md",
+					"lineSha256": "648656cd6cbc572438e2ad3b2dd1000db1bfa7a8c243955ef5bec198eb52fac1",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				},
+				{
+					"path": "docs/architecture.md",
+					"lineSha256": "51e6ef566a90c4cd95fb86e973c4761d1368d94fe0a40010b9b8d166ec20acdc",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				},
+				{
+					"path": "docs/desktop.md",
+					"lineSha256": "338a30cf273d1be149cbfd3872b8762f61b462e006a72714af2005fdfc0660c2",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				},
+				{
+					"path": "docs/desktop.md",
+					"lineSha256": "5983bafef88c94f7de86ca0baf0c596a26559e2ae42d8a7bbf525179fd25fd5c",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				},
+				{
+					"path": "docs/desktop.md",
+					"lineSha256": "039219b97a4ac347ec6b9b3aae4c30c7d5fd433643aeb5d790d3af1c2542042d",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				},
+				{
+					"path": "docs/desktop.md",
+					"lineSha256": "5970cce2b59bddf8ef1afc73766ce3bc94001e6d67ed7fb1a53dcfbe24e89bd3",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				},
+				{
+					"path": "docs/desktop.md",
+					"lineSha256": "09045142c3cc49b709d229cde59a3a87815f60f0ce0aa40cc32b1a18b9f68e7f",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				}
+			]
+		},
+		"D48": {
+			"sourceReferences": [
+				{
+					"path": "docs/architecture.md",
+					"lineSha256": "ab651a1c18ce46d98310d40ed0b5428cb7d6f2335416121bfaa58b78bc276a7e",
+					"baselineOccurrences": 1,
+					"relation": "contextual"
+				}
+			]
+		},
+		"D49": {
+			"sourceReferences": [
+				{
+					"path": "docs/architecture.md",
+					"lineSha256": "f9c7402c5f6664d0f3aada0cddb5fa51a452d94dffb9a7202da244c31593f49b",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				},
+				{
+					"path": "docs/desktop.md",
+					"lineSha256": "87c03b31120e313364d95186bb8319017d6ee822385698125ac7b27cf36dc88c",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				}
+			]
+		},
+		"D50": {
+			"sourceReferences": [
+				{
+					"path": "docs/architecture.md",
+					"lineSha256": "648656cd6cbc572438e2ad3b2dd1000db1bfa7a8c243955ef5bec198eb52fac1",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				},
+				{
+					"path": "docs/architecture.md",
+					"lineSha256": "51e6ef566a90c4cd95fb86e973c4761d1368d94fe0a40010b9b8d166ec20acdc",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				}
+			]
+		},
+		"D51": {
+			"sourceReferences": [
+				{
+					"path": "docs/architecture.md",
+					"lineSha256": "a89f78551dc6f9b94347273186072bcfb47c6e781c6e247f4f753fb452c861ad",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				}
+			]
+		},
+		"D52": {
+			"sourceReferences": [
+				{
+					"path": "docs/architecture.md",
+					"lineSha256": "a89f78551dc6f9b94347273186072bcfb47c6e781c6e247f4f753fb452c861ad",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				},
+				{
+					"path": "docs/architecture.md",
+					"lineSha256": "51e6ef566a90c4cd95fb86e973c4761d1368d94fe0a40010b9b8d166ec20acdc",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				}
+			]
+		},
+		"D53": {
+			"sourceReferences": [
+				{
+					"path": "docs/architecture.md",
+					"lineSha256": "51e6ef566a90c4cd95fb86e973c4761d1368d94fe0a40010b9b8d166ec20acdc",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				}
+			]
+		},
+		"D54": {
+			"sourceReferences": [
+				{
+					"path": "docs/architecture.md",
+					"lineSha256": "f9c7402c5f6664d0f3aada0cddb5fa51a452d94dffb9a7202da244c31593f49b",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				},
+				{
+					"path": "docs/desktop.md",
+					"lineSha256": "87c03b31120e313364d95186bb8319017d6ee822385698125ac7b27cf36dc88c",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				}
+			]
+		},
+		"D55": {
+			"sourceReferences": [
+				{
+					"path": "docs/desktop.md",
+					"lineSha256": "87c03b31120e313364d95186bb8319017d6ee822385698125ac7b27cf36dc88c",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				},
+				{
+					"path": "docs/desktop.md",
+					"lineSha256": "874a8d2b886efdb726070270c4a8a2bbb168322e332c3e269cfe849137b7ac96",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				},
+				{
+					"path": "docs/desktop.md",
+					"lineSha256": "a4f8455628f69f915bf1effa659d0f94e33bbd5fc2df599fd71145fda4be3f34",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				},
+				{
+					"path": "docs/desktop.md",
+					"lineSha256": "99e6b3199b18dfc6ce1ac3085b7486e6da41b51ccbf396ab85d42ae497d0aa8e",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				}
+			]
+		},
+		"D56": {
+			"sourceReferences": [
+				{
+					"path": "docs/architecture.md",
+					"lineSha256": "f9c7402c5f6664d0f3aada0cddb5fa51a452d94dffb9a7202da244c31593f49b",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				},
+				{
+					"path": "docs/desktop.md",
+					"lineSha256": "8602bcb2230cd563f7d17cf67c160ed2c7eb98011dcc12b7faa9224611276fde",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				}
+			]
+		},
+		"D58": {
+			"sourceReferences": [
+				{
+					"path": "docs/desktop.md",
+					"lineSha256": "a2c8722e42fbb85fe4db3ee16975f5aba4ef1857b01d5eebd4d299c766e85dc4",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				},
+				{
+					"path": "docs/desktop.md",
+					"lineSha256": "18f738563c27dfe0e5a5514049f4ff7661d160b7ae57dcf7afa9f7ac291b7872",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				},
+				{
+					"path": "docs/desktop.md",
+					"lineSha256": "5970cce2b59bddf8ef1afc73766ce3bc94001e6d67ed7fb1a53dcfbe24e89bd3",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				}
+			]
+		},
+		"D60": {
+			"sourceReferences": [
+				{
+					"path": "docs/architecture.md",
+					"lineSha256": "326e3917fea0590dc2ba71ad510d8c630359a0ecad7084841046f31c18c2525a",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				},
+				{
+					"path": "docs/feature-roadmap.md",
+					"lineSha256": "9b298a3a063e3a68ec5b8c2f40e0adaa2bc9964d0bcf87288e7707bccab5039f",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				},
+				{
+					"path": "docs/desktop.md",
+					"lineSha256": "2abba4c03c1c36d1abe3676896316be7ecdc8a4a97b5e608c370fb0c7e6bcd9f",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				}
+			]
+		},
+		"D61": {
+			"sourceReferences": [
+				{
+					"path": "docs/architecture.md",
+					"lineSha256": "dcdb2843fac6b55d89a7b957288d871fb77e9c6ad9a375f940d457a788298e13",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				},
+				{
+					"path": "docs/desktop.md",
+					"lineSha256": "8602bcb2230cd563f7d17cf67c160ed2c7eb98011dcc12b7faa9224611276fde",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				}
+			]
+		},
+		"D62": {
+			"sourceReferences": [
+				{
+					"path": "docs/architecture.md",
+					"lineSha256": "f9c7402c5f6664d0f3aada0cddb5fa51a452d94dffb9a7202da244c31593f49b",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				},
+				{
+					"path": "docs/desktop.md",
+					"lineSha256": "87c03b31120e313364d95186bb8319017d6ee822385698125ac7b27cf36dc88c",
+					"baselineOccurrences": 1,
+					"relation": "explicit"
+				}
+			]
+		}
+	}
+}
