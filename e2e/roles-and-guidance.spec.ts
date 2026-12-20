@@ -351,6 +351,10 @@ test("Architecture keeps C4 central and records questions linked to Discord", as
 	const form = page.locator("#question-form");
 	await form.locator('[name="title"]').fill("Acceptance architecture question");
 	await form.locator('[name="description"]').fill("A concise question maintained outside the platform discussion workflow.");
+	await form.locator('[name="publicationTitle"]').fill("Acceptance architecture question");
+	await form.locator('[name="publicationQuestion"]').fill("How should this architecture question be discussed?");
+	await form.locator('[name="publicationDiscussion"]').fill("Share evidence and trade-offs that help answer this question.");
+	await form.locator('[name="authorizationReference"]').fill("Approved for the local acceptance fixture");
 	await form.locator('[name="discordTopicUrl"]').fill("https://discord.com/channels/1578496950393639105/1580297512810717385");
 	await form.locator('[name="componentIds"]').fill("scheduler");
 	await form.locator('[name="taskIds"]').fill("");

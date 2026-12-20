@@ -41,6 +41,17 @@ function loadI18n(storedLocale: string | null = null) {
 }
 
 describe("interface translations", () => {
+  it("labels missing question topics as awaiting publication and links to the specific discussion", () => {
+    const { api } = loadI18n();
+    expect(api.t("questions.topicMissing")).toBe("Awaiting publication");
+    expect(api.t("questions.discordPending")).toBe("Discord discussion is awaiting publication.");
+    expect(api.t("questions.discordTopic")).toBe("Discuss on Discord ↗");
+    api.setLocale("pt-BR");
+    expect(api.t("questions.topicMissing")).toBe("Aguardando publicação");
+    expect(api.t("questions.discordPending")).toBe("A discussão no Discord está aguardando publicação.");
+    expect(api.t("questions.discordTopic")).toBe("Discutir no Discord ↗");
+  });
+
   it("keeps complete EN and PT-BR catalogs and all statically referenced keys", () => {
     const { api } = loadI18n();
     const english = Object.keys(api.catalog.en).sort();
