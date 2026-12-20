@@ -234,7 +234,7 @@ function renderDetail() {
     const topic = safe('a', 'button', t('questions.discordTopic'));
     topic.href = question.discordTopicUrl; topic.target = '_blank'; topic.rel = 'noreferrer';
     actions.append(topic);
-  } else actions.append(safe('p', 'question-no-topic', t('questions.noTopicHelp')));
+  } else actions.append(safe('p', 'question-no-topic', t('questions.discordPending')));
   const direct = safe('a', 'question-share-link', t('questions.directLink'));
   direct.href = `#question=${encodeURIComponent(question.id)}`; direct.addEventListener('click', () => { selectedId = question.id; });
   actions.append(direct);
@@ -283,6 +283,10 @@ async function loadEditorial(id, panel, disclosure) {
       wrap.append(safe('span', '', `${t('editorial.alternativeField')} · ${option.title}`), control); form.append(wrap);
       return { id: option.id, control };
     });
+    const approvalWrap = safe('label', 'field'), approvalReference = document.createElement('input');
+    approvalReference.maxLength = 500;
+    approvalReference.value = [...(result.reviewHistory ?? [])].reverse().find((entry) => entry.action === 'approved')?.authorizationReference ?? '';
+    approvalWrap.append(safe('span', '', t('editorial.authorizationReference')), approvalReference); form.append(approvalWrap);
     const formStatus = safe('p', 'field-help'), buttons = safe('div', 'button-row');
     const save = safe('button', 'button button-small', t('editorial.save')); save.type = 'submit';
     const approve = safe('button', 'button button-small button-quiet', t('editorial.approve')); approve.type = 'button';
@@ -292,7 +296,8 @@ async function loadEditorial(id, panel, disclosure) {
       save.disabled = approve.disabled = true;
       try {
         const session = await window.RustKoreUI.getSession({ refresh: true });
-        const body = { action, sourceRevision: result.source.revision, copy: { title: inputs.title.value, question: inputs.question.value, discussion: inputs.discussion.value, conclusion: inputs.conclusion.value, alternatives: alternatives.map((entry) => ({ id: entry.id, title: entry.control.value })) } };
+        if (action === 'approve' && !approvalReference.value.trim()) throw new Error(t('editorial.authorizationReferenceRequired'));
+        const body = { action, sourceRevision: result.source.revision, authorizationReference: action === 'approve' ? approvalReference.value.trim() : '', copy: { title: inputs.title.value, question: inputs.question.value, discussion: inputs.discussion.value, conclusion: inputs.conclusion.value, alternatives: alternatives.map((entry) => ({ id: entry.id, title: entry.control.value })) } };
         const saved = await window.RustKoreUI.request(`/api/architecture/publication-copies/${encodeURIComponent(id)}`, { method: 'PUT', credentials: 'same-origin', body: JSON.stringify(body) }, { csrfToken: session?.csrfToken ?? '', csrfHeader: 'x-csrf-token' });
         formStatus.textContent = action === 'approve' ? t('editorial.approvedDone', { count: saved.resumedEvents ?? 0 }) : t('editorial.draftSaved');
         disclosure.dataset.loaded = ''; loadEditorial(id, panel, disclosure);
@@ -323,6 +328,10 @@ function selectQuestion(id, updateUrl) {
 
 function openForm(question = null) {
   form.reset();
+  const publicationFields = form.querySelector('[data-question-publication-copy]');
+  publicationFields.hidden = Boolean(question);
+  for (const name of ['publicationTitle', 'publicationQuestion', 'publicationDiscussion', 'authorizationReference']) form.elements[name].required = !question;
+  form.elements.publicationConclusion.required = !question && form.elements.state.value === 'closed';
   form.elements.id.value = question?.id ?? '';
   form.elements.expectedRevision.value = question?.revision ?? '';
   form.elements.title.value = question?.title ?? '';
@@ -358,6 +367,10 @@ form?.addEventListener('submit', async (event) => {
   const payload = { title: form.elements.title.value, description: form.elements.description.value, discordTopicUrl: form.elements.discordTopicUrl.value, componentIds: values(form.elements.componentIds.value), taskIds: values(form.elements.taskIds.value), state: form.elements.state.value, conclusion: form.elements.conclusion.value };
   const id = form.elements.id.value;
   if (id) payload.expectedRevision = Number(form.elements.expectedRevision.value);
+  else {
+    payload.publicationCopy = { title: form.elements.publicationTitle.value, question: form.elements.publicationQuestion.value, discussion: form.elements.publicationDiscussion.value, conclusion: form.elements.publicationConclusion.value, alternatives: [] };
+    payload.authorizationReference = form.elements.authorizationReference.value;
+  }
   try {
     const session = await window.RustKoreUI.getSession({ refresh: true });
     const response = await fetch(id ? `/api/architecture/questions/${encodeURIComponent(id)}` : '/api/architecture/questions', { method: id ? 'PATCH' : 'POST', headers: { 'content-type': 'application/json', 'x-csrf-token': session?.csrfToken ?? '' }, body: JSON.stringify(payload), credentials: 'same-origin' });
@@ -366,6 +379,9 @@ form?.addEventListener('submit', async (event) => {
     await load(await window.RustKoreUI.getSessionContext());
     showNotice(t('questions.saved'));
   } catch (error) { showNotice(error.message); }
+});
+form?.elements.state?.addEventListener('change', () => {
+  if (!form.elements.id.value) form.elements.publicationConclusion.required = form.elements.state.value === 'closed';
 });
 window.addEventListener('hashchange', onHashChange);
 window.addEventListener('rustkore:accountcontextchange', (event) => { load({ session: event.detail?.session ? { authenticated: true } : null }); });
