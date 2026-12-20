@@ -143,6 +143,32 @@ test('empty editorial queue can import the prepared package without proposal-sel
 	expect(importRequest).toMatchObject({ packageId: 'architecture-question-semantic-review-2026-12-20' });
 });
 
+test('partial package import remains available so a maintainer can resume missing proposals', async ({ page }) => {
+	let importRequest: Record<string, unknown> | null = null;
+	await page.route('**/api/**', async (route) => {
+		const url = new URL(route.request().url());
+		if (url.pathname === '/api/architecture/editorial-review' && route.request().method() === 'GET') {
+			return route.fulfill({ json: { permissions: { maintain: true, review: true }, counts: { total: 1 }, items: [proposal('D49', 'Configuration file organization')] } });
+		}
+		if (url.pathname === '/api/architecture/editorial-review/import' && route.request().method() === 'POST') {
+			importRequest = route.request().postDataJSON() as Record<string, unknown>;
+			return route.fulfill({ status: 207, json: { importedCount: 52, conflictCount: 1 } });
+		}
+		if (url.pathname === '/api/architecture/questions') return route.fulfill({ json: { questions: [], permissions: {} } });
+		return route.fulfill({ json: {} });
+	});
+
+	await page.goto('/architecture.html?view=decisions');
+	await page.getByRole('button', { name: 'Open editorial review' }).click();
+	await expect(page.getByRole('button', { name: 'Import prepared public package' })).toBeVisible();
+	await page.getByRole('button', { name: 'Import prepared public package' }).click();
+	const dialog = page.locator('#editorial-review-dialog');
+	await dialog.locator('#editorial-review-confirm-auth').fill('resume partial package import fixture');
+	await dialog.getByRole('button', { name: 'Confirm' }).click();
+	await expect(page.locator('#editorial-review-status')).toContainText('The package could not be imported safely. 52/53');
+	expect(importRequest).toMatchObject({ packageId: 'architecture-question-semantic-review-2026-12-20' });
+});
+
 test('editorial review loading and failure keep page layout stable across locales and narrow viewports', async ({ browser }) => {
 	for (const width of [320, 768, 1470]) {
 		for (const locale of ['en', 'pt-BR']) {

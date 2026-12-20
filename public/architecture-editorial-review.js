@@ -828,7 +828,7 @@ async function load() {
 		launchButton.textContent = t('openReview');
 		items = data.items ?? [];
 		const importButton = document.getElementById('editorial-review-import');
-		importButton.hidden = !permissions.maintain || items.length > 0;
+		importButton.hidden = !permissions.maintain;
 		renderCounts(data.counts ?? {});
 		updateHorizonFilter();
 		renderList();

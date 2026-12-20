@@ -503,13 +503,11 @@ export function reviewedAlternativeSubsetIsValid(reviewed: unknown, sourceAltern
 	if (!Array.isArray(reviewed) || reviewed.length > sourceAlternativeIds.length) return false;
 	const sourceOrder = new Map(sourceAlternativeIds.map((id, index) => [id, index]));
 	const seen = new Set<string>();
-	let lastIndex = -1;
 	return reviewed.every((item: any) => {
 		if (!item || typeof item.id !== "string" || typeof item.title !== "string" || seen.has(item.id)) return false;
 		const index = sourceOrder.get(item.id);
-		if (index === undefined || index <= lastIndex) return false;
+		if (index === undefined) return false;
 		seen.add(item.id);
-		lastIndex = index;
 		return true;
 	});
 }

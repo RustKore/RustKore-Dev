@@ -43,11 +43,11 @@ describe("official architecture Discord publication", () => {
 		expect(architecturePublicationIsApproved(snapshot, { version: 1, decisions: { "synthetic-1": { source_sha256: sourceSha256, reviewed_by: "reviewer", reviewed_at: "2026-99-99" } } })).toBe(false);
 	});
 
-	it("publishes an approved subset of source alternatives in source order", () => {
+	it("publishes approved unique subsets in the editorially reviewed order", () => {
 		const ids = ["yaml", "toml", "json"];
 		expect(reviewedAlternativeSubsetIsValid([{ id: "yaml", title: "YAML" }, { id: "json", title: "JSON" }], ids)).toBe(true);
 		expect(reviewedAlternativeSubsetIsValid([], ids)).toBe(true);
-		expect(reviewedAlternativeSubsetIsValid([{ id: "json", title: "JSON" }, { id: "yaml", title: "YAML" }], ids)).toBe(false);
+		expect(reviewedAlternativeSubsetIsValid([{ id: "json", title: "JSON" }, { id: "yaml", title: "YAML" }], ids)).toBe(true);
 		expect(reviewedAlternativeSubsetIsValid([{ id: "yaml", title: "YAML" }, { id: "yaml", title: "Duplicate" }], ids)).toBe(false);
 		expect(reviewedAlternativeSubsetIsValid([{ id: "not-official", title: "Invented" }], ids)).toBe(false);
 	});
