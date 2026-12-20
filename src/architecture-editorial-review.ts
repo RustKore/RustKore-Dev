@@ -627,14 +627,22 @@ export async function architectureEditorialReviewApi(
 			for (const item of remaining) {
 				const proposalRow = proposalByKey.get(`${item.batchId}:${item.decisionId}`),
 					current = currentById.get(item.decisionId);
-				if (
-					!proposalRow ||
-					!current ||
-					proposalRow.proposalSha256 !== item.proposalSha256 ||
-					proposalRow.sourceSha256 !== current.sourceSha256 ||
-					Number(proposalRow.sourceRevision) !== Number(current.decision.revision)
-				) {
-					conflicts.push({ item, stale: true, proposalRow, current, detail: 'The source or proposal changed after it was selected; reload and reconcile this item.' });
+				const sourceChanged = Boolean(
+					proposalRow &&
+					(!current ||
+						proposalRow.sourceSha256 !== current.sourceSha256 ||
+						Number(proposalRow.sourceRevision) !== Number(current.decision.revision)),
+				);
+				if (!proposalRow || !current || proposalRow.proposalSha256 !== item.proposalSha256 || sourceChanged) {
+					conflicts.push({
+						item,
+						stale: sourceChanged,
+						proposalRow,
+						current,
+						detail: sourceChanged
+							? 'The official source changed after this proposal was prepared; reload and reconcile this item.'
+							: 'The proposal changed after it was selected; reload and review the current content.',
+					});
 					continue;
 				}
 				try {
@@ -664,9 +672,9 @@ export async function architectureEditorialReviewApi(
 						statements.push(
 							db
 								.prepare(
-									"UPDATE architecture_editorial_review_proposals SET review_state='stale',last_error=?,updated_at=? WHERE batch_id=? AND decision_id=? AND review_state IN ('pending','approved') AND (proposal_sha256<>? OR source_revision<>? OR source_sha256<>? OR NOT EXISTS(SELECT 1 FROM architecture_decisions d WHERE d.id=? AND d.visibility='public' AND d.revision=?))",
+									"UPDATE architecture_editorial_review_proposals SET review_state='stale',last_error=?,updated_at=? WHERE batch_id=? AND decision_id=? AND review_state IN ('pending','approved') AND proposal_sha256=? AND (source_revision<>? OR source_sha256<>? OR NOT EXISTS(SELECT 1 FROM architecture_decisions d WHERE d.id=? AND d.visibility='public' AND d.revision=?))",
 								)
-								.bind(detail, timestamp, item.batchId, item.decisionId, item.proposalSha256, current?.decision.revision ?? null, current?.sourceSha256 ?? null, item.decisionId, current?.decision.revision ?? null),
+								.bind(detail, timestamp, item.batchId, item.decisionId, proposalRow?.proposalSha256 ?? null, current?.decision.revision ?? null, current?.sourceSha256 ?? null, item.decisionId, current?.decision.revision ?? null),
 						);
 					statements.push(
 						db

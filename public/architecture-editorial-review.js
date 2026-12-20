@@ -9,6 +9,7 @@ let permissions = { maintain: false, review: false };
 let queueCounts = {};
 let generation = 0;
 let pendingOperation = null;
+let confirmationSnapshot = [];
 
 const copy = {
 	en: {
@@ -715,6 +716,7 @@ function renderDetail(item) {
 }
 
 function showConfirmation(action, selected) {
+	confirmationSnapshot = selected.map((item) => ({ ...item }));
 	const dialog = document.getElementById('editorial-review-dialog');
 	const content = document.getElementById('editorial-review-confirm-content');
 	content.replaceChildren();
@@ -909,15 +911,18 @@ document.getElementById('editorial-review-apply')?.addEventListener('click', () 
 	const selected = selectedFor('apply');
 	if (selected.length) showConfirmation('apply', selected);
 });
-document
+	document
 	.getElementById('editorial-review-confirm-cancel')
 	?.addEventListener('click', () => document.getElementById('editorial-review-dialog').close());
+document.getElementById('editorial-review-dialog')?.addEventListener('close', () => {
+	confirmationSnapshot = [];
+});
 document.getElementById('editorial-review-confirm-form')?.addEventListener('submit', async (event) => {
 	event.preventDefault();
 	const dialog = document.getElementById('editorial-review-dialog'),
 		action = dialog.dataset.action;
 	const chosenKeys = [...dialog.querySelectorAll('#editorial-review-confirm-content input:checked')].map((input) => input.dataset.key);
-	const chosen = items.filter((item) => chosenKeys.includes(keyOf(item)));
+	const chosen = confirmationSnapshot.filter((item) => chosenKeys.includes(keyOf(item)));
 	if (action !== 'import' && !chosen.length) {
 		dialog.close();
 		setStatus(t('noOperation'));

@@ -42,3 +42,12 @@ test('D14 records the approved YAML format without carrying the format choice as
 	assert.match(item.discordCopy.question, /YAML is the approved native format/);
 	assert.equal(item.discordCopy.alternatives.length, 0);
 });
+
+test('absence instructions never become official Discord conclusions', () => {
+	const pack = parseArchitectureEditorialReviewPack(source);
+	for (const item of pack.entries) {
+		assert.doesNotMatch(item.discordCopy.conclusion, /keep the official record open/i, item.canonicalId);
+		assert.doesNotMatch(item.discordCopy.conclusion, /^none\b/i, item.canonicalId);
+	}
+	assert.equal(pack.entries.filter((item) => item.discordCopy.conclusion === '').length, 53);
+});

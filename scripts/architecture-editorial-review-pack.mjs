@@ -45,9 +45,7 @@ function parseEntry(id, title, body) {
 	const evidence = [...clientEvidence.matchAll(/\[[^\]]+\]\((https:\/\/[^)]+)\)/g)].map((match) => match[1]);
 	const proposedTitle = clean(field(proposal, 'Title'));
 	const proposedQuestion = clean(field(proposal, 'Question'));
-	const conclusion = clean(field(proposal, 'Official conclusion'))
-		.replace(/^None;?/i, '')
-		.trim();
+	const conclusion = clean(field(proposal, 'Official conclusion')).replace(/^none(?:\s*;.*)?$/i, '').trim();
 	const discussionParts = [
 		['Context', field(proposal, 'Context')],
 		['Established direction', field(proposal, 'Established direction')],

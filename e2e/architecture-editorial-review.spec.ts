@@ -55,6 +55,7 @@ test('architecture editorial queue filters and reviews a selected batch without 
 			return route.fulfill({ json: { results: [{ decisionId: 'synthetic-d49', result: 'approved' }] } });
 		}
 		if (url.pathname === '/api/architecture/questions') return route.fulfill({ json: { questions: [], permissions: {} } });
+		if (url.pathname === '/api/architecture/model') return route.fulfill({ json: { levels: ['C1', 'C2', 'C3'], elements: [], relationships: [], decisions: [], permissions: {} } });
 		return route.fulfill({ json: {} });
 	});
 
@@ -88,6 +89,46 @@ test('architecture editorial queue filters and reviews a selected batch without 
 	await page.setViewportSize({ width: 390, height: 844 });
 	const geometry = await page.evaluate(() => ({ width: document.documentElement.clientWidth, scrollWidth: document.documentElement.scrollWidth }));
 	expect(geometry.scrollWidth).toBeLessThanOrEqual(geometry.width);
+});
+
+test('confirmation submits the exact proposal snapshot the reviewer saw even if the queue refreshes', async ({ page }) => {
+	const original = proposal('D49', 'Configuration file organization');
+	const replacement = { ...proposal('D49', 'A changed proposal not yet reviewed'), proposalSha256: 'replacement-proposal-hash' };
+	let loads = 0;
+	let releaseRefresh: (() => void) | undefined;
+	const refreshGate = new Promise<void>((resolve) => (releaseRefresh = resolve));
+	await page.route('**/api/**', async (route) => {
+		const url = new URL(route.request().url());
+		if (url.pathname === '/api/architecture/editorial-review' && route.request().method() === 'GET') {
+			loads++;
+			if (loads === 2) await refreshGate;
+			return route.fulfill({ json: { permissions: { maintain: true, review: true }, counts: { total: 1, pending: 1 }, items: [loads === 1 ? original : replacement] } });
+		}
+		if (url.pathname === '/api/architecture/editorial-review/approve' && route.request().method() === 'POST') {
+			return route.fulfill({ json: { results: [{ decisionId: original.decisionId, result: 'approved' }] } });
+		}
+		if (url.pathname === '/api/architecture/questions') return route.fulfill({ json: { questions: [], permissions: {} } });
+		if (url.pathname === '/api/architecture/model') return route.fulfill({ json: { levels: ['C1', 'C2', 'C3'], elements: [], relationships: [], decisions: [], permissions: {} } });
+		return route.fulfill({ json: {} });
+	});
+
+	await page.goto('/architecture.html?view=decisions');
+	await page.getByRole('button', { name: 'Open editorial review' }).click();
+	await page.getByRole('button', { name: 'Refresh' }).click();
+	await page.locator('.editorial-review-row input').check();
+	await page.getByRole('button', { name: 'Approve selected' }).click();
+	const dialog = page.locator('#editorial-review-dialog');
+	await expect(dialog).toContainText('Configuration file organization');
+	releaseRefresh?.();
+	await expect(page.getByText('A changed proposal not yet reviewed', { exact: true })).toBeVisible();
+	await expect(dialog).toContainText('Configuration file organization');
+	await expect(dialog).not.toContainText('A changed proposal not yet reviewed');
+	await dialog.locator('#editorial-review-confirm-auth').fill('confirmed original proposal snapshot');
+	const approvalRequest = page.waitForRequest((request) => request.url().endsWith('/api/architecture/editorial-review/approve'));
+	await dialog.getByRole('button', { name: 'Confirm' }).click();
+	const request = await approvalRequest;
+	const submitted = request.postDataJSON() as Record<string, unknown>;
+	expect((submitted.items as Array<{ proposalSha256: string }>)[0].proposalSha256).toBe(original.proposalSha256);
 });
 
 test('proposal with no source alternatives can be saved without manufacturing an empty alternative', async ({ page }) => {
