@@ -5769,8 +5769,8 @@ describe("Discord transactional task outbox", () => {
 		const forum="1578496956666666666",threadId=nextId(),url=`https://discord.com/channels/${guildId}/${threadId}`;
 		const created=await webRequest("/api/architecture/questions","POST",maintainerSession,{title:"Synthetic adoption retry",description:"Validate retry after a lost starter update.",state:"open",discordTopicUrl:url,componentIds:[],taskIds:[]},{...runtimeEnv,DISCORD_EVENT_DELIVERY_ENABLED:"true"});
 		expect(created.status).toBe(201);const record=await created.json<any>(),event=await eventFor(record.id);
-		const thread=forumThread(record.id,event.sourceActivityId,threadId,{entityType:"decision",forumId:forum,name:"Old title"}),icon=correlationIconUrl({kind:"snapshot",entityType:"decision",entityId:record.id,revision:String(event.aggregateRevision??1),sourceId:event.sourceActivityId,event:"snapshot"});
-		const starter=starterMessage(record.id,event.sourceActivityId,threadId,{content:"Old publication",embeds:[{title:"Outdated public copy",footer:{text:`rk-decision:${record.id} · rk-snapshot:decision:${record.id}:0`,icon_url:icon}}]}),reply={id:nextId(),channel_id:threadId,author:{id:nextId(),bot:false},content:"Preserve this community reply."};
+		const thread=forumThread(record.id,event.sourceActivityId,threadId,{entityType:"decision",forumId:forum,name:"Old title"});
+		const starter=starterMessage(record.id,event.sourceActivityId,threadId,{content:"Old publication",embeds:[{title:"Outdated public copy"}]}),reply={id:nextId(),channel_id:threadId,author:{id:nextId(),bot:false},content:"Preserve this community reply."};
 		let starterPatches=0,topicCreates=0,failNextStarterPatch=true;
 		const api=baseDiscordApi({forumId:forum,extra:async(request,requestUrl)=>{
 			if(requestUrl.pathname===`/api/v10/channels/${threadId}`)return response(thread);
