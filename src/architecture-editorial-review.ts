@@ -44,7 +44,7 @@ const operationPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3
 const boundedOperationDetail = (value: string) => Array.from(value).slice(0, 1000).join('');
 const pack = reviewPack as any;
 
-function normalizeProposal(value: unknown): EditorialProposal {
+export function normalizeEditorialProposal(value: unknown): EditorialProposal {
 	if (!isRecord(value) || !isRecord(value.officialRecord) || !isRecord(value.discordCopy))
 		throw new Error('An official record and Discord copy proposal are required');
 	const officialRecord = value.officialRecord;
@@ -65,7 +65,7 @@ function normalizeProposal(value: unknown): EditorialProposal {
 			throw new Error('Each alternative must map to a unique source position');
 		seen.add(entry.sourceIndex);
 		return { sourceIndex: entry.sourceIndex, title: text(entry.title, 'Alternative title', 200) };
-	});
+	}).sort((left: { sourceIndex: number }, right: { sourceIndex: number }) => left.sourceIndex - right.sourceIndex);
 	if (!Array.isArray(value.evidence) || value.evidence.length > 50) throw new Error('Evidence must contain at most 50 references');
 	const evidence = value.evidence.map((entry: unknown) => {
 		const reference = text(entry, 'Evidence reference', 500);
@@ -219,7 +219,7 @@ function batchItem(entry: any, current: any, batchId: string) {
 			registeredAlternativeTitles.length !== sourceAlternativeCount ||
 			registeredAlternativeTitles.some((title: string, index: number) => title !== current.alternatives[index]?.title));
 	const sourceConflict = current.decision.title !== entry.sourceSnapshot.title || current.decision.problem !== entry.sourceSnapshot.problem;
-	const proposal: EditorialProposal = normalizeProposal({
+	const proposal: EditorialProposal = normalizeEditorialProposal({
 		officialRecord: entry.officialProposal,
 		discordCopy: {
 			...entry.discordCopy,
@@ -490,7 +490,7 @@ export async function architectureEditorialReviewApi(
 			await hooks.requireWrite(request, identity);
 			const [, batchId, decisionId] = proposalMatch,
 				body = await request.json<any>(),
-				proposal = normalizeProposal(body.proposal);
+				proposal = normalizeEditorialProposal(body.proposal);
 			const current = await currentQuestion(db, decisionId);
 			if (
 				!current ||
@@ -634,7 +634,7 @@ export async function architectureEditorialReviewApi(
 					proposalRow.sourceSha256 !== current.sourceSha256 ||
 					Number(proposalRow.sourceRevision) !== Number(current.decision.revision)
 				) {
-					conflicts.push({ item, detail: 'The source or proposal changed after it was selected; reload and reconcile this item.' });
+					conflicts.push({ item, stale: true, proposalRow, current, detail: 'The source or proposal changed after it was selected; reload and reconcile this item.' });
 					continue;
 				}
 				try {
@@ -645,28 +645,29 @@ export async function architectureEditorialReviewApi(
 							!proposalRow.reviewedBy
 						)
 							throw new Error('Only a current, approved proposal can be applied');
-						const proposal = normalizeProposal(safeJson(proposalRow.proposalJson));
+						const proposal = normalizeEditorialProposal(safeJson(proposalRow.proposalJson));
 						if (proposal.discordCopy.alternatives.some((alt) => alt.sourceIndex >= current.alternatives.length))
 							throw new Error('An alternative mapping no longer exists on the official record');
 						valid.push({ item, proposalRow, current, proposal });
 					} else if (proposalRow.reviewState !== 'pending') throw new Error('Only a pending proposal can be reviewed');
-					else valid.push({ item, proposalRow, current, proposal: normalizeProposal(safeJson(proposalRow.proposalJson)) });
+					else valid.push({ item, proposalRow, current, proposal: normalizeEditorialProposal(safeJson(proposalRow.proposalJson)) });
 				} catch (error) {
-					conflicts.push({ item, detail: error instanceof Error ? error.message : 'This proposal cannot be processed' });
+					conflicts.push({ item, stale: false, proposalRow, current, detail: error instanceof Error ? error.message : 'This proposal cannot be processed' });
 				}
 			}
 
 			const recordConflictResults = async (chunk: any[]) => {
 				const timestamp = now(),
 					statements: any[] = [];
-				for (const { item, detail } of chunk) {
-					statements.push(
-						db
-							.prepare(
-								"UPDATE architecture_editorial_review_proposals SET review_state='stale',last_error=?,updated_at=? WHERE batch_id=? AND decision_id=? AND review_state IN ('pending','approved')",
-							)
-							.bind(detail, timestamp, item.batchId, item.decisionId),
-					);
+				for (const { item, detail, stale, proposalRow, current } of chunk) {
+					if (stale)
+						statements.push(
+							db
+								.prepare(
+									"UPDATE architecture_editorial_review_proposals SET review_state='stale',last_error=?,updated_at=? WHERE batch_id=? AND decision_id=? AND review_state IN ('pending','approved') AND (proposal_sha256<>? OR source_revision<>? OR source_sha256<>? OR NOT EXISTS(SELECT 1 FROM architecture_decisions d WHERE d.id=? AND d.visibility='public' AND d.revision=?))",
+								)
+								.bind(detail, timestamp, item.batchId, item.decisionId, item.proposalSha256, current?.decision.revision ?? null, current?.sourceSha256 ?? null, item.decisionId, current?.decision.revision ?? null),
+						);
 					statements.push(
 						db
 							.prepare(
@@ -674,12 +675,12 @@ export async function architectureEditorialReviewApi(
 							)
 							.bind(operationId, item.batchId, item.decisionId, item.proposalSha256, 'conflict', boundedOperationDetail(detail), timestamp),
 					);
-					const row = proposalByKey.get(`${item.batchId}:${item.decisionId}`);
-					if (row)
+					const row = proposalRow ?? proposalByKey.get(`${item.batchId}:${item.decisionId}`);
+					if (stale && row)
 						statements.push(
 							db
 								.prepare(
-									'INSERT INTO architecture_editorial_proposal_history(id,batch_id,decision_id,action,source_revision,source_sha256,proposal_sha256,actor_id,actor_label,operation_id,rationale,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
+									"INSERT INTO architecture_editorial_proposal_history(id,batch_id,decision_id,action,source_revision,source_sha256,proposal_sha256,actor_id,actor_label,operation_id,rationale,created_at) SELECT ?,?,?,?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM architecture_editorial_review_proposals p WHERE p.batch_id=? AND p.decision_id=? AND p.review_state='stale' AND p.last_error=? AND p.updated_at=?)",
 								)
 								.bind(
 									randomId(),
@@ -692,6 +693,10 @@ export async function architectureEditorialReviewApi(
 									identity.collaboratorId,
 									identity.githubLogin,
 									operationId,
+									detail,
+									timestamp,
+									item.batchId,
+									item.decisionId,
 									detail,
 									timestamp,
 								),

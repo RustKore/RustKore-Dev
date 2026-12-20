@@ -59,7 +59,7 @@ import releaseRequirementsMigration from "../migrations/0046_task_release_requir
 import architectureQuestionIndexMigration from "../migrations/0040_architecture_question_index.sql?raw";
 import { hasPublicTranslation, translatePublicContent } from "../public/content-i18n.js";
 import { architecturePublicationDigest, sha256Json } from "../integrations/discord/architecture-publication-approval.js";
-import { architectureEditorialReviewApi } from "../src/architecture-editorial-review.js";
+import { architectureEditorialReviewApi, normalizeEditorialProposal } from "../src/architecture-editorial-review.js";
 import { correlationIconUrl } from "../integrations/discord/correlation.js";
 import roadmapCatalogFixture from "./fixtures/feature-roadmap-import.json";
 import roadmapMigrationReference from "./fixtures/feature-roadmap-migration-reference.json";
@@ -6926,6 +6926,11 @@ it("rejects candidate C4 migrations on revision drift without partial writes", a
 describe("consolidated architecture editorial review", () => {
 	const hooks = { requireWrite: async () => undefined, authorize: async () => true };
 
+	it("normalizes reviewed alternatives into official source order", () => {
+		const normalized = normalizeEditorialProposal({ officialRecord: { ptBR: { title: "Questão", problem: "Problema." }, en: { title: "Question", problem: "Problem." } }, discordCopy: { title: "Question", question: "Question?", discussion: "Discuss the documented trade-offs.", conclusion: "", alternatives: [{ sourceIndex: 1, title: "Second" }, { sourceIndex: 0, title: "First" }] }, evidence: [], horizon: "MVP", formalUnits: "Pending", rationale: "" });
+		expect(normalized.discordCopy.alternatives.map((alternative) => alternative.sourceIndex)).toEqual([0, 1]);
+	});
+
 	it("rejects anonymous access and excludes private proposals from the authenticated queue", async () => {
 		const anonymous = await architectureEditorialReviewApi(new Request("https://rustkore.dev/api/architecture/editorial-review"), db, null, hooks as any);
 		expect(anonymous?.status).toBe(403);
@@ -6958,6 +6963,7 @@ describe("consolidated architecture editorial review", () => {
 		const sourceHash = await sha256Json(source), proposal = { officialRecord: { ptBR: { title, problem }, en: { title, problem: "Revised synthetic question." } }, discordCopy: { title, question: "What is the revised editorial question?", discussion: "Editorial only.", conclusion: "", alternatives: [] }, evidence: ["https://github.com/RustKore/RustKore/blob/main/docs/architecture.md"], horizon: "MVP", formalUnits: "None", rationale: "Synthetic regression fixture" };
 		const proposalHash = await sha256Json(proposal), reference = "Synthetic test authorization";
 		const rationale = "Long audited reviewer rationale for safe batch test. ".repeat(30).slice(0, 1500);
+		let duplicateReviewOperation = "";
 		const request = (action: "approve" | "apply", operationId: string) => architectureEditorialReviewApi(new Request(`https://rustkore.dev/api/architecture/editorial-review/${action}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ operationId, authorizationReference: reference, items: [{ batchId, decisionId, proposalSha256: proposalHash, ...(action === "approve" ? { rationale } : {}) }] }) }), db, { collaboratorId: reviewer.id, githubLogin: "synthetic-reviewer", sessionHash: "synthetic-session" }, hooks as any);
 		await db.batch([
 			db.prepare("INSERT INTO architecture_decisions(id,title,problem,status,visibility,created_at,updated_at,question_state,discord_topic_url) VALUES(?,?,?,'discussion','public',?,?,'open',?)").bind(decisionId,title,problem,timestamp,timestamp,"https://discord.com/channels/1578496950393639105/1578604747609481288"),
@@ -6970,6 +6976,10 @@ describe("consolidated architecture editorial review", () => {
 			expect(await db.prepare("SELECT review_state AS state,reviewed_by AS reviewer,review_authorization_reference AS reference FROM architecture_editorial_review_proposals WHERE batch_id=? AND decision_id=?").bind(batchId,decisionId).first<any>()).toEqual({ state: "approved", reviewer: reviewer.id, reference });
 			expect(await db.prepare("SELECT length(review_rationale) AS rationaleLength FROM architecture_editorial_review_proposals WHERE batch_id=? AND decision_id=?").bind(batchId,decisionId).first<any>()).toEqual({ rationaleLength: rationale.length });
 			expect(await db.prepare("SELECT length(detail) AS detailLength FROM architecture_editorial_review_operation_items WHERE operation_id=? AND decision_id=?").bind(reviewOperation,decisionId).first<any>()).toEqual({ detailLength: 1000 });
+			duplicateReviewOperation = crypto.randomUUID();
+			const duplicateReview = await request("approve", duplicateReviewOperation);
+			expect((await duplicateReview?.json<any>()).results).toEqual([expect.objectContaining({ result: "conflict" })]);
+			expect(await db.prepare("SELECT review_state AS state,reviewed_by AS reviewer FROM architecture_editorial_review_proposals WHERE batch_id=? AND decision_id=?").bind(batchId,decisionId).first<any>()).toEqual({ state: "approved", reviewer: reviewer.id });
 			const applied = await request("apply",applyOperation);
 			expect(applied?.status).toBe(200);
 			expect(await db.prepare("SELECT problem,status,visibility,question_state AS questionState FROM architecture_decisions WHERE id=?").bind(decisionId).first<any>()).toEqual({ problem, status: "discussion", visibility: "public", questionState: "open" });
@@ -6988,7 +6998,7 @@ describe("consolidated architecture editorial review", () => {
 			expect((await replay!.json<any>()).idempotent).toBe(true);
 			expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM discord_event_outbox WHERE entity_type='decision' AND entity_id=?").bind(decisionId).first<any>()).count)).toBe(1);
 		} finally {
-			await db.batch([db.prepare("DELETE FROM discord_event_outbox WHERE entity_id=?").bind(decisionId),db.prepare("DELETE FROM discord_architecture_publication_review_history WHERE decision_id=?").bind(decisionId),db.prepare("DELETE FROM discord_architecture_publication_copies WHERE decision_id=?").bind(decisionId),db.prepare("DELETE FROM architecture_decision_translations WHERE decision_id=?").bind(decisionId),db.prepare("DELETE FROM architecture_editorial_proposal_history WHERE batch_id=?").bind(batchId),db.prepare("DELETE FROM architecture_editorial_review_operation_items WHERE operation_id IN (?,?)").bind(reviewOperation,applyOperation),db.prepare("DELETE FROM architecture_editorial_review_operations WHERE id IN (?,?)").bind(reviewOperation,applyOperation),db.prepare("DELETE FROM architecture_editorial_review_proposals WHERE batch_id=?").bind(batchId),db.prepare("DELETE FROM architecture_editorial_review_batches WHERE id=?").bind(batchId),db.prepare("DELETE FROM architecture_history WHERE entity_id=?").bind(decisionId),db.prepare("DELETE FROM architecture_decisions WHERE id=?").bind(decisionId)]);
+			await db.batch([db.prepare("DELETE FROM discord_event_outbox WHERE entity_id=?").bind(decisionId),db.prepare("DELETE FROM discord_architecture_publication_review_history WHERE decision_id=?").bind(decisionId),db.prepare("DELETE FROM discord_architecture_publication_copies WHERE decision_id=?").bind(decisionId),db.prepare("DELETE FROM architecture_decision_translations WHERE decision_id=?").bind(decisionId),db.prepare("DELETE FROM architecture_editorial_proposal_history WHERE batch_id=?").bind(batchId),db.prepare("DELETE FROM architecture_editorial_review_operation_items WHERE operation_id IN (?,?,?)").bind(reviewOperation,duplicateReviewOperation,applyOperation),db.prepare("DELETE FROM architecture_editorial_review_operations WHERE id IN (?,?,?)").bind(reviewOperation,duplicateReviewOperation,applyOperation),db.prepare("DELETE FROM architecture_editorial_review_proposals WHERE batch_id=?").bind(batchId),db.prepare("DELETE FROM architecture_editorial_review_batches WHERE id=?").bind(batchId),db.prepare("DELETE FROM architecture_history WHERE entity_id=?").bind(decisionId),db.prepare("DELETE FROM architecture_decisions WHERE id=?").bind(decisionId)]);
 		}
 	});
 });
