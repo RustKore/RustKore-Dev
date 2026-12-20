@@ -544,7 +544,7 @@ export function decisionEmbed(snapshot: DecisionSnapshot, row: ClaimedEvent) {
 	const sections = [`**Question**\n${safeDiscordText(snapshot.problem,900)}`];
 	if (alternatives.length) sections.push(`**Options under consideration**\n${alternatives.slice(0,8).join("\n")}`);
 	if(snapshot.conclusion)sections.push(`**Conclusion**\n${safeDiscordText(snapshot.conclusion,900)}`);
-	if (discussionOpen) sections.push(`**Discussion**\n${safeDiscordText(snapshot.discussion ?? "Share evidence or reasoning related to this question.",900)}`);
+	if (discussionOpen) sections.push(`**Discussion**\n${safeDiscordText(snapshot.discussion ?? "Share evidence or reasoning related to this question.",2000)}`);
 	sections.push(`**Status**\n${status}`);
 	const description = sections.join("\n\n").slice(0,3900);
 	const title=`${snapshot.publicId?`${snapshot.publicId} · `:""}${snapshot.title}`;

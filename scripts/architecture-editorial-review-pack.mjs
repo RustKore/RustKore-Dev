@@ -1,0 +1,149 @@
+import { createHash } from 'node:crypto';
+import { readFile, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const sourcePath = path.join(root, 'docs/architecture-question-semantic-review-2026-12-20.md');
+const outputPath = path.join(root, 'integrations/discord/architecture-editorial-review-pack.json');
+const headingPattern = /^## (D\d{2}) — (.+)$/gm;
+
+function sectionText(markdown, heading) {
+	const index = markdown.indexOf(heading);
+	if (index < 0) return '';
+	const after = markdown.slice(index + heading.length);
+	const next = after.search(/^## D\d{2} — /m);
+	return (next < 0 ? after : after.slice(0, next)).trim();
+}
+
+function field(text, label) {
+	const escaped = label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+	const match = new RegExp(`^- (?:\\*\\*)?${escaped}:(?:\\*\\*)?\\s*(.*)$`, 'm').exec(text);
+	if (!match) return '';
+	const start = match.index + match[0].length;
+	const rest = text.slice(start);
+	const nextBullet = rest.search(/\n- (?:\*\*)?[^:\n]+:(?:\*\*)?/);
+	const nextHeading = rest.search(/\n#{2,3} /);
+	const next = [nextBullet, nextHeading].filter((index) => index >= 0).sort((a, b) => a - b)[0] ?? -1;
+	return [match[1], next < 0 ? rest : rest.slice(0, next)].join('\n').trim().replace(/^\n+/, '').replace(/\n+$/, '');
+}
+
+function clean(value) {
+	return value
+		.replace(/\s+/g, ' ')
+		.replace(/`([^`]+)`/g, '$1')
+		.trim();
+}
+
+function parseEntry(id, title, body) {
+	const snapshot = sectionText(body, '### Official record snapshot');
+	const prior = sectionText(body, '### Previous English Discord copy (exact snapshot)');
+	const proposal = sectionText(body, '### Proposed English publication (draft; not approved)');
+	const recordUrl = /\*\*Official record:\*\* \[Open RustKore-DEV question\]\(([^)]+)\)/.exec(body)?.[1] ?? '';
+	const discordUrl = /\*\*Existing discussion:\*\* \[Open the same Discord topic\]\(([^)]+)\)/.exec(body)?.[1] ?? '';
+	const clientEvidence = sectionText(body, '- **Client evidence:');
+	const evidence = [...clientEvidence.matchAll(/\[[^\]]+\]\((https:\/\/[^)]+)\)/g)].map((match) => match[1]);
+	const proposedTitle = clean(field(proposal, 'Title'));
+	const proposedQuestion = clean(field(proposal, 'Question'));
+	const conclusion = clean(field(proposal, 'Official conclusion'))
+		.replace(/^None;?/i, '')
+		.trim();
+	const discussionParts = [
+		['Context', field(proposal, 'Context')],
+		['Established direction', field(proposal, 'Established direction')],
+		['Current recommendation', field(proposal, 'Current recommendation (not an approval)')],
+		['Alternatives and trade-offs', field(proposal, 'Alternatives and trade-offs')],
+		['Evidence', field(proposal, 'Evidence')],
+		['Discussion', field(proposal, 'Discussion prompt')],
+	].filter(
+		([, value]) =>
+			clean(value) && !/^no (additional )?(context|recommendation|alternatives|evidence) (is |are )?recorded\.?$/i.test(clean(value)),
+	);
+	const discussion = discussionParts.map(([label, value]) => `**${label}**\n${clean(value)}`).join('\n\n');
+	const existingAlternatives = field(prior, 'Alternatives');
+	const previousAlternatives =
+		existingAlternatives && !/^none\.?$/i.test(existingAlternatives)
+			? existingAlternatives
+					.split(/\s*;\s*|\s*\n\s*[-•]\s*/)
+					.map(clean)
+					.filter(Boolean)
+			: [];
+	const registered = field(snapshot, 'Registered alternatives');
+	const alternatives = field(proposal, 'Superseded recommendation and alternatives') ? [] : previousAlternatives;
+	const sourceTitle = clean(field(snapshot, 'Source title'));
+	const sourceProblem = clean(field(snapshot, 'Problem'));
+	if (!recordUrl || !discordUrl || !sourceTitle || !sourceProblem || !proposedTitle || !proposedQuestion)
+		throw new Error(`${id} is missing a required source or proposed field`);
+	const entry = {
+		canonicalId: id,
+		title,
+		recordUrl,
+		discordUrl,
+		sourceSnapshot: {
+			title: sourceTitle,
+			problem: sourceProblem,
+			motivation: clean(field(snapshot, 'Motivation')),
+			recommendation: clean(field(snapshot, 'Recommendation (not necessarily approved)')),
+			stateNote: clean(field(snapshot, 'State note')),
+			alternatives: registered,
+		},
+		previousEnglish: {
+			title: clean(field(prior, 'Title')),
+			question: clean(field(prior, 'Question')),
+			discussion: clean(field(prior, 'Discussion')),
+			conclusion: clean(field(prior, 'Conclusion')).replace(/^none\.?$/i, ''),
+			alternatives: previousAlternatives,
+		},
+		officialProposal: {
+			ptBR: { title: sourceTitle, problem: sourceProblem },
+			en: { title: proposedTitle, problem: proposedQuestion },
+		},
+		discordCopy: { title: proposedTitle, question: proposedQuestion, discussion, conclusion, alternatives },
+		evidence,
+		horizon: clean(field(body, 'Horizon')),
+		formalUnits: clean(field(body, 'Formal units')),
+		rationale: clean(field(proposal, 'Change and rationale')),
+	};
+	if (id === 'D14') {
+		entry.officialProposal.ptBR.problem =
+			'YAML foi aprovado como formato nativo pela unidade yaml-format. Parser, subconjunto, schema, valores padrão, precedência, composição, validação e editor visual permanecem em aberto.';
+		entry.officialProposal.en.problem =
+			'The yaml-format unit approves YAML as the native configuration format. Parser, subset, schema, defaults, precedence, composition, validation and visual editing remain open.';
+		entry.discordCopy.question =
+			'YAML is the approved native format. Which parser, subset, schema, defaults, precedence, composition and validation choices remain unresolved?';
+	}
+	return entry;
+}
+
+export function parseArchitectureEditorialReviewPack(markdown) {
+	const matches = [...markdown.matchAll(headingPattern)];
+	const entries = matches.map((match, index) => {
+		const end = matches[index + 1]?.index ?? markdown.length;
+		return parseEntry(match[1], match[2], markdown.slice(match.index, end));
+	});
+	const ids = entries.map((entry) => entry.canonicalId);
+	if (entries.length !== 53 || new Set(ids).size !== 53 || ids.some((id) => ['D25', 'D36', 'D57', 'D59'].includes(id))) {
+		throw new Error(`Expected exactly 53 unique public entries and no private drafts; found ${entries.length}`);
+	}
+	return {
+		packageId: 'architecture-question-semantic-review-2026-12-20',
+		preparedAs: 'Codex (automated editorial preparation; human review pending)',
+		sourceDocument: 'docs/architecture-question-semantic-review-2026-12-20.md',
+		sourceDocumentSha256: createHash('sha256').update(markdown).digest('hex'),
+		entries,
+	};
+}
+
+async function main() {
+	const markdown = await readFile(sourcePath, 'utf8');
+	const pack = parseArchitectureEditorialReviewPack(markdown);
+	await writeFile(outputPath, `${JSON.stringify(pack, null, 2)}\n`);
+	process.stdout.write(`Built ${pack.entries.length} public proposals from ${pack.sourceDocument} (${pack.sourceDocumentSha256})\n`);
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+	main().catch((error) => {
+		process.stderr.write(`${error.message}\n`);
+		process.exitCode = 1;
+	});
+}

@@ -10,6 +10,7 @@
 <title data-i18n="architecture.title">RustKore Architecture</title>
 <link rel="preload" as="style" href="/styles.css"><link rel="preload" as="style" href="/loading-states.css"><link rel="preload" as="style" href="/architecture.css"><link rel="preload" as="style" href="/architecture-graph.css"><link rel="preload" as="style" href="/prototype-ui.css?v=20261216-12"><link rel="stylesheet" href="/styles.css"><link rel="stylesheet" href="/loading-states.css">
 <link rel="stylesheet" href="/architecture.css">
+<link rel="stylesheet" href="/architecture-editorial-review.css">
 <link rel="stylesheet" href="/architecture-graph.css">
 <link rel="stylesheet" href="/controls.css">
 <link rel="stylesheet" href="/guidance.css">
@@ -20,6 +21,7 @@
 <script src="/back-to-top.js" defer></script>
 <script type="module" src="/architecture.js"></script>
 <script type="module" src="/architecture-questions.js"></script>
+<script type="module" src="/architecture-editorial-review.js"></script>
 <script type="module" src="/architecture-view-tabs.js"></script>
 <script type="module" src="/guidance.js"></script>
 </head>
@@ -89,6 +91,31 @@
   </div>
   <section class="architecture-questions" aria-labelledby="questions-title" hidden>
     <div class="questions-heading"><div><p class="section-kicker" data-i18n="questions.eyebrow">ARCHITECTURE / QUESTIONS</p><h2 id="questions-title" data-i18n="questions.title">Architecture questions</h2><p data-i18n="questions.intro">The index records context and conclusions. Discussions happen in the linked Discord topic.</p></div><button id="add-question" class="button button-small" type="button" hidden data-i18n="questions.add">Record a question</button></div>
+    <section id="editorial-review-panel" class="editorial-review" hidden aria-labelledby="editorial-review-title" aria-busy="true">
+      <header class="editorial-review-heading"><div><p class="section-kicker">EDITORIAL / REVIEW QUEUE</p><h2 id="editorial-review-title">Consolidated editorial review</h2><p>Review bilingual source text and its English Discord copy. Editorial approval never approves or closes an architectural decision.</p></div><div class="editorial-review-actions"><button id="editorial-review-import" class="button button-small" type="button" hidden>Import prepared public package</button><button id="editorial-review-refresh" class="button button-small button-quiet" type="button">Refresh</button></div></header>
+      <div id="editorial-review-counts" class="editorial-review-counts" aria-label="Editorial review counts"></div>
+      <p id="editorial-review-status" class="editorial-review-status" role="status" aria-live="polite"></p>
+      <div class="editorial-review-controls">
+        <label>Find a proposal<input id="editorial-review-search" type="search" autocomplete="off" placeholder="Dxx, title or text"></label>
+        <label>Review state<select id="editorial-review-state"><option value="">All states</option><option value="pending">Pending</option><option value="approved">Approved</option><option value="rejected">Rejected</option><option value="changes_requested">Changes requested</option><option value="stale">Out of date</option><option value="applied">Applied</option></select></label>
+        <label>Change type<select id="editorial-review-type"><option value="">All changes</option><option value="source">Official record</option><option value="discord">Discord copy</option><option value="both">Record and Discord copy</option></select></label>
+        <label>Horizon<select id="editorial-review-horizon"><option value="">All horizons</option></select></label>
+        <label>Divergence<select id="editorial-review-divergence"><option value="">Any</option><option value="yes">Has conflict</option><option value="no">No conflict detected</option></select></label>
+        <label>Publication<select id="editorial-review-publication"><option value="">All publication states</option><option value="not_queued">Not queued</option><option value="pending">Pending</option><option value="published">Published</option><option value="failed">Failed or blocked</option></select></label>
+      </div>
+      <div class="editorial-review-bulk" id="editorial-review-bulk" hidden>
+        <span id="editorial-review-selection-count"></span>
+        <button class="button button-small" id="editorial-review-approve" type="button">Approve selected</button>
+        <button class="button button-small button-quiet" id="editorial-review-reject" type="button">Reject selected</button>
+        <button class="button button-small button-quiet" id="editorial-review-request-changes" type="button">Request changes</button>
+        <button class="button button-small button-quiet" id="editorial-review-apply" type="button" hidden>Apply approved</button>
+        <button class="button button-small button-quiet" id="editorial-review-clear" type="button">Clear selection</button>
+      </div>
+      <div class="editorial-review-layout">
+        <nav id="editorial-review-list" class="editorial-review-list" aria-label="Editorial proposals"></nav>
+        <article id="editorial-review-detail" class="editorial-review-detail" aria-live="polite"><p class="details-placeholder">Select a proposal to compare its source and publication copy.</p></article>
+      </div>
+    </section>
     <div class="question-summary" aria-label="Authorized question summary" data-i18n-aria-label="questions.summaryLabel">
       <div><strong id="question-total">—</strong><span data-i18n="questions.total">Questions</span></div>
       <div><strong id="closure-total">—</strong><span data-i18n="questions.closureUnits">Closure units</span></div>
@@ -109,6 +136,17 @@
     </div>
     <button id="questions-back" class="button button-quiet questions-back" type="button" hidden data-i18n="questions.backToList">Back to questions</button>
   </section>
+  <dialog id="editorial-review-dialog" class="editorial-review-dialog" aria-labelledby="editorial-review-confirm-title">
+    <form id="editorial-review-confirm-form">
+      <h2 id="editorial-review-confirm-title">Confirm editorial operation</h2>
+      <div id="editorial-review-confirm-content"></div>
+      <label id="editorial-review-confirm-auth-label" for="editorial-review-confirm-auth">Authorization reference</label>
+      <input id="editorial-review-confirm-auth" name="authorizationReference" type="text" maxlength="500" required autocomplete="off">
+      <label id="editorial-review-confirm-rationale-label" for="editorial-review-confirm-rationale">Review note or rationale</label>
+      <textarea id="editorial-review-confirm-rationale" name="rationale" maxlength="2000"></textarea>
+      <div class="dialog-actions"><button id="editorial-review-confirm-cancel" class="button button-quiet" type="button">Cancel</button><button id="editorial-review-confirm-submit" class="button" type="submit">Confirm</button></div>
+    </form>
+  </dialog>
   <section id="decisions-panel" class="decisions-panel" hidden aria-labelledby="decisions-title">
     <div class="decisions-heading"><div><p class="section-kicker" data-i18n="architecture.collaborativeDesign">COLLABORATIVE DESIGN</p><h2 id="decisions-title" data-i18n="architecture.decisions">Architectural decisions</h2><p data-i18n="architecture.decisionsIntro">Discuss alternatives, capture evidence, and record reviewed outcomes.</p></div><button id="close-decisions" class="button button-quiet" type="button" data-i18n="architecture.backToDiagram">Back to diagram</button></div>
     <details class="decision-class-guide"><summary data-i18n="architecture.classGuide">Decision classes</summary><dl><div><dt data-i18n="architecture.classA">A · Direction</dt><dd data-i18n="architecture.classADesc">Product choices and principles that set the initial direction.</dd></div><div><dt data-i18n="architecture.classB">B · Initial contract</dt><dd data-i18n="architecture.classBDesc">A reversible, testable contract for the first implementation slice.</dd></div><div><dt data-i18n="architecture.classC">C · Evidence</dt><dd data-i18n="architecture.classCDesc">An open question that needs an experiment or data before it can be settled.</dd></div><div><dt data-i18n="architecture.classD">D · Future evolution</dt><dd data-i18n="architecture.classDDesc">A non-blocking question with a clear condition for revisiting it.</dd></div></dl><p data-i18n="architecture.classCombined">A combined class carries each listed meaning. Classification does not indicate approval.</p></details>
