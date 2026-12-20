@@ -55,6 +55,8 @@
 - **Discussion prompt:** The approved scope unit and client baseline define the Prototype as login through repeated combat, Alpha as a local hunt and recovery cycle, and MVP as inter-map and logistics flows with control modes, diagnostics and safe stopping. Which acceptance evidence or boundary, if any, remains unresolved in D01? No feature acceptance follows from the milestone labels alone.
 - **Official conclusion:** None; keep the official record open.
 - **Discord status:** Open (unchanged; do not archive absent official closure).
+- **Official record update:** Not applied; this is a review proposal.
+- **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
 - **Change and rationale:** Draft makes the approved scope direction visible while keeping the official question open and asking only for a remaining boundary/evidence gap; it does not claim overall decision approval.
 
 ## D02 — Objetivos, tarefas e ações
@@ -98,6 +100,8 @@
 - **Discussion prompt:** Discuss how these concepts should relate while keeping their responsibilities distinct.
 - **Official conclusion:** None; keep the official record open.
 - **Discord status:** Open (unchanged; do not archive absent official closure).
+- **Official record update:** Not applied; this is a review proposal.
+- **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
 - **Change and rationale:** The current English copy is retained as the wording baseline; the proposed context/state block adds only source-backed distinctions and explicitly records missing material.
 
 ## D03 — Arbitragem e preempção
@@ -141,6 +145,8 @@
 - **Discussion prompt:** Discuss how arbitration should account for priority, in-flight work, and retained progress.
 - **Official conclusion:** None; keep the official record open.
 - **Discord status:** Open (unchanged; do not archive absent official closure).
+- **Official record update:** Not applied; this is a review proposal.
+- **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
 - **Change and rationale:** The current English copy is retained as the wording baseline; the proposed context/state block adds only source-backed distinctions and explicitly records missing material.
 
 ## D04 — When should the AI be evaluated?
@@ -184,6 +190,8 @@
 - **Discussion prompt:** The current proposal is a reactive hybrid with timers and a bounded work budget; the question remains open. How should this balance idle CPU cost, burst handling, and p99 decision latency? Which controlled-clock and replay tests would best provide that evidence?
 - **Official conclusion:** None; keep the official record open.
 - **Discord status:** Open (unchanged; do not archive absent official closure).
+- **Official record update:** Not applied; this is a review proposal.
+- **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
 - **Change and rationale:** The current English copy is retained as the wording baseline; the proposed context/state block adds only source-backed distinctions and explicitly records missing material.
 
 ## D05 — Evidência, retry e cancelamento
@@ -227,6 +235,8 @@
 - **Discussion prompt:** Discuss how evidence should distinguish an acknowledged request from a confirmed effect.
 - **Official conclusion:** None; keep the official record open.
 - **Discord status:** Open (unchanged; do not archive absent official closure).
+- **Official record update:** Not applied; this is a review proposal.
+- **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
 - **Change and rationale:** The current English copy is retained as the wording baseline; the proposed context/state block adds only source-backed distinctions and explicitly records missing material.
 
 ## D06 — How should local and future global navigation be structured?
@@ -270,6 +280,8 @@
 - **Discussion prompt:** The current direction separates planning, stepwise execution, and progress monitoring. A* remains a candidate, and global transitions should be added only when needed. What result/progress contract and tests best validate this boundary across unreachable paths, observed arrival, cancellation, stale results, and bounded replanning?
 - **Official conclusion:** None; keep the official record open.
 - **Discord status:** Open (unchanged; do not archive absent official closure).
+- **Official record update:** Not applied; this is a review proposal.
+- **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
 - **Change and rationale:** The current English copy is retained as the wording baseline; the proposed context/state block adds only source-backed distinctions and explicitly records missing material.
 
 ## D07 — Which navigation data, cost, and algorithms are needed?
@@ -313,6 +325,8 @@
 - **Discussion prompt:** The current proposal starts with a simple baseline and compact maps, with cost semantics and caching decided before advanced navigation. Which measurements should show whether connectivity preprocessing, caching, hierarchy, or resource-weighted costs justify their data and maintenance costs?
 - **Official conclusion:** None; keep the official record open.
 - **Discord status:** Open (unchanged; do not archive absent official closure).
+- **Official record update:** Not applied; this is a review proposal.
+- **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
 - **Change and rationale:** The current English copy is retained as the wording baseline; the proposed context/state block adds only source-backed distinctions and explicitly records missing material.
 
 ## D08 — Runtime de rede
@@ -356,6 +370,8 @@
 - **Discussion prompt:** Discuss the runtime and concurrency considerations relevant to this question.
 - **Official conclusion:** None; keep the official record open.
 - **Discord status:** Open (unchanged; do not archive absent official closure).
+- **Official record update:** Not applied; this is a review proposal.
+- **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
 - **Change and rationale:** The current English copy is retained as the wording baseline; the proposed context/state block adds only source-backed distinctions and explicitly records missing material.
 
 ## D09 — Modelo de processo
@@ -399,6 +415,8 @@
 - **Discussion prompt:** What trade-offs should guide the choice between a single process, multiple processes, and a hybrid model?
 - **Official conclusion:** None; keep the official record open.
 - **Discord status:** Open (unchanged; do not archive absent official closure).
+- **Official record update:** Not applied; this is a review proposal.
+- **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
 - **Change and rationale:** The current English copy is retained as the wording baseline; the proposed context/state block adds only source-backed distinctions and explicitly records missing material.
 
 ## D10 — Filas, limites e workers
@@ -442,6 +460,8 @@
 - **Discussion prompt:** Discuss which limits and resource boundaries need to be made explicit.
 - **Official conclusion:** None; keep the official record open.
 - **Discord status:** Open (unchanged; do not archive absent official closure).
+- **Official record update:** Not applied; this is a review proposal.
+- **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
 - **Change and rationale:** The current English copy is retained as the wording baseline; the proposed context/state block adds only source-backed distinctions and explicitly records missing material.
 
 ## D11 — Perfil inicial rAthena
@@ -485,6 +505,8 @@
 - **Discussion prompt:** Discuss what a fixed initial target needs to identify so test fixtures can be reproduced.
 - **Official conclusion:** None; keep the official record open.
 - **Discord status:** Open (unchanged; do not archive absent official closure).
+- **Official record update:** Not applied; this is a review proposal.
+- **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
 - **Change and rationale:** The current English copy is retained as the wording baseline; the proposed context/state block adds only source-backed distinctions and explicitly records missing material.
 
 ## D12 — Parada e reconexão
@@ -528,6 +550,8 @@
 - **Discussion prompt:** Discuss the expected behavior during shutdown, after a disconnect, and when session state is restored.
 - **Official conclusion:** None; keep the official record open.
 - **Discord status:** Open (unchanged; do not archive absent official closure).
+- **Official record update:** Not applied; this is a review proposal.
+- **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
 - **Change and rationale:** The current English copy is retained as the wording baseline; the proposed context/state block adds only source-backed distinctions and explicitly records missing material.
 
 ## D13 — Estado, ordem e relógios
@@ -571,6 +595,8 @@
 - **Discussion prompt:** Discuss how time, event ordering, and world consistency relate in the system.
 - **Official conclusion:** None; keep the official record open.
 - **Discord status:** Open (unchanged; do not archive absent official closure).
+- **Official record update:** Not applied; this is a review proposal.
+- **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
 - **Change and rationale:** The current English copy is retained as the wording baseline; the proposed context/state block adds only source-backed distinctions and explicitly records missing material.
 
 ## D14 — Which text format fits modular configuration?
@@ -613,6 +639,8 @@
 - **Discussion prompt:** YAML is the native configuration-file format under the approved `yaml-format` unit. Does D14 have any remaining format-selection question? Parser library, YAML subset, schema, defaults, precedence, file composition and visual editing remain outside this approved unit and are tracked separately, including D49–D54 and D62.
 - **Proposed unit-scoped conclusion (requires an authorized official-record update):** “The `yaml-format` unit is approved: YAML is RustKore’s native configuration-file format. This conclusion is limited to format selection and does not approve a parser library, YAML subset, schema, defaults, precedence, file composition or visual editor.” It is not an existing overall decision conclusion.
 - **Discord status:** Open (unchanged; do not archive absent official closure).
+- **Official record update:** Not applied; this is a review proposal.
+- **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
 - **Change and rationale:** Removes obsolete alternatives from the current editorial presentation while retaining their source history. It states only the approved `yaml-format` unit and proposes a unit-scoped conclusion. The question remains open until an authorized reviewer updates the official record; no broader architecture choice is implied.
 
 ## D15 — Níveis de automação
@@ -656,6 +684,8 @@
 - **Discussion prompt:** Discuss the user needs and safeguards that should distinguish each level.
 - **Official conclusion:** None; keep the official record open.
 - **Discord status:** Open (unchanged; do not archive absent official closure).
+- **Official record update:** Not applied; this is a review proposal.
+- **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
 - **Change and rationale:** The current English copy is retained as the wording baseline; the proposed context/state block adds only source-backed distinctions and explicitly records missing material.
 
 ## D16 — Linguagem e extensões
@@ -699,6 +729,8 @@
 - **Discussion prompt:** Discuss the language and extension model while keeping the stated independence from D15 clear.
 - **Official conclusion:** None; keep the official record open.
 - **Discord status:** Open (unchanged; do not archive absent official closure).
+- **Official record update:** Not applied; this is a review proposal.
+- **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
 - **Change and rationale:** The current English copy is retained as the wording baseline; the proposed context/state block adds only source-backed distinctions and explicitly records missing material.
 
 ## D17 — API semântica e CLI
@@ -742,6 +774,8 @@
 - **Discussion prompt:** Discuss how the CLI and other program interfaces can share the same underlying behavior.
 - **Official conclusion:** None; keep the official record open.
 - **Discord status:** Open (unchanged; do not archive absent official closure).
+- **Official record update:** Not applied; this is a review proposal.
+- **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
 - **Change and rationale:** The current English copy is retained as the wording baseline; the proposed context/state block adds only source-backed distinctions and explicitly records missing material.
 
 ## D18 — Experiência de interface
@@ -785,6 +819,8 @@
 - **Discussion prompt:** Discuss what users should be able to understand and accomplish through the interface.
 - **Official conclusion:** None; keep the official record open.
 - **Discord status:** Open (unchanged; do not archive absent official closure).
+- **Official record update:** Not applied; this is a review proposal.
+- **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
 - **Change and rationale:** The current English copy is retained as the wording baseline; the proposed context/state block adds only source-backed distinctions and explicitly records missing material.
 
 ## D19 — Reload
@@ -828,6 +864,8 @@
 - **Discussion prompt:** Discuss which changes should take effect on reload and what state should be preserved.
 - **Official conclusion:** None; keep the official record open.
 - **Discord status:** Open (unchanged; do not archive absent official closure).
+- **Official record update:** Not applied; this is a review proposal.
+- **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
 - **Change and rationale:** The current English copy is retained as the wording baseline; the proposed context/state block adds only source-backed distinctions and explicitly records missing material.
 
 ## D20 — Migração de usuários
@@ -871,6 +909,8 @@
 - **Discussion prompt:** Discuss what user data or configuration migration needs to account for.
 - **Official conclusion:** None; keep the official record open.
 - **Discord status:** Open (unchanged; do not archive absent official closure).
+- **Official record update:** Not applied; this is a review proposal.
+- **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
 - **Change and rationale:** The current English copy is retained as the wording baseline; the proposed context/state block adds only source-backed distinctions and explicitly records missing material.
 
 ## D21 — Licença e atribuição
@@ -914,6 +954,8 @@
 - **Discussion prompt:** Discuss the provenance and attribution questions raised for project data and code.
 - **Official conclusion:** None; keep the official record open.
 - **Discord status:** Open (unchanged; do not archive absent official closure).
+- **Official record update:** Not applied; this is a review proposal.
+- **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
 - **Change and rationale:** The current English copy is retained as the wording baseline; the proposed context/state block adds only source-backed distinctions and explicitly records missing material.
 
 ## D22 — Foundation e entregas
@@ -957,6 +999,8 @@
 - **Discussion prompt:** Discuss how the foundation items and their deliveries should be related and tracked.
 - **Official conclusion:** None; keep the official record open.
 - **Discord status:** Open (unchanged; do not archive absent official closure).
+- **Official record update:** Not applied; this is a review proposal.
+- **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
 - **Change and rationale:** The current English copy is retained as the wording baseline; the proposed context/state block adds only source-backed distinctions and explicitly records missing material.
 
 ## D23 — Estratégia de testes
@@ -1000,6 +1044,8 @@
 - **Discussion prompt:** Discuss what evidence and comparisons would make a correctness claim reproducible.
 - **Official conclusion:** None; keep the official record open.
 - **Discord status:** Open (unchanged; do not archive absent official closure).
+- **Official record update:** Not applied; this is a review proposal.
+- **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
 - **Change and rationale:** The current English copy is retained as the wording baseline; the proposed context/state block adds only source-backed distinctions and explicitly records missing material.
 
 ## D26 — Observabilidade
@@ -1043,6 +1089,8 @@
 - **Discussion prompt:** Discuss which default diagnostic information would help explain system behavior.
 - **Official conclusion:** None; keep the official record open.
 - **Discord status:** Open (unchanged; do not archive absent official closure).
+- **Official record update:** Not applied; this is a review proposal.
+- **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
 - **Change and rationale:** The current English copy is retained as the wording baseline; the proposed context/state block adds only source-backed distinctions and explicitly records missing material.
 
 ## D27 — Recursos, mapas e overlays
@@ -1086,6 +1134,8 @@
 - **Discussion prompt:** Discuss how these resource categories should be organized and related.
 - **Official conclusion:** None; keep the official record open.
 - **Discord status:** Open (unchanged; do not archive absent official closure).
+- **Official record update:** Not applied; this is a review proposal.
+- **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
 - **Change and rationale:** The current English copy is retained as the wording baseline; the proposed context/state block adds only source-backed distinctions and explicitly records missing material.
 
 ## D28 — Portabilidade
@@ -1129,6 +1179,8 @@
 - **Discussion prompt:** Discuss the portability expectations and distribution considerations relevant to the initial release.
 - **Official conclusion:** None; keep the official record open.
 - **Discord status:** Open (unchanged; do not archive absent official closure).
+- **Official record update:** Not applied; this is a review proposal.
+- **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
 - **Change and rationale:** The current English copy is retained as the wording baseline; the proposed context/state block adds only source-backed distinctions and explicitly records missing material.
 
 ## D29 — Metas de desempenho
@@ -1172,6 +1224,8 @@
 - **Discussion prompt:** Discuss what evidence would be needed to evaluate performance acceptability.
 - **Official conclusion:** None; keep the official record open.
 - **Discord status:** Open (unchanged; do not archive absent official closure).
+- **Official record update:** Not applied; this is a review proposal.
+- **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
 - **Change and rationale:** The current English copy is retained as the wording baseline; the proposed context/state block adds only source-backed distinctions and explicitly records missing material.
 
 ## D30 — Contratos e versões
@@ -1215,6 +1269,8 @@
 - **Discussion prompt:** Discuss how changes to contracts can remain traceable and avoid unnoticed drift.
 - **Official conclusion:** None; keep the official record open.
 - **Discord status:** Open (unchanged; do not archive absent official closure).
+- **Official record update:** Not applied; this is a review proposal.
+- **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
 - **Change and rationale:** The current English copy is retained as the wording baseline; the proposed context/state block adds only source-backed distinctions and explicitly records missing material.
 
 ## D31 — Público e fluxos prioritários
@@ -1258,6 +1314,8 @@
 - **Discussion prompt:** The approved audience unit records common automation users as the primary audience, advanced users as secondary, and preparing, automating and supervising as priority workflows. Does D31 contain any unresolved audience or first-problem scope beyond that approved direction?
 - **Official conclusion:** None; keep the official record open.
 - **Discord status:** Open (unchanged; do not archive absent official closure).
+- **Official record update:** Not applied; this is a review proposal.
+- **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
 - **Change and rationale:** States the approved audience direction and leaves the overall question open; whether the single approved unit is enough to close D31 remains a human decision.
 
 ## D32 — Paridade por capacidade
@@ -1301,6 +1359,8 @@
 - **Discussion prompt:** Discuss how functional parity should be described and assessed without assuming a specific conclusion.
 - **Official conclusion:** None; keep the official record open.
 - **Discord status:** Open (unchanged; do not archive absent official closure).
+- **Official record update:** Not applied; this is a review proposal.
+- **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
 - **Change and rationale:** The current English copy is retained as the wording baseline; the proposed context/state block adds only source-backed distinctions and explicitly records missing material.
 
 ## D34 — Distribuição e suporte
@@ -1344,6 +1404,8 @@
 - **Discussion prompt:** Discuss what users need to know about obtaining a release and its support status.
 - **Official conclusion:** None; keep the official record open.
 - **Discord status:** Open (unchanged; do not archive absent official closure).
+- **Official record update:** Not applied; this is a review proposal.
+- **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
 - **Change and rationale:** The current English copy is retained as the wording baseline; the proposed context/state block adds only source-backed distinctions and explicitly records missing material.
 
 ## D37 — Proveniência de dados e assets
@@ -1387,6 +1449,8 @@
 - **Discussion prompt:** Discuss the kinds of data and presentation assets involved and their source constraints.
 - **Official conclusion:** None; keep the official record open.
 - **Discord status:** Open (unchanged; do not archive absent official closure).
+- **Official record update:** Not applied; this is a review proposal.
+- **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
 - **Change and rationale:** The current English copy is retained as the wording baseline; the proposed context/state block adds only source-backed distinctions and explicitly records missing material.
 
 ## D38 — Regras e variações de servidor
@@ -1430,6 +1494,8 @@
 - **Discussion prompt:** Discuss how the representation should accommodate rules and variations across servers.
 - **Official conclusion:** None; keep the official record open.
 - **Discord status:** Open (unchanged; do not archive absent official closure).
+- **Official record update:** Not applied; this is a review proposal.
+- **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
 - **Change and rationale:** The current English copy is retained as the wording baseline; the proposed context/state block adds only source-backed distinctions and explicitly records missing material.
 
 ## D41 — Combate e habilidades
@@ -1473,6 +1539,8 @@
 - **Discussion prompt:** Discuss how target selection and skill use should account for these constraints without duplicating combat logic.
 - **Official conclusion:** None; keep the official record open.
 - **Discord status:** Open (unchanged; do not archive absent official closure).
+- **Official record update:** Not applied; this is a review proposal.
+- **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
 - **Change and rationale:** The current English copy is retained as the wording baseline; the proposed context/state block adds only source-backed distinctions and explicitly records missing material.
 
 ## D42 — Inventário e itens
@@ -1516,6 +1584,8 @@
 - **Discussion prompt:** Discuss which distinctions the model needs to preserve so item decisions use sufficiently complete state.
 - **Official conclusion:** None; keep the official record open.
 - **Discord status:** Open (unchanged; do not archive absent official closure).
+- **Official record update:** Not applied; this is a review proposal.
+- **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
 - **Change and rationale:** The current English copy is retained as the wording baseline; the proposed context/state block adds only source-backed distinctions and explicitly records missing material.
 
 ## D43 — Recuperação e segurança de gameplay
@@ -1559,6 +1629,8 @@
 - **Discussion prompt:** Discuss how these conditions should be represented so their effects on combat and navigation are clear.
 - **Official conclusion:** None; keep the official record open.
 - **Discord status:** Open (unchanged; do not archive absent official closure).
+- **Official record update:** Not applied; this is a review proposal.
+- **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
 - **Change and rationale:** The current English copy is retained as the wording baseline; the proposed context/state block adds only source-backed distinctions and explicitly records missing material.
 
 ## D44 — NPC e quests
@@ -1602,6 +1674,8 @@
 - **Discussion prompt:** Discuss how NPC and quest flows can use shared navigation and inventory behavior.
 - **Official conclusion:** None; keep the official record open.
 - **Discord status:** Open (unchanged; do not archive absent official closure).
+- **Official record update:** Not applied; this is a review proposal.
+- **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
 - **Change and rationale:** The current English copy is retained as the wording baseline; the proposed context/state block adds only source-backed distinctions and explicitly records missing material.
 
 ## D45 — Cooperação, party, guilda e troca
@@ -1645,6 +1719,8 @@
 - **Discussion prompt:** Discuss the identity, permission, and synchronization concerns raised by these interactions.
 - **Official conclusion:** None; keep the official record open.
 - **Discord status:** Open (unchanged; do not archive absent official closure).
+- **Official record update:** Not applied; this is a review proposal.
+- **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
 - **Change and rationale:** The current English copy is retained as the wording baseline; the proposed context/state block adds only source-backed distinctions and explicitly records missing material.
 
 ## D46 — Codecs e variantes
@@ -1688,6 +1764,8 @@
 - **Discussion prompt:** Discuss how protocol-specific variation can be represented while keeping shared behavior reusable.
 - **Official conclusion:** None; keep the official record open.
 - **Discord status:** Open (unchanged; do not archive absent official closure).
+- **Official record update:** Not applied; this is a review proposal.
+- **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
 - **Change and rationale:** The current English copy is retained as the wording baseline; the proposed context/state block adds only source-backed distinctions and explicitly records missing material.
 
 ## D47 — Autoridade e modos
@@ -1731,6 +1809,8 @@
 - **Discussion prompt:** Discuss how operating modes and manual controls should address competing actions and the distinction between pausing and stopping.
 - **Official conclusion:** None; keep the official record open.
 - **Discord status:** Open (unchanged; do not archive absent official closure).
+- **Official record update:** Not applied; this is a review proposal.
+- **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
 - **Change and rationale:** The current English copy is retained as the wording baseline; the proposed context/state block adds only source-backed distinctions and explicitly records missing material.
 
 ## D48 — Cobertura e releases
@@ -1774,6 +1854,8 @@
 - **Discussion prompt:** Discuss how coverage and releases can be considered without treating the 278 IDs as fixed or the MVP as the whole product.
 - **Official conclusion:** None; keep the official record open.
 - **Discord status:** Open (unchanged; do not archive absent official closure).
+- **Official record update:** Not applied; this is a review proposal.
+- **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
 - **Change and rationale:** The current English copy is retained as the wording baseline; the proposed context/state block adds only source-backed distinctions and explicitly records missing material.
 
 ## D49 — What canonical files and responsibilities should users see?
@@ -1817,6 +1899,8 @@
 - **Discussion prompt:** The current proposal is an initial split by capability area, with boundaries tested against representative tasks and allowed to evolve. Which configuration tasks would show that users can locate settings without duplicating policy across files?
 - **Official conclusion:** None; keep the official record open.
 - **Discord status:** Open (unchanged; do not archive absent official closure).
+- **Official record update:** Not applied; this is a review proposal.
+- **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
 - **Change and rationale:** The current English copy is retained as the wording baseline; the proposed context/state block adds only source-backed distinctions and explicitly records missing material.
 
 ## D50 — What defaults and templates should be delivered?
@@ -1860,6 +1944,8 @@
 - **Discussion prompt:** The current direction keeps canonical defaults and schema, with generated or verified templates that do not overwrite user edits. How should first-run discovery balance visible essentials against advanced options, including when some files already exist?
 - **Official conclusion:** None; keep the official record open.
 - **Discord status:** Open (unchanged; do not archive absent official closure).
+- **Official record update:** Not applied; this is a review proposal.
+- **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
 - **Change and rationale:** The current English copy is retained as the wording baseline; the proposed context/state block adds only source-backed distinctions and explicitly records missing material.
 
 ## D51 — How should conditions, targets, units, and language be expressed?
@@ -1903,6 +1989,8 @@
 - **Discussion prompt:** The current direction uses common typed predicates and explicit operators. Handling of unknown values, bounds, and target scope remains to be defined without prescribing a full grammar. Which representative predicates should the initial configuration express?
 - **Official conclusion:** None; keep the official record open.
 - **Discord status:** Open (unchanged; do not archive absent official closure).
+- **Official record update:** Not applied; this is a review proposal.
+- **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
 - **Change and rationale:** The current English copy is retained as the wording baseline; the proposed context/state block adds only source-backed distinctions and explicitly records missing material.
 
 ## D52 — How should priorities and overlapping rules be resolved?
@@ -1946,6 +2034,8 @@
 - **Discussion prompt:** The current proposal separates configuration precedence from action priority and calls for deterministic tie-breaks, hysteresis, and an explanation for each resolution. How should tests distinguish file-order precedence from arbitration over shared resource claims?
 - **Official conclusion:** None; keep the official record open.
 - **Discord status:** Open (unchanged; do not archive absent official closure).
+- **Official record update:** Not applied; this is a review proposal.
+- **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
 - **Change and rationale:** The current English copy is retained as the wording baseline; the proposed context/state block adds only source-backed distinctions and explicitly records missing material.
 
 ## D53 — How should profiles, absence, disablement, lists, and overrides work?
@@ -1989,6 +2079,8 @@
 - **Discussion prompt:** The current direction starts with defaults plus control and requires explicit composition for partial profiles. Lists replace by default; list addition remains a hypothesis. How should absent, null, disabled, empty-list, and override values behave during profile composition?
 - **Official conclusion:** None; keep the official record open.
 - **Discord status:** Open (unchanged; do not archive absent official closure).
+- **Official record update:** Not applied; this is a review proposal.
+- **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
 - **Change and rationale:** The current English copy is retained as the wording baseline; the proposed context/state block adds only source-backed distinctions and explicitly records missing material.
 
 ## D54 — How should config evolve without losing preferences?
@@ -2032,6 +2124,8 @@
 - **Discussion prompt:** The current proposal prioritizes schema validation and localized errors, creates only missing files, and calls for a safe update approach before incompatible changes. Which ambiguous references, unknown fields, existing files, and user edits should acceptance tests cover?
 - **Official conclusion:** None; keep the official record open.
 - **Discord status:** Open (unchanged; do not archive absent official closure).
+- **Official record update:** Not applied; this is a review proposal.
+- **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
 - **Change and rationale:** The current English copy is retained as the wording baseline; the proposed context/state block adds only source-backed distinctions and explicitly records missing material.
 
 ## D55 — Optional visual configuration
@@ -2075,6 +2169,8 @@
 - **Discussion prompt:** Visual editing is a future option. If considered, it should use the same model and preserve data it does not display. What round-trip, preservation, and concurrent-change evidence would be needed before enabling writes?
 - **Official conclusion:** None; keep the official record open.
 - **Discord status:** Open (unchanged; do not archive absent official closure).
+- **Official record update:** Not applied; this is a review proposal.
+- **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
 - **Change and rationale:** The current English copy is retained as the wording baseline; the proposed context/state block adds only source-backed distinctions and explicitly records missing material.
 
 ## D56 — How will configuration usability be demonstrated?
@@ -2118,6 +2214,8 @@
 - **Discussion prompt:** The current direction compares representative configuration tasks across formats, sets criteria in advance, and measures completion time, errors, and requests for help. Which tasks and pre-set success criteria would make that comparison credible without relying on developer opinion?
 - **Official conclusion:** None; keep the official record open.
 - **Discord status:** Open (unchanged; do not archive absent official closure).
+- **Official record update:** Not applied; this is a review proposal.
+- **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
 - **Change and rationale:** The current English copy is retained as the wording baseline; the proposed context/state block adds only source-backed distinctions and explicitly records missing material.
 
 ## D58 — Prontidão e invalidação
@@ -2161,6 +2259,8 @@
 - **Discussion prompt:** Discuss how operations should distinguish usable facts from incomplete or invalidated world state.
 - **Official conclusion:** None; keep the official record open.
 - **Discord status:** Open (unchanged; do not archive absent official closure).
+- **Official record update:** Not applied; this is a review proposal.
+- **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
 - **Change and rationale:** The current English copy is retained as the wording baseline; the proposed context/state block adds only source-backed distinctions and explicitly records missing material.
 
 ## D60 — Garantias do scheduler
@@ -2204,6 +2304,8 @@
 - **Discussion prompt:** Discuss the guarantees that should be observable for scheduled work.
 - **Official conclusion:** None; keep the official record open.
 - **Discord status:** Open (unchanged; do not archive absent official closure).
+- **Official record update:** Not applied; this is a review proposal.
+- **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
 - **Change and rationale:** The current English copy is retained as the wording baseline; the proposed context/state block adds only source-backed distinctions and explicitly records missing material.
 
 ## D61 — Aceite reproduzível
@@ -2247,6 +2349,8 @@
 - **Discussion prompt:** Discuss the observable steps needed to reproduce the acceptance result.
 - **Official conclusion:** None; keep the official record open.
 - **Discord status:** Open (unchanged; do not archive absent official closure).
+- **Official record update:** Not applied; this is a review proposal.
+- **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
 - **Change and rationale:** The current English copy is retained as the wording baseline; the proposed context/state block adds only source-backed distinctions and explicitly records missing material.
 
 ## D62 — Validação em camadas
@@ -2290,6 +2394,8 @@
 - **Discussion prompt:** Discuss how these failure categories should be distinguished and communicated to users.
 - **Official conclusion:** None; keep the official record open.
 - **Discord status:** Open (unchanged; do not archive absent official closure).
+- **Official record update:** Not applied; this is a review proposal.
+- **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
 - **Change and rationale:** The current English copy is retained as the wording baseline; the proposed context/state block adds only source-backed distinctions and explicitly records missing material.
 
 ## Cross-record findings
