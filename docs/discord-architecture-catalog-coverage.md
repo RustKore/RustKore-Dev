@@ -1,5 +1,7 @@
 # Discord architectural decision coverage audit
 
+> Historical audit snapshot. Its 2026-12-19 counts, migration status, and statements that D57/D59/D25/D36 are absent are superseded by the [2026-12-20 reconciliation](architecture-catalog-reconciliation-2026-12-20.md). Those identifiers now resolve to private drafts; their contents remain intentionally excluded.
+
 ## Scope and evidence
 
 - Read-only production D1 inspection on 2026-12-19: 53 public `architecture_decisions`, all in `discussion`; four private drafts were counted but their content was not accessed. No official record was written.

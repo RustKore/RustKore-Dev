@@ -1,5 +1,7 @@
 # Architecture forum publication review
 
+> Historical review snapshot. Use [the 2026-12-20 reconciliation](architecture-catalog-reconciliation-2026-12-20.md) for current production counts and question states. This document's proposed copy and “decisions still needed” section describe the earlier review state and are not current operational instructions.
+
 ## Authority and evidence
 
 RustKore-DEV is the source of truth for architectural records, their revisions, states, history, and task links (`architecture_decisions`, `architecture_history`, `architecture_decision_elements`, and `architecture_work_links`). Discord is the place for community discussion and carries a linked, public summary. The client repository's architecture specification and feature catalog define the product scope; implementation evidence remains in the RustKore repository and its tests.
