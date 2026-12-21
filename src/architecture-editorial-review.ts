@@ -620,7 +620,9 @@ export async function architectureEditorialReviewApi(
 				policyVersion: EDITORIAL_AUTO_POLICY_VERSION,
 			});
 			const priorOperation = await db
-				.prepare('SELECT payload_sha256 AS payloadSha256 FROM architecture_editorial_automated_review_operations WHERE id=?')
+				.prepare(
+					'SELECT payload_sha256 AS payloadSha256,actor_id AS actorId,authorization_reference AS authorizationReference,validator_id AS validatorId,policy_version AS policyVersion FROM architecture_editorial_automated_review_operations WHERE id=?',
+				)
 				.bind(operationId)
 				.first<any>();
 			if (priorOperation) {
@@ -632,7 +634,28 @@ export async function architectureEditorialReviewApi(
 					)
 					.bind(operationId)
 					.all<any>();
-				return response({ operationId, validatorId: EDITORIAL_AUTO_VALIDATOR_ID, idempotent: true, results: saved.results });
+				const savedByKey = new Map(saved.results.map((item: any) => [`${item.batchId}:${item.decisionId}`, item]));
+				const results = requested.map((item: any) => {
+					const persisted = savedByKey.get(`${item.batchId}:${item.decisionId}`);
+					return persisted
+						? {
+							...item,
+							result: persisted.result,
+							evidence: safeJson(persisted.evidenceJson, {}),
+						}
+						: { ...item, result: 'conflict', evidence: { conflict: 'The persisted validation result is incomplete; retry with a new operation ID.' } };
+				});
+				return response({
+					operationId,
+					validatorId: priorOperation.validatorId,
+					policyVersion: priorOperation.policyVersion,
+					operatorId: priorOperation.actorId,
+					authorizationReference: priorOperation.authorizationReference,
+					idempotent: true,
+					results,
+					officialRecordsChanged: false,
+					discordPublished: false,
+				});
 			}
 			const ids = requested.map((item: any) => item.decisionId),
 				currentById = await currentQuestions(db, ids),

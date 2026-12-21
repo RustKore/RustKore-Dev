@@ -6989,7 +6989,17 @@ describe("consolidated architecture editorial review", () => {
 			expect(await db.prepare("SELECT id FROM architecture_editorial_automated_review_operations WHERE id=?").bind(operationId).first<any>()).toBeNull();
 			const concurrent=await Promise.all([request(),request()]);
 			expect(concurrent.map(result=>result?.status)).toEqual([200,200]);
-			expect((await concurrent[0]!.json<any>()).results).toEqual([expect.objectContaining({result:"requires_human"})]);
+			const originalBody=await concurrent[0]!.json<any>();
+			expect(originalBody).toMatchObject({operationId,validatorId:"rustkore-editorial-source-match",policyVersion:expect.any(String),operatorId:operator.id,authorizationReference:reference,officialRecordsChanged:false,discordPublished:false});
+			expect(originalBody.results).toEqual([expect.objectContaining({result:"requires_human",evidence:expect.objectContaining({checks:expect.any(Object),failedChecks:expect.any(Array)})})]);
+			// Treat the successful first response as lost: retrying the same operation ID must
+			// reconstruct the public response contract from the persisted JSON evidence.
+			const recovered=await request(),recoveredBody=await recovered!.json<any>();
+			expect(recoveredBody).toMatchObject({operationId,validatorId:originalBody.validatorId,policyVersion:originalBody.policyVersion,operatorId:operator.id,authorizationReference:reference,idempotent:true,officialRecordsChanged:false,discordPublished:false});
+			expect(recoveredBody.results).toEqual(originalBody.results);
+			expect(recoveredBody.results[0]).not.toHaveProperty("evidenceJson");
+			expect(recoveredBody.results[0].evidence).toMatchObject({checks:expect.any(Object),failedChecks:expect.any(Array)});
+			expect(recoveredBody.results[0].evidence.failedChecks).toContain("bilingualSemanticEquivalenceAttested");
 			expect(await db.prepare("SELECT actor_id AS actorId,validator_id AS validatorId FROM architecture_editorial_automated_review_operations WHERE id=?").bind(operationId).first<any>()).toEqual({actorId:operator.id,validatorId:"rustkore-editorial-source-match"});
 			expect(await db.prepare("SELECT review_state AS reviewState,reviewed_by AS reviewedBy FROM architecture_editorial_review_proposals WHERE batch_id=? AND decision_id=?").bind(batchId,decisionId).first<any>()).toEqual({reviewState:"pending",reviewedBy:null});
 			const reused=await architectureEditorialReviewApi(new Request("https://rustkore.dev/api/architecture/editorial-review/automated-validate",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({operationId,authorizationReference:"Different authorization",items:[{batchId,decisionId,proposalSha256:proposalSha}]})}),db,{collaboratorId:operator.id,githubLogin:operator.githubLogin,sessionHash:"synthetic-session"},hooks as any);
