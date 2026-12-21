@@ -526,9 +526,14 @@ test('changing language preserves publication outcome counts from the server', a
 });
 
 test('editorial review loading and failure keep page layout stable across locales and narrow viewports', async ({ browser }) => {
-	for (const width of [320, 768, 1470]) {
+	test.setTimeout(90_000);
+	const populated = proposal('D49', 'Canonical files and responsibility boundaries');
+	populated.officialRecordProposed.en.problem = `${populated.officialRecordProposed.en.problem} Review source ownership, generated files, references, and migration compatibility without changing the approved boundary.`;
+	populated.discordCopyProposed.discussion = `**Context**\n${'Source ownership and compatibility matter for maintainability. '.repeat(8)}\n\n**Discussion**\nWhich boundaries are supported by the linked sources?`;
+	populated.rationale = 'Render the full current and proposed values without clipping or Markdown leakage.';
+	for (const width of [320, 390, 768, 1280, 1470]) {
 		for (const locale of ['en', 'pt-BR']) {
-			for (const mode of ['delayed', 'failed']) {
+			for (const mode of ['delayed-empty', 'failed', 'populated']) {
 				const context = await browser.newContext({ viewport: { width, height: 900 } });
 				await context.addInitScript((localeValue) => {
 					localStorage.setItem('rustkore.locale', localeValue);
@@ -554,8 +559,15 @@ test('editorial review loading and failure keep page layout stable across locale
 					const url = new URL(route.request().url());
 					if (url.pathname === '/api/architecture/editorial-review') {
 						if (mode === 'failed') return route.fulfill({ status: 503, json: { error: 'fixture failure' } });
-						await new Promise((resolve) => setTimeout(resolve, 180));
-						return route.fulfill({ json: { permissions: { review: true, maintain: true }, counts: { total: 0 }, items: [] } });
+						if (mode === 'delayed-empty') await new Promise((resolve) => setTimeout(resolve, 180));
+						const responseItems = mode === 'populated' ? [populated] : [];
+						return route.fulfill({
+							json: {
+								permissions: { review: true, maintain: true },
+								counts: { total: responseItems.length, pending: responseItems.length },
+								items: responseItems,
+							},
+						});
 					}
 					if (url.pathname === '/api/architecture/questions') return route.fulfill({ json: { questions: [], permissions: {} } });
 					return route.fulfill({ json: {} });
@@ -596,7 +608,7 @@ test('editorial review loading and failure keep page layout stable across locale
 					shifts: window.__editorialShifts,
 					phases: (window as any).__editorialLayoutPhases,
 				}));
-				if (mode === 'delayed' && locale === 'pt-BR' && width === 320)
+				if (mode === 'delayed-empty' && locale === 'pt-BR' && width === 320)
 					console.log(
 						'editorial 320px pt-BR delayed layout diagnostic',
 						JSON.stringify({
@@ -624,6 +636,23 @@ test('editorial review loading and failure keep page layout stable across locale
 				}
 				await page.locator('#editorial-review-open').click();
 				await expect(page.locator('#editorial-review-window')).toBeVisible();
+				if (mode === 'populated') {
+					await page.evaluate(() => document.querySelector<HTMLElement>('.editorial-review-row-content')?.click());
+					await expect(page.locator('.editorial-review-detail-heading')).toContainText('D49');
+					await expect(page.locator('.editorial-review-comparison').first()).toBeVisible();
+					await page.waitForTimeout(100);
+				}
+				const reviewLayout = await page.evaluate(() => ({
+					width: document.documentElement.clientWidth,
+					scrollWidth: document.documentElement.scrollWidth,
+					cls: (window.__editorialShifts as { value: number }[]).reduce((sum, entry) => sum + entry.value, 0),
+					shifts: window.__editorialShifts,
+				}));
+				expect(
+					reviewLayout.scrollWidth,
+					`${mode}, ${locale}, ${width}px review overflow: ${JSON.stringify(reviewLayout)}`,
+				).toBeLessThanOrEqual(reviewLayout.width);
+				expect(reviewLayout.cls, `${mode}, ${locale}, ${width}px review CLS: ${JSON.stringify(reviewLayout)}`).toBeLessThanOrEqual(0.02);
 				await context.close();
 			}
 		}
