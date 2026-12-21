@@ -623,7 +623,7 @@ export async function architectureEditorialReviewApi(
 			if (!priorOperation)
 				await db
 					.prepare(
-						'INSERT INTO architecture_editorial_review_operations(id,action,reviewer_id,authorization_reference,payload_sha256,created_at) VALUES(?,?,?,?,?,?)',
+						'INSERT INTO architecture_editorial_review_operations(id,action,reviewer_id,authorization_reference,payload_sha256,created_at,actor_id,actor_role,actor_origin) VALUES(?,?,?,?,?,?,?,?,?)',
 					)
 					.bind(
 						operationId,
@@ -632,6 +632,9 @@ export async function architectureEditorialReviewApi(
 						authorizationReference,
 						payloadSha256,
 						now(),
+						identity.collaboratorId,
+						action === 'apply' ? 'applier' : 'reviewer',
+						'authenticated_session',
 					)
 					.run();
 			const completedKeys = new Set(priorResults.map((entry: any) => `${entry.batchId}:${entry.decisionId}`));

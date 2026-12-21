@@ -1,3 +1,10 @@
+ALTER TABLE architecture_editorial_review_operations
+  ADD COLUMN actor_id TEXT REFERENCES collaborators(id);
+ALTER TABLE architecture_editorial_review_operations
+  ADD COLUMN actor_role TEXT NOT NULL DEFAULT 'legacy_unknown' CHECK (actor_role IN ('reviewer','applier','legacy_unknown'));
+ALTER TABLE architecture_editorial_review_operations
+  ADD COLUMN actor_origin TEXT NOT NULL DEFAULT 'legacy_unknown' CHECK (actor_origin IN ('authenticated_session','legacy_unknown'));
+
 CREATE TABLE architecture_editorial_proposal_provenance (
   history_id TEXT PRIMARY KEY REFERENCES architecture_editorial_proposal_history(id) ON DELETE CASCADE,
   batch_id TEXT NOT NULL,
