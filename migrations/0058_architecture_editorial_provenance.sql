@@ -4,6 +4,10 @@ ALTER TABLE architecture_editorial_review_operations
   ADD COLUMN actor_role TEXT NOT NULL DEFAULT 'legacy_unknown' CHECK (actor_role IN ('reviewer','applier','legacy_unknown'));
 ALTER TABLE architecture_editorial_review_operations
   ADD COLUMN actor_origin TEXT NOT NULL DEFAULT 'legacy_unknown' CHECK (actor_origin IN ('authenticated_session','legacy_unknown'));
+ALTER TABLE architecture_editorial_proposal_history
+  ADD COLUMN origin_claim TEXT NOT NULL DEFAULT '' CHECK (length(origin_claim) <= 120);
+ALTER TABLE architecture_editorial_proposal_history
+  ADD COLUMN origin_reference TEXT NOT NULL DEFAULT '' CHECK (length(origin_reference) <= 500);
 
 CREATE TABLE architecture_editorial_proposal_provenance (
   history_id TEXT PRIMARY KEY REFERENCES architecture_editorial_proposal_history(id) ON DELETE CASCADE,
@@ -50,8 +54,8 @@ BEGIN
       WHEN 'failed' THEN 'system'
       ELSE CASE WHEN NEW.actor_id IS NULL THEN 'legacy_unknown' ELSE 'authenticated_session' END
     END,
-    CASE WHEN NEW.action='imported' THEN COALESCE((SELECT prepared_as FROM architecture_editorial_review_batches WHERE id=NEW.batch_id),'') ELSE '' END,
-    CASE WHEN NEW.action='imported' THEN COALESCE((SELECT package_sha256 FROM architecture_editorial_review_batches WHERE id=NEW.batch_id),'') ELSE COALESCE(NEW.operation_id,'') END,
+    CASE WHEN NEW.action='imported' THEN NEW.origin_claim ELSE '' END,
+    COALESCE(NULLIF(NEW.origin_reference,''),NEW.operation_id,''),
     NEW.created_at
   );
 END;

@@ -470,8 +470,8 @@ export async function architectureEditorialReviewApi(
 							),
 						db
 							.prepare(
-								`INSERT INTO architecture_editorial_proposal_history(id,batch_id,decision_id,action,source_revision,source_sha256,proposal_sha256,actor_id,actor_label,rationale,created_at)
-            SELECT ?,?,?,?,?,?, ?,?,?,?,? WHERE changes()=1`,
+								`INSERT INTO architecture_editorial_proposal_history(id,batch_id,decision_id,action,source_revision,source_sha256,proposal_sha256,actor_id,actor_label,origin_claim,origin_reference,rationale,created_at)
+								SELECT ?,?,?,?,?,?, ?,?,?,?,?,?,? WHERE changes()=1`,
 							)
 							.bind(
 								randomId(),
@@ -483,6 +483,8 @@ export async function architectureEditorialReviewApi(
 								proposalSha256,
 								identity.collaboratorId,
 								identity.githubLogin,
+								pack.preparedAs,
+								packageSha256,
 								item.staleReason,
 								timestamp,
 							),

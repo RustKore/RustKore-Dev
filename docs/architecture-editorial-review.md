@@ -12,7 +12,7 @@ The architecture editorial queue is part of the existing authenticated architect
 ## Attribution and provenance
 
 - The history row records the authenticated account that operated the endpoint. The UI session is not treated as proof of the physical person or tool that initiated the interaction.
-- The additive provenance row classifies the operation as importer, editor, reviewer, applier, system, or a recorded actor. For imports, it records the versioned package's declared preparation label and the package digest; this is a package claim, not an independent attestation of automated authorship.
+- The additive provenance row classifies the operation as importer, editor, reviewer, applier, system, or a recorded actor. For imports, each event records the supplying versioned package's declared preparation label and exact package digest, including items added while resuming a compatible batch; this is a package claim, not an independent attestation of automated authorship.
 - Approval identity remains `reviewed_by`; application identity remains `applied_by`. Each is set only by the corresponding authorized server-side action. The audit trigger associates the immutable proposal-history event with its actor, operation, source/proposal hashes, and origin reference.
 - Existing history is not backfilled or rewritten. The review API and interface mark earlier events as provenance not recorded at the time. Existing batch `imported_by`, `prepared_as`, timestamps, and package hash remain available as their original evidence.
 - Provenance fields are derived by the server from the authenticated identity, event action, batch metadata, and operation ID. The client cannot choose an actor role or claim that an authenticated session was automated.
