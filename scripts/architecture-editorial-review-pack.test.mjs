@@ -26,6 +26,10 @@ test('every proposal has direct source links, bilingual official text, and Engli
 		assert.ok(item.officialProposal.en.title && item.officialProposal.en.problem, item.canonicalId);
 		assert.ok(item.discordCopy.title && item.discordCopy.question, item.canonicalId);
 		assert.ok(
+			item.discordCopy.alternatives.every((alternative) => typeof alternative === 'string'),
+			`${item.canonicalId} Discord alternatives must use the importer's title-string format`,
+		);
+		assert.ok(
 			item.evidence.every((reference) => /^https:\/\//.test(reference)),
 			item.canonicalId,
 		);
@@ -83,10 +87,7 @@ test('D07 preserves all four official alternatives in source order and treats op
 		'Cache or hierarchy',
 		'Resource-weighted planner',
 	]);
-	assert.deepEqual(
-		item.discordCopy.alternatives.map((alternative) => alternative.title),
-		item.previousEnglish.alternatives,
-	);
+	assert.deepEqual(item.discordCopy.alternatives, item.previousEnglish.alternatives);
 	assert.equal(item.discordCopy.conclusion, '');
 });
 
@@ -106,6 +107,8 @@ test('persisted proposal corrections are regenerated without replacing the batch
 test('the corrected public package can resume an import started from the prior package hash', () => {
 	const pack = parseArchitectureEditorialReviewPack(source);
 	assert.deepEqual(pack.compatiblePackageSha256, [
+		'7313a31f35465a1cfb8f3a8cc004d4fd74a8bbeb2a11efd2f264b2e9636b9a47',
+		'7cc19e1d20c4ce79adf49916b83f1d9916ad109c4b1ac8b3407f21193a67ce05',
 		'fe0a21852a328bba19d495d5ae7ada68d10fd3263b327298b5d02789b32a44d4',
 		'22af54d903ffb177bcfc27860f2f69db8d88c24dd8a16ee195fca19db92bef0a',
 	]);

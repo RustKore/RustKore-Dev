@@ -135,7 +135,17 @@ export function parseArchitectureEditorialReviewPack(markdown) {
 						en: { ...parsed.officialProposal.en, ...correction.officialProposal.en },
 					}
 				: parsed.officialProposal,
-			discordCopy: correction.discordCopy ? { ...parsed.discordCopy, ...correction.discordCopy } : parsed.discordCopy,
+			discordCopy: correction.discordCopy
+				? {
+						...parsed.discordCopy,
+						...correction.discordCopy,
+						alternatives: correction.discordCopy.alternatives
+							? correction.discordCopy.alternatives.map((alternative) =>
+									typeof alternative === 'string' ? alternative : alternative.title,
+								)
+							: parsed.discordCopy.alternatives,
+					}
+				: parsed.discordCopy,
 		};
 	});
 	const ids = entries.map((entry) => entry.canonicalId);
@@ -145,6 +155,8 @@ export function parseArchitectureEditorialReviewPack(markdown) {
 	return {
 		packageId: 'architecture-question-semantic-review-2026-12-20',
 		compatiblePackageSha256: [
+			'7313a31f35465a1cfb8f3a8cc004d4fd74a8bbeb2a11efd2f264b2e9636b9a47',
+			'7cc19e1d20c4ce79adf49916b83f1d9916ad109c4b1ac8b3407f21193a67ce05',
 			'fe0a21852a328bba19d495d5ae7ada68d10fd3263b327298b5d02789b32a44d4',
 			'22af54d903ffb177bcfc27860f2f69db8d88c24dd8a16ee195fca19db92bef0a',
 		],
