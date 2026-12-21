@@ -323,7 +323,7 @@ test('editorial review loading and failure keep page layout stable across locale
 				await page.goto('/architecture.html?view=decisions', { waitUntil: 'domcontentloaded' });
 				const captureLayout = (name: string) => page.evaluate((phase) => {
 					const rect = (selector: string) => { const node = document.querySelector<HTMLElement>(selector); if (!node) return null; const box = node.getBoundingClientRect(); return { top: box.top, height: box.height, display: getComputedStyle(node).display }; };
-					(window as any).__editorialLayoutPhases.push({ name: phase, time: performance.now(), scrollY: window.scrollY, fontStatus: document.fonts.status, intro: rect('.architecture-heading'), tabs: rect('.architecture-view-tabs'), accessNote: rect('#decisions-access-note'), questions: rect('.architecture-questions'), workspace: rect('#question-workspace'), reviewButton: rect('#editorial-review-open') });
+					(window as any).__editorialLayoutPhases.push({ name: phase, time: performance.now(), scrollY: window.scrollY, fontStatus: document.fonts.status, intro: rect('.architecture-heading'), introCopy: rect('.architecture-heading > div:first-child'), introActions: rect('.architecture-heading-actions'), tabs: rect('.architecture-view-tabs'), accessNote: rect('#decisions-access-note'), questions: rect('.architecture-questions'), workspace: rect('#question-workspace'), reviewButton: rect('#editorial-review-open') });
 				}, name);
 				await captureLayout('domcontentloaded');
 				await page.waitForTimeout(450);
@@ -336,9 +336,14 @@ test('editorial review loading and failure keep page layout stable across locale
 					shifts: window.__editorialShifts,
 					phases: (window as any).__editorialLayoutPhases,
 				}));
-				if (mode === 'delayed' && locale === 'pt-BR' && width === 320) console.log('editorial 320px pt-BR delayed layout diagnostic', JSON.stringify({ cls: layout.cls, shifts: layout.shifts, phases: layout.phases.map((phase: any) => ({ name: phase.name, intro: phase.intro, accessNote: phase.accessNote, questions: phase.questions })) }));
+				if (mode === 'delayed' && locale === 'pt-BR' && width === 320) console.log('editorial 320px pt-BR delayed layout diagnostic', JSON.stringify({ cls: layout.cls, shifts: layout.shifts, phases: layout.phases.map((phase: any) => ({ name: phase.name, intro: phase.intro, introCopy: phase.introCopy, introActions: phase.introActions, accessNote: phase.accessNote, questions: phase.questions })) }));
 				expect(layout.scrollWidth, `${mode}, ${locale}, ${width}px overflow: ${JSON.stringify(layout)}`).toBeLessThanOrEqual(layout.width);
 				expect(layout.cls, `${mode}, ${locale}, ${width}px CLS: ${JSON.stringify(layout)}`).toBeLessThanOrEqual(0.02);
+				if (width === 320) {
+					for (const phase of layout.phases as any[]) {
+						expect(phase.introActions.top, `${mode}, ${locale}, ${width}px help links overlap translated intro: ${JSON.stringify(phase)}`).toBeGreaterThanOrEqual(phase.introCopy.top + phase.introCopy.height);
+					}
+				}
 				await page.locator('#editorial-review-open').click();
 				await expect(page.locator('#editorial-review-window')).toBeVisible();
 				await context.close();
