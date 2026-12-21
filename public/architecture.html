@@ -115,40 +115,40 @@
   <button id="editorial-review-open" class="editorial-review-open button" type="button" aria-haspopup="dialog" aria-controls="editorial-review-window" hidden></button>
   <dialog id="editorial-review-window" class="editorial-review-window" aria-labelledby="editorial-review-title">
     <section id="editorial-review-panel" class="editorial-review" hidden aria-busy="true">
-      <header class="editorial-review-heading"><div><p class="section-kicker">EDITORIAL / REVIEW QUEUE</p><h2 id="editorial-review-title">Consolidated editorial review</h2><p>Review bilingual source text and its English Discord copy. Editorial approval never approves or closes an architectural decision.</p></div><div class="editorial-review-actions"><button id="editorial-review-import" class="button button-small" type="button" hidden>Import prepared public package</button><button id="editorial-review-refresh" class="button button-small button-quiet" type="button">Refresh</button><button id="editorial-review-close" class="button button-small button-quiet" type="button">Close</button></div></header>
+      <header class="editorial-review-heading"><div><p class="section-kicker" data-editorial-i18n="reviewEyebrow">EDITORIAL / REVIEW QUEUE</p><h2 id="editorial-review-title" data-editorial-i18n="reviewTitle">Consolidated editorial review</h2><p data-editorial-i18n="reviewDescription">Review bilingual source text and its English Discord copy. Editorial approval never approves or closes an architectural decision.</p></div><div class="editorial-review-actions"><button id="editorial-review-import" class="button button-small" type="button" hidden data-editorial-i18n="import">Import prepared public package</button><button id="editorial-review-refresh" class="button button-small button-quiet" type="button" data-editorial-i18n="refresh">Refresh</button><button id="editorial-review-close" class="button button-small button-quiet" type="button" data-editorial-i18n="close">Close</button></div></header>
       <div id="editorial-review-counts" class="editorial-review-counts" aria-label="Editorial review counts"></div>
       <p id="editorial-review-status" class="editorial-review-status" role="status" aria-live="polite"></p>
       <div class="editorial-review-controls">
-        <label>Find a proposal<input id="editorial-review-search" type="search" autocomplete="off" placeholder="Dxx, title or text"></label>
-        <label>Review state<select id="editorial-review-state"><option value="">All states</option><option value="pending">Pending</option><option value="approved">Approved</option><option value="rejected">Rejected</option><option value="changes_requested">Changes requested</option><option value="stale">Out of date</option><option value="applied">Applied</option></select></label>
-        <label>Change type<select id="editorial-review-type"><option value="">All changes</option><option value="source">Official record</option><option value="discord">Discord copy</option><option value="both">Record and Discord copy</option></select></label>
-        <label>Horizon<select id="editorial-review-horizon"><option value="">All horizons</option></select></label>
-        <label>Divergence<select id="editorial-review-divergence"><option value="">Any</option><option value="yes">Has conflict</option><option value="no">No conflict detected</option></select></label>
-        <label>Publication<select id="editorial-review-publication"><option value="">All publication states</option><option value="not_queued">Not queued</option><option value="pending">Pending</option><option value="published">Published</option><option value="failed">Failed or blocked</option></select></label>
+        <label><span data-editorial-i18n="filterSearch">Find a proposal</span><input id="editorial-review-search" type="search" autocomplete="off" placeholder="Dxx, title or text" data-editorial-placeholder="searchPlaceholder"></label>
+        <label><span data-editorial-i18n="filterState">Review state</span><select id="editorial-review-state"><option value="" data-editorial-i18n="allStates">All states</option><option value="pending" data-editorial-i18n="pending">Pending</option><option value="approved" data-editorial-i18n="approved">Approved</option><option value="rejected" data-editorial-i18n="rejected">Rejected</option><option value="changes_requested" data-editorial-i18n="changesLabel">Changes requested</option><option value="stale" data-editorial-i18n="stale">Out of date</option><option value="applied" data-editorial-i18n="applied">Applied</option></select></label>
+        <label><span data-editorial-i18n="filterType">Change type</span><select id="editorial-review-type"><option value="" data-editorial-i18n="allChanges">All changes</option><option value="source" data-editorial-i18n="officialRecord">Official record</option><option value="discord" data-editorial-i18n="discordCopy">Discord copy</option><option value="both" data-editorial-i18n="recordAndCopy">Record and Discord copy</option></select></label>
+        <label><span data-editorial-i18n="horizon">Horizon</span><select id="editorial-review-horizon"><option value="" data-editorial-i18n="allHorizons">All horizons</option></select></label>
+        <label><span data-editorial-i18n="filterDivergence">Divergence</span><select id="editorial-review-divergence"><option value="" data-editorial-i18n="any">Any</option><option value="yes" data-editorial-i18n="hasConflict">Has conflict</option><option value="no" data-editorial-i18n="noConflict">No conflict detected</option></select></label>
+        <label><span data-editorial-i18n="filterPublication">Publication</span><select id="editorial-review-publication"><option value="" data-editorial-i18n="allPublicationStates">All publication states</option><option value="not_queued" data-editorial-i18n="notQueued">Not queued</option><option value="pending" data-editorial-i18n="pending">Pending</option><option value="published" data-editorial-i18n="published">Published</option><option value="failed" data-editorial-i18n="failedOrBlocked">Failed or blocked</option></select></label>
       </div>
       <div class="editorial-review-bulk" id="editorial-review-bulk" hidden>
         <span id="editorial-review-selection-count"></span>
-        <button class="button button-small" id="editorial-review-approve" type="button">Approve selected</button>
-        <button class="button button-small button-quiet" id="editorial-review-reject" type="button">Reject selected</button>
-        <button class="button button-small button-quiet" id="editorial-review-request-changes" type="button">Request changes</button>
-        <button class="button button-small button-quiet" id="editorial-review-apply" type="button" hidden>Apply approved</button>
-        <button class="button button-small button-quiet" id="editorial-review-clear" type="button">Clear selection</button>
+        <button class="button button-small" id="editorial-review-approve" type="button" data-editorial-i18n="approve">Approve selected</button>
+        <button class="button button-small button-quiet" id="editorial-review-reject" type="button" data-editorial-i18n="reject">Reject selected</button>
+        <button class="button button-small button-quiet" id="editorial-review-request-changes" type="button" data-editorial-i18n="requestChanges">Request changes</button>
+        <button class="button button-small button-quiet" id="editorial-review-apply" type="button" hidden data-editorial-i18n="apply">Apply approved</button>
+        <button class="button button-small button-quiet" id="editorial-review-clear" type="button" data-editorial-i18n="clear">Clear selection</button>
       </div>
       <div class="editorial-review-layout">
         <nav id="editorial-review-list" class="editorial-review-list" aria-label="Editorial proposals"></nav>
-        <article id="editorial-review-detail" class="editorial-review-detail" aria-live="polite"><p class="details-placeholder">Select a proposal to compare its source and publication copy.</p></article>
+        <article id="editorial-review-detail" class="editorial-review-detail" aria-live="polite"><p class="details-placeholder" data-editorial-i18n="select">Select a proposal to compare its source and publication copy.</p></article>
       </div>
     </section>
   </dialog>
   <dialog id="editorial-review-dialog" class="editorial-review-dialog" aria-labelledby="editorial-review-confirm-title">
     <form id="editorial-review-confirm-form">
-      <h2 id="editorial-review-confirm-title">Confirm editorial operation</h2>
+      <h2 id="editorial-review-confirm-title" data-editorial-i18n="confirmTitle">Confirm editorial operation</h2>
       <div id="editorial-review-confirm-content"></div>
-      <label id="editorial-review-confirm-auth-label" for="editorial-review-confirm-auth">Authorization reference</label>
+      <label id="editorial-review-confirm-auth-label" for="editorial-review-confirm-auth" data-editorial-i18n="authReference">Authorization reference</label>
       <input id="editorial-review-confirm-auth" name="authorizationReference" type="text" maxlength="500" required autocomplete="off">
-      <label id="editorial-review-confirm-rationale-label" for="editorial-review-confirm-rationale">Review note or rationale</label>
+      <label id="editorial-review-confirm-rationale-label" for="editorial-review-confirm-rationale" data-editorial-i18n="rationale">Review note or rationale</label>
       <textarea id="editorial-review-confirm-rationale" name="rationale" maxlength="2000"></textarea>
-      <div class="dialog-actions"><button id="editorial-review-confirm-cancel" class="button button-quiet" type="button">Cancel</button><button id="editorial-review-confirm-submit" class="button" type="submit">Confirm</button></div>
+      <div class="dialog-actions"><button id="editorial-review-confirm-cancel" class="button button-quiet" type="button" data-editorial-i18n="cancel">Cancel</button><button id="editorial-review-confirm-submit" class="button" type="submit" data-editorial-i18n="confirm">Confirm</button></div>
     </form>
   </dialog>
   <section id="decisions-panel" class="decisions-panel" hidden aria-labelledby="decisions-title">

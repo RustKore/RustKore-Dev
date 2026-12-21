@@ -53,7 +53,7 @@
 - **Alternatives and trade-offs:** No alternatives are recorded.
 - **Evidence:** No evidence is recorded.
 - **Discussion prompt:** The approved scope unit and client baseline define the Prototype as login through repeated combat, Alpha as a local hunt and recovery cycle, and MVP as inter-map and logistics flows with control modes, diagnostics and safe stopping. Which acceptance evidence or boundary, if any, remains unresolved in D01? No feature acceptance follows from the milestone labels alone.
-- **Official conclusion:** None; keep the official record open.
+- **Official conclusion:** None (no architectural conclusion is recorded).
 - **Discord status:** Open (unchanged; do not archive absent official closure).
 - **Official record update:** Not applied; this is a review proposal.
 - **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
@@ -98,7 +98,7 @@
 - **Alternatives and trade-offs:** No alternatives are recorded.
 - **Evidence:** No evidence is recorded.
 - **Discussion prompt:** Discuss how these concepts should relate while keeping their responsibilities distinct.
-- **Official conclusion:** None; keep the official record open.
+- **Official conclusion:** None (no architectural conclusion is recorded).
 - **Discord status:** Open (unchanged; do not archive absent official closure).
 - **Official record update:** Not applied; this is a review proposal.
 - **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
@@ -143,7 +143,7 @@
 - **Alternatives and trade-offs:** No alternatives are recorded.
 - **Evidence:** No evidence is recorded.
 - **Discussion prompt:** Discuss how arbitration should account for priority, in-flight work, and retained progress.
-- **Official conclusion:** None; keep the official record open.
+- **Official conclusion:** None (no architectural conclusion is recorded).
 - **Discord status:** Open (unchanged; do not archive absent official closure).
 - **Official record update:** Not applied; this is a review proposal.
 - **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
@@ -188,7 +188,7 @@
 - **Alternatives and trade-offs:** **Fixed tick** — Predictable cadence; pays idle cost.; **Pure events** — Reactive; risks reentrancy and packet-driven storms.; **Hybrid** — Timers and event grouping; adds scheduling policy.
 - **Evidence:** Measure idle CPU, burst handling, p99 decision latency, and delay for urgent operations.; Use controlled clock, ordered input, and replayable event sequences.
 - **Discussion prompt:** The current proposal is a reactive hybrid with timers and a bounded work budget; the question remains open. How should this balance idle CPU cost, burst handling, and p99 decision latency? Which controlled-clock and replay tests would best provide that evidence?
-- **Official conclusion:** None; keep the official record open.
+- **Official conclusion:** None (no architectural conclusion is recorded).
 - **Discord status:** Open (unchanged; do not archive absent official closure).
 - **Official record update:** Not applied; this is a review proposal.
 - **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
@@ -233,7 +233,7 @@
 - **Alternatives and trade-offs:** No alternatives are recorded.
 - **Evidence:** No evidence is recorded.
 - **Discussion prompt:** Discuss how evidence should distinguish an acknowledged request from a confirmed effect.
-- **Official conclusion:** None; keep the official record open.
+- **Official conclusion:** None (no architectural conclusion is recorded).
 - **Discord status:** Open (unchanged; do not archive absent official closure).
 - **Official record update:** Not applied; this is a review proposal.
 - **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
@@ -278,7 +278,7 @@
 - **Alternatives and trade-offs:** **Monolithic routine** — Fast at first; couples planning, execution, and progress.; **Separate planning and execution** — Reusable boundary; requires a clear result/progress contract.; **Universal graph framework** — Premature breadth and framework cost.
 - **Evidence:** Validate an obstructed path and explicit unreachable result without an infinite loop.; Verify observed arrival, cancellation/map-change safety, stale-result rejection, and bounded replan.; Keep planning pure: it returns a path/reason and sends no actions.
 - **Discussion prompt:** The current direction separates planning, stepwise execution, and progress monitoring. A* remains a candidate, and global transitions should be added only when needed. What result/progress contract and tests best validate this boundary across unreachable paths, observed arrival, cancellation, stale results, and bounded replanning?
-- **Official conclusion:** None; keep the official record open.
+- **Official conclusion:** None (no architectural conclusion is recorded).
 - **Discord status:** Open (unchanged; do not archive absent official closure).
 - **Official record update:** Not applied; this is a review proposal.
 - **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
@@ -323,7 +323,7 @@
 - **Alternatives and trade-offs:** **Conventional A*** — Simple baseline; optimizes its configured path cost only.; **Precomputed connectivity** — Can speed global reachability; needs data generation and maintenance.; **Cache or hierarchy** — Can reduce repeated work; consumes memory and needs invalidation.; **Resource-weighted planner** — Can reflect resource constraints; adds policy and cost semantics.
 - **Evidence:** Benchmark obstacles, disconnected components, and dynamic restrictions.; Compare search time, allocations, cache size, path quality, and observed execution cost.; Exercise invalid destination, no progress, changed map, cancellation, and stale calculation results.
 - **Discussion prompt:** The current proposal starts with a simple baseline and compact maps, with cost semantics and caching decided before advanced navigation. Which measurements should show whether connectivity preprocessing, caching, hierarchy, or resource-weighted costs justify their data and maintenance costs?
-- **Official conclusion:** None; keep the official record open.
+- **Official conclusion:** None (preserve the question's open state; no architectural conclusion is recorded).
 - **Discord status:** Open (unchanged; do not archive absent official closure).
 - **Official record update:** Not applied; this is a review proposal.
 - **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
@@ -368,7 +368,7 @@
 - **Alternatives and trade-offs:** No alternatives are recorded.
 - **Evidence:** No evidence is recorded.
 - **Discussion prompt:** Discuss the runtime and concurrency considerations relevant to this question.
-- **Official conclusion:** None; keep the official record open.
+- **Official conclusion:** None (no architectural conclusion is recorded).
 - **Discord status:** Open (unchanged; do not archive absent official closure).
 - **Official record update:** Not applied; this is a review proposal.
 - **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
@@ -413,7 +413,7 @@
 - **Alternatives and trade-offs:** No alternatives are recorded.
 - **Evidence:** No evidence is recorded.
 - **Discussion prompt:** What trade-offs should guide the choice between a single process, multiple processes, and a hybrid model?
-- **Official conclusion:** None; keep the official record open.
+- **Official conclusion:** None (no architectural conclusion is recorded).
 - **Discord status:** Open (unchanged; do not archive absent official closure).
 - **Official record update:** Not applied; this is a review proposal.
 - **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
@@ -458,7 +458,7 @@
 - **Alternatives and trade-offs:** No alternatives are recorded.
 - **Evidence:** No evidence is recorded.
 - **Discussion prompt:** Discuss which limits and resource boundaries need to be made explicit.
-- **Official conclusion:** None; keep the official record open.
+- **Official conclusion:** None (no architectural conclusion is recorded).
 - **Discord status:** Open (unchanged; do not archive absent official closure).
 - **Official record update:** Not applied; this is a review proposal.
 - **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
@@ -503,7 +503,7 @@
 - **Alternatives and trade-offs:** No alternatives are recorded.
 - **Evidence:** No evidence is recorded.
 - **Discussion prompt:** Discuss what a fixed initial target needs to identify so test fixtures can be reproduced.
-- **Official conclusion:** None; keep the official record open.
+- **Official conclusion:** None (no architectural conclusion is recorded).
 - **Discord status:** Open (unchanged; do not archive absent official closure).
 - **Official record update:** Not applied; this is a review proposal.
 - **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
@@ -548,7 +548,7 @@
 - **Alternatives and trade-offs:** No alternatives are recorded.
 - **Evidence:** No evidence is recorded.
 - **Discussion prompt:** Discuss the expected behavior during shutdown, after a disconnect, and when session state is restored.
-- **Official conclusion:** None; keep the official record open.
+- **Official conclusion:** None (no architectural conclusion is recorded).
 - **Discord status:** Open (unchanged; do not archive absent official closure).
 - **Official record update:** Not applied; this is a review proposal.
 - **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
@@ -593,7 +593,7 @@
 - **Alternatives and trade-offs:** No alternatives are recorded.
 - **Evidence:** No evidence is recorded.
 - **Discussion prompt:** Discuss how time, event ordering, and world consistency relate in the system.
-- **Official conclusion:** None; keep the official record open.
+- **Official conclusion:** None (no architectural conclusion is recorded).
 - **Discord status:** Open (unchanged; do not archive absent official closure).
 - **Official record update:** Not applied; this is a review proposal.
 - **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
@@ -682,7 +682,7 @@
 - **Alternatives and trade-offs:** No alternatives are recorded.
 - **Evidence:** No evidence is recorded.
 - **Discussion prompt:** Discuss the user needs and safeguards that should distinguish each level.
-- **Official conclusion:** None; keep the official record open.
+- **Official conclusion:** None (no architectural conclusion is recorded).
 - **Discord status:** Open (unchanged; do not archive absent official closure).
 - **Official record update:** Not applied; this is a review proposal.
 - **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
@@ -727,7 +727,7 @@
 - **Alternatives and trade-offs:** No alternatives are recorded.
 - **Evidence:** No evidence is recorded.
 - **Discussion prompt:** Discuss the language and extension model while keeping the stated independence from D15 clear.
-- **Official conclusion:** None; keep the official record open.
+- **Official conclusion:** None (no architectural conclusion is recorded).
 - **Discord status:** Open (unchanged; do not archive absent official closure).
 - **Official record update:** Not applied; this is a review proposal.
 - **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
@@ -772,7 +772,7 @@
 - **Alternatives and trade-offs:** No alternatives are recorded.
 - **Evidence:** No evidence is recorded.
 - **Discussion prompt:** Discuss how the CLI and other program interfaces can share the same underlying behavior.
-- **Official conclusion:** None; keep the official record open.
+- **Official conclusion:** None (no architectural conclusion is recorded).
 - **Discord status:** Open (unchanged; do not archive absent official closure).
 - **Official record update:** Not applied; this is a review proposal.
 - **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
@@ -817,7 +817,7 @@
 - **Alternatives and trade-offs:** No alternatives are recorded.
 - **Evidence:** No evidence is recorded.
 - **Discussion prompt:** Discuss what users should be able to understand and accomplish through the interface.
-- **Official conclusion:** None; keep the official record open.
+- **Official conclusion:** None (no architectural conclusion is recorded).
 - **Discord status:** Open (unchanged; do not archive absent official closure).
 - **Official record update:** Not applied; this is a review proposal.
 - **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
@@ -862,7 +862,7 @@
 - **Alternatives and trade-offs:** No alternatives are recorded.
 - **Evidence:** No evidence is recorded.
 - **Discussion prompt:** Discuss which changes should take effect on reload and what state should be preserved.
-- **Official conclusion:** None; keep the official record open.
+- **Official conclusion:** None (no architectural conclusion is recorded).
 - **Discord status:** Open (unchanged; do not archive absent official closure).
 - **Official record update:** Not applied; this is a review proposal.
 - **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
@@ -907,7 +907,7 @@
 - **Alternatives and trade-offs:** No alternatives are recorded.
 - **Evidence:** No evidence is recorded.
 - **Discussion prompt:** Discuss what user data or configuration migration needs to account for.
-- **Official conclusion:** None; keep the official record open.
+- **Official conclusion:** None (no architectural conclusion is recorded).
 - **Discord status:** Open (unchanged; do not archive absent official closure).
 - **Official record update:** Not applied; this is a review proposal.
 - **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
@@ -952,7 +952,7 @@
 - **Alternatives and trade-offs:** No alternatives are recorded.
 - **Evidence:** No evidence is recorded.
 - **Discussion prompt:** Discuss the provenance and attribution questions raised for project data and code.
-- **Official conclusion:** None; keep the official record open.
+- **Official conclusion:** None (no architectural conclusion is recorded).
 - **Discord status:** Open (unchanged; do not archive absent official closure).
 - **Official record update:** Not applied; this is a review proposal.
 - **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
@@ -997,7 +997,7 @@
 - **Alternatives and trade-offs:** No alternatives are recorded.
 - **Evidence:** No evidence is recorded.
 - **Discussion prompt:** Discuss how the foundation items and their deliveries should be related and tracked.
-- **Official conclusion:** None; keep the official record open.
+- **Official conclusion:** None (no architectural conclusion is recorded).
 - **Discord status:** Open (unchanged; do not archive absent official closure).
 - **Official record update:** Not applied; this is a review proposal.
 - **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
@@ -1042,7 +1042,7 @@
 - **Alternatives and trade-offs:** No alternatives are recorded.
 - **Evidence:** No evidence is recorded.
 - **Discussion prompt:** Discuss what evidence and comparisons would make a correctness claim reproducible.
-- **Official conclusion:** None; keep the official record open.
+- **Official conclusion:** None (no architectural conclusion is recorded).
 - **Discord status:** Open (unchanged; do not archive absent official closure).
 - **Official record update:** Not applied; this is a review proposal.
 - **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
@@ -1087,7 +1087,7 @@
 - **Alternatives and trade-offs:** No alternatives are recorded.
 - **Evidence:** No evidence is recorded.
 - **Discussion prompt:** Discuss which default diagnostic information would help explain system behavior.
-- **Official conclusion:** None; keep the official record open.
+- **Official conclusion:** None (no architectural conclusion is recorded).
 - **Discord status:** Open (unchanged; do not archive absent official closure).
 - **Official record update:** Not applied; this is a review proposal.
 - **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
@@ -1132,7 +1132,7 @@
 - **Alternatives and trade-offs:** No alternatives are recorded.
 - **Evidence:** No evidence is recorded.
 - **Discussion prompt:** Discuss how these resource categories should be organized and related.
-- **Official conclusion:** None; keep the official record open.
+- **Official conclusion:** None (no architectural conclusion is recorded).
 - **Discord status:** Open (unchanged; do not archive absent official closure).
 - **Official record update:** Not applied; this is a review proposal.
 - **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
@@ -1177,7 +1177,7 @@
 - **Alternatives and trade-offs:** No alternatives are recorded.
 - **Evidence:** No evidence is recorded.
 - **Discussion prompt:** Discuss the portability expectations and distribution considerations relevant to the initial release.
-- **Official conclusion:** None; keep the official record open.
+- **Official conclusion:** None (no architectural conclusion is recorded).
 - **Discord status:** Open (unchanged; do not archive absent official closure).
 - **Official record update:** Not applied; this is a review proposal.
 - **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
@@ -1222,7 +1222,7 @@
 - **Alternatives and trade-offs:** No alternatives are recorded.
 - **Evidence:** No evidence is recorded.
 - **Discussion prompt:** Discuss what evidence would be needed to evaluate performance acceptability.
-- **Official conclusion:** None; keep the official record open.
+- **Official conclusion:** None (no architectural conclusion is recorded).
 - **Discord status:** Open (unchanged; do not archive absent official closure).
 - **Official record update:** Not applied; this is a review proposal.
 - **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
@@ -1267,7 +1267,7 @@
 - **Alternatives and trade-offs:** No alternatives are recorded.
 - **Evidence:** No evidence is recorded.
 - **Discussion prompt:** Discuss how changes to contracts can remain traceable and avoid unnoticed drift.
-- **Official conclusion:** None; keep the official record open.
+- **Official conclusion:** None (no architectural conclusion is recorded).
 - **Discord status:** Open (unchanged; do not archive absent official closure).
 - **Official record update:** Not applied; this is a review proposal.
 - **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
@@ -1312,7 +1312,7 @@
 - **Alternatives and trade-offs:** No alternatives are recorded.
 - **Evidence:** No evidence is recorded.
 - **Discussion prompt:** The approved audience unit records common automation users as the primary audience, advanced users as secondary, and preparing, automating and supervising as priority workflows. Does D31 contain any unresolved audience or first-problem scope beyond that approved direction?
-- **Official conclusion:** None; keep the official record open.
+- **Official conclusion:** None (no architectural conclusion is recorded).
 - **Discord status:** Open (unchanged; do not archive absent official closure).
 - **Official record update:** Not applied; this is a review proposal.
 - **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
@@ -1357,7 +1357,7 @@
 - **Alternatives and trade-offs:** No alternatives are recorded.
 - **Evidence:** No evidence is recorded.
 - **Discussion prompt:** Discuss how functional parity should be described and assessed without assuming a specific conclusion.
-- **Official conclusion:** None; keep the official record open.
+- **Official conclusion:** None (no architectural conclusion is recorded).
 - **Discord status:** Open (unchanged; do not archive absent official closure).
 - **Official record update:** Not applied; this is a review proposal.
 - **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
@@ -1402,7 +1402,7 @@
 - **Alternatives and trade-offs:** No alternatives are recorded.
 - **Evidence:** No evidence is recorded.
 - **Discussion prompt:** Discuss what users need to know about obtaining a release and its support status.
-- **Official conclusion:** None; keep the official record open.
+- **Official conclusion:** None (no architectural conclusion is recorded).
 - **Discord status:** Open (unchanged; do not archive absent official closure).
 - **Official record update:** Not applied; this is a review proposal.
 - **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
@@ -1447,7 +1447,7 @@
 - **Alternatives and trade-offs:** No alternatives are recorded.
 - **Evidence:** No evidence is recorded.
 - **Discussion prompt:** Discuss the kinds of data and presentation assets involved and their source constraints.
-- **Official conclusion:** None; keep the official record open.
+- **Official conclusion:** None (no architectural conclusion is recorded).
 - **Discord status:** Open (unchanged; do not archive absent official closure).
 - **Official record update:** Not applied; this is a review proposal.
 - **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
@@ -1492,7 +1492,7 @@
 - **Alternatives and trade-offs:** No alternatives are recorded.
 - **Evidence:** No evidence is recorded.
 - **Discussion prompt:** Discuss how the representation should accommodate rules and variations across servers.
-- **Official conclusion:** None; keep the official record open.
+- **Official conclusion:** None (no architectural conclusion is recorded).
 - **Discord status:** Open (unchanged; do not archive absent official closure).
 - **Official record update:** Not applied; this is a review proposal.
 - **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
@@ -1537,7 +1537,7 @@
 - **Alternatives and trade-offs:** No alternatives are recorded.
 - **Evidence:** No evidence is recorded.
 - **Discussion prompt:** Discuss how target selection and skill use should account for these constraints without duplicating combat logic.
-- **Official conclusion:** None; keep the official record open.
+- **Official conclusion:** None (no architectural conclusion is recorded).
 - **Discord status:** Open (unchanged; do not archive absent official closure).
 - **Official record update:** Not applied; this is a review proposal.
 - **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
@@ -1582,7 +1582,7 @@
 - **Alternatives and trade-offs:** No alternatives are recorded.
 - **Evidence:** No evidence is recorded.
 - **Discussion prompt:** Discuss which distinctions the model needs to preserve so item decisions use sufficiently complete state.
-- **Official conclusion:** None; keep the official record open.
+- **Official conclusion:** None (no architectural conclusion is recorded).
 - **Discord status:** Open (unchanged; do not archive absent official closure).
 - **Official record update:** Not applied; this is a review proposal.
 - **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
@@ -1627,7 +1627,7 @@
 - **Alternatives and trade-offs:** No alternatives are recorded.
 - **Evidence:** No evidence is recorded.
 - **Discussion prompt:** Discuss how these conditions should be represented so their effects on combat and navigation are clear.
-- **Official conclusion:** None; keep the official record open.
+- **Official conclusion:** None (no architectural conclusion is recorded).
 - **Discord status:** Open (unchanged; do not archive absent official closure).
 - **Official record update:** Not applied; this is a review proposal.
 - **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
@@ -1672,7 +1672,7 @@
 - **Alternatives and trade-offs:** No alternatives are recorded.
 - **Evidence:** No evidence is recorded.
 - **Discussion prompt:** Discuss how NPC and quest flows can use shared navigation and inventory behavior.
-- **Official conclusion:** None; keep the official record open.
+- **Official conclusion:** None (no architectural conclusion is recorded).
 - **Discord status:** Open (unchanged; do not archive absent official closure).
 - **Official record update:** Not applied; this is a review proposal.
 - **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
@@ -1717,7 +1717,7 @@
 - **Alternatives and trade-offs:** No alternatives are recorded.
 - **Evidence:** No evidence is recorded.
 - **Discussion prompt:** Discuss the identity, permission, and synchronization concerns raised by these interactions.
-- **Official conclusion:** None; keep the official record open.
+- **Official conclusion:** None (no architectural conclusion is recorded).
 - **Discord status:** Open (unchanged; do not archive absent official closure).
 - **Official record update:** Not applied; this is a review proposal.
 - **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
@@ -1762,7 +1762,7 @@
 - **Alternatives and trade-offs:** No alternatives are recorded.
 - **Evidence:** No evidence is recorded.
 - **Discussion prompt:** Discuss how protocol-specific variation can be represented while keeping shared behavior reusable.
-- **Official conclusion:** None; keep the official record open.
+- **Official conclusion:** None (no architectural conclusion is recorded).
 - **Discord status:** Open (unchanged; do not archive absent official closure).
 - **Official record update:** Not applied; this is a review proposal.
 - **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
@@ -1807,7 +1807,7 @@
 - **Alternatives and trade-offs:** No alternatives are recorded.
 - **Evidence:** No evidence is recorded.
 - **Discussion prompt:** Discuss how operating modes and manual controls should address competing actions and the distinction between pausing and stopping.
-- **Official conclusion:** None; keep the official record open.
+- **Official conclusion:** None (no architectural conclusion is recorded).
 - **Discord status:** Open (unchanged; do not archive absent official closure).
 - **Official record update:** Not applied; this is a review proposal.
 - **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
@@ -1852,7 +1852,7 @@
 - **Alternatives and trade-offs:** No alternatives are recorded.
 - **Evidence:** No evidence is recorded.
 - **Discussion prompt:** Discuss how coverage and releases can be considered without treating the 278 IDs as fixed or the MVP as the whole product.
-- **Official conclusion:** None; keep the official record open.
+- **Official conclusion:** None (no architectural conclusion is recorded).
 - **Discord status:** Open (unchanged; do not archive absent official closure).
 - **Official record update:** Not applied; this is a review proposal.
 - **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
@@ -1897,7 +1897,7 @@
 - **Alternatives and trade-offs:** **File per function** — Easy to locate; requires agreement on capability boundaries.; **File per entity** — Entity cohesion; can fragment policies across files.; **Many files per detail** — Fine grained; raises discovery and maintenance complexity.
 - **Evidence:** Try locating and editing representative configuration without duplicating policy.
 - **Discussion prompt:** The current proposal is an initial split by capability area, with boundaries tested against representative tasks and allowed to evolve. Which configuration tasks would show that users can locate settings without duplicating policy across files?
-- **Official conclusion:** None; keep the official record open.
+- **Official conclusion:** None (no architectural conclusion is recorded).
 - **Discord status:** Open (unchanged; do not archive absent official closure).
 - **Official record update:** Not applied; this is a review proposal.
 - **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
@@ -1942,7 +1942,7 @@
 - **Alternatives and trade-offs:** **Everything populated** — Visible and discoverable; can be noisy.; **Overrides only** — Compact; hides available configuration.; **Essentials active, advanced options commented** — Balanced; needs clear canonical defaults/schema.
 - **Evidence:** Test discovery and first-run setup, including behavior when some files already exist.
 - **Discussion prompt:** The current direction keeps canonical defaults and schema, with generated or verified templates that do not overwrite user edits. How should first-run discovery balance visible essentials against advanced options, including when some files already exist?
-- **Official conclusion:** None; keep the official record open.
+- **Official conclusion:** None (no architectural conclusion is recorded).
 - **Discord status:** Open (unchanged; do not archive absent official closure).
 - **Official record update:** Not applied; this is a review proposal.
 - **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
@@ -1987,7 +1987,7 @@
 - **Alternatives and trade-offs:** **Typed predicates** — Simple and extensible; requires a defined vocabulary.; **Text expressions** — Compact; adds a parser and expression semantics.; **Full DSL** — Expressive; raises power and maintenance cost.
 - **Evidence:** Test representative predicates, unknown values, target scope, units, and explicit logical operators.
 - **Discussion prompt:** The current direction uses common typed predicates and explicit operators. Handling of unknown values, bounds, and target scope remains to be defined without prescribing a full grammar. Which representative predicates should the initial configuration express?
-- **Official conclusion:** None; keep the official record open.
+- **Official conclusion:** None (no architectural conclusion is recorded).
 - **Discord status:** Open (unchanged; do not archive absent official closure).
 - **Official record update:** Not applied; this is a review proposal.
 - **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
@@ -2032,7 +2032,7 @@
 - **Alternatives and trade-offs:** **First matching rule** — Simple; sensitive to file/order changes.; **Explicit priority and tie-break** — Predictable; requires more fields and a deterministic rule.; **Policy arbitration** — Useful for action conflicts; should not replace config precedence.
 - **Evidence:** Exercise overlapping rules with different priorities and shared resource claims; verify deterministic resolution.
 - **Discussion prompt:** The current proposal separates configuration precedence from action priority and calls for deterministic tie-breaks, hysteresis, and an explanation for each resolution. How should tests distinguish file-order precedence from arbitration over shared resource claims?
-- **Official conclusion:** None; keep the official record open.
+- **Official conclusion:** None (no architectural conclusion is recorded).
 - **Discord status:** Open (unchanged; do not archive absent official closure).
 - **Official record update:** Not applied; this is a review proposal.
 - **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
@@ -2077,7 +2077,7 @@
 - **Alternatives and trade-offs:** **No profiles** — Minimal semantics; repeats settings.; **Partial profiles** — Reusable; needs explicit composition.; **Implicit inheritance** — Flexible; adds complexity.
 - **Evidence:** Test removals, nulls, empty lists, and overrides for profile composition.
 - **Discussion prompt:** The current direction starts with defaults plus control and requires explicit composition for partial profiles. Lists replace by default; list addition remains a hypothesis. How should absent, null, disabled, empty-list, and override values behave during profile composition?
-- **Official conclusion:** None; keep the official record open.
+- **Official conclusion:** None (no architectural conclusion is recorded).
 - **Discord status:** Open (unchanged; do not archive absent official closure).
 - **Official record update:** Not applied; this is a review proposal.
 - **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
@@ -2122,7 +2122,7 @@
 - **Alternatives and trade-offs:** **Regenerate everything** — Easy to implement; risks losing preferences.; **Explicit migration/diff** — Safer; takes more implementation effort.; **Localized editing** — Preserves comments; may require a specialized library.
 - **Evidence:** Test ambiguous references, unknown fields, updates, existing-file preservation, and localized diagnostics.
 - **Discussion prompt:** The current proposal prioritizes schema validation and localized errors, creates only missing files, and calls for a safe update approach before incompatible changes. Which ambiguous references, unknown fields, existing files, and user edits should acceptance tests cover?
-- **Official conclusion:** None; keep the official record open.
+- **Official conclusion:** None (no architectural conclusion is recorded).
 - **Discord status:** Open (unchanged; do not archive absent official closure).
 - **Official record update:** Not applied; this is a review proposal.
 - **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
@@ -2167,7 +2167,7 @@
 - **Alternatives and trade-offs:** **Assisted text editor** — Low cost; relies on text fluency.; **Form per area** — Accessible; must round-trip the same model.; **Independent UI model** — Can diverge from user files and validation.
 - **Evidence:** Evaluate round-trip behavior, preservation of unedited values, and concurrent changes before enabling writes.
 - **Discussion prompt:** Visual editing is a future option. If considered, it should use the same model and preserve data it does not display. What round-trip, preservation, and concurrent-change evidence would be needed before enabling writes?
-- **Official conclusion:** None; keep the official record open.
+- **Official conclusion:** None (no architectural conclusion is recorded).
 - **Discord status:** Open (unchanged; do not archive absent official closure).
 - **Official record update:** Not applied; this is a review proposal.
 - **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
@@ -2212,7 +2212,7 @@
 - **Alternatives and trade-offs:** **Developer opinion** — Low cost; high bias.; **Representative tasks across formats** — Relevant comparison; requires a prepared test and participants.; **Extensive usability study** — Broader evidence; higher time and cost.
 - **Evidence:** Compare representative edits across candidate formats.; Test error recovery, existing values, and localization of diagnostics.; Measure task completion time, errors, and requests for assistance.
 - **Discussion prompt:** The current direction compares representative configuration tasks across formats, sets criteria in advance, and measures completion time, errors, and requests for help. Which tasks and pre-set success criteria would make that comparison credible without relying on developer opinion?
-- **Official conclusion:** None; keep the official record open.
+- **Official conclusion:** None (no architectural conclusion is recorded).
 - **Discord status:** Open (unchanged; do not archive absent official closure).
 - **Official record update:** Not applied; this is a review proposal.
 - **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
@@ -2257,7 +2257,7 @@
 - **Alternatives and trade-offs:** No alternatives are recorded.
 - **Evidence:** No evidence is recorded.
 - **Discussion prompt:** Discuss how operations should distinguish usable facts from incomplete or invalidated world state.
-- **Official conclusion:** None; keep the official record open.
+- **Official conclusion:** None (no architectural conclusion is recorded).
 - **Discord status:** Open (unchanged; do not archive absent official closure).
 - **Official record update:** Not applied; this is a review proposal.
 - **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
@@ -2302,7 +2302,7 @@
 - **Alternatives and trade-offs:** No alternatives are recorded.
 - **Evidence:** No evidence is recorded.
 - **Discussion prompt:** Discuss the guarantees that should be observable for scheduled work.
-- **Official conclusion:** None; keep the official record open.
+- **Official conclusion:** None (no architectural conclusion is recorded).
 - **Discord status:** Open (unchanged; do not archive absent official closure).
 - **Official record update:** Not applied; this is a review proposal.
 - **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
@@ -2347,7 +2347,7 @@
 - **Alternatives and trade-offs:** No alternatives are recorded.
 - **Evidence:** No evidence is recorded.
 - **Discussion prompt:** Discuss the observable steps needed to reproduce the acceptance result.
-- **Official conclusion:** None; keep the official record open.
+- **Official conclusion:** None (no architectural conclusion is recorded).
 - **Discord status:** Open (unchanged; do not archive absent official closure).
 - **Official record update:** Not applied; this is a review proposal.
 - **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
@@ -2392,7 +2392,7 @@
 - **Alternatives and trade-offs:** No alternatives are recorded.
 - **Evidence:** No evidence is recorded.
 - **Discussion prompt:** Discuss how these failure categories should be distinguished and communicated to users.
-- **Official conclusion:** None; keep the official record open.
+- **Official conclusion:** None (no architectural conclusion is recorded).
 - **Discord status:** Open (unchanged; do not archive absent official closure).
 - **Official record update:** Not applied; this is a review proposal.
 - **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.

@@ -24,6 +24,9 @@ type EditorialProposal = {
 const response = (data: unknown, status = 200) => Response.json(data, { status, headers: { 'cache-control': 'no-store' } });
 const now = () => Math.floor(Date.now() / 1000);
 const randomId = () => crypto.randomUUID();
+export function canResumeEditorialPackageImport(existingSha256: string, currentSha256: string, compatibleSha256: unknown): boolean {
+	return existingSha256 === currentSha256 || (Array.isArray(compatibleSha256) && compatibleSha256.includes(existingSha256));
+}
 const safeJson = (value: unknown, fallback: unknown = null) => {
 	try {
 		return JSON.parse(String(value ?? ''));
@@ -54,18 +57,20 @@ export function normalizeEditorialProposal(value: unknown): EditorialProposal {
 	if (!ptBR || !en || !Array.isArray(copy.alternatives) || copy.alternatives.length > 20)
 		throw new Error('Bilingual official text and mapped Discord alternatives are required');
 	const seen = new Set<number>();
-	const alternatives = copy.alternatives.map((entry: any) => {
-		if (
-			!isRecord(entry) ||
-			!Number.isInteger(entry.sourceIndex) ||
-			entry.sourceIndex < 0 ||
-			entry.sourceIndex > 19 ||
-			seen.has(entry.sourceIndex)
-		)
-			throw new Error('Each alternative must map to a unique source position');
-		seen.add(entry.sourceIndex);
-		return { sourceIndex: entry.sourceIndex, title: text(entry.title, 'Alternative title', 200) };
-	}).sort((left: { sourceIndex: number }, right: { sourceIndex: number }) => left.sourceIndex - right.sourceIndex);
+	const alternatives = copy.alternatives
+		.map((entry: any) => {
+			if (
+				!isRecord(entry) ||
+				!Number.isInteger(entry.sourceIndex) ||
+				entry.sourceIndex < 0 ||
+				entry.sourceIndex > 19 ||
+				seen.has(entry.sourceIndex)
+			)
+				throw new Error('Each alternative must map to a unique source position');
+			seen.add(entry.sourceIndex);
+			return { sourceIndex: entry.sourceIndex, title: text(entry.title, 'Alternative title', 200) };
+		})
+		.sort((left: { sourceIndex: number }, right: { sourceIndex: number }) => left.sourceIndex - right.sourceIndex);
 	if (!Array.isArray(value.evidence) || value.evidence.length > 50) throw new Error('Evidence must contain at most 50 references');
 	const evidence = value.evidence.map((entry: unknown) => {
 		const reference = text(entry, 'Evidence reference', 500);
@@ -95,6 +100,21 @@ export function normalizeEditorialProposal(value: unknown): EditorialProposal {
 		formalUnits: text(value.formalUnits ?? 'Not recorded', 'Formal units', 1000, true),
 		rationale: text(value.rationale ?? '', 'Editorial rationale', 2000, true),
 	};
+}
+
+export function sourceAlternativesMatch(snapshot: unknown, current: Array<{ title: string }>): boolean {
+	if (typeof snapshot !== 'string') return current.length === 0;
+	const segments = snapshot
+		.split(/;\s*(?=\*\*)/)
+		.map((segment) => segment.trim())
+		.filter(Boolean);
+	return (
+		segments.length === current.length &&
+		segments.every((segment, index) => {
+			const title = current[index]?.title;
+			return Boolean(title) && segment.startsWith(`**${title}** — `);
+		})
+	);
 }
 
 async function currentQuestion(db: D1Database, id: string) {
@@ -211,13 +231,11 @@ async function currentQuestions(db: D1Database, ids: string[]) {
 function batchItem(entry: any, current: any, batchId: string) {
 	const sourceAlternativeCount = current.alternatives.length;
 	const previousCount = entry.previousEnglish.alternatives.length;
-	const registeredAlternativeTitles = [...String(entry.sourceSnapshot.alternatives ?? '').matchAll(/\*\*([^*]+)\*\*/g)].map((match) => match[1].trim());
 	const mappingConflict =
 		entry.discordCopy.alternatives.length > 0 &&
 		(entry.discordCopy.alternatives.length !== sourceAlternativeCount ||
 			previousCount !== sourceAlternativeCount ||
-			registeredAlternativeTitles.length !== sourceAlternativeCount ||
-			registeredAlternativeTitles.some((title: string, index: number) => title !== current.alternatives[index]?.title));
+			!sourceAlternativesMatch(entry.sourceSnapshot.alternatives, current.alternatives));
 	const sourceConflict = current.decision.title !== entry.sourceSnapshot.title || current.decision.problem !== entry.sourceSnapshot.problem;
 	const proposal: EditorialProposal = normalizeEditorialProposal({
 		officialRecord: entry.officialProposal,
@@ -400,7 +418,7 @@ export async function architectureEditorialReviewApi(
 					.prepare('SELECT id,package_sha256 AS packageSha256 FROM architecture_editorial_review_batches WHERE package_id=?')
 					.bind(pack.packageId)
 					.first<any>();
-			if (existing && existing.packageSha256 !== packageSha256)
+			if (existing && !canResumeEditorialPackageImport(existing.packageSha256, packageSha256, pack.compatiblePackageSha256))
 				return response({ error: 'This package ID already exists with different content' }, 409);
 			const batchId = existing?.id ?? randomId(),
 				timestamp = now();
@@ -660,7 +678,13 @@ export async function architectureEditorialReviewApi(
 					} else if (proposalRow.reviewState !== 'pending') throw new Error('Only a pending proposal can be reviewed');
 					else valid.push({ item, proposalRow, current, proposal: normalizeEditorialProposal(safeJson(proposalRow.proposalJson)) });
 				} catch (error) {
-					conflicts.push({ item, stale: false, proposalRow, current, detail: error instanceof Error ? error.message : 'This proposal cannot be processed' });
+					conflicts.push({
+						item,
+						stale: false,
+						proposalRow,
+						current,
+						detail: error instanceof Error ? error.message : 'This proposal cannot be processed',
+					});
 				}
 			}
 
@@ -674,7 +698,17 @@ export async function architectureEditorialReviewApi(
 								.prepare(
 									"UPDATE architecture_editorial_review_proposals SET review_state='stale',last_error=?,updated_at=? WHERE batch_id=? AND decision_id=? AND review_state IN ('pending','approved') AND proposal_sha256=? AND (source_revision<>? OR source_sha256<>? OR NOT EXISTS(SELECT 1 FROM architecture_decisions d WHERE d.id=? AND d.visibility='public' AND d.revision=?))",
 								)
-								.bind(detail, timestamp, item.batchId, item.decisionId, proposalRow?.proposalSha256 ?? null, current?.decision.revision ?? null, current?.sourceSha256 ?? null, item.decisionId, current?.decision.revision ?? null),
+								.bind(
+									detail,
+									timestamp,
+									item.batchId,
+									item.decisionId,
+									proposalRow?.proposalSha256 ?? null,
+									current?.decision.revision ?? null,
+									current?.sourceSha256 ?? null,
+									item.decisionId,
+									current?.decision.revision ?? null,
+								),
 						);
 					statements.push(
 						db
@@ -916,7 +950,17 @@ export async function architectureEditorialReviewApi(
 								.prepare(
 									"INSERT INTO architecture_editorial_review_assertions(operation_id,batch_id,decision_id,assertion_ok) SELECT ?,?,?,CASE WHEN EXISTS(SELECT 1 FROM architecture_editorial_review_proposals p JOIN architecture_decisions d ON d.id=p.decision_id WHERE p.batch_id=? AND p.decision_id=? AND p.proposal_sha256=? AND p.review_state='pending' AND p.source_revision=d.revision AND p.source_sha256=? AND d.visibility='public' AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL)) THEN 1 ELSE 0 END",
 								)
-								.bind(operationId, item.batchId, item.decisionId, item.batchId, item.decisionId, item.proposalSha256, current.sourceSha256, identity.sessionHash, identity.collaboratorId),
+								.bind(
+									operationId,
+									item.batchId,
+									item.decisionId,
+									item.batchId,
+									item.decisionId,
+									item.proposalSha256,
+									current.sourceSha256,
+									identity.sessionHash,
+									identity.collaboratorId,
+								),
 							db
 								.prepare(
 									"UPDATE architecture_editorial_review_proposals SET review_state=?,reviewed_by=?,reviewed_at=?,reviewed_content_sha256=proposal_sha256,review_result=?,review_rationale=?,review_operation_id=?,review_authorization_reference=?,updated_at=? WHERE batch_id=? AND decision_id=? AND proposal_sha256=? AND review_state='pending' AND EXISTS(SELECT 1 FROM architecture_editorial_review_assertions WHERE operation_id=? AND batch_id=? AND decision_id=? AND assertion_ok=1)",
@@ -941,7 +985,18 @@ export async function architectureEditorialReviewApi(
 								.prepare(
 									'INSERT INTO architecture_editorial_review_operation_items(operation_id,batch_id,decision_id,proposal_sha256,result,detail,created_at) SELECT ?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM architecture_editorial_review_assertions WHERE operation_id=? AND batch_id=? AND decision_id=? AND assertion_ok=1)',
 								)
-								.bind(operationId, item.batchId, item.decisionId, item.proposalSha256, reviewResult, detail, timestamp, operationId, item.batchId, item.decisionId),
+								.bind(
+									operationId,
+									item.batchId,
+									item.decisionId,
+									item.proposalSha256,
+									reviewResult,
+									detail,
+									timestamp,
+									operationId,
+									item.batchId,
+									item.decisionId,
+								),
 							db
 								.prepare(
 									'INSERT INTO architecture_editorial_proposal_history(id,batch_id,decision_id,action,source_revision,source_sha256,proposal_sha256,actor_id,actor_label,operation_id,rationale,created_at) SELECT ?,?,?,?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM architecture_editorial_review_assertions WHERE operation_id=? AND batch_id=? AND decision_id=? AND assertion_ok=1)',

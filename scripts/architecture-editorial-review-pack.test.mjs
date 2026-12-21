@@ -43,6 +43,26 @@ test('D14 records the approved YAML format without carrying the format choice as
 	assert.equal(item.discordCopy.alternatives.length, 0);
 });
 
+test('D07 preserves all four official alternatives in source order and treats open-state guidance as no conclusion', () => {
+	const item = parseArchitectureEditorialReviewPack(source).entries.find((entry) => entry.canonicalId === 'D07');
+	assert.deepEqual(item.previousEnglish.alternatives, [
+		'Conventional A*',
+		'Precomputed connectivity',
+		'Cache or hierarchy',
+		'Resource-weighted planner',
+	]);
+	assert.deepEqual(item.discordCopy.alternatives, item.previousEnglish.alternatives);
+	assert.equal(item.discordCopy.conclusion, '');
+});
+
+test('the corrected public package can resume an import started from the prior package hash', () => {
+	const pack = parseArchitectureEditorialReviewPack(source);
+	assert.deepEqual(pack.compatiblePackageSha256, [
+		'fe0a21852a328bba19d495d5ae7ada68d10fd3263b327298b5d02789b32a44d4',
+		'22af54d903ffb177bcfc27860f2f69db8d88c24dd8a16ee195fca19db92bef0a',
+	]);
+});
+
 test('absence instructions never become official Discord conclusions', () => {
 	const pack = parseArchitectureEditorialReviewPack(source);
 	for (const item of pack.entries) {

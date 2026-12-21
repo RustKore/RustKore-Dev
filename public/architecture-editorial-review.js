@@ -10,9 +10,67 @@ let queueCounts = {};
 let generation = 0;
 let pendingOperation = null;
 let confirmationSnapshot = [];
+let statusState = null;
 
 const copy = {
 	en: {
+		reviewEyebrow: 'EDITORIAL / REVIEW QUEUE',
+		reviewTitle: 'Consolidated editorial review',
+		reviewDescription:
+			'Review bilingual source text and its English Discord copy. Editorial approval never approves or closes an architectural decision.',
+		close: 'Close',
+		filterSearch: 'Find a proposal',
+		searchPlaceholder: 'Dxx, title or text',
+		filterState: 'Review state',
+		allStates: 'All states',
+		filterType: 'Change type',
+		allChanges: 'All changes',
+		officialRecord: 'Official record',
+		discordCopy: 'Discord copy',
+		recordAndCopy: 'Record and Discord copy',
+		allHorizons: 'All horizons',
+		filterDivergence: 'Divergence',
+		any: 'Any',
+		hasConflict: 'Has conflict',
+		noConflict: 'No conflict detected',
+		filterPublication: 'Publication',
+		allPublicationStates: 'All publication states',
+		notQueued: 'Not queued',
+		failedOrBlocked: 'Failed or blocked',
+		noMatches: 'No proposals match these filters.',
+		countsAriaLabel: 'Editorial review counts',
+		reviewListAriaLabel: 'Editorial proposals',
+		openOfficial: 'Open official record',
+		openDiscordTopic: 'Open existing Discord topic',
+		missingDiscordTopic: 'No validated topic URL is associated with this record yet.',
+		publishedAlternatives: 'Published alternatives',
+		evidenceHeading: 'Evidence',
+		rationaleHeading: 'Rationale',
+		editBeforeReview: 'Edit the proposal before review',
+		fieldTitle: 'Title',
+		fieldQuestion: 'Question',
+		fieldDiscussion: 'Context and discussion',
+		fieldConclusion: 'Conclusion',
+		failedMessage: 'The editorial queue could not be loaded.',
+		statusPending: 'Pending',
+		statusProcessing: 'Processing',
+		statusUncertain: 'Uncertain',
+		statusNotQueued: 'Not queued',
+		statusDisabled: 'Disabled',
+		statusFailed: 'Failed',
+		statusBlocked: 'Blocked',
+		actionApproved: 'Approved',
+		actionRejected: 'Rejected',
+		actionChangesRequested: 'Changes requested',
+		actionApplied: 'Applied',
+		actionProposalUpdated: 'Proposal updated',
+		actionImported: 'Imported',
+		changeOfficialRecord: 'official record',
+		changeDiscordCopy: 'Discord copy',
+		alternativeInstructions: 'Keep one line for each source alternative; leave a line empty to omit it.',
+		serverError: 'The operation could not be completed. Refresh the queue and check for conflicts.',
+		alternativeMappingError: 'The proposed alternatives no longer map unambiguously to the source alternatives.',
+		officialSourceChangedError: 'The official title or question changed after the semantic pack was prepared.',
 		loading: 'Loading proposals…',
 		loadError: 'The editorial queue could not be loaded.',
 		retry: 'Retry',
@@ -47,6 +105,7 @@ const copy = {
 		importConfirm: 'Import the prepared public-only package as pending proposals? This will not approve or apply content.',
 		importSuccess: 'Public proposal package imported. Nothing was approved or applied.',
 		importConflict: 'The package could not be imported safely.',
+		importConflictCount: 'The package import was incomplete: {count}/53 proposals imported.',
 		selection: '{count} selected',
 		approve: 'Approve selected',
 		reject: 'Reject selected',
@@ -107,6 +166,63 @@ const copy = {
 			'Import the prepared 53-question public package as pending proposals. This does not approve, apply, or publish any content.',
 	},
 	'pt-BR': {
+		reviewEyebrow: 'EDITORIAL / FILA DE REVISÃO',
+		reviewTitle: 'Revisão editorial consolidada',
+		reviewDescription:
+			'Revise os textos bilíngues da fonte e a cópia em inglês para o Discord. A aprovação editorial não aprova nem encerra uma decisão arquitetural.',
+		close: 'Fechar',
+		filterSearch: 'Buscar proposta',
+		searchPlaceholder: 'Dxx, título ou texto',
+		filterState: 'Estado da revisão',
+		allStates: 'Todos os estados',
+		filterType: 'Tipo de alteração',
+		allChanges: 'Todas as alterações',
+		officialRecord: 'Registro oficial',
+		discordCopy: 'Cópia do Discord',
+		recordAndCopy: 'Registro e cópia do Discord',
+		allHorizons: 'Todos os horizontes',
+		filterDivergence: 'Divergência',
+		any: 'Qualquer',
+		hasConflict: 'Com conflito',
+		noConflict: 'Nenhum conflito identificado',
+		filterPublication: 'Publicação',
+		allPublicationStates: 'Todos os estados de publicação',
+		notQueued: 'Não enfileirada',
+		failedOrBlocked: 'Falhou ou bloqueada',
+		noMatches: 'Nenhuma proposta corresponde aos filtros.',
+		countsAriaLabel: 'Contagens da revisão editorial',
+		reviewListAriaLabel: 'Propostas editoriais',
+		openOfficial: 'Abrir registro oficial',
+		openDiscordTopic: 'Abrir tópico existente no Discord',
+		missingDiscordTopic: 'Este registro ainda não possui um link de tópico validado.',
+		publishedAlternatives: 'Alternativas publicadas',
+		evidenceHeading: 'Evidências',
+		rationaleHeading: 'Justificativa',
+		editBeforeReview: 'Editar a proposta antes da revisão',
+		fieldTitle: 'Título',
+		fieldQuestion: 'Questão',
+		fieldDiscussion: 'Contexto e discussão',
+		fieldConclusion: 'Conclusão',
+		failedMessage: 'Não foi possível carregar a fila editorial.',
+		statusPending: 'Pendente',
+		statusProcessing: 'Em processamento',
+		statusUncertain: 'Incerto',
+		statusNotQueued: 'Não enfileirado',
+		statusDisabled: 'Desativado',
+		statusFailed: 'Falhou',
+		statusBlocked: 'Bloqueado',
+		actionApproved: 'Aprovada',
+		actionRejected: 'Rejeitada',
+		actionChangesRequested: 'Correções solicitadas',
+		actionApplied: 'Aplicada',
+		actionProposalUpdated: 'Proposta atualizada',
+		actionImported: 'Importada',
+		changeOfficialRecord: 'registro oficial',
+		changeDiscordCopy: 'cópia do Discord',
+		alternativeInstructions: 'Mantenha uma linha por alternativa de origem; deixe vazia a alternativa a omitir.',
+		serverError: 'Não foi possível concluir a operação. Atualize a fila e verifique os conflitos.',
+		alternativeMappingError: 'As alternativas propostas não correspondem de forma inequívoca às alternativas da fonte.',
+		officialSourceChangedError: 'O título ou a questão oficial mudou após a preparação do pacote semântico.',
 		loading: 'Carregando propostas…',
 		loadError: 'Não foi possível carregar a fila editorial.',
 		retry: 'Tentar novamente',
@@ -141,6 +257,7 @@ const copy = {
 		importConfirm: 'Importar o pacote preparado, somente com propostas públicas? Nenhum conteúdo será aprovado ou aplicado.',
 		importSuccess: 'Pacote público importado como propostas pendentes. Nada foi aprovado ou aplicado.',
 		importConflict: 'Não foi possível importar o pacote com segurança.',
+		importConflictCount: 'A importação do pacote ficou incompleta: {count}/53 propostas importadas.',
 		selection: '{count} selecionadas',
 		approve: 'Aprovar selecionadas',
 		reject: 'Rejeitar',
@@ -206,6 +323,49 @@ const copy = {
 const locale = () => (window.RustKoreI18n?.locale === 'pt-BR' ? 'pt-BR' : 'en');
 const t = (key, values = {}) =>
 	String(copy[locale()][key] ?? copy.en[key] ?? key).replace(/\{(\w+)\}/g, (_, name) => String(values[name] ?? ''));
+function renderChrome() {
+	document.querySelectorAll('[data-editorial-i18n]').forEach((node) => {
+		node.textContent = t(node.dataset.editorialI18n);
+	});
+	document.querySelectorAll('[data-editorial-placeholder]').forEach((node) => {
+		node.setAttribute('placeholder', t(node.dataset.editorialPlaceholder));
+	});
+	document.getElementById('editorial-review-counts')?.setAttribute('aria-label', t('countsAriaLabel'));
+	list?.setAttribute('aria-label', t('reviewListAriaLabel'));
+	if (launchButton) launchButton.textContent = t('openReview');
+}
+function localizedOperationalError(value) {
+	if (value === 'The proposed alternatives no longer map unambiguously to the source alternatives.') return t('alternativeMappingError');
+	if (value === 'The official title or question changed after the semantic pack was prepared.') return t('officialSourceChangedError');
+	return t('serverError');
+}
+function localizedRequestError(error, fallback = 'serverError') {
+	return error?.status === 409 ? t('conflict') : t(fallback);
+}
+const outboxLabel = (state) => {
+	const key = {
+		pending: 'statusPending',
+		processing: 'statusProcessing',
+		uncertain: 'statusUncertain',
+		not_queued: 'statusNotQueued',
+		disabled: 'statusDisabled',
+		failed: 'statusFailed',
+		blocked: 'statusBlocked',
+		published: 'publishedLabel',
+	}[state];
+	return key ? t(key) : state || t('notRecorded');
+};
+const actionLabel = (action) => {
+	const key = {
+		approved: 'actionApproved',
+		rejected: 'actionRejected',
+		changes_requested: 'actionChangesRequested',
+		applied: 'actionApplied',
+		proposal_updated: 'actionProposalUpdated',
+		imported: 'actionImported',
+	}[action];
+	return key ? t(key) : action;
+};
 const el = (tag, className, value) => {
 	const node = document.createElement(tag);
 	if (className) node.className = className;
@@ -228,6 +388,8 @@ const stateLabel = (state) =>
 const setStatus = (message, kind = '') => {
 	statusLine.textContent = message;
 	statusLine.dataset.kind = kind;
+	const key = Object.entries(copy[locale()]).find(([, value]) => value === message)?.[0] ?? null;
+	statusState = message ? { message, kind, key } : null;
 };
 const safeText = (value) => (typeof value === 'string' && value ? value : '');
 
@@ -267,7 +429,7 @@ function renderCounts(counts) {
 function updateHorizonFilter() {
 	const select = document.getElementById('editorial-review-horizon'),
 		previous = select.value;
-	select.replaceChildren(new Option(locale() === 'pt-BR' ? 'Todos os horizontes' : 'All horizons', ''));
+	select.replaceChildren(new Option(t('allHorizons'), ''));
 	const horizons = [...new Set(items.map((item) => item.horizon || (locale() === 'pt-BR' ? 'Não atribuído' : 'Not assigned')))].sort();
 	for (const horizon of horizons) select.append(new Option(horizon, horizon));
 	if (horizons.includes(previous)) select.value = previous;
@@ -289,7 +451,7 @@ function publicationFilter(item) {
 	if (!value) return true;
 	if (value === 'not_queued') return item.latestOutboxState === 'not_queued';
 	if (value === 'published') return item.latestOutboxState === 'published';
-	if (value === 'failed') return ['failed', 'blocked'].includes(item.latestOutboxState);
+	if (value === 'failed') return ['failed', 'blocked', 'disabled'].includes(item.latestOutboxState);
 	return ['pending', 'processing', 'uncertain'].includes(item.latestOutboxState);
 }
 
@@ -342,17 +504,7 @@ function renderList() {
 	const shown = visibleItems();
 	list.replaceChildren();
 	if (!shown.length) {
-		list.append(
-			el(
-				'p',
-				'field-help',
-				items.length
-					? locale() === 'pt-BR'
-						? 'Nenhuma proposta corresponde aos filtros.'
-						: 'No proposals match these filters.'
-					: t('pendingImport'),
-			),
-		);
+		list.append(el('p', 'field-help', items.length ? t('noMatches') : t('pendingImport')));
 		updateBulkBar();
 		return;
 	}
@@ -375,7 +527,7 @@ function renderList() {
 			el(
 				'span',
 				'editorial-review-row-meta',
-				`${t('state')}: ${t(stateLabel(item.reviewState))} · ${t('publication')}: ${item.latestOutboxState}`,
+				`${t('state')}: ${t(stateLabel(item.reviewState))} · ${t('publication')}: ${outboxLabel(item.latestOutboxState)}`,
 			),
 		);
 		const badge = el('span', 'editorial-review-badge', t(stateLabel(item.reviewState)));
@@ -437,27 +589,18 @@ function alternativesEditorText(item) {
 
 function renderLinks(item, target) {
 	const links = el('div', 'editorial-review-links');
-	const official = el('a', '', locale() === 'pt-BR' ? 'Abrir registro oficial' : 'Open official record');
+	const official = el('a', '', t('openOfficial'));
 	official.href = item.recordUrl;
 	official.target = '_blank';
 	official.rel = 'noopener noreferrer';
 	links.append(official);
 	if (typeof item.discordTopicUrl === 'string' && /^https:\/\/discord\.com\/channels\/\d{17,20}\/\d{17,20}$/.test(item.discordTopicUrl)) {
-		const topic = el('a', '', locale() === 'pt-BR' ? 'Abrir tópico existente no Discord' : 'Open existing Discord topic');
+		const topic = el('a', '', t('openDiscordTopic'));
 		topic.href = item.discordTopicUrl;
 		topic.target = '_blank';
 		topic.rel = 'noopener noreferrer';
 		links.append(topic);
-	} else
-		links.append(
-			el(
-				'span',
-				'editorial-review-status',
-				locale() === 'pt-BR'
-					? 'O registro ainda não possui um link de tópico validado.'
-					: 'No validated topic URL is associated with this record yet.',
-			),
-		);
+	} else links.append(el('span', 'editorial-review-status', t('missingDiscordTopic')));
 	target.append(links);
 }
 
@@ -493,7 +636,7 @@ function renderDetail(item) {
 	detail.append(header);
 	renderLinks(item, detail);
 	if (item.stale || item.lastError) {
-		const warning = el('p', 'editorial-review-status', item.stale ? t('conflict') : item.lastError);
+		const warning = el('p', 'editorial-review-status', item.stale ? t('conflict') : localizedOperationalError(item.lastError));
 		warning.dataset.kind = 'error';
 		detail.append(warning);
 	}
@@ -514,8 +657,8 @@ function renderDetail(item) {
 		compareGroup(
 			t('officialPt'),
 			[
-				['title', locale() === 'pt-BR' ? 'Título' : 'Title'],
-				['problem', locale() === 'pt-BR' ? 'Questão' : 'Question'],
+				['title', t('fieldTitle')],
+				['problem', t('fieldQuestion')],
 			],
 			item.officialRecordCurrent?.ptBR,
 			item.officialRecordProposed?.ptBR,
@@ -525,8 +668,8 @@ function renderDetail(item) {
 		compareGroup(
 			t('officialEn'),
 			[
-				['title', 'Title'],
-				['problem', 'Question'],
+				['title', t('fieldTitle')],
+				['problem', t('fieldQuestion')],
 			],
 			emptyEnglish,
 			item.officialRecordProposed?.en,
@@ -536,17 +679,17 @@ function renderDetail(item) {
 		compareGroup(
 			t('discord'),
 			[
-				['title', 'Title'],
-				['question', 'Question'],
-				['discussion', locale() === 'pt-BR' ? 'Contexto e discussão' : 'Context and discussion'],
-				['conclusion', locale() === 'pt-BR' ? 'Conclusão' : 'Conclusion'],
+				['title', t('fieldTitle')],
+				['question', t('fieldQuestion')],
+				['discussion', t('fieldDiscussion')],
+				['conclusion', t('fieldConclusion')],
 			],
 			item.discordCopyCurrent,
 			item.discordCopyProposed,
 		),
 	);
 	const alternativesGroup = el('section', 'editorial-review-compare-group');
-	alternativesGroup.append(el('h4', '', locale() === 'pt-BR' ? 'Alternativas publicadas' : 'Published alternatives'));
+	alternativesGroup.append(el('h4', '', t('publishedAlternatives')));
 	const alternativesDiff = el('div', 'editorial-review-diff');
 	appendDiff(alternativesDiff, alternativesText(item, true), alternativesText(item));
 	alternativesGroup.append(alternativesDiff);
@@ -563,9 +706,9 @@ function renderDetail(item) {
 			row.append(link);
 			evidence.append(row);
 		}
-		detail.append(el('h4', '', locale() === 'pt-BR' ? 'Evidências' : 'Evidence'), evidence);
+		detail.append(el('h4', '', t('evidenceHeading')), evidence);
 	}
-	if (item.rationale) detail.append(el('p', 'field-help', `${locale() === 'pt-BR' ? 'Justificativa' : 'Rationale'}: ${item.rationale}`));
+	if (item.rationale) detail.append(el('p', 'field-help', `${t('rationaleHeading')}: ${item.rationale}`));
 	const history = el('details', 'editorial-review-history');
 	history.append(el('summary', '', t('history')));
 	if (item.history?.length) {
@@ -573,7 +716,7 @@ function renderDetail(item) {
 		for (const entry of item.history) {
 			const row = el('li');
 			row.append(
-				el('strong', '', entry.action),
+				el('strong', '', actionLabel(entry.action)),
 				document.createTextNode(` · ${entry.actorLabel} · ${window.RustKoreI18n.dateTime(Number(entry.createdAt))}`),
 			);
 			if (entry.rationale) row.append(el('p', '', entry.rationale));
@@ -586,7 +729,7 @@ function renderDetail(item) {
 
 	if (permissions.maintain && item.reviewState !== 'applied' && item.reviewState !== 'published') {
 		const form = el('form', 'editorial-review-edit-form');
-		form.append(el('h4', '', locale() === 'pt-BR' ? 'Editar a proposta antes da revisão' : 'Edit the proposal before review'));
+		form.append(el('h4', '', t('editBeforeReview')));
 		const official = el('div', 'editorial-review-comparison');
 		official.append(
 			editorGroup(t('officialPt'), item.officialRecordProposed.ptBR, [
@@ -654,12 +797,7 @@ function renderDetail(item) {
 			);
 			const altLines = item.alternativeLabels.length ? fields.alternatives.split(/\r?\n/) : [];
 			if (altLines.length !== item.alternativeLabels.length) {
-				setStatus(
-					locale() === 'pt-BR'
-						? 'Mantenha uma linha por alternativa de origem; deixe vazia a alternativa a omitir.'
-						: 'Keep one line for each source alternative; leave a line empty to omit it.',
-					'error',
-				);
+				setStatus(t('alternativeInstructions'), 'error');
 				save.disabled = false;
 				return;
 			}
@@ -707,7 +845,7 @@ function renderDetail(item) {
 				setStatus(t('saved'), 'success');
 				await load();
 			} catch (error) {
-				setStatus(error.message || t('loadError'), 'error');
+				setStatus(localizedRequestError(error, 'loadError'), 'error');
 				save.disabled = false;
 			}
 		});
@@ -715,9 +853,13 @@ function renderDetail(item) {
 	}
 }
 
-function showConfirmation(action, selected) {
-	confirmationSnapshot = selected.map((item) => ({ ...item }));
+function showConfirmation(action, selected, includedKeys = null) {
+	if (!includedKeys) confirmationSnapshot = selected.map((item) => ({ ...item }));
+	const included = includedKeys ?? new Set(confirmationSnapshot.map(keyOf));
 	const dialog = document.getElementById('editorial-review-dialog');
+	const wasOpen = dialog.open;
+	const authorizationValue = document.getElementById('editorial-review-confirm-auth').value;
+	const rationaleValue = document.getElementById('editorial-review-confirm-rationale').value;
 	const content = document.getElementById('editorial-review-confirm-content');
 	content.replaceChildren();
 	const summary = el('p', '', `${t('selectedSummary')}: ${selected.length}`);
@@ -735,19 +877,20 @@ function showConfirmation(action, selected) {
 	);
 	content.append(explanation);
 	const list = el('ul', 'editorial-review-confirm-list');
-	for (const item of selected) {
+	for (const item of confirmationSnapshot) {
 		const row = el('li');
 		const label = el('label');
 		const include = document.createElement('input');
 		include.type = 'checkbox';
-		include.checked = true;
+		include.checked = included.has(keyOf(item));
 		include.dataset.key = keyOf(item);
 		const changes = [
-			hasSourceChanges(item) ? (locale() === 'pt-BR' ? 'registro oficial' : 'official record') : '',
-			JSON.stringify(item.discordCopyCurrent) !== JSON.stringify(item.discordCopyProposed) ? 'Discord copy' : '',
+			hasSourceChanges(item) ? t('changeOfficialRecord') : '',
+			JSON.stringify(item.discordCopyCurrent) !== JSON.stringify(item.discordCopyProposed) ? t('changeDiscordCopy') : '',
 		]
 			.filter(Boolean)
 			.join(' + ');
+		include.dataset.key = keyOf(item);
 		label.append(
 			include,
 			document.createTextNode(` ${item.canonicalId} · ${item.title} — ${changes || t('notRecorded')} · ${item.horizon}`),
@@ -757,24 +900,26 @@ function showConfirmation(action, selected) {
 	}
 	content.append(list);
 	const auth = document.getElementById('editorial-review-confirm-auth');
-	auth.value = '';
+	auth.value = wasOpen ? authorizationValue : '';
 	document.getElementById('editorial-review-confirm-rationale-label').hidden = false;
 	document.getElementById('editorial-review-confirm-rationale').hidden = false;
 	document.getElementById('editorial-review-confirm-auth-label').textContent = t('authReference');
 	document.getElementById('editorial-review-confirm-rationale-label').textContent = t('rationale');
-	document.getElementById('editorial-review-confirm-rationale').value = '';
+	document.getElementById('editorial-review-confirm-rationale').value = wasOpen ? rationaleValue : '';
 	document.getElementById('editorial-review-confirm-title').textContent = t('confirmTitle');
 	document.getElementById('editorial-review-confirm-submit').textContent = t('confirm');
 	document.getElementById('editorial-review-confirm-cancel').textContent = t('cancel');
 	dialog.dataset.action = action;
-	dialog.showModal();
+	if (!wasOpen) dialog.showModal();
 }
 
 function showImportDialog() {
 	const dialog = document.getElementById('editorial-review-dialog');
+	const wasOpen = dialog.open;
+	const authorizationValue = document.getElementById('editorial-review-confirm-auth').value;
 	const content = document.getElementById('editorial-review-confirm-content');
 	content.replaceChildren(el('p', '', t('importSummary')));
-	document.getElementById('editorial-review-confirm-auth').value = '';
+	document.getElementById('editorial-review-confirm-auth').value = wasOpen ? authorizationValue : '';
 	document.getElementById('editorial-review-confirm-auth-label').textContent = t('authReference');
 	document.getElementById('editorial-review-confirm-rationale-label').hidden = true;
 	document.getElementById('editorial-review-confirm-rationale').hidden = true;
@@ -783,7 +928,20 @@ function showImportDialog() {
 	document.getElementById('editorial-review-confirm-submit').textContent = t('confirm');
 	document.getElementById('editorial-review-confirm-cancel').textContent = t('cancel');
 	dialog.dataset.action = 'import';
-	dialog.showModal();
+	if (!wasOpen) dialog.showModal();
+}
+
+function rerenderOpenConfirmation() {
+	const dialog = document.getElementById('editorial-review-dialog');
+	if (!dialog.open) return;
+	if (dialog.dataset.action === 'import') {
+		showImportDialog();
+		return;
+	}
+	const includedKeys = new Set(
+		[...dialog.querySelectorAll('#editorial-review-confirm-content input[type="checkbox"]:checked')].map((input) => input.dataset.key),
+	);
+	showConfirmation(dialog.dataset.action, confirmationSnapshot, includedKeys);
 }
 
 async function runOperation(action, selection, authorizationReference, rationale) {
@@ -861,7 +1019,7 @@ async function load() {
 		panel.hidden = false;
 		launchButton.hidden = false;
 		launchButton.textContent = t('openReview');
-		setStatus(error.message || t('loadError'), 'error');
+		setStatus(localizedRequestError(error, 'loadError'), 'error');
 		const retry = el('button', 'button button-small button-quiet', t('retry'));
 		retry.type = 'button';
 		retry.addEventListener('click', () => load());
@@ -911,7 +1069,7 @@ document.getElementById('editorial-review-apply')?.addEventListener('click', () 
 	const selected = selectedFor('apply');
 	if (selected.length) showConfirmation('apply', selected);
 });
-	document
+document
 	.getElementById('editorial-review-confirm-cancel')
 	?.addEventListener('click', () => document.getElementById('editorial-review-dialog').close());
 document.getElementById('editorial-review-dialog')?.addEventListener('close', () => {
@@ -942,14 +1100,14 @@ document.getElementById('editorial-review-confirm-form')?.addEventListener('subm
 				authorizationReference,
 			});
 			setStatus(
-				result.importedCount === 53 ? t('importSuccess') : `${t('importConflict')} ${result.importedCount}/53`,
+				result.importedCount === 53 ? t('importSuccess') : t('importConflictCount', { count: result.importedCount }),
 				result.importedCount === 53 ? 'success' : 'error',
 			);
 			await load();
 		} else await runOperation(action, chosen, authorizationReference, document.getElementById('editorial-review-confirm-rationale').value);
 		dialog.close();
 	} catch (error) {
-		setStatus(error.message || t('errors'), 'error');
+		setStatus(localizedRequestError(error), 'error');
 	} finally {
 		submit.disabled = false;
 		document.getElementById('editorial-review-confirm-rationale-label').hidden = false;
@@ -958,9 +1116,13 @@ document.getElementById('editorial-review-confirm-form')?.addEventListener('subm
 });
 window.addEventListener('rustkore:accountcontextchange', () => load());
 window.addEventListener('rustkore:languagechange', () => {
+	renderChrome();
+	if (statusState?.key) setStatus(t(statusState.key), statusState.kind);
 	renderCounts(queueCounts);
 	updateHorizonFilter();
 	renderList();
 	renderDetail(items.find((item) => keyOf(item) === selectedKey));
+	rerenderOpenConfirmation();
 });
+renderChrome();
 if (panel) void load();
