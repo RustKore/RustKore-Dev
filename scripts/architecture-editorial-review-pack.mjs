@@ -47,6 +47,7 @@ function parseEntry(id, title, body) {
 	const proposedQuestion = clean(field(proposal, 'Question'));
 	const conclusion = clean(field(proposal, 'Official conclusion'))
 		.replace(/^none(?:\s*[;(].*)?$/i, '')
+		.replace(/^keep the official record open\.?$/i, '')
 		.trim();
 	const discussionParts = [
 		['Context', field(proposal, 'Context')],
@@ -127,7 +128,10 @@ export function parseArchitectureEditorialReviewPack(markdown) {
 	}
 	return {
 		packageId: 'architecture-question-semantic-review-2026-12-20',
-		compatiblePackageSha256: ['fe0a21852a328bba19d495d5ae7ada68d10fd3263b327298b5d02789b32a44d4'],
+		compatiblePackageSha256: [
+			'fe0a21852a328bba19d495d5ae7ada68d10fd3263b327298b5d02789b32a44d4',
+			'22af54d903ffb177bcfc27860f2f69db8d88c24dd8a16ee195fca19db92bef0a',
+		],
 		preparedAs: 'Codex (automated editorial preparation; human review pending)',
 		sourceDocument: 'docs/architecture-question-semantic-review-2026-12-20.md',
 		sourceDocumentSha256: createHash('sha256').update(markdown).digest('hex'),

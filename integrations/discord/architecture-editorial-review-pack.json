@@ -1,11 +1,12 @@
 {
   "packageId": "architecture-question-semantic-review-2026-12-20",
   "compatiblePackageSha256": [
-    "fe0a21852a328bba19d495d5ae7ada68d10fd3263b327298b5d02789b32a44d4"
+    "fe0a21852a328bba19d495d5ae7ada68d10fd3263b327298b5d02789b32a44d4",
+    "22af54d903ffb177bcfc27860f2f69db8d88c24dd8a16ee195fca19db92bef0a"
   ],
   "preparedAs": "Codex (automated editorial preparation; human review pending)",
   "sourceDocument": "docs/architecture-question-semantic-review-2026-12-20.md",
-  "sourceDocumentSha256": "eee5eeac05ce9116fe067c5a31be6e165f521eca5aa86f55a5cef789c6da6e97",
+  "sourceDocumentSha256": "c875002152c98daed6dee00d540019a11862fefea1de775592902a2d5583f819",
   "entries": [
     {
       "canonicalId": "D01",
@@ -41,7 +42,7 @@
         "title": "Prototype, Alpha and MVP scope",
         "question": "Which documented capabilities and acceptance evidence distinguish the Prototype, Alpha and MVP, and what is the first useful product?",
         "discussion": "**Context**\nThe official record contains no separate motivation; no additional context is inferred.\n\n**Established direction**\nThe scope unit records the functional scope as approved; the mapping of acceptance criteria must still be checked before each delivery.\n\n**Discussion**\nThe approved scope unit and client baseline define the Prototype as login through repeated combat, Alpha as a local hunt and recovery cycle, and MVP as inter-map and logistics flows with control modes, diagnostics and safe stopping. Which acceptance evidence or boundary, if any, remains unresolved in D01? No feature acceptance follows from the milestone labels alone.",
-        "conclusion": "keep the official record open.",
+        "conclusion": "",
         "alternatives": []
       },
       "evidence": [
@@ -86,7 +87,7 @@
         "title": "Goals, tasks, and actions",
         "question": "How should goals, policies, tasks, and actions be represented without opaque queues or duplicated logic?",
         "discussion": "**Context**\nThe official record contains no separate motivation; no additional context is inferred.\n\n**Established direction**\nNo closure unit is approved in the current record.\n\n**Discussion**\nDiscuss how these concepts should relate while keeping their responsibilities distinct.",
-        "conclusion": "keep the official record open.",
+        "conclusion": "",
         "alternatives": []
       },
       "evidence": [
@@ -132,7 +133,7 @@
         "title": "Arbitration and preemption",
         "question": "How should conflicts, priority, and preemption be arbitrated without losing progress or interfering with actions already in progress?",
         "discussion": "**Context**\nThe official record contains no separate motivation; no additional context is inferred.\n\n**Established direction**\nNo closure unit is approved in the current record.\n\n**Discussion**\nDiscuss how arbitration should account for priority, in-flight work, and retained progress.",
-        "conclusion": "keep the official record open.",
+        "conclusion": "",
         "alternatives": []
       },
       "evidence": [
@@ -181,7 +182,7 @@
         "title": "When should the AI be evaluated?",
         "question": "When should the AI evaluate goals and policies?",
         "discussion": "**Context**\nFull polling spends CPU while idle; evaluating on every packet risks event storms and reentrancy.\n\n**Established direction**\nNo closure unit is approved in the current record.\n\n**Current recommendation**\nReactive hybrid with timers and bounded work budget.\n\n**Alternatives and trade-offs**\n**Fixed tick** — Predictable cadence; pays idle cost.; **Pure events** — Reactive; risks reentrancy and packet-driven storms.; **Hybrid** — Timers and event grouping; adds scheduling policy.\n\n**Evidence**\nMeasure idle CPU, burst handling, p99 decision latency, and delay for urgent operations.; Use controlled clock, ordered input, and replayable event sequences.\n\n**Discussion**\nThe current proposal is a reactive hybrid with timers and a bounded work budget; the question remains open. How should this balance idle CPU cost, burst handling, and p99 decision latency? Which controlled-clock and replay tests would best provide that evidence?",
-        "conclusion": "keep the official record open.",
+        "conclusion": "",
         "alternatives": [
           "Fixed tick",
           "Pure events",
@@ -230,7 +231,7 @@
         "title": "Evidence, retries, and cancellation",
         "question": "What is the contract for evidence, retries, and cancellation? An acknowledgement is not the same as an effect.",
         "discussion": "**Context**\nThe official record contains no separate motivation; no additional context is inferred.\n\n**Established direction**\nNo closure unit is approved in the current record.\n\n**Discussion**\nDiscuss how evidence should distinguish an acknowledged request from a confirmed effect.",
-        "conclusion": "keep the official record open.",
+        "conclusion": "",
         "alternatives": []
       },
       "evidence": [
@@ -281,7 +282,7 @@
         "title": "How should local and future global navigation be structured?",
         "question": "How should local and future global navigation be structured?",
         "discussion": "**Context**\nAvoid rewriting Route/MapRoute while keeping responsibility boundaries clear.\n\n**Established direction**\nNo closure unit is approved in the current record.\n\n**Current recommendation**\nSeparate planning, stepwise execution, and progress monitoring. A* remains a candidate; verify arrival from observed state, and add global transitions only when needed.\n\n**Alternatives and trade-offs**\n**Monolithic routine** — Fast at first; couples planning, execution, and progress.; **Separate planning and execution** — Reusable boundary; requires a clear result/progress contract.; **Universal graph framework** — Premature breadth and framework cost.\n\n**Evidence**\nValidate an obstructed path and explicit unreachable result without an infinite loop.; Verify observed arrival, cancellation/map-change safety, stale-result rejection, and bounded replan.; Keep planning pure: it returns a path/reason and sends no actions.\n\n**Discussion**\nThe current direction separates planning, stepwise execution, and progress monitoring. A* remains a candidate, and global transitions should be added only when needed. What result/progress contract and tests best validate this boundary across unreachable paths, observed arrival, cancellation, stale results, and bounded replanning?",
-        "conclusion": "keep the official record open.",
+        "conclusion": "",
         "alternatives": [
           "Monolithic routine",
           "Separate planning and execution",
@@ -383,7 +384,7 @@
         "title": "Network runtime",
         "question": "Which network runtime and concurrency model should RustKore use?",
         "discussion": "**Context**\nThe official record contains no separate motivation; no additional context is inferred.\n\n**Established direction**\nNo closure unit is approved in the current record.\n\n**Discussion**\nDiscuss the runtime and concurrency considerations relevant to this question.",
-        "conclusion": "keep the official record open.",
+        "conclusion": "",
         "alternatives": []
       },
       "evidence": [
@@ -427,7 +428,7 @@
         "title": "Process model",
         "question": "Should sessions use one process, multiple processes, or a hybrid model? Balance shared state against fault containment.",
         "discussion": "**Context**\nThe official record contains no separate motivation; no additional context is inferred.\n\n**Established direction**\nNo closure unit is approved in the current record.\n\n**Discussion**\nWhat trade-offs should guide the choice between a single process, multiple processes, and a hybrid model?",
-        "conclusion": "keep the official record open.",
+        "conclusion": "",
         "alternatives": []
       },
       "evidence": [
@@ -473,7 +474,7 @@
         "title": "Queues, limits, and workers",
         "question": "How should queues, workers, and cache be bounded?",
         "discussion": "**Context**\nThe official record contains no separate motivation; no additional context is inferred.\n\n**Established direction**\nNo closure unit is approved in the current record.\n\n**Discussion**\nDiscuss which limits and resource boundaries need to be made explicit.",
-        "conclusion": "keep the official record open.",
+        "conclusion": "",
         "alternatives": []
       },
       "evidence": [
@@ -517,7 +518,7 @@
         "title": "Initial rAthena profile",
         "question": "Which protocol and server profile should be targeted first? Without a fixed target, fixtures cannot be reproducible.",
         "discussion": "**Context**\nThe official record contains no separate motivation; no additional context is inferred.\n\n**Established direction**\nNo closure unit is approved in the current record.\n\n**Discussion**\nDiscuss what a fixed initial target needs to identify so test fixtures can be reproduced.",
-        "conclusion": "keep the official record open.",
+        "conclusion": "",
         "alternatives": []
       },
       "evidence": [
@@ -564,7 +565,7 @@
         "title": "Shutdown and reconnection",
         "question": "How should RustKore stop, reconnect, and recover a session?",
         "discussion": "**Context**\nThe official record contains no separate motivation; no additional context is inferred.\n\n**Established direction**\nNo closure unit is approved in the current record.\n\n**Discussion**\nDiscuss the expected behavior during shutdown, after a disconnect, and when session state is restored.",
-        "conclusion": "keep the official record open.",
+        "conclusion": "",
         "alternatives": []
       },
       "evidence": [
@@ -608,7 +609,7 @@
         "title": "State, ordering, and clocks",
         "question": "What contract should govern time, ordering, and world consistency?",
         "discussion": "**Context**\nThe official record contains no separate motivation; no additional context is inferred.\n\n**Established direction**\nNo closure unit is approved in the current record.\n\n**Discussion**\nDiscuss how time, event ordering, and world consistency relate in the system.",
-        "conclusion": "keep the official record open.",
+        "conclusion": "",
         "alternatives": []
       },
       "evidence": [
@@ -704,7 +705,7 @@
         "title": "Automation levels",
         "question": "Which levels of automation should RustKore offer, and for whom?",
         "discussion": "**Context**\nThe official record contains no separate motivation; no additional context is inferred.\n\n**Established direction**\nNative configuration is in MVP scope; optional official macros are post-MVP and independent of plugins.\n\n**Discussion**\nDiscuss the user needs and safeguards that should distinguish each level.",
-        "conclusion": "keep the official record open.",
+        "conclusion": "",
         "alternatives": []
       },
       "evidence": [
@@ -748,7 +749,7 @@
         "title": "Language and extensions",
         "question": "Which language and external extension model should RustKore use? The official macro module (D15) does not depend on this decision.",
         "discussion": "**Context**\nThe official record contains no separate motivation; no additional context is inferred.\n\n**Established direction**\nNo closure unit is approved in the current record.\n\n**Discussion**\nDiscuss the language and extension model while keeping the stated independence from D15 clear.",
-        "conclusion": "keep the official record open.",
+        "conclusion": "",
         "alternatives": []
       },
       "evidence": [
@@ -794,7 +795,7 @@
         "title": "Semantic API and CLI",
         "question": "How should RustKore's own interfaces control sessions and gameplay without duplicating logic?",
         "discussion": "**Context**\nThe official record contains no separate motivation; no additional context is inferred.\n\n**Established direction**\nNo closure unit is approved in the current record.\n\n**Discussion**\nDiscuss how the CLI and other program interfaces can share the same underlying behavior.",
-        "conclusion": "keep the official record open.",
+        "conclusion": "",
         "alternatives": []
       },
       "evidence": [
@@ -845,7 +846,7 @@
         "title": "Interface experience",
         "question": "What interface experience should RustKore aim to provide?",
         "discussion": "**Context**\nThe official record contains no separate motivation; no additional context is inferred.\n\n**Established direction**\nNo closure unit is approved in the current record.\n\n**Discussion**\nDiscuss what users should be able to understand and accomplish through the interface.",
-        "conclusion": "keep the official record open.",
+        "conclusion": "",
         "alternatives": []
       },
       "evidence": [
@@ -890,7 +891,7 @@
         "title": "Reload behavior",
         "question": "How should configuration and extensions be reloaded?",
         "discussion": "**Context**\nThe official record contains no separate motivation; no additional context is inferred.\n\n**Established direction**\nNo closure unit is approved in the current record.\n\n**Discussion**\nDiscuss which changes should take effect on reload and what state should be preserved.",
-        "conclusion": "keep the official record open.",
+        "conclusion": "",
         "alternatives": []
       },
       "evidence": [
@@ -937,7 +938,7 @@
         "title": "User migration",
         "question": "How should migration for OpenKore users be handled?",
         "discussion": "**Context**\nThe official record contains no separate motivation; no additional context is inferred.\n\n**Established direction**\nThe converter is post-MVP; conceptual familiarity does not require legacy compatibility.\n\n**Discussion**\nDiscuss what user data or configuration migration needs to account for.",
-        "conclusion": "keep the official record open.",
+        "conclusion": "",
         "alternatives": []
       },
       "evidence": [
@@ -981,7 +982,7 @@
         "title": "Licensing and attribution",
         "question": "How should licensing, attribution, and the provenance of data and code be handled?",
         "discussion": "**Context**\nThe official record contains no separate motivation; no additional context is inferred.\n\n**Established direction**\nNo closure unit is approved in the current record.\n\n**Discussion**\nDiscuss the provenance and attribution questions raised for project data and code.",
-        "conclusion": "keep the official record open.",
+        "conclusion": "",
         "alternatives": []
       },
       "evidence": [
@@ -1031,7 +1032,7 @@
         "title": "Foundation and deliveries",
         "question": "How should F01–F06 and the deliveries be organized?",
         "discussion": "**Context**\nThe official record contains no separate motivation; no additional context is inferred.\n\n**Established direction**\nNo closure unit is approved in the current record.\n\n**Discussion**\nDiscuss how the foundation items and their deliveries should be related and tracked.",
-        "conclusion": "keep the official record open.",
+        "conclusion": "",
         "alternatives": []
       },
       "evidence": [
@@ -1079,7 +1080,7 @@
         "title": "Test strategy",
         "question": "How should correctness be demonstrated and compared with OpenKore?",
         "discussion": "**Context**\nThe official record contains no separate motivation; no additional context is inferred.\n\n**Established direction**\nNo closure unit is approved in the current record.\n\n**Discussion**\nDiscuss what evidence and comparisons would make a correctness claim reproducible.",
-        "conclusion": "keep the official record open.",
+        "conclusion": "",
         "alternatives": []
       },
       "evidence": [
@@ -1123,7 +1124,7 @@
         "title": "Default observability",
         "question": "What observability and diagnostics should be provided by default?",
         "discussion": "**Context**\nThe official record contains no separate motivation; no additional context is inferred.\n\n**Established direction**\nNo closure unit is approved in the current record.\n\n**Discussion**\nDiscuss which default diagnostic information would help explain system behavior.",
-        "conclusion": "keep the official record open.",
+        "conclusion": "",
         "alternatives": []
       },
       "evidence": [
@@ -1170,7 +1171,7 @@
         "title": "Resources, maps, and overlays",
         "question": "How should shared data, maps, and overlays be organized?",
         "discussion": "**Context**\nThe official record contains no separate motivation; no additional context is inferred.\n\n**Established direction**\nNo closure unit is approved in the current record.\n\n**Discussion**\nDiscuss how these resource categories should be organized and related.",
-        "conclusion": "keep the official record open.",
+        "conclusion": "",
         "alternatives": []
       },
       "evidence": [
@@ -1214,7 +1215,7 @@
         "title": "Portability",
         "question": "How should RustKore ensure portability and initial distribution?",
         "discussion": "**Context**\nThe official record contains no separate motivation; no additional context is inferred.\n\n**Established direction**\nNo closure unit is approved in the current record.\n\n**Discussion**\nDiscuss the portability expectations and distribution considerations relevant to the initial release.",
-        "conclusion": "keep the official record open.",
+        "conclusion": "",
         "alternatives": []
       },
       "evidence": [
@@ -1265,7 +1266,7 @@
         "title": "Performance targets",
         "question": "What does acceptable performance mean?",
         "discussion": "**Context**\nThe official record contains no separate motivation; no additional context is inferred.\n\n**Established direction**\nNo closure unit is approved in the current record.\n\n**Discussion**\nDiscuss what evidence would be needed to evaluate performance acceptability.",
-        "conclusion": "keep the official record open.",
+        "conclusion": "",
         "alternatives": []
       },
       "evidence": [
@@ -1311,7 +1312,7 @@
         "title": "Contracts and versioning",
         "question": "How should contracts be versioned and drift prevented?",
         "discussion": "**Context**\nThe official record contains no separate motivation; no additional context is inferred.\n\n**Established direction**\nNo closure unit is approved in the current record.\n\n**Discussion**\nDiscuss how changes to contracts can remain traceable and avoid unnoticed drift.",
-        "conclusion": "keep the official record open.",
+        "conclusion": "",
         "alternatives": []
       },
       "evidence": [
@@ -1359,7 +1360,7 @@
         "title": "Primary audience and priority workflows",
         "question": "Who is RustKore built for, and which user workflows should guide the first useful product?",
         "discussion": "**Context**\nThe official record contains no separate motivation; no additional context is inferred.\n\n**Established direction**\nThe audience unit prioritizes common users and the prepare, automate and supervise workflows.\n\n**Discussion**\nThe approved audience unit records common automation users as the primary audience, advanced users as secondary, and preparing, automating and supervising as priority workflows. Does D31 contain any unresolved audience or first-problem scope beyond that approved direction?",
-        "conclusion": "keep the official record open.",
+        "conclusion": "",
         "alternatives": []
       },
       "evidence": [
@@ -1403,7 +1404,7 @@
         "title": "Capability-based parity",
         "question": "What is the long-term functional ambition, and what does parity mean?",
         "discussion": "**Context**\nThe official record contains no separate motivation; no additional context is inferred.\n\n**Established direction**\nThe functional-ambition unit establishes outcome equivalence and equal-or-greater capability coverage as a long-term ambition.\n\n**Discussion**\nDiscuss how functional parity should be described and assessed without assuming a specific conclusion.",
-        "conclusion": "keep the official record open.",
+        "conclusion": "",
         "alternatives": []
       },
       "evidence": [
@@ -1448,7 +1449,7 @@
         "title": "Distribution and support",
         "question": "How should RustKore releases be distributed, and how should support be declared?",
         "discussion": "**Context**\nThe official record contains no separate motivation; no additional context is inferred.\n\n**Established direction**\nNo closure unit is approved in the current record.\n\n**Discussion**\nDiscuss what users need to know about obtaining a release and its support status.",
-        "conclusion": "keep the official record open.",
+        "conclusion": "",
         "alternatives": []
       },
       "evidence": [
@@ -1495,7 +1496,7 @@
         "title": "Data and asset provenance",
         "question": "Which game data and presentation assets are needed, and where may they come from?",
         "discussion": "**Context**\nThe official record contains no separate motivation; no additional context is inferred.\n\n**Established direction**\nNo closure unit is approved in the current record.\n\n**Discussion**\nDiscuss the kinds of data and presentation assets involved and their source constraints.",
-        "conclusion": "keep the official record open.",
+        "conclusion": "",
         "alternatives": []
       },
       "evidence": [
@@ -1543,7 +1544,7 @@
         "title": "Server rules and variants",
         "question": "How should game rules and server variants be represented and evolved?",
         "discussion": "**Context**\nThe official record contains no separate motivation; no additional context is inferred.\n\n**Established direction**\nNo closure unit is approved in the current record.\n\n**Discussion**\nDiscuss how the representation should accommodate rules and variations across servers.",
-        "conclusion": "keep the official record open.",
+        "conclusion": "",
         "alternatives": []
       },
       "evidence": [
@@ -1587,7 +1588,7 @@
         "title": "Combat and skills",
         "question": "How should combat, target selection, and skill use be structured? An attack can depend on range, line of sight, SP, cast time, cooldown, state, and server rules.",
         "discussion": "**Context**\nThe official record contains no separate motivation; no additional context is inferred.\n\n**Established direction**\nNo closure unit is approved in the current record.\n\n**Discussion**\nDiscuss how target selection and skill use should account for these constraints without duplicating combat logic.",
-        "conclusion": "keep the official record open.",
+        "conclusion": "",
         "alternatives": []
       },
       "evidence": [
@@ -1632,7 +1633,7 @@
         "title": "Inventory and items",
         "question": "How should inventory, equipment, usable items, and logistics be represented? Catalog IDs do not necessarily identify instances or slots, and incomplete state can lead to incorrect actions.",
         "discussion": "**Context**\nThe official record contains no separate motivation; no additional context is inferred.\n\n**Established direction**\nNo closure unit is approved in the current record.\n\n**Discussion**\nDiscuss which distinctions the model needs to preserve so item decisions use sufficiently complete state.",
-        "conclusion": "keep the official record open.",
+        "conclusion": "",
         "alternatives": []
       },
       "evidence": [
@@ -1676,7 +1677,7 @@
         "title": "Gameplay recovery and safety",
         "question": "How should recovery, death, return, and operational safety conditions be represented? These policies interrupt combat and navigation.",
         "discussion": "**Context**\nThe official record contains no separate motivation; no additional context is inferred.\n\n**Established direction**\nNo closure unit is approved in the current record.\n\n**Discussion**\nDiscuss how these conditions should be represented so their effects on combat and navigation are clear.",
-        "conclusion": "keep the official record open.",
+        "conclusion": "",
         "alternatives": []
       },
       "evidence": [
@@ -1722,7 +1723,7 @@
         "title": "NPCs and quests",
         "question": "How should NPC dialogue, services, and quests be modeled without repeating navigation and inventory routines?",
         "discussion": "**Context**\nThe official record contains no separate motivation; no additional context is inferred.\n\n**Established direction**\nNo closure unit is approved in the current record.\n\n**Discussion**\nDiscuss how NPC and quest flows can use shared navigation and inventory behavior.",
-        "conclusion": "keep the official record open.",
+        "conclusion": "",
         "alternatives": []
       },
       "evidence": [
@@ -1766,7 +1767,7 @@
         "title": "Cooperation, parties, guilds, and trading",
         "question": "How should parties, guilds, trading, and cooperation between characters be handled? These interactions require identity, permissions, and synchronization without sharing mutable state.",
         "discussion": "**Context**\nThe official record contains no separate motivation; no additional context is inferred.\n\n**Established direction**\nNo closure unit is approved in the current record.\n\n**Discussion**\nDiscuss the identity, permission, and synchronization concerns raised by these interactions.",
-        "conclusion": "keep the official record open.",
+        "conclusion": "",
         "alternatives": []
       },
       "evidence": [
@@ -1810,7 +1811,7 @@
         "title": "Protocol codecs and variants",
         "question": "How can protocol profiles accommodate differences without duplicating the entire implementation? An opcode or field can vary by phase or version, as can semantic capabilities.",
         "discussion": "**Context**\nThe official record contains no separate motivation; no additional context is inferred.\n\n**Established direction**\nNo closure unit is approved in the current record.\n\n**Discussion**\nDiscuss how protocol-specific variation can be represented while keeping shared behavior reusable.",
-        "conclusion": "keep the official record open.",
+        "conclusion": "",
         "alternatives": []
       },
       "evidence": [
@@ -1854,7 +1855,7 @@
         "title": "Authority and operating modes",
         "question": "Which operating modes and manual controls are needed? The CLI and automation can compete for the same action, and pause and stop have different effects.",
         "discussion": "**Context**\nThe official record contains no separate motivation; no additional context is inferred.\n\n**Established direction**\nNo closure unit is approved in the current record.\n\n**Discussion**\nDiscuss how operating modes and manual controls should address competing actions and the distinction between pausing and stopping.",
-        "conclusion": "keep the official record open.",
+        "conclusion": "",
         "alternatives": []
       },
       "evidence": [
@@ -1904,7 +1905,7 @@
         "title": "Coverage and releases",
         "question": "How can sufficient functional coverage be ensured without freezing the 278 IDs or reducing the product to the MVP?",
         "discussion": "**Context**\nThe official record contains no separate motivation; no additional context is inferred.\n\n**Established direction**\nThe vertical-delivery unit establishes vertical slices, with a capability catalogue and acceptance by workflow; a percentage alone is not evidence.\n\n**Discussion**\nDiscuss how coverage and releases can be considered without treating the 278 IDs as fixed or the MVP as the whole product.",
-        "conclusion": "keep the official record open.",
+        "conclusion": "",
         "alternatives": []
       },
       "evidence": [
@@ -1952,7 +1953,7 @@
         "title": "What canonical files and responsibilities should users see?",
         "question": "Which files and responsibility boundaries should be canonical?",
         "discussion": "**Context**\nAvoid a monolithic file and duplicated policy.\n\n**Established direction**\nNo closure unit is approved in the current record.\n\n**Current recommendation**\nPropose an initial split by capability area. Validate the boundaries with representative tasks and allow the file list to evolve.\n\n**Alternatives and trade-offs**\n**File per function** — Easy to locate; requires agreement on capability boundaries.; **File per entity** — Entity cohesion; can fragment policies across files.; **Many files per detail** — Fine grained; raises discovery and maintenance complexity.\n\n**Evidence**\nTry locating and editing representative configuration without duplicating policy.\n\n**Discussion**\nThe current proposal is an initial split by capability area, with boundaries tested against representative tasks and allowed to evolve. Which configuration tasks would show that users can locate settings without duplicating policy across files?",
-        "conclusion": "keep the official record open.",
+        "conclusion": "",
         "alternatives": [
           "File per function",
           "File per entity",
@@ -2005,7 +2006,7 @@
         "title": "What defaults and templates should be delivered?",
         "question": "Which defaults and templates should ship, and how will users discover options?",
         "discussion": "**Context**\nBalance visibility and useful onboarding against volume and obscure overrides.\n\n**Established direction**\nNo closure unit is approved in the current record.\n\n**Current recommendation**\nMaintain a canonical definition for defaults and schema, with generated or verified templates. Avoid overwriting user edits.\n\n**Alternatives and trade-offs**\n**Everything populated** — Visible and discoverable; can be noisy.; **Overrides only** — Compact; hides available configuration.; **Essentials active, advanced options commented** — Balanced; needs clear canonical defaults/schema.\n\n**Evidence**\nTest discovery and first-run setup, including behavior when some files already exist.\n\n**Discussion**\nThe current direction keeps canonical defaults and schema, with generated or verified templates that do not overwrite user edits. How should first-run discovery balance visible essentials against advanced options, including when some files already exist?",
-        "conclusion": "keep the official record open.",
+        "conclusion": "",
         "alternatives": [
           "Everything populated",
           "Overrides only",
@@ -2058,7 +2059,7 @@
         "title": "How should conditions, targets, units, and language be expressed?",
         "question": "What grammar should represent conditions, targets, units, and language?",
         "discussion": "**Context**\nAvoid hundreds of incompatible parameters while keeping configuration understandable.\n\n**Established direction**\nNo closure unit is approved in the current record.\n\n**Current recommendation**\nUse common typed predicates and explicit operators. Define handling of unknown values, bounds, and target scope without prescribing a grammar.\n\n**Alternatives and trade-offs**\n**Typed predicates** — Simple and extensible; requires a defined vocabulary.; **Text expressions** — Compact; adds a parser and expression semantics.; **Full DSL** — Expressive; raises power and maintenance cost.\n\n**Evidence**\nTest representative predicates, unknown values, target scope, units, and explicit logical operators.\n\n**Discussion**\nThe current direction uses common typed predicates and explicit operators. Handling of unknown values, bounds, and target scope remains to be defined without prescribing a full grammar. Which representative predicates should the initial configuration express?",
-        "conclusion": "keep the official record open.",
+        "conclusion": "",
         "alternatives": [
           "Typed predicates",
           "Text expressions",
@@ -2110,7 +2111,7 @@
         "title": "How should priorities and overlapping rules be resolved?",
         "question": "How should priorities, overlapping rules, and conflicts between files be resolved?",
         "discussion": "**Context**\nKeep evaluation deterministic and separate configuration precedence from action arbitration.\n\n**Established direction**\nNo closure unit is approved in the current record.\n\n**Current recommendation**\nSeparate configuration precedence from action priority; choose deterministic tie-break, hysteresis, and an explanation for each resolution.\n\n**Alternatives and trade-offs**\n**First matching rule** — Simple; sensitive to file/order changes.; **Explicit priority and tie-break** — Predictable; requires more fields and a deterministic rule.; **Policy arbitration** — Useful for action conflicts; should not replace config precedence.\n\n**Evidence**\nExercise overlapping rules with different priorities and shared resource claims; verify deterministic resolution.\n\n**Discussion**\nThe current proposal separates configuration precedence from action priority and calls for deterministic tie-breaks, hysteresis, and an explanation for each resolution. How should tests distinguish file-order precedence from arbitration over shared resource claims?",
-        "conclusion": "keep the official record open.",
+        "conclusion": "",
         "alternatives": [
           "First matching rule",
           "Explicit priority and tie-break",
@@ -2163,7 +2164,7 @@
         "title": "How should profiles, absence, disablement, lists, and overrides work?",
         "question": "How should users reuse profiles and represent absent, disabled, list, and override values?",
         "discussion": "**Context**\nSupport useful reuse without accidental or implicit inheritance.\n\n**Established direction**\nNo closure unit is approved in the current record.\n\n**Current recommendation**\nStart with defaults plus control; define partial profiles and explicit composition before implementation. Lists replace by default; list addition remains a hypothesis.\n\n**Alternatives and trade-offs**\n**No profiles** — Minimal semantics; repeats settings.; **Partial profiles** — Reusable; needs explicit composition.; **Implicit inheritance** — Flexible; adds complexity.\n\n**Evidence**\nTest removals, nulls, empty lists, and overrides for profile composition.\n\n**Discussion**\nThe current direction starts with defaults plus control and requires explicit composition for partial profiles. Lists replace by default; list addition remains a hypothesis. How should absent, null, disabled, empty-list, and override values behave during profile composition?",
-        "conclusion": "keep the official record open.",
+        "conclusion": "",
         "alternatives": [
           "No profiles",
           "Partial profiles",
@@ -2215,7 +2216,7 @@
         "title": "How should config evolve without losing preferences?",
         "question": "How should configuration be versioned, validated, diagnosed, and updated without losing user preferences?",
         "discussion": "**Context**\nRegeneration can overwrite edits; localized edits and migrations carry different costs.\n\n**Established direction**\nNo closure unit is approved in the current record.\n\n**Current recommendation**\nProvide schema validation and localized errors early, create only missing files, and define a safe update approach before incompatible changes.\n\n**Alternatives and trade-offs**\n**Regenerate everything** — Easy to implement; risks losing preferences.; **Explicit migration/diff** — Safer; takes more implementation effort.; **Localized editing** — Preserves comments; may require a specialized library.\n\n**Evidence**\nTest ambiguous references, unknown fields, updates, existing-file preservation, and localized diagnostics.\n\n**Discussion**\nThe current proposal prioritizes schema validation and localized errors, creates only missing files, and calls for a safe update approach before incompatible changes. Which ambiguous references, unknown fields, existing files, and user edits should acceptance tests cover?",
-        "conclusion": "keep the official record open.",
+        "conclusion": "",
         "alternatives": [
           "Regenerate everything",
           "Explicit migration/diff",
@@ -2268,7 +2269,7 @@
         "title": "Optional visual configuration",
         "question": "How could optional visual editing use the same configuration model?",
         "discussion": "**Context**\nA separate UI model can diverge from the actual user files.\n\n**Established direction**\nNo closure unit is approved in the current record.\n\n**Current recommendation**\nTreat visual editing as a future option. If considered, it should use the same model and preserve data it does not display.\n\n**Alternatives and trade-offs**\n**Assisted text editor** — Low cost; relies on text fluency.; **Form per area** — Accessible; must round-trip the same model.; **Independent UI model** — Can diverge from user files and validation.\n\n**Evidence**\nEvaluate round-trip behavior, preservation of unedited values, and concurrent changes before enabling writes.\n\n**Discussion**\nVisual editing is a future option. If considered, it should use the same model and preserve data it does not display. What round-trip, preservation, and concurrent-change evidence would be needed before enabling writes?",
-        "conclusion": "keep the official record open.",
+        "conclusion": "",
         "alternatives": [
           "Assisted text editor",
           "Form per area",
@@ -2323,7 +2324,7 @@
         "title": "How will configuration usability be demonstrated?",
         "question": "What evidence will show that configuration is genuinely user friendly?",
         "discussion": "**Context**\nDeveloper opinion is quick but biased; representative tasks provide observable evidence.\n\n**Established direction**\nNo closure unit is approved in the current record.\n\n**Current recommendation**\nCompare representative tasks across formats. Set criteria in advance and measure completion time, errors, and requests for help.\n\n**Alternatives and trade-offs**\n**Developer opinion** — Low cost; high bias.; **Representative tasks across formats** — Relevant comparison; requires a prepared test and participants.; **Extensive usability study** — Broader evidence; higher time and cost.\n\n**Evidence**\nCompare representative edits across candidate formats.; Test error recovery, existing values, and localization of diagnostics.; Measure task completion time, errors, and requests for assistance.\n\n**Discussion**\nThe current direction compares representative configuration tasks across formats, sets criteria in advance, and measures completion time, errors, and requests for help. Which tasks and pre-set success criteria would make that comparison credible without relying on developer opinion?",
-        "conclusion": "keep the official record open.",
+        "conclusion": "",
         "alternatives": [
           "Developer opinion",
           "Representative tasks across formats",
@@ -2372,7 +2373,7 @@
         "title": "Readiness and invalidation",
         "question": "How should readiness and invalidation of world facts be defined for each operation? A connected session may still have incomplete state.",
         "discussion": "**Context**\nThe official record contains no separate motivation; no additional context is inferred.\n\n**Established direction**\nNo closure unit is approved in the current record.\n\n**Discussion**\nDiscuss how operations should distinguish usable facts from incomplete or invalidated world state.",
-        "conclusion": "keep the official record open.",
+        "conclusion": "",
         "alternatives": []
       },
       "evidence": [
@@ -2418,7 +2419,7 @@
         "title": "Scheduler guarantees",
         "question": "What guarantees for termination, deduplication, and resource use should the scheduler provide?",
         "discussion": "**Context**\nThe official record contains no separate motivation; no additional context is inferred.\n\n**Established direction**\nNo closure unit is approved in the current record.\n\n**Discussion**\nDiscuss the guarantees that should be observable for scheduled work.",
-        "conclusion": "keep the official record open.",
+        "conclusion": "",
         "alternatives": []
       },
       "evidence": [
@@ -2464,7 +2465,7 @@
         "title": "Reproducible acceptance criteria",
         "question": "What exact acceptance scenario defines the Prototype/MVP, and how should it be verified? Do not infer success from the presence of modules or logs.",
         "discussion": "**Context**\nThe official record contains no separate motivation; no additional context is inferred.\n\n**Established direction**\nNo closure unit is approved in the current record.\n\n**Discussion**\nDiscuss the observable steps needed to reproduce the acceptance result.",
-        "conclusion": "keep the official record open.",
+        "conclusion": "",
         "alternatives": []
       },
       "evidence": [
@@ -2509,7 +2510,7 @@
         "title": "Layered configuration validation",
         "question": "How should configuration validation distinguish file errors, semantic conflicts, and temporary unavailability?",
         "discussion": "**Context**\nThe official record contains no separate motivation; no additional context is inferred.\n\n**Established direction**\nNo closure unit is approved in the current record.\n\n**Discussion**\nDiscuss how these failure categories should be distinguished and communicated to users.",
-        "conclusion": "keep the official record open.",
+        "conclusion": "",
         "alternatives": []
       },
       "evidence": [
