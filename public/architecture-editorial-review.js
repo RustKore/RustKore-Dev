@@ -95,7 +95,9 @@ const copy = {
 		unchanged: 'Unchanged',
 		humanReview: 'Human editorial review',
 		automatedApproval: 'Automated editorial approval',
-		validationOnly: 'Automated validation only',
+		validationOnly: 'Automated validation only · proposal still pending',
+		automatedRequiresHuman: 'Automated validation · human review required',
+		automatedConflict: 'Automated validation conflict · proposal still pending',
 		noEnglish: 'No reviewed English source version is stored yet.',
 		pendingLabel: 'Pending review',
 		approvedLabel: 'Editorially approved',
@@ -259,7 +261,9 @@ const copy = {
 		unchanged: 'Sem alteração',
 		humanReview: 'Revisão editorial humana',
 		automatedApproval: 'Aprovação editorial automatizada',
-		validationOnly: 'Somente validação automatizada',
+		validationOnly: 'Validação automatizada · proposta ainda pendente',
+		automatedRequiresHuman: 'Validação automatizada · revisão humana necessária',
+		automatedConflict: 'Conflito na validação automatizada · proposta ainda pendente',
 		noEnglish: 'Ainda não há uma versão oficial revisada em inglês armazenada.',
 		pendingLabel: 'Aguardando revisão',
 		approvedLabel: 'Aprovada editorialmente',
@@ -684,8 +688,10 @@ function renderDetail(item) {
 		el('span', 'editorial-review-row-meta', `${t('importedBy')}: ${item.importedByLabel}`),
 	);
 	if (item.reviewedAt) metadata.append(el('span', 'editorial-review-audit-type', t('humanReview')));
-	if (item.automatedReview?.status === 'approved') metadata.append(el('span', 'editorial-review-audit-type', t('automatedApproval')));
-	else if (item.automatedReview?.status === 'validated') metadata.append(el('span', 'editorial-review-audit-type', t('validationOnly')));
+	if (item.automatedReview?.result === 'validated') metadata.append(el('span', 'editorial-review-audit-type', t('validationOnly')));
+	else if (item.automatedReview?.result === 'requires_human')
+		metadata.append(el('span', 'editorial-review-audit-type', t('automatedRequiresHuman')));
+	else if (item.automatedReview?.result) metadata.append(el('span', 'editorial-review-audit-type', t('automatedConflict')));
 	heading.append(metadata);
 	header.append(heading, el('span', 'editorial-review-badge', t(stateLabel(item.reviewState))));
 	detail.append(header);

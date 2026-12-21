@@ -112,6 +112,7 @@ test('proposal titles follow the selected locale and Markdown is rendered safely
 	item.officialRecordCurrent.en = { ...item.officialRecordProposed.en };
 	item.formalUnits = '**scope — approved**';
 	item.rationale = 'Preserves **approved scope** without changing formal state.';
+	item.automatedReview = { result: 'requires_human', validatorId: 'rustkore-editorial-source-match' };
 	await page.route('**/api/**', async (route) => {
 		const url = new URL(route.request().url());
 		if (url.pathname === '/api/architecture/editorial-review' && route.request().method() === 'GET') {
@@ -126,12 +127,14 @@ test('proposal titles follow the selected locale and Markdown is rendered safely
 	await page.locator('.editorial-review-row-content').click();
 	await expect(page.locator('#editorial-review-detail h3')).toHaveText('D01 · Prototype, Alpha, and MVP scope');
 	await expect(page.locator('#editorial-review-detail')).toContainText('Unchanged');
+	await expect(page.locator('.editorial-review-audit-type')).toContainText('Automated validation · human review required');
 	await expect(page.locator('#editorial-review-detail strong').filter({ hasText: 'scope — approved' })).toBeVisible();
 	await expect(page.locator('#editorial-review-detail')).not.toContainText('**scope — approved**');
 	await page.locator('#language-select').selectOption('pt-BR');
 	await expect(page.locator('.editorial-review-row-content strong')).toHaveText('D01 · Escopo de Prototype, Alpha e MVP');
 	await expect(page.locator('#editorial-review-detail h3')).toHaveText('D01 · Escopo de Prototype, Alpha e MVP');
 	await expect(page.locator('#editorial-review-detail')).toContainText('Sem alteração');
+	await expect(page.locator('.editorial-review-audit-type')).toContainText('Validação automatizada · revisão humana necessária');
 	await expect(page.locator('.editorial-review-metadata')).toBeVisible();
 });
 

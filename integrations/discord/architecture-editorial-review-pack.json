@@ -10,7 +10,7 @@
 	"sourceDocument": "docs/architecture-question-semantic-review-2026-12-20.md",
 	"sourceDocumentSha256": "8377f3e99c939e82eb35a95ee578c0b05160394cd7fca69ed7f56eeb2c1114ba",
 	"editorialCorrectionsSource": "integrations/discord/architecture-editorial-review-edits.json",
-	"editorialCorrectionsSha256": "38005e0d133e7a0bdf1f38058457c874ddbedbb57089e28072dacc055c78d721",
+	"editorialCorrectionsSha256": "e8b4454336d108796aa29a65999151dd6b9732f13b1395595ea824c154d17031",
 	"entries": [
 		{
 			"canonicalId": "D01",
@@ -55,7 +55,7 @@
 			],
 			"horizon": "Prototype / Alpha / MVP scope is explicitly described; exact feature acceptance is separate.",
 			"formalUnits": "**scope — approved** (contract RK-MVP-2026-12-15-r1.2; ref RustKore docs/architecture.md · D01 · scope; evidence E01 v0.5: escopo funcional aprovado; validar a correspondência dos critérios antes de cada entrega.).",
-			"rationale": "Aligned the PT-BR and EN titles and questions to the same documented milestone-scope issue. Removed acceptance-evidence criteria present only in the prior English wording; D61 addresses acceptance evidence independently. No formal state, unit, contract, or conclusion changed."
+			"rationale": "Aligned the Portuguese and English records and Discord copy on the same scope: documented Prototype, Alpha, and MVP capabilities plus the first useful product. Removed acceptance evidence as a separate question because it was absent from Portuguese and is covered independently by D61. No official state, unit, contract, or decision was changed."
 		},
 		{
 			"canonicalId": "D02",
@@ -304,16 +304,16 @@
 			},
 			"officialProposal": {
 				"ptBR": {
-					"title": "Dados de mapa, custos e algoritmos de navegação",
+					"title": "Quais dados de mapa, custos e algoritmos de navegação são necessários?",
 					"problem": "Quais dados de mapa, custos e algoritmos de navegação são necessários?"
 				},
 				"en": {
-					"title": "Map data, costs, and navigation algorithms",
+					"title": "Which map data, costs, and navigation algorithms are needed?",
 					"problem": "Which map data, costs, and navigation algorithms are needed?"
 				}
 			},
 			"discordCopy": {
-				"title": "Map data, costs, and navigation algorithms",
+				"title": "Which map data, costs, and navigation algorithms are needed?",
 				"question": "Which map data, costs, and navigation algorithms are needed?",
 				"discussion": "**Context**\nThe shortest path may not be the most useful; cost, constraints, and uncertainty affect the result.\n\n**Current recommendation**\nStart with a simple baseline and compact maps. Decide cost semantics and caching before advanced navigation.\n\n**Alternatives and trade-offs**\n**Conventional A*** — Simple baseline; optimizes its configured path cost only.; **Precomputed connectivity** — Can speed global reachability; needs data generation and maintenance.; **Cache or hierarchy** — Can reduce repeated work; consumes memory and needs invalidation.; **Resource-weighted planner** — Can reflect resource constraints; adds policy and cost semantics.\n\n**Evidence**\nBenchmark obstacles, disconnected components, and dynamic restrictions.; Compare search time, allocations, cache size, path quality, and observed execution cost.; Exercise invalid destination, no progress, changed map, cancellation, and stale calculation results.\n\n**Discussion**\nThe current proposal starts with a simple baseline and compact maps, with cost semantics and caching decided before advanced navigation. Which measurements should show whether connectivity preprocessing, caching, hierarchy, or resource-weighted costs justify their data and maintenance costs?",
 				"conclusion": "",
@@ -322,7 +322,7 @@
 			"evidence": ["https://github.com/RustKore/RustKore/blob/06bd838a279fcab0bbc0d4e7c62782b4ac59e950/docs/architecture.md#L62"],
 			"horizon": "No specific milestone is assigned in the cited current source; do not infer one.",
 			"formalUnits": "**local-routing — pending** (contract RK-MVP-2026-12-15-r1.2; ref RustKore docs/architecture.md · D07 · local-routing).",
-			"rationale": "Aligned the PT-BR and EN question while preserving the four source alternatives and their order: Conventional A*, Precomputed connectivity, Cache or hierarchy, and Resource-weighted planner. No conclusion, requirement, unit, or state was added or changed."
+			"rationale": "Aligned the PT-BR and EN titles, questions and Discord copy on the same three elements: map data, costs and navigation algorithms needed for navigation. Preserved all four official alternatives and their order; no conclusion, requirement, unit or formal state was added or changed."
 		},
 		{
 			"canonicalId": "D08",
@@ -1321,7 +1321,7 @@
 			"evidence": ["https://github.com/RustKore/RustKore/blob/06bd838a279fcab0bbc0d4e7c62782b4ac59e950/docs/architecture.md#L7"],
 			"horizon": "No specific milestone is assigned in the cited current source; do not infer one.",
 			"formalUnits": "**audience — approved** (contract RK-MVP-2026-12-15-r1.2; ref RustKore docs/architecture.md · D31 · audience; evidence E01: usuário comum prioritário, preparar/automatizar/supervisionar.).",
-			"rationale": "Aligned the bilingual titles and questions. The approved audience direction remains contextual information; the formal question state and decision units remain unchanged."
+			"rationale": "Aligned PT-BR, EN and Discord copy on the same question about the target users and the workflows guiding the first useful product. The approved audience direction remains only in the discussion context; no formal state, unit, contract or conclusion was changed."
 		},
 		{
 			"canonicalId": "D32",
@@ -1899,7 +1899,7 @@
 			],
 			"horizon": "No specific milestone is assigned in the cited current source; do not infer one.",
 			"formalUnits": "**yaml-files — pending** (contract RK-MVP-2026-12-15-r1.2; ref RustKore docs/architecture.md · D49 · yaml-files).",
-			"rationale": "Clarified the bilingual title to name the recorded subject directly. The question, alternatives, evidence, and formal state remain unchanged."
+			"rationale": "Aligned the Portuguese and English titles with the same canonical-file and responsibility-boundary question. The wording removes the extra user-visibility framing from the title without changing the proposal, alternatives, evidence, recommendation or formal state."
 		},
 		{
 			"canonicalId": "D50",
@@ -1944,7 +1944,7 @@
 			],
 			"horizon": "No specific milestone is assigned in the cited current source; do not infer one.",
 			"formalUnits": "**safe-defaults — pending** (contract RK-MVP-2026-12-15-r1.2; ref RustKore docs/architecture.md · D50 · safe-defaults).",
-			"rationale": "Clarified the bilingual title to name the recorded subject directly. The question, alternatives, evidence, and formal state remain unchanged."
+			"rationale": "Aligned the title translation: Portuguese ‘padrões’ could read as general standards, while the question concerns default configuration values and templates. The body, alternatives, evidence, recommendation, and formal state are unchanged."
 		},
 		{
 			"canonicalId": "D51",

@@ -2,7 +2,7 @@
 	"source": "Persisted public editorial queue snapshot 2026-12-21; corrections preserve the existing batch and are not an approval or application.",
 	"entries": {
 		"D01": {
-			"rationale": "Aligned the PT-BR and EN titles and questions to the same documented milestone-scope issue. Removed acceptance-evidence criteria present only in the prior English wording; D61 addresses acceptance evidence independently. No formal state, unit, contract, or conclusion changed.",
+			"rationale": "Aligned the Portuguese and English records and Discord copy on the same scope: documented Prototype, Alpha, and MVP capabilities plus the first useful product. Removed acceptance evidence as a separate question because it was absent from Portuguese and is covered independently by D61. No official state, unit, contract, or decision was changed.",
 			"officialProposal": {
 				"ptBR": {
 					"title": "Escopo de Prototype, Alpha e MVP",
@@ -75,7 +75,7 @@
 		},
 		"D07": {
 			"discordCopy": {
-				"title": "Map data, costs, and navigation algorithms",
+				"title": "Which map data, costs, and navigation algorithms are needed?",
 				"question": "Which map data, costs, and navigation algorithms are needed?",
 				"discussion": "**Context**\nThe shortest path may not be the most useful; cost, constraints, and uncertainty affect the result.\n\n**Current recommendation**\nStart with a simple baseline and compact maps. Decide cost semantics and caching before advanced navigation.\n\n**Alternatives and trade-offs**\n**Conventional A*** — Simple baseline; optimizes its configured path cost only.; **Precomputed connectivity** — Can speed global reachability; needs data generation and maintenance.; **Cache or hierarchy** — Can reduce repeated work; consumes memory and needs invalidation.; **Resource-weighted planner** — Can reflect resource constraints; adds policy and cost semantics.\n\n**Evidence**\nBenchmark obstacles, disconnected components, and dynamic restrictions.; Compare search time, allocations, cache size, path quality, and observed execution cost.; Exercise invalid destination, no progress, changed map, cancellation, and stale calculation results.\n\n**Discussion**\nThe current proposal starts with a simple baseline and compact maps, with cost semantics and caching decided before advanced navigation. Which measurements should show whether connectivity preprocessing, caching, hierarchy, or resource-weighted costs justify their data and maintenance costs?",
 				"conclusion": "",
@@ -98,14 +98,14 @@
 					}
 				]
 			},
-			"rationale": "Aligned the PT-BR and EN question while preserving the four source alternatives and their order: Conventional A*, Precomputed connectivity, Cache or hierarchy, and Resource-weighted planner. No conclusion, requirement, unit, or state was added or changed.",
+			"rationale": "Aligned the PT-BR and EN titles, questions and Discord copy on the same three elements: map data, costs and navigation algorithms needed for navigation. Preserved all four official alternatives and their order; no conclusion, requirement, unit or formal state was added or changed.",
 			"officialProposal": {
 				"ptBR": {
-					"title": "Dados de mapa, custos e algoritmos de navegação",
+					"title": "Quais dados de mapa, custos e algoritmos de navegação são necessários?",
 					"problem": "Quais dados de mapa, custos e algoritmos de navegação são necessários?"
 				},
 				"en": {
-					"title": "Map data, costs, and navigation algorithms",
+					"title": "Which map data, costs, and navigation algorithms are needed?",
 					"problem": "Which map data, costs, and navigation algorithms are needed?"
 				}
 			}
@@ -191,7 +191,7 @@
 			"rationale": "Removed a workflow instruction from the architectural conclusion field. It describes how to preserve the official record state, not an architectural conclusion. No official decision state, unit, contract, or Discord publication was changed.\n\nRemoved empty-record notices and a generic discussion prompt; retained the official question and all source-backed content. No official record or state changed."
 		},
 		"D31": {
-			"rationale": "Aligned the bilingual titles and questions. The approved audience direction remains contextual information; the formal question state and decision units remain unchanged.",
+			"rationale": "Aligned PT-BR, EN and Discord copy on the same question about the target users and the workflows guiding the first useful product. The approved audience direction remains only in the discussion context; no formal state, unit, contract or conclusion was changed.",
 			"officialProposal": {
 				"ptBR": {
 					"title": "Público prioritário e fluxos de trabalho",
@@ -264,7 +264,7 @@
 					}
 				]
 			},
-			"rationale": "Clarified the bilingual title to name the recorded subject directly. The question, alternatives, evidence, and formal state remain unchanged.",
+			"rationale": "Aligned the Portuguese and English titles with the same canonical-file and responsibility-boundary question. The wording removes the extra user-visibility framing from the title without changing the proposal, alternatives, evidence, recommendation or formal state.",
 			"officialProposal": {
 				"ptBR": {
 					"title": "Arquivos canônicos e limites de responsabilidade",
@@ -297,7 +297,7 @@
 					}
 				]
 			},
-			"rationale": "Clarified the bilingual title to name the recorded subject directly. The question, alternatives, evidence, and formal state remain unchanged.",
+			"rationale": "Aligned the title translation: Portuguese ‘padrões’ could read as general standards, while the question concerns default configuration values and templates. The body, alternatives, evidence, recommendation, and formal state are unchanged.",
 			"officialProposal": {
 				"ptBR": {
 					"title": "Configurações padrão e modelos",
