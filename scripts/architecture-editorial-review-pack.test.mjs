@@ -57,6 +57,17 @@ test('D20 communicates the approved converter horizon without assigning one to t
 	assert.match(item.horizon, /No separate milestone is assigned to the broader user-migration design/);
 });
 
+test('publication copy omits empty-record notices and generic discussion filler while retaining substantive context', () => {
+	const entries = parseArchitectureEditorialReviewPack(source).entries;
+	for (const item of entries) {
+		assert.doesNotMatch(item.discordCopy.discussion, /no separate motivation|no closure unit is approved|no (?:recommendation|alternatives|evidence) is recorded/i, item.canonicalId);
+		assert.doesNotMatch(item.discordCopy.discussion, /\*\*Discussion\*\*\nDiscuss\b/i, item.canonicalId);
+	}
+	assert.equal(entries.find((item) => item.canonicalId === 'D02').discordCopy.discussion, '');
+	assert.match(entries.find((item) => item.canonicalId === 'D04').discordCopy.discussion, /Full polling spends CPU while idle/);
+	assert.match(entries.find((item) => item.canonicalId === 'D14').discordCopy.discussion, /yaml-format unit approves YAML/);
+});
+
 test('D07 preserves all four official alternatives in source order and treats open-state guidance as no conclusion', () => {
 	const item = parseArchitectureEditorialReviewPack(source).entries.find((entry) => entry.canonicalId === 'D07');
 	assert.deepEqual(item.previousEnglish.alternatives, [

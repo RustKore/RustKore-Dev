@@ -56,10 +56,15 @@ function parseEntry(id, title, body) {
 		['Alternatives and trade-offs', field(proposal, 'Alternatives and trade-offs')],
 		['Evidence', field(proposal, 'Evidence')],
 		['Discussion', field(proposal, 'Discussion prompt')],
-	].filter(
-		([, value]) =>
-			clean(value) && !/^no (additional )?(context|recommendation|alternatives|evidence) (is |are )?recorded\.?$/i.test(clean(value)),
-	);
+	].filter(([label, value]) => {
+		const normalized = clean(value);
+		if (!normalized) return false;
+		if (/^The official record contains no separate motivation; no additional context is inferred\.$/i.test(normalized)) return false;
+		if (/^No closure unit is approved in the current record\.$/i.test(normalized)) return false;
+		if (/^no (additional )?(context|recommendation|alternatives|evidence) (is |are )?recorded\.?$/i.test(normalized)) return false;
+		if (label === 'Discussion' && /^Discuss\b/i.test(normalized)) return false;
+		return true;
+	});
 	const discussion = discussionParts.map(([label, value]) => `**${label}**\n${clean(value)}`).join('\n\n');
 	const existingAlternatives = field(prior, 'Alternatives');
 	const previousAlternatives =
