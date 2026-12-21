@@ -24,6 +24,9 @@ type EditorialProposal = {
 const response = (data: unknown, status = 200) => Response.json(data, { status, headers: { 'cache-control': 'no-store' } });
 const now = () => Math.floor(Date.now() / 1000);
 const randomId = () => crypto.randomUUID();
+export function canResumeEditorialPackageImport(existingSha256: string, currentSha256: string, compatibleSha256: unknown): boolean {
+	return existingSha256 === currentSha256 || (Array.isArray(compatibleSha256) && compatibleSha256.includes(existingSha256));
+}
 const safeJson = (value: unknown, fallback: unknown = null) => {
 	try {
 		return JSON.parse(String(value ?? ''));
@@ -415,7 +418,7 @@ export async function architectureEditorialReviewApi(
 					.prepare('SELECT id,package_sha256 AS packageSha256 FROM architecture_editorial_review_batches WHERE package_id=?')
 					.bind(pack.packageId)
 					.first<any>();
-			if (existing && existing.packageSha256 !== packageSha256)
+			if (existing && !canResumeEditorialPackageImport(existing.packageSha256, packageSha256, pack.compatiblePackageSha256))
 				return response({ error: 'This package ID already exists with different content' }, 409);
 			const batchId = existing?.id ?? randomId(),
 				timestamp = now();

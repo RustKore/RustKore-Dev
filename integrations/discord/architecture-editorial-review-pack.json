@@ -1,5 +1,8 @@
 {
   "packageId": "architecture-question-semantic-review-2026-12-20",
+  "compatiblePackageSha256": [
+    "fe0a21852a328bba19d495d5ae7ada68d10fd3263b327298b5d02789b32a44d4"
+  ],
   "preparedAs": "Codex (automated editorial preparation; human review pending)",
   "sourceDocument": "docs/architecture-question-semantic-review-2026-12-20.md",
   "sourceDocumentSha256": "eee5eeac05ce9116fe067c5a31be6e165f521eca5aa86f55a5cef789c6da6e97",

@@ -55,6 +55,11 @@ test('D07 preserves all four official alternatives in source order and treats op
 	assert.equal(item.discordCopy.conclusion, '');
 });
 
+test('the corrected public package can resume an import started from the prior package hash', () => {
+	const pack = parseArchitectureEditorialReviewPack(source);
+	assert.deepEqual(pack.compatiblePackageSha256, ['fe0a21852a328bba19d495d5ae7ada68d10fd3263b327298b5d02789b32a44d4']);
+});
+
 test('absence instructions never become official Discord conclusions', () => {
 	const pack = parseArchitectureEditorialReviewPack(source);
 	for (const item of pack.entries) {

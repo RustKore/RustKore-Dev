@@ -127,6 +127,7 @@ export function parseArchitectureEditorialReviewPack(markdown) {
 	}
 	return {
 		packageId: 'architecture-question-semantic-review-2026-12-20',
+		compatiblePackageSha256: ['fe0a21852a328bba19d495d5ae7ada68d10fd3263b327298b5d02789b32a44d4'],
 		preparedAs: 'Codex (automated editorial preparation; human review pending)',
 		sourceDocument: 'docs/architecture-question-semantic-review-2026-12-20.md',
 		sourceDocumentSha256: createHash('sha256').update(markdown).digest('hex'),

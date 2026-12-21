@@ -59,7 +59,7 @@ import releaseRequirementsMigration from "../migrations/0046_task_release_requir
 import architectureQuestionIndexMigration from "../migrations/0040_architecture_question_index.sql?raw";
 import { hasPublicTranslation, translatePublicContent } from "../public/content-i18n.js";
 import { architecturePublicationDigest, sha256Json } from "../integrations/discord/architecture-publication-approval.js";
-import { architectureEditorialReviewApi, normalizeEditorialProposal, sourceAlternativesMatch } from "../src/architecture-editorial-review.js";
+import { architectureEditorialReviewApi, canResumeEditorialPackageImport, normalizeEditorialProposal, sourceAlternativesMatch } from "../src/architecture-editorial-review.js";
 import { correlationIconUrl } from "../integrations/discord/correlation.js";
 import roadmapCatalogFixture from "./fixtures/feature-roadmap-import.json";
 import roadmapMigrationReference from "./fixtures/feature-roadmap-migration-reference.json";
@@ -6936,6 +6936,14 @@ describe("consolidated architecture editorial review", () => {
 		expect(sourceAlternativesMatch(snapshot, [{ title: "Conventional A*" }, { title: "Precomputed connectivity" }, { title: "Cache or hierarchy" }, { title: "Resource-weighted planner" }])).toBe(true);
 		expect(sourceAlternativesMatch(snapshot, [{ title: "Conventional A" }, { title: "Precomputed connectivity" }, { title: "Cache or hierarchy" }, { title: "Resource-weighted planner" }])).toBe(false);
 		expect(sourceAlternativesMatch(snapshot, [{ title: "Precomputed connectivity" }, { title: "Conventional A*" }, { title: "Cache or hierarchy" }, { title: "Resource-weighted planner" }])).toBe(false);
+	});
+
+	it("resumes only the explicitly compatible prior package hash without replacing existing proposals", () => {
+		const priorPackageHash = "fe0a21852a328bba19d495d5ae7ada68d10fd3263b327298b5d02789b32a44d4";
+		const currentPackageHash = "a".repeat(64);
+		expect(canResumeEditorialPackageImport(priorPackageHash, currentPackageHash, [priorPackageHash])).toBe(true);
+		expect(canResumeEditorialPackageImport(currentPackageHash, currentPackageHash, [])).toBe(true);
+		expect(canResumeEditorialPackageImport("b".repeat(64), currentPackageHash, [priorPackageHash])).toBe(false);
 	});
 
 	it("rejects anonymous access and excludes private proposals from the authenticated queue", async () => {
