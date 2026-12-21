@@ -853,8 +853,9 @@ function renderDetail(item) {
 	}
 }
 
-function showConfirmation(action, selected) {
-	confirmationSnapshot = selected.map((item) => ({ ...item }));
+function showConfirmation(action, selected, includedKeys = null) {
+	if (!includedKeys) confirmationSnapshot = selected.map((item) => ({ ...item }));
+	const included = includedKeys ?? new Set(confirmationSnapshot.map(keyOf));
 	const dialog = document.getElementById('editorial-review-dialog');
 	const wasOpen = dialog.open;
 	const authorizationValue = document.getElementById('editorial-review-confirm-auth').value;
@@ -876,12 +877,12 @@ function showConfirmation(action, selected) {
 	);
 	content.append(explanation);
 	const list = el('ul', 'editorial-review-confirm-list');
-	for (const item of selected) {
+	for (const item of confirmationSnapshot) {
 		const row = el('li');
 		const label = el('label');
 		const include = document.createElement('input');
 		include.type = 'checkbox';
-		include.checked = true;
+		include.checked = included.has(keyOf(item));
 		include.dataset.key = keyOf(item);
 		const changes = [
 			hasSourceChanges(item) ? t('changeOfficialRecord') : '',
@@ -940,8 +941,7 @@ function rerenderOpenConfirmation() {
 	const includedKeys = new Set(
 		[...dialog.querySelectorAll('#editorial-review-confirm-content input[type="checkbox"]:checked')].map((input) => input.dataset.key),
 	);
-	const selected = confirmationSnapshot.filter((item) => includedKeys.has(keyOf(item)));
-	showConfirmation(dialog.dataset.action, selected);
+	showConfirmation(dialog.dataset.action, confirmationSnapshot, includedKeys);
 }
 
 async function runOperation(action, selection, authorizationReference, rationale) {

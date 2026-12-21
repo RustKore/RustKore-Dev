@@ -129,10 +129,15 @@ test('editorial review chrome switches locale in place while preserving queue st
 	const dialog = page.locator('#editorial-review-dialog');
 	await dialog.locator('#editorial-review-confirm-auth').fill('fixture authorization');
 	await dialog.locator('#editorial-review-confirm-rationale').fill('fixture rationale');
+	await dialog.locator('#editorial-review-confirm-content input[type="checkbox"]').nth(1).uncheck();
 	await page.locator('#language-select').selectOption('en');
 	await expect(dialog.getByRole('heading', { name: 'Confirm editorial operation' })).toBeVisible();
 	await expect(dialog.locator('#editorial-review-confirm-auth')).toHaveValue('fixture authorization');
 	await expect(dialog.locator('#editorial-review-confirm-rationale')).toHaveValue('fixture rationale');
+	await expect(dialog.locator('#editorial-review-confirm-content input[type="checkbox"]')).toHaveCount(2);
+	await expect(dialog.locator('#editorial-review-confirm-content input[type="checkbox"]:checked')).toHaveCount(1);
+	await expect(dialog.locator('#editorial-review-confirm-content input[type="checkbox"]').nth(1)).not.toBeChecked();
+	await dialog.locator('#editorial-review-confirm-content input[type="checkbox"]').nth(1).check();
 	await expect(dialog.locator('#editorial-review-confirm-content input[type="checkbox"]:checked')).toHaveCount(2);
 	await expect(dialog.locator('#editorial-review-confirm-auth-label')).toHaveText('Authorization reference');
 });
