@@ -53,6 +53,7 @@ import discordDecisionLifecycleMigration from "../migrations/0054_discord_decisi
 import discordArchitecturePublicationReviewMigration from "../migrations/0055_discord_architecture_publication_review.sql?raw";
 import architecturePublicationAuthorizationReferenceMigration from "../migrations/0056_architecture_publication_authorization_reference.sql?raw";
 import architectureEditorialReviewBatchesMigration from "../migrations/0057_architecture_editorial_review_batches.sql?raw";
+import architectureEditorialProvenanceMigration from "../migrations/0058_architecture_editorial_provenance.sql?raw";
 import desktopC4Migration from "../migrations/0048_candidate_desktop_c4.sql?raw";
 import candidateC4Migration from "../migrations/0047_candidate_c4_baseline.sql?raw";
 import releaseRequirementsMigration from "../migrations/0046_task_release_requirements.sql?raw";
@@ -452,6 +453,23 @@ beforeAll(async () => {
 	await applyD1Migrations(db,[{name:"0055_discord_architecture_publication_review.sql",queries:migrationQueries(discordArchitecturePublicationReviewMigration)}]);
 	await applyD1Migrations(db,[{name:"0056_architecture_publication_authorization_reference.sql",queries:migrationQueries(architecturePublicationAuthorizationReferenceMigration)}]);
 	await applyD1Migrations(db,[{name:"0057_architecture_editorial_review_batches.sql",queries:migrationQueries(architectureEditorialReviewBatchesMigration)}]);
+	const legacyProvenanceActor = crypto.randomUUID(), legacyProvenanceDecision = crypto.randomUUID(), legacyProvenanceBatch = crypto.randomUUID(), legacyProvenanceHistory = crypto.randomUUID(), legacyProvenanceTimestamp = Math.floor(Date.now() / 1000);
+	await db.batch([
+		db.prepare("INSERT INTO collaborators(id,name,created_at) VALUES(?,?,?)").bind(legacyProvenanceActor, "Legacy provenance fixture", legacyProvenanceTimestamp),
+		db.prepare("INSERT INTO architecture_decisions(id,title,problem,status,visibility,created_at,updated_at,question_state) VALUES(?,? ,?,'discussion','public',?,?,'open')").bind(legacyProvenanceDecision, "Legacy provenance fixture", "Historical audit must be preserved.", legacyProvenanceTimestamp, legacyProvenanceTimestamp),
+		db.prepare("INSERT INTO architecture_editorial_review_batches(id,package_id,package_sha256,prepared_as,imported_by,imported_at,authorization_reference) VALUES(?,?,?,'Legacy origin unknown',?,?,?)").bind(legacyProvenanceBatch, `legacy-${legacyProvenanceBatch}`, "a".repeat(64), legacyProvenanceActor, legacyProvenanceTimestamp, "Migration compatibility fixture"),
+		db.prepare("INSERT INTO architecture_editorial_review_proposals(batch_id,decision_id,source_revision,source_sha256,proposal_json,proposal_sha256,prepared_as,prepared_at,review_state,updated_at) VALUES(?,?,1,?,?,?,'Legacy origin unknown',?,'pending',?)").bind(legacyProvenanceBatch, legacyProvenanceDecision, "b".repeat(64), "{}", "c".repeat(64), legacyProvenanceTimestamp, legacyProvenanceTimestamp),
+		db.prepare("INSERT INTO architecture_editorial_proposal_history(id,batch_id,decision_id,action,source_revision,source_sha256,proposal_sha256,actor_label,created_at) VALUES(?,?,?,'edited',1,?,?,'historical operator label',?)").bind(legacyProvenanceHistory, legacyProvenanceBatch, legacyProvenanceDecision, "b".repeat(64), "c".repeat(64), legacyProvenanceTimestamp),
+	]);
+	await applyD1Migrations(db,[{name:"0058_architecture_editorial_provenance.sql",queries:migrationQueries(architectureEditorialProvenanceMigration)}]);
+	expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_editorial_proposal_provenance WHERE history_id=?").bind(legacyProvenanceHistory).first<any>()).count)).toBe(0);
+	await db.batch([
+		db.prepare("DELETE FROM architecture_editorial_proposal_history WHERE id=?").bind(legacyProvenanceHistory),
+		db.prepare("DELETE FROM architecture_editorial_review_proposals WHERE batch_id=?").bind(legacyProvenanceBatch),
+		db.prepare("DELETE FROM architecture_editorial_review_batches WHERE id=?").bind(legacyProvenanceBatch),
+		db.prepare("DELETE FROM architecture_decisions WHERE id=?").bind(legacyProvenanceDecision),
+		db.prepare("DELETE FROM collaborators WHERE id=?").bind(legacyProvenanceActor),
+	]);
 	const migratedQuestions=await db.prepare("SELECT id,question_state AS state,discord_topic_url AS topic FROM architecture_decisions WHERE id IN (?,?,?,?) ORDER BY id").bind(...questionIds).all<any>();
 	expect(migratedQuestions.results).toEqual([{id:questionClosedId,state:"closed",topic:"https://discord.com/channels/1578496950393639105/1578604747609481289"},{id:questionOpenId,state:"open",topic:"https://discord.com/channels/1578496950393639105/1578604747609481288"},{id:questionPrivateId,state:null,topic:null},{id:questionUnlinkedId,state:null,topic:null}]);
 	await db.batch([db.prepare("DELETE FROM discord_entity_links WHERE entity_id IN (?,?,?,?)").bind(...questionIds),db.prepare("DELETE FROM architecture_history WHERE entity_id IN (?,?,?,?)").bind(...questionIds),db.prepare("DELETE FROM architecture_decisions WHERE id IN (?,?,?,?)").bind(...questionIds)]);
@@ -6946,6 +6964,33 @@ describe("consolidated architecture editorial review", () => {
 		expect(canResumeEditorialPackageImport("b".repeat(64), currentPackageHash, [priorPackageHash])).toBe(false);
 	});
 
+	it("records the authenticated operator separately from package-declared and session provenance", async () => {
+		const operator = await db.prepare("SELECT id,github_login AS githubLogin FROM collaborators WHERE github_user_id=99999").first<any>();
+		const batchId = crypto.randomUUID(), decisionId = `editorial-provenance-${crypto.randomUUID()}`, historyImportId = crypto.randomUUID(), timestamp = Math.floor(Date.now() / 1000);
+		const proposal = normalizeEditorialProposal({ officialRecord: { ptBR: { title: "Provenance", problem: "Synthetic provenance question." }, en: { title: "Provenance", problem: "Synthetic provenance question." } }, discordCopy: { title: "Provenance", question: "How is provenance recorded?", discussion: "Synthetic fixture.", conclusion: "", alternatives: [] }, evidence: [], horizon: "MVP", formalUnits: "Not recorded", rationale: "" });
+		const source = { id: decisionId, title: "Provenance", problem: "Synthetic provenance question.", decisionClass: "C", conclusion: null, alternatives: [] };
+		const packageSha = "a".repeat(64), proposalSha = await sha256Json(proposal), sourceSha = await sha256Json(source);
+		await db.batch([
+			db.prepare("INSERT INTO architecture_decisions(id,title,decision_class,problem,status,visibility,created_at,updated_at,question_state) VALUES(?,?,'C',?,'discussion','public',?,?,'open')").bind(decisionId, "Provenance", "Synthetic provenance question.", timestamp, timestamp),
+			db.prepare("INSERT INTO architecture_editorial_review_batches(id,package_id,package_sha256,prepared_as,imported_by,imported_at,authorization_reference) VALUES(?,?,?, ?,?,?,?)").bind(batchId, `synthetic-${batchId}`, packageSha, "Codex package declaration; human review pending", operator.id, timestamp, "Synthetic provenance test"),
+			db.prepare("INSERT INTO architecture_editorial_review_proposals(batch_id,decision_id,source_revision,source_sha256,proposal_json,proposal_sha256,prepared_as,prepared_at,review_state,updated_at) VALUES(?,?,1,?,?,?, ?,?,'pending',?)").bind(batchId, decisionId, sourceSha, JSON.stringify(proposal), proposalSha, "Codex package declaration; human review pending", timestamp, timestamp),
+			db.prepare("INSERT INTO architecture_editorial_proposal_history(id,batch_id,decision_id,action,source_revision,source_sha256,proposal_sha256,actor_id,actor_label,rationale,created_at) VALUES(?,?,?,'imported',1,?,?,?,?,?,?)").bind(historyImportId, batchId, decisionId, sourceSha, proposalSha, operator.id, operator.githubLogin, "Imported from versioned package; preparation claim is package-declared.", timestamp),
+		]);
+		try {
+			const editResponse = await architectureEditorialReviewApi(new Request(`https://rustkore.dev/api/architecture/editorial-review/${batchId}/${decisionId}`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ expectedRevision: 1, expectedSourceSha256: sourceSha, expectedProposalSha256: proposalSha, proposal, rationale: "Synthetic authenticated edit" }) }), db, { collaboratorId: operator.id, githubLogin: operator.githubLogin, sessionHash: "synthetic-session" }, hooks as any);
+			expect(editResponse?.status).toBe(200);
+			const editOperationId = (await editResponse!.json<any>()).operationId;
+			expect(await db.prepare("SELECT h.action,h.actor_id AS actorId,p.actor_role AS actorRole,p.origin_kind AS originKind,p.origin_label AS originLabel,p.origin_reference AS originReference FROM architecture_editorial_proposal_history h JOIN architecture_editorial_proposal_provenance p ON p.history_id=h.id WHERE h.operation_id=?").bind(editOperationId).first<any>()).toEqual({ action: "edited", actorId: operator.id, actorRole: "editor", originKind: "authenticated_session", originLabel: "", originReference: editOperationId });
+			expect(await db.prepare("SELECT h.action,h.actor_id AS actorId,p.actor_role AS actorRole,p.origin_kind AS originKind,p.origin_label AS originLabel,p.origin_reference AS originReference FROM architecture_editorial_proposal_history h JOIN architecture_editorial_proposal_provenance p ON p.history_id=h.id WHERE h.id=?").bind(historyImportId).first<any>()).toEqual({ action: "imported", actorId: operator.id, actorRole: "importer", originKind: "versioned_package_declared", originLabel: "Codex package declaration; human review pending", originReference: packageSha });
+			const viewResponse = await architectureEditorialReviewApi(new Request("https://rustkore.dev/api/architecture/editorial-review"), db, { collaboratorId: operator.id, githubLogin: "synthetic-operator", sessionHash: "synthetic-session" }, hooks as any);
+			const view = await viewResponse!.json<any>();
+			expect(view.items.find((item: any) => item.batchId === batchId)).toMatchObject({ importedBy: operator.id, importedByLabel: operator.githubLogin, preparedAs: "Codex package declaration; human review pending" });
+			expect(view.items.find((item: any) => item.batchId === batchId).history.every((entry: any) => entry.provenanceStatus === "recorded")).toBe(true);
+		} finally {
+			await db.batch([db.prepare("DELETE FROM architecture_editorial_proposal_history WHERE batch_id=?").bind(batchId), db.prepare("DELETE FROM architecture_editorial_review_proposals WHERE batch_id=?").bind(batchId), db.prepare("DELETE FROM architecture_editorial_review_batches WHERE id=?").bind(batchId), db.prepare("DELETE FROM architecture_decisions WHERE id=?").bind(decisionId)]);
+		}
+	});
+
 	it("rejects anonymous access and excludes private proposals from the authenticated queue", async () => {
 		const anonymous = await architectureEditorialReviewApi(new Request("https://rustkore.dev/api/architecture/editorial-review"), db, null, hooks as any);
 		expect(anonymous?.status).toBe(403);
@@ -6996,6 +7041,7 @@ describe("consolidated architecture editorial review", () => {
 			await db.prepare("UPDATE architecture_editorial_review_proposals SET proposal_json=?,proposal_sha256=?,review_state='pending',reviewed_content_sha256=NULL,reviewed_by=NULL,reviewed_at=NULL,review_result=NULL,review_authorization_reference='',review_operation_id=NULL WHERE batch_id=? AND decision_id=?").bind(JSON.stringify(proposal),proposalHash,batchId,decisionId).run();
 			const approval = await request("approve",reviewOperation);
 			expect(approval?.status).toBe(200);
+			expect(await db.prepare("SELECT p.actor_id AS actorId,p.actor_role AS actorRole,p.origin_kind AS originKind,p.origin_reference AS originReference FROM architecture_editorial_proposal_provenance p JOIN architecture_editorial_proposal_history h ON h.id=p.history_id WHERE h.operation_id=? AND h.action='approved'").bind(reviewOperation).first<any>()).toEqual({ actorId: reviewer.id, actorRole: "reviewer", originKind: "authenticated_operation", originReference: reviewOperation });
 			expect(await db.prepare("SELECT review_state AS state,reviewed_by AS reviewer,review_authorization_reference AS reference FROM architecture_editorial_review_proposals WHERE batch_id=? AND decision_id=?").bind(batchId,decisionId).first<any>()).toEqual({ state: "approved", reviewer: reviewer.id, reference });
 			expect(await db.prepare("SELECT length(review_rationale) AS rationaleLength FROM architecture_editorial_review_proposals WHERE batch_id=? AND decision_id=?").bind(batchId,decisionId).first<any>()).toEqual({ rationaleLength: rationale.length });
 			expect(await db.prepare("SELECT length(detail) AS detailLength FROM architecture_editorial_review_operation_items WHERE operation_id=? AND decision_id=?").bind(reviewOperation,decisionId).first<any>()).toEqual({ detailLength: 1000 });
@@ -7012,6 +7058,7 @@ describe("consolidated architecture editorial review", () => {
 			await db.prepare("UPDATE web_sessions SET expires_at=unixepoch()+3600 WHERE session_hash='synthetic-session'").run();
 			const applied = await request("apply",applyOperation);
 			expect(applied?.status).toBe(200);
+			expect(await db.prepare("SELECT p.actor_id AS actorId,p.actor_role AS actorRole,p.origin_kind AS originKind,p.origin_reference AS originReference FROM architecture_editorial_proposal_provenance p JOIN architecture_editorial_proposal_history h ON h.id=p.history_id WHERE h.operation_id=? AND h.action='applied'").bind(applyOperation).first<any>()).toEqual({ actorId: reviewer.id, actorRole: "applier", originKind: "authenticated_operation", originReference: applyOperation });
 			expect(await db.prepare("SELECT problem,status,visibility,question_state AS questionState FROM architecture_decisions WHERE id=?").bind(decisionId).first<any>()).toEqual({ problem, status: "discussion", visibility: "public", questionState: "open" });
 			expect(await db.prepare("SELECT action,actor_id AS reviewer,authorization_reference AS reference FROM discord_architecture_publication_review_history WHERE decision_id=?").bind(decisionId).first<any>()).toEqual({ action: "approved", reviewer: reviewer.id, reference });
 			const currentQuestionResponse = await webRequest("/api/architecture/questions", "GET", { collaboratorId: reviewer.id, sessionHash: "synthetic-session" });

@@ -9,6 +9,14 @@ The architecture editorial queue is part of the existing authenticated architect
 3. A maintainer applies editorially approved proposals. The application transaction writes the official translations and permitted public editorial fields, preserves the formal question state, visibility, decision units and contracts, writes history, and enqueues an update through the existing Discord outbox. The existing publisher updates the associated topic; it does not create a parallel publisher or synchronize discussion replies.
 4. Publication status is read from the existing outbox. Transient Discord failures remain recoverable through the established retry and reconciliation path.
 
+## Attribution and provenance
+
+- The history row records the authenticated account that operated the endpoint. The UI session is not treated as proof of the physical person or tool that initiated the interaction.
+- The additive provenance row classifies the operation as importer, editor, reviewer, applier, system, or a recorded actor. For imports, it records the versioned package's declared preparation label and the package digest; this is a package claim, not an independent attestation of automated authorship.
+- Approval identity remains `reviewed_by`; application identity remains `applied_by`. Each is set only by the corresponding authorized server-side action. The audit trigger associates the immutable proposal-history event with its actor, operation, source/proposal hashes, and origin reference.
+- Existing history is not backfilled or rewritten. The review API and interface mark earlier events as provenance not recorded at the time. Existing batch `imported_by`, `prepared_as`, timestamps, and package hash remain available as their original evidence.
+- Provenance fields are derived by the server from the authenticated identity, event action, batch metadata, and operation ID. The client cannot choose an actor role or claim that an authenticated session was automated.
+
 ## Integrity and privacy
 
 - Reviewer identity is derived from the authenticated server context. Client-supplied reviewer IDs are ignored.
