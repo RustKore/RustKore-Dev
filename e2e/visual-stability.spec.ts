@@ -96,7 +96,8 @@ test("Decisions question loading stays stable across viewport, locale, failure, 
 				await context.addInitScript(localeValue => {
 					localStorage.setItem("rustkore.locale", localeValue);
 					(window as any).__questionShifts = [];
-					new PerformanceObserver(list => { for (const entry of list.getEntries()) if (entry.entryType === "layout-shift" && !entry.hadRecentInput) (window as any).__questionShifts.push({ value: entry.value, time: entry.startTime }); }).observe({ type: "layout-shift", buffered: true });
+					(window as any).__questionPhases = [];
+					new PerformanceObserver(list => { for (const entry of list.getEntries()) if (entry.entryType === "layout-shift" && !entry.hadRecentInput) (window as any).__questionShifts.push({ value: entry.value, time: entry.startTime, sources: (entry.sources || []).map(source => ({ id: source.node?.id, className: typeof source.node?.className === "string" ? source.node.className : source.node?.tagName, text: source.node?.textContent?.trim().slice(0, 100), previous: source.previousRect, current: source.currentRect })) }); }).observe({ type: "layout-shift", buffered: true });
 				}, locale);
 				let requests = 0;
 				const publicRecord = question("question-stability", "Public question after loading");
@@ -111,6 +112,11 @@ test("Decisions question loading stays stable across viewport, locale, failure, 
 				});
 				const page = await context.newPage();
 				await page.goto(`/architecture.html?view=decisions#question=${publicRecord.id}`, { waitUntil: "domcontentloaded" });
+				const capturePhase = async (name: string) => page.evaluate(name => {
+					const rect = (selector: string) => { const node = document.querySelector<HTMLElement>(selector); if (!node) return null; const box = node.getBoundingClientRect(); return { top: box.top, bottom: box.bottom, height: box.height, display: getComputedStyle(node).display, text: node.innerText?.slice(0, 120) }; };
+					(window as any).__questionPhases.push({ name, time: performance.now(), viewport: { width: innerWidth, height: innerHeight }, document: { height: document.documentElement.scrollHeight, width: document.documentElement.scrollWidth }, fontStatus: document.fonts.status, header: rect('.site-header'), section: rect('.architecture-questions'), workspace: rect('#question-workspace'), status: rect('#question-results-status'), list: rect('#questions-list'), detail: rect('#question-detail'), error: rect('.question-load-error'), retry: rect('.question-load-error + button') });
+				}, name);
+				await capturePhase('domcontentloaded');
 				await expect(page.locator(".architecture-questions")).toBeVisible();
 				if (mode === "failed") {
 					await expect(page.locator(".question-load-error")).toBeVisible();
@@ -123,11 +129,14 @@ test("Decisions question loading stays stable across viewport, locale, failure, 
 				} else {
 					await expect(page.locator("#question-detail h2")).toHaveText(publicRecord.title);
 				}
+				await capturePhase(mode === 'failed' ? 'api-503-rendered' : 'questions-rendered');
 				await page.evaluate(() => document.fonts.ready);
+				await capturePhase('fonts-ready');
 				await page.waitForTimeout(250);
-				const geometry = await page.evaluate(() => { const entries = (window as any).__questionShifts as { value: number; time: number }[]; let cls = 0, session = 0, start = 0, last = 0; for (const entry of entries) { if (!start || entry.time - last > 1000 || entry.time - start > 5000) { session = 0; start = entry.time; } session += entry.value; cls = Math.max(cls, session); last = entry.time; } return { cls, viewport: document.documentElement.clientWidth, document: document.documentElement.scrollWidth }; });
-				if (mode !== "session-change") expect(geometry.cls, `${mode}, ${locale}, ${width}px`).toBeLessThanOrEqual(0.02);
-				expect(geometry.document, `horizontal overflow: ${mode}, ${locale}, ${width}px`).toBeLessThanOrEqual(geometry.viewport);
+				await capturePhase('settled');
+				const geometry = await page.evaluate(() => { const entries = (window as any).__questionShifts as { value: number; time: number }[]; let cls = 0, session = 0, start = 0, last = 0; for (const entry of entries) { if (!start || entry.time - last > 1000 || entry.time - start > 5000) { session = 0; start = entry.time; } session += entry.value; cls = Math.max(cls, session); last = entry.time; } return { cls, viewport: document.documentElement.clientWidth, document: document.documentElement.scrollWidth, shifts: entries, phases: (window as any).__questionPhases }; });
+				if (mode !== "session-change") expect(geometry.cls, `${mode}, ${locale}, ${width}px; layout diagnostics: ${JSON.stringify(geometry)}`).toBeLessThanOrEqual(0.02);
+				expect(geometry.document, `horizontal overflow: ${mode}, ${locale}, ${width}px; layout diagnostics: ${JSON.stringify(geometry)}`).toBeLessThanOrEqual(geometry.viewport);
 				await context.close();
 		}
 	}
