@@ -135,6 +135,7 @@ test("Decisions question loading stays stable across viewport, locale, failure, 
 				await page.waitForTimeout(250);
 				await capturePhase('settled');
 				const geometry = await page.evaluate(() => { const entries = (window as any).__questionShifts as { value: number; time: number }[]; let cls = 0, session = 0, start = 0, last = 0; for (const entry of entries) { if (!start || entry.time - last > 1000 || entry.time - start > 5000) { session = 0; start = entry.time; } session += entry.value; cls = Math.max(cls, session); last = entry.time; } return { cls, viewport: document.documentElement.clientWidth, document: document.documentElement.scrollWidth, shifts: entries, phases: (window as any).__questionPhases }; });
+				if (mode === 'failed' && locale === 'pt-BR' && width === 320) console.log('targeted 503 layout diagnostic', JSON.stringify(geometry));
 				if (mode !== "session-change") expect(geometry.cls, `${mode}, ${locale}, ${width}px; layout diagnostics: ${JSON.stringify(geometry)}`).toBeLessThanOrEqual(0.02);
 				expect(geometry.document, `horizontal overflow: ${mode}, ${locale}, ${width}px; layout diagnostics: ${JSON.stringify(geometry)}`).toBeLessThanOrEqual(geometry.viewport);
 				await context.close();
