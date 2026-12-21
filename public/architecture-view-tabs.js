@@ -8,6 +8,10 @@ function setArchitectureView(view, { updateUrl = true } = {}) {
     tab.setAttribute('aria-selected', String(selected));
     tab.tabIndex = selected ? 0 : -1;
   }
+  // The document attribute exists only to paint the requested decision view before
+  // JavaScript initializes. Once the tabs own the view state, it must not override
+  // a later user selection (for example, returning from a question to the C4 map).
+  document.documentElement.removeAttribute('data-architecture-initial-view');
   window.dispatchEvent(new CustomEvent('rustkore:architectureviewchange', { detail: { view } }));
   if (updateUrl) {
     const url = new URL(location.href);

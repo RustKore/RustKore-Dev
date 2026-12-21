@@ -305,7 +305,7 @@ async function loadEditorial(id, panel, disclosure) {
       try {
         const session = await window.RustKoreUI.getSession({ refresh: true });
         if (action === 'approve' && !approvalReference.value.trim()) throw new Error(t('editorial.authorizationReferenceRequired'));
-        const body = { action, sourceRevision: result.source.revision, authorizationReference: action === 'approve' ? approvalReference.value.trim() : '', copy: { title: inputs.title.value, question: inputs.question.value, discussion: inputs.discussion.value, conclusion: inputs.conclusion.value, alternatives: alternatives.map((entry) => ({ id: entry.id, title: entry.control.value })) } };
+        const body = { action, sourceRevision: result.source.revision, authorizationReference: action === 'approve' ? approvalReference.value.trim() : '', copy: { title: inputs.title.value, question: inputs.question.value, discussion: inputs.discussion.value, conclusion: inputs.conclusion.value, alternatives: alternatives.filter((entry) => entry.control.value.trim()).map((entry) => ({ id: entry.id, title: entry.control.value.trim() })) } };
         const saved = await window.RustKoreUI.request(`/api/architecture/publication-copies/${encodeURIComponent(id)}`, { method: 'PUT', credentials: 'same-origin', body: JSON.stringify(body) }, { csrfToken: session?.csrfToken ?? '', csrfHeader: 'x-csrf-token' });
         formStatus.textContent = action === 'approve' ? t('editorial.approvedDone', { count: saved.resumedEvents ?? 0 }) : t('editorial.draftSaved');
         disclosure.dataset.loaded = ''; loadEditorial(id, panel, disclosure);

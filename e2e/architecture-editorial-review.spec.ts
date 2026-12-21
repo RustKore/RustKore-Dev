@@ -158,6 +158,38 @@ test('proposal with no source alternatives can be saved without manufacturing an
 	expect((saved?.proposal as any).discordCopy.alternatives).toEqual([]);
 });
 
+test('question publication-copy editor preserves intentional omissions of source alternatives', async ({ page }) => {
+	const id = 'synthetic-d14-omissions';
+	let saved: Record<string, any> | null = null;
+	await page.route('**/api/**', async (route) => {
+		const url = new URL(route.request().url());
+		if (url.pathname === '/api/architecture/questions') {
+			return route.fulfill({ json: { permissions: { maintain: true, review: true }, questions: [{ id, canonicalId: 'D14', title: 'Configuration format', description: 'The approved native format is YAML.', state: 'open', revision: 4, conclusion: '', discordTopicUrl: null, components: [], tasks: [], contracts: [], blockingTasks: [], translations: {} }] } });
+		}
+		if (url.pathname === `/api/architecture/publication-copies/${id}` && route.request().method() === 'GET') {
+			return route.fulfill({ json: { source: { revision: 4, alternatives: [{ id: 'yaml', title: 'YAML' }, { id: 'other', title: 'Other formats' }] }, copy: { title: 'D14 · Configuration format', question: 'YAML is approved as the native format.', discussion: 'Parser and composition details remain separate.', conclusion: '', alternatives: [{ id: 'yaml', title: 'YAML is the native configuration format.' }] }, review: null, reviewHistory: [] } });
+		}
+		if (url.pathname === `/api/architecture/publication-copies/${id}` && route.request().method() === 'PUT') {
+			saved = route.request().postDataJSON() as Record<string, any>;
+			return route.fulfill({ json: { saved: true, resumedEvents: 0 } });
+		}
+		return route.fulfill({ json: {} });
+	});
+
+	await page.goto(`/architecture.html?view=decisions#question=${id}`);
+	const editor = page.locator('.question-editorial');
+	await editor.locator('summary').click();
+	await expect(editor.locator('form')).toBeVisible();
+	const alternativeInputs = editor.locator('form label').filter({ hasText: 'Alternative' }).locator('input');
+	await expect(alternativeInputs).toHaveCount(2);
+	await expect(alternativeInputs.nth(0)).toHaveValue('YAML is the native configuration format.');
+	await expect(alternativeInputs.nth(1)).toHaveValue('');
+	const saveResponse = page.waitForResponse((response) => response.url().endsWith(`/api/architecture/publication-copies/${id}`) && response.request().method() === 'PUT');
+	await editor.getByRole('button', { name: /Save/ }).click();
+	expect((await saveResponse).ok()).toBeTruthy();
+	expect(saved?.copy.alternatives).toEqual([{ id: 'yaml', title: 'YAML is the native configuration format.' }]);
+});
+
 test('empty editorial queue can import the prepared package without proposal-selection checkboxes', async ({ page }) => {
 	let importRequest: Record<string, unknown> | null = null;
 	await page.route('**/api/**', async (route) => {
@@ -272,8 +304,9 @@ test('editorial review loading and failure keep page layout stable across locale
 				await context.addInitScript((localeValue) => {
 					localStorage.setItem('rustkore.locale', localeValue);
 					window.__editorialShifts = [];
+					window.__editorialLayoutPhases = [];
 					new PerformanceObserver((list) => {
-						for (const entry of list.getEntries()) if (entry.entryType === 'layout-shift' && !entry.hadRecentInput) window.__editorialShifts.push(entry.value);
+						for (const entry of list.getEntries()) if (entry.entryType === 'layout-shift' && !entry.hadRecentInput) window.__editorialShifts.push({ value: entry.value, time: entry.startTime, sources: (entry.sources ?? []).map((source) => ({ id: source.node?.id, className: typeof source.node?.className === 'string' ? source.node.className : source.node?.tagName, text: source.node?.textContent?.trim().slice(0, 100), previous: source.previousRect, current: source.currentRect })) });
 					}).observe({ type: 'layout-shift', buffered: true });
 				}, locale);
 				await context.route('**/api/**', async (route) => {
@@ -288,15 +321,23 @@ test('editorial review loading and failure keep page layout stable across locale
 				});
 				const page = await context.newPage();
 				await page.goto('/architecture.html?view=decisions', { waitUntil: 'domcontentloaded' });
+				const captureLayout = (name: string) => page.evaluate((phase) => {
+					const rect = (selector: string) => { const node = document.querySelector<HTMLElement>(selector); if (!node) return null; const box = node.getBoundingClientRect(); return { top: box.top, height: box.height, display: getComputedStyle(node).display }; };
+					(window as any).__editorialLayoutPhases.push({ name: phase, time: performance.now(), scrollY: window.scrollY, fontStatus: document.fonts.status, intro: rect('.architecture-heading'), tabs: rect('.architecture-view-tabs'), accessNote: rect('#decisions-access-note'), questions: rect('.architecture-questions'), workspace: rect('#question-workspace'), reviewButton: rect('#editorial-review-open') });
+				}, name);
+				await captureLayout('domcontentloaded');
 				await page.waitForTimeout(450);
 				await expect(page.locator('#editorial-review-open')).toBeVisible();
+				await captureLayout('settled');
 				const layout = await page.evaluate(() => ({
 					width: document.documentElement.clientWidth,
 					scrollWidth: document.documentElement.scrollWidth,
-					cls: (window.__editorialShifts as number[]).reduce((sum, value) => sum + value, 0),
+					cls: (window.__editorialShifts as { value: number }[]).reduce((sum, entry) => sum + entry.value, 0),
+					shifts: window.__editorialShifts,
+					phases: (window as any).__editorialLayoutPhases,
 				}));
-				expect(layout.scrollWidth, `${mode}, ${locale}, ${width}px overflow`).toBeLessThanOrEqual(layout.width);
-				expect(layout.cls, `${mode}, ${locale}, ${width}px CLS`).toBeLessThanOrEqual(0.02);
+				expect(layout.scrollWidth, `${mode}, ${locale}, ${width}px overflow: ${JSON.stringify(layout)}`).toBeLessThanOrEqual(layout.width);
+				expect(layout.cls, `${mode}, ${locale}, ${width}px CLS: ${JSON.stringify(layout)}`).toBeLessThanOrEqual(0.02);
 				await page.locator('#editorial-review-open').click();
 				await expect(page.locator('#editorial-review-window')).toBeVisible();
 				await context.close();

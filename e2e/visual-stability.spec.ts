@@ -150,7 +150,8 @@ test("Decisions question loading stays stable across viewport, locale, failure, 
 				if (mode === 'failed' && width === 320) console.log(`targeted 503 layout diagnostic (${locale})`, JSON.stringify(geometry));
 				if (mode !== "session-change") expect(geometry.cls, `${mode}, ${locale}, ${width}px; layout diagnostics: ${JSON.stringify(geometry)}`).toBeLessThanOrEqual(0.02);
 				expect(geometry.initialFrames.length, 'initial view should be sampled before layout settles').toBeGreaterThan(0);
-				expect(geometry.initialFrames.every(frame => frame.initialView === 'decisions' && frame.mapDisplay !== 'grid'), `decision links must not paint the map before the decision view: ${JSON.stringify(geometry.initialFrames)}`).toBe(true);
+				expect(geometry.initialFrames[0]?.initialView, `decision deeplink must be identified before first paint: ${JSON.stringify(geometry.initialFrames)}`).toBe('decisions');
+				expect(geometry.initialFrames.every(frame => frame.mapDisplay !== 'grid' && frame.questionsDisplay !== 'none'), `decision links must keep the question view visible without painting the map: ${JSON.stringify(geometry.initialFrames)}`).toBe(true);
 				expect(geometry.document, `horizontal overflow: ${mode}, ${locale}, ${width}px; layout diagnostics: ${JSON.stringify(geometry)}`).toBeLessThanOrEqual(geometry.viewport);
 				await context.close();
 		}
