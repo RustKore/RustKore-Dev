@@ -2,7 +2,7 @@
 
 **Purpose and status.** This is a review package for the 53 public records only. It is not an approval, a source-of-truth replacement, or a publication command. The four private drafts were excluded from the query and are not named here. Every current source value and current English copy is quoted from the public D1 snapshot taken on 2026-12-20. Proposed copy is a draft for a real reviewer. No official record or Discord topic was changed.
 
-**Source versions.** RustKore-DEV main at 3b36165aed6cbc6207cc51d9e4887bea59c1e33c; RustKore client main at 06bd838a279fcab0bbc0d4e7c62782b4ac59e950, baseline RK-MVP-2026-12-15-r1.2 / specification v0.8.0 / SHA-256 8e97ab8b96b647cc4c853f951c537cf8088c85f59cfd489eab5fad8fb844b7aa. The baseline labels itself a candidate.
+**Source versions.** RustKore-DEV main at 3f47e0c93b16f9709888389074737cd278afbe41; RustKore client main at 06bd838a279fcab0bbc0d4e7c62782b4ac59e950, baseline RK-MVP-2026-12-15-r1.2 / specification v0.8.0 / SHA-256 8e97ab8b96b647cc4c853f951c537cf8088c85f59cfd489eab5fad8fb844b7aa. Source comparison rechecked 2026-12-21; the baseline labels itself a candidate.
 
 **Publication model gap.** The current Worker copy schema accepts only title, question, discussion prompt, conclusion and alternative titles; the Discord embed renders those sections and status. It cannot retain a reviewed context, unapproved recommendation, evidence, alternative trade-offs, spec references or milestone field. The packages below include those distinctions for review, but the canonical publisher needs a separately reviewed schema/template change before they can be stored and rendered.
 
@@ -180,6 +180,9 @@
 
 ### Proposed English publication (draft; not approved)
 
+- **Proposed PT-BR title:** Quando a IA deve ser avaliada?
+- **Proposed PT-BR question:** Quando a IA deve avaliar objetivos e políticas?
+
 - **Title:** When should the AI be evaluated?
 - **Question:** When should the AI evaluate goals and policies?
 - **Context:** Full polling spends CPU while idle; evaluating on every packet risks event storms and reentrancy.
@@ -270,6 +273,9 @@
 
 ### Proposed English publication (draft; not approved)
 
+- **Proposed PT-BR title:** Como estruturar a navegação local e a futura navegação global?
+- **Proposed PT-BR question:** Como organizar o planejamento de rotas locais e a futura navegação global?
+
 - **Title:** How should local and future global navigation be structured?
 - **Question:** How should local and future global navigation be structured?
 - **Context:** Avoid rewriting Route/MapRoute while keeping responsibility boundaries clear.
@@ -314,6 +320,9 @@
 - **Current approval metadata:** approved; source revision 3; hash freshness does not attest to semantic agreement with the client spec.
 
 ### Proposed English publication (draft; not approved)
+
+- **Proposed PT-BR title:** Quais dados, custos e algoritmos de navegação são necessários?
+- **Proposed PT-BR question:** Quais dados de mapa, custos e algoritmos de navegação são úteis?
 
 - **Title:** Which navigation data, cost, and algorithms are needed?
 - **Question:** Which map data, costs, and navigation algorithms are useful?
@@ -630,13 +639,16 @@
 
 ### Proposed English publication (draft; not approved)
 
+- **Proposed PT-BR title:** Formato nativo de configuração em YAML
+- **Proposed PT-BR question:** YAML foi aprovado como formato nativo do RustKore. Quais decisões ainda estão em aberto sobre parser, subconjunto suportado, esquema, valores padrão, precedência, composição, validação e edição visual?
+
 - **Title:** Native YAML configuration format
-- **Question:** Which text format should RustKore use for modular configuration?
+- **Question:** YAML is approved as RustKore’s native configuration-file format. Which implementation details remain open: parser, supported subset, schema, defaults, precedence, composition, validation, and visual editing?
 - **Context:** Manual editing should remain simple, including lists of rules.
 - **Established direction:** The `yaml-format` unit approves YAML as the native format, without selecting a library, subset or schema.
 - **Superseded recommendation and alternatives:** The source record still contains a proposed restricted-YAML candidate and four format alternatives. They conflict with the subsequently approved `yaml-format` unit and must not be presented as current choices. Preserve them in the official revision history; do not erase or silently rewrite the historical record.
 - **Evidence:** The approved unit records the YAML choice and explicitly excludes a library, subset or schema from that approval. The older format-comparison evidence remains historical and does not reopen the approved format choice.
-- **Discussion prompt:** YAML is the native configuration-file format under the approved `yaml-format` unit. Does D14 have any remaining format-selection question? Parser library, YAML subset, schema, defaults, precedence, file composition and visual editing remain outside this approved unit and are tracked separately, including D49–D54 and D62.
+- **Discussion prompt:** Which parser, supported YAML subset, schema, defaults, precedence, file composition, validation and visual-editing details should be addressed next? These are outside the approved format unit and must not be inferred from it.
 - **Proposed unit-scoped conclusion (requires an authorized official-record update):** “The `yaml-format` unit is approved: YAML is RustKore’s native configuration-file format. This conclusion is limited to format selection and does not approve a parser library, YAML subset, schema, defaults, precedence, file composition or visual editor.” It is not an existing overall decision conclusion.
 - **Discord status:** Open (unchanged; do not archive absent official closure).
 - **Official record update:** Not applied; this is a review proposal.
@@ -873,7 +885,7 @@
 - **Official record:** [Open RustKore-DEV question](https://rustkore.dev/architecture.html#question=decision-c704e7a1-b411-41d4-9691-83559a686628)
 - **Existing discussion:** [Open the same Discord topic](https://discord.com/channels/1578496950393639105/1584244094224568363)
 - **Official state:** question **open**; workflow **discussion**; conclusion: none recorded.
-- **Horizon:** No specific milestone is assigned in the cited current source; do not infer one.
+- **Horizon:** Legacy configuration conversion is Post-MVP. No separate milestone is assigned to the broader user-migration design.
 - **Formal units:** **converter-design — pending** (contract RK-MVP-2026-12-15-r1.2; ref RustKore docs/architecture.md · D20 · converter-design); **migration-scope — approved** (contract RK-MVP-2026-12-15-r1.2; ref RustKore docs/architecture.md · D20 · migration-scope; evidence Conversor pós-MVP e familiaridade conceitual sem compatibilidade legada obrigatória.).
 - **Proven links:** C4 none; direct work links none; task contract requirements none; related public decisions none.
 - **Client evidence:** [docs/architecture.md:15](https://github.com/RustKore/RustKore/blob/06bd838a279fcab0bbc0d4e7c62782b4ac59e950/docs/architecture.md#L15) places a legacy converter outside MVP and describes a future preview/loss-diagnostics direction. The line does not identify D20 directly; this is contextual source evidence, not an explicit record mapping.
@@ -1889,6 +1901,9 @@
 
 ### Proposed English publication (draft; not approved)
 
+- **Proposed PT-BR title:** Quais arquivos canônicos e responsabilidades os usuários devem conhecer?
+- **Proposed PT-BR question:** Quais arquivos e limites de responsabilidade devem ser canônicos?
+
 - **Title:** What canonical files and responsibilities should users see?
 - **Question:** Which files and responsibility boundaries should be canonical?
 - **Context:** Avoid a monolithic file and duplicated policy.
@@ -1933,6 +1948,9 @@
 - **Current approval metadata:** approved; source revision 3; hash freshness does not attest to semantic agreement with the client spec.
 
 ### Proposed English publication (draft; not approved)
+
+- **Proposed PT-BR title:** Quais padrões e modelos devem ser fornecidos?
+- **Proposed PT-BR question:** Quais configurações padrão e modelos devem ser incluídos, e como os usuários descobrirão as opções?
 
 - **Title:** What defaults and templates should be delivered?
 - **Question:** Which defaults and templates should ship, and how will users discover options?
@@ -1979,6 +1997,9 @@
 
 ### Proposed English publication (draft; not approved)
 
+- **Proposed PT-BR title:** Como expressar condições, alvos, unidades e linguagem?
+- **Proposed PT-BR question:** Qual gramática deve representar condições, alvos, unidades e linguagem?
+
 - **Title:** How should conditions, targets, units, and language be expressed?
 - **Question:** What grammar should represent conditions, targets, units, and language?
 - **Context:** Avoid hundreds of incompatible parameters while keeping configuration understandable.
@@ -2023,6 +2044,9 @@
 - **Current approval metadata:** approved; source revision 3; hash freshness does not attest to semantic agreement with the client spec.
 
 ### Proposed English publication (draft; not approved)
+
+- **Proposed PT-BR title:** Como resolver prioridades e regras sobrepostas?
+- **Proposed PT-BR question:** Como resolver prioridades, regras sobrepostas e conflitos entre arquivos?
 
 - **Title:** How should priorities and overlapping rules be resolved?
 - **Question:** How should priorities, overlapping rules, and conflicts between files be resolved?
@@ -2069,6 +2093,9 @@
 
 ### Proposed English publication (draft; not approved)
 
+- **Proposed PT-BR title:** Como devem funcionar perfis, ausência, desativação, listas e substituições?
+- **Proposed PT-BR question:** Como os usuários devem reutilizar perfis e representar valores ausentes, desativados, listas e substituições?
+
 - **Title:** How should profiles, absence, disablement, lists, and overrides work?
 - **Question:** How should users reuse profiles and represent absent, disabled, list, and override values?
 - **Context:** Support useful reuse without accidental or implicit inheritance.
@@ -2113,6 +2140,9 @@
 - **Current approval metadata:** approved; source revision 3; hash freshness does not attest to semantic agreement with the client spec.
 
 ### Proposed English publication (draft; not approved)
+
+- **Proposed PT-BR title:** Como evoluir a configuração sem perder preferências?
+- **Proposed PT-BR question:** Como versionar, validar, diagnosticar e atualizar a configuração sem perder as preferências dos usuários?
 
 - **Title:** How should config evolve without losing preferences?
 - **Question:** How should configuration be versioned, validated, diagnosed, and updated without losing user preferences?
@@ -2159,6 +2189,9 @@
 
 ### Proposed English publication (draft; not approved)
 
+- **Proposed PT-BR title:** Configuração visual opcional
+- **Proposed PT-BR question:** Como uma edição visual opcional poderia usar o mesmo modelo de configuração?
+
 - **Title:** Optional visual configuration
 - **Question:** How could optional visual editing use the same configuration model?
 - **Context:** A separate UI model can diverge from the actual user files.
@@ -2203,6 +2236,9 @@
 - **Current approval metadata:** approved; source revision 3; hash freshness does not attest to semantic agreement with the client spec.
 
 ### Proposed English publication (draft; not approved)
+
+- **Proposed PT-BR title:** Como demonstrar a usabilidade da configuração?
+- **Proposed PT-BR question:** Que evidências demonstrariam que a configuração é realmente fácil de usar?
 
 - **Title:** How will configuration usability be demonstrated?
 - **Question:** What evidence will show that configuration is genuinely user friendly?

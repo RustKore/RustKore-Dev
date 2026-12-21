@@ -73,6 +73,8 @@ function parseEntry(id, title, body) {
 	const alternatives = field(proposal, 'Superseded recommendation and alternatives') ? [] : previousAlternatives;
 	const sourceTitle = clean(field(snapshot, 'Source title'));
 	const sourceProblem = clean(field(snapshot, 'Problem'));
+	const proposedPtBrTitle = clean(field(proposal, 'Proposed PT-BR title')) || sourceTitle;
+	const proposedPtBrQuestion = clean(field(proposal, 'Proposed PT-BR question')) || sourceProblem;
 	if (!recordUrl || !discordUrl || !sourceTitle || !sourceProblem || !proposedTitle || !proposedQuestion)
 		throw new Error(`${id} is missing a required source or proposed field`);
 	const entry = {
@@ -96,7 +98,7 @@ function parseEntry(id, title, body) {
 			alternatives: previousAlternatives,
 		},
 		officialProposal: {
-			ptBR: { title: sourceTitle, problem: sourceProblem },
+			ptBR: { title: proposedPtBrTitle, problem: proposedPtBrQuestion },
 			en: { title: proposedTitle, problem: proposedQuestion },
 		},
 		discordCopy: { title: proposedTitle, question: proposedQuestion, discussion, conclusion, alternatives },
@@ -105,14 +107,6 @@ function parseEntry(id, title, body) {
 		formalUnits: clean(field(body, 'Formal units')),
 		rationale: clean(field(proposal, 'Change and rationale')),
 	};
-	if (id === 'D14') {
-		entry.officialProposal.ptBR.problem =
-			'YAML foi aprovado como formato nativo pela unidade yaml-format. Parser, subconjunto, schema, valores padrão, precedência, composição, validação e editor visual permanecem em aberto.';
-		entry.officialProposal.en.problem =
-			'The yaml-format unit approves YAML as the native configuration format. Parser, subset, schema, defaults, precedence, composition, validation and visual editing remain open.';
-		entry.discordCopy.question =
-			'YAML is the approved native format. Which parser, subset, schema, defaults, precedence, composition and validation choices remain unresolved?';
-	}
 	return entry;
 }
 

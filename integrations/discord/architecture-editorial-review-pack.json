@@ -6,7 +6,7 @@
   ],
   "preparedAs": "Codex (automated editorial preparation; human review pending)",
   "sourceDocument": "docs/architecture-question-semantic-review-2026-12-20.md",
-  "sourceDocumentSha256": "c875002152c98daed6dee00d540019a11862fefea1de775592902a2d5583f819",
+  "sourceDocumentSha256": "7fe0f15f136c7677ef628f034d1d8a6cf3de5d54a11d32dbab2fa4f2ea15e542",
   "entries": [
     {
       "canonicalId": "D01",
@@ -170,8 +170,8 @@
       },
       "officialProposal": {
         "ptBR": {
-          "title": "When should the AI be evaluated?",
-          "problem": "When should the AI evaluate goals and policies?"
+          "title": "Quando a IA deve ser avaliada?",
+          "problem": "Quando a IA deve avaliar objetivos e políticas?"
         },
         "en": {
           "title": "When should the AI be evaluated?",
@@ -270,8 +270,8 @@
       },
       "officialProposal": {
         "ptBR": {
-          "title": "How should local and future global navigation be structured?",
-          "problem": "How should local and future global navigation be structured?"
+          "title": "Como estruturar a navegação local e a futura navegação global?",
+          "problem": "Como organizar o planejamento de rotas locais e a futura navegação global?"
         },
         "en": {
           "title": "How should local and future global navigation be structured?",
@@ -323,8 +323,8 @@
       },
       "officialProposal": {
         "ptBR": {
-          "title": "Which navigation data, cost, and algorithms are needed?",
-          "problem": "Which map data, costs, and navigation algorithms are useful?"
+          "title": "Quais dados, custos e algoritmos de navegação são necessários?",
+          "problem": "Quais dados de mapa, custos e algoritmos de navegação são úteis?"
         },
         "en": {
           "title": "Which navigation data, cost, and algorithms are needed?",
@@ -648,18 +648,18 @@
       },
       "officialProposal": {
         "ptBR": {
-          "title": "Which text format fits modular configuration?",
-          "problem": "YAML foi aprovado como formato nativo pela unidade yaml-format. Parser, subconjunto, schema, valores padrão, precedência, composição, validação e editor visual permanecem em aberto."
+          "title": "Formato nativo de configuração em YAML",
+          "problem": "YAML foi aprovado como formato nativo do RustKore. Quais decisões ainda estão em aberto sobre parser, subconjunto suportado, esquema, valores padrão, precedência, composição, validação e edição visual?"
         },
         "en": {
           "title": "Native YAML configuration format",
-          "problem": "The yaml-format unit approves YAML as the native configuration format. Parser, subset, schema, defaults, precedence, composition, validation and visual editing remain open."
+          "problem": "YAML is approved as RustKore’s native configuration-file format. Which implementation details remain open: parser, supported subset, schema, defaults, precedence, composition, validation, and visual editing?"
         }
       },
       "discordCopy": {
         "title": "Native YAML configuration format",
-        "question": "YAML is the approved native format. Which parser, subset, schema, defaults, precedence, composition and validation choices remain unresolved?",
-        "discussion": "**Context**\nManual editing should remain simple, including lists of rules.\n\n**Established direction**\nThe yaml-format unit approves YAML as the native format, without selecting a library, subset or schema.\n\n**Evidence**\nThe approved unit records the YAML choice and explicitly excludes a library, subset or schema from that approval. The older format-comparison evidence remains historical and does not reopen the approved format choice.\n\n**Discussion**\nYAML is the native configuration-file format under the approved yaml-format unit. Does D14 have any remaining format-selection question? Parser library, YAML subset, schema, defaults, precedence, file composition and visual editing remain outside this approved unit and are tracked separately, including D49–D54 and D62.",
+        "question": "YAML is approved as RustKore’s native configuration-file format. Which implementation details remain open: parser, supported subset, schema, defaults, precedence, composition, validation, and visual editing?",
+        "discussion": "**Context**\nManual editing should remain simple, including lists of rules.\n\n**Established direction**\nThe yaml-format unit approves YAML as the native format, without selecting a library, subset or schema.\n\n**Evidence**\nThe approved unit records the YAML choice and explicitly excludes a library, subset or schema from that approval. The older format-comparison evidence remains historical and does not reopen the approved format choice.\n\n**Discussion**\nWhich parser, supported YAML subset, schema, defaults, precedence, file composition, validation and visual-editing details should be addressed next? These are outside the approved format unit and must not be inferred from it.",
         "conclusion": "",
         "alternatives": []
       },
@@ -944,7 +944,7 @@
       "evidence": [
         "https://github.com/RustKore/RustKore/blob/06bd838a279fcab0bbc0d4e7c62782b4ac59e950/docs/architecture.md#L15"
       ],
-      "horizon": "No specific milestone is assigned in the cited current source; do not infer one.",
+      "horizon": "Legacy configuration conversion is Post-MVP. No separate milestone is assigned to the broader user-migration design.",
       "formalUnits": "**converter-design — pending** (contract RK-MVP-2026-12-15-r1.2; ref RustKore docs/architecture.md · D20 · converter-design); **migration-scope — approved** (contract RK-MVP-2026-12-15-r1.2; ref RustKore docs/architecture.md · D20 · migration-scope; evidence Conversor pós-MVP e familiaridade conceitual sem compatibilidade legada obrigatória.).",
       "rationale": "The current English copy is retained as the wording baseline; the proposed context/state block adds only source-backed distinctions and explicitly records missing material."
     },
@@ -1941,8 +1941,8 @@
       },
       "officialProposal": {
         "ptBR": {
-          "title": "What canonical files and responsibilities should users see?",
-          "problem": "Which files and responsibility boundaries should be canonical?"
+          "title": "Quais arquivos canônicos e responsabilidades os usuários devem conhecer?",
+          "problem": "Quais arquivos e limites de responsabilidade devem ser canônicos?"
         },
         "en": {
           "title": "What canonical files and responsibilities should users see?",
@@ -1994,8 +1994,8 @@
       },
       "officialProposal": {
         "ptBR": {
-          "title": "What defaults and templates should be delivered?",
-          "problem": "Which defaults and templates should ship, and how will users discover options?"
+          "title": "Quais padrões e modelos devem ser fornecidos?",
+          "problem": "Quais configurações padrão e modelos devem ser incluídos, e como os usuários descobrirão as opções?"
         },
         "en": {
           "title": "What defaults and templates should be delivered?",
@@ -2047,8 +2047,8 @@
       },
       "officialProposal": {
         "ptBR": {
-          "title": "How should conditions, targets, units, and language be expressed?",
-          "problem": "What grammar should represent conditions, targets, units, and language?"
+          "title": "Como expressar condições, alvos, unidades e linguagem?",
+          "problem": "Qual gramática deve representar condições, alvos, unidades e linguagem?"
         },
         "en": {
           "title": "How should conditions, targets, units, and language be expressed?",
@@ -2099,8 +2099,8 @@
       },
       "officialProposal": {
         "ptBR": {
-          "title": "How should priorities and overlapping rules be resolved?",
-          "problem": "How should priorities, overlapping rules, and conflicts between files be resolved?"
+          "title": "Como resolver prioridades e regras sobrepostas?",
+          "problem": "Como resolver prioridades, regras sobrepostas e conflitos entre arquivos?"
         },
         "en": {
           "title": "How should priorities and overlapping rules be resolved?",
@@ -2152,8 +2152,8 @@
       },
       "officialProposal": {
         "ptBR": {
-          "title": "How should profiles, absence, disablement, lists, and overrides work?",
-          "problem": "How should users reuse profiles and represent absent, disabled, list, and override values?"
+          "title": "Como devem funcionar perfis, ausência, desativação, listas e substituições?",
+          "problem": "Como os usuários devem reutilizar perfis e representar valores ausentes, desativados, listas e substituições?"
         },
         "en": {
           "title": "How should profiles, absence, disablement, lists, and overrides work?",
@@ -2204,8 +2204,8 @@
       },
       "officialProposal": {
         "ptBR": {
-          "title": "How should config evolve without losing preferences?",
-          "problem": "How should configuration be versioned, validated, diagnosed, and updated without losing user preferences?"
+          "title": "Como evoluir a configuração sem perder preferências?",
+          "problem": "Como versionar, validar, diagnosticar e atualizar a configuração sem perder as preferências dos usuários?"
         },
         "en": {
           "title": "How should config evolve without losing preferences?",
@@ -2257,8 +2257,8 @@
       },
       "officialProposal": {
         "ptBR": {
-          "title": "Optional visual configuration",
-          "problem": "How could optional visual editing use the same configuration model?"
+          "title": "Configuração visual opcional",
+          "problem": "Como uma edição visual opcional poderia usar o mesmo modelo de configuração?"
         },
         "en": {
           "title": "Optional visual configuration",
@@ -2312,8 +2312,8 @@
       },
       "officialProposal": {
         "ptBR": {
-          "title": "How will configuration usability be demonstrated?",
-          "problem": "What evidence will show that configuration is genuinely user friendly?"
+          "title": "Como demonstrar a usabilidade da configuração?",
+          "problem": "Que evidências demonstrariam que a configuração é realmente fácil de usar?"
         },
         "en": {
           "title": "How will configuration usability be demonstrated?",
