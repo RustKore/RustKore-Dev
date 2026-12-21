@@ -92,6 +92,10 @@ const copy = {
 		discord: 'Discord publication · English',
 		current: 'Current',
 		proposed: 'Proposed',
+		unchanged: 'Unchanged',
+		humanReview: 'Human editorial review',
+		automatedApproval: 'Automated editorial approval',
+		validationOnly: 'Automated validation only',
 		noEnglish: 'No reviewed English source version is stored yet.',
 		pendingLabel: 'Pending review',
 		approvedLabel: 'Editorially approved',
@@ -252,6 +256,10 @@ const copy = {
 		discord: 'Publicação no Discord · Inglês',
 		current: 'Atual',
 		proposed: 'Proposto',
+		unchanged: 'Sem alteração',
+		humanReview: 'Revisão editorial humana',
+		automatedApproval: 'Aprovação editorial automatizada',
+		validationOnly: 'Somente validação automatizada',
 		noEnglish: 'Ainda não há uma versão oficial revisada em inglês armazenada.',
 		pendingLabel: 'Aguardando revisão',
 		approvedLabel: 'Aprovada editorialmente',
@@ -408,6 +416,22 @@ const setStatus = (message, kind = '') => {
 	statusState = message ? { message, kind, key } : null;
 };
 const safeText = (value) => (typeof value === 'string' && value ? value : '');
+const displayTitle = (item) => safeText(item.officialRecordProposed?.[locale() === 'pt-BR' ? 'ptBR' : 'en']?.title) || item.title;
+
+function appendSafeMarkdown(target, value) {
+	const source = String(value ?? '');
+	const token = /\*\*([^*\n]+)\*\*|`([^`\n]+)`/g;
+	let offset = 0;
+	for (const match of source.matchAll(token)) {
+		const index = match.index ?? 0;
+		if (index > offset) target.append(document.createTextNode(source.slice(offset, index)));
+		const node = document.createElement(match[1] ? 'strong' : 'code');
+		node.textContent = match[1] ?? match[2];
+		target.append(node);
+		offset = index + match[0].length;
+	}
+	if (offset < source.length) target.append(document.createTextNode(source.slice(offset)));
+}
 
 async function api(path, method = 'GET', body) {
 	const options = { method, credentials: 'same-origin', headers: { accept: 'application/json' } };
@@ -491,7 +515,7 @@ function visibleItems() {
 		if ((divergence === 'yes' && !item.stale && !item.lastError) || (divergence === 'no' && (item.stale || item.lastError))) return false;
 		if (!publicationFilter(item)) return false;
 		const indexed =
-			`${item.canonicalId} ${item.title} ${item.officialRecordCurrent?.ptBR?.problem ?? ''} ${item.officialRecordProposed?.en?.problem ?? ''}`.toLocaleLowerCase();
+			`${item.canonicalId} ${item.title} ${item.officialRecordProposed?.ptBR?.title ?? ''} ${item.officialRecordProposed?.en?.title ?? ''} ${item.officialRecordCurrent?.ptBR?.problem ?? ''} ${item.officialRecordProposed?.en?.problem ?? ''}`.toLocaleLowerCase();
 		return !query || indexed.includes(query);
 	});
 }
@@ -539,7 +563,7 @@ function renderList() {
 		body.type = 'button';
 		body.setAttribute('aria-current', String(selectedKey === keyOf(item)));
 		body.append(
-			el('strong', '', `${item.canonicalId} · ${item.title}`),
+			el('strong', '', `${item.canonicalId} · ${displayTitle(item)}`),
 			el(
 				'span',
 				'editorial-review-row-meta',
@@ -564,14 +588,23 @@ function appendDiff(target, current, proposed) {
 	const oldValue = String(current ?? ''),
 		newValue = String(proposed ?? '');
 	if (oldValue === newValue) {
-		target.append(document.createTextNode(oldValue || t('notRecorded')));
+		const unchanged = el('div', 'editorial-review-diff-unchanged');
+		unchanged.append(el('span', 'editorial-review-diff-label', t('unchanged')));
+		const value = el('div', 'editorial-review-diff-value');
+		appendSafeMarkdown(value, oldValue || t('notRecorded'));
+		unchanged.append(value);
+		target.append(unchanged);
 		return;
 	}
 	target.classList.add('editorial-review-diff-changed');
 	const before = el('div', 'editorial-review-diff-side editorial-review-diff-removed');
-	before.append(el('span', 'editorial-review-diff-label', t('current')), el('del', '', oldValue || t('notRecorded')));
+	const beforeValue = el('del', 'editorial-review-diff-value');
+	appendSafeMarkdown(beforeValue, oldValue || t('notRecorded'));
+	before.append(el('span', 'editorial-review-diff-label', t('current')), beforeValue);
 	const after = el('div', 'editorial-review-diff-side editorial-review-diff-added');
-	after.append(el('span', 'editorial-review-diff-label', t('proposed')), el('ins', '', newValue || t('notRecorded')));
+	const afterValue = el('ins', 'editorial-review-diff-value');
+	appendSafeMarkdown(afterValue, newValue || t('notRecorded'));
+	after.append(el('span', 'editorial-review-diff-label', t('proposed')), afterValue);
 	target.append(before, after);
 }
 
@@ -644,11 +677,16 @@ function renderDetail(item) {
 	detail.replaceChildren();
 	const header = el('header', 'editorial-review-detail-heading');
 	const heading = el('div');
-	heading.append(
-		el('h3', '', `${item.canonicalId} · ${item.title}`),
+	heading.append(el('h3', '', `${item.canonicalId} · ${displayTitle(item)}`));
+	const metadata = el('div', 'editorial-review-metadata');
+	metadata.append(
 		el('span', 'editorial-review-row-meta', `${t('sourceRevision')} ${item.sourceRevision} · ${t('preparedBy')}: ${item.preparedAs}`),
 		el('span', 'editorial-review-row-meta', `${t('importedBy')}: ${item.importedByLabel}`),
 	);
+	if (item.reviewedAt) metadata.append(el('span', 'editorial-review-audit-type', t('humanReview')));
+	if (item.automatedReview?.status === 'approved') metadata.append(el('span', 'editorial-review-audit-type', t('automatedApproval')));
+	else if (item.automatedReview?.status === 'validated') metadata.append(el('span', 'editorial-review-audit-type', t('validationOnly')));
+	heading.append(metadata);
 	header.append(heading, el('span', 'editorial-review-badge', t(stateLabel(item.reviewState))));
 	detail.append(header);
 	renderLinks(item, detail);
@@ -657,9 +695,10 @@ function renderDetail(item) {
 		warning.dataset.kind = 'error';
 		detail.append(warning);
 	}
-	detail.append(
-		el('p', 'field-help', `${t('horizon')}: ${item.horizon || t('notRecorded')} · ${t('units')}: ${item.formalUnits || t('notRecorded')}`),
-	);
+	const scope = el('p', 'field-help');
+	scope.append(el('strong', '', `${t('horizon')}: `), document.createTextNode(`${item.horizon || t('notRecorded')} · ${t('units')}: `));
+	appendSafeMarkdown(scope, item.formalUnits || t('notRecorded'));
+	detail.append(scope);
 	if (item.reviewedBy)
 		detail.append(
 			el(
@@ -725,7 +764,12 @@ function renderDetail(item) {
 		}
 		detail.append(el('h4', '', t('evidenceHeading')), evidence);
 	}
-	if (item.rationale) detail.append(el('p', 'field-help', `${t('rationaleHeading')}: ${item.rationale}`));
+	if (item.rationale) {
+		const rationale = el('p', 'field-help');
+		rationale.append(el('strong', '', `${t('rationaleHeading')}: `));
+		appendSafeMarkdown(rationale, item.rationale);
+		detail.append(rationale);
+	}
 	const history = el('details', 'editorial-review-history');
 	history.append(el('summary', '', t('history')));
 	if (item.history?.length) {

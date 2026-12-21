@@ -45,7 +45,17 @@ test('architecture editorial queue filters and reviews a selected batch without 
 			return route.fulfill({
 				json: {
 					permissions: { maintain: true, review: true },
-					counts: { total: 2, pending: 2, approved: 0, rejected: 0, stale: 0, applied: 0, publicationPending: 0, publicationFailed: 0, published: 0 },
+					counts: {
+						total: 2,
+						pending: 2,
+						approved: 0,
+						rejected: 0,
+						stale: 0,
+						applied: 0,
+						publicationPending: 0,
+						publicationFailed: 0,
+						published: 0,
+					},
 					items,
 				},
 			});
@@ -55,7 +65,8 @@ test('architecture editorial queue filters and reviews a selected batch without 
 			return route.fulfill({ json: { results: [{ decisionId: 'synthetic-d49', result: 'approved' }] } });
 		}
 		if (url.pathname === '/api/architecture/questions') return route.fulfill({ json: { questions: [], permissions: {} } });
-		if (url.pathname === '/api/architecture/model') return route.fulfill({ json: { levels: ['C1', 'C2', 'C3'], elements: [], relationships: [], decisions: [], permissions: {} } });
+		if (url.pathname === '/api/architecture/model')
+			return route.fulfill({ json: { levels: ['C1', 'C2', 'C3'], elements: [], relationships: [], decisions: [], permissions: {} } });
 		return route.fulfill({ json: {} });
 	});
 
@@ -87,18 +98,73 @@ test('architecture editorial queue filters and reviews a selected batch without 
 	expect(reviewRequest).not.toHaveProperty('reviewerId');
 
 	await page.setViewportSize({ width: 390, height: 844 });
-	const geometry = await page.evaluate(() => ({ width: document.documentElement.clientWidth, scrollWidth: document.documentElement.scrollWidth }));
+	const geometry = await page.evaluate(() => ({
+		width: document.documentElement.clientWidth,
+		scrollWidth: document.documentElement.scrollWidth,
+	}));
 	expect(geometry.scrollWidth).toBeLessThanOrEqual(geometry.width);
+});
+
+test('proposal titles follow the selected locale and Markdown is rendered safely with explicit unchanged fields', async ({ page }) => {
+	const item = proposal('D01', 'Prototype, Alpha, and MVP scope');
+	item.officialRecordProposed.ptBR.title = 'Escopo de Prototype, Alpha e MVP';
+	item.officialRecordCurrent.ptBR.title = item.officialRecordProposed.ptBR.title;
+	item.officialRecordCurrent.en = { ...item.officialRecordProposed.en };
+	item.formalUnits = '**scope — approved**';
+	item.rationale = 'Preserves **approved scope** without changing formal state.';
+	await page.route('**/api/**', async (route) => {
+		const url = new URL(route.request().url());
+		if (url.pathname === '/api/architecture/editorial-review' && route.request().method() === 'GET') {
+			return route.fulfill({ json: { permissions: { maintain: true, review: true }, counts: { total: 1, pending: 1 }, items: [item] } });
+		}
+		if (url.pathname === '/api/architecture/questions') return route.fulfill({ json: { questions: [], permissions: {} } });
+		return route.fulfill({ json: {} });
+	});
+	await page.goto('/architecture.html?view=decisions');
+	await page.getByRole('button', { name: 'Open editorial review' }).click();
+	await expect(page.locator('.editorial-review-row-content strong')).toHaveText('D01 · Prototype, Alpha, and MVP scope');
+	await page.locator('.editorial-review-row-content').click();
+	await expect(page.locator('#editorial-review-detail h3')).toHaveText('D01 · Prototype, Alpha, and MVP scope');
+	await expect(page.locator('#editorial-review-detail')).toContainText('Unchanged');
+	await expect(page.locator('#editorial-review-detail strong').filter({ hasText: 'scope — approved' })).toBeVisible();
+	await expect(page.locator('#editorial-review-detail')).not.toContainText('**scope — approved**');
+	await page.locator('#language-select').selectOption('pt-BR');
+	await expect(page.locator('.editorial-review-row-content strong')).toHaveText('D01 · Escopo de Prototype, Alpha e MVP');
+	await expect(page.locator('#editorial-review-detail h3')).toHaveText('D01 · Escopo de Prototype, Alpha e MVP');
+	await expect(page.locator('#editorial-review-detail')).toContainText('Sem alteração');
+	await expect(page.locator('.editorial-review-metadata')).toBeVisible();
 });
 
 test('editorial review chrome switches locale in place while preserving queue state and an open batch confirmation', async ({ page }) => {
 	const pending = { ...proposal('D49', 'Configuration file organization'), horizon: 'MVP' };
-	const conflict = { ...proposal('D50', 'Configuration validation'), reviewState: 'stale', stale: true, lastError: 'The proposed alternatives no longer map unambiguously to the source alternatives.', horizon: 'MVP' };
+	const conflict = {
+		...proposal('D50', 'Configuration validation'),
+		reviewState: 'stale',
+		stale: true,
+		lastError: 'The proposed alternatives no longer map unambiguously to the source alternatives.',
+		horizon: 'MVP',
+	};
 	const secondPending = { ...proposal('D51', 'Condition evaluation'), horizon: 'MVP' };
 	await page.route('**/api/**', async (route) => {
 		const url = new URL(route.request().url());
 		if (url.pathname === '/api/architecture/editorial-review' && route.request().method() === 'GET') {
-			return route.fulfill({ json: { permissions: { maintain: true, review: true }, counts: { total: 3, pending: 2, approved: 0, rejected: 0, stale: 1, applied: 0, publicationPending: 0, publicationFailed: 0, published: 0 }, items: [pending, conflict, secondPending] } });
+			return route.fulfill({
+				json: {
+					permissions: { maintain: true, review: true },
+					counts: {
+						total: 3,
+						pending: 2,
+						approved: 0,
+						rejected: 0,
+						stale: 1,
+						applied: 0,
+						publicationPending: 0,
+						publicationFailed: 0,
+						published: 0,
+					},
+					items: [pending, conflict, secondPending],
+				},
+			});
 		}
 		if (url.pathname === '/api/architecture/questions') return route.fulfill({ json: { questions: [], permissions: {} } });
 		return route.fulfill({ json: {} });
@@ -148,7 +214,23 @@ test('editorial review empty and API failure states are localized in both suppor
 		const url = new URL(route.request().url());
 		if (url.pathname === '/api/architecture/editorial-review' && route.request().method() === 'GET') {
 			if (fail) return route.fulfill({ status: 503, json: { error: 'fixture failure' } });
-			return route.fulfill({ json: { permissions: { maintain: true, review: true }, counts: { total: 0, pending: 0, approved: 0, rejected: 0, stale: 0, applied: 0, publicationPending: 0, publicationFailed: 0, published: 0 }, items: [] } });
+			return route.fulfill({
+				json: {
+					permissions: { maintain: true, review: true },
+					counts: {
+						total: 0,
+						pending: 0,
+						approved: 0,
+						rejected: 0,
+						stale: 0,
+						applied: 0,
+						publicationPending: 0,
+						publicationFailed: 0,
+						published: 0,
+					},
+					items: [],
+				},
+			});
 		}
 		if (url.pathname === '/api/architecture/questions') return route.fulfill({ json: { questions: [], permissions: {} } });
 		return route.fulfill({ json: {} });
@@ -157,7 +239,9 @@ test('editorial review empty and API failure states are localized in both suppor
 	await page.getByRole('button', { name: 'Open editorial review' }).click();
 	await expect(page.locator('#editorial-review-list')).toContainText('No imported package. Import the reviewed public package to start.');
 	await page.locator('#language-select').selectOption('pt-BR');
-	await expect(page.locator('#editorial-review-list')).toContainText('Ainda não há pacote importado. Importe o pacote público revisado para começar.');
+	await expect(page.locator('#editorial-review-list')).toContainText(
+		'Ainda não há pacote importado. Importe o pacote público revisado para começar.',
+	);
 	fail = true;
 	await page.locator('#editorial-review-refresh').click();
 	await expect(page.locator('#editorial-review-status')).toHaveText('Não foi possível carregar a fila editorial.');
@@ -176,13 +260,20 @@ test('confirmation submits the exact proposal snapshot the reviewer saw even if 
 		if (url.pathname === '/api/architecture/editorial-review' && route.request().method() === 'GET') {
 			loads++;
 			if (loads === 2) await refreshGate;
-			return route.fulfill({ json: { permissions: { maintain: true, review: true }, counts: { total: 1, pending: 1 }, items: [loads === 1 ? original : replacement] } });
+			return route.fulfill({
+				json: {
+					permissions: { maintain: true, review: true },
+					counts: { total: 1, pending: 1 },
+					items: [loads === 1 ? original : replacement],
+				},
+			});
 		}
 		if (url.pathname === '/api/architecture/editorial-review/approve' && route.request().method() === 'POST') {
 			return route.fulfill({ json: { results: [{ decisionId: original.decisionId, result: 'approved' }] } });
 		}
 		if (url.pathname === '/api/architecture/questions') return route.fulfill({ json: { questions: [], permissions: {} } });
-		if (url.pathname === '/api/architecture/model') return route.fulfill({ json: { levels: ['C1', 'C2', 'C3'], elements: [], relationships: [], decisions: [], permissions: {} } });
+		if (url.pathname === '/api/architecture/model')
+			return route.fulfill({ json: { levels: ['C1', 'C2', 'C3'], elements: [], relationships: [], decisions: [], permissions: {} } });
 		return route.fulfill({ json: {} });
 	});
 
@@ -208,7 +299,13 @@ test('confirmation submits the exact proposal snapshot the reviewer saw even if 
 test('proposal with no source alternatives can be saved without manufacturing an empty alternative', async ({ page }) => {
 	const item = proposal('D14', 'Configuration format');
 	item.discordCopyCurrent = { title: 'Configuration format', question: 'Which format?', discussion: '', conclusion: '', alternatives: [] };
-	item.discordCopyProposed = { title: 'D14 · Configuration format', question: 'YAML is the approved native format.', discussion: 'Other configuration details remain open.', conclusion: '', alternatives: [] };
+	item.discordCopyProposed = {
+		title: 'D14 · Configuration format',
+		question: 'YAML is the approved native format.',
+		discussion: 'Other configuration details remain open.',
+		conclusion: '',
+		alternatives: [],
+	};
 	item.alternativeLabels = [];
 	let saved: Record<string, unknown> | null = null;
 	await page.route('**/api/**', async (route) => {
@@ -238,10 +335,50 @@ test('question publication-copy editor preserves intentional omissions of source
 	await page.route('**/api/**', async (route) => {
 		const url = new URL(route.request().url());
 		if (url.pathname === '/api/architecture/questions') {
-			return route.fulfill({ json: { permissions: { maintain: true, review: true }, questions: [{ id, canonicalId: 'D14', title: 'Configuration format', description: 'The approved native format is YAML.', state: 'open', revision: 4, conclusion: '', discordTopicUrl: null, components: [], tasks: [], contracts: [], blockingTasks: [], translations: {} }] } });
+			return route.fulfill({
+				json: {
+					permissions: { maintain: true, review: true },
+					questions: [
+						{
+							id,
+							canonicalId: 'D14',
+							title: 'Configuration format',
+							description: 'The approved native format is YAML.',
+							state: 'open',
+							revision: 4,
+							conclusion: '',
+							discordTopicUrl: null,
+							components: [],
+							tasks: [],
+							contracts: [],
+							blockingTasks: [],
+							translations: {},
+						},
+					],
+				},
+			});
 		}
 		if (url.pathname === `/api/architecture/publication-copies/${id}` && route.request().method() === 'GET') {
-			return route.fulfill({ json: { source: { revision: 4, alternatives: [{ id: 'yaml', title: 'YAML' }, { id: 'other', title: 'Other formats' }] }, copy: { title: 'D14 · Configuration format', question: 'YAML is approved as the native format.', discussion: 'Parser and composition details remain separate.', conclusion: '', alternatives: [{ id: 'yaml', title: 'YAML is the native configuration format.' }] }, review: null, reviewHistory: [] } });
+			return route.fulfill({
+				json: {
+					source: {
+						revision: 4,
+						alternatives: [
+							{ id: 'yaml', title: 'YAML' },
+							{ id: 'other', title: 'Other formats' },
+						],
+					},
+					copy: {
+						title: 'D14 · Configuration format',
+						question: 'YAML is approved as the native format.',
+						discussion: 'Parser and composition details remain separate.',
+						conclusion: '',
+						alternatives: [{ id: 'yaml', title: 'YAML is the native configuration format.' }],
+					},
+					review: null,
+					reviewHistory: [],
+				},
+			});
 		}
 		if (url.pathname === `/api/architecture/publication-copies/${id}` && route.request().method() === 'PUT') {
 			saved = route.request().postDataJSON() as Record<string, any>;
@@ -258,7 +395,9 @@ test('question publication-copy editor preserves intentional omissions of source
 	await expect(alternativeInputs).toHaveCount(2);
 	await expect(alternativeInputs.nth(0)).toHaveValue('YAML is the native configuration format.');
 	await expect(alternativeInputs.nth(1)).toHaveValue('');
-	const saveResponse = page.waitForResponse((response) => response.url().endsWith(`/api/architecture/publication-copies/${id}`) && response.request().method() === 'PUT');
+	const saveResponse = page.waitForResponse(
+		(response) => response.url().endsWith(`/api/architecture/publication-copies/${id}`) && response.request().method() === 'PUT',
+	);
 	await editor.getByRole('button', { name: /Save/ }).click();
 	expect((await saveResponse).ok()).toBeTruthy();
 	expect(saved?.copy.alternatives).toEqual([{ id: 'yaml', title: 'YAML is the native configuration format.' }]);
@@ -295,7 +434,13 @@ test('partial package import remains available so a maintainer can resume missin
 	await page.route('**/api/**', async (route) => {
 		const url = new URL(route.request().url());
 		if (url.pathname === '/api/architecture/editorial-review' && route.request().method() === 'GET') {
-			return route.fulfill({ json: { permissions: { maintain: true, review: true }, counts: { total: 1 }, items: [proposal('D49', 'Configuration file organization')] } });
+			return route.fulfill({
+				json: {
+					permissions: { maintain: true, review: true },
+					counts: { total: 1 },
+					items: [proposal('D49', 'Configuration file organization')],
+				},
+			});
 		}
 		if (url.pathname === '/api/architecture/editorial-review/import' && route.request().method() === 'POST') {
 			importRequest = route.request().postDataJSON() as Record<string, unknown>;
@@ -349,7 +494,17 @@ test('changing language preserves publication outcome counts from the server', a
 			return route.fulfill({
 				json: {
 					permissions: { maintain: true, review: true },
-					counts: { total: 1, pending: 0, approved: 0, rejected: 0, stale: 0, applied: 1, published: 0, publicationPending: 0, publicationFailed: 1 },
+					counts: {
+						total: 1,
+						pending: 0,
+						approved: 0,
+						rejected: 0,
+						stale: 0,
+						applied: 1,
+						published: 0,
+						publicationPending: 0,
+						publicationFailed: 1,
+					},
 					items: [item],
 				},
 			});
@@ -380,7 +535,19 @@ test('editorial review loading and failure keep page layout stable across locale
 					window.__editorialShifts = [];
 					window.__editorialLayoutPhases = [];
 					new PerformanceObserver((list) => {
-						for (const entry of list.getEntries()) if (entry.entryType === 'layout-shift' && !entry.hadRecentInput) window.__editorialShifts.push({ value: entry.value, time: entry.startTime, sources: (entry.sources ?? []).map((source) => ({ id: source.node?.id, className: typeof source.node?.className === 'string' ? source.node.className : source.node?.tagName, text: source.node?.textContent?.trim().slice(0, 100), previous: source.previousRect, current: source.currentRect })) });
+						for (const entry of list.getEntries())
+							if (entry.entryType === 'layout-shift' && !entry.hadRecentInput)
+								window.__editorialShifts.push({
+									value: entry.value,
+									time: entry.startTime,
+									sources: (entry.sources ?? []).map((source) => ({
+										id: source.node?.id,
+										className: typeof source.node?.className === 'string' ? source.node.className : source.node?.tagName,
+										text: source.node?.textContent?.trim().slice(0, 100),
+										previous: source.previousRect,
+										current: source.currentRect,
+									})),
+								});
 					}).observe({ type: 'layout-shift', buffered: true });
 				}, locale);
 				await context.route('**/api/**', async (route) => {
@@ -395,10 +562,29 @@ test('editorial review loading and failure keep page layout stable across locale
 				});
 				const page = await context.newPage();
 				await page.goto('/architecture.html?view=decisions', { waitUntil: 'domcontentloaded' });
-				const captureLayout = (name: string) => page.evaluate((phase) => {
-					const rect = (selector: string) => { const node = document.querySelector<HTMLElement>(selector); if (!node) return null; const box = node.getBoundingClientRect(); return { top: box.top, height: box.height, display: getComputedStyle(node).display }; };
-					(window as any).__editorialLayoutPhases.push({ name: phase, time: performance.now(), scrollY: window.scrollY, fontStatus: document.fonts.status, intro: rect('.architecture-heading'), introCopy: rect('.architecture-heading > div:first-child'), introActions: rect('.architecture-heading-actions'), tabs: rect('.architecture-view-tabs'), accessNote: rect('#decisions-access-note'), questions: rect('.architecture-questions'), workspace: rect('#question-workspace'), reviewButton: rect('#editorial-review-open') });
-				}, name);
+				const captureLayout = (name: string) =>
+					page.evaluate((phase) => {
+						const rect = (selector: string) => {
+							const node = document.querySelector<HTMLElement>(selector);
+							if (!node) return null;
+							const box = node.getBoundingClientRect();
+							return { top: box.top, height: box.height, display: getComputedStyle(node).display };
+						};
+						(window as any).__editorialLayoutPhases.push({
+							name: phase,
+							time: performance.now(),
+							scrollY: window.scrollY,
+							fontStatus: document.fonts.status,
+							intro: rect('.architecture-heading'),
+							introCopy: rect('.architecture-heading > div:first-child'),
+							introActions: rect('.architecture-heading-actions'),
+							tabs: rect('.architecture-view-tabs'),
+							accessNote: rect('#decisions-access-note'),
+							questions: rect('.architecture-questions'),
+							workspace: rect('#question-workspace'),
+							reviewButton: rect('#editorial-review-open'),
+						});
+					}, name);
 				await captureLayout('domcontentloaded');
 				await page.waitForTimeout(450);
 				await expect(page.locator('#editorial-review-open')).toBeVisible();
@@ -410,12 +596,30 @@ test('editorial review loading and failure keep page layout stable across locale
 					shifts: window.__editorialShifts,
 					phases: (window as any).__editorialLayoutPhases,
 				}));
-				if (mode === 'delayed' && locale === 'pt-BR' && width === 320) console.log('editorial 320px pt-BR delayed layout diagnostic', JSON.stringify({ cls: layout.cls, shifts: layout.shifts, phases: layout.phases.map((phase: any) => ({ name: phase.name, intro: phase.intro, introCopy: phase.introCopy, introActions: phase.introActions, accessNote: phase.accessNote, questions: phase.questions })) }));
+				if (mode === 'delayed' && locale === 'pt-BR' && width === 320)
+					console.log(
+						'editorial 320px pt-BR delayed layout diagnostic',
+						JSON.stringify({
+							cls: layout.cls,
+							shifts: layout.shifts,
+							phases: layout.phases.map((phase: any) => ({
+								name: phase.name,
+								intro: phase.intro,
+								introCopy: phase.introCopy,
+								introActions: phase.introActions,
+								accessNote: phase.accessNote,
+								questions: phase.questions,
+							})),
+						}),
+					);
 				expect(layout.scrollWidth, `${mode}, ${locale}, ${width}px overflow: ${JSON.stringify(layout)}`).toBeLessThanOrEqual(layout.width);
 				expect(layout.cls, `${mode}, ${locale}, ${width}px CLS: ${JSON.stringify(layout)}`).toBeLessThanOrEqual(0.02);
 				if (width === 320) {
 					for (const phase of layout.phases as any[]) {
-						expect(phase.introActions.top, `${mode}, ${locale}, ${width}px help links overlap translated intro: ${JSON.stringify(phase)}`).toBeGreaterThanOrEqual(phase.introCopy.top + phase.introCopy.height);
+						expect(
+							phase.introActions.top,
+							`${mode}, ${locale}, ${width}px help links overlap translated intro: ${JSON.stringify(phase)}`,
+						).toBeGreaterThanOrEqual(phase.introCopy.top + phase.introCopy.height);
 					}
 				}
 				await page.locator('#editorial-review-open').click();

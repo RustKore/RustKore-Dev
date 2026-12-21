@@ -2,6 +2,8 @@ import { createHash } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import prettier from 'prettier';
+import editorialEdits from '../integrations/discord/architecture-editorial-review-edits.json' with { type: 'json' };
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const sourcePath = path.join(root, 'docs/architecture-question-semantic-review-2026-12-20.md');
@@ -119,7 +121,22 @@ export function parseArchitectureEditorialReviewPack(markdown) {
 	const matches = [...markdown.matchAll(headingPattern)];
 	const entries = matches.map((match, index) => {
 		const end = matches[index + 1]?.index ?? markdown.length;
-		return parseEntry(match[1], match[2], markdown.slice(match.index, end));
+		const parsed = parseEntry(match[1], match[2], markdown.slice(match.index, end));
+		const correction = editorialEdits.entries[parsed.canonicalId];
+		if (!correction) return parsed;
+		return {
+			...parsed,
+			...correction,
+			officialProposal: correction.officialProposal
+				? {
+						...parsed.officialProposal,
+						...correction.officialProposal,
+						ptBR: { ...parsed.officialProposal.ptBR, ...correction.officialProposal.ptBR },
+						en: { ...parsed.officialProposal.en, ...correction.officialProposal.en },
+					}
+				: parsed.officialProposal,
+			discordCopy: correction.discordCopy ? { ...parsed.discordCopy, ...correction.discordCopy } : parsed.discordCopy,
+		};
 	});
 	const ids = entries.map((entry) => entry.canonicalId);
 	if (entries.length !== 53 || new Set(ids).size !== 53 || ids.some((id) => ['D25', 'D36', 'D57', 'D59'].includes(id))) {
@@ -134,6 +151,8 @@ export function parseArchitectureEditorialReviewPack(markdown) {
 		preparedAs: 'Codex (automated editorial preparation; human review pending)',
 		sourceDocument: 'docs/architecture-question-semantic-review-2026-12-20.md',
 		sourceDocumentSha256: createHash('sha256').update(markdown).digest('hex'),
+		editorialCorrectionsSource: 'integrations/discord/architecture-editorial-review-edits.json',
+		editorialCorrectionsSha256: createHash('sha256').update(JSON.stringify(editorialEdits)).digest('hex'),
 		entries,
 	};
 }
@@ -141,7 +160,8 @@ export function parseArchitectureEditorialReviewPack(markdown) {
 async function main() {
 	const markdown = await readFile(sourcePath, 'utf8');
 	const pack = parseArchitectureEditorialReviewPack(markdown);
-	await writeFile(outputPath, `${JSON.stringify(pack, null, 2)}\n`);
+	const prettierOptions = (await prettier.resolveConfig(outputPath)) ?? {};
+	await writeFile(outputPath, await prettier.format(JSON.stringify(pack, null, 2), { ...prettierOptions, parser: 'json' }));
 	process.stdout.write(`Built ${pack.entries.length} public proposals from ${pack.sourceDocument} (${pack.sourceDocumentSha256})\n`);
 }
 
