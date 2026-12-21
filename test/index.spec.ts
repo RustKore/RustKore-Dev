@@ -59,7 +59,7 @@ import releaseRequirementsMigration from "../migrations/0046_task_release_requir
 import architectureQuestionIndexMigration from "../migrations/0040_architecture_question_index.sql?raw";
 import { hasPublicTranslation, translatePublicContent } from "../public/content-i18n.js";
 import { architecturePublicationDigest, sha256Json } from "../integrations/discord/architecture-publication-approval.js";
-import { architectureEditorialReviewApi, normalizeEditorialProposal } from "../src/architecture-editorial-review.js";
+import { architectureEditorialReviewApi, normalizeEditorialProposal, sourceAlternativesMatch } from "../src/architecture-editorial-review.js";
 import { correlationIconUrl } from "../integrations/discord/correlation.js";
 import roadmapCatalogFixture from "./fixtures/feature-roadmap-import.json";
 import roadmapMigrationReference from "./fixtures/feature-roadmap-migration-reference.json";
@@ -6929,6 +6929,13 @@ describe("consolidated architecture editorial review", () => {
 	it("normalizes reviewed alternatives into official source order", () => {
 		const normalized = normalizeEditorialProposal({ officialRecord: { ptBR: { title: "Questão", problem: "Problema." }, en: { title: "Question", problem: "Problem." } }, discordCopy: { title: "Question", question: "Question?", discussion: "Discuss the documented trade-offs.", conclusion: "", alternatives: [{ sourceIndex: 1, title: "Second" }, { sourceIndex: 0, title: "First" }] }, evidence: [], horizon: "MVP", formalUnits: "Pending", rationale: "" });
 		expect(normalized.discordCopy.alternatives.map((alternative) => alternative.sourceIndex)).toEqual([0, 1]);
+	});
+
+	it("matches full official alternative snapshots when a title contains Markdown punctuation", () => {
+		const snapshot = "**Conventional A*** — Simple baseline; optimizes its configured path cost only.; **Precomputed connectivity** — Can speed global reachability; needs data generation and maintenance.; **Cache or hierarchy** — Can reduce repeated work; consumes memory and needs invalidation.; **Resource-weighted planner** — Can reflect resource constraints; adds policy and cost semantics.";
+		expect(sourceAlternativesMatch(snapshot, [{ title: "Conventional A*" }, { title: "Precomputed connectivity" }, { title: "Cache or hierarchy" }, { title: "Resource-weighted planner" }])).toBe(true);
+		expect(sourceAlternativesMatch(snapshot, [{ title: "Conventional A" }, { title: "Precomputed connectivity" }, { title: "Cache or hierarchy" }, { title: "Resource-weighted planner" }])).toBe(false);
+		expect(sourceAlternativesMatch(snapshot, [{ title: "Precomputed connectivity" }, { title: "Conventional A*" }, { title: "Cache or hierarchy" }, { title: "Resource-weighted planner" }])).toBe(false);
 	});
 
 	it("rejects anonymous access and excludes private proposals from the authenticated queue", async () => {

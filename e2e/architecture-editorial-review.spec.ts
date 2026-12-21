@@ -91,6 +91,75 @@ test('architecture editorial queue filters and reviews a selected batch without 
 	expect(geometry.scrollWidth).toBeLessThanOrEqual(geometry.width);
 });
 
+test('editorial review chrome switches locale in place while preserving queue state and an open batch confirmation', async ({ page }) => {
+	const pending = { ...proposal('D49', 'Configuration file organization'), horizon: 'MVP' };
+	const conflict = { ...proposal('D50', 'Configuration validation'), reviewState: 'stale', stale: true, lastError: 'The proposed alternatives no longer map unambiguously to the source alternatives.', horizon: 'MVP' };
+	const secondPending = { ...proposal('D51', 'Condition evaluation'), horizon: 'MVP' };
+	await page.route('**/api/**', async (route) => {
+		const url = new URL(route.request().url());
+		if (url.pathname === '/api/architecture/editorial-review' && route.request().method() === 'GET') {
+			return route.fulfill({ json: { permissions: { maintain: true, review: true }, counts: { total: 3, pending: 2, approved: 0, rejected: 0, stale: 1, applied: 0, publicationPending: 0, publicationFailed: 0, published: 0 }, items: [pending, conflict, secondPending] } });
+		}
+		if (url.pathname === '/api/architecture/questions') return route.fulfill({ json: { questions: [], permissions: {} } });
+		return route.fulfill({ json: {} });
+	});
+	await page.goto('/architecture.html?view=decisions');
+	await page.getByRole('button', { name: 'Open editorial review' }).click();
+	await expect(page.getByRole('heading', { name: 'Consolidated editorial review' })).toBeVisible();
+	await page.locator('#editorial-review-state').selectOption('pending');
+	await page.locator('#editorial-review-horizon').selectOption('MVP');
+	await page.locator('#editorial-review-search').fill('D49');
+	await page.locator('.editorial-review-row input').check();
+	await page.locator('#language-select').selectOption('pt-BR');
+	await expect(page.getByRole('heading', { name: 'Revisão editorial consolidada' })).toBeVisible();
+	await expect(page.locator('#editorial-review-state').locator('option').first()).toHaveText('Todos os estados');
+	await expect(page.locator('#editorial-review-search')).toHaveAttribute('placeholder', 'Dxx, título ou texto');
+	await expect(page.locator('#editorial-review-state')).toHaveValue('pending');
+	await expect(page.locator('#editorial-review-horizon')).toHaveValue('MVP');
+	await expect(page.locator('#editorial-review-search')).toHaveValue('D49');
+	await expect(page.locator('.editorial-review-row input')).toBeChecked();
+	await expect(page.locator('#editorial-review-selection-count')).toHaveText('1 selecionadas');
+	await page.locator('#editorial-review-search').fill('');
+	await page.locator('#editorial-review-state').selectOption('');
+	await page.locator('#editorial-review-horizon').selectOption('');
+	await page.locator('.editorial-review-row-content').filter({ hasText: 'D50' }).click();
+	await expect(page.locator('.editorial-review-status[data-kind="error"]')).toContainText('Esta proposta diverge da fonte atual');
+	await page.locator('.editorial-review-row input').nth(2).check();
+	await page.getByRole('button', { name: 'Aprovar selecionadas' }).click();
+	const dialog = page.locator('#editorial-review-dialog');
+	await dialog.locator('#editorial-review-confirm-auth').fill('fixture authorization');
+	await dialog.locator('#editorial-review-confirm-rationale').fill('fixture rationale');
+	await page.locator('#language-select').selectOption('en');
+	await expect(dialog.getByRole('heading', { name: 'Confirm editorial operation' })).toBeVisible();
+	await expect(dialog.locator('#editorial-review-confirm-auth')).toHaveValue('fixture authorization');
+	await expect(dialog.locator('#editorial-review-confirm-rationale')).toHaveValue('fixture rationale');
+	await expect(dialog.locator('#editorial-review-confirm-content input[type="checkbox"]:checked')).toHaveCount(2);
+	await expect(dialog.locator('#editorial-review-confirm-auth-label')).toHaveText('Authorization reference');
+});
+
+test('editorial review empty and API failure states are localized in both supported locales', async ({ page }) => {
+	let fail = false;
+	await page.route('**/api/**', async (route) => {
+		const url = new URL(route.request().url());
+		if (url.pathname === '/api/architecture/editorial-review' && route.request().method() === 'GET') {
+			if (fail) return route.fulfill({ status: 503, json: { error: 'fixture failure' } });
+			return route.fulfill({ json: { permissions: { maintain: true, review: true }, counts: { total: 0, pending: 0, approved: 0, rejected: 0, stale: 0, applied: 0, publicationPending: 0, publicationFailed: 0, published: 0 }, items: [] } });
+		}
+		if (url.pathname === '/api/architecture/questions') return route.fulfill({ json: { questions: [], permissions: {} } });
+		return route.fulfill({ json: {} });
+	});
+	await page.goto('/architecture.html?view=decisions');
+	await page.getByRole('button', { name: 'Open editorial review' }).click();
+	await expect(page.locator('#editorial-review-list')).toContainText('No imported package. Import the reviewed public package to start.');
+	await page.locator('#language-select').selectOption('pt-BR');
+	await expect(page.locator('#editorial-review-list')).toContainText('Ainda não há pacote importado. Importe o pacote público revisado para começar.');
+	fail = true;
+	await page.locator('#editorial-review-refresh').click();
+	await expect(page.locator('#editorial-review-status')).toHaveText('Não foi possível carregar a fila editorial.');
+	await page.locator('#language-select').selectOption('en');
+	await expect(page.locator('#editorial-review-status')).toHaveText('The editorial queue could not be loaded.');
+});
+
 test('confirmation submits the exact proposal snapshot the reviewer saw even if the queue refreshes', async ({ page }) => {
 	const original = proposal('D49', 'Configuration file organization');
 	const replacement = { ...proposal('D49', 'A changed proposal not yet reviewed'), proposalSha256: 'replacement-proposal-hash' };
@@ -238,7 +307,7 @@ test('partial package import remains available so a maintainer can resume missin
 	const dialog = page.locator('#editorial-review-dialog');
 	await dialog.locator('#editorial-review-confirm-auth').fill('resume partial package import fixture');
 	await dialog.getByRole('button', { name: 'Confirm' }).click();
-	await expect(page.locator('#editorial-review-status')).toContainText('The package could not be imported safely. 52/53');
+	await expect(page.locator('#editorial-review-status')).toHaveText('The package import was incomplete: 52/53 proposals imported.');
 	expect(importRequest).toMatchObject({ packageId: 'architecture-question-semantic-review-2026-12-20' });
 });
 

@@ -2,7 +2,7 @@
   "packageId": "architecture-question-semantic-review-2026-12-20",
   "preparedAs": "Codex (automated editorial preparation; human review pending)",
   "sourceDocument": "docs/architecture-question-semantic-review-2026-12-20.md",
-  "sourceDocumentSha256": "17c7fa749fc9c1d6f54e57271f40a994da6293f8ec6cdef42497a07ed58afd6a",
+  "sourceDocumentSha256": "eee5eeac05ce9116fe067c5a31be6e165f521eca5aa86f55a5cef789c6da6e97",
   "entries": [
     {
       "canonicalId": "D01",
@@ -331,7 +331,7 @@
         "title": "Which navigation data, cost, and algorithms are needed?",
         "question": "Which map data, costs, and navigation algorithms are useful?",
         "discussion": "**Context**\nThe shortest path may not be the most useful; cost, constraints, and uncertainty affect the result.\n\n**Established direction**\nNo closure unit is approved in the current record.\n\n**Current recommendation**\nStart with a simple baseline and compact maps. Decide cost semantics and caching before advanced navigation.\n\n**Alternatives and trade-offs**\n**Conventional A*** — Simple baseline; optimizes its configured path cost only.; **Precomputed connectivity** — Can speed global reachability; needs data generation and maintenance.; **Cache or hierarchy** — Can reduce repeated work; consumes memory and needs invalidation.; **Resource-weighted planner** — Can reflect resource constraints; adds policy and cost semantics.\n\n**Evidence**\nBenchmark obstacles, disconnected components, and dynamic restrictions.; Compare search time, allocations, cache size, path quality, and observed execution cost.; Exercise invalid destination, no progress, changed map, cancellation, and stale calculation results.\n\n**Discussion**\nThe current proposal starts with a simple baseline and compact maps, with cost semantics and caching decided before advanced navigation. Which measurements should show whether connectivity preprocessing, caching, hierarchy, or resource-weighted costs justify their data and maintenance costs?",
-        "conclusion": "keep the official record open.",
+        "conclusion": "",
         "alternatives": [
           "Conventional A*",
           "Precomputed connectivity",

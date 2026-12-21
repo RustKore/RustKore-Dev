@@ -323,7 +323,7 @@
 - **Alternatives and trade-offs:** **Conventional A*** — Simple baseline; optimizes its configured path cost only.; **Precomputed connectivity** — Can speed global reachability; needs data generation and maintenance.; **Cache or hierarchy** — Can reduce repeated work; consumes memory and needs invalidation.; **Resource-weighted planner** — Can reflect resource constraints; adds policy and cost semantics.
 - **Evidence:** Benchmark obstacles, disconnected components, and dynamic restrictions.; Compare search time, allocations, cache size, path quality, and observed execution cost.; Exercise invalid destination, no progress, changed map, cancellation, and stale calculation results.
 - **Discussion prompt:** The current proposal starts with a simple baseline and compact maps, with cost semantics and caching decided before advanced navigation. Which measurements should show whether connectivity preprocessing, caching, hierarchy, or resource-weighted costs justify their data and maintenance costs?
-- **Official conclusion:** None; keep the official record open.
+- **Official conclusion:** None (preserve the question's open state; no architectural conclusion is recorded).
 - **Discord status:** Open (unchanged; do not archive absent official closure).
 - **Official record update:** Not applied; this is a review proposal.
 - **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
