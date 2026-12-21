@@ -8,6 +8,7 @@
 <meta name="theme-color" content="#111315">
 <meta name="description" content="Explore the RustKore system architecture, responsibilities, relationships, and open architectural questions." data-i18n-content="architecture.metaDescription">
 <title data-i18n="architecture.title">RustKore Architecture</title>
+<script src="/architecture-initial-view.js"></script>
 <link rel="preload" as="style" href="/styles.css"><link rel="preload" as="style" href="/loading-states.css"><link rel="preload" as="style" href="/architecture.css"><link rel="preload" as="style" href="/architecture-graph.css"><link rel="preload" as="style" href="/prototype-ui.css?v=20261216-12"><link rel="stylesheet" href="/styles.css"><link rel="stylesheet" href="/loading-states.css">
 <link rel="stylesheet" href="/architecture.css">
 <link rel="stylesheet" href="/architecture-editorial-review.css">
@@ -39,7 +40,7 @@
     <button id="architecture-view-flows" type="button" role="tab" aria-selected="false" data-architecture-view="flows" data-i18n="architecture.viewFlows">Flows</button>
     <button id="architecture-view-decisions" type="button" role="tab" aria-selected="false" data-architecture-view="decisions" data-i18n="architecture.viewDecisions">Decisions</button>
   </nav>
-  <section id="decisions-access-note" class="decisions-access-note" hidden aria-labelledby="decisions-access-title"><div><h2 id="decisions-access-title" data-i18n="questions.accessTitle">Architectural decisions</h2><p data-i18n="questions.accessPurpose">The index records decision context and current closure state. Discussions remain in Discord.</p><p id="decisions-access-signin" data-i18n="questions.signInRequired">Sign in to view architectural records available to your account.</p><p id="decisions-access-public" hidden data-i18n="questions.signInForMore">Public questions are listed below. Sign in to see additional records available to your account.</p></div><div class="decisions-access-actions"><a class="button button-quiet" href="/architecture.html?view=map" data-i18n="architecture.exploreMap">Explore the map</a><a class="button" href="/auth/github" data-i18n="nav.signIn">Sign in with GitHub</a></div></section>
+  <section id="decisions-access-note" class="decisions-access-note" aria-label="Question privacy"><p data-i18n="questions.accessPurpose">Public questions appear below. Private records remain restricted to authorized accounts.</p></section>
   <section class="architecture-flows-intro" aria-labelledby="architecture-flows-title">
     <h2 id="architecture-flows-title" data-i18n="architecture.flowsTitle">Operational flows</h2>
     <p data-i18n="architecture.flowsIntro">Explore reference journeys assembled from documented model relationships. These do not describe a runtime trace or guarantee implementation.</p>
@@ -89,7 +90,7 @@
     </section>
     <aside id="details-panel" class="details-panel" aria-label="Selected element details" data-i18n-aria-label="architecture.detailsPanel" aria-live="polite"></aside>
   </div>
-  <section class="architecture-questions" aria-labelledby="questions-title" hidden>
+  <section class="architecture-questions" aria-labelledby="questions-title">
     <div class="questions-heading"><div><p class="section-kicker" data-i18n="questions.eyebrow">ARCHITECTURE / QUESTIONS</p><h2 id="questions-title" data-i18n="questions.title">Architecture questions</h2><p data-i18n="questions.intro">The index records context and conclusions. Discussions happen in the linked Discord topic.</p></div><button id="add-question" class="button button-small" type="button" hidden data-i18n="questions.add">Record a question</button></div>
     <div class="question-summary" aria-label="Authorized question summary" data-i18n-aria-label="questions.summaryLabel">
       <div><strong id="question-total">—</strong><span data-i18n="questions.total">Questions</span></div>

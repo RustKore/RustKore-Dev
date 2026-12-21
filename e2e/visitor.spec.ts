@@ -328,7 +328,7 @@ test("uses one paged community history surface with activity and contribution vi
 	await expect(page.locator("#activity-history-view")).toBeVisible();
 });
 
-test("shows only public architecture questions to visitors and keeps the sign-in notice accurate", async ({ page }) => {
+test("shows public architecture questions to visitors and explains private-record restrictions", async ({ page }) => {
 	const response = await page.request.get("/api/architecture/questions");
 	expect(response.status()).toBe(200);
 	const body = await response.json();
@@ -336,8 +336,7 @@ test("shows only public architecture questions to visitors and keeps the sign-in
 	expect(JSON.stringify(body.questions)).not.toMatch(/"visibility":"private"/);
 	await page.goto("/architecture.html?view=decisions");
 	await expect(page.locator(".architecture-questions")).toBeVisible();
-	await expect(page.locator("#decisions-access-public")).toBeVisible();
-	await expect(page.locator("#decisions-access-signin")).toBeHidden();
+	await expect(page.locator("#decisions-access-note")).toHaveText("Public questions appear below. Private records remain restricted to authorized accounts.");
 	await expect(page.locator("#question-add, #add-question")).toBeHidden();
 	await expect(page.locator(".question-editorial")).toHaveCount(0);
 });
