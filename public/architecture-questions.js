@@ -1,4 +1,5 @@
 import { resetQuestionSessionView } from './architecture-question-session.js';
+import { translatePublicContent } from '/content-i18n.js';
 
 const t = (key, values) => window.RustKoreI18n?.t(key, values) ?? key;
 const section = document.querySelector('.architecture-questions');
@@ -25,6 +26,13 @@ const topicPattern = /^https:\/\/discord\.com\/channels\/\d{17,20}\/\d{17,20}$/;
 const safe = (tag, className, text) => { const node = document.createElement(tag); if (className) node.className = className; if (text !== undefined && text !== null) node.textContent = String(text); return node; };
 const values = (text) => text.split(',').map((item) => item.trim()).filter(Boolean);
 const validTopic = (question) => typeof question.discordTopicUrl === 'string' && topicPattern.test(question.discordTopicUrl);
+const localizedQuestion = (question, field) => {
+  const locale = window.RustKoreI18n?.locale ?? 'en';
+  const translated = question.translations?.[locale];
+  if (translated && typeof translated[field] === 'string' && translated[field]) return translated[field];
+  const sourceField = field === 'description' ? 'description' : 'title';
+  return translatePublicContent('decision', question.canonicalId ?? question.id, field === 'description' ? 'question' : sourceField, question[sourceField], locale);
+};
 function questionIdFromHash(hash = location.hash) {
   const fragment = hash.replace(/^#/, '');
   const sharedId = new URLSearchParams(fragment).get('question');
@@ -34,7 +42,7 @@ function questionIdFromHash(hash = location.hash) {
   try { return decodeURIComponent(fragment.slice(legacyPrefix.length)); } catch { return ''; }
 }
 const showNotice = (message) => { if (!notice) return; notice.textContent = message; notice.hidden = false; };
-const queryText = (question) => [question.canonicalId, question.id, question.title, question.description, question.conclusion,
+const queryText = (question) => [question.canonicalId, question.id, question.title, question.description, localizedQuestion(question, 'title'), localizedQuestion(question, 'description'), question.conclusion,
   ...(question.components ?? []).flatMap((item) => [item.id, item.name]),
   ...(question.tasks ?? []).flatMap((item) => [item.id, item.title]),
   ...(question.contracts ?? []).flatMap((item) => [item.key, item.version]),
@@ -150,7 +158,7 @@ function renderList() {
     button.setAttribute('aria-controls', 'question-detail');
     const top = safe('span', 'question-row-top');
     top.append(safe('strong', 'question-id mono', question.canonicalId ?? question.id), safe('span', `question-state question-state-${question.state}`, t(question.state === 'open' ? 'questions.open' : 'questions.closed')));
-    const title = safe('span', 'question-row-title', question.title);
+    const title = safe('span', 'question-row-title', localizedQuestion(question, 'title'));
     const metadata = safe('span', 'question-row-meta');
     const componentNames = (question.components ?? []).map((item) => item.name).filter(Boolean);
     metadata.append(safe('span', '', componentNames.length ? componentNames.join(' · ') : t('questions.noComponent')));
@@ -188,8 +196,8 @@ function renderDetail() {
   identity.append(safe('span', 'question-id mono', question.canonicalId ?? question.id), safe('span', `question-state question-state-${question.state}`, t(question.state === 'open' ? 'questions.open' : 'questions.closed')));
   if (question.blockingTasks?.length) identity.append(safe('span', 'question-blocking-label', t('questions.blocksCount', { count: window.RustKoreI18n.number(question.blockingTasks.length) })));
   identity.append(safe('span', 'topic-state', t(validTopic(question) ? 'questions.topicAvailable' : 'questions.topicMissing')));
-  header.append(identity, safe('h2', '', question.title));
-  article.append(header, detailSection(t('questions.context'), question.description));
+  header.append(identity, safe('h2', '', localizedQuestion(question, 'title')));
+  article.append(header, detailSection(t('questions.context'), localizedQuestion(question, 'description')));
 
   const components = document.createElement('div'); components.className = 'question-detail-links';
   for (const component of question.components ?? []) {
@@ -297,7 +305,7 @@ async function loadEditorial(id, panel, disclosure) {
       try {
         const session = await window.RustKoreUI.getSession({ refresh: true });
         if (action === 'approve' && !approvalReference.value.trim()) throw new Error(t('editorial.authorizationReferenceRequired'));
-        const body = { action, sourceRevision: result.source.revision, authorizationReference: action === 'approve' ? approvalReference.value.trim() : '', copy: { title: inputs.title.value, question: inputs.question.value, discussion: inputs.discussion.value, conclusion: inputs.conclusion.value, alternatives: alternatives.map((entry) => ({ id: entry.id, title: entry.control.value })) } };
+        const body = { action, sourceRevision: result.source.revision, authorizationReference: action === 'approve' ? approvalReference.value.trim() : '', copy: { title: inputs.title.value, question: inputs.question.value, discussion: inputs.discussion.value, conclusion: inputs.conclusion.value, alternatives: alternatives.filter((entry) => entry.control.value.trim()).map((entry) => ({ id: entry.id, title: entry.control.value.trim() })) } };
         const saved = await window.RustKoreUI.request(`/api/architecture/publication-copies/${encodeURIComponent(id)}`, { method: 'PUT', credentials: 'same-origin', body: JSON.stringify(body) }, { csrfToken: session?.csrfToken ?? '', csrfHeader: 'x-csrf-token' });
         formStatus.textContent = action === 'approve' ? t('editorial.approvedDone', { count: saved.resumedEvents ?? 0 }) : t('editorial.draftSaved');
         disclosure.dataset.loaded = ''; loadEditorial(id, panel, disclosure);

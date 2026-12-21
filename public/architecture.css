@@ -66,6 +66,9 @@
 .decisions-panel{min-height:610px;margin-top:12px;padding:22px;border:1px solid var(--line);border-radius:var(--radius);background:var(--surface)}.decisions-heading{display:flex;justify-content:space-between;align-items:flex-start;gap:18px}.decisions-heading h2{margin:0 0 5px;font-size:25px;letter-spacing:-.04em}.decisions-heading p:not(.section-kicker){margin:0;color:var(--muted);font-size:12px}.decision-controls{display:flex;align-items:end;gap:10px;margin:18px 0 14px}.decision-search{max-width:620px}.decision-filter{display:grid;gap:5px;color:var(--muted);font-size:12px}.decision-filter select{min-width:120px}.decision-layout{display:grid;grid-template-columns:minmax(210px,300px) minmax(0,1fr);min-height:400px;border:1px solid var(--line);border-radius:var(--radius);overflow:hidden}.decision-list{overflow:auto;max-height:600px;border-right:1px solid var(--line);background:#131517}.decision-list button{display:grid;width:100%;gap:3px;padding:11px 13px;border:0;border-bottom:1px solid var(--line);background:transparent;color:var(--text);text-align:left;cursor:pointer}.decision-list button:hover,.decision-list button[aria-current="true"]{background:var(--elevated)}.decision-list button[aria-current="true"]{box-shadow:inset 2px 0 var(--accent)}.decision-list strong{font:11px ui-monospace,monospace;color:var(--accent-soft)}.decision-list span{font-size:12px;line-height:1.35}.decision-list small{color:var(--dim);font-size:12px}.decision-detail{min-width:0;padding:20px}.decision-title-line{display:flex;justify-content:space-between;gap:12px}.decision-title-line h3{margin:0;font-size:19px}.decision-class{height:fit-content;padding:3px 7px;border:1px solid var(--line-strong);border-radius:3px;color:var(--muted);font:10px ui-monospace,monospace}.decision-status{margin:6px 0 15px;color:var(--blocked);font-size:12px}.decision-facts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 22px}.decision-fact{padding:12px 0;border-top:1px solid var(--line)}.decision-fact h4{margin:0 0 5px;color:var(--dim);font:10px ui-monospace,monospace;letter-spacing:.07em;text-transform:uppercase}.decision-fact p,.decision-fact li{margin:0;color:var(--muted);font-size:12px;line-height:1.5}.decision-fact ul{margin:0;padding-left:17px}.alternative-list{display:grid;gap:7px;margin:0;padding:0;list-style:none}.decision-related{display:flex;flex-wrap:wrap;gap:5px}.decision-related button{padding:5px 8px;border:1px solid var(--line-strong);border-radius:3px;background:transparent;color:var(--accent-soft);font-size:12px;cursor:pointer}
 @media(max-width:1100px){.architecture-workspace{height:auto;min-height:690px;grid-template-columns:190px minmax(0,1fr)}.details-panel{grid-column:1/-1;max-height:300px;border-top:1px solid var(--line);border-left:0}.details-inner{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 20px}.details-topline,.details-inner>h2,.implementation-state{grid-column:1/-1}.details-placeholder{min-height:180px}.architecture-tree{max-height:420px}}
 @media(max-width:760px){.architecture-shell{width:min(100% - 24px,1640px);padding-top:18px}.architecture-heading{display:grid;align-items:start;gap:14px}.proposal-status{width:fit-content;min-width:0}.architecture-controls{flex-wrap:wrap}.level-switch{width:100%;justify-content:space-between}.level-switch button{flex:1;justify-content:center;padding:0 5px}.architecture-search{order:2;flex-basis:calc(100% - 54px)}.decisions-toggle{order:3;flex:1}.architecture-workspace{height:auto;grid-template-columns:minmax(0,1fr);min-height:0}.architecture-sidebar{order:2;border-top:1px solid var(--line);border-right:0}.architecture-tree{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));max-height:230px}.tree-group{min-width:0}.tree-children{margin-left:4px;padding-left:5px}.tree-item{font-size:12px}.tree-item span:nth-child(2){overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.sidebar-footer{margin-top:0}.diagram-panel{order:1;min-height:510px}.diagram-toolbar{align-items:flex-start;flex-wrap:wrap}.diagram-actions{width:100%;justify-content:space-between}.details-panel{order:3;grid-column:auto;max-height:none;border-top:1px solid var(--line)}.details-inner{display:block}.decisions-panel{padding:15px}.decisions-heading{display:grid}.decision-controls{flex-wrap:wrap}.decision-search{flex-basis:100%;max-width:none}.decision-layout{grid-template-columns:minmax(0,1fr)}.decision-list{display:flex;max-height:130px;overflow:auto;border-right:0;border-bottom:1px solid var(--line)}.decision-list button{min-width:170px;width:auto;border-right:1px solid var(--line);border-bottom:0}.decision-facts{grid-template-columns:1fr}.decision-detail{padding:15px}}
+/* Reserve the localized heading height at the narrowest supported viewport so
+   asynchronous PT-BR copy cannot push the questions view after first paint. */
+@media(max-width:350px){.architecture-heading{position:relative;min-height:414px}.architecture-heading-actions{position:absolute;right:0;bottom:62px;left:0}}
 @media(max-width:430px){.architecture-page .site-header{gap:8px;padding-right:10px;padding-left:10px}.architecture-page .account-actions{display:flex}.architecture-shell{width:calc(100% - 20px)}.architecture-heading h1{min-height:2.2em;font-size:29px}.architecture-heading p:not(.section-kicker){font-size:13px}.diagram-panel{min-height:470px}.diagram-toolbar{padding:8px}.diagram-actions{gap:5px}.relationship-switch select{max-width:155px}.zoom-controls{gap:0}.zoom-controls button{min-width:27px}.diagram-legend{gap:6px 10px;font-size:12px}.architecture-tree{grid-template-columns:1fr}.tree-group{margin:0}.tree-children{display:flex;flex-wrap:wrap}.tree-item{flex:1 1 110px}.decision-filter{flex:1}.decision-filter select{width:100%;min-width:0}}
 @media(max-width:430px){.architecture-tree{overflow-x:clip}.architecture-tree,.tree-branch,.tree-row,.tree-responsibility-group,.tree-group-label,.tree-group-contents,.tree-item{min-width:0;max-width:100%;box-sizing:border-box}.tree-branch{margin-left:3px;padding-left:4px}.tree-children{margin-left:2px;padding-left:4px}.tree-responsibility-group{overflow-wrap:anywhere}}
 @media(max-width:760px){.level-switch button{min-width:0}.level-switch button span:last-child{overflow-wrap:anywhere}}
@@ -229,10 +232,10 @@ body.architecture-page .architecture-shell{padding-top:44px}
 
 /* Flow view follows the approved journey-first reference; relations stay secondary. */
 body:not([data-architecture-view="flows"]) #journey-browser { display:none; }
-body[data-architecture-view="decisions"] .decisions-access-note:not([hidden]) { display:flex; align-items:center; justify-content:space-between; gap:18px; margin:0 0 18px; padding:18px; border:1px solid var(--line); border-radius:var(--radius-card); background:var(--surface); }
-body[data-architecture-view="decisions"] .decisions-access-note h2 { margin:0 0 6px; font-size:20px; }
-body[data-architecture-view="decisions"] .decisions-access-note p { margin:4px 0; color:var(--muted); }
-body[data-architecture-view="decisions"] .decisions-access-actions { display:flex; flex-wrap:wrap; gap:8px; }
+body[data-architecture-view="decisions"] .decisions-access-note,
+html[data-architecture-initial-view="decisions"] body[data-architecture-view="map"] .decisions-access-note { display:block; margin:0 0 12px; padding:10px 12px; border-left:2px solid var(--accent); color:var(--muted); font-size:12px; line-height:1.45; }
+body[data-architecture-view="decisions"] .decisions-access-note p,
+html[data-architecture-initial-view="decisions"] body[data-architecture-view="map"] .decisions-access-note p { margin:0; }
 body[data-architecture-view="flows"] #journey-browser { display:grid; gap:14px; margin:18px 0 20px; }
 body[data-architecture-view="flows"] #architecture-workspace { display:grid; grid-template-columns:minmax(0,1fr); height:auto; min-height:0; gap:14px; border:0; background:transparent; }
 body[data-architecture-view="flows"] .architecture-sidebar,body[data-architecture-view="flows"] .diagram-toolbar,body[data-architecture-view="flows"] #diagram-viewport,body[data-architecture-view="flows"] .diagram-legend { display:none; }
@@ -267,7 +270,6 @@ body[data-architecture-view="flows"] #details-panel:has(.details-inner:not(.rela
 .journey-source-note { margin:20px 0 0; padding-top:13px; border-top:1px solid var(--line); color:var(--dim); font-size:12px; }
 .journey-decisions button { min-height:38px; margin:0 7px 7px 0; padding:5px 10px; border:1px solid var(--line-strong); border-radius:var(--radius); background:transparent; color:var(--accent-soft); cursor:pointer; }
 @media(max-width:760px) {
- body[data-architecture-view="decisions"] .decisions-access-note:not([hidden]) { align-items:stretch; flex-direction:column; }
  .journey-browser-heading { display:grid; }
  .journey-browser-heading label { min-width:0; }
  body[data-architecture-view="flows"] #architecture-workspace { gap:10px; }
@@ -343,6 +345,8 @@ body[data-architecture-view="flows"] #details-panel:has(.details-inner:not(.rela
 /* Formal deliberation remains stored but is deliberately absent from the active workspace. */
 #decisions-panel, #show-decisions, #new-decision, #decision-dialog { display: none !important; }
 .architecture-questions { margin: 0 0 26px; padding: 22px; border: 1px solid var(--line); background: var(--surface); }
+.architecture-questions:not([hidden]) { display: none; }
+body[data-architecture-view="decisions"] .architecture-questions:not([hidden]) { display: block; }
 .questions-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 16px; }
 .questions-heading h2 { margin: 3px 0 6px; font-size: 22px; }
 .questions-heading p { margin: 0; color: var(--muted); font-size: 13px; }
@@ -439,7 +443,7 @@ a.question-related-link:hover,.question-related-link:hover { text-decoration: un
 .architecture-view-tabs { display:flex; width:max-content; max-width:100%; gap:2px; margin:18px 0 14px; padding:3px; border:1px solid var(--line); background:var(--surface); }
 .architecture-view-tabs button { min-width:86px; min-height:42px; padding:0 15px; border:0; background:transparent; color:var(--muted); font:inherit; cursor:pointer; }
 .architecture-view-tabs button[aria-selected="true"] { background:var(--elevated); color:var(--text); box-shadow:inset 0 -2px var(--accent); }
-.decisions-access-note { margin:0 0 16px; padding:13px 16px; border:1px solid var(--line); color:var(--muted); }
+.decisions-access-note { display:none; margin:0 0 16px; padding:13px 16px; border:1px solid var(--line); color:var(--muted); }
 .decisions-access-note a { margin-left:8px; color:var(--accent-soft); }
 body[data-architecture-view="flows"] .architecture-controls { display:none; }
 body[data-architecture-view="flows"] .architecture-flows-intro { display:block; margin:0 0 18px; }
@@ -465,6 +469,9 @@ body[data-architecture-view="flows"] #details-panel { grid-column:2; display:blo
 body[data-architecture-view="flows"] #details-panel:empty { display:block; }
 body[data-architecture-view="decisions"] .architecture-controls,
 body[data-architecture-view="decisions"] #architecture-workspace { display:none; }
+html[data-architecture-initial-view="decisions"] body[data-architecture-view="map"] .architecture-controls,
+html[data-architecture-initial-view="decisions"] body[data-architecture-view="map"] #architecture-workspace { display:none !important; }
+html[data-architecture-initial-view="decisions"] body[data-architecture-view="map"] .architecture-questions:not([hidden]) { display:block !important; margin:0; padding:0; border:0; background:transparent; }
 body[data-architecture-view="decisions"] .architecture-questions:not([hidden]) { margin:0; padding:0; border:0; background:transparent; }
 body[data-architecture-view="decisions"] .question-workspace { grid-template-columns:minmax(0, 1.7fr) minmax(320px, .9fr); align-items:start; gap:18px; }
 body[data-architecture-view="decisions"] .questions-list { position:sticky; top:calc(var(--site-header-anchor-offset,66px) + 12px); max-height:calc(100vh - var(--site-header-anchor-offset,66px) - 28px); }

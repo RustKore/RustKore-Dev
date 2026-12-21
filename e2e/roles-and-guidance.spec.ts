@@ -334,6 +334,17 @@ if (process.env.RK_ACCEPTANCE_MVP_DECISIONS_FILE) test("local MVP v1.2 projectio
 
 test("Architecture keeps C4 central and records questions linked to Discord", async ({ page }) => {
 	test.setTimeout(30_000);
+	const questionTitle = `Acceptance architecture question ${test.info().repeatEachIndex + 1}`;
+	const questionResponses: Array<{ status: number; permissions?: unknown; error?: string }> = [];
+	page.on("response", async response => {
+		if (!response.url().endsWith("/api/architecture/questions")) return;
+		try {
+			const body = await response.json();
+			questionResponses.push({ status: response.status(), permissions: body.permissions, error: body.error });
+		} catch {
+			questionResponses.push({ status: response.status() });
+		}
+	});
 	await useFixtureSession(page, "MAINTAINER");
 	await page.setViewportSize({ width: 390, height: 844 });
 	await page.goto("/architecture.html");
@@ -346,12 +357,17 @@ test("Architecture keeps C4 central and records questions linked to Discord", as
 	await expect(page.locator("#show-decisions")).toBeHidden();
 	await expect(page.locator("#decisions-panel")).toBeHidden();
 	expect(await page.evaluate(async () => fetch("/api/architecture/decisions").then(response => response.status))).toBe(410);
-	await expect(page.locator("#add-question")).toBeVisible();
+	const questionResponse = await page.request.get("/api/architecture/questions");
+	expect(questionResponse.status()).toBe(200);
+	expect((await questionResponse.json()).permissions.maintain, "maintainer fixture should retain public question editing permission").toBe(true);
+	await page.locator("#architecture-view-decisions").click();
+	await expect(page.locator("#architecture-view-decisions")).toHaveAttribute("aria-selected", "true");
+	await expect(page.locator("#add-question"), `question API responses: ${JSON.stringify(questionResponses)}`).toBeVisible();
 	await page.locator("#add-question").click();
 	const form = page.locator("#question-form");
-	await form.locator('[name="title"]').fill("Acceptance architecture question");
+	await form.locator('[name="title"]').fill(questionTitle);
 	await form.locator('[name="description"]').fill("A concise question maintained outside the platform discussion workflow.");
-	await form.locator('[name="publicationTitle"]').fill("Acceptance architecture question");
+	await form.locator('[name="publicationTitle"]').fill(questionTitle);
 	await form.locator('[name="publicationQuestion"]').fill("How should this architecture question be discussed?");
 	await form.locator('[name="publicationDiscussion"]').fill("Share evidence and trade-offs that help answer this question.");
 	await form.locator('[name="authorizationReference"]').fill("Approved for the local acceptance fixture");
@@ -361,7 +377,7 @@ test("Architecture keeps C4 central and records questions linked to Discord", as
 	const createResponse = page.waitForResponse(response => response.url().endsWith("/api/architecture/questions") && response.request().method() === "POST");
 	await form.getByRole("button", { name: "Save" }).click();
 	expect((await createResponse).status()).toBe(201);
-	const row = page.locator(".question-row").filter({ hasText: "Acceptance architecture question" });
+	const row = page.locator(".question-row").filter({ hasText: questionTitle });
 	await expect(row).toContainText("Scheduler");
 	await row.click();
 	const detail = page.locator("#question-detail");
@@ -376,8 +392,8 @@ test("Architecture keeps C4 central and records questions linked to Discord", as
 	await expect(detail).toContainText("Recorded manually after the Discord discussion.");
 	const questionId = (await row.getAttribute("id"))?.replace(/^question-/, "");
 	expect(questionId).toBeTruthy();
-	await page.goto(`/architecture.html#question-${encodeURIComponent(questionId!)}`);
-	await expect(page.locator("#question-detail")).toContainText("Acceptance architecture question");
+	await page.goto(`/architecture.html#question=${encodeURIComponent(questionId!)}`);
+	await expect(page.locator("#question-detail")).toContainText(questionTitle);
 	await expect(page.locator("#question-detail")).toContainText("Recorded manually after the Discord discussion.");
 	await page.locator("#question-detail").getByRole("button", { name: "Scheduler" }).click();
 	await expect(page.locator("body")).toHaveAttribute("data-architecture-view", "map");

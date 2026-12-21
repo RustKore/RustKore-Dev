@@ -91,31 +91,49 @@ test("Decisions question loading stays stable across viewport, locale, failure, 
 	const modes = ["delayed", "failed", "session-change"] as const;
 	for (const [widthIndex,width] of widths.entries()) {
 		for (const [localeIndex,locale] of ["en", "pt-BR"].entries()) {
-			const mode = modes[(widthIndex + localeIndex) % modes.length];
+			const mode = width === 320 ? "failed" : modes[(widthIndex + localeIndex) % modes.length];
+			let sessionChanged = false;
 				const context = await browser.newContext({ viewport: { width, height: width < 600 ? 844 : 1000 } });
 				await context.addInitScript(localeValue => {
 					localStorage.setItem("rustkore.locale", localeValue);
 					(window as any).__questionShifts = [];
-					new PerformanceObserver(list => { for (const entry of list.getEntries()) if (entry.entryType === "layout-shift" && !entry.hadRecentInput) (window as any).__questionShifts.push({ value: entry.value, time: entry.startTime }); }).observe({ type: "layout-shift", buffered: true });
+					(window as any).__questionPhases = [];
+					(window as any).__questionInitialFrames = [];
+					let frames = 0;
+					const captureFrame = () => {
+						if (!document.body) { requestAnimationFrame(captureFrame); return; }
+						if (frames++ >= 6) return;
+						const map = document.querySelector('#architecture-workspace'), questions = document.querySelector('.architecture-questions');
+						const accessNote = document.querySelector('#decisions-access-note');
+						const frameRect = (element: Element | null) => { const box = element?.getBoundingClientRect(); return box ? { top: box.top, height: box.height } : null; };
+						(window as any).__questionInitialFrames.push({ time: performance.now(), scrollY: window.scrollY, view: document.body.dataset.architectureView, initialView: document.documentElement.dataset.architectureInitialView ?? null, intro: frameRect(document.querySelector('.architecture-heading')), tabs: frameRect(document.querySelector('.architecture-view-tabs')), section: frameRect(questions), mapDisplay: map ? getComputedStyle(map).display : null, questionsDisplay: questions ? getComputedStyle(questions).display : null, accessNoteDisplay: accessNote ? getComputedStyle(accessNote).display : null, accessNoteHidden: accessNote?.hasAttribute('hidden') ?? null });
+						requestAnimationFrame(captureFrame);
+					};
+					requestAnimationFrame(captureFrame);
+					new PerformanceObserver(list => { for (const entry of list.getEntries()) if (entry.entryType === "layout-shift" && !entry.hadRecentInput) (window as any).__questionShifts.push({ value: entry.value, time: entry.startTime, scrollY: window.scrollY, sources: (entry.sources || []).map(source => ({ id: source.node?.id, className: typeof source.node?.className === "string" ? source.node.className : source.node?.tagName, text: source.node?.textContent?.trim().slice(0, 100), previous: source.previousRect, current: source.currentRect })) }); }).observe({ type: "layout-shift", buffered: true });
 				}, locale);
-				let requests = 0;
 				const publicRecord = question("question-stability", "Public question after loading");
 				const privateRecord = question("question-stability", "Restricted signed-in question");
 				await context.route("**/api/architecture/questions", async route => {
-					requests++;
 					if (mode === "failed") return route.fulfill({ status: 503, json: { error: "fixture failure" } });
 					if (mode === "delayed") await new Promise(resolve => setTimeout(resolve, 150));
-					if (mode === "session-change" && requests === 1) return route.fulfill({ json: { questions: [privateRecord], permissions: { maintain: true, review: true } } });
+					if (mode === "session-change" && !sessionChanged) return route.fulfill({ json: { questions: [privateRecord], permissions: { maintain: true, review: true } } });
 					if (mode === "session-change") await new Promise(resolve => setTimeout(resolve, 150));
 					return route.fulfill({ json: { questions: [publicRecord], permissions: { maintain: false, review: false } } });
 				});
 				const page = await context.newPage();
 				await page.goto(`/architecture.html?view=decisions#question=${publicRecord.id}`, { waitUntil: "domcontentloaded" });
+				const capturePhase = async (name: string) => page.evaluate(name => {
+					const rect = (selector: string) => { const node = document.querySelector<HTMLElement>(selector); if (!node) return null; const box = node.getBoundingClientRect(); return { top: box.top, bottom: box.bottom, height: box.height, display: getComputedStyle(node).display, text: node.innerText?.slice(0, 120) }; };
+					(window as any).__questionPhases.push({ name, time: performance.now(), scrollY: window.scrollY, viewport: { width: innerWidth, height: innerHeight }, document: { height: document.documentElement.scrollHeight, width: document.documentElement.scrollWidth }, fontStatus: document.fonts.status, header: rect('.site-header'), architectureIntro: rect('.architecture-heading'), architectureActions: rect('.architecture-heading-actions'), viewTabs: rect('.architecture-view-tabs'), accessNote: rect('#decisions-access-note'), section: rect('.architecture-questions'), workspace: rect('#question-workspace'), status: rect('#question-results-status'), list: rect('#questions-list'), detail: rect('#question-detail'), error: rect('.question-load-error'), retry: rect('.question-load-error + button') });
+				}, name);
+				await capturePhase('domcontentloaded');
 				await expect(page.locator(".architecture-questions")).toBeVisible();
 				if (mode === "failed") {
 					await expect(page.locator(".question-load-error")).toBeVisible();
 				} else if (mode === "session-change") {
 					await expect(page.locator("#question-detail h2")).toHaveText(privateRecord.title);
+					sessionChanged = true;
 					await page.evaluate(() => window.dispatchEvent(new CustomEvent("rustkore:accountcontextchange", { detail: { session: null } })));
 					await expect(page.getByText(privateRecord.title, { exact: true })).toHaveCount(0);
 					await expect(page.locator("#question-detail h2")).toHaveText(publicRecord.title);
@@ -123,11 +141,18 @@ test("Decisions question loading stays stable across viewport, locale, failure, 
 				} else {
 					await expect(page.locator("#question-detail h2")).toHaveText(publicRecord.title);
 				}
+				await capturePhase(mode === 'failed' ? 'api-503-rendered' : 'questions-rendered');
 				await page.evaluate(() => document.fonts.ready);
+				await capturePhase('fonts-ready');
 				await page.waitForTimeout(250);
-				const geometry = await page.evaluate(() => { const entries = (window as any).__questionShifts as { value: number; time: number }[]; let cls = 0, session = 0, start = 0, last = 0; for (const entry of entries) { if (!start || entry.time - last > 1000 || entry.time - start > 5000) { session = 0; start = entry.time; } session += entry.value; cls = Math.max(cls, session); last = entry.time; } return { cls, viewport: document.documentElement.clientWidth, document: document.documentElement.scrollWidth }; });
-				if (mode !== "session-change") expect(geometry.cls, `${mode}, ${locale}, ${width}px`).toBeLessThanOrEqual(0.02);
-				expect(geometry.document, `horizontal overflow: ${mode}, ${locale}, ${width}px`).toBeLessThanOrEqual(geometry.viewport);
+				await capturePhase('settled');
+				const geometry = await page.evaluate(() => { const entries = (window as any).__questionShifts as { value: number; time: number }[]; let cls = 0, session = 0, start = 0, last = 0; for (const entry of entries) { if (!start || entry.time - last > 1000 || entry.time - start > 5000) { session = 0; start = entry.time; } session += entry.value; cls = Math.max(cls, session); last = entry.time; } return { cls, viewport: document.documentElement.clientWidth, document: document.documentElement.scrollWidth, shifts: entries, phases: (window as any).__questionPhases, initialFrames: (window as any).__questionInitialFrames }; });
+				if (mode === 'failed' && width === 320) console.log(`targeted 503 layout diagnostic (${locale})`, JSON.stringify(geometry));
+				if (mode !== "session-change") expect(geometry.cls, `${mode}, ${locale}, ${width}px; layout diagnostics: ${JSON.stringify(geometry)}`).toBeLessThanOrEqual(0.02);
+				expect(geometry.initialFrames.length, 'initial view should be sampled before layout settles').toBeGreaterThan(0);
+				expect(geometry.initialFrames[0]?.initialView, `decision deeplink must be identified before first paint: ${JSON.stringify(geometry.initialFrames)}`).toBe('decisions');
+				expect(geometry.initialFrames.every(frame => frame.mapDisplay !== 'grid' && frame.questionsDisplay !== 'none'), `decision links must keep the question view visible without painting the map: ${JSON.stringify(geometry.initialFrames)}`).toBe(true);
+				expect(geometry.document, `horizontal overflow: ${mode}, ${locale}, ${width}px; layout diagnostics: ${JSON.stringify(geometry)}`).toBeLessThanOrEqual(geometry.viewport);
 				await context.close();
 		}
 	}

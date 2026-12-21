@@ -1,6 +1,7 @@
 import { taskDashboardStateSql } from "./task-state.js";
 import channelConfig from "../integrations/discord/channels.json";
 import { sha256Json } from "../integrations/discord/architecture-publication-approval.js";
+import { architectureEditorialReviewApi } from "./architecture-editorial-review.js";
 
 type ArchitectureSession = { collaboratorId: string; githubLogin: string; sessionHash: string };
 type ArchitectureHooks = {
@@ -153,6 +154,7 @@ export async function readPublicArchitectureQuestions(db: D1Database, canReview 
 	const limitSql = limit === undefined ? "" : " LIMIT ?";
 	const relatedLimitSql = limit === undefined ? "" : " LIMIT 10";
 	const statement = db.prepare(`SELECT d.id,identity.canonical_id AS canonicalId,d.title,d.problem AS description,d.question_state AS state,d.discord_topic_url AS discordTopicUrl,d.conclusion,d.revision,d.updated_at AS updatedAt,
+		(SELECT json_object('en',json_object('title',t.title,'description',t.problem,'sourceRevision',t.source_revision)) FROM architecture_decision_translations t WHERE t.decision_id=d.id AND t.locale='en' AND t.source_revision=d.revision) AS translationsJson,
 		(SELECT json_group_array(json_object('id',component_id,'name',component_name)) FROM (SELECT e.id AS component_id,e.name AS component_name FROM architecture_decision_elements de JOIN architecture_elements e ON e.id=de.element_id WHERE de.decision_id=d.id AND e.archived_at IS NULL ORDER BY e.name,e.id${relatedLimitSql})) AS componentsJson,
 		(SELECT json_group_array(json_object('key',closure_key,'version',contract_version,'state',state)) FROM decision_contract_revisions WHERE decision_id=d.id) AS contractsJson,
         (SELECT json_group_array(json_object('id',task_id,'title',task_title,'closureKey',closure_key,'version',contract_version)) FROM (
@@ -168,7 +170,7 @@ export async function readPublicArchitectureQuestions(db: D1Database, canReview 
 		FROM architecture_decisions d LEFT JOIN decision_identity_associations identity ON identity.decision_id=d.id
 		WHERE (d.visibility='public' OR (?=1 AND d.visibility='private')) AND d.question_state IS NOT NULL ORDER BY CASE d.question_state WHEN 'open' THEN 0 ELSE 1 END,d.updated_at DESC,d.id${limitSql}`);
 	const rows = await (limit === undefined ? statement.bind(canReview ? 1 : 0) : statement.bind(canReview ? 1 : 0, Math.max(1, Math.min(50, Math.trunc(limit) || 1)))).all<any>();
-	return rows.results.map((row: any) => ({ ...row, components: parse(row.componentsJson), tasks: parse(row.tasksJson), contracts: parse(row.contractsJson), blockingTasks: parse(row.blockingTasksJson), contractsJson: undefined, blockingTasksJson: undefined, componentsJson: undefined, tasksJson: undefined }));
+	return rows.results.map((row: any) => ({ ...row, translations: parse(row.translationsJson, {}), components: parse(row.componentsJson), tasks: parse(row.tasksJson), contracts: parse(row.contractsJson), blockingTasks: parse(row.blockingTasksJson), translationsJson: undefined, contractsJson: undefined, blockingTasksJson: undefined, componentsJson: undefined, tasksJson: undefined }));
 }
 
 export async function readPublicArchitectureModel(db: D1Database, identityId = "", canReview = false, limits?: { elements?: number; relationships?: number }) {
@@ -198,6 +200,8 @@ export async function architectureApi(request: Request, env: { rustkore_db: D1Da
 	const discordDeliveryEnabled = env.DISCORD_EVENT_DELIVERY_ENABLED === "true";
 	const deliberationEnabled = env.ARCHITECTURE_DELIBERATION_ENABLED === "true";
 	const identity = await hooks.getIdentity(request);
+	const editorialReview = await architectureEditorialReviewApi(request, db, identity, hooks);
+	if (editorialReview) return editorialReview;
 	const canReview = identity ? await hooks.authorize(identity, "review").then(() => true, () => false) : false;
 	const visibleDecision = async (decisionId: string) => {
 		const row = await db.prepare(`SELECT * FROM architecture_decisions WHERE id=? AND question_state IS NULL AND (visibility='public' OR author_id=? OR ?=1)`).bind(decisionId, identity?.collaboratorId ?? "", canReview ? 1 : 0).first<any>();
@@ -222,7 +226,7 @@ export async function architectureApi(request: Request, env: { rustkore_db: D1Da
 		CASE WHEN h.operation IN ('approved','rejected','superseded','applied_decision') THEN 1 ELSE 0 END,0,
 		CASE WHEN h.operation IN ('approved','rejected','superseded','applied_decision') THEN 0 ELSE 1 END,'pending',unixepoch(),unixepoch(),unixepoch()
 		FROM architecture_history h JOIN architecture_decisions d ON d.id=? WHERE h.id=? AND h.visibility='public' AND d.visibility='public' AND d.status<>'draft'
-		AND (?=1 OR h.operation IN ('question_recorded','question_updated')) AND ((h.entity_type='decision' AND h.entity_id=d.id AND h.operation IN ('proposed','published','edited','alternative_added','approved','rejected','deferred','superseded')) OR (h.entity_type='model' AND h.operation='applied_decision' AND json_extract(h.snapshot_json,'$.decisionId')=d.id) OR (h.entity_type='decision' AND h.entity_id=d.id AND h.operation IN ('question_recorded','question_updated') AND d.question_state IS NOT NULL))
+		AND (?=1 OR h.operation IN ('question_recorded','question_updated','publication_copy_approved')) AND ((h.entity_type='decision' AND h.entity_id=d.id AND h.operation IN ('proposed','published','edited','alternative_added','approved','rejected','deferred','superseded','publication_copy_approved')) OR (h.entity_type='model' AND h.operation='applied_decision' AND json_extract(h.snapshot_json,'$.decisionId')=d.id) OR (h.entity_type='decision' AND h.entity_id=d.id AND h.operation IN ('question_recorded','question_updated') AND d.question_state IS NOT NULL))
 		ON CONFLICT(source_history_id) DO NOTHING`).bind(decisionId,historyId,deliberationEnabled ? 1 : 0);
 	const modelRevisionAfterHistory = (historyId: string) => db.prepare(`UPDATE architecture_sequences SET next_value=next_value+1 WHERE name='model_revision' AND EXISTS(SELECT 1 FROM architecture_history WHERE id=?)`).bind(historyId);
 
@@ -266,8 +270,8 @@ export async function architectureApi(request: Request, env: { rustkore_db: D1Da
 			if (Number(body.sourceRevision) !== current.source.revision) return response({ error: "Official record changed; reload before saving or approving" }, 409);
 			const input = body.copy;
 			if (!isRecord(input)) return response({ error: "copy must be an object" }, 400);
-			const title = validText(input.title, "title", 200), question = validText(input.question, "question", 2000), discussion = validText(input.discussion, "discussion", 2000), conclusion = validText(input.conclusion ?? "", "conclusion", 2000, true);
-			if (!Array.isArray(input.alternatives) || input.alternatives.length !== current.alternatives.length || input.alternatives.length > 20) return response({ error: "Translate every official alternative exactly once" }, 400);
+			const title = validText(input.title, "title", 200), question = validText(input.question, "question", 2000), discussion = validText(input.discussion, "discussion", 4000, true), conclusion = validText(input.conclusion ?? "", "conclusion", 2000, true);
+			if (!Array.isArray(input.alternatives) || input.alternatives.length > current.alternatives.length || input.alternatives.length > 20) return response({ error: "Discord alternatives must be a unique subset of the official alternatives" }, 400);
 			const official = new Set(current.alternatives.map((item: any) => item.id)), seen = new Set<string>();
 			const alternatives = input.alternatives.map((item: any) => {
 				if (!isRecord(item) || typeof item.id !== "string" || !official.has(item.id) || seen.has(item.id)) throw new Error("Each English alternative must map to one official alternative");
@@ -369,6 +373,7 @@ export async function architectureApi(request: Request, env: { rustkore_db: D1Da
 			if (Number((check[0].results?.[0] as any)?.count) !== components.length || Number((check[1].results?.[0] as any)?.count) !== tasks.length) return response({ error: "Unknown component or task" }, 400);
 			const ts = epoch(), next = expected + 1, historyId = randomId(), statements: D1PreparedStatement[] = [
 				db.prepare(`INSERT INTO architecture_apply_assertions(decision_id,assertion_ok) SELECT d.id,CASE WHEN d.revision=? AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL) THEN 1 ELSE 0 END FROM architecture_decisions d WHERE d.id=? AND d.visibility='public' AND d.question_state IS NOT NULL`).bind(expected,actor.sessionHash,actor.collaboratorId,id),
+				db.prepare(`UPDATE architecture_decision_translations SET source_revision=? WHERE decision_id=? AND locale='en' AND source_revision=? AND EXISTS(SELECT 1 FROM architecture_apply_assertions WHERE decision_id=? AND assertion_ok=1) AND EXISTS(SELECT 1 FROM architecture_decisions d WHERE d.id=? AND d.revision=? AND d.title=? AND d.problem=?)`).bind(next,id,expected,id,id,expected,title,description),
 				db.prepare(`UPDATE architecture_decisions SET title=?,problem=?,question_state=?,discord_topic_url=?,conclusion=?,revision=revision+1,updated_at=? WHERE id=? AND visibility='public' AND question_state IS NOT NULL AND revision=? AND EXISTS(SELECT 1 FROM architecture_apply_assertions WHERE decision_id=?) AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL)`).bind(title,description,state,topic||null,conclusion||null,ts,id,expected,id,actor.sessionHash,actor.collaboratorId),
 				db.prepare(`UPDATE architecture_apply_assertions SET assertion_ok=CASE WHEN changes()=1 AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL) THEN 1 ELSE 0 END WHERE decision_id=?`).bind(actor.sessionHash,actor.collaboratorId,id),
 				db.prepare(`DELETE FROM architecture_decision_elements WHERE decision_id=? AND EXISTS(SELECT 1 FROM architecture_apply_assertions WHERE decision_id=?)`).bind(id,id),
@@ -383,7 +388,7 @@ export async function architectureApi(request: Request, env: { rustkore_db: D1Da
 			if (discordDeliveryEnabled) statements.push(architectureEventOutbox(historyId,id));
 			try {
 				const result = await db.batch(statements);
-				if (result[1].meta.changes !== 1) return response({ error: "Question changed or write authorization expired" }, 409);
+				if (result[2].meta.changes !== 1) return response({ error: "Question changed or write authorization expired" }, 409);
 				return response({ id, revision: next });
 			} catch (error) {
 				if (isMutationConflict(error)) return response({ error: "Question changed or write authorization expired" }, 409);

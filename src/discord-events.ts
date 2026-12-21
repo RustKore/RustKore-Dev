@@ -477,9 +477,11 @@ async function preflightReleaseChannel(client: DiscordClient, env: EventEnv, cha
 	return { botId: bot.id, channel };
 }
 
+export const PUBLIC_DECISION_HISTORY_OPERATIONS = ['proposed','published','edited','alternative_added','approved','rejected','deferred','superseded','applied_decision','question_recorded','question_updated','identity_imported','seeded','publication_copy_approved'] as const;
+
 async function taskEventIsStillPublic(db: Database, row: ClaimedEvent) {
 	if (row.entityType === "decision") return Boolean(await db.prepare(`SELECT d.id FROM architecture_decisions d JOIN architecture_history h ON (h.entity_type='decision' AND h.entity_id=d.id OR h.entity_type='model' AND json_extract(h.snapshot_json,'$.decisionId')=d.id)
-		WHERE d.id=? AND d.visibility='public' AND d.status<>'draft' AND h.id=? AND h.visibility='public' AND h.operation IN ('proposed','published','edited','alternative_added','approved','rejected','deferred','superseded','applied_decision','question_recorded','question_updated','identity_imported','seeded') LIMIT 1`).bind(row.entityId,row.sourceActivityId).first<{id:string}>());
+		WHERE d.id=? AND d.visibility='public' AND d.status<>'draft' AND h.id=? AND h.visibility='public' AND h.operation IN (${PUBLIC_DECISION_HISTORY_OPERATIONS.map(() => '?').join(',')}) LIMIT 1`).bind(row.entityId,row.sourceActivityId,...PUBLIC_DECISION_HISTORY_OPERATIONS).first<{id:string}>());
 	// Tasks have no visibility column: the public task list and detail endpoints expose every task.
 	return Boolean(await db.prepare(`SELECT t.id FROM tasks t JOIN activity a ON a.task_id=t.id
 		WHERE t.id=? AND a.id=? AND a.action IN ('task.created','task.updated','task.dependency_available','task.claimed','task.released','reservation.released','reservation.admin_released','reservation.expired','task.submitted','submission.accepted','submission.rejected','task.integrated') LIMIT 1`).bind(row.entityId, row.sourceActivityId).first<{ id: string }>());
@@ -497,6 +499,18 @@ async function taskSnapshot(db: Database, taskId: string): Promise<TaskSnapshot 
 
 type DecisionSnapshot = { id:string; publicId:string|null; sourceSha256:string; discordTopicUrl:string|null; title:string; problem:string; discussion?:string; decisionClass:string; state:string; questionState:"open"|"closed"|null; conclusion:string|null; alternatives:Array<{id:string;title:string;advantages:string[];disadvantages:string[];tradeoffs:string[]}> };
 type DecisionSnapshotResult = DecisionSnapshot | { unpublishable:true } | null;
+export function reviewedAlternativeSubsetIsValid(reviewed: unknown, sourceAlternativeIds: readonly string[]): reviewed is Array<{ id: string; title: string }> {
+	if (!Array.isArray(reviewed) || reviewed.length > sourceAlternativeIds.length) return false;
+	const sourceOrder = new Map(sourceAlternativeIds.map((id, index) => [id, index]));
+	const seen = new Set<string>();
+	return reviewed.every((item: any) => {
+		if (!item || typeof item.id !== "string" || typeof item.title !== "string" || seen.has(item.id)) return false;
+		const index = sourceOrder.get(item.id);
+		if (index === undefined) return false;
+		seen.add(item.id);
+		return true;
+	});
+}
 async function decisionSnapshot(db: Database, decisionId: string, approvals = publicationApprovals): Promise<DecisionSnapshotResult> {
 	const d = await db.prepare(`SELECT d.id,d.title,d.problem,d.decision_class AS decisionClass,d.status AS state,d.question_state AS questionState,d.conclusion,d.revision,d.discord_topic_url AS discordTopicUrl,
 		COALESCE((SELECT canonical_id FROM decision_identity_associations a WHERE a.decision_id=d.id LIMIT 1),CASE WHEN d.id GLOB 'D[0-9][0-9]' THEN d.id END) AS publicId
@@ -511,7 +525,7 @@ async function decisionSnapshot(db: Database, decisionId: string, approvals = pu
 	let canonical:any=null;
 	const legacySourceStillMatches=reviewed?await sha256Json({...source,revision:Number(reviewed.sourceRevision)})===reviewed.sourceSha256:false;
 	if(reviewed?.approvalState==="approved"&&(reviewed.sourceSha256===sourceSha256||legacySourceStillMatches)){
-		try{const parsed=JSON.parse(reviewed.contentJson);if(await sha256Json(parsed)===reviewed.contentSha256&&typeof parsed.title==="string"&&typeof parsed.question==="string"&&typeof parsed.discussion==="string"&&Array.isArray(parsed.alternatives)&&parsed.alternatives.length===alternatives.results.length&&parsed.alternatives.every((item:any)=>typeof item.id==="string"&&typeof item.title==="string"))canonical=parsed;}catch{/* invalid or stale canonical copy is not publishable */}
+		try{const parsed=JSON.parse(reviewed.contentJson);if(await sha256Json(parsed)===reviewed.contentSha256&&typeof parsed.title==="string"&&typeof parsed.question==="string"&&typeof parsed.discussion==="string"&&reviewedAlternativeSubsetIsValid(parsed.alternatives,alternatives.results.map((item:any)=>item.id)))canonical=parsed;}catch{/* invalid or stale canonical copy is not publishable */}
 	}
 	const alternativesEnglish=canonical?canonical.alternatives:alternatives.results.map((a:any)=>({id:a.id,title:translatePublicContent("alternative",a.id,"name",a.title,"en")}));
 	const title=canonical?.title??translatePublicContent("decision",decisionId,"title",d.title,"en"),problem=canonical?.question??translatePublicContent("decision",decisionId,"question",d.problem,"en"),conclusion=canonical?.conclusion??(d.conclusion?translatePublicContent("decision",decisionId,"conclusion",d.conclusion,"en"):null);
@@ -544,7 +558,7 @@ export function decisionEmbed(snapshot: DecisionSnapshot, row: ClaimedEvent) {
 	const sections = [`**Question**\n${safeDiscordText(snapshot.problem,900)}`];
 	if (alternatives.length) sections.push(`**Options under consideration**\n${alternatives.slice(0,8).join("\n")}`);
 	if(snapshot.conclusion)sections.push(`**Conclusion**\n${safeDiscordText(snapshot.conclusion,900)}`);
-	if (discussionOpen) sections.push(`**Discussion**\n${safeDiscordText(snapshot.discussion ?? "Share evidence or reasoning related to this question.",900)}`);
+	if (discussionOpen) sections.push(`**Discussion**\n${safeDiscordText(snapshot.discussion ?? "Share evidence or reasoning related to this question.",2000)}`);
 	sections.push(`**Status**\n${status}`);
 	const description = sections.join("\n\n").slice(0,3900);
 	const title=`${snapshot.publicId?`${snapshot.publicId} · `:""}${snapshot.title}`;
