@@ -336,6 +336,7 @@ test('editorial review loading and failure keep page layout stable across locale
 					shifts: window.__editorialShifts,
 					phases: (window as any).__editorialLayoutPhases,
 				}));
+				if (mode === 'delayed' && locale === 'pt-BR' && width === 320) console.log('editorial 320px pt-BR delayed layout diagnostic', JSON.stringify({ cls: layout.cls, shifts: layout.shifts, phases: layout.phases.map((phase: any) => ({ name: phase.name, intro: phase.intro, accessNote: phase.accessNote, questions: phase.questions })) }));
 				expect(layout.scrollWidth, `${mode}, ${locale}, ${width}px overflow: ${JSON.stringify(layout)}`).toBeLessThanOrEqual(layout.width);
 				expect(layout.cls, `${mode}, ${locale}, ${width}px CLS: ${JSON.stringify(layout)}`).toBeLessThanOrEqual(0.02);
 				await page.locator('#editorial-review-open').click();
