@@ -34,13 +34,38 @@ test('every proposal has direct source links, bilingual official text, and Engli
 
 test('D14 records the approved YAML format without carrying the format choice as pending alternatives', () => {
 	const item = parseArchitectureEditorialReviewPack(source).entries.find((entry) => entry.canonicalId === 'D14');
-	assert.match(item.officialProposal.en.problem, /yaml-format unit approves YAML as the native configuration format/);
-	assert.match(
-		item.officialProposal.en.problem,
-		/Parser, subset, schema, defaults, precedence, composition, validation and visual editing remain open/,
-	);
-	assert.match(item.discordCopy.question, /YAML is the approved native format/);
+	assert.equal(item.officialProposal.ptBR.title, 'Formato nativo de configuração em YAML');
+	assert.match(item.officialProposal.ptBR.problem, /YAML foi aprovado como formato nativo/);
+	assert.match(item.officialProposal.en.problem, /YAML is approved as RustKore’s native configuration-file format/);
+	assert.match(item.officialProposal.en.problem, /parser, supported subset, schema, defaults, precedence, composition, validation, and visual editing/);
+	assert.match(item.discordCopy.question, /YAML is approved as RustKore’s native configuration-file format/);
 	assert.equal(item.discordCopy.alternatives.length, 0);
+});
+
+test('English source records receive reviewed PT-BR proposals rather than being copied into the Portuguese locale', () => {
+	const entries = parseArchitectureEditorialReviewPack(source).entries;
+	for (const id of ['D04', 'D06', 'D07', 'D14', 'D49', 'D50', 'D51', 'D52', 'D53', 'D54', 'D55', 'D56']) {
+		const item = entries.find((entry) => entry.canonicalId === id);
+		assert.notEqual(item.officialProposal.ptBR.title, item.officialProposal.en.title, `${id} title`);
+		assert.notEqual(item.officialProposal.ptBR.problem, item.officialProposal.en.problem, `${id} question`);
+	}
+});
+
+test('D20 communicates the approved converter horizon without assigning one to the broader question', () => {
+	const item = parseArchitectureEditorialReviewPack(source).entries.find((entry) => entry.canonicalId === 'D20');
+	assert.match(item.horizon, /Legacy configuration conversion is Post-MVP/);
+	assert.match(item.horizon, /No separate milestone is assigned to the broader user-migration design/);
+});
+
+test('publication copy omits empty-record notices and generic discussion filler while retaining substantive context', () => {
+	const entries = parseArchitectureEditorialReviewPack(source).entries;
+	for (const item of entries) {
+		assert.doesNotMatch(item.discordCopy.discussion, /no separate motivation|no closure unit is approved|no (?:recommendation|alternatives|evidence) is recorded/i, item.canonicalId);
+		assert.doesNotMatch(item.discordCopy.discussion, /\*\*Discussion\*\*\nDiscuss\b/i, item.canonicalId);
+	}
+	assert.equal(entries.find((item) => item.canonicalId === 'D02').discordCopy.discussion, '');
+	assert.match(entries.find((item) => item.canonicalId === 'D04').discordCopy.discussion, /Full polling spends CPU while idle/);
+	assert.match(entries.find((item) => item.canonicalId === 'D14').discordCopy.discussion, /yaml-format unit approves YAML/);
 });
 
 test('D07 preserves all four official alternatives in source order and treats open-state guidance as no conclusion', () => {

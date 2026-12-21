@@ -266,7 +266,7 @@ function batchItem(entry: any, current: any, batchId: string) {
 async function reviewView(db: D1Database) {
 	const rows = await db
 		.prepare(
-			`SELECT p.batch_id AS batchId,b.package_id AS packageId,b.package_sha256 AS packageSha256,b.prepared_as AS preparedAs,b.imported_at AS importedAt,
+			`SELECT p.batch_id AS batchId,b.package_id AS packageId,b.package_sha256 AS packageSha256,b.prepared_as AS preparedAs,b.imported_by AS importedBy,b.imported_at AS importedAt,COALESCE(importer.github_login,importer.name,'Authenticated account') AS importedByLabel,
       p.decision_id AS decisionId,p.source_revision AS sourceRevision,p.source_sha256 AS sourceSha256,p.proposal_json AS proposalJson,p.proposal_sha256 AS proposalSha256,p.prepared_at AS preparedAt,
       p.review_state AS reviewState,p.reviewed_at AS reviewedAt,p.review_result AS reviewResult,p.review_rationale AS reviewRationale,p.review_authorization_reference AS reviewAuthorizationReference,p.applied_at AS appliedAt,p.publication_state AS publicationState,p.last_error AS lastError,
       d.id,d.title AS currentTitle,d.problem AS currentProblem,d.decision_class AS decisionClass,d.conclusion,d.revision AS currentRevision,d.question_state AS questionState,d.status AS officialStatus,d.discord_topic_url AS discordTopicUrl,a.canonical_id AS canonicalId,
@@ -280,16 +280,18 @@ async function reviewView(db: D1Database) {
     LEFT JOIN architecture_decision_translations t ON t.decision_id=d.id AND t.locale='en'
     LEFT JOIN discord_architecture_publication_copies c ON c.decision_id=d.id
     LEFT JOIN collaborators r ON r.id=p.reviewed_by
+		LEFT JOIN collaborators importer ON importer.id=b.imported_by
     WHERE d.visibility='public' AND d.question_state IS NOT NULL ORDER BY b.imported_at DESC,a.canonical_id,p.decision_id`,
 		)
 		.all<any>();
 	const historyRows = await db
 		.prepare(
-			`SELECT batch_id AS batchId,decision_id AS decisionId,action,source_revision AS sourceRevision,source_sha256 AS sourceSha256,proposal_sha256 AS proposalSha256,actor_label AS actorLabel,operation_id AS operationId,rationale,created_at AS createdAt FROM architecture_editorial_proposal_history ORDER BY created_at DESC,id DESC LIMIT 1500`,
+			`SELECT h.batch_id AS batchId,h.decision_id AS decisionId,h.action,h.source_revision AS sourceRevision,h.source_sha256 AS sourceSha256,h.proposal_sha256 AS proposalSha256,h.actor_id AS actorId,h.actor_label AS actorLabel,h.operation_id AS operationId,h.rationale,h.created_at AS createdAt,p.actor_role AS actorRole,p.origin_kind AS originKind,p.origin_label AS originLabel,p.origin_reference AS originReference FROM architecture_editorial_proposal_history h LEFT JOIN architecture_editorial_proposal_provenance p ON p.history_id=h.id ORDER BY h.created_at DESC,h.id DESC LIMIT 1500`,
 		)
 		.all<any>();
 	const historyByKey = new Map<string, any[]>();
 	for (const history of historyRows.results) {
+		history.provenanceStatus = history.originKind ? 'recorded' : 'not-recorded-at-the-time';
 		const key = `${history.batchId}:${history.decisionId}`;
 		const historyItems = historyByKey.get(key) ?? [];
 		historyItems.push(history);
@@ -315,6 +317,8 @@ async function reviewView(db: D1Database) {
 				packageId: row.packageId,
 				packageSha256: row.packageSha256,
 				preparedAs: row.preparedAs,
+				importedBy: row.importedBy,
+				importedByLabel: row.importedByLabel,
 				preparedAt: row.preparedAt,
 				decisionId: row.decisionId,
 				canonicalId: row.canonicalId,
@@ -466,8 +470,8 @@ export async function architectureEditorialReviewApi(
 							),
 						db
 							.prepare(
-								`INSERT INTO architecture_editorial_proposal_history(id,batch_id,decision_id,action,source_revision,source_sha256,proposal_sha256,actor_id,actor_label,rationale,created_at)
-            SELECT ?,?,?,?,?,?, ?,NULL,?,?,? WHERE changes()=1`,
+								`INSERT INTO architecture_editorial_proposal_history(id,batch_id,decision_id,action,source_revision,source_sha256,proposal_sha256,actor_id,actor_label,origin_claim,origin_reference,rationale,created_at)
+								SELECT ?,?,?,?,?,?, ?,?,?,?,?,?,? WHERE changes()=1`,
 							)
 							.bind(
 								randomId(),
@@ -477,7 +481,10 @@ export async function architectureEditorialReviewApi(
 								item.sourceRevision,
 								item.sourceSha256,
 								proposalSha256,
+								identity.collaboratorId,
+								identity.githubLogin,
 								pack.preparedAs,
+								packageSha256,
 								item.staleReason,
 								timestamp,
 							),
@@ -523,6 +530,7 @@ export async function architectureEditorialReviewApi(
 			if (!prior || body.expectedProposalSha256 !== prior.proposalSha256)
 				return response({ error: 'The proposal changed in another session. Reload before saving.' }, 409);
 			const proposalSha256 = await sha256Json(proposal),
+				operationId = randomId(),
 				timestamp = now();
 			const result = await db.batch([
 				db
@@ -546,8 +554,8 @@ export async function architectureEditorialReviewApi(
 					),
 				db
 					.prepare(
-						`INSERT INTO architecture_editorial_proposal_history(id,batch_id,decision_id,action,source_revision,source_sha256,proposal_sha256,actor_id,actor_label,rationale,created_at)
-          SELECT ?,?,?, 'edited',?,?,?,?,?,?,? WHERE changes()=1`,
+						`INSERT INTO architecture_editorial_proposal_history(id,batch_id,decision_id,action,source_revision,source_sha256,proposal_sha256,actor_id,actor_label,operation_id,rationale,created_at)
+							SELECT ?,?,?, 'edited',?,?,?,?,?,?,?,? WHERE changes()=1`,
 					)
 					.bind(
 						randomId(),
@@ -558,12 +566,13 @@ export async function architectureEditorialReviewApi(
 						proposalSha256,
 						identity.collaboratorId,
 						identity.githubLogin,
+						operationId,
 						text(body.rationale ?? '', 'Edit rationale', 2000, true),
 						timestamp,
 					),
 			]);
 			return result[0].meta.changes === 1
-				? response({ saved: true, proposalSha256 })
+				? response({ saved: true, proposalSha256, operationId })
 				: response({ error: 'The proposal changed before it could be saved' }, 409);
 		} catch (error) {
 			return response(
@@ -616,7 +625,7 @@ export async function architectureEditorialReviewApi(
 			if (!priorOperation)
 				await db
 					.prepare(
-						'INSERT INTO architecture_editorial_review_operations(id,action,reviewer_id,authorization_reference,payload_sha256,created_at) VALUES(?,?,?,?,?,?)',
+						'INSERT INTO architecture_editorial_review_operations(id,action,reviewer_id,authorization_reference,payload_sha256,created_at,actor_id,actor_role,actor_origin) VALUES(?,?,?,?,?,?,?,?,?)',
 					)
 					.bind(
 						operationId,
@@ -625,6 +634,9 @@ export async function architectureEditorialReviewApi(
 						authorizationReference,
 						payloadSha256,
 						now(),
+						identity.collaboratorId,
+						action === 'apply' ? 'applier' : 'reviewer',
+						'authenticated_session',
 					)
 					.run();
 			const completedKeys = new Set(priorResults.map((entry: any) => `${entry.batchId}:${entry.decisionId}`));

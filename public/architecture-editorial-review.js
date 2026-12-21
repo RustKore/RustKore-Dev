@@ -145,6 +145,7 @@ const copy = {
 		publication: 'Publication',
 		sourceRevision: 'Source revision',
 		preparedBy: 'Prepared as',
+		importedBy: 'Imported by authenticated account',
 		reviewedBy: 'Reviewed by',
 		notRecorded: 'Not recorded',
 		currentOutbox: 'Latest outbox state',
@@ -162,6 +163,13 @@ const copy = {
 		closeReview: 'Close editorial review',
 		history: 'Review history',
 		noHistory: 'No review actions recorded.',
+		auditActor: 'Authenticated account',
+		auditOrigin: 'Provenance',
+		originPackage: 'Versioned package declaration',
+		originSession: 'Authenticated session; initiating person or tool was not independently attested',
+		originOperation: 'Authenticated review or application operation',
+		originSystem: 'System operation',
+		legacyProvenance: 'Provenance was not recorded at the time of this historical event.',
 		importSummary:
 			'Import the prepared 53-question public package as pending proposals. This does not approve, apply, or publish any content.',
 	},
@@ -298,6 +306,7 @@ const copy = {
 		publication: 'Publicação',
 		sourceRevision: 'Revisão da fonte',
 		preparedBy: 'Preparada como',
+		importedBy: 'Importada pela conta autenticada',
 		reviewedBy: 'Revisada por',
 		notRecorded: 'Não registrado',
 		currentOutbox: 'Estado mais recente da outbox',
@@ -315,6 +324,13 @@ const copy = {
 		closeReview: 'Fechar revisão editorial',
 		history: 'Histórico de revisão',
 		noHistory: 'Nenhuma ação de revisão registrada.',
+		auditActor: 'Conta autenticada',
+		auditOrigin: 'Proveniência',
+		originPackage: 'Declaração do pacote versionado',
+		originSession: 'Sessão autenticada; a pessoa ou ferramenta iniciadora não foi atestada independentemente',
+		originOperation: 'Operação autenticada de revisão ou aplicação',
+		originSystem: 'Operação do sistema',
+		legacyProvenance: 'A proveniência não foi registrada no momento deste evento histórico.',
 		importSummary:
 			'Importar o pacote público preparado de 53 questões como propostas pendentes. Isso não aprova, aplica nem publica conteúdo.',
 	},
@@ -631,6 +647,7 @@ function renderDetail(item) {
 	heading.append(
 		el('h3', '', `${item.canonicalId} · ${item.title}`),
 		el('span', 'editorial-review-row-meta', `${t('sourceRevision')} ${item.sourceRevision} · ${t('preparedBy')}: ${item.preparedAs}`),
+		el('span', 'editorial-review-row-meta', `${t('importedBy')}: ${item.importedByLabel}`),
 	);
 	header.append(heading, el('span', 'editorial-review-badge', t(stateLabel(item.reviewState))));
 	detail.append(header);
@@ -719,6 +736,26 @@ function renderDetail(item) {
 				el('strong', '', actionLabel(entry.action)),
 				document.createTextNode(` · ${entry.actorLabel} · ${window.RustKoreI18n.dateTime(Number(entry.createdAt))}`),
 			);
+			if (entry.actorRole || entry.originKind) {
+				const originLabel =
+					entry.originKind === 'versioned_package_declared'
+						? t('originPackage')
+						: entry.originKind === 'authenticated_session'
+							? t('originSession')
+							: entry.originKind === 'authenticated_operation'
+								? t('originOperation')
+								: entry.originKind === 'system'
+									? t('originSystem')
+									: t('notRecorded');
+				row.append(
+					el(
+						'p',
+						'field-help',
+						`${t('auditActor')}: ${entry.actorLabel || t('notRecorded')} · ${t('auditOrigin')}: ${originLabel}${entry.originLabel ? ` — ${entry.originLabel}` : ''}`,
+					),
+				);
+				if (entry.originReference) row.append(el('code', '', entry.originReference));
+			} else row.append(el('p', 'field-help', t('legacyProvenance')));
 			if (entry.rationale) row.append(el('p', '', entry.rationale));
 			if (entry.operationId) row.append(el('code', '', entry.operationId));
 			historyList.append(row);
