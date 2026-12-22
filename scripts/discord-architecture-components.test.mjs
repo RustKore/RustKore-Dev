@@ -116,6 +116,12 @@ test('component manifest requires 53 unique public decision/thread/starter ident
 	const legacyUuidManifest = structuredClone(manifest);
 	legacyUuidManifest.decisions[0].recordId = '00000001-1111-4111-8111-111111111111';
 	assert.equal(validateArchitectureComponentManifest(legacyUuidManifest, forumId).length, 53);
+	const legacyDecisionIdsManifest = structuredClone(manifest);
+	for (const decisionId of ['D04', 'D06', 'D07', 'D14', 'D49', 'D50', 'D51', 'D52', 'D53', 'D54', 'D55', 'D56']) {
+		const row = legacyDecisionIdsManifest.decisions.find((item) => item.decisionId === decisionId);
+		if (row) row.recordId = decisionId;
+	}
+	assert.equal(validateArchitectureComponentManifest(legacyDecisionIdsManifest, forumId).length, 53);
 	assert.throws(() => validateArchitectureComponentManifest({ ...manifest, decisions: decisions.slice(1) }, forumId), /invalid_manifest/);
 	assert.throws(
 		() => validateArchitectureComponentManifest({ ...manifest, decisions: [...decisions.slice(0, 52), decisions[0]] }, forumId),
