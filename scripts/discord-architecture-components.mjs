@@ -54,13 +54,8 @@ export function validateArchitectureComponentManifest(value, forumId) {
 }
 
 function validateMessageAndThread(row, thread, message, forumId, botId) {
+	validateThreadIdentity(row, thread, forumId, botId);
 	if (
-		thread?.id !== row.threadId ||
-		thread?.guild_id !== channels.guildId ||
-		thread?.parent_id !== forumId ||
-		thread?.type !== 11 ||
-		thread?.owner_id !== botId ||
-		thread?.thread_metadata?.locked === true ||
 		message?.id !== row.starterMessageId ||
 		message?.channel_id !== row.threadId ||
 		message?.author?.id !== botId ||
@@ -76,6 +71,33 @@ function validateMessageAndThread(row, thread, message, forumId, botId) {
 		(correlation.value.entityId !== row.decisionId && correlation.value.entityId !== row.recordId)
 	)
 		throw new Error(`starter_correlation_mismatch:${row.decisionId}`);
+}
+
+function validateThreadIdentity(row, thread, forumId, botId) {
+	if (
+		thread?.id !== row.threadId ||
+		thread?.guild_id !== channels.guildId ||
+		thread?.parent_id !== forumId ||
+		thread?.type !== 11 ||
+		thread?.owner_id !== botId ||
+		thread?.thread_metadata?.locked === true
+	)
+		throw new Error(`association_or_author_mismatch:${row.decisionId}`);
+}
+
+async function setThreadArchiveState(row, client, forumId, botId, archived) {
+	const route = `/channels/${row.threadId}`;
+	try {
+		const updated = await client.patch(route, { archived });
+		validateThreadIdentity(row, updated, forumId, botId);
+		if (updated.thread_metadata?.archived !== archived) throw new Error(`archive_state_not_restored:${row.decisionId}`);
+		return updated;
+	} catch (error) {
+		const current = await client.get(route);
+		validateThreadIdentity(row, current, forumId, botId);
+		if (current.thread_metadata?.archived === archived) return current;
+		throw error;
+	}
 }
 
 export async function reconcileArchitectureComponents({ manifest, forumId, botId, client, apply = false, onResult = () => {} }) {
@@ -99,14 +121,32 @@ export async function reconcileArchitectureComponents({ manifest, forumId, botId
 			onResult(result);
 			continue;
 		}
-		const updated = await client.patch(`/channels/${row.threadId}/messages/${row.starterMessageId}`, { components: desired });
-		validateMessageAndThread(row, thread, updated, forumId, botId);
-		if (
-			stableComponents(updated.components) !== stableComponents(desired) ||
-			stable(updated.content) !== stable(message.content) ||
-			stable(updated.embeds) !== stable(message.embeds)
-		)
-			throw new Error(`post_patch_verification_failed:${row.decisionId}`);
+		let temporarilyUnarchived = false;
+		let updated;
+		try {
+			if (thread.thread_metadata?.archived === true) {
+				if (thread.thread_metadata.locked === true) throw new Error(`locked_thread:${row.decisionId}`);
+				temporarilyUnarchived = true;
+				try {
+					await setThreadArchiveState(row, client, forumId, botId, false);
+				} catch (error) {
+					const current = await client.get(`/channels/${row.threadId}`);
+					validateThreadIdentity(row, current, forumId, botId);
+					throw error;
+				}
+			}
+			updated = await client.patch(`/channels/${row.threadId}/messages/${row.starterMessageId}`, { components: desired });
+			const currentThread = temporarilyUnarchived ? await client.get(`/channels/${row.threadId}`) : thread;
+			validateMessageAndThread(row, currentThread, updated, forumId, botId);
+			if (
+				stableComponents(updated.components) !== stableComponents(desired) ||
+				stable(updated.content) !== stable(message.content) ||
+				stable(updated.embeds) !== stable(message.embeds)
+			)
+				throw new Error(`post_patch_verification_failed:${row.decisionId}`);
+		} finally {
+			if (temporarilyUnarchived) await setThreadArchiveState(row, client, forumId, botId, true);
+		}
 		const result = { decisionId: row.decisionId, state: 'updated' };
 		results.push(result);
 		onResult(result);

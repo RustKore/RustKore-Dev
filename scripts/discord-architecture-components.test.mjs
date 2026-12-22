@@ -27,6 +27,7 @@ const button = { type: 2, style: 2, label: '🇧🇷 Português', custom_id: ARC
 
 function fixtureClient({ patchFailureAfterWriteAt = -1 } = {}) {
 	const patches = [];
+	const archiveStates = new Map(decisions.map((row) => [row.threadId, true]));
 	const messages = new Map(
 		decisions.map((row) => [
 			row.starterMessageId,
@@ -59,17 +60,39 @@ function fixtureClient({ patchFailureAfterWriteAt = -1 } = {}) {
 	return {
 		patches,
 		messages,
+		archiveStates,
 		async get(route) {
 			const starter = /^\/channels\/(\d{17,20})\/messages\/(\d{17,20})$/.exec(route);
 			if (starter) return structuredClone(messages.get(starter[2]));
 			const thread = /^\/channels\/(\d{17,20})$/.exec(route);
 			if (thread)
-				return { id: thread[1], guild_id: guildId, parent_id: forumId, type: 11, owner_id: botId, thread_metadata: { archived: true } };
+				return {
+					id: thread[1],
+					guild_id: guildId,
+					parent_id: forumId,
+					type: 11,
+					owner_id: botId,
+					thread_metadata: { archived: archiveStates.get(thread[1]), locked: false },
+				};
 			throw new Error('unexpected_get');
 		},
 		async patch(route, body) {
 			patches.push({ route, body: structuredClone(body) });
+			const thread = /^\/channels\/(\d{17,20})$/.exec(route);
+			if (thread) {
+				archiveStates.set(thread[1], body.archived);
+				return {
+					id: thread[1],
+					guild_id: guildId,
+					parent_id: forumId,
+					type: 11,
+					owner_id: botId,
+					thread_metadata: { archived: body.archived, locked: false },
+				};
+			}
 			const id = route.split('/').at(-1);
+			const threadId = route.split('/')[2];
+			if (archiveStates.get(threadId)) throw new Error('cannot_edit_archived_thread');
 			const current = messages.get(id);
 			const components = structuredClone(body.components);
 			components[0].components = components[0].components.map((component) => (component.id ? component : { ...component, id: 15 }));
@@ -98,8 +121,9 @@ test('dry-run reads and validates all 53 links without patching; apply changes o
 
 	const applied = await reconcileArchitectureComponents({ manifest, forumId, botId, client, apply: true });
 	assert.equal(applied.filter((row) => row.state === 'updated').length, 53);
-	assert.equal(client.patches.length, 53);
-	for (const patch of client.patches) {
+	assert.equal(client.patches.filter((patch) => patch.route.includes('/messages/')).length, 53);
+	assert.equal(client.patches.filter((patch) => !patch.route.includes('/messages/')).length, 106);
+	for (const patch of client.patches.filter((patch) => patch.route.includes('/messages/'))) {
 		assert.deepEqual(Object.keys(patch.body), ['components']);
 		assert.deepEqual(patch.body.components[0], { id: 13, type: 1, components: [link, button] });
 		assert.deepEqual(client.messages.get(patch.route.split('/').at(-1)).components[0].components[1], { ...button, id: 15 });
@@ -108,20 +132,24 @@ test('dry-run reads and validates all 53 links without patching; apply changes o
 		const message = client.messages.get(row.starterMessageId);
 		assert.equal(message.content, `official starter ${row.decisionId}`);
 		assert.equal(message.embeds[0].title, row.decisionId);
+		assert.equal(client.archiveStates.get(row.threadId), true);
 	}
 	const resumed = await reconcileArchitectureComponents({ manifest, forumId, botId, client, apply: true });
 	assert.ok(resumed.every((row) => row.state === 'already_current'));
-	assert.equal(client.patches.length, 53);
+	assert.equal(client.patches.length, 159);
+	assert.equal(client.patches.filter((patch) => patch.route.includes('/messages/')).length, 53);
 });
 
 test('ambiguous patch outcome is safely resumed by reading the existing button before retry', async () => {
 	const client = fixtureClient({ patchFailureAfterWriteAt: 10 });
 	await assert.rejects(reconcileArchitectureComponents({ manifest, forumId, botId, client, apply: true }), DiscordRequestUncertainError);
-	assert.equal(client.patches.length, 11);
+	assert.equal(client.patches.filter((patch) => patch.route.includes('/messages/')).length, 11);
+	assert.ok(decisions.every((row) => client.archiveStates.get(row.threadId) === true));
 	const resumed = await reconcileArchitectureComponents({ manifest, forumId, botId, client, apply: true });
 	assert.ok(resumed.slice(0, 11).every((row) => row.state === 'already_current'));
 	assert.equal(resumed.filter((row) => row.state === 'updated').length, 42);
-	assert.equal(client.patches.length, 53);
+	assert.equal(client.patches.length, 159);
+	assert.equal(client.patches.filter((patch) => patch.route.includes('/messages/')).length, 53);
 });
 
 test('mismatched authorship, channel correlation, or unrecognized components blocks the entry without writing', async () => {
