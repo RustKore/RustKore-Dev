@@ -363,6 +363,13 @@ async function reviewView(db: D1Database) {
 			const proposed = safeJson(row.proposalJson, null);
 			const stale = currentSourceSha256 !== row.sourceSha256;
 			const currentCopy = safeJson(row.currentCopyJson, null);
+			const publicationState = row.appliedAt
+				? row.latestOutboxState === 'published'
+					? 'published'
+					: ['failed', 'blocked', 'disabled'].includes(row.latestOutboxState)
+						? 'failed'
+						: 'pending'
+				: row.publicationState;
 			return {
 				batchId: row.batchId,
 				packageId: row.packageId,
@@ -395,7 +402,7 @@ async function reviewView(db: D1Database) {
 				reviewerLabel: row.reviewedAt ? row.reviewerLabel : '',
 				reviewAuthorizationReference: row.reviewAuthorizationReference,
 				appliedAt: row.appliedAt,
-				publicationState: row.publicationState,
+				publicationState,
 				latestOutboxState: row.latestOutboxState,
 				lastError: row.lastError,
 				officialRecordCurrent: {
@@ -439,7 +446,7 @@ async function reviewView(db: D1Database) {
 		if (['applied', 'publication_pending', 'published'].includes(state)) counts.applied++;
 		if (item.latestOutboxState === 'published' && item.appliedAt) counts.published++;
 		if (item.appliedAt && ['pending', 'processing', 'uncertain'].includes(item.latestOutboxState)) counts.publicationPending++;
-		if (item.appliedAt && ['failed', 'blocked'].includes(item.latestOutboxState)) counts.publicationFailed++;
+		if (item.appliedAt && ['failed', 'blocked', 'disabled'].includes(item.latestOutboxState)) counts.publicationFailed++;
 	}
 	return { counts, items };
 }
