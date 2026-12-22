@@ -1299,7 +1299,7 @@ export async function architectureEditorialReviewApi(
 					statements.push(
 						db
 							.prepare(
-								`UPDATE architecture_editorial_review_proposals SET review_state='approved',reviewed_by=?,reviewed_at=?,reviewed_content_sha256=proposal_sha256,review_result='approved',review_method='authorized_automation',review_rationale=?,review_operation_id=?,review_authorization_reference=?,updated_at=? WHERE batch_id=? AND decision_id=? AND proposal_sha256=? AND review_state='pending' AND source_revision=? AND source_sha256=? AND EXISTS(SELECT 1 FROM architecture_decisions d WHERE d.id=? AND d.visibility='public' AND d.revision=?) AND EXISTS(SELECT 1 FROM architecture_editorial_semantic_assessment_items si WHERE si.operation_id=? AND si.batch_id=? AND si.decision_id=? AND si.proposal_sha256=? AND si.source_bundle_sha256=? AND si.result='ready_for_editorial_approval' AND ${semanticTranslationSnapshotMatchesSql('si', 'si.decision_id')})`,
+								`UPDATE architecture_editorial_review_proposals SET review_state='approved',reviewed_by=?,reviewed_at=?,reviewed_content_sha256=proposal_sha256,review_result='approved',review_method='authorized_automation',review_rationale=?,review_operation_id=?,review_authorization_reference=?,updated_at=? WHERE batch_id=? AND decision_id=? AND proposal_sha256=? AND review_state='pending' AND source_revision=? AND source_sha256=? AND EXISTS(SELECT 1 FROM architecture_decisions d WHERE d.id=? AND d.visibility='public' AND d.revision=?) AND EXISTS(SELECT 1 FROM architecture_editorial_semantic_assessment_items si WHERE si.operation_id=? AND si.batch_id=? AND si.decision_id=? AND si.proposal_sha256=? AND si.source_bundle_sha256=? AND si.result='ready_for_editorial_approval' AND ${semanticTranslationSnapshotMatchesSql('si', 'si.decision_id')}) AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL)`,
 							)
 							.bind(
 								identity.collaboratorId,
@@ -1320,6 +1320,8 @@ export async function architectureEditorialReviewApi(
 								item.decisionId,
 								item.proposalSha256,
 								assessment.sourceBundleSha256,
+								identity.sessionHash,
+								identity.collaboratorId,
 							),
 					);
 					statements.push(

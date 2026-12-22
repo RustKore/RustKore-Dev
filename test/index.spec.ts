@@ -7024,6 +7024,7 @@ describe("consolidated architecture editorial review", () => {
 			approvalOperationId = crypto.randomUUID(),
 			staleApprovalOperationId = crypto.randomUUID(),
 			staleTranslationApprovalOperationId = crypto.randomUUID(),
+			expiredSessionApprovalOperationId = crypto.randomUUID(),
 			missingAssessmentApprovalOperationId = crypto.randomUUID(),
 			applyOperationId = crypto.randomUUID();
 		const title = 'Synthetic documented direction',
@@ -7243,6 +7244,29 @@ describe("consolidated architecture editorial review", () => {
 			expect((await staleTranslationApproval!.json<any>()).results).toEqual([expect.objectContaining({ result: 'conflict' })]);
 			expect(await db.prepare('SELECT review_state AS state FROM architecture_editorial_review_proposals WHERE batch_id=? AND decision_id=?').bind(batchId, decisionId).first<any>()).toEqual({ state: 'pending' });
 			await db.prepare("UPDATE architecture_decision_translations SET problem=?,updated_at=? WHERE decision_id=? AND locale='en'").bind(proposal.officialRecord.en.problem, timestamp, decisionId).run();
+			const expiredSessionApproval = await architectureEditorialReviewApi(
+				new Request('https://rustkore.dev/api/architecture/editorial-review/authorized-automated-approve', {
+					method: 'POST',
+					headers: { 'content-type': 'application/json' },
+					body: JSON.stringify({
+						operationId: expiredSessionApprovalOperationId,
+						semanticOperationId,
+						authorizationReference,
+						items: [{ batchId, decisionId, proposalSha256: proposalSha }],
+					}),
+				}),
+				db,
+				{ collaboratorId: operator.id, githubLogin: operator.githubLogin, sessionHash: 'synthetic-session' },
+				{
+					...hooks,
+					requireWrite: async () => {
+						await db.prepare("UPDATE web_sessions SET expires_at=0 WHERE session_hash='synthetic-session'").run();
+					},
+				} as any,
+			);
+			expect((await expiredSessionApproval!.json<any>()).results).toEqual([expect.objectContaining({ result: 'conflict' })]);
+			expect(await db.prepare('SELECT review_state AS state FROM architecture_editorial_review_proposals WHERE batch_id=? AND decision_id=?').bind(batchId, decisionId).first<any>()).toEqual({ state: 'pending' });
+			await db.prepare("UPDATE web_sessions SET expires_at=unixepoch()+3600 WHERE session_hash='synthetic-session'").run();
 			const approveRequest = () =>
 				architectureEditorialReviewApi(
 					new Request('https://rustkore.dev/api/architecture/editorial-review/authorized-automated-approve', {
@@ -7345,7 +7369,7 @@ describe("consolidated architecture editorial review", () => {
 				db
 					.prepare('DELETE FROM architecture_editorial_delegated_approval_items WHERE batch_id=? AND decision_id=?')
 					.bind(batchId, decisionId),
-				db.prepare('DELETE FROM architecture_editorial_delegated_approval_operations WHERE id IN (?,?,?,?)').bind(approvalOperationId, staleApprovalOperationId, staleTranslationApprovalOperationId, missingAssessmentApprovalOperationId),
+				db.prepare('DELETE FROM architecture_editorial_delegated_approval_operations WHERE id IN (?,?,?,?,?)').bind(approvalOperationId, staleApprovalOperationId, staleTranslationApprovalOperationId, expiredSessionApprovalOperationId, missingAssessmentApprovalOperationId),
 				db
 					.prepare('DELETE FROM architecture_editorial_semantic_assessment_items WHERE batch_id=? AND decision_id=?')
 					.bind(batchId, decisionId),
