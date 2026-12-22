@@ -55,13 +55,14 @@ import architecturePublicationAuthorizationReferenceMigration from "../migration
 import architectureEditorialReviewBatchesMigration from "../migrations/0057_architecture_editorial_review_batches.sql?raw";
 import architectureEditorialProvenanceMigration from "../migrations/0058_architecture_editorial_provenance.sql?raw";
 import architectureEditorialAutomatedValidationMigration from "../migrations/0059_editorial_automated_validation.sql?raw";
+import architectureEditorialSemanticApprovalMigration from "../migrations/0060_editorial_semantic_assessment_and_delegated_approval.sql?raw";
 import desktopC4Migration from "../migrations/0048_candidate_desktop_c4.sql?raw";
 import candidateC4Migration from "../migrations/0047_candidate_c4_baseline.sql?raw";
 import releaseRequirementsMigration from "../migrations/0046_task_release_requirements.sql?raw";
 import architectureQuestionIndexMigration from "../migrations/0040_architecture_question_index.sql?raw";
 import { hasPublicTranslation, translatePublicContent } from "../public/content-i18n.js";
 import { architecturePublicationDigest, sha256Json } from "../integrations/discord/architecture-publication-approval.js";
-import { architectureEditorialReviewApi, canResumeEditorialPackageImport, normalizeEditorialProposal, sourceAlternativesMatch } from "../src/architecture-editorial-review.js";
+import { architectureEditorialReviewApi, canResumeEditorialPackageImport, EDITORIAL_SEMANTIC_POLICY_VERSION, normalizeEditorialProposal, sourceAlternativesMatch } from "../src/architecture-editorial-review.js";
 import { validateSourceExactEditorialProposal } from "../src/architecture-editorial-auto-review.js";
 import { correlationIconUrl } from "../integrations/discord/correlation.js";
 import roadmapCatalogFixture from "./fixtures/feature-roadmap-import.json";
@@ -467,6 +468,9 @@ beforeAll(async () => {
 	await applyD1Migrations(db,[{name:"0058_architecture_editorial_provenance.sql",queries:migrationQueries(architectureEditorialProvenanceMigration)}]);
 	await db.prepare("INSERT INTO discord_architecture_publication_copies(decision_id,source_revision,source_sha256,content_json,content_sha256,approval_state,updated_by,reviewed_by,reviewed_at,created_at,updated_at) VALUES(?,1,?, '{}',?,'approved',?,?,?, ?,?)").bind(legacyProvenanceDecision,"e".repeat(64),"f".repeat(64),legacyProvenanceActor,legacyProvenanceActor,legacyProvenanceTimestamp,legacyProvenanceTimestamp,legacyProvenanceTimestamp).run();
 	await applyD1Migrations(db,[{name:"0059_editorial_automated_validation.sql",queries:migrationQueries(architectureEditorialAutomatedValidationMigration)}]);
+	await applyD1Migrations(db,[{name:"0060_editorial_semantic_assessment_and_delegated_approval.sql",queries:migrationQueries(architectureEditorialSemanticApprovalMigration)}]);
+	expect(await db.prepare("SELECT review_method AS reviewMethod FROM architecture_editorial_review_proposals WHERE batch_id=? AND decision_id=?").bind(legacyProvenanceBatch,legacyProvenanceDecision).first<any>()).toEqual({reviewMethod:"legacy_unknown"});
+	expect(await db.prepare("SELECT approval_mode AS approvalMode FROM architecture_editorial_review_operations WHERE id=?").bind(legacyProvenanceOperation).first<any>()).toEqual({approvalMode:"legacy_unknown"});
 	expect(await db.prepare("SELECT approval_state AS state,reviewed_by AS reviewer FROM discord_architecture_publication_copies WHERE decision_id=?").bind(legacyProvenanceDecision).first<any>()).toEqual({state:"approved",reviewer:legacyProvenanceActor});
 	expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_editorial_proposal_provenance WHERE history_id=?").bind(legacyProvenanceHistory).first<any>()).count)).toBe(0);
 	expect(await db.prepare("SELECT actor_id AS actorId,actor_role AS actorRole,actor_origin AS actorOrigin FROM architecture_editorial_review_operations WHERE id=?").bind(legacyProvenanceOperation).first<any>()).toEqual({ actorId: null, actorRole: "legacy_unknown", actorOrigin: "legacy_unknown" });
@@ -7008,6 +7012,427 @@ describe("consolidated architecture editorial review", () => {
 			expect((await queue!.json<any>()).items.find((item:any)=>item.batchId===batchId&&item.decisionId===decisionId)).toMatchObject({reviewState:"pending",automatedReview:{result:"requires_human",validatorId:"rustkore-editorial-source-match"}});
 		} finally {
 			await db.batch([db.prepare("DELETE FROM architecture_editorial_automated_review_items WHERE operation_id=?").bind(operationId),db.prepare("DELETE FROM architecture_editorial_automated_review_operations WHERE id=?").bind(operationId),db.prepare("DELETE FROM architecture_editorial_review_proposals WHERE batch_id=?").bind(batchId),db.prepare("DELETE FROM architecture_editorial_review_batches WHERE id=?").bind(batchId),db.prepare("DELETE FROM architecture_decisions WHERE id=?").bind(decisionId)]);
+		}
+	});
+
+	it('records grounded semantic assessment separately and authorizes only exact, current editorial content', async () => {
+		const operator = await db.prepare('SELECT id,github_login AS githubLogin FROM collaborators WHERE github_user_id=99999').first<any>();
+		const timestamp = Math.floor(Date.now() / 1000),
+			batchId = crypto.randomUUID(),
+			decisionId = `editorial-semantic-${crypto.randomUUID()}`,
+			semanticOperationId = crypto.randomUUID(),
+			staleSemanticOperationId = crypto.randomUUID(),
+			approvalOperationId = crypto.randomUUID(),
+			staleApprovalOperationId = crypto.randomUUID(),
+			staleTranslationApprovalOperationId = crypto.randomUUID(),
+			expiredSessionApprovalOperationId = crypto.randomUUID(),
+			missingAssessmentApprovalOperationId = crypto.randomUUID(),
+			applyOperationId = crypto.randomUUID(),
+			humanReviewOperationId = crypto.randomUUID();
+		const title = 'Synthetic documented direction',
+			problem = 'Which implementation details remain to be selected?',
+			authorizationReference = 'User authorization: grounded semantic assessment and delegated editorial approval test';
+		const proposal = normalizeEditorialProposal({
+			officialRecord: {
+				ptBR: { title: 'Direção documentada', problem: 'Quais detalhes de implementação continuam pendentes?' },
+				en: { title: 'Documented direction', problem: 'Which implementation details remain open?' },
+			},
+			discordCopy: {
+				title: 'Documented direction',
+				question: 'Which implementation details remain open?',
+				discussion: 'The format decision is recorded; parser and schema remain open.',
+				conclusion: '',
+				alternatives: [],
+			},
+			evidence: ['https://example.org/specification'],
+			horizon: 'MVP',
+			formalUnits: 'A format unit is approved; implementation details remain open.',
+			rationale: 'A reviewed translation is not stored, but the proposal is assessed against the cited source.',
+		});
+		const source = { id: decisionId, title, problem, decisionClass: 'C', conclusion: null, alternatives: [] },
+			sourceSha = await sha256Json(source),
+			proposalSha = await sha256Json(proposal),
+			evidenceSha = await sha256Json('Synthetic source evidence at revision 8'),
+			translation = { sourceRevision: 1, title: proposal.officialRecord.en.title, problem: proposal.officialRecord.en.problem, conclusion: null },
+			sourceBundleSha = await sha256Json({ source, translation });
+		await db.batch([
+			db
+				.prepare(
+					"INSERT INTO architecture_decisions(id,title,decision_class,problem,status,visibility,created_at,updated_at,question_state,revision) VALUES(?,?,'C',?,'discussion','public',?,?,'open',1)",
+				)
+				.bind(decisionId, title, problem, timestamp, timestamp),
+			db
+				.prepare(
+					"INSERT INTO architecture_editorial_review_batches(id,package_id,package_sha256,prepared_as,imported_by,imported_at,authorization_reference) VALUES(?,?,?,'synthetic package',?,?,?)",
+				)
+				.bind(batchId, `synthetic-${batchId}`, 'a'.repeat(64), operator.id, timestamp, authorizationReference),
+			db
+				.prepare(
+					"INSERT INTO architecture_editorial_review_proposals(batch_id,decision_id,source_revision,source_sha256,proposal_json,proposal_sha256,prepared_as,prepared_at,review_state,updated_at) VALUES(?,?,1,?,?,?,'synthetic package',?,'pending',?)",
+				)
+				.bind(batchId, decisionId, sourceSha, JSON.stringify(proposal), proposalSha, timestamp, timestamp),
+			db
+				.prepare("INSERT INTO architecture_decision_translations(decision_id,locale,source_revision,title,problem,conclusion,updated_by,updated_at) VALUES(?,'en',1,?,?,NULL,?,?)")
+				.bind(decisionId, proposal.officialRecord.en.title, proposal.officialRecord.en.problem, operator.id, timestamp),
+			db.prepare("INSERT INTO web_sessions(session_hash,csrf_hash,collaborator_id,expires_at,created_at) VALUES('synthetic-session','synthetic-csrf',?,unixepoch()+3600,unixepoch())").bind(operator.id),
+		]);
+		const assessment = {
+			bilingualEquivalence: 'equivalent',
+			sourceFidelity: 'faithful',
+			discordConsistency: 'consistent',
+			humanReasons: [],
+			sources: [
+				{ reference: 'https://example.org/specification', revision: 'source-rev-8', sha256: evidenceSha, role: 'official specification' },
+			],
+			findings: [
+				{
+					claim: 'The approved format is distinct from unresolved implementation details.',
+					evidence: 'PT-BR and EN state the same distinction; Discord copy preserves the unresolved scope.',
+					references: ['https://example.org/specification'],
+				},
+			],
+		};
+		const assessRequest = (requestOperationId = semanticOperationId, evaluatedBundleSha = sourceBundleSha) =>
+			architectureEditorialReviewApi(
+				new Request('https://rustkore.dev/api/architecture/editorial-review/semantic-assess', {
+					method: 'POST',
+					headers: { 'content-type': 'application/json' },
+					body: JSON.stringify({
+						operationId: requestOperationId,
+						authorizationReference,
+						evaluatorId: 'Codex task agent',
+						toolName: 'Codex',
+						modelName: 'GPT-6',
+						policyVersion: EDITORIAL_SEMANTIC_POLICY_VERSION,
+						items: [{ batchId, decisionId, proposalSha256: proposalSha, sourceBundleSha256: evaluatedBundleSha, assessment }],
+					}),
+				}),
+				db,
+				{ collaboratorId: operator.id, githubLogin: operator.githubLogin, sessionHash: 'synthetic-session' },
+				hooks as any,
+			);
+		const queueBeforeAssessment = await architectureEditorialReviewApi(
+			new Request('https://rustkore.dev/api/architecture/editorial-review'),
+			db,
+			{ collaboratorId: operator.id, githubLogin: operator.githubLogin, sessionHash: 'synthetic-session' },
+			hooks as any,
+		);
+		expect((await queueBeforeAssessment!.json<any>()).items.find((item: any) => item.batchId === batchId && item.decisionId === decisionId)).toMatchObject({ currentSourceBundleSha256: sourceBundleSha });
+		const denied = await architectureEditorialReviewApi(
+			new Request('https://rustkore.dev/api/architecture/editorial-review/semantic-assess', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({
+					operationId: semanticOperationId,
+					authorizationReference,
+					evaluatorId: 'Codex task agent',
+					toolName: 'Codex',
+					modelName: 'GPT-6',
+					policyVersion: EDITORIAL_SEMANTIC_POLICY_VERSION,
+					items: [{ batchId, decisionId, proposalSha256: proposalSha, sourceBundleSha256: sourceBundleSha, assessment }],
+				}),
+			}),
+			db,
+			{ collaboratorId: operator.id, githubLogin: operator.githubLogin, sessionHash: 'synthetic-session' },
+			{
+				...hooks,
+				authorize: async (_identity: any, capability: string) => {
+					if (capability === 'review') throw new Error('Forbidden');
+					return true;
+				},
+			} as any,
+		);
+		expect(denied?.status).toBe(403);
+		try {
+			await db.prepare("UPDATE architecture_decision_translations SET problem='Changed before stale evaluation submission.' WHERE decision_id=? AND locale='en'").bind(decisionId).run();
+			const staleAssessmentResponse = await assessRequest(staleSemanticOperationId, sourceBundleSha);
+			const staleAssessmentBody = await staleAssessmentResponse!.json<any>();
+			expect(staleAssessmentBody.results).toEqual([
+				expect.objectContaining({
+					result: 'conflict',
+					sourceBundleSha256: sourceBundleSha,
+					findings: expect.objectContaining({ sourceSnapshotMatch: false, currentSourceBundleSha256: expect.any(String) }),
+				}),
+			]);
+			await db.batch([
+				db.prepare('DELETE FROM architecture_editorial_semantic_assessment_items WHERE operation_id=?').bind(staleSemanticOperationId),
+				db.prepare('DELETE FROM architecture_editorial_semantic_assessment_operations WHERE id=?').bind(staleSemanticOperationId),
+			]);
+			await db.prepare("UPDATE architecture_decision_translations SET problem=?,updated_at=? WHERE decision_id=? AND locale='en'").bind(proposal.officialRecord.en.problem, timestamp, decisionId).run();
+			const concurrentAssessments = await Promise.all([assessRequest(), assessRequest()]);
+			expect(concurrentAssessments.map((result) => result?.status)).toEqual([200, 200]);
+			const concurrentBodies = await Promise.all(concurrentAssessments.map((result) => result!.json<any>()));
+			const assessedBody = concurrentBodies.find((body) => !body.idempotent) ?? concurrentBodies[0];
+			expect(assessedBody).toMatchObject({
+				operatorId: operator.id,
+				evaluatorId: 'Codex task agent',
+				evaluatorIdentitySource: 'operator_asserted',
+				toolName: 'Codex',
+				modelName: 'GPT-6',
+				policyVersion: EDITORIAL_SEMANTIC_POLICY_VERSION,
+				officialRecordsChanged: false,
+				discordPublished: false,
+			});
+			expect(assessedBody.results).toEqual([
+				expect.objectContaining({
+					result: 'ready_for_editorial_approval',
+					proposalSha256: proposalSha,
+					sourceRevision: 1,
+					sourceSha256: expect.any(String),
+					sourceBundleSha256: expect.any(String),
+				}),
+			]);
+			const assessmentReplay = await assessRequest();
+			const assessmentReplayBody = await assessmentReplay!.json<any>();
+			expect(assessmentReplayBody.idempotent).toBe(true);
+			expect(assessmentReplayBody.results).toEqual(assessedBody.results);
+			const persisted = await db
+				.prepare(
+					'SELECT evaluator_identity_source AS source,actor_id AS actorId FROM architecture_editorial_semantic_assessment_operations WHERE id=?',
+				)
+				.bind(semanticOperationId)
+				.first<any>();
+			expect(persisted).toEqual({ source: 'operator_asserted', actorId: operator.id });
+			const missingAssessment = await architectureEditorialReviewApi(
+				new Request('https://rustkore.dev/api/architecture/editorial-review/authorized-automated-approve', {
+					method: 'POST',
+					headers: { 'content-type': 'application/json' },
+					body: JSON.stringify({
+						operationId: missingAssessmentApprovalOperationId,
+						semanticOperationId,
+						authorizationReference,
+						items: [{ batchId: crypto.randomUUID(), decisionId, proposalSha256: proposalSha }],
+					}),
+				}),
+				db,
+				{ collaboratorId: operator.id, githubLogin: operator.githubLogin, sessionHash: 'synthetic-session' },
+				hooks as any,
+			);
+			expect(missingAssessment?.status).toBe(409);
+			expect(await db.prepare('SELECT id FROM architecture_editorial_delegated_approval_operations WHERE id=?').bind(missingAssessmentApprovalOperationId).first<any>()).toBeNull();
+			const unauthorized = await architectureEditorialReviewApi(
+				new Request('https://rustkore.dev/api/architecture/editorial-review/authorized-automated-approve', {
+					method: 'POST',
+					headers: { 'content-type': 'application/json' },
+					body: JSON.stringify({
+						operationId: approvalOperationId,
+						semanticOperationId,
+						authorizationReference,
+						items: [{ batchId, decisionId, proposalSha256: proposalSha }],
+					}),
+				}),
+				db,
+				{ collaboratorId: operator.id, githubLogin: operator.githubLogin, sessionHash: 'synthetic-session' },
+				{
+					...hooks,
+					authorize: async (_identity: any, capability: string) => {
+						if (capability === 'maintain') throw new Error('Forbidden');
+						return true;
+					},
+				} as any,
+			);
+			expect(unauthorized?.status).toBe(403);
+			await db.prepare("UPDATE architecture_decisions SET problem=?,revision=2,updated_at=? WHERE id=?").bind('Changed after semantic assessment.', timestamp + 1, decisionId).run();
+			const staleApproval = await architectureEditorialReviewApi(
+				new Request('https://rustkore.dev/api/architecture/editorial-review/authorized-automated-approve', {
+					method: 'POST',
+					headers: { 'content-type': 'application/json' },
+					body: JSON.stringify({
+						operationId: staleApprovalOperationId,
+						semanticOperationId,
+						authorizationReference,
+						items: [{ batchId, decisionId, proposalSha256: proposalSha }],
+					}),
+				}),
+				db,
+				{ collaboratorId: operator.id, githubLogin: operator.githubLogin, sessionHash: 'synthetic-session' },
+				hooks as any,
+			);
+			expect((await staleApproval!.json<any>()).results).toEqual([expect.objectContaining({ result: 'conflict' })]);
+			expect(await db.prepare('SELECT review_state AS state FROM architecture_editorial_review_proposals WHERE batch_id=? AND decision_id=?').bind(batchId, decisionId).first<any>()).toEqual({ state: 'pending' });
+			await db.prepare('UPDATE architecture_decisions SET problem=?,revision=1,updated_at=? WHERE id=?').bind(problem, timestamp, decisionId).run();
+			await db.prepare("UPDATE architecture_decision_translations SET problem='English translation changed after assessment.' WHERE decision_id=? AND locale='en'").bind(decisionId).run();
+			const staleTranslationApproval = await architectureEditorialReviewApi(
+				new Request('https://rustkore.dev/api/architecture/editorial-review/authorized-automated-approve', {
+					method: 'POST',
+					headers: { 'content-type': 'application/json' },
+					body: JSON.stringify({
+						operationId: staleTranslationApprovalOperationId,
+						semanticOperationId,
+						authorizationReference,
+						items: [{ batchId, decisionId, proposalSha256: proposalSha }],
+					}),
+				}),
+				db,
+				{ collaboratorId: operator.id, githubLogin: operator.githubLogin, sessionHash: 'synthetic-session' },
+				hooks as any,
+			);
+			expect((await staleTranslationApproval!.json<any>()).results).toEqual([expect.objectContaining({ result: 'conflict' })]);
+			expect(await db.prepare('SELECT review_state AS state FROM architecture_editorial_review_proposals WHERE batch_id=? AND decision_id=?').bind(batchId, decisionId).first<any>()).toEqual({ state: 'pending' });
+			await db.prepare("UPDATE architecture_decision_translations SET problem=?,updated_at=? WHERE decision_id=? AND locale='en'").bind(proposal.officialRecord.en.problem, timestamp, decisionId).run();
+			const expiredSessionApproval = await architectureEditorialReviewApi(
+				new Request('https://rustkore.dev/api/architecture/editorial-review/authorized-automated-approve', {
+					method: 'POST',
+					headers: { 'content-type': 'application/json' },
+					body: JSON.stringify({
+						operationId: expiredSessionApprovalOperationId,
+						semanticOperationId,
+						authorizationReference,
+						items: [{ batchId, decisionId, proposalSha256: proposalSha }],
+					}),
+				}),
+				db,
+				{ collaboratorId: operator.id, githubLogin: operator.githubLogin, sessionHash: 'synthetic-session' },
+				{
+					...hooks,
+					requireWrite: async () => {
+						await db.prepare("UPDATE web_sessions SET expires_at=0 WHERE session_hash='synthetic-session'").run();
+					},
+				} as any,
+			);
+			expect((await expiredSessionApproval!.json<any>()).results).toEqual([expect.objectContaining({ result: 'conflict' })]);
+			expect(await db.prepare('SELECT review_state AS state FROM architecture_editorial_review_proposals WHERE batch_id=? AND decision_id=?').bind(batchId, decisionId).first<any>()).toEqual({ state: 'pending' });
+			await db.prepare("UPDATE web_sessions SET expires_at=unixepoch()+3600 WHERE session_hash='synthetic-session'").run();
+			const approveRequest = () =>
+				architectureEditorialReviewApi(
+					new Request('https://rustkore.dev/api/architecture/editorial-review/authorized-automated-approve', {
+						method: 'POST',
+						headers: { 'content-type': 'application/json' },
+						body: JSON.stringify({
+							operationId: approvalOperationId,
+							semanticOperationId,
+							authorizationReference,
+							items: [{ batchId, decisionId, proposalSha256: proposalSha }],
+						}),
+					}),
+					db,
+					{ collaboratorId: operator.id, githubLogin: operator.githubLogin, sessionHash: 'synthetic-session' },
+					hooks as any,
+				);
+			const approvalResponses = await Promise.all([approveRequest(), approveRequest()]);
+			const approvalBodies = await Promise.all(approvalResponses.map((result) => result!.json<any>()));
+			const approvedBody = approvalBodies.find((body) => !body.idempotent) ?? approvalBodies[0];
+			expect(approvalResponses.map((result) => result?.status), JSON.stringify(approvalBodies)).toEqual([200, 200]);
+			expect(approvedBody.results).toEqual([expect.objectContaining({ result: 'approved', proposalSha256: proposalSha })]);
+			expect(
+				await db
+					.prepare(
+						'SELECT review_state AS state,review_method AS method,reviewed_by AS actor FROM architecture_editorial_review_proposals WHERE batch_id=? AND decision_id=?',
+					)
+					.bind(batchId, decisionId)
+					.first<any>(),
+			).toEqual({ state: 'approved', method: 'authorized_automation', actor: operator.id });
+			expect(
+				await db
+					.prepare("SELECT COUNT(*) AS count FROM architecture_history WHERE entity_type='decision' AND entity_id=?")
+					.bind(decisionId)
+					.first<any>(),
+			).toMatchObject({ count: 0 });
+			const replay = await architectureEditorialReviewApi(
+				new Request('https://rustkore.dev/api/architecture/editorial-review/authorized-automated-approve', {
+					method: 'POST',
+					headers: { 'content-type': 'application/json' },
+					body: JSON.stringify({
+						operationId: approvalOperationId,
+						semanticOperationId,
+						authorizationReference,
+						items: [{ batchId, decisionId, proposalSha256: proposalSha }],
+					}),
+				}),
+				db,
+				{ collaboratorId: operator.id, githubLogin: operator.githubLogin, sessionHash: 'synthetic-session' },
+				hooks as any,
+			);
+			expect((await replay!.json<any>()).idempotent).toBe(true);
+			const reusedApprovalIdWithDifferentScope = await architectureEditorialReviewApi(
+				new Request('https://rustkore.dev/api/architecture/editorial-review/authorized-automated-approve', {
+					method: 'POST',
+					headers: { 'content-type': 'application/json' },
+					body: JSON.stringify({
+						operationId: approvalOperationId,
+						semanticOperationId,
+						authorizationReference: `${authorizationReference} changed item scope`,
+						items: [{ batchId, decisionId, proposalSha256: proposalSha }],
+					}),
+				}),
+				db,
+				{ collaboratorId: operator.id, githubLogin: operator.githubLogin, sessionHash: 'synthetic-session' },
+				hooks as any,
+			);
+			expect(reusedApprovalIdWithDifferentScope?.status).toBe(409);
+			const queue = await architectureEditorialReviewApi(
+				new Request('https://rustkore.dev/api/architecture/editorial-review'),
+				db,
+				{ collaboratorId: operator.id, githubLogin: operator.githubLogin, sessionHash: 'synthetic-session' },
+				hooks as any,
+			);
+			expect(
+				(await queue!.json<any>()).items.find((item: any) => item.batchId === batchId && item.decisionId === decisionId),
+			).toMatchObject({
+				reviewMethod: 'authorized_automation',
+				reviewState: 'approved',
+				semanticAssessment: { result: 'ready_for_editorial_approval', evaluatorId: 'Codex task agent' },
+			});
+			await db.prepare("UPDATE architecture_decision_translations SET problem='Translation changed after delegated approval.' WHERE decision_id=? AND locale='en'").bind(decisionId).run();
+			const staleApply = await architectureEditorialReviewApi(
+				new Request('https://rustkore.dev/api/architecture/editorial-review/apply', {
+					method: 'POST',
+					headers: { 'content-type': 'application/json' },
+					body: JSON.stringify({ operationId: applyOperationId, authorizationReference, items: [{ batchId, decisionId, proposalSha256: proposalSha }] }),
+				}),
+				db,
+				{ collaboratorId: operator.id, githubLogin: operator.githubLogin, sessionHash: 'synthetic-session' },
+				hooks as any,
+			);
+			expect((await staleApply!.json<any>()).results).toEqual([expect.objectContaining({ result: 'conflict' })]);
+			expect(await db.prepare('SELECT review_state AS state FROM architecture_editorial_review_proposals WHERE batch_id=? AND decision_id=?').bind(batchId, decisionId).first<any>()).toEqual({ state: 'stale' });
+			expect(await db.prepare("SELECT COUNT(*) AS count FROM architecture_history WHERE entity_type='decision' AND entity_id=?").bind(decisionId).first<any>()).toMatchObject({ count: 0 });
+			const editedProposal = normalizeEditorialProposal({ ...proposal, rationale: 'Human-reviewed wording after the delegated assessment became stale.' });
+			const editedProposalSha = await sha256Json(editedProposal);
+			const edited = await architectureEditorialReviewApi(
+				new Request(`https://rustkore.dev/api/architecture/editorial-review/${batchId}/${decisionId}`, {
+					method: 'PUT',
+					headers: { 'content-type': 'application/json' },
+					body: JSON.stringify({ expectedRevision: 1, expectedSourceSha256: sourceSha, expectedProposalSha256: proposalSha, proposal: editedProposal, rationale: 'Prepared a new content hash for a fresh review.' }),
+				}),
+				db,
+				{ collaboratorId: operator.id, githubLogin: operator.githubLogin, sessionHash: 'synthetic-session' },
+				hooks as any,
+			);
+			expect(edited?.status).toBe(200);
+			expect(await db.prepare('SELECT review_state AS state,review_method AS method,reviewed_by AS reviewedBy,review_operation_id AS operationId FROM architecture_editorial_review_proposals WHERE batch_id=? AND decision_id=?').bind(batchId, decisionId).first<any>()).toEqual({ state: 'pending', method: 'legacy_unknown', reviewedBy: null, operationId: null });
+			const humanApproval = await architectureEditorialReviewApi(
+				new Request('https://rustkore.dev/api/architecture/editorial-review/approve', {
+					method: 'POST',
+					headers: { 'content-type': 'application/json' },
+					body: JSON.stringify({ operationId: humanReviewOperationId, authorizationReference, items: [{ batchId, decisionId, proposalSha256: editedProposalSha, rationale: 'Reviewed after the automated assessment became stale.' }] }),
+				}),
+				db,
+				{ collaboratorId: operator.id, githubLogin: operator.githubLogin, sessionHash: 'synthetic-session' },
+				hooks as any,
+			);
+			expect(humanApproval?.status).toBe(200);
+			expect((await humanApproval!.json<any>()).results).toEqual([expect.objectContaining({ result: 'approved', proposalSha256: editedProposalSha })]);
+			expect(await db.prepare('SELECT review_state AS state,review_method AS method,reviewed_by AS reviewedBy FROM architecture_editorial_review_proposals WHERE batch_id=? AND decision_id=?').bind(batchId, decisionId).first<any>()).toEqual({ state: 'approved', method: 'human', reviewedBy: operator.id });
+		} finally {
+			await db.batch([
+				db.prepare("DELETE FROM web_sessions WHERE session_hash='synthetic-session'").bind(),
+				db.prepare('DELETE FROM architecture_editorial_review_operation_items WHERE operation_id=?').bind(applyOperationId),
+				db.prepare('DELETE FROM architecture_editorial_review_operation_items WHERE operation_id=?').bind(humanReviewOperationId),
+				db.prepare('DELETE FROM architecture_editorial_review_operations WHERE id IN (?,?)').bind(applyOperationId, humanReviewOperationId),
+				db
+					.prepare('DELETE FROM architecture_editorial_delegated_approval_items WHERE batch_id=? AND decision_id=?')
+					.bind(batchId, decisionId),
+				db.prepare('DELETE FROM architecture_editorial_delegated_approval_operations WHERE id IN (?,?,?,?,?)').bind(approvalOperationId, staleApprovalOperationId, staleTranslationApprovalOperationId, expiredSessionApprovalOperationId, missingAssessmentApprovalOperationId),
+				db
+					.prepare('DELETE FROM architecture_editorial_semantic_assessment_items WHERE batch_id=? AND decision_id=?')
+					.bind(batchId, decisionId),
+				db.prepare('DELETE FROM architecture_editorial_semantic_assessment_operations WHERE id IN (?,?)').bind(semanticOperationId, staleSemanticOperationId),
+				db.prepare('DELETE FROM architecture_editorial_proposal_history WHERE batch_id=? AND decision_id=?').bind(batchId, decisionId),
+				db.prepare('DELETE FROM architecture_editorial_review_proposals WHERE batch_id=? AND decision_id=?').bind(batchId, decisionId),
+				db.prepare('DELETE FROM architecture_editorial_review_batches WHERE id=?').bind(batchId),
+				db.prepare('DELETE FROM architecture_decisions WHERE id=?').bind(decisionId),
+			]);
 		}
 	});
 

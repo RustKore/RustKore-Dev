@@ -9,6 +9,8 @@ The architecture editorial queue is part of the existing authenticated architect
 3. A maintainer applies editorially approved proposals. The application transaction writes the official translations and permitted public editorial fields, preserves the formal question state, visibility, decision units and contracts, writes history, and enqueues an update through the existing Discord outbox. The existing publisher updates the associated topic; it does not create a parallel publisher or synchronize discussion replies.
 4. Publication status is read from the existing outbox. Transient Discord failures remain recoverable through the established retry and reconciliation path.
 
+Deterministic source validation and grounded semantic assessment are separate from approval. A maintainer may explicitly authorize delegated automated editorial approval for exact content that has a current, source-bound semantic assessment; the evaluator and authenticated authorizer are recorded as different actors. See [Automated editorial validation and delegated approval](architecture-editorial-automated-validation.md).
+
 ## Attribution and provenance
 
 - The history row records the authenticated account that operated the endpoint. The UI session is not treated as proof of the physical person or tool that initiated the interaction.

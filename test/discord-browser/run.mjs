@@ -27,8 +27,8 @@ const unavailableSession = `browser-session-${randomBytes(18).toString("hex")}`;
 const unavailableCsrf = `browser-csrf-${randomBytes(18).toString("hex")}`;
 const sha256 = value => createHash("sha256").update(value).digest("hex");
 const run = (args, options = {}) => {
-	const result = spawnSync("npx", ["wrangler", ...args], { cwd: root, encoding: "utf8", stdio: "pipe", ...options });
-	if (result.status !== 0) throw new Error(`Wrangler command failed: ${args.join(" ")}\n${result.stdout}\n${result.stderr}`);
+	const result = spawnSync("npx", ["wrangler", ...args], { cwd: root, encoding: "utf8", stdio: "pipe", maxBuffer: 8 * 1024 * 1024, ...options });
+	if (result.status !== 0) throw new Error(`Wrangler command failed: ${args.join(" ")}\n${result.error?.message ?? ""}\n${result.stdout}\n${result.stderr}`);
 	return result.stdout;
 };
 const d1 = sql => JSON.parse(run(["d1", "execute", "rustkore-discord-browser-test", "--local", "--command", sql, "--json", "--config", "wrangler.discord-browser.jsonc", "--persist-to", stateDir])).flatMap(item => item.results ?? []);

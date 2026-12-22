@@ -49,6 +49,38 @@ const isRecord = (value: unknown): value is Record<string, any> => !!value && ty
 const publicIdPattern = /^D\d{2}$/;
 const shaPattern = /^[a-f0-9]{64}$/;
 const operationPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+export const EDITORIAL_SEMANTIC_POLICY_VERSION = 'grounded-semantic-v1';
+const semanticTranslationSnapshotMatchesSql = (assessmentAlias = 'si', decisionIdExpression = 'd.id') => `(
+  (${assessmentAlias}.translation_revision IS NULL AND NOT EXISTS(
+    SELECT 1 FROM architecture_decision_translations current_translation WHERE current_translation.decision_id=${decisionIdExpression} AND current_translation.locale='en'
+  ))
+  OR EXISTS(
+    SELECT 1 FROM architecture_decision_translations current_translation
+    WHERE current_translation.decision_id=${decisionIdExpression} AND current_translation.locale='en'
+      AND current_translation.source_revision IS ${assessmentAlias}.translation_revision
+      AND current_translation.title IS ${assessmentAlias}.translation_title
+      AND current_translation.problem IS ${assessmentAlias}.translation_problem
+      AND current_translation.conclusion IS ${assessmentAlias}.translation_conclusion
+  )
+)`;
+const delegatedApprovalSnapshotMatchesSql = (proposalAlias = 'p', decisionAlias = 'd') => `EXISTS(
+  SELECT 1
+  FROM architecture_editorial_delegated_approval_items delegated_item
+  JOIN architecture_editorial_semantic_assessment_items semantic_item
+    ON semantic_item.operation_id=delegated_item.semantic_operation_id
+   AND semantic_item.batch_id=delegated_item.batch_id
+   AND semantic_item.decision_id=delegated_item.decision_id
+  WHERE delegated_item.operation_id=${proposalAlias}.review_operation_id
+    AND delegated_item.batch_id=${proposalAlias}.batch_id
+    AND delegated_item.decision_id=${proposalAlias}.decision_id
+    AND delegated_item.proposal_sha256=${proposalAlias}.proposal_sha256
+    AND delegated_item.result='approved'
+    AND semantic_item.result='ready_for_editorial_approval'
+    AND semantic_item.proposal_sha256=${proposalAlias}.proposal_sha256
+    AND semantic_item.source_revision=${decisionAlias}.revision
+    AND semantic_item.source_sha256=${proposalAlias}.source_sha256
+    AND ${semanticTranslationSnapshotMatchesSql('semantic_item', `${decisionAlias}.id`)}
+)`;
 const boundedOperationDetail = (value: string) => Array.from(value).slice(0, 1000).join('');
 const pack = reviewPack as any;
 
@@ -273,15 +305,17 @@ async function reviewView(db: D1Database) {
 		.prepare(
 			`SELECT p.batch_id AS batchId,b.package_id AS packageId,b.package_sha256 AS packageSha256,b.prepared_as AS preparedAs,b.imported_by AS importedBy,b.imported_at AS importedAt,COALESCE(importer.github_login,importer.name,'Authenticated account') AS importedByLabel,
       p.decision_id AS decisionId,p.source_revision AS sourceRevision,p.source_sha256 AS sourceSha256,p.proposal_json AS proposalJson,p.proposal_sha256 AS proposalSha256,p.prepared_at AS preparedAt,
-      p.review_state AS reviewState,p.reviewed_at AS reviewedAt,p.review_result AS reviewResult,p.review_rationale AS reviewRationale,p.review_authorization_reference AS reviewAuthorizationReference,p.applied_at AS appliedAt,p.publication_state AS publicationState,p.last_error AS lastError,
+      p.review_state AS reviewState,p.review_method AS reviewMethod,p.reviewed_at AS reviewedAt,p.review_result AS reviewResult,p.review_rationale AS reviewRationale,p.review_authorization_reference AS reviewAuthorizationReference,p.applied_at AS appliedAt,p.publication_state AS publicationState,p.last_error AS lastError,
       d.id,d.title AS currentTitle,d.problem AS currentProblem,d.decision_class AS decisionClass,d.conclusion,d.revision AS currentRevision,d.question_state AS questionState,d.status AS officialStatus,d.discord_topic_url AS discordTopicUrl,a.canonical_id AS canonicalId,
       (SELECT json_group_array(json_object('id',x.id,'title',x.title)) FROM (SELECT id,title FROM architecture_alternatives WHERE decision_id=d.id ORDER BY position,id LIMIT 20) x) AS alternativesJson,
-      t.title AS currentEnglishTitle,t.problem AS currentEnglishProblem,
+      t.source_revision AS currentEnglishRevision,t.title AS currentEnglishTitle,t.problem AS currentEnglishProblem,t.conclusion AS currentEnglishConclusion,
       c.content_json AS currentCopyJson,c.content_sha256 AS currentCopySha256,c.approval_state AS currentCopyApproval,
       COALESCE((SELECT o.status FROM discord_event_outbox o WHERE o.entity_type='decision' AND o.entity_id=d.id AND o.destination_key='discussions' ORDER BY o.aggregate_revision DESC,o.created_at DESC LIMIT 1),'not_queued') AS latestOutboxState,
       COALESCE(r.github_login,r.name,'Authorized reviewer') AS reviewerLabel,
       (SELECT ai.result FROM architecture_editorial_automated_review_items ai WHERE ai.batch_id=p.batch_id AND ai.decision_id=p.decision_id AND ai.proposal_sha256=p.proposal_sha256 AND ai.source_revision=p.source_revision AND ai.source_sha256=p.source_sha256 ORDER BY ai.created_at DESC,ai.operation_id DESC LIMIT 1) AS automatedReviewStatus,
-      (SELECT op.validator_id FROM architecture_editorial_automated_review_items ai JOIN architecture_editorial_automated_review_operations op ON op.id=ai.operation_id WHERE ai.batch_id=p.batch_id AND ai.decision_id=p.decision_id AND ai.proposal_sha256=p.proposal_sha256 AND ai.source_revision=p.source_revision AND ai.source_sha256=p.source_sha256 ORDER BY ai.created_at DESC,ai.operation_id DESC LIMIT 1) AS automatedReviewValidatorId
+      (SELECT op.validator_id FROM architecture_editorial_automated_review_items ai JOIN architecture_editorial_automated_review_operations op ON op.id=ai.operation_id WHERE ai.batch_id=p.batch_id AND ai.decision_id=p.decision_id AND ai.proposal_sha256=p.proposal_sha256 AND ai.source_revision=p.source_revision AND ai.source_sha256=p.source_sha256 ORDER BY ai.created_at DESC,ai.operation_id DESC LIMIT 1) AS automatedReviewValidatorId,
+      (SELECT si.result FROM architecture_editorial_semantic_assessment_items si WHERE si.batch_id=p.batch_id AND si.decision_id=p.decision_id AND si.proposal_sha256=p.proposal_sha256 AND si.source_revision=p.source_revision AND si.source_sha256=p.source_sha256 ORDER BY si.created_at DESC,si.operation_id DESC LIMIT 1) AS semanticAssessmentResult,
+      (SELECT sop.evaluator_id FROM architecture_editorial_semantic_assessment_items si JOIN architecture_editorial_semantic_assessment_operations sop ON sop.id=si.operation_id WHERE si.batch_id=p.batch_id AND si.decision_id=p.decision_id AND si.proposal_sha256=p.proposal_sha256 AND si.source_revision=p.source_revision AND si.source_sha256=p.source_sha256 ORDER BY si.created_at DESC,si.operation_id DESC LIMIT 1) AS semanticEvaluatorId
     FROM architecture_editorial_review_proposals p JOIN architecture_editorial_review_batches b ON b.id=p.batch_id
     JOIN architecture_decisions d ON d.id=p.decision_id LEFT JOIN decision_identity_associations a ON a.decision_id=d.id
     LEFT JOIN architecture_decision_translations t ON t.decision_id=d.id AND t.locale='en'
@@ -316,6 +350,16 @@ async function reviewView(db: D1Database) {
 				alternatives: alternatives.map((entry: any) => ({ id: entry.id, title: entry.title })),
 			};
 			const currentSourceSha256 = await sha256Json(source);
+			const currentTranslation =
+				row.currentEnglishRevision == null
+					? null
+					: {
+							sourceRevision: row.currentEnglishRevision,
+							title: row.currentEnglishTitle,
+							problem: row.currentEnglishProblem,
+							conclusion: row.currentEnglishConclusion,
+						};
+			const currentSourceBundleSha256 = await sha256Json({ source, translation: currentTranslation });
 			const proposed = safeJson(row.proposalJson, null);
 			const stale = currentSourceSha256 !== row.sourceSha256;
 			const currentCopy = safeJson(row.currentCopyJson, null);
@@ -334,12 +378,17 @@ async function reviewView(db: D1Database) {
 				currentRevision: row.currentRevision,
 				sourceSha256: row.sourceSha256,
 				currentSourceSha256,
+				currentSourceBundleSha256,
 				stale,
 				staleReason: stale ? 'The public source record changed after this proposal was prepared.' : '',
 				reviewState: stale && ['pending', 'approved'].includes(row.reviewState) ? 'stale' : row.reviewState,
 				reviewResult: row.reviewResult,
+				reviewMethod: row.reviewMethod,
 				automatedReview: row.automatedReviewStatus
 					? { result: row.automatedReviewStatus, validatorId: row.automatedReviewValidatorId }
+					: null,
+				semanticAssessment: row.semanticAssessmentResult
+					? { result: row.semanticAssessmentResult, evaluatorId: row.semanticEvaluatorId }
 					: null,
 				reviewRationale: row.reviewRationale,
 				reviewedAt: row.reviewedAt,
@@ -417,6 +466,42 @@ export async function architectureEditorialReviewApi(
 		if (!canMaintain && !canReview) return response({ error: 'Forbidden' }, 403);
 		const view = await reviewView(db);
 		return response({ ...view, permissions: { maintain: canMaintain, review: canReview } });
+	}
+	const semanticOperationMatch = path.match(/^\/api\/architecture\/editorial-review\/semantic-assess\/([0-9a-f-]{36})$/i);
+	if (request.method === 'GET' && semanticOperationMatch) {
+		if (!canMaintain && !canReview) return response({ error: 'Forbidden' }, 403);
+		const operation = await db
+			.prepare(
+				'SELECT id,actor_id AS operatorId,authorization_reference AS authorizationReference,evaluator_id AS evaluatorId,evaluator_identity_source AS evaluatorIdentitySource,tool_name AS toolName,model_name AS modelName,policy_version AS policyVersion,payload_sha256 AS payloadSha256,created_at AS createdAt FROM architecture_editorial_semantic_assessment_operations WHERE id=?',
+			)
+			.bind(semanticOperationMatch[1])
+			.first<any>();
+		if (!operation) return response({ error: 'Semantic assessment not found' }, 404);
+		const items = await db
+			.prepare(
+				"SELECT i.batch_id AS batchId,i.decision_id AS decisionId,i.proposal_sha256 AS proposalSha256,i.source_revision AS sourceRevision,i.source_sha256 AS sourceSha256,i.source_bundle_sha256 AS sourceBundleSha256,i.bilingual_equivalence AS bilingualEquivalence,i.source_fidelity AS sourceFidelity,i.discord_consistency AS discordConsistency,i.human_required AS humanRequired,i.result,i.findings_json AS findingsJson,i.findings_sha256 AS findingsSha256,i.created_at AS createdAt FROM architecture_editorial_semantic_assessment_items i JOIN architecture_decisions d ON d.id=i.decision_id WHERE i.operation_id=? AND d.visibility='public' AND d.question_state IS NOT NULL ORDER BY i.decision_id",
+			)
+			.bind(semanticOperationMatch[1])
+			.all<any>();
+		return response({ ...operation, items: items.results.map((item: any) => ({ ...item, findings: safeJson(item.findingsJson, {}) })) });
+	}
+	const delegatedOperationMatch = path.match(/^\/api\/architecture\/editorial-review\/authorized-automated-approve\/([0-9a-f-]{36})$/i);
+	if (request.method === 'GET' && delegatedOperationMatch) {
+		if (!canMaintain && !canReview) return response({ error: 'Forbidden' }, 403);
+		const operation = await db
+			.prepare(
+				'SELECT id,semantic_operation_id AS semanticOperationId,actor_id AS operatorId,authorization_reference AS authorizationReference,policy_version AS policyVersion,payload_sha256 AS payloadSha256,created_at AS createdAt FROM architecture_editorial_delegated_approval_operations WHERE id=?',
+			)
+			.bind(delegatedOperationMatch[1])
+			.first<any>();
+		if (!operation) return response({ error: 'Delegated approval not found' }, 404);
+		const items = await db
+			.prepare(
+				"SELECT i.batch_id AS batchId,i.decision_id AS decisionId,i.proposal_sha256 AS proposalSha256,i.source_revision AS sourceRevision,i.source_sha256 AS sourceSha256,i.semantic_operation_id AS semanticOperationId,i.result,i.created_at AS createdAt FROM architecture_editorial_delegated_approval_items i JOIN architecture_decisions d ON d.id=i.decision_id WHERE i.operation_id=? AND d.visibility='public' AND d.question_state IS NOT NULL ORDER BY i.decision_id",
+			)
+			.bind(delegatedOperationMatch[1])
+			.all<any>();
+		return response({ ...operation, items: items.results });
 	}
 
 	if (path === '/api/architecture/editorial-review/import' && request.method === 'POST') {
@@ -545,7 +630,7 @@ export async function architectureEditorialReviewApi(
 			const result = await db.batch([
 				db
 					.prepare(
-						`UPDATE architecture_editorial_review_proposals SET source_revision=?,source_sha256=?,proposal_json=?,proposal_sha256=?,prepared_by=?,prepared_as=?,prepared_at=?,review_state='pending',reviewed_by=NULL,reviewed_at=NULL,reviewed_content_sha256=NULL,review_result=NULL,review_rationale='',review_authorization_reference='',review_operation_id=NULL,updated_at=?,last_error='' WHERE batch_id=? AND decision_id=? AND proposal_sha256=? AND EXISTS(SELECT 1 FROM architecture_decisions d WHERE d.id=? AND d.visibility='public' AND d.revision=?)`,
+						`UPDATE architecture_editorial_review_proposals SET source_revision=?,source_sha256=?,proposal_json=?,proposal_sha256=?,prepared_by=?,prepared_as=?,prepared_at=?,review_state='pending',review_method='legacy_unknown',reviewed_by=NULL,reviewed_at=NULL,reviewed_content_sha256=NULL,review_result=NULL,review_rationale='',review_authorization_reference='',review_operation_id=NULL,updated_at=?,last_error='' WHERE batch_id=? AND decision_id=? AND proposal_sha256=? AND EXISTS(SELECT 1 FROM architecture_decisions d WHERE d.id=? AND d.visibility='public' AND d.revision=?)`,
 					)
 					.bind(
 						current.decision.revision,
@@ -639,11 +724,15 @@ export async function architectureEditorialReviewApi(
 					const persisted = savedByKey.get(`${item.batchId}:${item.decisionId}`);
 					return persisted
 						? {
-							...item,
-							result: persisted.result,
-							evidence: safeJson(persisted.evidenceJson, {}),
-						}
-						: { ...item, result: 'conflict', evidence: { conflict: 'The persisted validation result is incomplete; retry with a new operation ID.' } };
+								...item,
+								result: persisted.result,
+								evidence: safeJson(persisted.evidenceJson, {}),
+							}
+						: {
+								...item,
+								result: 'conflict',
+								evidence: { conflict: 'The persisted validation result is incomplete; retry with a new operation ID.' },
+							};
 				});
 				return response({
 					operationId,
@@ -818,6 +907,540 @@ export async function architectureEditorialReviewApi(
 		}
 	}
 
+	if (path === '/api/architecture/editorial-review/semantic-assess' && request.method === 'POST') {
+		if (!canReview) return response({ error: 'Forbidden' }, 403);
+		let recovery: {
+			operationId: string;
+			payloadSha256: string;
+			authorizationReference: string;
+			evaluatorId: string;
+			toolName: string;
+			modelName: string;
+		} | null = null;
+		try {
+			await hooks.requireWrite(request, identity);
+			const body = await request.json<any>(),
+				operationId = text(body.operationId, 'Operation ID', 36),
+				authorizationReference = text(body.authorizationReference, 'Authorization reference', 500),
+				evaluatorId = text(body.evaluatorId, 'Evaluator identity', 120),
+				toolName = text(body.toolName, 'Evaluation tool', 120),
+				modelName = text(body.modelName ?? '', 'Model name', 120, true);
+			if (!operationPattern.test(operationId)) return response({ error: 'Operation ID must be a UUID v4' }, 400);
+			if (body.policyVersion !== EDITORIAL_SEMANTIC_POLICY_VERSION)
+				return response({ error: 'Unsupported semantic assessment policy version' }, 400);
+			if (!Array.isArray(body.items) || body.items.length < 1 || body.items.length > 53)
+				return response({ error: 'Select between one and 53 proposals' }, 400);
+			const requested = body.items.map((item: any) => {
+				if (
+					!isRecord(item) ||
+					!isRecord(item.assessment) ||
+					!Array.isArray(item.assessment.sources) ||
+					!Array.isArray(item.assessment.findings)
+				)
+					throw new Error('Each item requires a structured assessment, source list, and findings list');
+				const assessment = item.assessment;
+				const sources = assessment.sources.map((source: any) => {
+					if (!isRecord(source)) throw new Error('Assessment sources must be structured records');
+					const reference = text(source.reference, 'Source reference', 1000),
+						revision = text(source.revision, 'Source revision', 120),
+						sha256 = text(source.sha256, 'Source hash', 64);
+					let url: URL;
+					try {
+						url = new URL(reference);
+					} catch {
+						throw new Error('Assessment source references must be HTTPS URLs');
+					}
+					if (url.protocol !== 'https:' || !shaPattern.test(sha256))
+						throw new Error('Assessment sources need HTTPS references and SHA-256 hashes');
+					return { reference, revision, sha256, role: text(source.role, 'Source role', 120) };
+				});
+				const findings = assessment.findings.map((finding: any) => {
+					if (!isRecord(finding)) throw new Error('Assessment findings must be structured records');
+					return {
+						claim: text(finding.claim, 'Assessment claim', 500),
+						evidence: text(finding.evidence, 'Assessment evidence', 2000),
+						references: Array.isArray(finding.references)
+							? finding.references.map((ref: any) => text(ref, 'Finding source reference', 1000))
+							: [],
+					};
+				});
+				const humanReasons = Array.isArray(assessment.humanReasons)
+					? assessment.humanReasons.map((reason: any) => text(reason, 'Human review reason', 500))
+					: [];
+				if (!sources.length || sources.length > 30 || findings.length > 100 || humanReasons.length > 30)
+					throw new Error('Assessment source, finding, or human-reason count is outside the supported range');
+				const bilingualEquivalence = text(assessment.bilingualEquivalence, 'Bilingual equivalence', 20),
+					sourceFidelity = text(assessment.sourceFidelity, 'Source fidelity', 20),
+					discordConsistency = text(assessment.discordConsistency, 'Discord consistency', 20);
+				if (
+					!['equivalent', 'different', 'uncertain'].includes(bilingualEquivalence) ||
+					!['faithful', 'divergent', 'uncertain'].includes(sourceFidelity) ||
+					!['consistent', 'inconsistent', 'uncertain'].includes(discordConsistency)
+				)
+					throw new Error('Assessment classifications are invalid');
+				return {
+					batchId: text(item.batchId, 'Batch ID', 36),
+					decisionId: text(item.decisionId, 'Decision ID', 100),
+					proposalSha256: text(item.proposalSha256, 'Proposal hash', 64),
+					sourceBundleSha256: text(item.sourceBundleSha256, 'Evaluated source bundle hash', 64),
+					assessment: { bilingualEquivalence, sourceFidelity, discordConsistency, humanReasons, sources, findings },
+				};
+			});
+			if (
+				requested.some((item: any) => !shaPattern.test(item.proposalSha256) || !shaPattern.test(item.sourceBundleSha256)) ||
+				new Set(requested.map((item: any) => `${item.batchId}:${item.decisionId}`)).size !== requested.length
+			)
+				return response({ error: 'Selected proposals must be unique and carry valid hashes' }, 400);
+			const payloadSha256 = await sha256Json({
+				action: 'semantic_assessment',
+				requested,
+				authorizationReference,
+				evaluatorId,
+				toolName,
+				modelName,
+				policyVersion: EDITORIAL_SEMANTIC_POLICY_VERSION,
+			});
+			recovery = { operationId, payloadSha256, authorizationReference, evaluatorId, toolName, modelName };
+			const prior = await db
+				.prepare(
+					'SELECT payload_sha256 AS payloadSha256,actor_id AS actorId FROM architecture_editorial_semantic_assessment_operations WHERE id=?',
+				)
+				.bind(operationId)
+				.first<any>();
+			if (prior) {
+				if (prior.payloadSha256 !== payloadSha256) return response({ error: 'Operation ID was already used for a different request' }, 409);
+				const saved = await db
+					.prepare(
+						'SELECT batch_id AS batchId,decision_id AS decisionId,proposal_sha256 AS proposalSha256,source_revision AS sourceRevision,source_sha256 AS sourceSha256,source_bundle_sha256 AS sourceBundleSha256,result,findings_json AS findingsJson,findings_sha256 AS findingsSha256 FROM architecture_editorial_semantic_assessment_items WHERE operation_id=? ORDER BY decision_id',
+					)
+					.bind(operationId)
+					.all<any>();
+				return response({
+					operationId,
+					operatorId: prior.actorId,
+					evaluatorId,
+					evaluatorIdentitySource: 'operator_asserted',
+					toolName,
+					modelName,
+					policyVersion: EDITORIAL_SEMANTIC_POLICY_VERSION,
+					authorizationReference,
+					idempotent: true,
+					results: saved.results.map(({ findingsJson, ...item }: any) => ({ ...item, findings: safeJson(findingsJson, {}) })),
+					officialRecordsChanged: false,
+					discordPublished: false,
+				});
+			}
+			const ids = requested.map((item: any) => item.decisionId),
+				currentById = await currentQuestions(db, ids),
+				proposals = await db
+					.prepare(
+						`SELECT batch_id AS batchId,decision_id AS decisionId,source_revision AS sourceRevision,source_sha256 AS sourceSha256,proposal_sha256 AS proposalSha256,review_state AS reviewState FROM architecture_editorial_review_proposals WHERE decision_id IN (${ids.map(() => '?').join(',')})`,
+					)
+					.bind(...ids)
+					.all<any>(),
+				proposalByKey = new Map(proposals.results.map((row: any) => [`${row.batchId}:${row.decisionId}`, row]));
+			const timestamp = now();
+			const statements: any[] = [
+				db
+					.prepare(
+						"INSERT INTO architecture_editorial_semantic_assessment_operations(id,actor_id,authorization_reference,evaluator_id,evaluator_identity_source,tool_name,model_name,policy_version,payload_sha256,created_at) VALUES(?,?,?,?,'operator_asserted',?,?,?,?,?)",
+					)
+					.bind(
+						operationId,
+						identity.collaboratorId,
+						authorizationReference,
+						evaluatorId,
+						toolName,
+						modelName,
+						EDITORIAL_SEMANTIC_POLICY_VERSION,
+						payloadSha256,
+						timestamp,
+					),
+			];
+			const results: any[] = [];
+			for (const item of requested) {
+				const current = currentById.get(item.decisionId),
+					row = proposalByKey.get(`${item.batchId}:${item.decisionId}`);
+				let result: 'ready_for_editorial_approval' | 'requires_human' | 'conflict' = 'requires_human',
+					sourceBundleSha256 = item.sourceBundleSha256,
+					currentSourceBundleSha256 = '',
+					sourceBundleMatches = false;
+				if (
+					!current ||
+					!row ||
+					row.reviewState !== 'pending' ||
+					row.proposalSha256 !== item.proposalSha256 ||
+					Number(row.sourceRevision) !== Number(current.decision.revision) ||
+					row.sourceSha256 !== current.sourceSha256
+				)
+					result = 'conflict';
+				else {
+					currentSourceBundleSha256 = await sha256Json({ source: current.source, translation: current.translation ?? null });
+					sourceBundleMatches = item.sourceBundleSha256 === currentSourceBundleSha256;
+					const assessment = item.assessment;
+					if (!sourceBundleMatches) result = 'conflict';
+					else if (
+						assessment.bilingualEquivalence === 'equivalent' &&
+						assessment.sourceFidelity === 'faithful' &&
+						assessment.discordConsistency === 'consistent' &&
+						assessment.humanReasons.length === 0 &&
+						assessment.findings.length > 0
+					)
+						result = 'ready_for_editorial_approval';
+				}
+				const findings = {
+					assessment: item.assessment,
+					semanticAssessment: true,
+					deterministicProof: false,
+					sourceSnapshotMatch: sourceBundleMatches,
+					currentSourceBundleSha256,
+					humanReasons:
+						result === 'conflict' && currentSourceBundleSha256
+							? ['The evaluated source bundle no longer matches current official content.']
+							: result === 'requires_human'
+								? item.assessment.humanReasons.length
+									? item.assessment.humanReasons
+									: ['Assessment does not establish equivalence, source fidelity, and Discord consistency without ambiguity.']
+								: [],
+					sourceBundleSha256,
+				};
+				const findingsSha256 = await sha256Json(findings);
+				statements.push(
+					db
+						.prepare(
+							'INSERT INTO architecture_editorial_semantic_assessment_items(operation_id,batch_id,decision_id,proposal_sha256,source_revision,source_sha256,source_bundle_sha256,translation_revision,translation_title,translation_problem,translation_conclusion,bilingual_equivalence,source_fidelity,discord_consistency,human_required,result,findings_json,findings_sha256,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+						)
+						.bind(
+							operationId,
+							item.batchId,
+							item.decisionId,
+							item.proposalSha256,
+							Number(current?.decision.revision ?? row?.sourceRevision ?? 1),
+							current?.sourceSha256 ?? row?.sourceSha256 ?? '0'.repeat(64),
+							sourceBundleSha256,
+							sourceBundleMatches ? (current?.translation?.sourceRevision ?? null) : null,
+							sourceBundleMatches ? (current?.translation?.title ?? null) : null,
+							sourceBundleMatches ? (current?.translation?.problem ?? null) : null,
+							sourceBundleMatches ? (current?.translation?.conclusion ?? null) : null,
+							item.assessment.bilingualEquivalence,
+							item.assessment.sourceFidelity,
+							item.assessment.discordConsistency,
+							result === 'requires_human' ? 1 : 0,
+							result,
+							JSON.stringify(findings),
+							findingsSha256,
+							timestamp,
+						),
+				);
+				results.push({
+					batchId: item.batchId,
+					decisionId: item.decisionId,
+					proposalSha256: item.proposalSha256,
+					sourceRevision: current?.decision.revision ?? null,
+					sourceSha256: current?.sourceSha256 ?? null,
+					sourceBundleSha256,
+					result,
+					findingsSha256,
+					findings,
+				});
+			}
+			await db.batch(statements);
+			return response({
+				operationId,
+				operatorId: identity.collaboratorId,
+				evaluatorId,
+				evaluatorIdentitySource: 'operator_asserted',
+				toolName,
+				modelName,
+				policyVersion: EDITORIAL_SEMANTIC_POLICY_VERSION,
+				authorizationReference,
+				results,
+				officialRecordsChanged: false,
+				discordPublished: false,
+			});
+		} catch (error) {
+			if (recovery) {
+				const prior = await db
+					.prepare(
+						'SELECT payload_sha256 AS payloadSha256,actor_id AS actorId FROM architecture_editorial_semantic_assessment_operations WHERE id=?',
+					)
+					.bind(recovery.operationId)
+					.first<any>();
+				if (prior?.payloadSha256 === recovery.payloadSha256) {
+					const saved = await db
+						.prepare(
+							'SELECT batch_id AS batchId,decision_id AS decisionId,proposal_sha256 AS proposalSha256,source_revision AS sourceRevision,source_sha256 AS sourceSha256,source_bundle_sha256 AS sourceBundleSha256,result,findings_json AS findingsJson,findings_sha256 AS findingsSha256 FROM architecture_editorial_semantic_assessment_items WHERE operation_id=? ORDER BY decision_id',
+						)
+						.bind(recovery.operationId)
+						.all<any>();
+					return response({
+						operationId: recovery.operationId,
+						operatorId: prior.actorId,
+						evaluatorId: recovery.evaluatorId,
+						evaluatorIdentitySource: 'operator_asserted',
+						toolName: recovery.toolName,
+						modelName: recovery.modelName,
+						policyVersion: EDITORIAL_SEMANTIC_POLICY_VERSION,
+						authorizationReference: recovery.authorizationReference,
+						idempotent: true,
+						results: saved.results.map(({ findingsJson, ...item }: any) => ({ ...item, findings: safeJson(findingsJson, {}) })),
+						officialRecordsChanged: false,
+						discordPublished: false,
+					});
+				}
+			}
+			return response(
+				{ error: error instanceof Error ? error.message : 'Semantic assessment could not be recorded' },
+				/Forbidden|session|authoriz/i.test(String(error)) ? 403 : 400,
+			);
+		}
+	}
+
+	if (path === '/api/architecture/editorial-review/authorized-automated-approve' && request.method === 'POST') {
+		if (!canMaintain) return response({ error: 'Forbidden' }, 403);
+		let recovery: { operationId: string; semanticOperationId: string; authorizationReference: string; payloadSha256: string } | null = null;
+		try {
+			await hooks.requireWrite(request, identity);
+			const body = await request.json<any>(),
+				operationId = text(body.operationId, 'Operation ID', 36),
+				semanticOperationId = text(body.semanticOperationId, 'Semantic operation ID', 36),
+				authorizationReference = text(body.authorizationReference, 'Authorization reference', 500);
+			if (!operationPattern.test(operationId) || !operationPattern.test(semanticOperationId))
+				return response({ error: 'Operation IDs must be UUID v4 values' }, 400);
+			if (!Array.isArray(body.items) || !body.items.length || body.items.length > 53)
+				return response({ error: 'Select between one and 53 proposals' }, 400);
+			const requested = body.items.map((item: any) => ({
+				batchId: text(item.batchId, 'Batch ID', 36),
+				decisionId: text(item.decisionId, 'Decision ID', 100),
+				proposalSha256: text(item.proposalSha256, 'Proposal hash', 64),
+			}));
+			if (
+				requested.some((item: any) => !shaPattern.test(item.proposalSha256)) ||
+				new Set(requested.map((item: any) => `${item.batchId}:${item.decisionId}`)).size !== requested.length
+			)
+				return response({ error: 'Selected proposals must be unique and carry valid hashes' }, 400);
+			const payloadSha256 = await sha256Json({
+				action: 'authorized_automated_approval',
+				semanticOperationId,
+				items: requested,
+				authorizationReference,
+				policyVersion: EDITORIAL_SEMANTIC_POLICY_VERSION,
+			});
+			recovery = { operationId, semanticOperationId, authorizationReference, payloadSha256 };
+			const prior = await db
+				.prepare(
+					'SELECT payload_sha256 AS payloadSha256,actor_id AS actorId FROM architecture_editorial_delegated_approval_operations WHERE id=?',
+				)
+				.bind(operationId)
+				.first<any>();
+			if (prior && prior.payloadSha256 !== payloadSha256)
+				return response({ error: 'Operation ID was already used for a different request' }, 409);
+			if (prior) {
+				const saved = await db
+					.prepare(
+						'SELECT batch_id AS batchId,decision_id AS decisionId,proposal_sha256 AS proposalSha256,result FROM architecture_editorial_delegated_approval_items WHERE operation_id=? ORDER BY decision_id',
+					)
+					.bind(operationId)
+					.all<any>();
+				return response({
+					operationId,
+					semanticOperationId,
+					operatorId: prior.actorId,
+					authorizationReference,
+					idempotent: true,
+					results: saved.results,
+					officialRecordsChanged: false,
+					discordPublished: false,
+				});
+			}
+			const semanticOp = await db
+				.prepare('SELECT policy_version AS policyVersion FROM architecture_editorial_semantic_assessment_operations WHERE id=?')
+				.bind(semanticOperationId)
+				.first<any>();
+			if (!semanticOp || semanticOp.policyVersion !== EDITORIAL_SEMANTIC_POLICY_VERSION)
+				return response({ error: 'The semantic assessment operation or policy is unavailable' }, 409);
+			const ids = requested.map((item: any) => item.decisionId),
+				currentById = await currentQuestions(db, ids),
+				rows = await db
+					.prepare(
+						`SELECT batch_id AS batchId,decision_id AS decisionId,source_revision AS sourceRevision,source_sha256 AS sourceSha256,proposal_sha256 AS proposalSha256,review_state AS reviewState FROM architecture_editorial_review_proposals WHERE decision_id IN (${ids.map(() => '?').join(',')})`,
+					)
+					.bind(...ids)
+					.all<any>(),
+				byKey = new Map(rows.results.map((row: any) => [`${row.batchId}:${row.decisionId}`, row]));
+			const assessments = await db
+					.prepare(
+						`SELECT batch_id AS batchId,decision_id AS decisionId,proposal_sha256 AS proposalSha256,source_revision AS sourceRevision,source_sha256 AS sourceSha256,source_bundle_sha256 AS sourceBundleSha256,result FROM architecture_editorial_semantic_assessment_items WHERE operation_id=? AND decision_id IN (${ids.map(() => '?').join(',')})`,
+					)
+					.bind(semanticOperationId, ...ids)
+					.all<any>(),
+				assessmentByKey = new Map(assessments.results.map((row: any) => [`${row.batchId}:${row.decisionId}`, row]));
+			if (requested.some((item: any) => !assessmentByKey.has(`${item.batchId}:${item.decisionId}`)))
+				return response({ error: 'Every selected proposal needs an item in the selected semantic assessment' }, 409);
+			const timestamp = now(),
+				statements: any[] = [
+					db
+						.prepare(
+							'INSERT INTO architecture_editorial_delegated_approval_operations(id,semantic_operation_id,actor_id,authorization_reference,policy_version,payload_sha256,created_at) VALUES(?,?,?,?,?,?,?)',
+						)
+						.bind(
+							operationId,
+							semanticOperationId,
+							identity.collaboratorId,
+							authorizationReference,
+							EDITORIAL_SEMANTIC_POLICY_VERSION,
+							payloadSha256,
+							timestamp,
+						),
+				],
+				results: any[] = [];
+			for (const item of requested) {
+				const current = currentById.get(item.decisionId),
+					row = byKey.get(`${item.batchId}:${item.decisionId}`),
+					assessment = assessmentByKey.get(`${item.batchId}:${item.decisionId}`);
+				const currentBundleSha256 = current ? await sha256Json({ source: current.source, translation: current.translation ?? null }) : '';
+				const valid = Boolean(
+					current &&
+					row &&
+					assessment &&
+					row.reviewState === 'pending' &&
+					row.proposalSha256 === item.proposalSha256 &&
+					assessment.proposalSha256 === item.proposalSha256 &&
+					assessment.result === 'ready_for_editorial_approval' &&
+					Number(row.sourceRevision) === Number(current.decision.revision) &&
+					row.sourceSha256 === current.sourceSha256 &&
+					Number(assessment.sourceRevision) === Number(current.decision.revision) &&
+					assessment.sourceSha256 === current.sourceSha256 &&
+					assessment.sourceBundleSha256 === currentBundleSha256,
+				);
+				const result = valid ? 'approved' : 'conflict';
+				if (valid) {
+					const rationale = `Authorized automated editorial approval; semantic assessment ${semanticOperationId}.`;
+					statements.push(
+						db
+							.prepare(
+								`UPDATE architecture_editorial_review_proposals SET review_state='approved',reviewed_by=?,reviewed_at=?,reviewed_content_sha256=proposal_sha256,review_result='approved',review_method='authorized_automation',review_rationale=?,review_operation_id=?,review_authorization_reference=?,updated_at=? WHERE batch_id=? AND decision_id=? AND proposal_sha256=? AND review_state='pending' AND source_revision=? AND source_sha256=? AND EXISTS(SELECT 1 FROM architecture_decisions d WHERE d.id=? AND d.visibility='public' AND d.revision=?) AND EXISTS(SELECT 1 FROM architecture_editorial_semantic_assessment_items si WHERE si.operation_id=? AND si.batch_id=? AND si.decision_id=? AND si.proposal_sha256=? AND si.source_bundle_sha256=? AND si.result='ready_for_editorial_approval' AND ${semanticTranslationSnapshotMatchesSql('si', 'si.decision_id')}) AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL)`,
+							)
+							.bind(
+								identity.collaboratorId,
+								timestamp,
+								rationale,
+								operationId,
+								authorizationReference,
+								timestamp,
+								item.batchId,
+								item.decisionId,
+								item.proposalSha256,
+								current.decision.revision,
+								current.sourceSha256,
+								item.decisionId,
+								current.decision.revision,
+								semanticOperationId,
+								item.batchId,
+								item.decisionId,
+								item.proposalSha256,
+								assessment.sourceBundleSha256,
+								identity.sessionHash,
+								identity.collaboratorId,
+							),
+					);
+					statements.push(
+						db
+							.prepare(
+								"INSERT INTO architecture_editorial_proposal_history(id,batch_id,decision_id,action,source_revision,source_sha256,proposal_sha256,actor_id,actor_label,operation_id,rationale,created_at) SELECT ?,?,?, 'approved',?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM architecture_editorial_review_proposals WHERE batch_id=? AND decision_id=? AND review_state='approved' AND review_operation_id=? AND proposal_sha256=?)",
+							)
+							.bind(
+								randomId(),
+								item.batchId,
+								item.decisionId,
+								current.decision.revision,
+								current.sourceSha256,
+								item.proposalSha256,
+								identity.collaboratorId,
+								identity.githubLogin,
+								operationId,
+								rationale,
+								timestamp,
+								item.batchId,
+								item.decisionId,
+								operationId,
+								item.proposalSha256,
+							),
+					);
+				}
+				statements.push(
+					db
+						.prepare(
+							"INSERT INTO architecture_editorial_delegated_approval_items(operation_id,batch_id,decision_id,proposal_sha256,source_revision,source_sha256,semantic_operation_id,result,created_at) VALUES(?,?,?,?,?,?,?,CASE WHEN ?='approved' AND EXISTS(SELECT 1 FROM architecture_editorial_review_proposals WHERE batch_id=? AND decision_id=? AND review_state='approved' AND review_operation_id=? AND proposal_sha256=?) THEN 'approved' ELSE 'conflict' END,?)",
+						)
+						.bind(
+							operationId,
+							item.batchId,
+							item.decisionId,
+							item.proposalSha256,
+							Number(current?.decision.revision ?? row?.sourceRevision ?? 1),
+							current?.sourceSha256 ?? row?.sourceSha256 ?? '0'.repeat(64),
+							semanticOperationId,
+							result,
+							item.batchId,
+							item.decisionId,
+							operationId,
+							item.proposalSha256,
+							timestamp,
+						),
+				);
+				results.push({ ...item, result });
+			}
+			await db.batch(statements);
+			const persisted = await db
+				.prepare(
+					'SELECT batch_id AS batchId,decision_id AS decisionId,proposal_sha256 AS proposalSha256,result FROM architecture_editorial_delegated_approval_items WHERE operation_id=? ORDER BY decision_id',
+				)
+				.bind(operationId)
+				.all<any>();
+			return response({
+				operationId,
+				semanticOperationId,
+				operatorId: identity.collaboratorId,
+				authorizationReference,
+				results: persisted.results,
+				officialRecordsChanged: false,
+				discordPublished: false,
+			});
+		} catch (error) {
+			if (recovery) {
+				const prior = await db
+					.prepare(
+						'SELECT payload_sha256 AS payloadSha256,actor_id AS actorId FROM architecture_editorial_delegated_approval_operations WHERE id=?',
+					)
+					.bind(recovery.operationId)
+					.first<any>();
+				if (prior?.payloadSha256 === recovery.payloadSha256) {
+					const saved = await db
+						.prepare(
+							'SELECT batch_id AS batchId,decision_id AS decisionId,proposal_sha256 AS proposalSha256,result FROM architecture_editorial_delegated_approval_items WHERE operation_id=? ORDER BY decision_id',
+						)
+						.bind(recovery.operationId)
+						.all<any>();
+					return response({
+						operationId: recovery.operationId,
+						semanticOperationId: recovery.semanticOperationId,
+						operatorId: prior.actorId,
+						authorizationReference: recovery.authorizationReference,
+						idempotent: true,
+						results: saved.results,
+						officialRecordsChanged: false,
+						discordPublished: false,
+					});
+				}
+			}
+			return response(
+				{ error: error instanceof Error ? error.message : 'Delegated editorial approval failed' },
+				/Forbidden|session|authoriz/i.test(String(error)) ? 403 : 400,
+			);
+		}
+	}
+
 	const actionMatch = path.match(/^\/api\/architecture\/editorial-review\/(approve|reject|request-changes|apply)$/);
 	if (actionMatch && request.method === 'POST') {
 		const action = actionMatch[1];
@@ -861,7 +1484,7 @@ export async function architectureEditorialReviewApi(
 			if (!priorOperation)
 				await db
 					.prepare(
-						'INSERT INTO architecture_editorial_review_operations(id,action,reviewer_id,authorization_reference,payload_sha256,created_at,actor_id,actor_role,actor_origin) VALUES(?,?,?,?,?,?,?,?,?)',
+						'INSERT INTO architecture_editorial_review_operations(id,action,reviewer_id,authorization_reference,payload_sha256,created_at,actor_id,actor_role,actor_origin,approval_mode) VALUES(?,?,?,?,?,?,?,?,?,?)',
 					)
 					.bind(
 						operationId,
@@ -873,6 +1496,7 @@ export async function architectureEditorialReviewApi(
 						identity.collaboratorId,
 						action === 'apply' ? 'applier' : 'reviewer',
 						'authenticated_session',
+						action === 'approve' ? 'human' : 'not_an_approval',
 					)
 					.run();
 			const completedKeys = new Set(priorResults.map((entry: any) => `${entry.batchId}:${entry.decisionId}`));
@@ -882,7 +1506,7 @@ export async function architectureEditorialReviewApi(
 				currentById = await currentQuestions(db, ids),
 				proposalRowsResult = await db
 					.prepare(
-						`SELECT batch_id AS batchId,decision_id AS decisionId,source_revision AS sourceRevision,source_sha256 AS sourceSha256,proposal_json AS proposalJson,proposal_sha256 AS proposalSha256,review_state AS reviewState,reviewed_content_sha256 AS reviewedContentSha256,reviewed_by AS reviewedBy,reviewed_at AS reviewedAt,review_authorization_reference AS reviewAuthorizationReference FROM architecture_editorial_review_proposals WHERE decision_id IN (${ids.map(() => '?').join(',')})`,
+						`SELECT p.batch_id AS batchId,p.decision_id AS decisionId,p.source_revision AS sourceRevision,p.source_sha256 AS sourceSha256,p.proposal_json AS proposalJson,p.proposal_sha256 AS proposalSha256,p.review_state AS reviewState,p.reviewed_content_sha256 AS reviewedContentSha256,p.reviewed_by AS reviewedBy,p.reviewed_at AS reviewedAt,p.review_authorization_reference AS reviewAuthorizationReference,p.review_method AS reviewMethod,p.review_operation_id AS reviewOperationId,(SELECT si.source_bundle_sha256 FROM architecture_editorial_delegated_approval_items dai JOIN architecture_editorial_semantic_assessment_items si ON si.operation_id=dai.semantic_operation_id AND si.batch_id=dai.batch_id AND si.decision_id=dai.decision_id WHERE dai.operation_id=p.review_operation_id AND dai.batch_id=p.batch_id AND dai.decision_id=p.decision_id AND dai.proposal_sha256=p.proposal_sha256 AND dai.result='approved' LIMIT 1) AS approvedSourceBundleSha256 FROM architecture_editorial_review_proposals p WHERE p.decision_id IN (${ids.map(() => '?').join(',')})`,
 					)
 					.bind(...ids)
 					.all<any>();
@@ -897,7 +1521,10 @@ export async function architectureEditorialReviewApi(
 					proposalRow &&
 					(!current ||
 						proposalRow.sourceSha256 !== current.sourceSha256 ||
-						Number(proposalRow.sourceRevision) !== Number(current.decision.revision)),
+						Number(proposalRow.sourceRevision) !== Number(current.decision.revision) ||
+						(proposalRow.reviewMethod === 'authorized_automation' &&
+							proposalRow.approvedSourceBundleSha256 !==
+								(await sha256Json({ source: current.source, translation: current.translation ?? null })))),
 				);
 				if (!proposalRow || !current || proposalRow.proposalSha256 !== item.proposalSha256 || sourceChanged) {
 					conflicts.push({
@@ -944,7 +1571,7 @@ export async function architectureEditorialReviewApi(
 						statements.push(
 							db
 								.prepare(
-									"UPDATE architecture_editorial_review_proposals SET review_state='stale',last_error=?,updated_at=? WHERE batch_id=? AND decision_id=? AND review_state IN ('pending','approved') AND proposal_sha256=? AND (source_revision<>? OR source_sha256<>? OR NOT EXISTS(SELECT 1 FROM architecture_decisions d WHERE d.id=? AND d.visibility='public' AND d.revision=?))",
+									`UPDATE architecture_editorial_review_proposals SET review_state='stale',last_error=?,updated_at=? WHERE batch_id=? AND decision_id=? AND review_state IN ('pending','approved') AND proposal_sha256=? AND (source_revision<>? OR source_sha256<>? OR NOT EXISTS(SELECT 1 FROM architecture_decisions d WHERE d.id=? AND d.visibility='public' AND d.revision=?) OR (review_method='authorized_automation' AND NOT EXISTS(SELECT 1 FROM architecture_decisions d WHERE d.id=architecture_editorial_review_proposals.decision_id AND ${delegatedApprovalSnapshotMatchesSql('architecture_editorial_review_proposals', 'd')})))`,
 								)
 								.bind(
 									detail,
@@ -1027,7 +1654,7 @@ export async function architectureEditorialReviewApi(
 						statements.push(
 							db
 								.prepare(
-									"INSERT INTO architecture_editorial_review_assertions(operation_id,batch_id,decision_id,assertion_ok) SELECT ?,?,?,CASE WHEN EXISTS(SELECT 1 FROM architecture_editorial_review_proposals p JOIN architecture_decisions d ON d.id=p.decision_id WHERE p.batch_id=? AND p.decision_id=? AND p.proposal_sha256=? AND p.review_state='approved' AND p.reviewed_content_sha256=p.proposal_sha256 AND p.source_revision=d.revision AND p.source_sha256=? AND d.visibility='public' AND d.question_state IS NOT NULL AND d.revision=? AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL)) THEN 1 ELSE 0 END",
+									`INSERT INTO architecture_editorial_review_assertions(operation_id,batch_id,decision_id,assertion_ok) SELECT ?,?,?,CASE WHEN EXISTS(SELECT 1 FROM architecture_editorial_review_proposals p JOIN architecture_decisions d ON d.id=p.decision_id WHERE p.batch_id=? AND p.decision_id=? AND p.proposal_sha256=? AND p.review_state='approved' AND p.reviewed_content_sha256=p.proposal_sha256 AND p.source_revision=d.revision AND p.source_sha256=? AND d.visibility='public' AND d.question_state IS NOT NULL AND d.revision=? AND (p.review_method<>'authorized_automation' OR ${delegatedApprovalSnapshotMatchesSql('p', 'd')}) AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL)) THEN 1 ELSE 0 END`,
 								)
 								.bind(
 									operationId,
@@ -1211,7 +1838,7 @@ export async function architectureEditorialReviewApi(
 								),
 							db
 								.prepare(
-									"UPDATE architecture_editorial_review_proposals SET review_state=?,reviewed_by=?,reviewed_at=?,reviewed_content_sha256=proposal_sha256,review_result=?,review_rationale=?,review_operation_id=?,review_authorization_reference=?,updated_at=? WHERE batch_id=? AND decision_id=? AND proposal_sha256=? AND review_state='pending' AND EXISTS(SELECT 1 FROM architecture_editorial_review_assertions WHERE operation_id=? AND batch_id=? AND decision_id=? AND assertion_ok=1)",
+									"UPDATE architecture_editorial_review_proposals SET review_state=?,reviewed_by=?,reviewed_at=?,reviewed_content_sha256=proposal_sha256,review_result=?,review_method='human',review_rationale=?,review_operation_id=?,review_authorization_reference=?,updated_at=? WHERE batch_id=? AND decision_id=? AND proposal_sha256=? AND review_state='pending' AND EXISTS(SELECT 1 FROM architecture_editorial_review_assertions WHERE operation_id=? AND batch_id=? AND decision_id=? AND assertion_ok=1)",
 								)
 								.bind(
 									reviewResult,
