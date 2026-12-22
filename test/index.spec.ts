@@ -469,6 +469,8 @@ beforeAll(async () => {
 	await db.prepare("INSERT INTO discord_architecture_publication_copies(decision_id,source_revision,source_sha256,content_json,content_sha256,approval_state,updated_by,reviewed_by,reviewed_at,created_at,updated_at) VALUES(?,1,?, '{}',?,'approved',?,?,?, ?,?)").bind(legacyProvenanceDecision,"e".repeat(64),"f".repeat(64),legacyProvenanceActor,legacyProvenanceActor,legacyProvenanceTimestamp,legacyProvenanceTimestamp,legacyProvenanceTimestamp).run();
 	await applyD1Migrations(db,[{name:"0059_editorial_automated_validation.sql",queries:migrationQueries(architectureEditorialAutomatedValidationMigration)}]);
 	await applyD1Migrations(db,[{name:"0060_editorial_semantic_assessment_and_delegated_approval.sql",queries:migrationQueries(architectureEditorialSemanticApprovalMigration)}]);
+	expect(await db.prepare("SELECT review_method AS reviewMethod FROM architecture_editorial_review_proposals WHERE batch_id=? AND decision_id=?").bind(legacyProvenanceBatch,legacyProvenanceDecision).first<any>()).toEqual({reviewMethod:"legacy_unknown"});
+	expect(await db.prepare("SELECT approval_mode AS approvalMode FROM architecture_editorial_review_operations WHERE id=?").bind(legacyProvenanceOperation).first<any>()).toEqual({approvalMode:"legacy_unknown"});
 	expect(await db.prepare("SELECT approval_state AS state,reviewed_by AS reviewer FROM discord_architecture_publication_copies WHERE decision_id=?").bind(legacyProvenanceDecision).first<any>()).toEqual({state:"approved",reviewer:legacyProvenanceActor});
 	expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_editorial_proposal_provenance WHERE history_id=?").bind(legacyProvenanceHistory).first<any>()).count)).toBe(0);
 	expect(await db.prepare("SELECT actor_id AS actorId,actor_role AS actorRole,actor_origin AS actorOrigin FROM architecture_editorial_review_operations WHERE id=?").bind(legacyProvenanceOperation).first<any>()).toEqual({ actorId: null, actorRole: "legacy_unknown", actorOrigin: "legacy_unknown" });
@@ -7249,6 +7251,22 @@ describe("consolidated architecture editorial review", () => {
 				hooks as any,
 			);
 			expect((await replay!.json<any>()).idempotent).toBe(true);
+			const reusedApprovalIdWithDifferentScope = await architectureEditorialReviewApi(
+				new Request('https://rustkore.dev/api/architecture/editorial-review/authorized-automated-approve', {
+					method: 'POST',
+					headers: { 'content-type': 'application/json' },
+					body: JSON.stringify({
+						operationId: approvalOperationId,
+						semanticOperationId,
+						authorizationReference: `${authorizationReference} changed item scope`,
+						items: [{ batchId, decisionId, proposalSha256: proposalSha }],
+					}),
+				}),
+				db,
+				{ collaboratorId: operator.id, githubLogin: operator.githubLogin, sessionHash: 'synthetic-session' },
+				hooks as any,
+			);
+			expect(reusedApprovalIdWithDifferentScope?.status).toBe(409);
 			const queue = await architectureEditorialReviewApi(
 				new Request('https://rustkore.dev/api/architecture/editorial-review'),
 				db,

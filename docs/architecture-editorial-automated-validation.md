@@ -39,11 +39,15 @@ the proposal review state or official records.
 ## Explicit delegated approval
 
 `POST /api/architecture/editorial-review/authorized-automated-approve` requires
-the maintainer capability, a fresh authenticated write session, an explicit
-authorization reference, the semantic assessment operation ID, and exact item
-hashes. The server rechecks proposal state, current public source revision and
-hash, and the full source-bundle hash against the selected assessment before
-recording approval.
+the maintainer capability, a fresh authenticated write session, the semantic
+assessment operation ID, and exact item hashes. The authenticated maintainer
+request itself is the scoped authorization: it binds the operator, one operation,
+the selected D-IDs, proposal hashes, assessment, and policy. The text
+`authorizationReference` is audit context only; it grants no authority and its
+reuse cannot bypass authentication, capability checks, or the per-operation
+payload binding. The server rechecks proposal state, current public source
+revision and hash, and the full source-bundle hash against the selected
+assessment before recording approval.
 
 The authenticated account remains the recorded authorizer. The proposal and
 audit trail identify the method as `authorized_automation`; they do not claim a
