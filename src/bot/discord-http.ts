@@ -204,7 +204,7 @@ function safeTranslationText(value: unknown, max: number): string {
 		.slice(0, max);
 }
 
-async function architecturePortugueseReply(payload: any, env: Env): Promise<Response> {
+async function architecturePortugueseReply(payload: any, env: Env, deadline: number): Promise<Response> {
 	const unavailable = 'A versão em português desta publicação não está disponível no momento.';
 	const message = payload.message;
 	const member = payload.member?.user ?? payload.user;
@@ -220,7 +220,7 @@ async function architecturePortugueseReply(payload: any, env: Env): Promise<Resp
 	) return privateReply(unavailable);
 
 	try {
-		const linked = await env.rustkore_db.prepare(`
+		const linked = await awaitWithinDeadline(env.rustkore_db.prepare(`
 			SELECT d.id,d.title,d.problem,d.motivation,d.recommendation,d.evidence_json AS evidenceJson,d.conclusion,d.question_state AS questionState,
 			       d.revision,d.status,alt.id AS alternativeId,alt.title AS alternativeTitle,alt.position,
 			       (SELECT p.proposal_json FROM architecture_editorial_review_proposals p
@@ -240,7 +240,7 @@ async function architecturePortugueseReply(payload: any, env: Env): Promise<Resp
 			payload.channel_id,
 			message.id,
 			env.DISCORD_DECISIONS_FORUM_CHANNEL_ID,
-		).all<any>();
+		).all<any>(), deadline);
 		const rows = linked.results ?? [];
 		if (!rows.length) return privateReply(unavailable);
 		const decision = rows[0];
@@ -250,11 +250,14 @@ async function architecturePortugueseReply(payload: any, env: Env): Promise<Resp
 				const proposal = JSON.parse(decision.appliedProposalJson);
 				const ptBR = proposal?.officialRecord?.ptBR;
 				if (
-					(await sha256Json(proposal)) === decision.appliedProposalSha256 &&
+					(await awaitWithinDeadline(sha256Json(proposal), deadline)) === decision.appliedProposalSha256 &&
 					typeof ptBR?.title === 'string' && ptBR.title === decision.title &&
 					typeof ptBR?.problem === 'string' && ptBR.problem === decision.problem
 				) appliedPortuguese = ptBR;
-			} catch { /* An invalid or out-of-date proposal is not a translation source. */ }
+			} catch (error) {
+				if (error instanceof Error && error.message === 'interaction_deadline') throw error;
+				/* An invalid or out-of-date proposal is not a translation source. */
+			}
 		}
 		const titleCandidate = translatePublicContent('decision', decision.id, 'title', decision.title, 'pt-BR');
 		const questionCandidate = translatePublicContent('decision', decision.id, 'question', decision.problem, 'pt-BR');
@@ -575,7 +578,7 @@ export async function handleDiscordInteraction(request: Request, env: Env, ctx?:
 			payload.data.component_type !== 2 ||
 			!snowflake(env.DISCORD_DECISIONS_FORUM_CHANNEL_ID)
 		) return privateReply('A versão em português desta publicação não está disponível no momento.');
-		return architecturePortugueseReply(payload, env);
+		return architecturePortugueseReply(payload, env, deadline);
 	}
 	if (payload.type !== 2 || !allowedConversation(payload, env))
 		return privateReply(

@@ -179,6 +179,25 @@ describe('BOT-M3 signed Discord HTTP interactions', () => {
 		expect(result.data.allowed_mentions.parse).toEqual([]);
 	});
 
+	it('returns an ephemeral unavailable response when the linked-record lookup exhausts the HTTP deadline', async () => {
+		const forumId = '1578604747609481287';
+		const request = await signedRequest(payload({
+			type: 3,
+			channel_id: '1583234386122514532',
+			channel: { id: '1583234386122514532', type: 11 },
+			data: { component_type: 2, custom_id: ARCHITECTURE_PORTUGUESE_BUTTON_ID },
+			message: { id: '1583234386122514532', channel_id: '1583234386122514532', author: { id: appId, bot: true } },
+		}));
+		vi.useFakeTimers();
+		const slowDb = { prepare: () => ({ bind: () => ({ all: () => new Promise<never>(() => {}) }) }) };
+		const pending = handleDiscordInteraction(request, runtime({ rustkore_db: slowDb, DISCORD_DECISIONS_FORUM_CHANNEL_ID: forumId }) as never);
+		await vi.advanceTimersByTimeAsync(2_700);
+		const result = await (await pending).json<any>();
+		expect(result.type).toBe(4);
+		expect(result.data.flags).toBe(64);
+		expect(result.data.content).toBe('A versão em português desta publicação não está disponível no momento.');
+	});
+
 	it.each([
 		{
 			question: 'O que é o RustKore e por que estamos desenvolvendo?',
