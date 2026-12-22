@@ -6,6 +6,8 @@ import { readEmbedCorrelation } from '../integrations/discord/correlation.ts';
 import { DiscordClient } from '../integrations/discord/client.ts';
 
 const snowflake = (value) => typeof value === 'string' && /^\d{17,20}$/.test(value);
+const architectureRecordId = (value) =>
+	typeof value === 'string' && /^(?:decision-)?[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
 const stable = (value) => {
 	if (Array.isArray(value)) return `[${value.map(stable).join(',')}]`;
 	if (value && typeof value === 'object')
@@ -46,7 +48,7 @@ export function validateArchitectureComponentManifest(value, forumId) {
 		if (
 			!row ||
 			!/^D\d{2}$/.test(row.decisionId) ||
-			!/^[0-9a-f-]{36}$/i.test(row.recordId) ||
+			!architectureRecordId(row.recordId) ||
 			!snowflake(row.threadId) ||
 			!snowflake(row.starterMessageId) ||
 			row.discordTopicUrl !== `https://discord.com/channels/${value.guildId}/${row.threadId}`

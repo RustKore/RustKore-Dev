@@ -10,7 +10,7 @@ const forumId = '1578604680479641600';
 const botId = '1578814293993066649';
 const decisions = Array.from({ length: 53 }, (_, index) => ({
 	decisionId: `D${String(index + 1).padStart(2, '0')}`,
-	recordId: `${String(index + 1).padStart(8, '0')}-1111-4111-8111-111111111111`,
+	recordId: `decision-${String(index + 1).padStart(8, '0')}-1111-4111-8111-111111111111`,
 	threadId: String(1580000000000000000n + BigInt(index)),
 	starterMessageId: String(1580000000000001000n + BigInt(index)),
 	discordTopicUrl: `https://discord.com/channels/${guildId}/${String(1580000000000000000n + BigInt(index))}`,
@@ -113,6 +113,9 @@ function fixtureClient({ patchFailureAfterWriteAt = -1 } = {}) {
 
 test('component manifest requires 53 unique public decision/thread/starter identities', () => {
 	assert.equal(validateArchitectureComponentManifest(manifest, forumId).length, 53);
+	const legacyUuidManifest = structuredClone(manifest);
+	legacyUuidManifest.decisions[0].recordId = '00000001-1111-4111-8111-111111111111';
+	assert.equal(validateArchitectureComponentManifest(legacyUuidManifest, forumId).length, 53);
 	assert.throws(() => validateArchitectureComponentManifest({ ...manifest, decisions: decisions.slice(1) }, forumId), /invalid_manifest/);
 	assert.throws(
 		() => validateArchitectureComponentManifest({ ...manifest, decisions: [...decisions.slice(0, 52), decisions[0]] }, forumId),
