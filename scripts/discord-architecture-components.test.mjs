@@ -13,22 +13,47 @@ const decisions = Array.from({ length: 53 }, (_, index) => ({
 	recordId: `${String(index + 1).padStart(8, '0')}-1111-4111-8111-111111111111`,
 	threadId: String(1580000000000000000n + BigInt(index)),
 	starterMessageId: String(1580000000000001000n + BigInt(index)),
- 	discordTopicUrl: `https://discord.com/channels/${guildId}/${String(1580000000000000000n + BigInt(index))}`,
+	discordTopicUrl: `https://discord.com/channels/${guildId}/${String(1580000000000000000n + BigInt(index))}`,
 }));
 const manifest = { version: 1, guildId, forumId, decisions };
-const link = { type: 2, style: 5, label: 'Architecture reference', url: 'https://rustkore.dev/architecture.html?view=decisions#question=D01' };
+const link = {
+	type: 2,
+	style: 5,
+	label: 'Architecture reference',
+	url: 'https://rustkore.dev/architecture.html?view=decisions#question=D01',
+};
 const button = { type: 2, style: 2, label: '🇧🇷 Português', custom_id: ARCHITECTURE_PORTUGUESE_BUTTON_ID };
 
 function fixtureClient({ patchFailureAfterWriteAt = -1 } = {}) {
 	const patches = [];
-	const messages = new Map(decisions.map((row) => [row.starterMessageId, {
-		id: row.starterMessageId,
-		channel_id: row.threadId,
-		author: { id: botId, bot: true },
-		content: `official starter ${row.decisionId}`,
-		embeds: [{ title: row.decisionId, description: 'official copy', footer: { icon_url: correlationIconUrl({ kind: 'snapshot', entityType: 'decision', entityId: row.decisionId, revision: '1', sourceId: '11111111-1111-4111-8111-111111111111', event: 'snapshot' }) } }],
-		components: [{ type: 1, components: [link] }],
-	}]));
+	const messages = new Map(
+		decisions.map((row) => [
+			row.starterMessageId,
+			{
+				id: row.starterMessageId,
+				channel_id: row.threadId,
+				author: { id: botId, bot: true },
+				content: `official starter ${row.decisionId}`,
+				embeds: [
+					{
+						title: row.decisionId,
+						description: 'official copy',
+						footer: {
+							icon_url: correlationIconUrl({
+								kind: 'snapshot',
+								entityType: 'decision',
+								entityId: row.decisionId,
+								revision: '1',
+								sourceId: '11111111-1111-4111-8111-111111111111',
+								event: 'snapshot',
+							}),
+						},
+					},
+				],
+				components: [{ type: 1, components: [link] }],
+			},
+		]),
+	);
 	let patchIndex = 0;
 	return {
 		patches,
@@ -37,7 +62,8 @@ function fixtureClient({ patchFailureAfterWriteAt = -1 } = {}) {
 			const starter = /^\/channels\/(\d{17,20})\/messages\/(\d{17,20})$/.exec(route);
 			if (starter) return structuredClone(messages.get(starter[2]));
 			const thread = /^\/channels\/(\d{17,20})$/.exec(route);
-			if (thread) return { id: thread[1], guild_id: guildId, parent_id: forumId, type: 11, owner_id: botId, thread_metadata: { archived: true } };
+			if (thread)
+				return { id: thread[1], guild_id: guildId, parent_id: forumId, type: 11, owner_id: botId, thread_metadata: { archived: true } };
 			throw new Error('unexpected_get');
 		},
 		async patch(route, body) {
@@ -54,7 +80,10 @@ function fixtureClient({ patchFailureAfterWriteAt = -1 } = {}) {
 test('component manifest requires 53 unique public decision/thread/starter identities', () => {
 	assert.equal(validateArchitectureComponentManifest(manifest, forumId).length, 53);
 	assert.throws(() => validateArchitectureComponentManifest({ ...manifest, decisions: decisions.slice(1) }, forumId), /invalid_manifest/);
-	assert.throws(() => validateArchitectureComponentManifest({ ...manifest, decisions: [...decisions.slice(0, 52), decisions[0]] }, forumId), /duplicate_manifest_identity/);
+	assert.throws(
+		() => validateArchitectureComponentManifest({ ...manifest, decisions: [...decisions.slice(0, 52), decisions[0]] }, forumId),
+		/duplicate_manifest_identity/,
+	);
 });
 
 test('dry-run reads and validates all 53 links without patching; apply changes only components and verifies each response', async () => {
@@ -99,6 +128,9 @@ test('mismatched authorship, channel correlation, or unrecognized components blo
 		if (route.endsWith(`/messages/${decisions[0].starterMessageId}`)) response.author.id = '1578814293993066650';
 		return response;
 	};
-	await assert.rejects(reconcileArchitectureComponents({ manifest, forumId, botId, client, apply: true }), /association_or_author_mismatch:D01/);
+	await assert.rejects(
+		reconcileArchitectureComponents({ manifest, forumId, botId, client, apply: true }),
+		/association_or_author_mismatch:D01/,
+	);
 	assert.equal(client.patches.length, 0);
 });

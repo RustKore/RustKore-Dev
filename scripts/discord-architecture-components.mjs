@@ -9,15 +9,30 @@ const snowflake = (value) => typeof value === 'string' && /^\d{17,20}$/.test(val
 const stable = (value) => JSON.stringify(value);
 
 export function validateArchitectureComponentManifest(value, forumId) {
-	if (!value || value.version !== 1 || value.guildId !== channels.guildId || value.forumId !== forumId || !Array.isArray(value.decisions) || value.decisions.length !== 53)
+	if (
+		!value ||
+		value.version !== 1 ||
+		value.guildId !== channels.guildId ||
+		value.forumId !== forumId ||
+		!Array.isArray(value.decisions) ||
+		value.decisions.length !== 53
+	)
 		throw new Error('invalid_manifest');
 	const ids = new Set();
 	const threads = new Set();
 	const starters = new Set();
 	for (const row of value.decisions) {
-		if (!row || !/^D\d{2}$/.test(row.decisionId) || !/^[0-9a-f-]{36}$/i.test(row.recordId) || !snowflake(row.threadId) || !snowflake(row.starterMessageId) ||
-			row.discordTopicUrl !== `https://discord.com/channels/${value.guildId}/${row.threadId}`) throw new Error('invalid_manifest');
-		if (ids.has(row.decisionId) || threads.has(row.threadId) || starters.has(row.starterMessageId)) throw new Error('duplicate_manifest_identity');
+		if (
+			!row ||
+			!/^D\d{2}$/.test(row.decisionId) ||
+			!/^[0-9a-f-]{36}$/i.test(row.recordId) ||
+			!snowflake(row.threadId) ||
+			!snowflake(row.starterMessageId) ||
+			row.discordTopicUrl !== `https://discord.com/channels/${value.guildId}/${row.threadId}`
+		)
+			throw new Error('invalid_manifest');
+		if (ids.has(row.decisionId) || threads.has(row.threadId) || starters.has(row.starterMessageId))
+			throw new Error('duplicate_manifest_identity');
 		ids.add(row.decisionId);
 		threads.add(row.threadId);
 		starters.add(row.starterMessageId);
@@ -27,14 +42,26 @@ export function validateArchitectureComponentManifest(value, forumId) {
 
 function validateMessageAndThread(row, thread, message, forumId, botId) {
 	if (
-		thread?.id !== row.threadId || thread?.guild_id !== channels.guildId || thread?.parent_id !== forumId || thread?.type !== 11 ||
-		thread?.owner_id !== botId || thread?.thread_metadata?.locked === true ||
-		message?.id !== row.starterMessageId || message?.channel_id !== row.threadId || message?.author?.id !== botId ||
-		message?.webhook_id || !Array.isArray(message?.components)
-	) throw new Error(`association_or_author_mismatch:${row.decisionId}`);
+		thread?.id !== row.threadId ||
+		thread?.guild_id !== channels.guildId ||
+		thread?.parent_id !== forumId ||
+		thread?.type !== 11 ||
+		thread?.owner_id !== botId ||
+		thread?.thread_metadata?.locked === true ||
+		message?.id !== row.starterMessageId ||
+		message?.channel_id !== row.threadId ||
+		message?.author?.id !== botId ||
+		message?.webhook_id ||
+		!Array.isArray(message?.components)
+	)
+		throw new Error(`association_or_author_mismatch:${row.decisionId}`);
 	const correlation = readEmbedCorrelation(message.embeds);
-	if (correlation.state !== 'valid' || correlation.value.kind !== 'snapshot' || correlation.value.entityType !== 'decision' ||
-		(correlation.value.entityId !== row.decisionId && correlation.value.entityId !== row.recordId))
+	if (
+		correlation.state !== 'valid' ||
+		correlation.value.kind !== 'snapshot' ||
+		correlation.value.entityType !== 'decision' ||
+		(correlation.value.entityId !== row.decisionId && correlation.value.entityId !== row.recordId)
+	)
 		throw new Error(`starter_correlation_mismatch:${row.decisionId}`);
 }
 
@@ -61,7 +88,11 @@ export async function reconcileArchitectureComponents({ manifest, forumId, botId
 		}
 		const updated = await client.patch(`/channels/${row.threadId}/messages/${row.starterMessageId}`, { components: desired });
 		validateMessageAndThread(row, thread, updated, forumId, botId);
-		if (stable(updated.components) !== stable(desired) || stable(updated.content) !== stable(message.content) || stable(updated.embeds) !== stable(message.embeds))
+		if (
+			stable(updated.components) !== stable(desired) ||
+			stable(updated.content) !== stable(message.content) ||
+			stable(updated.embeds) !== stable(message.embeds)
+		)
 			throw new Error(`post_patch_verification_failed:${row.decisionId}`);
 		const result = { decisionId: row.decisionId, state: 'updated' };
 		results.push(result);
@@ -76,9 +107,15 @@ function argumentsOf(args) {
 		if (args[index] === '--manifest' && args[index + 1]) options.manifestPath = args[++index];
 		else if (args[index] === '--apply') options.apply = true;
 		else if (args[index] === '--confirm') options.confirmed = true;
-		else throw new Error('usage: node scripts/discord-architecture-components.mjs --manifest <read-only-association-export.json> [--apply --confirm]');
+		else
+			throw new Error(
+				'usage: node scripts/discord-architecture-components.mjs --manifest <read-only-association-export.json> [--apply --confirm]',
+			);
 	}
-	if (!options.manifestPath || options.apply !== options.confirmed) throw new Error('usage: node scripts/discord-architecture-components.mjs --manifest <read-only-association-export.json> [--apply --confirm]');
+	if (!options.manifestPath || options.apply !== options.confirmed)
+		throw new Error(
+			'usage: node scripts/discord-architecture-components.mjs --manifest <read-only-association-export.json> [--apply --confirm]',
+		);
 	return options;
 }
 
@@ -92,8 +129,17 @@ async function main(args) {
 	const client = new DiscordClient({ token, maxRetries: 2, executionContext: 'architecture-component-reconciliation' });
 	const bot = await client.get('/users/@me');
 	if (!snowflake(bot?.id) || bot.bot !== true) throw new Error('invalid_bot_identity');
-	const results = await reconcileArchitectureComponents({ manifest, forumId, botId: bot.id, client, apply: options.apply, onResult: (result) => process.stdout.write(`${result.decisionId}\t${result.state}\n`) });
-	const counts = Object.fromEntries(['updated', 'already_current', 'planned'].map((state) => [state, results.filter((result) => result.state === state).length]));
+	const results = await reconcileArchitectureComponents({
+		manifest,
+		forumId,
+		botId: bot.id,
+		client,
+		apply: options.apply,
+		onResult: (result) => process.stdout.write(`${result.decisionId}\t${result.state}\n`),
+	});
+	const counts = Object.fromEntries(
+		['updated', 'already_current', 'planned'].map((state) => [state, results.filter((result) => result.state === state).length]),
+	);
 	process.stdout.write(`${JSON.stringify({ total: results.length, ...counts })}\n`);
 }
 
