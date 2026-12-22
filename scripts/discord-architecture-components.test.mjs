@@ -1,0 +1,104 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { DiscordRequestUncertainError } from '../integrations/discord/client.ts';
+import { reconcileArchitectureComponents, validateArchitectureComponentManifest } from './discord-architecture-components.mjs';
+import { ARCHITECTURE_PORTUGUESE_BUTTON_ID } from '../integrations/discord/architecture-components.js';
+import { correlationIconUrl } from '../integrations/discord/correlation.ts';
+
+const guildId = '1578496950393639105';
+const forumId = '1578604680479641600';
+const botId = '1578814293993066649';
+const decisions = Array.from({ length: 53 }, (_, index) => ({
+	decisionId: `D${String(index + 1).padStart(2, '0')}`,
+	recordId: `${String(index + 1).padStart(8, '0')}-1111-4111-8111-111111111111`,
+	threadId: String(1580000000000000000n + BigInt(index)),
+	starterMessageId: String(1580000000000001000n + BigInt(index)),
+ 	discordTopicUrl: `https://discord.com/channels/${guildId}/${String(1580000000000000000n + BigInt(index))}`,
+}));
+const manifest = { version: 1, guildId, forumId, decisions };
+const link = { type: 2, style: 5, label: 'Architecture reference', url: 'https://rustkore.dev/architecture.html?view=decisions#question=D01' };
+const button = { type: 2, style: 2, label: '🇧🇷 Português', custom_id: ARCHITECTURE_PORTUGUESE_BUTTON_ID };
+
+function fixtureClient({ patchFailureAfterWriteAt = -1 } = {}) {
+	const patches = [];
+	const messages = new Map(decisions.map((row) => [row.starterMessageId, {
+		id: row.starterMessageId,
+		channel_id: row.threadId,
+		author: { id: botId, bot: true },
+		content: `official starter ${row.decisionId}`,
+		embeds: [{ title: row.decisionId, description: 'official copy', footer: { icon_url: correlationIconUrl({ kind: 'snapshot', entityType: 'decision', entityId: row.decisionId, revision: '1', sourceId: '11111111-1111-4111-8111-111111111111', event: 'snapshot' }) } }],
+		components: [{ type: 1, components: [link] }],
+	}]));
+	let patchIndex = 0;
+	return {
+		patches,
+		messages,
+		async get(route) {
+			const starter = /^\/channels\/(\d{17,20})\/messages\/(\d{17,20})$/.exec(route);
+			if (starter) return structuredClone(messages.get(starter[2]));
+			const thread = /^\/channels\/(\d{17,20})$/.exec(route);
+			if (thread) return { id: thread[1], guild_id: guildId, parent_id: forumId, type: 11, owner_id: botId, thread_metadata: { archived: true } };
+			throw new Error('unexpected_get');
+		},
+		async patch(route, body) {
+			patches.push({ route, body: structuredClone(body) });
+			const id = route.split('/').at(-1);
+			const current = messages.get(id);
+			messages.set(id, { ...current, components: structuredClone(body.components) });
+			if (patchIndex++ === patchFailureAfterWriteAt) throw new DiscordRequestUncertainError(route, undefined, 'network');
+			return structuredClone(messages.get(id));
+		},
+	};
+}
+
+test('component manifest requires 53 unique public decision/thread/starter identities', () => {
+	assert.equal(validateArchitectureComponentManifest(manifest, forumId).length, 53);
+	assert.throws(() => validateArchitectureComponentManifest({ ...manifest, decisions: decisions.slice(1) }, forumId), /invalid_manifest/);
+	assert.throws(() => validateArchitectureComponentManifest({ ...manifest, decisions: [...decisions.slice(0, 52), decisions[0]] }, forumId), /duplicate_manifest_identity/);
+});
+
+test('dry-run reads and validates all 53 links without patching; apply changes only components and verifies each response', async () => {
+	const client = fixtureClient();
+	const plan = await reconcileArchitectureComponents({ manifest, forumId, botId, client });
+	assert.equal(plan.length, 53);
+	assert.ok(plan.every((row) => row.state === 'planned'));
+	assert.equal(client.patches.length, 0);
+
+	const applied = await reconcileArchitectureComponents({ manifest, forumId, botId, client, apply: true });
+	assert.equal(applied.filter((row) => row.state === 'updated').length, 53);
+	assert.equal(client.patches.length, 53);
+	for (const patch of client.patches) {
+		assert.deepEqual(Object.keys(patch.body), ['components']);
+		assert.deepEqual(patch.body.components[0].components, [link, button]);
+	}
+	for (const row of decisions) {
+		const message = client.messages.get(row.starterMessageId);
+		assert.equal(message.content, `official starter ${row.decisionId}`);
+		assert.equal(message.embeds[0].title, row.decisionId);
+	}
+	const resumed = await reconcileArchitectureComponents({ manifest, forumId, botId, client, apply: true });
+	assert.ok(resumed.every((row) => row.state === 'already_current'));
+	assert.equal(client.patches.length, 53);
+});
+
+test('ambiguous patch outcome is safely resumed by reading the existing button before retry', async () => {
+	const client = fixtureClient({ patchFailureAfterWriteAt: 10 });
+	await assert.rejects(reconcileArchitectureComponents({ manifest, forumId, botId, client, apply: true }), DiscordRequestUncertainError);
+	assert.equal(client.patches.length, 11);
+	const resumed = await reconcileArchitectureComponents({ manifest, forumId, botId, client, apply: true });
+	assert.ok(resumed.slice(0, 11).every((row) => row.state === 'already_current'));
+	assert.equal(resumed.filter((row) => row.state === 'updated').length, 42);
+	assert.equal(client.patches.length, 53);
+});
+
+test('mismatched authorship, channel correlation, or unrecognized components blocks the entry without writing', async () => {
+	const client = fixtureClient();
+	const originalGet = client.get.bind(client);
+	client.get = async (route) => {
+		const response = await originalGet(route);
+		if (route.endsWith(`/messages/${decisions[0].starterMessageId}`)) response.author.id = '1578814293993066650';
+		return response;
+	};
+	await assert.rejects(reconcileArchitectureComponents({ manifest, forumId, botId, client, apply: true }), /association_or_author_mismatch:D01/);
+	assert.equal(client.patches.length, 0);
+});

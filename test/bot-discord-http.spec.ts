@@ -528,13 +528,13 @@ describe('BOT-M3 signed Discord HTTP interactions', () => {
 		expect((await malformedDenied.json<any>()).data.flags).toBe(64);
 	});
 
-	it('preserves existing /architecture registrations but responds privately as unsupported at this endpoint', async () => {
+	it('keeps a legacy /architecture command usable as a private navigation-only link', async () => {
 		const architectureCommand = payload({ data: { type: 1, name: 'architecture', options: [] } });
 		const result = await handleDiscordInteraction(await signedRequest(architectureCommand), runtime() as never);
 		const body = await result.json<any>();
 		expect(body.type).toBe(4);
 		expect(body.data.flags).toBe(64);
-		expect(body.data.content).toContain('Use `/ask`');
+		expect(body.data.content).toContain('https://rustkore.dev/architecture.html?view=decisions');
 	});
 
 	it('renders movement from current local C4 metadata and keeps roadmap status separate', async () => {

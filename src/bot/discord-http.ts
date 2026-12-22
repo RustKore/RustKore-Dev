@@ -580,6 +580,9 @@ export async function handleDiscordInteraction(request: Request, env: Env, ctx?:
 		) return privateReply('A versão em português desta publicação não está disponível no momento.');
 		return architecturePortugueseReply(payload, env, deadline);
 	}
+	if (payload.type === 2 && payload.data?.type === 1 && payload.data?.name === 'architecture') {
+		return privateReply('Open the public RustKore architecture catalogue: https://rustkore.dev/architecture.html?view=decisions');
+	}
 	if (payload.type !== 2 || !allowedConversation(payload, env))
 		return privateReply(
 			messageFor(
