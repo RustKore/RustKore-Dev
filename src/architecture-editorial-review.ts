@@ -630,7 +630,7 @@ export async function architectureEditorialReviewApi(
 			const result = await db.batch([
 				db
 					.prepare(
-						`UPDATE architecture_editorial_review_proposals SET source_revision=?,source_sha256=?,proposal_json=?,proposal_sha256=?,prepared_by=?,prepared_as=?,prepared_at=?,review_state='pending',reviewed_by=NULL,reviewed_at=NULL,reviewed_content_sha256=NULL,review_result=NULL,review_rationale='',review_authorization_reference='',review_operation_id=NULL,updated_at=?,last_error='' WHERE batch_id=? AND decision_id=? AND proposal_sha256=? AND EXISTS(SELECT 1 FROM architecture_decisions d WHERE d.id=? AND d.visibility='public' AND d.revision=?)`,
+						`UPDATE architecture_editorial_review_proposals SET source_revision=?,source_sha256=?,proposal_json=?,proposal_sha256=?,prepared_by=?,prepared_as=?,prepared_at=?,review_state='pending',review_method='legacy_unknown',reviewed_by=NULL,reviewed_at=NULL,reviewed_content_sha256=NULL,review_result=NULL,review_rationale='',review_authorization_reference='',review_operation_id=NULL,updated_at=?,last_error='' WHERE batch_id=? AND decision_id=? AND proposal_sha256=? AND EXISTS(SELECT 1 FROM architecture_decisions d WHERE d.id=? AND d.visibility='public' AND d.revision=?)`,
 					)
 					.bind(
 						current.decision.revision,

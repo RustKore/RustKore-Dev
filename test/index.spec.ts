@@ -7027,7 +7027,8 @@ describe("consolidated architecture editorial review", () => {
 			staleTranslationApprovalOperationId = crypto.randomUUID(),
 			expiredSessionApprovalOperationId = crypto.randomUUID(),
 			missingAssessmentApprovalOperationId = crypto.randomUUID(),
-			applyOperationId = crypto.randomUUID();
+			applyOperationId = crypto.randomUUID(),
+			humanReviewOperationId = crypto.randomUUID();
 		const title = 'Synthetic documented direction',
 			problem = 'Which implementation details remain to be selected?',
 			authorizationReference = 'User authorization: grounded semantic assessment and delegated editorial approval test';
@@ -7386,11 +7387,39 @@ describe("consolidated architecture editorial review", () => {
 			expect((await staleApply!.json<any>()).results).toEqual([expect.objectContaining({ result: 'conflict' })]);
 			expect(await db.prepare('SELECT review_state AS state FROM architecture_editorial_review_proposals WHERE batch_id=? AND decision_id=?').bind(batchId, decisionId).first<any>()).toEqual({ state: 'stale' });
 			expect(await db.prepare("SELECT COUNT(*) AS count FROM architecture_history WHERE entity_type='decision' AND entity_id=?").bind(decisionId).first<any>()).toMatchObject({ count: 0 });
+			const editedProposal = normalizeEditorialProposal({ ...proposal, rationale: 'Human-reviewed wording after the delegated assessment became stale.' });
+			const editedProposalSha = await sha256Json(editedProposal);
+			const edited = await architectureEditorialReviewApi(
+				new Request(`https://rustkore.dev/api/architecture/editorial-review/${batchId}/${decisionId}`, {
+					method: 'PUT',
+					headers: { 'content-type': 'application/json' },
+					body: JSON.stringify({ expectedRevision: 1, expectedSourceSha256: sourceSha, expectedProposalSha256: proposalSha, proposal: editedProposal, rationale: 'Prepared a new content hash for a fresh review.' }),
+				}),
+				db,
+				{ collaboratorId: operator.id, githubLogin: operator.githubLogin, sessionHash: 'synthetic-session' },
+				hooks as any,
+			);
+			expect(edited?.status).toBe(200);
+			expect(await db.prepare('SELECT review_state AS state,review_method AS method,reviewed_by AS reviewedBy,review_operation_id AS operationId FROM architecture_editorial_review_proposals WHERE batch_id=? AND decision_id=?').bind(batchId, decisionId).first<any>()).toEqual({ state: 'pending', method: 'legacy_unknown', reviewedBy: null, operationId: null });
+			const humanApproval = await architectureEditorialReviewApi(
+				new Request('https://rustkore.dev/api/architecture/editorial-review/approve', {
+					method: 'POST',
+					headers: { 'content-type': 'application/json' },
+					body: JSON.stringify({ operationId: humanReviewOperationId, authorizationReference, items: [{ batchId, decisionId, proposalSha256: editedProposalSha, rationale: 'Reviewed after the automated assessment became stale.' }] }),
+				}),
+				db,
+				{ collaboratorId: operator.id, githubLogin: operator.githubLogin, sessionHash: 'synthetic-session' },
+				hooks as any,
+			);
+			expect(humanApproval?.status).toBe(200);
+			expect((await humanApproval!.json<any>()).results).toEqual([expect.objectContaining({ result: 'approved', proposalSha256: editedProposalSha })]);
+			expect(await db.prepare('SELECT review_state AS state,review_method AS method,reviewed_by AS reviewedBy FROM architecture_editorial_review_proposals WHERE batch_id=? AND decision_id=?').bind(batchId, decisionId).first<any>()).toEqual({ state: 'approved', method: 'human', reviewedBy: operator.id });
 		} finally {
 			await db.batch([
 				db.prepare("DELETE FROM web_sessions WHERE session_hash='synthetic-session'").bind(),
 				db.prepare('DELETE FROM architecture_editorial_review_operation_items WHERE operation_id=?').bind(applyOperationId),
-				db.prepare('DELETE FROM architecture_editorial_review_operations WHERE id=?').bind(applyOperationId),
+				db.prepare('DELETE FROM architecture_editorial_review_operation_items WHERE operation_id=?').bind(humanReviewOperationId),
+				db.prepare('DELETE FROM architecture_editorial_review_operations WHERE id IN (?,?)').bind(applyOperationId, humanReviewOperationId),
 				db
 					.prepare('DELETE FROM architecture_editorial_delegated_approval_items WHERE batch_id=? AND decision_id=?')
 					.bind(batchId, decisionId),
