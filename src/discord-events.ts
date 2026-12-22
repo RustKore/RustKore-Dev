@@ -4,6 +4,7 @@ import channelConfig from "../integrations/discord/channels.json";
 import publicationApprovals from "../integrations/discord/architecture-publication-approvals.json";
 import { architecturePublicationDigest, architecturePublicationIsApproved, sha256Json } from "../integrations/discord/architecture-publication-approval.js";
 import { translatePublicContent } from "../public/content-i18n.js";
+import { architecturePublicationComponents } from "../integrations/discord/architecture-components.js";
 import { taskDashboardStateSql } from "./task-state.js";
 import { GITHUB_PUBLIC_REPOSITORIES, validatePublicGitHubEntity } from "./github-events.js";
 
@@ -35,7 +36,7 @@ type ClaimedEvent = {
 export type DiscordCorrelationIdentity = Pick<ClaimedEvent, "entityType" | "entityId" | "sourceActivityId" | "aggregateRevision">;
 type ForumChannel = { id?: string; guild_id?: string; type?: number; flags?: number; available_tags?: Array<{ id?: string; name?: string; moderated?: boolean }>; permission_overwrites?: Array<{id?:string;type?:number;allow?:string;deny?:string}> };
 type ForumThread = { id?: string; guild_id?: string; parent_id?: string; type?: number; name?: string; owner_id?: string; applied_tags?: string[]; thread_metadata?: { archive_timestamp?: string; archived?: boolean; locked?: boolean } };
-type ForumMessage = { id?: string; channel_id?: string; author?: { id?: string }; content?: string; components?: Array<{ components?: Array<{ type?: number; style?: number; url?: string }> }>; embeds?: Array<{ footer?: { text?: string; icon_url?: string; proxy_icon_url?: string } }> };
+type ForumMessage = { id?: string; channel_id?: string; author?: { id?: string }; content?: string; components?: Array<{ components?: Array<{ type?: number; style?: number; url?: string; custom_id?: string; label?: string }> }>; embeds?: Array<{ footer?: { text?: string; icon_url?: string; proxy_icon_url?: string } }> };
 type PublicGitHubSnapshot = { repository:string; repositoryId:string; remoteId:string; issueNumber?:number; tagName?:string; pullRequest?:boolean; draft?:boolean; headSha?:string; reviewState?:string; requestedReviewers?:number; checkState?:string; checksPassed?:number; checksFailed?:number; checksPending?:number; title:string; body:string; state:string; labels:string[]; url:string; createdAt:string; updatedAt:string; publishedAt:string|null; prerelease:boolean; downloads:Array<{name:string;url:string}> };
 type TaskSnapshot = { id: string; title: string; description: string; module: string; priority: number; complexity: string | null; state: string; agentName: string | null; dependencies: Array<{ id: string; title: string }> };
 
@@ -126,6 +127,10 @@ function isAllowedEntityUrl(url: URL, row: Pick<ClaimedEvent, "entityType" | "en
 function linkButton(label: string, url: string) { if (!label || label.length > 80) throw new Error("invalid_response"); if(url.length>512)throw new Error("link_too_long"); return [{ type: 1, components: [{ type: 2, style: 5, label, url }] }]; }
 function entityButton(row: ClaimedEvent, baseUrl: string, label: string) {
 	return linkButton(label, buildEntityNavigationUrl(baseUrl,row));
+}
+function decisionPublicationButtons(row: ClaimedEvent, snapshot: DecisionSnapshot) {
+	const links = entityButton(row, decisionPageUrl(row.entityId, snapshot.questionState), "Architecture reference");
+	return architecturePublicationComponents(links);
 }
 function correlationEvent(action?: string) { return action ? action.toLowerCase().replaceAll(".", "_") : "snapshot"; }
 function eventCorrelationIcon(row: DiscordCorrelationIdentity, kind: "snapshot" | "event", action?: string) {
@@ -987,7 +992,7 @@ async function processDecisionEvent(db: Database, env: EventEnv, row: ClaimedEve
 			if(prior){await finishFailure(db,row,"blocked","destination_mismatch");return {processed:true,reason:"missing_topic_association"};}
 			if(deadline-performance.now()<MAX_REST_CALL_MS+FINALIZE_RESERVE_MS+250){await finishFailure(db,row,"pending","upstream_uncertain");return {processed:true,reason:"budget_exhausted_before_write"};}
 			if(!await taskEventIsStillPublic(db,row))throw new Error("destination_mismatch");
-			const attemptedTopicName=decisionTopicTitle(snapshot),label=decisionSnapshotLabel(snapshot),embed=decisionEmbed(snapshot,row),components=entityButton(row,decisionPageUrl(row.entityId,snapshot.questionState),"Architecture reference");
+			const attemptedTopicName=decisionTopicTitle(snapshot),label=decisionSnapshotLabel(snapshot),embed=decisionEmbed(snapshot,row),components=decisionPublicationButtons(row,snapshot);
 			await assertLeaseAndMarkPossibleWrite(db,row,attemptedTopicName);creatingTopic=true;
 			const created=await client.post<any>(`/channels/${forum.id}/threads`,{name:attemptedTopicName,auto_archive_duration:1440,message:{content:label,embeds:[embed],components,allowed_mentions:{parse:[]}}});
 			writeMayHaveBeenSent=context.writeMayHaveBeenSent();
@@ -1026,7 +1031,7 @@ async function processDecisionEvent(db: Database, env: EventEnv, row: ClaimedEve
 		const desiredName=decisionTopicTitle(snapshot);if(thread.name!==desiredName){if(!await taskEventIsStillPublic(db,row))throw new Error("destination_mismatch");await assertLease(db,row);thread=await client.patch<ForumThread>(`/channels/${link.threadId}`,{name:desiredName});}
 		if(!row.snapshotCompleted){
 			// The starter is refreshed before the snapshot is marked complete, so a lost update is retried on the same topic.
-			if(!await taskEventIsStillPublic(db,row))throw new Error("destination_mismatch");await assertLease(db,row);const label=decisionSnapshotLabel(snapshot),embed=decisionEmbed(snapshot,row);starter=await client.patch<ForumMessage>(`/channels/${link.threadId}/messages/${link.starterMessageId}`,{content:label,embeds:[embed],components:entityButton(row,decisionPageUrl(row.entityId,snapshot.questionState),"Architecture reference"),allowed_mentions:{parse:[]}});
+			if(!await taskEventIsStillPublic(db,row))throw new Error("destination_mismatch");await assertLease(db,row);const label=decisionSnapshotLabel(snapshot),embed=decisionEmbed(snapshot,row);starter=await client.patch<ForumMessage>(`/channels/${link.threadId}/messages/${link.starterMessageId}`,{content:label,embeds:[embed],components:decisionPublicationButtons(row,snapshot),allowed_mentions:{parse:[]}});
 			if(starter.id!==link.starterMessageId||starter.channel_id!==link.threadId||starter.author?.id!==botId||!starterHasTaskMarker(starter,row,link.sourceActivityId))throw new Error("invalid_response");
 			await markSnapshotComplete(db,row,forumId,link.threadId,link.starterMessageId);
 		}

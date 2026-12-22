@@ -31,7 +31,35 @@ Os IDs acima são informação de configuração, não autenticação. A allowli
 
 O código atual aceita somente a guild oficial listada acima; não existe uma variável de guild de teste nem confirmação local de uma aplicação Discord sandbox. Portanto, não é possível declarar pronta uma ativação em servidor de teste sem introduzir mudança de configuração/código ou receber uma guild/canal de teste expressamente autorizados. Não altere a allowlist silenciosamente. Enquanto essa condição não for resolvida, qualquer uso no servidor oficial requer autorização explícita e canal público aprovado.
 
-Discord mantém um único Interactions Endpoint URL por aplicação. Configurá-lo encaminha todos os comandos registrados dessa aplicação para o novo endpoint. O Worker reconhece apenas `/ask` e o comando contextual do BOT; um `/architecture` já registrado continuará no inventário, mas será respondido como interação não suportada pelo Worker. Não configure o endpoint até que a compatibilidade do `/architecture` seja decidida; não remova nem sobrescreva seus registros.
+Discord mantém um único Interactions Endpoint URL por aplicação. Configurá-lo encaminha todos os comandos registrados dessa aplicação para esse endpoint. O manifesto versionado neste repositório declara `/ask` e `Ask RustKore`; o inventário remoto da aplicação não foi consultado e, portanto, qualquer `/architecture` registrado remotamente permanece desconhecido. O handler HTTP mantém compatibilidade com esse nome legado respondendo apenas com um link efêmero ao catálogo público de arquitetura; não altera registros nem executa operações. Assim, apontar o endpoint para `https://rustkore.dev/api/bot/interactions` não deixa o comando legado sem resposta. A configuração do Portal e o inventário remoto continuam etapas externas não executadas; não sobrescreva comandos existentes nem use bulk overwrite.
+
+### Atualização controlada dos 53 posts existentes
+
+O outbox de decisões não é apropriado para esse rollout: cada entrega recalcula a publicação editorial. Para evitar reprocessar decisões, foi preparado `scripts/discord-architecture-components.mjs`, que altera somente `components` da mensagem inicial já associada. Ele exige exportação somente leitura das associações atuais, valida 53 D-IDs únicos, URLs, fórum, guild, autor do bot e correlação no embed; preserva o link de navegação, conteúdo, embeds, tópico e estado arquivado; faz requisições sequenciais e verifica cada resposta. O script não abre tópicos nem grava em D1/outbox. Um timeout ambíguo interrompe a execução; repetir o mesmo comando relê o estado e pula os botões já aplicados. 429 segue `Retry-After` pelo `DiscordClient`; um limite superior não atendido interrompe com segurança.
+
+Preparação futura, ainda não executada:
+
+1. Fazer esta consulta read-only ao D1 remoto e gerar fora do repositório um JSON `{ "version": 1, "guildId": "1578496950393639105", "forumId": "1578604680479641600", "decisions": [{ "decisionId": "Dxx", "recordId": "<architecture_decisions.id>", "threadId": "<thread id>", "starterMessageId": "<starter message id>", "discordTopicUrl": "https://discord.com/channels/<guild id>/<thread id>" }] }`:
+
+   ```sql
+   SELECT COALESCE(a.canonical_id, CASE WHEN d.id GLOB 'D[0-9][0-9]' THEN d.id END) AS decisionId,
+          d.id AS recordId, l.thread_id AS threadId, l.starter_message_id AS starterMessageId,
+          d.discord_topic_url AS discordTopicUrl
+   FROM architecture_decisions d
+   LEFT JOIN decision_identity_associations a ON a.decision_id = d.id
+   JOIN discord_entity_links l ON l.entity_type = 'decision' AND l.entity_id = d.id
+   WHERE d.visibility = 'public' AND d.status <> 'draft'
+     AND l.destination_key = 'discussions' AND l.target_kind = 'forum_thread'
+     AND l.guild_id = '1578496950393639105' AND l.channel_id = '1578604680479641600'
+   ORDER BY decisionId;
+   ```
+
+   Require 53 distinct D-IDs, records, threads and starter messages. Confirm every URL equals the corresponding guild/thread URL. Do not export titles, bodies or private records.
+2. Com `DISCORD_BOT_TOKEN` em variável de ambiente segura e `DISCORD_DECISIONS_FORUM_CHANNEL_ID` igual ao fórum confirmado, executar `npm run discord:architecture-components -- --manifest <arquivo-fora-do-repo>` primeiro. Este modo somente lê Discord e apresenta o estado por D-ID; qualquer associação, autoria, correlação ou componente inesperado bloqueia a execução.
+3. Depois da autorização operacional para atualizar o Discord, executar o mesmo comando com `--apply --confirm`. A escrita PATCH contém exclusivamente `{ components }`. A confirmação exige a leitura de retorno com conteúdo e embeds iguais aos anteriores. O script para na primeira falha; retomar é repetir a mesma operação e exportação, sem republicar ou recriar tópicos.
+4. Executar novamente o modo de planejamento; o resultado esperado é 53 `already_current`. Threads arquivadas e desbloqueadas são temporariamente desarquivadas para o PATCH, e o script restaura `archived=true` em `finally`; não muda lock, nome ou tags. Um tópico locked, identidade divergente ou falha ao confirmar/restaurar o estado bloqueia a execução. Em interrupção abrupta, reler cada estado no Discord antes de retomar; nunca reabrir manualmente.
+
+O manifesto e a escrita devem permanecer fora de produção até uma autorização específica; não rode o modo `--apply` nesta PR.
 
 ## Procedimento preparado — não executar sem autorização de ativação
 
