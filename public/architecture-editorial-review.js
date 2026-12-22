@@ -95,6 +95,10 @@ const copy = {
 		unchanged: 'Unchanged',
 		humanReview: 'Human editorial review',
 		automatedApproval: 'Automated editorial approval',
+		legacyReview: 'Editorial review method not recorded',
+		semanticReady: 'Grounded semantic assessment · eligible for authorized editorial approval',
+		semanticNeedsHuman: 'Grounded semantic assessment · human judgment required',
+		semanticConflict: 'Grounded semantic assessment · source or proposal conflict',
 		validationOnly: 'Automated validation only · proposal still pending',
 		automatedRequiresHuman: 'Automated validation · human review required',
 		automatedConflict: 'Automated validation conflict · proposal still pending',
@@ -261,6 +265,10 @@ const copy = {
 		unchanged: 'Sem alteração',
 		humanReview: 'Revisão editorial humana',
 		automatedApproval: 'Aprovação editorial automatizada',
+		legacyReview: 'Método da revisão editorial não registrado',
+		semanticReady: 'Avaliação semântica fundamentada · elegível para aprovação editorial autorizada',
+		semanticNeedsHuman: 'Avaliação semântica fundamentada · requer julgamento humano',
+		semanticConflict: 'Avaliação semântica fundamentada · conflito na fonte ou proposta',
 		validationOnly: 'Validação automatizada · proposta ainda pendente',
 		automatedRequiresHuman: 'Validação automatizada · revisão humana necessária',
 		automatedConflict: 'Conflito na validação automatizada · proposta ainda pendente',
@@ -687,11 +695,30 @@ function renderDetail(item) {
 		el('span', 'editorial-review-row-meta', `${t('sourceRevision')} ${item.sourceRevision} · ${t('preparedBy')}: ${item.preparedAs}`),
 		el('span', 'editorial-review-row-meta', `${t('importedBy')}: ${item.importedByLabel}`),
 	);
-	if (item.reviewedAt) metadata.append(el('span', 'editorial-review-audit-type', t('humanReview')));
+	if (item.reviewedAt)
+		metadata.append(
+			el(
+				'span',
+				'editorial-review-audit-type',
+				t(
+					item.reviewMethod === 'authorized_automation'
+						? 'automatedApproval'
+						: item.reviewMethod === 'human'
+							? 'humanReview'
+							: 'legacyReview',
+				),
+			),
+		);
 	if (item.automatedReview?.result === 'validated') metadata.append(el('span', 'editorial-review-audit-type', t('validationOnly')));
 	else if (item.automatedReview?.result === 'requires_human')
 		metadata.append(el('span', 'editorial-review-audit-type', t('automatedRequiresHuman')));
 	else if (item.automatedReview?.result) metadata.append(el('span', 'editorial-review-audit-type', t('automatedConflict')));
+	if (item.semanticAssessment?.result === 'ready_for_editorial_approval')
+		metadata.append(el('span', 'editorial-review-audit-type', t('semanticReady')));
+	else if (item.semanticAssessment?.result === 'requires_human')
+		metadata.append(el('span', 'editorial-review-audit-type', t('semanticNeedsHuman')));
+	else if (item.semanticAssessment?.result === 'conflict')
+		metadata.append(el('span', 'editorial-review-audit-type', t('semanticConflict')));
 	heading.append(metadata);
 	header.append(heading, el('span', 'editorial-review-badge', t(stateLabel(item.reviewState))));
 	detail.append(header);

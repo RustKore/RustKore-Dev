@@ -46,6 +46,9 @@ test('D14 records the approved YAML format without carrying the format choice as
 		/Parser, subset, schema, defaults, precedence, composition, validation and visual editing remain open/,
 	);
 	assert.match(item.discordCopy.question, /YAML is approved as RustKore’s native configuration-file format/);
+	assert.match(item.discordCopy.discussion, /Restricted YAML, TOML, JSON, and a purpose-built DSL/);
+	assert.match(item.discordCopy.discussion, /not an active format comparison/);
+	assert.deepEqual(item.discordCopy.alternatives, []);
 	assert.equal(item.discordCopy.alternatives.length, 0);
 });
 
