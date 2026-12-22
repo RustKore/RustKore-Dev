@@ -13,11 +13,12 @@ export function architecturePublicationComponents(linkComponents) {
 		const button = portugueseButtons[0];
 		if (button.type !== 2 || button.style !== 2 || button.label !== '🇧🇷 Português' || button.url !== undefined || button.disabled === true)
 			throw new Error('invalid_response');
-		return [{ type: 1, components: row.components }];
+		return [{ ...row, type: 1, components: row.components }];
 	}
 	if (row.components.length !== 1) throw new Error('invalid_response');
 	return [
 		{
+			...row,
 			type: 1,
 			components: [...row.components, { type: 2, style: 2, label: '🇧🇷 Português', custom_id: ARCHITECTURE_PORTUGUESE_BUTTON_ID }],
 		},

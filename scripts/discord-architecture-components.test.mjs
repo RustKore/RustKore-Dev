@@ -17,6 +17,7 @@ const decisions = Array.from({ length: 53 }, (_, index) => ({
 }));
 const manifest = { version: 1, guildId, forumId, decisions };
 const link = {
+	id: 14,
 	type: 2,
 	style: 5,
 	label: 'Architecture reference',
@@ -50,7 +51,7 @@ function fixtureClient({ patchFailureAfterWriteAt = -1 } = {}) {
 						},
 					},
 				],
-				components: [{ type: 1, components: [link] }],
+				components: [{ id: 13, type: 1, components: [link] }],
 			},
 		]),
 	);
@@ -70,7 +71,9 @@ function fixtureClient({ patchFailureAfterWriteAt = -1 } = {}) {
 			patches.push({ route, body: structuredClone(body) });
 			const id = route.split('/').at(-1);
 			const current = messages.get(id);
-			messages.set(id, { ...current, components: structuredClone(body.components) });
+			const components = structuredClone(body.components);
+			components[0].components = components[0].components.map((component) => (component.id ? component : { ...component, id: 15 }));
+			messages.set(id, { ...current, components });
 			if (patchIndex++ === patchFailureAfterWriteAt) throw new DiscordRequestUncertainError(route, undefined, 'network');
 			return structuredClone(messages.get(id));
 		},
@@ -98,7 +101,8 @@ test('dry-run reads and validates all 53 links without patching; apply changes o
 	assert.equal(client.patches.length, 53);
 	for (const patch of client.patches) {
 		assert.deepEqual(Object.keys(patch.body), ['components']);
-		assert.deepEqual(patch.body.components[0].components, [link, button]);
+		assert.deepEqual(patch.body.components[0], { id: 13, type: 1, components: [link, button] });
+		assert.deepEqual(client.messages.get(patch.route.split('/').at(-1)).components[0].components[1], { ...button, id: 15 });
 	}
 	for (const row of decisions) {
 		const message = client.messages.get(row.starterMessageId);

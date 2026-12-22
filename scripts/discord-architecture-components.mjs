@@ -7,6 +7,19 @@ import { DiscordClient } from '../integrations/discord/client.ts';
 
 const snowflake = (value) => typeof value === 'string' && /^\d{17,20}$/.test(value);
 const stable = (value) => JSON.stringify(value);
+const stableComponents = (value) =>
+	stable(
+		value.map((row) => {
+			const { id: _rowId, ...rowValue } = row;
+			return {
+				...rowValue,
+				components: row.components.map((component) => {
+					const { id: _componentId, ...componentValue } = component;
+					return componentValue;
+				}),
+			};
+		}),
+	);
 
 export function validateArchitectureComponentManifest(value, forumId) {
 	if (
@@ -74,7 +87,7 @@ export async function reconcileArchitectureComponents({ manifest, forumId, botId
 		const message = await client.get(`/channels/${row.threadId}/messages/${row.starterMessageId}`);
 		validateMessageAndThread(row, thread, message, forumId, botId);
 		const desired = architecturePublicationComponents(message.components);
-		if (stable(message.components) === stable(desired)) {
+		if (stableComponents(message.components) === stableComponents(desired)) {
 			const result = { decisionId: row.decisionId, state: 'already_current' };
 			results.push(result);
 			onResult(result);
@@ -89,7 +102,7 @@ export async function reconcileArchitectureComponents({ manifest, forumId, botId
 		const updated = await client.patch(`/channels/${row.threadId}/messages/${row.starterMessageId}`, { components: desired });
 		validateMessageAndThread(row, thread, updated, forumId, botId);
 		if (
-			stable(updated.components) !== stable(desired) ||
+			stableComponents(updated.components) !== stableComponents(desired) ||
 			stable(updated.content) !== stable(message.content) ||
 			stable(updated.embeds) !== stable(message.embeds)
 		)
