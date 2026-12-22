@@ -6957,6 +6957,92 @@ it("rejects candidate C4 migrations on revision drift without partial writes", a
 describe("consolidated architecture editorial review", () => {
 	const hooks = { requireWrite: async () => undefined, authorize: async () => true };
 
+	it('reports the effective publication state from the latest outbox event', async () => {
+		const operator = await db.prepare('SELECT id,github_login AS githubLogin FROM collaborators WHERE github_user_id=99999').first<any>();
+		const batchId = crypto.randomUUID(),
+			decisionId = `editorial-publication-state-${crypto.randomUUID()}`,
+			historyId = crypto.randomUUID(),
+			eventId = crypto.randomUUID(),
+			timestamp = Math.floor(Date.now() / 1000);
+		const title = 'Publication state fixture',
+			problem = 'Does the published state follow the outbox?',
+			source = { id: decisionId, title, problem, decisionClass: 'C', conclusion: null, alternatives: [] };
+		const proposal = normalizeEditorialProposal({
+			officialRecord: {
+				ptBR: { title: 'Estado de publicação', problem: 'O estado publicado acompanha o outbox?' },
+				en: { title, problem },
+			},
+			discordCopy: { title, question: problem, discussion: '', conclusion: '', alternatives: [] },
+			evidence: [],
+			horizon: 'Not assigned',
+			formalUnits: 'Not recorded',
+			rationale: '',
+		});
+		const sourceSha = await sha256Json(source),
+			proposalSha = await sha256Json(proposal),
+			reference = 'Synthetic outbox publication state test';
+		await db.batch([
+			db
+				.prepare(
+					"INSERT INTO architecture_decisions(id,title,decision_class,problem,status,visibility,revision,created_at,updated_at,question_state,discord_topic_url) VALUES(?,?,'C',?,'discussion','public',1,?,?,'open',?)",
+				)
+				.bind(decisionId, title, problem, timestamp, timestamp, 'https://discord.com/channels/1578496950393639105/900000000000000001'),
+			db
+				.prepare(
+					"INSERT INTO architecture_history(id,entity_type,entity_id,revision,actor_id,operation,reason,snapshot_json,created_at,visibility) VALUES(?,'decision',?,1,?,'editorial_apply','','{}',?,'public')",
+				)
+				.bind(historyId, decisionId, operator.id, timestamp),
+			db
+				.prepare(
+					"INSERT INTO architecture_editorial_review_batches(id,package_id,package_sha256,prepared_as,imported_by,imported_at,authorization_reference) VALUES(?,?,?,'synthetic preparation',?,?,?)",
+				)
+				.bind(batchId, `synthetic-${batchId}`, 'a'.repeat(64), operator.id, timestamp, reference),
+			db
+				.prepare(
+					"INSERT INTO architecture_editorial_review_proposals(batch_id,decision_id,source_revision,source_sha256,proposal_json,proposal_sha256,prepared_as,prepared_at,review_state,applied_at,publication_state,updated_at) VALUES(?,?,1,?, ?,?,'synthetic preparation',?,'applied',?,'pending',?)",
+				)
+				.bind(batchId, decisionId, sourceSha, JSON.stringify(proposal), proposalSha, timestamp, timestamp, timestamp),
+			db
+				.prepare(
+					"INSERT INTO discord_event_outbox(id,source_history_id,entity_type,entity_id,decision_id,destination_key,aggregate_revision,status,attempts,next_attempt_at,created_at,updated_at,published_at,notification_required,snapshot_completed,notification_completed) VALUES(?,?,'decision',?,?,'discussions',1,'published',0,?,?,?, ?,0,1,1)",
+				)
+				.bind(eventId, historyId, decisionId, decisionId, timestamp, timestamp, timestamp, timestamp),
+		]);
+		try {
+			const read = async () =>
+				architectureEditorialReviewApi(
+					new Request('https://rustkore.dev/api/architecture/editorial-review'),
+					db,
+					{ collaboratorId: operator.id, githubLogin: operator.githubLogin, sessionHash: 'synthetic-publication-state' },
+					hooks as any,
+				);
+			let response = await read();
+			let item = (await response!.json<any>()).items.find((entry: any) => entry.batchId === batchId && entry.decisionId === decisionId);
+			expect(item).toMatchObject({ publicationState: 'published', latestOutboxState: 'published' });
+			await db
+				.prepare("UPDATE discord_event_outbox SET status='blocked',last_error_code='upstream_rejected' WHERE id=?")
+				.bind(eventId)
+				.run();
+			response = await read();
+			item = (await response!.json<any>()).items.find((entry: any) => entry.batchId === batchId && entry.decisionId === decisionId);
+			expect(item).toMatchObject({ publicationState: 'failed', latestOutboxState: 'blocked' });
+			await db.prepare("UPDATE discord_event_outbox SET status='disabled' WHERE id=?").bind(eventId).run();
+			response = await read();
+			const disabledView = await response!.json<any>();
+			item = disabledView.items.find((entry: any) => entry.batchId === batchId && entry.decisionId === decisionId);
+			expect(item).toMatchObject({ publicationState: 'failed', latestOutboxState: 'disabled' });
+			expect(disabledView.counts).toMatchObject({ publicationFailed: 1, published: 0 });
+		} finally {
+			await db.batch([
+				db.prepare('DELETE FROM discord_event_outbox WHERE id=?').bind(eventId),
+				db.prepare('DELETE FROM architecture_history WHERE id=?').bind(historyId),
+				db.prepare('DELETE FROM architecture_editorial_review_proposals WHERE batch_id=? AND decision_id=?').bind(batchId, decisionId),
+				db.prepare('DELETE FROM architecture_editorial_review_batches WHERE id=?').bind(batchId),
+				db.prepare('DELETE FROM architecture_decisions WHERE id=?').bind(decisionId),
+			]);
+		}
+	});
+
 	it("validates source-exact bilingual text only when semantic equivalence was explicitly attested", () => {
 		const proposal = normalizeEditorialProposal({ officialRecord: { ptBR: { title: "Questão", problem: "Qual opção?" }, en: { title: "Question", problem: "Which option?" } }, discordCopy: { title: "Question", question: "Which option?", discussion: "", conclusion: "", alternatives: [{ sourceIndex: 0, title: "YAML" }] }, evidence: [], horizon: "Not assigned", formalUnits: "Not recorded", rationale: "" });
 		const current = { revision: 3, bilingualSemanticEquivalenceAttested: true, ptBR: { title: "Questão", problem: "Qual opção?" }, en: { sourceRevision: 3, title: "Question", problem: "Which option?" }, alternatives: [{ id: "yaml-format", title: "YAML" }] };
