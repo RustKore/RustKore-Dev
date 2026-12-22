@@ -1,0 +1,464 @@
+{
+	"source": "Persisted public editorial queue snapshot 2026-12-21; corrections preserve the existing batch and are not an approval or application.",
+	"entries": {
+		"D01": {
+			"rationale": "Restored the source record's statement that unclear phase boundaries can cause scope and acceptance to diverge in both PT-BR and English. Kept D01 focused on phase scope and left D61's detailed acceptance criteria separate. No official question state, unit, contract, or architectural decision was changed.",
+			"officialProposal": {
+				"ptBR": {
+					"title": "Escopo de Prototype, Alpha e MVP",
+					"problem": "Quais capacidades documentadas distinguem Prototype, Alpha e MVP, e qual é o primeiro produto útil? Sem essas fronteiras, o escopo e os critérios de aceite podem divergir."
+				},
+				"en": {
+					"title": "Prototype, Alpha, and MVP scope",
+					"problem": "Which documented capabilities distinguish the Prototype, Alpha, and MVP, and what is the first useful product? Without these boundaries, scope and acceptance may diverge."
+				}
+			},
+			"discordCopy": {
+				"title": "Prototype, Alpha, and MVP scope",
+				"question": "Which documented capabilities distinguish the Prototype, Alpha, and MVP, and what is the first useful product? Without these boundaries, scope and acceptance may diverge.",
+				"discussion": "**Established direction**\nThe approved `scope` unit and client baseline define the Prototype as login through repeated combat, Alpha as a local hunt and recovery cycle, and MVP as inter-map and logistics flows with control modes, diagnostics and safe stopping.\n\n**Discussion**\nWhich scope boundary, if any, remains unresolved in D01?"
+			}
+		},
+		"D02": {
+			"rationale": "Removed a workflow instruction from the architectural conclusion field. It describes how to preserve the official record state, not an architectural conclusion. No official decision state, unit, contract, or Discord publication was changed.\n\nRemoved empty-record notices and a generic discussion prompt; retained the official question and all source-backed content. No official record or state changed."
+		},
+		"D03": {
+			"rationale": "Removed a workflow instruction from the architectural conclusion field. It describes how to preserve the official record state, not an architectural conclusion. No official decision state, unit, contract, or Discord publication was changed.\n\nRemoved empty-record notices and a generic discussion prompt; retained the official question and all source-backed content. No official record or state changed."
+		},
+		"D04": {
+			"discordCopy": {
+				"title": "When should the AI be evaluated?",
+				"question": "When should the AI evaluate goals and policies?",
+				"discussion": "**Context**\nFull polling spends CPU while idle; evaluating on every packet risks event storms and reentrancy.\n\n**Current recommendation**\nReactive hybrid with timers and bounded work budget.\n\n**Alternatives and trade-offs**\n**Fixed tick** — Predictable cadence; pays idle cost.; **Pure events** — Reactive; risks reentrancy and packet-driven storms.; **Hybrid** — Timers and event grouping; adds scheduling policy.\n\n**Evidence**\nMeasure idle CPU, burst handling, p99 decision latency, and delay for urgent operations.; Use controlled clock, ordered input, and replayable event sequences.\n\n**Discussion**\nThe current proposal is a reactive hybrid with timers and a bounded work budget; the question remains open. How should this balance idle CPU cost, burst handling, and p99 decision latency? Which controlled-clock and replay tests would best provide that evidence?",
+				"conclusion": "",
+				"alternatives": [
+					{
+						"sourceIndex": 0,
+						"title": "Fixed tick"
+					},
+					{
+						"sourceIndex": 1,
+						"title": "Pure events"
+					},
+					{
+						"sourceIndex": 2,
+						"title": "Hybrid"
+					}
+				]
+			},
+			"rationale": "Corrected the proposed PT-BR title and question to match the English proposal semantically and read naturally in Brazilian Portuguese. The wording preserves the recorded issue and does not add a conclusion, alternative, requirement, or formal decision.\n\nRemoved empty-record notices and a generic discussion prompt; retained the official question and all source-backed content. No official record or state changed."
+		},
+		"D05": {
+			"rationale": "Removed a workflow instruction from the architectural conclusion field. It describes how to preserve the official record state, not an architectural conclusion. No official decision state, unit, contract, or Discord publication was changed.\n\nRemoved empty-record notices and a generic discussion prompt; retained the official question and all source-backed content. No official record or state changed."
+		},
+		"D06": {
+			"discordCopy": {
+				"title": "How should local and future global navigation be structured?",
+				"question": "How should local and future global navigation be structured?",
+				"discussion": "**Context**\nAvoid rewriting Route/MapRoute while keeping responsibility boundaries clear.\n\n**Current recommendation**\nSeparate planning, stepwise execution, and progress monitoring. A* remains a candidate; verify arrival from observed state, and add global transitions only when needed.\n\n**Alternatives and trade-offs**\n**Monolithic routine** — Fast at first; couples planning, execution, and progress.; **Separate planning and execution** — Reusable boundary; requires a clear result/progress contract.; **Universal graph framework** — Premature breadth and framework cost.\n\n**Evidence**\nValidate an obstructed path and explicit unreachable result without an infinite loop.; Verify observed arrival, cancellation/map-change safety, stale-result rejection, and bounded replan.; Keep planning pure: it returns a path/reason and sends no actions.\n\n**Discussion**\nThe current direction separates planning, stepwise execution, and progress monitoring. A* remains a candidate, and global transitions should be added only when needed. What result/progress contract and tests best validate this boundary across unreachable paths, observed arrival, cancellation, stale results, and bounded replanning?",
+				"conclusion": "",
+				"alternatives": [
+					{
+						"sourceIndex": 0,
+						"title": "Monolithic routine"
+					},
+					{
+						"sourceIndex": 1,
+						"title": "Separate planning and execution"
+					},
+					{
+						"sourceIndex": 2,
+						"title": "Universal graph framework"
+					}
+				]
+			},
+			"rationale": "Corrected the proposed PT-BR title and question to match the English proposal semantically and read naturally in Brazilian Portuguese. The wording preserves the recorded issue and does not add a conclusion, alternative, requirement, or formal decision.\n\nRemoved empty-record notices and a generic discussion prompt; retained the official question and all source-backed content. No official record or state changed."
+		},
+		"D07": {
+			"discordCopy": {
+				"title": "Which map data, costs, and navigation algorithms are needed?",
+				"question": "Which map data, costs, and navigation algorithms are needed?",
+				"discussion": "**Context**\nThe shortest path may not be the most useful; cost, constraints, and uncertainty affect the result.\n\n**Current recommendation**\nStart with a simple baseline and compact maps. Decide cost semantics and caching before advanced navigation.\n\n**Alternatives and trade-offs**\n**Conventional A*** — Simple baseline; optimizes its configured path cost only.; **Precomputed connectivity** — Can speed global reachability; needs data generation and maintenance.; **Cache or hierarchy** — Can reduce repeated work; consumes memory and needs invalidation.; **Resource-weighted planner** — Can reflect resource constraints; adds policy and cost semantics.\n\n**Evidence**\nBenchmark obstacles, disconnected components, and dynamic restrictions.; Compare search time, allocations, cache size, path quality, and observed execution cost.; Exercise invalid destination, no progress, changed map, cancellation, and stale calculation results.\n\n**Discussion**\nThe current proposal starts with a simple baseline and compact maps, with cost semantics and caching decided before advanced navigation. Which measurements should show whether connectivity preprocessing, caching, hierarchy, or resource-weighted costs justify their data and maintenance costs?",
+				"conclusion": "",
+				"alternatives": [
+					{
+						"sourceIndex": 0,
+						"title": "Conventional A*"
+					},
+					{
+						"sourceIndex": 1,
+						"title": "Precomputed connectivity"
+					},
+					{
+						"sourceIndex": 2,
+						"title": "Cache or hierarchy"
+					},
+					{
+						"sourceIndex": 3,
+						"title": "Resource-weighted planner"
+					}
+				]
+			},
+			"rationale": "Aligned the PT-BR and EN titles, questions and Discord copy on the same three elements: map data, costs and navigation algorithms needed for navigation. Preserved all four official alternatives and their order; no conclusion, requirement, unit or formal state was added or changed.",
+			"officialProposal": {
+				"ptBR": {
+					"title": "Quais dados de mapa, custos e algoritmos de navegação são necessários?",
+					"problem": "Quais dados de mapa, custos e algoritmos de navegação são necessários?"
+				},
+				"en": {
+					"title": "Which map data, costs, and navigation algorithms are needed?",
+					"problem": "Which map data, costs, and navigation algorithms are needed?"
+				}
+			}
+		},
+		"D08": {
+			"rationale": "Removed a workflow instruction from the architectural conclusion field. It describes how to preserve the official record state, not an architectural conclusion. No official decision state, unit, contract, or Discord publication was changed.\n\nRemoved empty-record notices and a generic discussion prompt; retained the official question and all source-backed content. No official record or state changed."
+		},
+		"D09": {
+			"rationale": "Removed a workflow instruction from the architectural conclusion field. It describes how to preserve the official record state, not an architectural conclusion. No official decision state, unit, contract, or Discord publication was changed.\n\nRemoved empty-record notices and a generic discussion prompt; retained the official question and all source-backed content. No official record or state changed."
+		},
+		"D10": {
+			"rationale": "Removed a workflow instruction from the architectural conclusion field. It describes how to preserve the official record state, not an architectural conclusion. No official decision state, unit, contract, or Discord publication was changed.\n\nRemoved empty-record notices and a generic discussion prompt; retained the official question and all source-backed content. No official record or state changed."
+		},
+		"D11": {
+			"rationale": "Removed a workflow instruction from the architectural conclusion field. It describes how to preserve the official record state, not an architectural conclusion. No official decision state, unit, contract, or Discord publication was changed.\n\nRemoved empty-record notices and a generic discussion prompt; retained the official question and all source-backed content. No official record or state changed."
+		},
+		"D12": {
+			"rationale": "Removed a workflow instruction from the architectural conclusion field. It describes how to preserve the official record state, not an architectural conclusion. No official decision state, unit, contract, or Discord publication was changed.\n\nRemoved empty-record notices and a generic discussion prompt; retained the official question and all source-backed content. No official record or state changed."
+		},
+		"D13": {
+			"rationale": "Removed a workflow instruction from the architectural conclusion field. It describes how to preserve the official record state, not an architectural conclusion. No official decision state, unit, contract, or Discord publication was changed.\n\nRemoved empty-record notices and a generic discussion prompt; retained the official question and all source-backed content. No official record or state changed."
+		},
+		"D14": {
+			"officialProposal": {
+				"ptBR": {
+					"title": "Formato nativo de configuração em YAML",
+					"problem": "YAML foi aprovado como formato nativo do RustKore. Quais decisões ainda estão em aberto sobre parser, subconjunto suportado, esquema, valores padrão, precedência, composição, validação e edição visual?"
+				},
+				"en": {
+					"title": "Native YAML configuration format",
+					"problem": "The yaml-format unit approves YAML as the native configuration format. Parser, subset, schema, defaults, precedence, composition, validation and visual editing remain open."
+				}
+			},
+			"discordCopy": {
+				"title": "Native YAML configuration format",
+				"question": "YAML is approved as RustKore’s native configuration-file format. Which implementation details remain open: parser, supported subset, schema, defaults, precedence, composition, validation, and visual editing?",
+				"discussion": "**Context**\nManual editing should remain simple, including lists of rules.\n\n**Established direction**\nThe approved `yaml-format` unit selects YAML as the native configuration-file format. It does not select a parser library, supported subset, or schema.\n\n**Historical record**\nThe earlier format comparison and alternatives remain in the official history; they are not current candidates for the already-approved format choice.\n\n**Discussion**\nWhich parser, supported YAML subset, schema, defaults, precedence, file composition, validation, and visual-editing details should be addressed next? These are outside the approved format unit and must not be inferred from it.",
+				"conclusion": "",
+				"alternatives": []
+			},
+			"rationale": "Corrected the proposed PT-BR title and question to match the already approved YAML direction; clarified that the Discord discussion concerns unresolved implementation details. Sources: RustKore docs/architecture.md § Gameplay and configuration (v0.8.0, baseline RK-MVP-2026-12-15-r1.2) and official yaml-format unit. No alternatives, unit, contract, conclusion or formal state changed."
+		},
+		"D15": {
+			"rationale": "Removed a workflow instruction from the architectural conclusion field. It describes how to preserve the official record state, not an architectural conclusion. No official decision state, unit, contract, or Discord publication was changed.\n\nRemoved empty-record notices and a generic discussion prompt; retained the official question and all source-backed content. No official record or state changed."
+		},
+		"D16": {
+			"rationale": "Removed a workflow instruction from the architectural conclusion field. It describes how to preserve the official record state, not an architectural conclusion. No official decision state, unit, contract, or Discord publication was changed.\n\nRemoved empty-record notices and a generic discussion prompt; retained the official question and all source-backed content. No official record or state changed."
+		},
+		"D17": {
+			"rationale": "Removed a workflow instruction from the architectural conclusion field. It describes how to preserve the official record state, not an architectural conclusion. No official decision state, unit, contract, or Discord publication was changed.\n\nRemoved empty-record notices and a generic discussion prompt; retained the official question and all source-backed content. No official record or state changed."
+		},
+		"D18": {
+			"rationale": "Removed a workflow instruction from the architectural conclusion field. It describes how to preserve the official record state, not an architectural conclusion. No official decision state, unit, contract, or Discord publication was changed.\n\nRemoved empty-record notices and a generic discussion prompt; retained the official question and all source-backed content. No official record or state changed."
+		},
+		"D19": {
+			"rationale": "Removed a workflow instruction from the architectural conclusion field. It describes how to preserve the official record state, not an architectural conclusion. No official decision state, unit, contract, or Discord publication was changed.\n\nRemoved empty-record notices and a generic discussion prompt; retained the official question and all source-backed content. No official record or state changed."
+		},
+		"D20": {
+			"rationale": "Aligned the horizon field with the approved migration-scope unit and the client specification: the legacy converter is Post-MVP. Kept the broader migration design unassigned and the converter-design unit pending. Source: RustKore docs/architecture.md, Product and boundaries (baseline RK-MVP-2026-12-15-r1.2). No formal state changed.\n\nRemoved empty-record notices and a generic discussion prompt; retained the official question and all source-backed content. No official record or state changed."
+		},
+		"D21": {
+			"rationale": "Removed a workflow instruction from the architectural conclusion field. It describes how to preserve the official record state, not an architectural conclusion. No official decision state, unit, contract, or Discord publication was changed.\n\nRemoved empty-record notices and a generic discussion prompt; retained the official question and all source-backed content. No official record or state changed."
+		},
+		"D22": {
+			"rationale": "Removed a workflow instruction from the architectural conclusion field. It describes how to preserve the official record state, not an architectural conclusion. No official decision state, unit, contract, or Discord publication was changed.\n\nRemoved empty-record notices and a generic discussion prompt; retained the official question and all source-backed content. No official record or state changed."
+		},
+		"D23": {
+			"rationale": "Removed a workflow instruction from the architectural conclusion field. It describes how to preserve the official record state, not an architectural conclusion. No official decision state, unit, contract, or Discord publication was changed.\n\nRemoved empty-record notices and a generic discussion prompt; retained the official question and all source-backed content. No official record or state changed."
+		},
+		"D26": {
+			"rationale": "Removed a workflow instruction from the architectural conclusion field. It describes how to preserve the official record state, not an architectural conclusion. No official decision state, unit, contract, or Discord publication was changed.\n\nRemoved empty-record notices and a generic discussion prompt; retained the official question and all source-backed content. No official record or state changed."
+		},
+		"D27": {
+			"rationale": "Removed a workflow instruction from the architectural conclusion field. It describes how to preserve the official record state, not an architectural conclusion. No official decision state, unit, contract, or Discord publication was changed.\n\nRemoved empty-record notices and a generic discussion prompt; retained the official question and all source-backed content. No official record or state changed."
+		},
+		"D28": {
+			"rationale": "Removed a workflow instruction from the architectural conclusion field. It describes how to preserve the official record state, not an architectural conclusion. No official decision state, unit, contract, or Discord publication was changed.\n\nRemoved empty-record notices and a generic discussion prompt; retained the official question and all source-backed content. No official record or state changed."
+		},
+		"D29": {
+			"rationale": "Removed a workflow instruction from the architectural conclusion field. It describes how to preserve the official record state, not an architectural conclusion. No official decision state, unit, contract, or Discord publication was changed.\n\nRemoved empty-record notices and a generic discussion prompt; retained the official question and all source-backed content. No official record or state changed."
+		},
+		"D30": {
+			"rationale": "Removed a workflow instruction from the architectural conclusion field. It describes how to preserve the official record state, not an architectural conclusion. No official decision state, unit, contract, or Discord publication was changed.\n\nRemoved empty-record notices and a generic discussion prompt; retained the official question and all source-backed content. No official record or state changed."
+		},
+		"D31": {
+			"rationale": "Aligned PT-BR, EN and Discord copy on the same question about the target users and the workflows guiding the first useful product. The approved audience direction remains only in the discussion context; no formal state, unit, contract or conclusion was changed.",
+			"officialProposal": {
+				"ptBR": {
+					"title": "Público prioritário e fluxos de trabalho",
+					"problem": "Para quais usuários o RustKore é construído, e quais fluxos de trabalho devem orientar o primeiro produto útil?"
+				},
+				"en": {
+					"title": "Primary audience and priority workflows",
+					"problem": "Who is RustKore built for, and which workflows should guide the first useful product?"
+				}
+			},
+			"discordCopy": {
+				"title": "Primary audience and priority workflows",
+				"question": "Who is RustKore built for, and which workflows should guide the first useful product?"
+			}
+		},
+		"D32": {
+			"rationale": "Removed a workflow instruction from the architectural conclusion field. It describes how to preserve the official record state, not an architectural conclusion. No official decision state, unit, contract, or Discord publication was changed.\n\nRemoved empty-record notices and a generic discussion prompt; retained the official question and all source-backed content. No official record or state changed."
+		},
+		"D34": {
+			"rationale": "Removed a workflow instruction from the architectural conclusion field. It describes how to preserve the official record state, not an architectural conclusion. No official decision state, unit, contract, or Discord publication was changed.\n\nRemoved empty-record notices and a generic discussion prompt; retained the official question and all source-backed content. No official record or state changed."
+		},
+		"D37": {
+			"rationale": "Removed a workflow instruction from the architectural conclusion field. It describes how to preserve the official record state, not an architectural conclusion. No official decision state, unit, contract, or Discord publication was changed.\n\nRemoved empty-record notices and a generic discussion prompt; retained the official question and all source-backed content. No official record or state changed."
+		},
+		"D38": {
+			"rationale": "Removed a workflow instruction from the architectural conclusion field. It describes how to preserve the official record state, not an architectural conclusion. No official decision state, unit, contract, or Discord publication was changed.\n\nRemoved empty-record notices and a generic discussion prompt; retained the official question and all source-backed content. No official record or state changed."
+		},
+		"D41": {
+			"rationale": "Removed a workflow instruction from the architectural conclusion field. It describes how to preserve the official record state, not an architectural conclusion. No official decision state, unit, contract, or Discord publication was changed.\n\nRemoved empty-record notices and a generic discussion prompt; retained the official question and all source-backed content. No official record or state changed."
+		},
+		"D42": {
+			"rationale": "Removed a workflow instruction from the architectural conclusion field. It describes how to preserve the official record state, not an architectural conclusion. No official decision state, unit, contract, or Discord publication was changed.\n\nRemoved empty-record notices and a generic discussion prompt; retained the official question and all source-backed content. No official record or state changed."
+		},
+		"D43": {
+			"rationale": "Removed a workflow instruction from the architectural conclusion field. It describes how to preserve the official record state, not an architectural conclusion. No official decision state, unit, contract, or Discord publication was changed.\n\nRemoved empty-record notices and a generic discussion prompt; retained the official question and all source-backed content. No official record or state changed."
+		},
+		"D44": {
+			"rationale": "Removed a workflow instruction from the architectural conclusion field. It describes how to preserve the official record state, not an architectural conclusion. No official decision state, unit, contract, or Discord publication was changed.\n\nRemoved empty-record notices and a generic discussion prompt; retained the official question and all source-backed content. No official record or state changed."
+		},
+		"D45": {
+			"rationale": "Removed a workflow instruction from the architectural conclusion field. It describes how to preserve the official record state, not an architectural conclusion. No official decision state, unit, contract, or Discord publication was changed.\n\nRemoved empty-record notices and a generic discussion prompt; retained the official question and all source-backed content. No official record or state changed."
+		},
+		"D46": {
+			"rationale": "Removed a workflow instruction from the architectural conclusion field. It describes how to preserve the official record state, not an architectural conclusion. No official decision state, unit, contract, or Discord publication was changed.\n\nRemoved empty-record notices and a generic discussion prompt; retained the official question and all source-backed content. No official record or state changed."
+		},
+		"D47": {
+			"rationale": "Removed a workflow instruction from the architectural conclusion field. It describes how to preserve the official record state, not an architectural conclusion. No official decision state, unit, contract, or Discord publication was changed.\n\nRemoved empty-record notices and a generic discussion prompt; retained the official question and all source-backed content. No official record or state changed."
+		},
+		"D48": {
+			"rationale": "Removed a workflow instruction from the architectural conclusion field. It describes how to preserve the official record state, not an architectural conclusion. No official decision state, unit, contract, or Discord publication was changed.\n\nRemoved empty-record notices and a generic discussion prompt; retained the official question and all source-backed content. No official record or state changed."
+		},
+		"D49": {
+			"discordCopy": {
+				"title": "Canonical files and responsibility boundaries",
+				"question": "Which files and responsibility boundaries should be canonical?",
+				"discussion": "**Context**\nAvoid a monolithic file and duplicated policy.\n\n**Current recommendation**\nPropose an initial split by capability area. Validate the boundaries with representative tasks and allow the file list to evolve.\n\n**Alternatives and trade-offs**\n**File per function** — Easy to locate; requires agreement on capability boundaries.; **File per entity** — Entity cohesion; can fragment policies across files.; **Many files per detail** — Fine grained; raises discovery and maintenance complexity.\n\n**Evidence**\nTry locating and editing representative configuration without duplicating policy.\n\n**Discussion**\nThe current proposal is an initial split by capability area, with boundaries tested against representative tasks and allowed to evolve. Which configuration tasks would show that users can locate settings without duplicating policy across files?",
+				"conclusion": "",
+				"alternatives": [
+					{
+						"sourceIndex": 0,
+						"title": "File per function"
+					},
+					{
+						"sourceIndex": 1,
+						"title": "File per entity"
+					},
+					{
+						"sourceIndex": 2,
+						"title": "Many files per detail"
+					}
+				]
+			},
+			"rationale": "Aligned the Portuguese and English titles with the same canonical-file and responsibility-boundary question. The wording removes the extra user-visibility framing from the title without changing the proposal, alternatives, evidence, recommendation or formal state.",
+			"officialProposal": {
+				"ptBR": {
+					"title": "Arquivos canônicos e limites de responsabilidade",
+					"problem": "Quais arquivos e limites de responsabilidade devem ser canônicos?"
+				},
+				"en": {
+					"title": "Canonical files and responsibility boundaries",
+					"problem": "Which files and responsibility boundaries should be canonical?"
+				}
+			}
+		},
+		"D50": {
+			"discordCopy": {
+				"title": "Defaults and templates",
+				"question": "Which defaults and templates should ship, and how will users discover options?",
+				"discussion": "**Context**\nBalance visibility and useful onboarding against volume and obscure overrides.\n\n**Current recommendation**\nMaintain a canonical definition for defaults and schema, with generated or verified templates. Avoid overwriting user edits.\n\n**Alternatives and trade-offs**\n**Everything populated** — Visible and discoverable; can be noisy.; **Overrides only** — Compact; hides available configuration.; **Essentials active, advanced options commented** — Balanced; needs clear canonical defaults/schema.\n\n**Evidence**\nTest discovery and first-run setup, including behavior when some files already exist.\n\n**Discussion**\nThe current direction keeps canonical defaults and schema, with generated or verified templates that do not overwrite user edits. How should first-run discovery balance visible essentials against advanced options, including when some files already exist?",
+				"conclusion": "",
+				"alternatives": [
+					{
+						"sourceIndex": 0,
+						"title": "Everything populated"
+					},
+					{
+						"sourceIndex": 1,
+						"title": "Overrides only"
+					},
+					{
+						"sourceIndex": 2,
+						"title": "Essentials active, advanced options commented"
+					}
+				]
+			},
+			"rationale": "Aligned the title translation: Portuguese ‘padrões’ could read as general standards, while the question concerns default configuration values and templates. The body, alternatives, evidence, recommendation, and formal state are unchanged.",
+			"officialProposal": {
+				"ptBR": {
+					"title": "Configurações padrão e modelos",
+					"problem": "Quais configurações padrão e modelos devem ser incluídos, e como os usuários descobrirão as opções?"
+				},
+				"en": {
+					"title": "Defaults and templates",
+					"problem": "Which defaults and templates should ship, and how will users discover options?"
+				}
+			}
+		},
+		"D51": {
+			"discordCopy": {
+				"title": "How should conditions, targets, units, and language be expressed?",
+				"question": "What grammar should represent conditions, targets, units, and language?",
+				"discussion": "**Context**\nAvoid hundreds of incompatible parameters while keeping configuration understandable.\n\n**Current recommendation**\nUse common typed predicates and explicit operators. Define handling of unknown values, bounds, and target scope without prescribing a grammar.\n\n**Alternatives and trade-offs**\n**Typed predicates** — Simple and extensible; requires a defined vocabulary.; **Text expressions** — Compact; adds a parser and expression semantics.; **Full DSL** — Expressive; raises power and maintenance cost.\n\n**Evidence**\nTest representative predicates, unknown values, target scope, units, and explicit logical operators.\n\n**Discussion**\nThe current direction uses common typed predicates and explicit operators. Handling of unknown values, bounds, and target scope remains to be defined without prescribing a full grammar. Which representative predicates should the initial configuration express?",
+				"conclusion": "",
+				"alternatives": [
+					{
+						"sourceIndex": 0,
+						"title": "Typed predicates"
+					},
+					{
+						"sourceIndex": 1,
+						"title": "Text expressions"
+					},
+					{
+						"sourceIndex": 2,
+						"title": "Full DSL"
+					}
+				]
+			},
+			"rationale": "Corrected the proposed PT-BR title and question to match the English proposal semantically and read naturally in Brazilian Portuguese. The wording preserves the recorded issue and does not add a conclusion, alternative, requirement, or formal decision.\n\nRemoved empty-record notices and a generic discussion prompt; retained the official question and all source-backed content. No official record or state changed."
+		},
+		"D52": {
+			"discordCopy": {
+				"title": "How should priorities and overlapping rules be resolved?",
+				"question": "How should priorities, overlapping rules, and conflicts between files be resolved?",
+				"discussion": "**Context**\nKeep evaluation deterministic and separate configuration precedence from action arbitration.\n\n**Current recommendation**\nSeparate configuration precedence from action priority; choose deterministic tie-break, hysteresis, and an explanation for each resolution.\n\n**Alternatives and trade-offs**\n**First matching rule** — Simple; sensitive to file/order changes.; **Explicit priority and tie-break** — Predictable; requires more fields and a deterministic rule.; **Policy arbitration** — Useful for action conflicts; should not replace config precedence.\n\n**Evidence**\nExercise overlapping rules with different priorities and shared resource claims; verify deterministic resolution.\n\n**Discussion**\nThe current proposal separates configuration precedence from action priority and calls for deterministic tie-breaks, hysteresis, and an explanation for each resolution. How should tests distinguish file-order precedence from arbitration over shared resource claims?",
+				"conclusion": "",
+				"alternatives": [
+					{
+						"sourceIndex": 0,
+						"title": "First matching rule"
+					},
+					{
+						"sourceIndex": 1,
+						"title": "Explicit priority and tie-break"
+					},
+					{
+						"sourceIndex": 2,
+						"title": "Policy arbitration"
+					}
+				]
+			},
+			"rationale": "Corrected the proposed PT-BR title and question to match the English proposal semantically and read naturally in Brazilian Portuguese. The wording preserves the recorded issue and does not add a conclusion, alternative, requirement, or formal decision.\n\nRemoved empty-record notices and a generic discussion prompt; retained the official question and all source-backed content. No official record or state changed."
+		},
+		"D53": {
+			"discordCopy": {
+				"title": "How should profiles, absence, disablement, lists, and overrides work?",
+				"question": "How should users reuse profiles and represent absent, disabled, list, and override values?",
+				"discussion": "**Context**\nSupport useful reuse without accidental or implicit inheritance.\n\n**Current recommendation**\nStart with defaults plus control; define partial profiles and explicit composition before implementation. Lists replace by default; list addition remains a hypothesis.\n\n**Alternatives and trade-offs**\n**No profiles** — Minimal semantics; repeats settings.; **Partial profiles** — Reusable; needs explicit composition.; **Implicit inheritance** — Flexible; adds complexity.\n\n**Evidence**\nTest removals, nulls, empty lists, and overrides for profile composition.\n\n**Discussion**\nThe current direction starts with defaults plus control and requires explicit composition for partial profiles. Lists replace by default; list addition remains a hypothesis. How should absent, null, disabled, empty-list, and override values behave during profile composition?",
+				"conclusion": "",
+				"alternatives": [
+					{
+						"sourceIndex": 0,
+						"title": "No profiles"
+					},
+					{
+						"sourceIndex": 1,
+						"title": "Partial profiles"
+					},
+					{
+						"sourceIndex": 2,
+						"title": "Implicit inheritance"
+					}
+				]
+			},
+			"rationale": "Corrected the proposed PT-BR title and question to match the English proposal semantically and read naturally in Brazilian Portuguese. The wording preserves the recorded issue and does not add a conclusion, alternative, requirement, or formal decision.\n\nRemoved empty-record notices and a generic discussion prompt; retained the official question and all source-backed content. No official record or state changed."
+		},
+		"D54": {
+			"discordCopy": {
+				"title": "How should config evolve without losing preferences?",
+				"question": "How should configuration be versioned, validated, diagnosed, and updated without losing user preferences?",
+				"discussion": "**Context**\nRegeneration can overwrite edits; localized edits and migrations carry different costs.\n\n**Current recommendation**\nProvide schema validation and localized errors early, create only missing files, and define a safe update approach before incompatible changes.\n\n**Alternatives and trade-offs**\n**Regenerate everything** — Easy to implement; risks losing preferences.; **Explicit migration/diff** — Safer; takes more implementation effort.; **Localized editing** — Preserves comments; may require a specialized library.\n\n**Evidence**\nTest ambiguous references, unknown fields, updates, existing-file preservation, and localized diagnostics.\n\n**Discussion**\nThe current proposal prioritizes schema validation and localized errors, creates only missing files, and calls for a safe update approach before incompatible changes. Which ambiguous references, unknown fields, existing files, and user edits should acceptance tests cover?",
+				"conclusion": "",
+				"alternatives": [
+					{
+						"sourceIndex": 0,
+						"title": "Regenerate everything"
+					},
+					{
+						"sourceIndex": 1,
+						"title": "Explicit migration/diff"
+					},
+					{
+						"sourceIndex": 2,
+						"title": "Localized editing"
+					}
+				]
+			},
+			"rationale": "Corrected the proposed PT-BR title and question to match the English proposal semantically and read naturally in Brazilian Portuguese. The wording preserves the recorded issue and does not add a conclusion, alternative, requirement, or formal decision.\n\nRemoved empty-record notices and a generic discussion prompt; retained the official question and all source-backed content. No official record or state changed."
+		},
+		"D55": {
+			"discordCopy": {
+				"title": "Optional visual configuration",
+				"question": "How could optional visual editing use the same configuration model?",
+				"discussion": "**Context**\nA separate UI model can diverge from the actual user files.\n\n**Current recommendation**\nTreat visual editing as a future option. If considered, it should use the same model and preserve data it does not display.\n\n**Alternatives and trade-offs**\n**Assisted text editor** — Low cost; relies on text fluency.; **Form per area** — Accessible; must round-trip the same model.; **Independent UI model** — Can diverge from user files and validation.\n\n**Evidence**\nEvaluate round-trip behavior, preservation of unedited values, and concurrent changes before enabling writes.\n\n**Discussion**\nVisual editing is a future option. If considered, it should use the same model and preserve data it does not display. What round-trip, preservation, and concurrent-change evidence would be needed before enabling writes?",
+				"conclusion": "",
+				"alternatives": [
+					{
+						"sourceIndex": 0,
+						"title": "Assisted text editor"
+					},
+					{
+						"sourceIndex": 1,
+						"title": "Form per area"
+					},
+					{
+						"sourceIndex": 2,
+						"title": "Independent UI model"
+					}
+				]
+			},
+			"rationale": "Corrected the proposed PT-BR title and question to match the English proposal semantically and read naturally in Brazilian Portuguese. The wording preserves the recorded issue and does not add a conclusion, alternative, requirement, or formal decision.\n\nRemoved empty-record notices and a generic discussion prompt; retained the official question and all source-backed content. No official record or state changed."
+		},
+		"D56": {
+			"discordCopy": {
+				"title": "How will configuration usability be demonstrated?",
+				"question": "What evidence will show that configuration is genuinely user friendly?",
+				"discussion": "**Context**\nDeveloper opinion is quick but biased; representative tasks provide observable evidence.\n\n**Current recommendation**\nCompare representative tasks across formats. Set criteria in advance and measure completion time, errors, and requests for help.\n\n**Alternatives and trade-offs**\n**Developer opinion** — Low cost; high bias.; **Representative tasks across formats** — Relevant comparison; requires a prepared test and participants.; **Extensive usability study** — Broader evidence; higher time and cost.\n\n**Evidence**\nCompare representative edits across candidate formats.; Test error recovery, existing values, and localization of diagnostics.; Measure task completion time, errors, and requests for assistance.\n\n**Discussion**\nThe current direction compares representative configuration tasks across formats, sets criteria in advance, and measures completion time, errors, and requests for help. Which tasks and pre-set success criteria would make that comparison credible without relying on developer opinion?",
+				"conclusion": "",
+				"alternatives": [
+					{
+						"sourceIndex": 0,
+						"title": "Developer opinion"
+					},
+					{
+						"sourceIndex": 1,
+						"title": "Representative tasks across formats"
+					},
+					{
+						"sourceIndex": 2,
+						"title": "Extensive usability study"
+					}
+				]
+			},
+			"rationale": "Corrected the proposed PT-BR title and question to match the English proposal semantically and read naturally in Brazilian Portuguese. The wording preserves the recorded issue and does not add a conclusion, alternative, requirement, or formal decision.\n\nRemoved empty-record notices and a generic discussion prompt; retained the official question and all source-backed content. No official record or state changed."
+		},
+		"D58": {
+			"rationale": "Removed a workflow instruction from the architectural conclusion field. It describes how to preserve the official record state, not an architectural conclusion. No official decision state, unit, contract, or Discord publication was changed.\n\nRemoved empty-record notices and a generic discussion prompt; retained the official question and all source-backed content. No official record or state changed."
+		},
+		"D60": {
+			"rationale": "Removed a workflow instruction from the architectural conclusion field. It describes how to preserve the official record state, not an architectural conclusion. No official decision state, unit, contract, or Discord publication was changed.\n\nRemoved empty-record notices and a generic discussion prompt; retained the official question and all source-backed content. No official record or state changed."
+		},
+		"D61": {
+			"rationale": "Removed a workflow instruction from the architectural conclusion field. It describes how to preserve the official record state, not an architectural conclusion. No official decision state, unit, contract, or Discord publication was changed.\n\nRemoved empty-record notices and a generic discussion prompt; retained the official question and all source-backed content. No official record or state changed."
+		},
+		"D62": {
+			"rationale": "Removed a workflow instruction from the architectural conclusion field. It describes how to preserve the official record state, not an architectural conclusion. No official decision state, unit, contract, or Discord publication was changed.\n\nRemoved empty-record notices and a generic discussion prompt; retained the official question and all source-backed content. No official record or state changed."
+		}
+	}
+}

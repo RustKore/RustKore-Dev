@@ -1,5 +1,10 @@
 import reviewPack from '../integrations/discord/architecture-editorial-review-pack.json';
 import { sha256Json } from '../integrations/discord/architecture-publication-approval.js';
+import {
+	EDITORIAL_AUTO_POLICY_VERSION,
+	EDITORIAL_AUTO_VALIDATOR_ID,
+	validateSourceExactEditorialProposal,
+} from './architecture-editorial-auto-review';
 
 type EditorialIdentity = { collaboratorId: string; githubLogin: string; sessionHash: string };
 type EditorialHooks = {
@@ -274,7 +279,9 @@ async function reviewView(db: D1Database) {
       t.title AS currentEnglishTitle,t.problem AS currentEnglishProblem,
       c.content_json AS currentCopyJson,c.content_sha256 AS currentCopySha256,c.approval_state AS currentCopyApproval,
       COALESCE((SELECT o.status FROM discord_event_outbox o WHERE o.entity_type='decision' AND o.entity_id=d.id AND o.destination_key='discussions' ORDER BY o.aggregate_revision DESC,o.created_at DESC LIMIT 1),'not_queued') AS latestOutboxState,
-      COALESCE(r.github_login,r.name,'Authorized reviewer') AS reviewerLabel
+      COALESCE(r.github_login,r.name,'Authorized reviewer') AS reviewerLabel,
+      (SELECT ai.result FROM architecture_editorial_automated_review_items ai WHERE ai.batch_id=p.batch_id AND ai.decision_id=p.decision_id AND ai.proposal_sha256=p.proposal_sha256 AND ai.source_revision=p.source_revision AND ai.source_sha256=p.source_sha256 ORDER BY ai.created_at DESC,ai.operation_id DESC LIMIT 1) AS automatedReviewStatus,
+      (SELECT op.validator_id FROM architecture_editorial_automated_review_items ai JOIN architecture_editorial_automated_review_operations op ON op.id=ai.operation_id WHERE ai.batch_id=p.batch_id AND ai.decision_id=p.decision_id AND ai.proposal_sha256=p.proposal_sha256 AND ai.source_revision=p.source_revision AND ai.source_sha256=p.source_sha256 ORDER BY ai.created_at DESC,ai.operation_id DESC LIMIT 1) AS automatedReviewValidatorId
     FROM architecture_editorial_review_proposals p JOIN architecture_editorial_review_batches b ON b.id=p.batch_id
     JOIN architecture_decisions d ON d.id=p.decision_id LEFT JOIN decision_identity_associations a ON a.decision_id=d.id
     LEFT JOIN architecture_decision_translations t ON t.decision_id=d.id AND t.locale='en'
@@ -331,6 +338,9 @@ async function reviewView(db: D1Database) {
 				staleReason: stale ? 'The public source record changed after this proposal was prepared.' : '',
 				reviewState: stale && ['pending', 'approved'].includes(row.reviewState) ? 'stale' : row.reviewState,
 				reviewResult: row.reviewResult,
+				automatedReview: row.automatedReviewStatus
+					? { result: row.automatedReviewStatus, validatorId: row.automatedReviewValidatorId }
+					: null,
 				reviewRationale: row.reviewRationale,
 				reviewedAt: row.reviewedAt,
 				reviewerLabel: row.reviewedAt ? row.reviewerLabel : '',
@@ -577,6 +587,232 @@ export async function architectureEditorialReviewApi(
 		} catch (error) {
 			return response(
 				{ error: error instanceof Error ? error.message : 'Proposal could not be saved' },
+				/Forbidden|session|authoriz/i.test(String(error)) ? 403 : 400,
+			);
+		}
+	}
+
+	if (path === '/api/architecture/editorial-review/automated-validate' && request.method === 'POST') {
+		if (!canReview) return response({ error: 'Forbidden' }, 403);
+		try {
+			await hooks.requireWrite(request, identity);
+			const body = await request.json<any>(),
+				operationId = text(body.operationId, 'Operation ID', 36);
+			if (!operationPattern.test(operationId)) return response({ error: 'Operation ID must be a UUID v4' }, 400);
+			const authorizationReference = text(body.authorizationReference, 'Authorization reference', 500);
+			if (!Array.isArray(body.items) || body.items.length < 1 || body.items.length > 53)
+				return response({ error: 'Select between one and 53 proposals' }, 400);
+			const requested = body.items.map((item: any) => ({
+				batchId: text(item.batchId, 'Batch ID', 36),
+				decisionId: text(item.decisionId, 'Decision ID', 100),
+				proposalSha256: text(item.proposalSha256, 'Proposal hash', 64),
+			}));
+			if (
+				requested.some((item: any) => !shaPattern.test(item.proposalSha256)) ||
+				new Set(requested.map((item: any) => `${item.batchId}:${item.decisionId}`)).size !== requested.length
+			)
+				return response({ error: 'Selected proposals must be unique and carry valid hashes' }, 400);
+			const payloadSha256 = await sha256Json({
+				action: 'automated_validate',
+				items: requested,
+				authorizationReference,
+				validatorId: EDITORIAL_AUTO_VALIDATOR_ID,
+				policyVersion: EDITORIAL_AUTO_POLICY_VERSION,
+			});
+			const priorOperation = await db
+				.prepare(
+					'SELECT payload_sha256 AS payloadSha256,actor_id AS actorId,authorization_reference AS authorizationReference,validator_id AS validatorId,policy_version AS policyVersion FROM architecture_editorial_automated_review_operations WHERE id=?',
+				)
+				.bind(operationId)
+				.first<any>();
+			if (priorOperation) {
+				if (priorOperation.payloadSha256 !== payloadSha256)
+					return response({ error: 'Operation ID was already used for a different request' }, 409);
+				const saved = await db
+					.prepare(
+						'SELECT batch_id AS batchId,decision_id AS decisionId,proposal_sha256 AS proposalSha256,result,evidence_json AS evidenceJson FROM architecture_editorial_automated_review_items WHERE operation_id=? ORDER BY decision_id',
+					)
+					.bind(operationId)
+					.all<any>();
+				const savedByKey = new Map(saved.results.map((item: any) => [`${item.batchId}:${item.decisionId}`, item]));
+				const results = requested.map((item: any) => {
+					const persisted = savedByKey.get(`${item.batchId}:${item.decisionId}`);
+					return persisted
+						? {
+							...item,
+							result: persisted.result,
+							evidence: safeJson(persisted.evidenceJson, {}),
+						}
+						: { ...item, result: 'conflict', evidence: { conflict: 'The persisted validation result is incomplete; retry with a new operation ID.' } };
+				});
+				return response({
+					operationId,
+					validatorId: priorOperation.validatorId,
+					policyVersion: priorOperation.policyVersion,
+					operatorId: priorOperation.actorId,
+					authorizationReference: priorOperation.authorizationReference,
+					idempotent: true,
+					results,
+					officialRecordsChanged: false,
+					discordPublished: false,
+				});
+			}
+			const ids = requested.map((item: any) => item.decisionId),
+				currentById = await currentQuestions(db, ids),
+				proposalRowsResult = await db
+					.prepare(
+						`SELECT batch_id AS batchId,decision_id AS decisionId,source_revision AS sourceRevision,source_sha256 AS sourceSha256,proposal_json AS proposalJson,proposal_sha256 AS proposalSha256,review_state AS reviewState FROM architecture_editorial_review_proposals WHERE decision_id IN (${ids.map(() => '?').join(',')})`,
+					)
+					.bind(...ids)
+					.all<any>(),
+				proposalByKey = new Map(proposalRowsResult.results.map((row: any) => [`${row.batchId}:${row.decisionId}`, row]));
+			const timestamp = now(),
+				operationStatement = db
+					.prepare(
+						'INSERT INTO architecture_editorial_automated_review_operations(id,actor_id,authorization_reference,validator_id,policy_version,payload_sha256,created_at) VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING',
+					)
+					.bind(
+						operationId,
+						identity.collaboratorId,
+						authorizationReference,
+						EDITORIAL_AUTO_VALIDATOR_ID,
+						EDITORIAL_AUTO_POLICY_VERSION,
+						payloadSha256,
+						timestamp,
+					);
+			const results = [];
+			const statements: any[] = [operationStatement];
+			const guardedResults: Array<{ result: 'validated' | 'requires_human' | 'conflict'; evidence: any }> = [];
+			for (const item of requested) {
+				const current = currentById.get(item.decisionId),
+					row = proposalByKey.get(`${item.batchId}:${item.decisionId}`);
+				let result: 'validated' | 'requires_human' | 'conflict', evidence: any;
+				if (
+					!current ||
+					!row ||
+					row.reviewState !== 'pending' ||
+					row.proposalSha256 !== item.proposalSha256 ||
+					Number(row.sourceRevision) !== Number(current.decision.revision) ||
+					row.sourceSha256 !== current.sourceSha256
+				) {
+					result = 'conflict';
+					evidence = { conflict: 'Proposal or official source changed; reload before automated validation.' };
+				} else {
+					const proposal = normalizeEditorialProposal(safeJson(row.proposalJson));
+					const validation = validateSourceExactEditorialProposal({
+						proposal,
+						current: {
+							revision: Number(current.decision.revision),
+							ptBR: { title: current.decision.title, problem: current.decision.problem },
+							en: current.translation,
+							alternatives: current.alternatives,
+						},
+					});
+					result = validation.result;
+					evidence = validation;
+				}
+				const evidenceJson = JSON.stringify(evidence),
+					evidenceSha256 = await sha256Json(evidence);
+				guardedResults.push({ result, evidence });
+				statements.push(
+					db
+						.prepare(
+							`INSERT INTO architecture_editorial_automated_review_items(operation_id,batch_id,decision_id,proposal_sha256,source_revision,source_sha256,result,evidence_json,evidence_sha256,created_at)
+							 SELECT ?,?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM architecture_editorial_automated_review_operations WHERE id=? AND payload_sha256=?)
+							 AND (? <> 'validated' OR EXISTS(
+							   SELECT 1 FROM architecture_editorial_review_proposals p JOIN architecture_decisions d ON d.id=p.decision_id
+							   WHERE p.batch_id=? AND p.decision_id=? AND p.review_state='pending' AND p.proposal_sha256=?
+							     AND p.source_revision=d.revision AND p.source_sha256=? AND d.visibility='public' AND d.question_state IS NOT NULL
+							 )) ON CONFLICT(operation_id,batch_id,decision_id) DO NOTHING`,
+						)
+						.bind(
+							operationId,
+							item.batchId,
+							item.decisionId,
+							item.proposalSha256,
+							Number(current?.decision.revision ?? row?.sourceRevision ?? 1),
+							current?.sourceSha256 ?? row?.sourceSha256 ?? '0'.repeat(64),
+							result,
+							evidenceJson,
+							evidenceSha256,
+							timestamp,
+							operationId,
+							payloadSha256,
+							result,
+							item.batchId,
+							item.decisionId,
+							item.proposalSha256,
+							row?.sourceSha256 ?? '0'.repeat(64),
+						),
+				);
+				results.push({ ...item, result, evidence });
+			}
+			for (let start = 0; start < statements.length; start += 100) {
+				const saved = await db.batch(statements.slice(start, start + 100));
+				const operationOwner = await db
+					.prepare('SELECT payload_sha256 AS payloadSha256 FROM architecture_editorial_automated_review_operations WHERE id=?')
+					.bind(operationId)
+					.first<any>();
+				if (operationOwner?.payloadSha256 !== payloadSha256)
+					return response({ error: 'Operation ID was already used for a different request' }, 409);
+				for (let index = 0; index < saved.length; index++) {
+					const resultIndex = start + index - 1;
+					if (resultIndex >= 0 && guardedResults[resultIndex]?.result === 'validated' && saved[index].meta.changes !== 1) {
+						const existing = await db
+							.prepare(
+								'SELECT proposal_sha256 AS proposalSha256,result,evidence_json AS evidenceJson FROM architecture_editorial_automated_review_items WHERE operation_id=? AND batch_id=? AND decision_id=?',
+							)
+							.bind(operationId, requested[resultIndex].batchId, requested[resultIndex].decisionId)
+							.first<any>();
+						if (existing?.proposalSha256 === requested[resultIndex].proposalSha256) {
+							results[resultIndex].result = existing.result;
+							results[resultIndex].evidence = safeJson(existing.evidenceJson, {});
+						} else {
+							results[resultIndex].result = 'conflict';
+							results[resultIndex].evidence = {
+								conflict: 'The proposal or public source changed during validation; no automated approval was recorded.',
+							};
+							const evidenceJson = JSON.stringify(results[resultIndex].evidence);
+							await db
+								.prepare(
+									'INSERT INTO architecture_editorial_automated_review_items(operation_id,batch_id,decision_id,proposal_sha256,source_revision,source_sha256,result,evidence_json,evidence_sha256,created_at) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(operation_id,batch_id,decision_id) DO NOTHING',
+								)
+								.bind(
+									operationId,
+									requested[resultIndex].batchId,
+									requested[resultIndex].decisionId,
+									requested[resultIndex].proposalSha256,
+									1,
+									'0'.repeat(64),
+									'conflict',
+									evidenceJson,
+									await sha256Json(results[resultIndex].evidence),
+									timestamp,
+								)
+								.run();
+						}
+					}
+				}
+			}
+			const persistedOperation = await db
+				.prepare('SELECT payload_sha256 AS payloadSha256 FROM architecture_editorial_automated_review_operations WHERE id=?')
+				.bind(operationId)
+				.first<any>();
+			if (persistedOperation?.payloadSha256 !== payloadSha256)
+				return response({ error: 'Operation ID was already used for a different request' }, 409);
+			return response({
+				operationId,
+				validatorId: EDITORIAL_AUTO_VALIDATOR_ID,
+				policyVersion: EDITORIAL_AUTO_POLICY_VERSION,
+				operatorId: identity.collaboratorId,
+				authorizationReference,
+				results,
+				officialRecordsChanged: false,
+				discordPublished: false,
+			});
+		} catch (error) {
+			return response(
+				{ error: error instanceof Error ? error.message : 'Automated editorial validation failed' },
 				/Forbidden|session|authoriz/i.test(String(error)) ? 403 : 400,
 			);
 		}

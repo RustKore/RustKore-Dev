@@ -54,6 +54,7 @@ import discordArchitecturePublicationReviewMigration from "../migrations/0055_di
 import architecturePublicationAuthorizationReferenceMigration from "../migrations/0056_architecture_publication_authorization_reference.sql?raw";
 import architectureEditorialReviewBatchesMigration from "../migrations/0057_architecture_editorial_review_batches.sql?raw";
 import architectureEditorialProvenanceMigration from "../migrations/0058_architecture_editorial_provenance.sql?raw";
+import architectureEditorialAutomatedValidationMigration from "../migrations/0059_editorial_automated_validation.sql?raw";
 import desktopC4Migration from "../migrations/0048_candidate_desktop_c4.sql?raw";
 import candidateC4Migration from "../migrations/0047_candidate_c4_baseline.sql?raw";
 import releaseRequirementsMigration from "../migrations/0046_task_release_requirements.sql?raw";
@@ -61,6 +62,7 @@ import architectureQuestionIndexMigration from "../migrations/0040_architecture_
 import { hasPublicTranslation, translatePublicContent } from "../public/content-i18n.js";
 import { architecturePublicationDigest, sha256Json } from "../integrations/discord/architecture-publication-approval.js";
 import { architectureEditorialReviewApi, canResumeEditorialPackageImport, normalizeEditorialProposal, sourceAlternativesMatch } from "../src/architecture-editorial-review.js";
+import { validateSourceExactEditorialProposal } from "../src/architecture-editorial-auto-review.js";
 import { correlationIconUrl } from "../integrations/discord/correlation.js";
 import roadmapCatalogFixture from "./fixtures/feature-roadmap-import.json";
 import roadmapMigrationReference from "./fixtures/feature-roadmap-migration-reference.json";
@@ -463,9 +465,13 @@ beforeAll(async () => {
 		db.prepare("INSERT INTO architecture_editorial_review_operations(id,action,reviewer_id,authorization_reference,payload_sha256,created_at) VALUES(?,'approve',?,?,?,?)").bind(legacyProvenanceOperation, legacyProvenanceActor, "Historical authorization", "d".repeat(64), legacyProvenanceTimestamp),
 	]);
 	await applyD1Migrations(db,[{name:"0058_architecture_editorial_provenance.sql",queries:migrationQueries(architectureEditorialProvenanceMigration)}]);
+	await db.prepare("INSERT INTO discord_architecture_publication_copies(decision_id,source_revision,source_sha256,content_json,content_sha256,approval_state,updated_by,reviewed_by,reviewed_at,created_at,updated_at) VALUES(?,1,?, '{}',?,'approved',?,?,?, ?,?)").bind(legacyProvenanceDecision,"e".repeat(64),"f".repeat(64),legacyProvenanceActor,legacyProvenanceActor,legacyProvenanceTimestamp,legacyProvenanceTimestamp,legacyProvenanceTimestamp).run();
+	await applyD1Migrations(db,[{name:"0059_editorial_automated_validation.sql",queries:migrationQueries(architectureEditorialAutomatedValidationMigration)}]);
+	expect(await db.prepare("SELECT approval_state AS state,reviewed_by AS reviewer FROM discord_architecture_publication_copies WHERE decision_id=?").bind(legacyProvenanceDecision).first<any>()).toEqual({state:"approved",reviewer:legacyProvenanceActor});
 	expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_editorial_proposal_provenance WHERE history_id=?").bind(legacyProvenanceHistory).first<any>()).count)).toBe(0);
 	expect(await db.prepare("SELECT actor_id AS actorId,actor_role AS actorRole,actor_origin AS actorOrigin FROM architecture_editorial_review_operations WHERE id=?").bind(legacyProvenanceOperation).first<any>()).toEqual({ actorId: null, actorRole: "legacy_unknown", actorOrigin: "legacy_unknown" });
 	await db.batch([
+		db.prepare("DELETE FROM discord_architecture_publication_copies WHERE decision_id=?").bind(legacyProvenanceDecision),
 		db.prepare("DELETE FROM architecture_editorial_proposal_history WHERE id=?").bind(legacyProvenanceHistory),
 		db.prepare("DELETE FROM architecture_editorial_review_operations WHERE id=?").bind(legacyProvenanceOperation),
 		db.prepare("DELETE FROM architecture_editorial_review_proposals WHERE batch_id=?").bind(legacyProvenanceBatch),
@@ -6946,6 +6952,64 @@ it("rejects candidate C4 migrations on revision drift without partial writes", a
 
 describe("consolidated architecture editorial review", () => {
 	const hooks = { requireWrite: async () => undefined, authorize: async () => true };
+
+	it("validates source-exact bilingual text only when semantic equivalence was explicitly attested", () => {
+		const proposal = normalizeEditorialProposal({ officialRecord: { ptBR: { title: "Questão", problem: "Qual opção?" }, en: { title: "Question", problem: "Which option?" } }, discordCopy: { title: "Question", question: "Which option?", discussion: "", conclusion: "", alternatives: [{ sourceIndex: 0, title: "YAML" }] }, evidence: [], horizon: "Not assigned", formalUnits: "Not recorded", rationale: "" });
+		const current = { revision: 3, bilingualSemanticEquivalenceAttested: true, ptBR: { title: "Questão", problem: "Qual opção?" }, en: { sourceRevision: 3, title: "Question", problem: "Which option?" }, alternatives: [{ id: "yaml-format", title: "YAML" }] };
+		expect(validateSourceExactEditorialProposal({ proposal, current }).result).toBe("validated");
+		const d01Like = normalizeEditorialProposal({ ...proposal, officialRecord: { ptBR: { title: "Recorte Prototype/MVP", problem: "Como delimitar o Prototype e o MVP?" }, en: { title: "Prototype, Alpha and MVP scope", problem: "Which phases and acceptance criteria define the Prototype, Alpha and MVP?" } }, discordCopy: { ...proposal.discordCopy, title: "Prototype, Alpha and MVP scope", question: "Which phases and acceptance criteria define the Prototype, Alpha and MVP?" } });
+		const unverifiedBilingualSource = { ...current, bilingualSemanticEquivalenceAttested: false, ptBR: d01Like.officialRecord.ptBR, en: { sourceRevision: 3, ...d01Like.officialRecord.en } };
+		expect(validateSourceExactEditorialProposal({ proposal: d01Like, current: unverifiedBilingualSource })).toMatchObject({ result: "requires_human", failedChecks: ["bilingualSemanticEquivalenceAttested"] });
+		const withExtraMeaning = structuredClone(proposal);
+		withExtraMeaning.officialRecord.en.problem += " Include acceptance evidence.";
+		expect(validateSourceExactEditorialProposal({ proposal: withExtraMeaning, current })).toMatchObject({ result: "requires_human", failedChecks: ["englishQuestionMatches"] });
+		const withConclusion = structuredClone(proposal);
+		withConclusion.discordCopy.conclusion = "YAML is approved.";
+		expect(validateSourceExactEditorialProposal({ proposal: withConclusion, current })).toMatchObject({ result: "requires_human", failedChecks: ["discordConclusionMatchesOfficialEnglish"] });
+		expect(validateSourceExactEditorialProposal({ proposal, current: { ...current, en: { ...current.en, sourceRevision: 2 } } })).toMatchObject({ result: "requires_human", failedChecks: ["currentEnglishTranslation"] });
+	});
+
+	it("audits automated source validation separately and keeps unattested bilingual proposals pending", async () => {
+		const operator=await db.prepare("SELECT id,github_login AS githubLogin FROM collaborators WHERE github_user_id=99999").first<any>();
+		const batchId=crypto.randomUUID(),decisionId=`editorial-auto-${crypto.randomUUID()}`,operationId=crypto.randomUUID(),timestamp=Math.floor(Date.now()/1000);
+		const title="Synthetic canonical question",problem="Which documented option should be used?",reference="Authorized deterministic editorial policy fixture";
+		const proposal=normalizeEditorialProposal({officialRecord:{ptBR:{title,problem},en:{title,problem}},discordCopy:{title,question:problem,discussion:"",conclusion:"",alternatives:[{sourceIndex:0,title:"YAML"}]},evidence:[],horizon:"Not assigned",formalUnits:"Not recorded",rationale:""});
+		const sourceSha=await sha256Json({id:decisionId,title,problem,decisionClass:"C",conclusion:null,alternatives:[{id:"alternative-yaml",title:"YAML"}]}),proposalSha=await sha256Json(proposal);
+		await db.batch([
+			db.prepare("INSERT INTO architecture_decisions(id,title,decision_class,problem,status,visibility,created_at,updated_at,question_state,revision) VALUES(?,?,'C',?,'discussion','public',?,?,'open',1)").bind(decisionId,title,problem,timestamp,timestamp),
+			db.prepare("INSERT INTO architecture_alternatives(id,decision_id,title,position) VALUES(?,?,?,0)").bind("alternative-yaml",decisionId,"YAML"),
+			db.prepare("INSERT INTO architecture_decision_translations(decision_id,locale,source_revision,title,problem,updated_by,updated_at) VALUES(?,'en',1,?,?,?,?)").bind(decisionId,title,problem,operator.id,timestamp),
+			db.prepare("INSERT INTO architecture_editorial_review_batches(id,package_id,package_sha256,prepared_as,imported_by,imported_at,authorization_reference) VALUES(?,?,?,'synthetic automated preparation',?,?,?)").bind(batchId,`synthetic-${batchId}`,"a".repeat(64),operator.id,timestamp,reference),
+			db.prepare("INSERT INTO architecture_editorial_review_proposals(batch_id,decision_id,source_revision,source_sha256,proposal_json,proposal_sha256,prepared_as,prepared_at,review_state,updated_at) VALUES(?,?,1,?,?,?,'synthetic automated preparation',?,'pending',?)").bind(batchId,decisionId,sourceSha,JSON.stringify(proposal),proposalSha,timestamp,timestamp),
+		]);
+		const request=()=>architectureEditorialReviewApi(new Request("https://rustkore.dev/api/architecture/editorial-review/automated-validate",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({operationId,authorizationReference:reference,items:[{batchId,decisionId,proposalSha256:proposalSha}]})}),db,{collaboratorId:operator.id,githubLogin:operator.githubLogin,sessionHash:"synthetic-session"},hooks as any);
+		try {
+			const denied=await architectureEditorialReviewApi(new Request("https://rustkore.dev/api/architecture/editorial-review/automated-validate",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({operationId,authorizationReference:reference,items:[{batchId,decisionId,proposalSha256:proposalSha}]})}),db,{collaboratorId:operator.id,githubLogin:operator.githubLogin,sessionHash:"synthetic-session"},{...hooks,authorize:async()=>{throw new Error("Forbidden");}} as any);
+			expect(denied?.status).toBe(403);
+			expect(await db.prepare("SELECT id FROM architecture_editorial_automated_review_operations WHERE id=?").bind(operationId).first<any>()).toBeNull();
+			const concurrent=await Promise.all([request(),request()]);
+			expect(concurrent.map(result=>result?.status)).toEqual([200,200]);
+			const originalBody=await concurrent[0]!.json<any>();
+			expect(originalBody).toMatchObject({operationId,validatorId:"rustkore-editorial-source-match",policyVersion:expect.any(String),operatorId:operator.id,authorizationReference:reference,officialRecordsChanged:false,discordPublished:false});
+			expect(originalBody.results).toEqual([expect.objectContaining({result:"requires_human",evidence:expect.objectContaining({checks:expect.any(Object),failedChecks:expect.any(Array)})})]);
+			// Treat the successful first response as lost: retrying the same operation ID must
+			// reconstruct the public response contract from the persisted JSON evidence.
+			const recovered=await request(),recoveredBody=await recovered!.json<any>();
+			expect(recoveredBody).toMatchObject({operationId,validatorId:originalBody.validatorId,policyVersion:originalBody.policyVersion,operatorId:operator.id,authorizationReference:reference,idempotent:true,officialRecordsChanged:false,discordPublished:false});
+			expect(recoveredBody.results).toEqual(originalBody.results);
+			expect(recoveredBody.results[0]).not.toHaveProperty("evidenceJson");
+			expect(recoveredBody.results[0].evidence).toMatchObject({checks:expect.any(Object),failedChecks:expect.any(Array)});
+			expect(recoveredBody.results[0].evidence.failedChecks).toContain("bilingualSemanticEquivalenceAttested");
+			expect(await db.prepare("SELECT actor_id AS actorId,validator_id AS validatorId FROM architecture_editorial_automated_review_operations WHERE id=?").bind(operationId).first<any>()).toEqual({actorId:operator.id,validatorId:"rustkore-editorial-source-match"});
+			expect(await db.prepare("SELECT review_state AS reviewState,reviewed_by AS reviewedBy FROM architecture_editorial_review_proposals WHERE batch_id=? AND decision_id=?").bind(batchId,decisionId).first<any>()).toEqual({reviewState:"pending",reviewedBy:null});
+			const reused=await architectureEditorialReviewApi(new Request("https://rustkore.dev/api/architecture/editorial-review/automated-validate",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({operationId,authorizationReference:"Different authorization",items:[{batchId,decisionId,proposalSha256:proposalSha}]})}),db,{collaboratorId:operator.id,githubLogin:operator.githubLogin,sessionHash:"synthetic-session"},hooks as any);
+			expect(reused?.status).toBe(409);
+			const queue=await architectureEditorialReviewApi(new Request("https://rustkore.dev/api/architecture/editorial-review"),db,{collaboratorId:operator.id,githubLogin:operator.githubLogin,sessionHash:"synthetic-session"},hooks as any);
+			expect((await queue!.json<any>()).items.find((item:any)=>item.batchId===batchId&&item.decisionId===decisionId)).toMatchObject({reviewState:"pending",automatedReview:{result:"requires_human",validatorId:"rustkore-editorial-source-match"}});
+		} finally {
+			await db.batch([db.prepare("DELETE FROM architecture_editorial_automated_review_items WHERE operation_id=?").bind(operationId),db.prepare("DELETE FROM architecture_editorial_automated_review_operations WHERE id=?").bind(operationId),db.prepare("DELETE FROM architecture_editorial_review_proposals WHERE batch_id=?").bind(batchId),db.prepare("DELETE FROM architecture_editorial_review_batches WHERE id=?").bind(batchId),db.prepare("DELETE FROM architecture_decisions WHERE id=?").bind(decisionId)]);
+		}
+	});
 
 	it("normalizes reviewed alternatives into official source order", () => {
 		const normalized = normalizeEditorialProposal({ officialRecord: { ptBR: { title: "Questão", problem: "Problema." }, en: { title: "Question", problem: "Problem." } }, discordCopy: { title: "Question", question: "Question?", discussion: "Discuss the documented trade-offs.", conclusion: "", alternatives: [{ sourceIndex: 1, title: "Second" }, { sourceIndex: 0, title: "First" }] }, evidence: [], horizon: "MVP", formalUnits: "Pending", rationale: "" });
