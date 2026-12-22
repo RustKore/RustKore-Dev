@@ -7,7 +7,8 @@ import { DiscordClient } from '../integrations/discord/client.ts';
 
 const snowflake = (value) => typeof value === 'string' && /^\d{17,20}$/.test(value);
 const architectureRecordId = (value) =>
-	typeof value === 'string' && /^(?:decision-)?[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
+	typeof value === 'string' &&
+	(/^(?:decision-)?[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value) || /^D\d{2}$/.test(value));
 const stable = (value) => {
 	if (Array.isArray(value)) return `[${value.map(stable).join(',')}]`;
 	if (value && typeof value === 'object')
