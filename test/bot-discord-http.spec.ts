@@ -7,6 +7,7 @@ import { retrieveKnowledge, retrieveKnowledgeWithArchitecture } from '../src/bot
 import { composeSelectedEvidence } from '../src/bot/hybrid';
 import { collectInitialGroundedSources } from '../src/bot/grounded-generation';
 import { deriveLedgerKey } from '../src/bot/contracts';
+import { ARCHITECTURE_PORTUGUESE_BUTTON_ID } from '../integrations/discord/architecture-components.js';
 
 const db = (env as { rustkore_db: D1Database }).rustkore_db;
 function migrationQueries(source: string) {
@@ -114,6 +115,70 @@ const runtime = (overrides: Record<string, unknown> = {}) => ({
 afterEach(() => vi.useRealTimers());
 
 describe('BOT-M3 signed Discord HTTP interactions', () => {
+	it('returns the current public architecture question privately from its linked starter message', async () => {
+		const forumId = '1578604747609481287';
+		const threadId = '1583234386122514532';
+		const original = await db.prepare("SELECT title,problem,visibility FROM architecture_decisions WHERE id='D07'").first<any>();
+		await db.prepare("DELETE FROM discord_entity_links WHERE entity_type='decision' AND entity_id='D07' AND destination_key='discussions'").run();
+		await db.prepare(`INSERT INTO discord_entity_links(entity_type,entity_id,decision_id,destination_key,target_kind,guild_id,channel_id,thread_id,starter_message_id,source_history_id,processed_revision,created_at,updated_at)
+			VALUES('decision','D07','D07','discussions','forum_thread',?,?,?,?,'seed-D07',1,unixepoch(),unixepoch())`)
+			.bind(guildId, forumId, threadId, threadId).run();
+		const fixtureLink = await db.prepare("SELECT d.id,d.visibility,link.thread_id AS threadId,link.starter_message_id AS starterId FROM discord_entity_links link JOIN architecture_decisions d ON d.id=link.decision_id WHERE link.entity_type='decision' AND link.destination_key='discussions' AND link.target_kind='forum_thread' AND link.guild_id=? AND link.thread_id=? AND link.starter_message_id=? AND link.channel_id=? AND d.visibility='public' AND d.status<>'draft'").bind(guildId, threadId, threadId, forumId).first<any>();
+		expect(fixtureLink).toMatchObject({ id: 'D07', visibility: 'public', threadId, starterId: threadId });
+		const body = payload({
+			type: 3,
+			channel_id: threadId,
+			channel: { id: threadId, type: 11 },
+			data: { component_type: 2, custom_id: ARCHITECTURE_PORTUGUESE_BUTTON_ID },
+			message: { id: threadId, channel_id: threadId, author: { id: appId, bot: true }, content: '', embeds: [] },
+		});
+		try {
+			const first = await handleDiscordInteraction(await signedRequest(body), runtime({ BOT_ENABLED: 'false', DISCORD_DECISIONS_FORUM_CHANNEL_ID: forumId }) as never);
+			const translated = await first.json<any>();
+			expect(first.status).toBe(200);
+			expect(translated).toMatchObject({ type: 4, data: { flags: 64, allowed_mentions: { parse: [] } } });
+			expect(translated.data.content).toContain('**Pergunta**');
+			expect(translated.data.content).toContain('**Alternativas disponíveis**');
+			expect(translated.data.content).toContain('A* convencional');
+			expect(translated.data.content).toContain('Conectividade pré-calculada');
+			expect(translated.data.content).toContain('Cache ou hierarquia');
+			expect(translated.data.content).toContain('Planejador ponderado por recursos');
+			expect(translated.data.content).not.toContain('Conventional A*');
+			expect(translated.data.content.length).toBeLessThanOrEqual(1_900);
+			const repeated = await handleDiscordInteraction(await signedRequest(body), runtime({ BOT_ENABLED: 'false', DISCORD_DECISIONS_FORUM_CHANNEL_ID: forumId }) as never);
+			expect(await repeated.json()).toEqual(translated);
+			await db.prepare("UPDATE architecture_decisions SET visibility='private' WHERE id='D07'").run();
+			const privateResponse = await handleDiscordInteraction(await signedRequest(body), runtime({ DISCORD_DECISIONS_FORUM_CHANNEL_ID: forumId }) as never);
+			expect((await privateResponse.json<any>()).data.content).toBe('A versão em português desta publicação não está disponível no momento.');
+			await db.prepare("UPDATE architecture_decisions SET visibility=?,title=?,problem=? WHERE id='D07'").bind(original.visibility, original.title, original.problem).run();
+			await db.prepare("UPDATE architecture_decisions SET title='Uncatalogued title',problem='Uncatalogued question' WHERE id='D07'").run();
+			const missingTranslation = await handleDiscordInteraction(await signedRequest(body), runtime({ DISCORD_DECISIONS_FORUM_CHANNEL_ID: forumId }) as never);
+			expect((await missingTranslation.json<any>()).data.content).toBe('A versão em português desta publicação não está disponível no momento.');
+		} finally {
+			if (original) await db.prepare("UPDATE architecture_decisions SET visibility=?,title=?,problem=? WHERE id='D07'").bind(original.visibility, original.title, original.problem).run();
+			await db.prepare("DELETE FROM discord_entity_links WHERE entity_type='decision' AND entity_id='D07' AND destination_key='discussions'").run();
+		}
+	});
+
+	it('does not reveal content for a non-starter or non-public decision interaction', async () => {
+		const forumId = '1578604747609481287';
+		const response = await handleDiscordInteraction(
+			await signedRequest(payload({
+				type: 3,
+				channel_id: '1583234386122514532',
+				channel: { id: '1583234386122514532', type: 11 },
+				data: { component_type: 2, custom_id: ARCHITECTURE_PORTUGUESE_BUTTON_ID },
+				message: { id: '1583234386122514533', channel_id: '1583234386122514532', author: { id: appId, bot: true } },
+			})),
+			runtime({ DISCORD_DECISIONS_FORUM_CHANNEL_ID: forumId }) as never,
+		);
+		const result = await response.json<any>();
+		expect(result.type).toBe(4);
+		expect(result.data.flags).toBe(64);
+		expect(result.data.content).toBe('A versão em português desta publicação não está disponível no momento.');
+		expect(result.data.allowed_mentions.parse).toEqual([]);
+	});
+
 	it.each([
 		{
 			question: 'O que é o RustKore e por que estamos desenvolvendo?',
