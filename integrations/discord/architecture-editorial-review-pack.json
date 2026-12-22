@@ -8,9 +8,9 @@
 	],
 	"preparedAs": "Codex (automated editorial preparation; human review pending)",
 	"sourceDocument": "docs/architecture-question-semantic-review-2026-12-20.md",
-	"sourceDocumentSha256": "8377f3e99c939e82eb35a95ee578c0b05160394cd7fca69ed7f56eeb2c1114ba",
+	"sourceDocumentSha256": "265f287fa76972cabf1653db15576a12ac6fcfc4f548920af6aa2feb9d958f62",
 	"editorialCorrectionsSource": "integrations/discord/architecture-editorial-review-edits.json",
-	"editorialCorrectionsSha256": "e8b4454336d108796aa29a65999151dd6b9732f13b1395595ea824c154d17031",
+	"editorialCorrectionsSha256": "e650b02bca3a6cabf5f6a53389ad6fdbe940072202a2e756cc171fddda3b3970",
 	"entries": [
 		{
 			"canonicalId": "D01",
@@ -35,17 +35,17 @@
 			"officialProposal": {
 				"ptBR": {
 					"title": "Escopo de Prototype, Alpha e MVP",
-					"problem": "Quais capacidades documentadas distinguem Prototype, Alpha e MVP, e qual é o primeiro produto útil? Sem essas fronteiras, o escopo pode divergir."
+					"problem": "Quais capacidades documentadas distinguem Prototype, Alpha e MVP, e qual é o primeiro produto útil? Sem essas fronteiras, o escopo e os critérios de aceite podem divergir."
 				},
 				"en": {
 					"title": "Prototype, Alpha, and MVP scope",
-					"problem": "Which documented capabilities distinguish the Prototype, Alpha, and MVP, and what is the first useful product? Without these boundaries, scope can diverge."
+					"problem": "Which documented capabilities distinguish the Prototype, Alpha, and MVP, and what is the first useful product? Without these boundaries, scope and acceptance may diverge."
 				}
 			},
 			"discordCopy": {
 				"title": "Prototype, Alpha, and MVP scope",
-				"question": "Which documented capabilities distinguish the Prototype, Alpha, and MVP, and what is the first useful product? Without these boundaries, scope can diverge.",
-				"discussion": "**Established direction**\nThe scope unit records the functional scope as approved; the mapping of acceptance criteria must still be checked before each delivery.\n\n**Discussion**\nThe approved scope unit and client baseline define the Prototype as login through repeated combat, Alpha as a local hunt and recovery cycle, and MVP as inter-map and logistics flows with control modes, diagnostics and safe stopping. Which acceptance evidence or boundary, if any, remains unresolved in D01? No feature acceptance follows from the milestone labels alone.",
+				"question": "Which documented capabilities distinguish the Prototype, Alpha, and MVP, and what is the first useful product? Without these boundaries, scope and acceptance may diverge.",
+				"discussion": "**Established direction**\nThe approved `scope` unit and client baseline define the Prototype as login through repeated combat, Alpha as a local hunt and recovery cycle, and MVP as inter-map and logistics flows with control modes, diagnostics and safe stopping.\n\n**Discussion**\nWhich scope boundary, if any, remains unresolved in D01?",
 				"conclusion": "",
 				"alternatives": []
 			},
@@ -55,7 +55,7 @@
 			],
 			"horizon": "Prototype / Alpha / MVP scope is explicitly described; exact feature acceptance is separate.",
 			"formalUnits": "**scope — approved** (contract RK-MVP-2026-12-15-r1.2; ref RustKore docs/architecture.md · D01 · scope; evidence E01 v0.5: escopo funcional aprovado; validar a correspondência dos critérios antes de cada entrega.).",
-			"rationale": "Aligned the Portuguese and English records and Discord copy on the same scope: documented Prototype, Alpha, and MVP capabilities plus the first useful product. Removed acceptance evidence as a separate question because it was absent from Portuguese and is covered independently by D61. No official state, unit, contract, or decision was changed."
+			"rationale": "Restored the source record's statement that unclear phase boundaries can cause scope and acceptance to diverge in both PT-BR and English. Kept D01 focused on phase scope and left D61's detailed acceptance criteria separate. No official question state, unit, contract, or architectural decision was changed."
 		},
 		{
 			"canonicalId": "D02",

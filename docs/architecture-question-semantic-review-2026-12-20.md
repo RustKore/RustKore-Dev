@@ -48,18 +48,19 @@
 ### Proposed English publication (draft; not approved)
 
 - **Title:** Prototype, Alpha and MVP scope
-- **Question:** Which documented capabilities and acceptance evidence distinguish the Prototype, Alpha and MVP, and what is the first useful product?
+- **Question:** Which documented capabilities distinguish the Prototype, Alpha, and MVP, and what is the first useful product? Without these boundaries, scope and acceptance may diverge.
 - **Context:** The official record contains no separate motivation; no additional context is inferred.
 - **Established direction:** The `scope` unit records the functional scope as approved; the mapping of acceptance criteria must still be checked before each delivery.
 - **Current recommendation (not an approval):** No recommendation is recorded.
 - **Alternatives and trade-offs:** No alternatives are recorded.
 - **Evidence:** No evidence is recorded.
-- **Discussion prompt:** The approved scope unit and client baseline define the Prototype as login through repeated combat, Alpha as a local hunt and recovery cycle, and MVP as inter-map and logistics flows with control modes, diagnostics and safe stopping. Which acceptance evidence or boundary, if any, remains unresolved in D01? No feature acceptance follows from the milestone labels alone.
+- **Discussion prompt:** The approved `scope` unit and client baseline define the Prototype as login through repeated combat, Alpha as a local hunt and recovery cycle, and MVP as inter-map and logistics flows with control modes, diagnostics and safe stopping. Which scope boundary, if any, remains unresolved in D01?
 - **Official conclusion:** None (no architectural conclusion is recorded).
 - **Discord status:** Open (unchanged; do not archive absent official closure).
 - **Official record update:** Not applied; this is a review proposal.
 - **Discord update result:** Not applied; the existing topic and discussion remain unchanged pending real editorial approval.
-- **Change and rationale:** Draft makes the approved scope direction visible while keeping the official question open and asking only for a remaining boundary/evidence gap; it does not claim overall decision approval.
+- **Proposed PT-BR question:** Quais capacidades documentadas distinguem Prototype, Alpha e MVP, e qual é o primeiro produto útil? Sem essas fronteiras, o escopo e os critérios de aceite podem divergir.
+- **Change and rationale:** Restores the source record's consequence that unclear phase boundaries can cause scope and acceptance to diverge in both languages. Keeps D01 focused on phase scope and leaves D61's detailed acceptance criteria separate. The overall question remains open; no unit, contract, or architectural decision is changed.
 
 ## D02 — Objetivos, tarefas e ações
 

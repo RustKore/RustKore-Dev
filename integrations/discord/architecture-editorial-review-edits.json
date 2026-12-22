@@ -2,20 +2,21 @@
 	"source": "Persisted public editorial queue snapshot 2026-12-21; corrections preserve the existing batch and are not an approval or application.",
 	"entries": {
 		"D01": {
-			"rationale": "Aligned the Portuguese and English records and Discord copy on the same scope: documented Prototype, Alpha, and MVP capabilities plus the first useful product. Removed acceptance evidence as a separate question because it was absent from Portuguese and is covered independently by D61. No official state, unit, contract, or decision was changed.",
+			"rationale": "Restored the source record's statement that unclear phase boundaries can cause scope and acceptance to diverge in both PT-BR and English. Kept D01 focused on phase scope and left D61's detailed acceptance criteria separate. No official question state, unit, contract, or architectural decision was changed.",
 			"officialProposal": {
 				"ptBR": {
 					"title": "Escopo de Prototype, Alpha e MVP",
-					"problem": "Quais capacidades documentadas distinguem Prototype, Alpha e MVP, e qual é o primeiro produto útil? Sem essas fronteiras, o escopo pode divergir."
+					"problem": "Quais capacidades documentadas distinguem Prototype, Alpha e MVP, e qual é o primeiro produto útil? Sem essas fronteiras, o escopo e os critérios de aceite podem divergir."
 				},
 				"en": {
 					"title": "Prototype, Alpha, and MVP scope",
-					"problem": "Which documented capabilities distinguish the Prototype, Alpha, and MVP, and what is the first useful product? Without these boundaries, scope can diverge."
+					"problem": "Which documented capabilities distinguish the Prototype, Alpha, and MVP, and what is the first useful product? Without these boundaries, scope and acceptance may diverge."
 				}
 			},
 			"discordCopy": {
 				"title": "Prototype, Alpha, and MVP scope",
-				"question": "Which documented capabilities distinguish the Prototype, Alpha, and MVP, and what is the first useful product? Without these boundaries, scope can diverge."
+				"question": "Which documented capabilities distinguish the Prototype, Alpha, and MVP, and what is the first useful product? Without these boundaries, scope and acceptance may diverge.",
+				"discussion": "**Established direction**\nThe approved `scope` unit and client baseline define the Prototype as login through repeated combat, Alpha as a local hunt and recovery cycle, and MVP as inter-map and logistics flows with control modes, diagnostics and safe stopping.\n\n**Discussion**\nWhich scope boundary, if any, remains unresolved in D01?"
 			}
 		},
 		"D02": {

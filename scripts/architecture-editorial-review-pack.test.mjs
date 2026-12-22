@@ -96,7 +96,12 @@ test('persisted proposal corrections are regenerated without replacing the batch
 	const d01 = entries.get('D01');
 	assert.equal(d01.officialProposal.ptBR.title, 'Escopo de Prototype, Alpha e MVP');
 	assert.equal(d01.officialProposal.en.title, 'Prototype, Alpha, and MVP scope');
+	assert.match(d01.officialProposal.ptBR.problem, /escopo e os critérios de aceite podem divergir/);
+	assert.match(d01.officialProposal.en.problem, /scope and acceptance may diverge/);
 	assert.equal(d01.discordCopy.question, d01.officialProposal.en.problem);
+	assert.match(d01.discordCopy.discussion, /Which scope boundary, if any, remains unresolved in D01\?/);
+	assert.doesNotMatch(d01.discordCopy.discussion, /acceptance evidence|feature acceptance/i);
+	assert.equal(d01.discordCopy.conclusion, '');
 	assert.equal(entries.get('D07').discordCopy.alternatives.length, 4);
 	assert.equal(entries.get('D31').officialProposal.ptBR.title, 'Público prioritário e fluxos de trabalho');
 	assert.equal(entries.get('D49').officialProposal.en.title, 'Canonical files and responsibility boundaries');
