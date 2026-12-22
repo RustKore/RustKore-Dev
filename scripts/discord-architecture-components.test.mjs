@@ -96,7 +96,15 @@ function fixtureClient({ patchFailureAfterWriteAt = -1 } = {}) {
 			const current = messages.get(id);
 			const components = structuredClone(body.components);
 			components[0].components = components[0].components.map((component) => (component.id ? component : { ...component, id: 15 }));
-			messages.set(id, { ...current, components });
+			const discordSerializedComponents = components.map((row) =>
+				Object.fromEntries(
+					Object.entries({
+						...row,
+						components: row.components.map((component) => Object.fromEntries(Object.entries(component).reverse())),
+					}).reverse(),
+				),
+			);
+			messages.set(id, { ...current, components: discordSerializedComponents });
 			if (patchIndex++ === patchFailureAfterWriteAt) throw new DiscordRequestUncertainError(route, undefined, 'network');
 			return structuredClone(messages.get(id));
 		},

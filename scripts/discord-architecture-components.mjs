@@ -6,7 +6,15 @@ import { readEmbedCorrelation } from '../integrations/discord/correlation.ts';
 import { DiscordClient } from '../integrations/discord/client.ts';
 
 const snowflake = (value) => typeof value === 'string' && /^\d{17,20}$/.test(value);
-const stable = (value) => JSON.stringify(value);
+const stable = (value) => {
+	if (Array.isArray(value)) return `[${value.map(stable).join(',')}]`;
+	if (value && typeof value === 'object')
+		return `{${Object.keys(value)
+			.sort()
+			.map((key) => `${JSON.stringify(key)}:${stable(value[key])}`)
+			.join(',')}}`;
+	return JSON.stringify(value);
+};
 const stableComponents = (value) =>
 	stable(
 		value.map((row) => {
