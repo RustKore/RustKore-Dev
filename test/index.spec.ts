@@ -7021,6 +7021,7 @@ describe("consolidated architecture editorial review", () => {
 			batchId = crypto.randomUUID(),
 			decisionId = `editorial-semantic-${crypto.randomUUID()}`,
 			semanticOperationId = crypto.randomUUID(),
+			staleSemanticOperationId = crypto.randomUUID(),
 			approvalOperationId = crypto.randomUUID(),
 			staleApprovalOperationId = crypto.randomUUID(),
 			staleTranslationApprovalOperationId = crypto.randomUUID(),
@@ -7050,7 +7051,9 @@ describe("consolidated architecture editorial review", () => {
 		const source = { id: decisionId, title, problem, decisionClass: 'C', conclusion: null, alternatives: [] },
 			sourceSha = await sha256Json(source),
 			proposalSha = await sha256Json(proposal),
-			evidenceSha = await sha256Json('Synthetic source evidence at revision 8');
+			evidenceSha = await sha256Json('Synthetic source evidence at revision 8'),
+			translation = { sourceRevision: 1, title: proposal.officialRecord.en.title, problem: proposal.officialRecord.en.problem, conclusion: null },
+			sourceBundleSha = await sha256Json({ source, translation });
 		await db.batch([
 			db
 				.prepare(
@@ -7088,25 +7091,32 @@ describe("consolidated architecture editorial review", () => {
 				},
 			],
 		};
-		const assessRequest = () =>
+		const assessRequest = (requestOperationId = semanticOperationId, evaluatedBundleSha = sourceBundleSha) =>
 			architectureEditorialReviewApi(
 				new Request('https://rustkore.dev/api/architecture/editorial-review/semantic-assess', {
 					method: 'POST',
 					headers: { 'content-type': 'application/json' },
 					body: JSON.stringify({
-						operationId: semanticOperationId,
+						operationId: requestOperationId,
 						authorizationReference,
 						evaluatorId: 'Codex task agent',
 						toolName: 'Codex',
 						modelName: 'GPT-6',
 						policyVersion: EDITORIAL_SEMANTIC_POLICY_VERSION,
-						items: [{ batchId, decisionId, proposalSha256: proposalSha, assessment }],
+						items: [{ batchId, decisionId, proposalSha256: proposalSha, sourceBundleSha256: evaluatedBundleSha, assessment }],
 					}),
 				}),
 				db,
 				{ collaboratorId: operator.id, githubLogin: operator.githubLogin, sessionHash: 'synthetic-session' },
 				hooks as any,
 			);
+		const queueBeforeAssessment = await architectureEditorialReviewApi(
+			new Request('https://rustkore.dev/api/architecture/editorial-review'),
+			db,
+			{ collaboratorId: operator.id, githubLogin: operator.githubLogin, sessionHash: 'synthetic-session' },
+			hooks as any,
+		);
+		expect((await queueBeforeAssessment!.json<any>()).items.find((item: any) => item.batchId === batchId && item.decisionId === decisionId)).toMatchObject({ currentSourceBundleSha256: sourceBundleSha });
 		const denied = await architectureEditorialReviewApi(
 			new Request('https://rustkore.dev/api/architecture/editorial-review/semantic-assess', {
 				method: 'POST',
@@ -7118,7 +7128,7 @@ describe("consolidated architecture editorial review", () => {
 					toolName: 'Codex',
 					modelName: 'GPT-6',
 					policyVersion: EDITORIAL_SEMANTIC_POLICY_VERSION,
-					items: [{ batchId, decisionId, proposalSha256: proposalSha, assessment }],
+					items: [{ batchId, decisionId, proposalSha256: proposalSha, sourceBundleSha256: sourceBundleSha, assessment }],
 				}),
 			}),
 			db,
@@ -7133,6 +7143,21 @@ describe("consolidated architecture editorial review", () => {
 		);
 		expect(denied?.status).toBe(403);
 		try {
+			await db.prepare("UPDATE architecture_decision_translations SET problem='Changed before stale evaluation submission.' WHERE decision_id=? AND locale='en'").bind(decisionId).run();
+			const staleAssessmentResponse = await assessRequest(staleSemanticOperationId, sourceBundleSha);
+			const staleAssessmentBody = await staleAssessmentResponse!.json<any>();
+			expect(staleAssessmentBody.results).toEqual([
+				expect.objectContaining({
+					result: 'conflict',
+					sourceBundleSha256: sourceBundleSha,
+					findings: expect.objectContaining({ sourceSnapshotMatch: false, currentSourceBundleSha256: expect.any(String) }),
+				}),
+			]);
+			await db.batch([
+				db.prepare('DELETE FROM architecture_editorial_semantic_assessment_items WHERE operation_id=?').bind(staleSemanticOperationId),
+				db.prepare('DELETE FROM architecture_editorial_semantic_assessment_operations WHERE id=?').bind(staleSemanticOperationId),
+			]);
+			await db.prepare("UPDATE architecture_decision_translations SET problem=?,updated_at=? WHERE decision_id=? AND locale='en'").bind(proposal.officialRecord.en.problem, timestamp, decisionId).run();
 			const concurrentAssessments = await Promise.all([assessRequest(), assessRequest()]);
 			expect(concurrentAssessments.map((result) => result?.status)).toEqual([200, 200]);
 			const concurrentBodies = await Promise.all(concurrentAssessments.map((result) => result!.json<any>()));
@@ -7373,7 +7398,7 @@ describe("consolidated architecture editorial review", () => {
 				db
 					.prepare('DELETE FROM architecture_editorial_semantic_assessment_items WHERE batch_id=? AND decision_id=?')
 					.bind(batchId, decisionId),
-				db.prepare('DELETE FROM architecture_editorial_semantic_assessment_operations WHERE id=?').bind(semanticOperationId),
+				db.prepare('DELETE FROM architecture_editorial_semantic_assessment_operations WHERE id IN (?,?)').bind(semanticOperationId, staleSemanticOperationId),
 				db.prepare('DELETE FROM architecture_editorial_proposal_history WHERE batch_id=? AND decision_id=?').bind(batchId, decisionId),
 				db.prepare('DELETE FROM architecture_editorial_review_proposals WHERE batch_id=? AND decision_id=?').bind(batchId, decisionId),
 				db.prepare('DELETE FROM architecture_editorial_review_batches WHERE id=?').bind(batchId),

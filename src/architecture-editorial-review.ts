@@ -308,7 +308,7 @@ async function reviewView(db: D1Database) {
       p.review_state AS reviewState,p.review_method AS reviewMethod,p.reviewed_at AS reviewedAt,p.review_result AS reviewResult,p.review_rationale AS reviewRationale,p.review_authorization_reference AS reviewAuthorizationReference,p.applied_at AS appliedAt,p.publication_state AS publicationState,p.last_error AS lastError,
       d.id,d.title AS currentTitle,d.problem AS currentProblem,d.decision_class AS decisionClass,d.conclusion,d.revision AS currentRevision,d.question_state AS questionState,d.status AS officialStatus,d.discord_topic_url AS discordTopicUrl,a.canonical_id AS canonicalId,
       (SELECT json_group_array(json_object('id',x.id,'title',x.title)) FROM (SELECT id,title FROM architecture_alternatives WHERE decision_id=d.id ORDER BY position,id LIMIT 20) x) AS alternativesJson,
-      t.title AS currentEnglishTitle,t.problem AS currentEnglishProblem,
+      t.source_revision AS currentEnglishRevision,t.title AS currentEnglishTitle,t.problem AS currentEnglishProblem,t.conclusion AS currentEnglishConclusion,
       c.content_json AS currentCopyJson,c.content_sha256 AS currentCopySha256,c.approval_state AS currentCopyApproval,
       COALESCE((SELECT o.status FROM discord_event_outbox o WHERE o.entity_type='decision' AND o.entity_id=d.id AND o.destination_key='discussions' ORDER BY o.aggregate_revision DESC,o.created_at DESC LIMIT 1),'not_queued') AS latestOutboxState,
       COALESCE(r.github_login,r.name,'Authorized reviewer') AS reviewerLabel,
@@ -350,6 +350,16 @@ async function reviewView(db: D1Database) {
 				alternatives: alternatives.map((entry: any) => ({ id: entry.id, title: entry.title })),
 			};
 			const currentSourceSha256 = await sha256Json(source);
+			const currentTranslation =
+				row.currentEnglishRevision == null
+					? null
+					: {
+							sourceRevision: row.currentEnglishRevision,
+							title: row.currentEnglishTitle,
+							problem: row.currentEnglishProblem,
+							conclusion: row.currentEnglishConclusion,
+						};
+			const currentSourceBundleSha256 = await sha256Json({ source, translation: currentTranslation });
 			const proposed = safeJson(row.proposalJson, null);
 			const stale = currentSourceSha256 !== row.sourceSha256;
 			const currentCopy = safeJson(row.currentCopyJson, null);
@@ -368,6 +378,7 @@ async function reviewView(db: D1Database) {
 				currentRevision: row.currentRevision,
 				sourceSha256: row.sourceSha256,
 				currentSourceSha256,
+				currentSourceBundleSha256,
 				stale,
 				staleReason: stale ? 'The public source record changed after this proposal was prepared.' : '',
 				reviewState: stale && ['pending', 'approved'].includes(row.reviewState) ? 'stale' : row.reviewState,
@@ -971,11 +982,12 @@ export async function architectureEditorialReviewApi(
 					batchId: text(item.batchId, 'Batch ID', 36),
 					decisionId: text(item.decisionId, 'Decision ID', 100),
 					proposalSha256: text(item.proposalSha256, 'Proposal hash', 64),
+					sourceBundleSha256: text(item.sourceBundleSha256, 'Evaluated source bundle hash', 64),
 					assessment: { bilingualEquivalence, sourceFidelity, discordConsistency, humanReasons, sources, findings },
 				};
 			});
 			if (
-				requested.some((item: any) => !shaPattern.test(item.proposalSha256)) ||
+				requested.some((item: any) => !shaPattern.test(item.proposalSha256) || !shaPattern.test(item.sourceBundleSha256)) ||
 				new Set(requested.map((item: any) => `${item.batchId}:${item.decisionId}`)).size !== requested.length
 			)
 				return response({ error: 'Selected proposals must be unique and carry valid hashes' }, 400);
@@ -1050,7 +1062,9 @@ export async function architectureEditorialReviewApi(
 				const current = currentById.get(item.decisionId),
 					row = proposalByKey.get(`${item.batchId}:${item.decisionId}`);
 				let result: 'ready_for_editorial_approval' | 'requires_human' | 'conflict' = 'requires_human',
-					sourceBundleSha256 = '0'.repeat(64);
+					sourceBundleSha256 = item.sourceBundleSha256,
+					currentSourceBundleSha256 = '',
+					sourceBundleMatches = false;
 				if (
 					!current ||
 					!row ||
@@ -1061,9 +1075,11 @@ export async function architectureEditorialReviewApi(
 				)
 					result = 'conflict';
 				else {
-					sourceBundleSha256 = await sha256Json({ source: current.source, translation: current.translation ?? null });
+					currentSourceBundleSha256 = await sha256Json({ source: current.source, translation: current.translation ?? null });
+					sourceBundleMatches = item.sourceBundleSha256 === currentSourceBundleSha256;
 					const assessment = item.assessment;
-					if (
+					if (!sourceBundleMatches) result = 'conflict';
+					else if (
 						assessment.bilingualEquivalence === 'equivalent' &&
 						assessment.sourceFidelity === 'faithful' &&
 						assessment.discordConsistency === 'consistent' &&
@@ -1076,12 +1092,16 @@ export async function architectureEditorialReviewApi(
 					assessment: item.assessment,
 					semanticAssessment: true,
 					deterministicProof: false,
+					sourceSnapshotMatch: sourceBundleMatches,
+					currentSourceBundleSha256,
 					humanReasons:
-						result === 'requires_human'
-							? item.assessment.humanReasons.length
-								? item.assessment.humanReasons
-								: ['Assessment does not establish equivalence, source fidelity, and Discord consistency without ambiguity.']
-							: [],
+						result === 'conflict' && currentSourceBundleSha256
+							? ['The evaluated source bundle no longer matches current official content.']
+							: result === 'requires_human'
+								? item.assessment.humanReasons.length
+									? item.assessment.humanReasons
+									: ['Assessment does not establish equivalence, source fidelity, and Discord consistency without ambiguity.']
+								: [],
 					sourceBundleSha256,
 				};
 				const findingsSha256 = await sha256Json(findings);
@@ -1098,10 +1118,10 @@ export async function architectureEditorialReviewApi(
 							Number(current?.decision.revision ?? row?.sourceRevision ?? 1),
 							current?.sourceSha256 ?? row?.sourceSha256 ?? '0'.repeat(64),
 							sourceBundleSha256,
-							current?.translation?.sourceRevision ?? null,
-							current?.translation?.title ?? null,
-							current?.translation?.problem ?? null,
-							current?.translation?.conclusion ?? null,
+							sourceBundleMatches ? (current?.translation?.sourceRevision ?? null) : null,
+							sourceBundleMatches ? (current?.translation?.title ?? null) : null,
+							sourceBundleMatches ? (current?.translation?.problem ?? null) : null,
+							sourceBundleMatches ? (current?.translation?.conclusion ?? null) : null,
 							item.assessment.bilingualEquivalence,
 							item.assessment.sourceFidelity,
 							item.assessment.discordConsistency,
