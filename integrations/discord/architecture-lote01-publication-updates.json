@@ -1,0 +1,243 @@
+{
+	"schemaVersion": 1,
+	"sourceDocument": "RustKore Lote 01 núcleo de automação.md",
+	"authorizationReference": "User authorization in this conversation; Lote 01 architectural approval, all eight contract units remain Pending.",
+	"entries": [
+		{
+			"publicId": "D02",
+			"sourceRevision": 2,
+			"discordCopy": {
+				"title": "Goals, tasks, and actions",
+				"question": "How should goals, policies, tasks, and actions be represented without opaque queues or duplicated logic?",
+				"discussion": "**Approved direction**\nPolicies are functions that express what is desired. A typed task owns its goal and progress. An operation is a send with a deadline and evidence. Manual commands and automation use the same operations.\n\n**Rationale and boundaries**\nThe proposal compares a global state machine, Behavior Tree/GOAP, one async task per behavior, and typed tasks. These are design trade-offs, not benchmark results or extra formal alternatives. Typed tasks make interruption and limits explicit at the cost of writing each transition. Runtime, threads, and process topology remain outside this decision (D08 and D09).\n\n**Contract status**\nThe task-model contract unit remains Pending. No Rust code or measurements exist.",
+				"conclusion": "The approved direction is policies as functions, typed tasks that hold goals and progress, and operations with deadlines and evidence. Manual commands and automation use the same operations. The task-model contract unit remains Pending. This is architectural approval only, not implementation, testing, or homologation.",
+				"alternatives": []
+			},
+			"ptBR": {
+				"title": "Objetivos, tarefas e ações",
+				"question": "Como objetivos, políticas, tarefas e ações devem ser representados sem filas opacas ou lógica duplicada?",
+				"discussion": "**Direção aprovada**\nPolíticas são funções que expressam o que se deseja. Uma tarefa tipada contém seu objetivo e progresso. Uma operação é um envio com prazo e evidência. Comandos manuais e automação usam as mesmas operações.\n\n**Justificativa e limites**\nA proposta compara máquina de estados global, Behavior Tree/GOAP, uma tarefa async por comportamento e tarefas tipadas. São trade-offs de desenho, não resultados de benchmark nem alternativas formais adicionais. Tarefas tipadas tornam interrupção e limites explícitos, ao custo de escrever cada transição. Runtime, threads e processos ficam fora desta decisão (D08 e D09).\n\n**Estado do contrato**\nA unidade de contrato task-model permanece pendente. Não há código Rust nem medições.",
+				"conclusion": "A direção aprovada é usar políticas como funções, tarefas tipadas que guardam objetivos e progresso, e operações com prazo e evidência. Comandos manuais e automação usam as mesmas operações. A unidade task-model permanece pendente. Esta é uma aprovação arquitetural, não implementação, teste ou homologação.",
+				"alternatives": []
+			},
+			"assessment": {
+				"kind": "automated_semantic",
+				"agent": "Codex GPT-6",
+				"policyVersion": "discord-embed-translation-equivalence-v1",
+				"result": "equivalent",
+				"evidence": "Field-by-field semantic translation checked against the supplied Lote 01 source and exact approved English canonical copy; headings, section order, modality, negation, and alternative IDs/order are preserved.",
+				"englishContentSha256": "d3f0edab4b5e4df9c23d4e7cd1088fdf7d37fbbd9c598388d60e05ff9af0c06f",
+				"translationContentSha256": "58373fda3ba0bed74e3992562d81a61b8a1cb672fbe4011744db6e870950f0b7"
+			},
+			"sourceContentSha256": "d3f0edab4b5e4df9c23d4e7cd1088fdf7d37fbbd9c598388d60e05ff9af0c06f",
+			"translationContentSha256": "58373fda3ba0bed74e3992562d81a61b8a1cb672fbe4011744db6e870950f0b7",
+			"assessmentSha256": "582ab755abf2071a2ba0be24f75c6eed96b8db25c0826635f4036dadc30318f7"
+		},
+		{
+			"publicId": "D03",
+			"sourceRevision": 2,
+			"discordCopy": {
+				"title": "Arbitration and preemption",
+				"question": "How should conflicts, priority, and preemption be arbitrated without losing progress or interfering with actions already in progress?",
+				"discussion": "**Approved direction**\nTasks declare exclusive resources such as movement, skills, item use, transactions, and NPC dialogue. Arbitrate only when resource claims collide. The initial classes are survival, current goal, then background; ties use task creation order. A preempted task yields at a safe point no later than the current operation and reconciliation deadlines, then revalidates on resumption. A deadline does not prove that an effect will not arrive: an uncertain resource remains protected while use is unsafe. Survival can proceed on independent resources. Item use and transactions are distinct resources, though server-specific locks may couple them; on rAthena, trade, chat rooms, and by default NPC dialogue block item use. Stop immediately blocks new sends; it is not a priority. Manual-versus-survival precedence remains in D47.\n\n**Boundaries and contract**\nQueue ceilings and worker limits depend on D10; shutdown and reconnect behavior depends on D12. The action-arbitration contract remains Pending. No implementation or measurements exist.",
+				"conclusion": "The approved direction is resource-aware arbitration, cooperative yielding at safe points, and protection of resources while effects are uncertain. The initial priority classes are survival, current goal, then background, with creation-order ties; manual-versus-survival precedence remains in D47. The action-arbitration contract remains Pending. This is architectural approval only, not implementation, testing, or homologation.",
+				"alternatives": []
+			},
+			"ptBR": {
+				"title": "Arbitragem e preempção",
+				"question": "Como arbitrar conflitos, prioridades e preempção sem perder progresso nem interferir em ações já em andamento?",
+				"discussion": "**Direção aprovada**\nTarefas declaram recursos exclusivos, como movimento, habilidades, uso de item, transações e diálogo com NPC. Só há arbitragem quando os recursos reivindicados colidem. As classes iniciais são sobrevivência, objetivo atual e, depois, tarefas de fundo; empates seguem a ordem de criação. Uma tarefa preemptada cede em ponto seguro, no máximo após os prazos da operação em curso e da reconciliação, e revalida o estado ao retomar. O prazo não prova que o efeito não chegará: o recurso incerto continua protegido enquanto seu uso não for seguro. Sobrevivência pode avançar com recursos independentes. Uso de item e transação são recursos distintos, embora bloqueios do servidor possam acoplá-los; no rAthena, troca, sala de chat e, por padrão, diálogo com NPC bloqueiam uso de item. Parar bloqueia novos envios imediatamente; não é prioridade. A precedência entre comando manual e sobrevivência permanece em D47.\n\n**Limites e contrato**\nTetos de fila e limites de workers dependem de D10; parada e reconexão dependem de D12. A unidade action-arbitration permanece pendente. Não há implementação nem medições.",
+				"conclusion": "A direção aprovada é arbitrar por recursos, ceder cooperativamente em pontos seguros e proteger recursos enquanto os efeitos forem incertos. As classes iniciais são sobrevivência, objetivo atual e fundo, com empates pela ordem de criação; a precedência entre comando manual e sobrevivência permanece em D47. A unidade action-arbitration permanece pendente. Esta é uma aprovação arquitetural, não implementação, teste ou homologação.",
+				"alternatives": []
+			},
+			"assessment": {
+				"kind": "automated_semantic",
+				"agent": "Codex GPT-6",
+				"policyVersion": "discord-embed-translation-equivalence-v1",
+				"result": "equivalent",
+				"evidence": "Field-by-field semantic translation checked against the supplied Lote 01 source and exact approved English canonical copy; headings, section order, modality, negation, and alternative IDs/order are preserved.",
+				"englishContentSha256": "5b2eeb3b8baaaf24c524539d015699484fe66bd3d69de3347565d4cdef13268f",
+				"translationContentSha256": "3612dea7345c5a1c8a112b1bc4555321e938ff954641d3b3ef334df22e7edd6c"
+			},
+			"sourceContentSha256": "5b2eeb3b8baaaf24c524539d015699484fe66bd3d69de3347565d4cdef13268f",
+			"translationContentSha256": "3612dea7345c5a1c8a112b1bc4555321e938ff954641d3b3ef334df22e7edd6c",
+			"assessmentSha256": "83c432fa31c2c6cb670b29f31f1767368d72027aeef958c58e012124e7e3ea79"
+		},
+		{
+			"publicId": "D04",
+			"sourceRevision": 5,
+			"discordCopy": {
+				"title": "When should the AI be evaluated?",
+				"question": "When should the AI evaluate goals and policies?",
+				"discussion": "**Approved direction**\nUse a hybrid reactive loop with no fixed tick. Wake on an event or the nearest pending deadline, process queued inputs up to a bound, then evaluate once. Grouping must not add artificial delay. With no input or due deadline, the loop sleeps. Runtime, thread, and process topology remain outside this decision.\n\n**Historical alternatives**\nA fixed tick pays idle CPU cost; pure events can cause reentrancy and packet-driven storms. They are not open choices against the approved event-and-deadline loop.\n\n**Evidence and contract**\nMeasure idle CPU, queue wait, p99 decision latency, burst handling, and delay for urgent operations. Test with a controlled clock and replayable ordered inputs. No implementation or measurements exist. The decision-loop contract remains Pending.",
+				"conclusion": "The approved direction is a hybrid loop driven by events and the nearest deadline, without a fixed tick: process queued inputs to a bound and evaluate once, with no artificial delay. Fixed tick and pure events are historical alternatives, not open choices. The decision-loop contract remains Pending. This is architectural approval only; implementation, performance, and suspension behavior still require evidence.",
+				"alternatives": [
+					{
+						"id": "D04-A1",
+						"title": "Historical, not selected: Fixed tick"
+					},
+					{
+						"id": "D04-A2",
+						"title": "Historical, not selected: Pure events"
+					},
+					{
+						"id": "D04-A3",
+						"title": "Approved direction: Hybrid"
+					}
+				]
+			},
+			"ptBR": {
+				"title": "Quando a IA deve ser avaliada?",
+				"question": "Quando a IA deve avaliar objetivos e políticas?",
+				"discussion": "**Direção aprovada**\nUse um laço híbrido reativo sem tick fixo. Acorde por um evento ou pelo prazo pendente mais próximo, processe entradas enfileiradas até um limite e então avalie uma vez. O agrupamento não acrescenta atraso artificial. Sem entrada ou prazo vencido, o laço dorme. Runtime, threads e processos ficam fora desta decisão.\n\n**Alternativas históricas**\nO tick fixo paga custo de CPU ociosa; somente eventos pode causar reentrância e tempestades disparadas por pacotes. Não são escolhas abertas contra o laço aprovado por eventos e prazos.\n\n**Evidências e contrato**\nMeça CPU ociosa, espera na fila, latência p99 de decisão, rajadas e atraso de operações urgentes. Teste com relógio controlado e entradas ordenadas que possam ser reproduzidas. Não há implementação nem medições. A unidade decision-loop permanece pendente.",
+				"conclusion": "A direção aprovada é um laço híbrido acionado por eventos e pelo prazo mais próximo, sem tick fixo: processa entradas até um limite e avalia uma vez, sem atraso artificial. Tick fixo e somente eventos são alternativas históricas, não escolhas em aberto. A unidade decision-loop permanece pendente. Esta é uma aprovação arquitetural; implementação, desempenho e comportamento após suspensão ainda exigem evidências.",
+				"alternatives": [
+					{
+						"id": "D04-A1",
+						"title": "Histórica, não selecionada: tick fixo"
+					},
+					{
+						"id": "D04-A2",
+						"title": "Histórica, não selecionada: somente eventos"
+					},
+					{
+						"id": "D04-A3",
+						"title": "Direção aprovada: híbrido"
+					}
+				]
+			},
+			"assessment": {
+				"kind": "automated_semantic",
+				"agent": "Codex GPT-6",
+				"policyVersion": "discord-embed-translation-equivalence-v1",
+				"result": "equivalent",
+				"evidence": "Field-by-field semantic translation checked against the supplied Lote 01 source and exact approved English canonical copy; headings, section order, modality, negation, and alternative IDs/order are preserved.",
+				"englishContentSha256": "5f64e99a689b2a12972ba5f7310e47333c29e9e7921caaad79f0b05da70003f5",
+				"translationContentSha256": "dccd42493d09db9af0d6574b4884caf16ccd0a73899f94ffb06d3daba83a99eb"
+			},
+			"sourceContentSha256": "5f64e99a689b2a12972ba5f7310e47333c29e9e7921caaad79f0b05da70003f5",
+			"translationContentSha256": "dccd42493d09db9af0d6574b4884caf16ccd0a73899f94ffb06d3daba83a99eb",
+			"assessmentSha256": "b3a8b35af05a6bb23c005f735fbc7d735dd7ad6fb50348ed55b1f58d857d69f2"
+		},
+		{
+			"publicId": "D05",
+			"sourceRevision": 2,
+			"discordCopy": {
+				"title": "Evidence, retries, and cancellation",
+				"question": "What is the contract for evidence, retries, and cancellation? An acknowledgement is not the same as an effect.",
+				"discussion": "**Approved direction**\nTrack intent, acceptance, committed dispatch, write, observation, and completion separately. An operation ends in success, failure, or unknown. Do not blindly repeat an uncertain non-idempotent operation. Allow at most one uncertain operation per resource when the local identifier may not appear in the reply; reconcile unknown outcomes against observed state by a deadline.\n\n**Consumables**\nA consumable is considered dispatched when its packet is written to the connection, which releases the next decision; dispatch does not prove use. Enforce the server profile minimum interval plus margin, unless profile evidence proves earlier use is accepted. Change inventory only from server evidence. Stop after a bounded number of sends with no observed effect and notify the user. Track pending and uncertain consumption separately: available = confirmed − pending − uncertain. When a deadline expires, pending becomes uncertain and stays reserved until item response or inventory evidence resolves it, without double deduction. HP change is tracked separately and does not determine whether the item was used.\n\n**Cancellation and limits**\nCancellation prevents new steps and records what already left; it cannot undo a server effect. Purchases, sales, trades, and storage still wait for evidence. The operation-baseline contract remains Pending. No Rust implementation or measurements exist.",
+				"conclusion": "The approved direction separates dispatch from effects, represents unknown outcomes, reconciles them against observed state, and tracks pending and uncertain consumption separately. Consumables release the next decision at dispatch but remain rate-limited and reserved until server evidence resolves use. The operation-baseline contract remains Pending. This is architectural approval only, not implementation, testing, or homologation.",
+				"alternatives": []
+			},
+			"ptBR": {
+				"title": "Evidências, novas tentativas e cancelamento",
+				"question": "Qual é o contrato de evidências, novas tentativas e cancelamento? Uma confirmação não equivale a um efeito.",
+				"discussion": "**Direção aprovada**\nAcompanhe separadamente intenção, aceite, despacho comprometido, escrita, observação e conclusão. Uma operação termina em sucesso, falha ou estado desconhecido. Não repita às cegas uma operação não idempotente incerta. Permita no máximo uma operação incerta por recurso quando o identificador local não puder aparecer na resposta; reconcilie resultados desconhecidos com o estado observado, dentro de um prazo.\n\n**Consumíveis**\nUm consumível é considerado despachado quando o pacote é escrito na conexão; isso libera a próxima decisão, mas não comprova o uso. Respeite o intervalo mínimo do perfil do servidor mais uma margem, salvo evidência do perfil de que um intervalo menor é aceito. O inventário muda apenas com evidência do servidor. Pare e avise após um número limitado de envios sem efeito observado. Acompanhe consumos pendentes e incertos separadamente: disponível = confirmado − pendente − incerto. Ao vencer o prazo, o pendente vira incerto e continua reservado até uma resposta do item ou evidência do inventário esclarecer o uso, sem desconto duplo. A variação de HP é acompanhada separadamente e não determina se o item foi usado.\n\n**Cancelamento e limites**\nCancelar impede novos passos e registra o que já saiu; não desfaz um efeito no servidor. Compras, vendas, trocas e armazém continuam aguardando evidências. A unidade operation-baseline permanece pendente. Não há código Rust nem medições.",
+				"conclusion": "A direção aprovada separa despacho de efeitos, representa resultados desconhecidos, reconcilia-os com o estado observado e contabiliza consumos pendentes e incertos em separado. Consumíveis liberam a próxima decisão no despacho, mas seguem limitados por intervalo e permanecem reservados até evidência do servidor. A unidade operation-baseline permanece pendente. Esta é uma aprovação arquitetural, não implementação, teste ou homologação.",
+				"alternatives": []
+			},
+			"assessment": {
+				"kind": "automated_semantic",
+				"agent": "Codex GPT-6",
+				"policyVersion": "discord-embed-translation-equivalence-v1",
+				"result": "equivalent",
+				"evidence": "Field-by-field semantic translation checked against the supplied Lote 01 source and exact approved English canonical copy; headings, section order, modality, negation, and alternative IDs/order are preserved.",
+				"englishContentSha256": "0e511b7ec5b77c4b3682412e0ad560097c390b4308bf2a3135c0939c2f7b874b",
+				"translationContentSha256": "2d53513181ebfb785287bbf9e5649af3c449bd96dcc90456d3ee700c64e6b925"
+			},
+			"sourceContentSha256": "0e511b7ec5b77c4b3682412e0ad560097c390b4308bf2a3135c0939c2f7b874b",
+			"translationContentSha256": "2d53513181ebfb785287bbf9e5649af3c449bd96dcc90456d3ee700c64e6b925",
+			"assessmentSha256": "96e9f97d9b0559acf22a9db550ebe43a217a7d164749d936a0e2805f3f8ae414"
+		},
+		{
+			"publicId": "D13",
+			"sourceRevision": 2,
+			"discordCopy": {
+				"title": "State, ordering, and clocks",
+				"question": "What contract should govern time, ordering, and world consistency?",
+				"discussion": "**Approved direction**\nEach session has one mutable state owner. Input order is the order consumed by the loop and is explicitly numbered. Time enters the loop as data from a monotonic clock so replay reproduces deadlines; civil time is for logging only.\n\n**Replay boundary**\nReplay inputs include initial state, configuration, data version, events, time, asynchronous calculation results, and random seeds: everything that can change a decision. Runtime, thread, and process topology remain outside this decision (D08 and D09).\n\n**Evidence and contract**\nThe behavior of monotonic time across system suspension is not established by the Rust documentation and needs a test. The session-state contract remains Pending. No Rust implementation or measurements exist.",
+				"conclusion": "The approved direction is one mutable state owner per session, explicit consumed-input ordering, and deterministic replay using a monotonic clock as input. Replay includes all decision-changing inputs; civil time is for logs. Runtime, process, and thread topology are not decided here. The session-state contract remains Pending. This is architectural approval only, not implementation, testing, or homologation.",
+				"alternatives": []
+			},
+			"ptBR": {
+				"title": "Estado, ordenação e relógios",
+				"question": "Que contrato deve reger o tempo, a ordenação e a consistência do mundo?",
+				"discussion": "**Direção aprovada**\nCada sessão tem um único proprietário mutável do estado. A ordem de entrada é a ordem consumida pelo laço e recebe numeração explícita. O tempo entra no laço como dado de relógio monotônico para que o replay reproduza os prazos; o relógio civil serve apenas para registros.\n\n**Limites do replay**\nO replay inclui estado inicial, configuração, versão dos dados, eventos, tempo, resultados de cálculos assíncronos e sementes aleatórias: tudo que pode mudar uma decisão. Runtime, threads e processos ficam fora desta decisão (D08 e D09).\n\n**Evidências e contrato**\nO comportamento do tempo monotônico durante suspensão do sistema não está estabelecido pela documentação Rust e precisa de teste. A unidade session-state permanece pendente. Não há implementação Rust nem medições.",
+				"conclusion": "A direção aprovada é um único proprietário mutável do estado por sessão, ordenação explícita das entradas consumidas e replay determinístico com relógio monotônico como entrada. O replay inclui tudo que altera decisões; o relógio civil serve para logs. Runtime, processos e threads não são decididos aqui. A unidade session-state permanece pendente. Esta é uma aprovação arquitetural, não implementação, teste ou homologação.",
+				"alternatives": []
+			},
+			"assessment": {
+				"kind": "automated_semantic",
+				"agent": "Codex GPT-6",
+				"policyVersion": "discord-embed-translation-equivalence-v1",
+				"result": "equivalent",
+				"evidence": "Field-by-field semantic translation checked against the supplied Lote 01 source and exact approved English canonical copy; headings, section order, modality, negation, and alternative IDs/order are preserved.",
+				"englishContentSha256": "9f8fcd3dbbef0824b507352c1e0a2b61242dcd97e257dd51c17afcf44c14b674",
+				"translationContentSha256": "1716e715b08f0915fdddc60f7069c29338c0349b696f9b0138cdfbd8b6c7665e"
+			},
+			"sourceContentSha256": "9f8fcd3dbbef0824b507352c1e0a2b61242dcd97e257dd51c17afcf44c14b674",
+			"translationContentSha256": "1716e715b08f0915fdddc60f7069c29338c0349b696f9b0138cdfbd8b6c7665e",
+			"assessmentSha256": "acbac3e711a7ccdcfadf7ebb246b5205e90aa5eb53b4e78ec8bc075e30e8bd4b"
+		},
+		{
+			"publicId": "D58",
+			"sourceRevision": 2,
+			"discordCopy": {
+				"title": "Readiness and invalidation",
+				"question": "How should readiness and invalidation of world facts be defined for each operation? A connected session may still have incomplete state.",
+				"discussion": "**Approved direction**\nEach fact is unknown, confirmed, inferred, or stale, and has a validity scope. Invalidation is event-driven, without a timer per fact. A map change does not invalidate inventory or HP; reconnect makes server-derived facts stale. Each operation has a readiness predicate that returns ready or identifies missing preconditions, and the same result explains the block to the user.\n\n**Validity scopes**\n- Position and visible monsters: map entry and session.\n- Inventory, HP, and SP: character and session.\n- Static item data: profile and data version.\n- User configuration: configuration revision.\n\n**Contract status**\nThe inventory-readiness and readiness-baseline contract units remain Pending. No Rust implementation or measurements exist.",
+				"conclusion": "The approved direction gives each fact a validity status and scope, invalidates facts by event, and requires operation-specific preconditions. The inventory-readiness and readiness-baseline contract units remain Pending. This is architectural approval only, not implementation, testing, or homologation.",
+				"alternatives": []
+			},
+			"ptBR": {
+				"title": "Prontidão e invalidação",
+				"question": "Como definir prontidão e invalidação de fatos do mundo para cada operação? Uma sessão conectada ainda pode ter estado incompleto.",
+				"discussion": "**Direção aprovada**\nCada fato é desconhecido, confirmado, inferido ou desatualizado, e tem escopo de validade. A invalidação ocorre por evento, sem temporizador por fato. Trocar de mapa não invalida inventário ou HP; reconectar torna desatualizados os fatos vindos do servidor. Cada operação tem um predicado de prontidão que retorna pronta ou identifica as pré-condições faltantes; essa mesma resposta explica o bloqueio ao usuário.\n\n**Escopos de validade**\n- Posição e monstros visíveis: entrada no mapa e sessão.\n- Inventário, HP e SP: personagem e sessão.\n- Dados estáticos de itens: perfil e versão dos dados.\n- Configuração do usuário: revisão da configuração.\n\n**Estado dos contratos**\nAs unidades inventory-readiness e readiness-baseline permanecem pendentes. Não há implementação Rust nem medições.",
+				"conclusion": "A direção aprovada atribui validade e escopo a cada fato, invalida por eventos e exige pré-condições específicas por operação. As unidades inventory-readiness e readiness-baseline permanecem pendentes. Esta é uma aprovação arquitetural, não implementação, teste ou homologação.",
+				"alternatives": []
+			},
+			"assessment": {
+				"kind": "automated_semantic",
+				"agent": "Codex GPT-6",
+				"policyVersion": "discord-embed-translation-equivalence-v1",
+				"result": "equivalent",
+				"evidence": "Field-by-field semantic translation checked against the supplied Lote 01 source and exact approved English canonical copy; headings, section order, modality, negation, and alternative IDs/order are preserved.",
+				"englishContentSha256": "fa3e8ff3ca446795642c2d81f5cefeaf8125e8934e097ea12c5210c741acccee",
+				"translationContentSha256": "c6309b016462f361205ad9c00fd6703d1dabac34901f748e17b18f7b28dffb46"
+			},
+			"sourceContentSha256": "fa3e8ff3ca446795642c2d81f5cefeaf8125e8934e097ea12c5210c741acccee",
+			"translationContentSha256": "c6309b016462f361205ad9c00fd6703d1dabac34901f748e17b18f7b28dffb46",
+			"assessmentSha256": "6d7dcba3ab69dfb668de84f46847670ed46418ef3c5b46ae462969b967df03eb"
+		},
+		{
+			"publicId": "D60",
+			"sourceRevision": 2,
+			"discordCopy": {
+				"title": "Scheduler guarantees",
+				"question": "What guarantees for termination, deduplication, and resource use should the scheduler provide?",
+				"discussion": "**Approved direction**\nQueues, work, and retries have ceilings; numeric limits must be measured, not invented. Allow at most one active task per objective and target to prevent duplicate work. Cleanup happens once, and late replies do not revive cancelled tasks. Stop has its own path and does not wait behind network I/O.\n\n**Fairness and evidence**\nBegin with documented arrival order within each priority class. Add priority aging only if a test demonstrates a task is stuck. These guarantees assume the process remains alive and the decision loop is not blocked. The server profile (D11) must reflect actual behavior.\n\n**Contract status**\nThe task-lifecycle contract remains Pending. No Rust implementation or measurements exist.",
+				"conclusion": "The approved direction is bounded queues, work, and retries; at most one active task per objective and target; one-time cleanup; no revival of cancelled tasks by late replies; and a Stop path independent of network I/O. Use arrival order within each class, and consider priority aging only if testing demonstrates a stuck task. The task-lifecycle contract remains Pending. This is architectural approval only, not implementation, testing, or homologation.",
+				"alternatives": []
+			},
+			"ptBR": {
+				"title": "Garantias do scheduler",
+				"question": "Que garantias de término, deduplicação e uso de recursos o scheduler deve oferecer?",
+				"discussion": "**Direção aprovada**\nFilas, trabalho e novas tentativas têm tetos; valores numéricos devem ser medidos, não inventados. Permita no máximo uma tarefa ativa por objetivo e alvo para impedir trabalho duplicado. A limpeza ocorre uma vez, e respostas atrasadas não reativam tarefas canceladas. Parar tem caminho próprio e não espera atrás de I/O de rede.\n\n**Justiça e evidências**\nComece pela ordem de chegada documentada dentro de cada classe de prioridade. Acrescente envelhecimento de prioridade apenas se um teste demonstrar tarefa parada. Essas garantias pressupõem processo vivo e laço de decisão não bloqueado. O perfil do servidor (D11) precisa refletir o comportamento real.\n\n**Estado do contrato**\nA unidade task-lifecycle permanece pendente. Não há implementação Rust nem medições.",
+				"conclusion": "A direção aprovada estabelece tetos para filas, trabalho e novas tentativas; no máximo uma tarefa ativa por objetivo e alvo; limpeza única; nenhuma reativação de tarefa cancelada por resposta atrasada; e um caminho de Parar independente de I/O de rede. Use ordem de chegada dentro de cada classe; considere envelhecimento de prioridade somente se um teste demonstrar tarefa parada. A unidade task-lifecycle permanece pendente. Esta é uma aprovação arquitetural, não implementação, teste ou homologação.",
+				"alternatives": []
+			},
+			"assessment": {
+				"kind": "automated_semantic",
+				"agent": "Codex GPT-6",
+				"policyVersion": "discord-embed-translation-equivalence-v1",
+				"result": "equivalent",
+				"evidence": "Field-by-field semantic translation checked against the supplied Lote 01 source and exact approved English canonical copy; headings, section order, modality, negation, and alternative IDs/order are preserved.",
+				"englishContentSha256": "dbc3d4cd95e12d5b8aeba147b564ada6c0494971724f94a7cd97c2f58977becd",
+				"translationContentSha256": "75881ed6791d7b69628e04a1f92498cc539c24ae355d88bed395026a41127c27"
+			},
+			"sourceContentSha256": "dbc3d4cd95e12d5b8aeba147b564ada6c0494971724f94a7cd97c2f58977becd",
+			"translationContentSha256": "75881ed6791d7b69628e04a1f92498cc539c24ae355d88bed395026a41127c27",
+			"assessmentSha256": "3684aa8a0729e705003c7e207621d4bd380e98c46e228a28edc840c264381b78"
+		}
+	]
+}
