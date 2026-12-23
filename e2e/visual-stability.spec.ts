@@ -621,3 +621,30 @@ test("task, community, onboarding, account and administration views keep stable 
 	}
 	expect(failures, "All public/private locale and viewport combinations must stay within CLS and overflow budgets").toEqual([]);
 });
+
+test("small-screen header controls never overlap and the account view stays stable", async ({ browser }) => {
+	test.setTimeout(120_000);
+	for (const width of [320, 375, 390, 430, 470, 500]) {
+		for (const locale of ["en", "pt-BR"]) {
+			const context = await browser.newContext({ viewport: { width, height: 800 } });
+			await context.addInitScript(localeValue => {
+				localStorage.setItem("rustkore.locale", localeValue);
+				window.__layoutShifts = [];
+				new PerformanceObserver(list => {
+					for (const entry of list.getEntries() as any[]) if (!entry.hadRecentInput) window.__layoutShifts.push({ value: entry.value, time: entry.startTime });
+				}).observe({ type: "layout-shift", buffered: true });
+			}, locale);
+			const page = await context.newPage();
+			await page.goto("/#account", { waitUntil: "load" });
+			await expect(page.locator("#account")).toBeHidden();
+			await page.waitForTimeout(250);
+			const boxes = await Promise.all(["#language-select", ".account-menu > summary", "#guidance-open"].map(selector => page.locator(selector).boundingBox()));
+			expect(boxes[0]!.x + boxes[0]!.width, `${locale} ${width}px language/account`).toBeLessThanOrEqual(boxes[1]!.x);
+			expect(boxes[1]!.x + boxes[1]!.width, `${locale} ${width}px account/help`).toBeLessThanOrEqual(boxes[2]!.x);
+			expect(boxes[2]!.width).toBeGreaterThanOrEqual(24);
+			expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+			expect(maxLayoutShiftSession(await page.evaluate(() => window.__layoutShifts)), `${locale} ${width}px CLS`).toBeLessThanOrEqual(0.02);
+			await context.close();
+		}
+	}
+});

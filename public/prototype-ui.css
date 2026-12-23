@@ -572,3 +572,43 @@ body .legal-main { padding-top:var(--page-content-top-gap); }
  body.roadmap-page .roadmap-shell { padding-top:24px; }
  body.roadmap-page .roadmap-hero { padding-top:20px; }
 }
+
+/* Small screens: keep header controls from overlapping and give targets at least 24px. */
+@media(max-width:470px) {
+  .account-actions { gap:8px; min-width:0; }
+  .account-actions > .language-control { flex:none; }
+  .account-menu { flex:1 1 0; min-width:0; }
+  .account-menu > summary { width:100%; min-width:0; max-width:none; }
+  .guidance-open-button { flex:none; width:40px; padding:0; }
+  .guidance-open-button span { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
+}
+@media(max-width:340px) {
+  .language-control svg { display:none; }
+  .account-menu > summary { padding-inline:8px; }
+}
+@media(max-width:680px) {
+  .task-list-toolbar .search-field { flex:none; }
+}
+.text-link { display:inline-flex; align-items:center; min-height:24px; }
+.legal-toc a { display:inline-block; padding-block:4px; }
+/* The account view is shorter for visitors than its first paint; keep the footer from jumping into view. */
+body[data-page-view="account"] main.page-shell { min-height:100vh; }
+/* Legibility and touch targets on small screens. */
+@media(max-width:680px) {
+  body .section-kicker, body .site-footer > div a strong, body .coverage-mobile-cell small, body .task-results th,
+  body .level-switch button span, body .legal-document .eyebrow, body .details-section h3,
+  body .details-topline .element-type, body .detail-link small { font-size:12px; }
+}
+.category-label, #expand-tree, #roadmap-search, #architecture-search { min-height:24px; }
+.task-title-button { min-height:24px; }
+.community-path a, .home-context-system a { padding-block:2px; }
+/* Reserve the translated hero height so the page does not shift on tablets. */
+@media(min-width:761px) and (max-width:780px) { .overview-heading h1 { min-height:3.24em; } }
+/* Keep the menu button beside the brand just above the phone layout; wrapping it shifted the whole page. */
+@media(min-width:421px) and (max-width:500px) {
+  .site-header { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:8px 10px; }
+  .site-header > .brand { grid-column:1; grid-row:1; }
+  .site-header > .nav-toggle { grid-column:2; grid-row:1; justify-self:end; }
+  .site-header > .account-actions { grid-column:1/-1; grid-row:2; }
+  .site-header > nav { grid-column:1/-1; grid-row:3; }
+}
