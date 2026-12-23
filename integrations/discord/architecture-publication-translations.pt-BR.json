@@ -31,8 +31,8 @@
 			"ptBR": {
 				"title": "Objetivos, tarefas e ações",
 				"question": "Como objetivos, políticas, tarefas e ações devem ser representados sem filas opacas ou lógica duplicada?",
-				"discussion": "",
-				"conclusion": "",
+				"discussion": "**Direção aprovada**\nPolíticas são funções que expressam o que se deseja. Uma tarefa tipada contém seu objetivo e progresso. Uma operação é um envio com prazo e evidência. Comandos manuais e automação usam as mesmas operações.\n\n**Justificativa e limites**\nA proposta compara máquina de estados global, Behavior Tree/GOAP, uma tarefa async por comportamento e tarefas tipadas. São trade-offs de desenho, não resultados de benchmark nem alternativas formais adicionais. Tarefas tipadas tornam interrupção e limites explícitos, ao custo de escrever cada transição. Runtime, threads e processos ficam fora desta decisão (D08 e D09).\n\n**Estado do contrato**\nA unidade de contrato task-model permanece pendente. Não há código Rust nem medições.",
+				"conclusion": "A direção aprovada é usar políticas como funções, tarefas tipadas que guardam objetivos e progresso, e operações com prazo e evidência. Comandos manuais e automação usam as mesmas operações. A unidade task-model permanece pendente. Esta é uma aprovação arquitetural, não implementação, teste ou homologação.",
 				"alternatives": []
 			},
 			"assessment": {
@@ -40,22 +40,22 @@
 				"agent": "Codex GPT-6",
 				"policyVersion": "discord-embed-translation-equivalence-v1",
 				"result": "equivalent",
-				"evidence": "Exact field-by-field translation of the approved English discordCopy in architecture-editorial-review-pack.json; section order, markdown structure, alternative count/order, and empty fields preserved.",
-				"englishContentSha256": "9e3f1097212a91cc5f8f818b6502d2acb22e0de031c8bc39827cb88c62bb076b",
-				"translationContentSha256": "90d4431465c806b3eb24b751a034bec33c7b9aaaf5a499d89470a23349b7e2ed"
+				"evidence": "Field-by-field semantic translation checked against the supplied Lote 01 source and exact approved English canonical copy; headings, section order, modality, negation, and alternative IDs/order are preserved.",
+				"englishContentSha256": "d3f0edab4b5e4df9c23d4e7cd1088fdf7d37fbbd9c598388d60e05ff9af0c06f",
+				"translationContentSha256": "58373fda3ba0bed74e3992562d81a61b8a1cb672fbe4011744db6e870950f0b7"
 			},
-			"sourceContentSha256": "9e3f1097212a91cc5f8f818b6502d2acb22e0de031c8bc39827cb88c62bb076b",
-			"translationContentSha256": "90d4431465c806b3eb24b751a034bec33c7b9aaaf5a499d89470a23349b7e2ed",
-			"assessmentSha256": "edf5d050204abb387932c962aa41d290e03ac3defee38207abe1cb0894d0faa1",
-			"sourceRevision": 1
+			"sourceContentSha256": "d3f0edab4b5e4df9c23d4e7cd1088fdf7d37fbbd9c598388d60e05ff9af0c06f",
+			"translationContentSha256": "58373fda3ba0bed74e3992562d81a61b8a1cb672fbe4011744db6e870950f0b7",
+			"assessmentSha256": "582ab755abf2071a2ba0be24f75c6eed96b8db25c0826635f4036dadc30318f7",
+			"sourceRevision": 2
 		},
 		{
 			"publicId": "D03",
 			"ptBR": {
 				"title": "Arbitragem e preempção",
-				"question": "Como conflitos, prioridades e preempção devem ser arbitrados sem perder progresso nem interferir em ações em andamento?",
-				"discussion": "",
-				"conclusion": "",
+				"question": "Como arbitrar conflitos, prioridades e preempção sem perder progresso nem interferir em ações já em andamento?",
+				"discussion": "**Direção aprovada**\nTarefas declaram recursos exclusivos, como movimento, habilidades, uso de item, transações e diálogo com NPC. Só há arbitragem quando os recursos reivindicados colidem. As classes iniciais são sobrevivência, objetivo atual e, depois, tarefas de fundo; empates seguem a ordem de criação. Uma tarefa preemptada cede em ponto seguro, no máximo após os prazos da operação em curso e da reconciliação, e revalida o estado ao retomar. O prazo não prova que o efeito não chegará: o recurso incerto continua protegido enquanto seu uso não for seguro. Sobrevivência pode avançar com recursos independentes. Uso de item e transação são recursos distintos, embora bloqueios do servidor possam acoplá-los; no rAthena, troca, sala de chat e, por padrão, diálogo com NPC bloqueiam uso de item. Parar bloqueia novos envios imediatamente; não é prioridade. A precedência entre comando manual e sobrevivência permanece em D47.\n\n**Limites e contrato**\nTetos de fila e limites de workers dependem de D10; parada e reconexão dependem de D12. A unidade action-arbitration permanece pendente. Não há implementação nem medições.",
+				"conclusion": "A direção aprovada é arbitrar por recursos, ceder cooperativamente em pontos seguros e proteger recursos enquanto os efeitos forem incertos. As classes iniciais são sobrevivência, objetivo atual e fundo, com empates pela ordem de criação; a precedência entre comando manual e sobrevivência permanece em D47. A unidade action-arbitration permanece pendente. Esta é uma aprovação arquitetural, não implementação, teste ou homologação.",
 				"alternatives": []
 			},
 			"assessment": {
@@ -63,34 +63,34 @@
 				"agent": "Codex GPT-6",
 				"policyVersion": "discord-embed-translation-equivalence-v1",
 				"result": "equivalent",
-				"evidence": "Exact field-by-field translation of the approved English discordCopy in architecture-editorial-review-pack.json; section order, markdown structure, alternative count/order, and empty fields preserved.",
-				"englishContentSha256": "03fc8504339fe5ebc2e99748d2099c8edb353b046dfa7760e781a180ba66a67b",
-				"translationContentSha256": "119aea4652bfff946d494c9426047f711c6133dbec0d65fd5222cbafc11dd93a"
+				"evidence": "Field-by-field semantic translation checked against the supplied Lote 01 source and exact approved English canonical copy; headings, section order, modality, negation, and alternative IDs/order are preserved.",
+				"englishContentSha256": "5b2eeb3b8baaaf24c524539d015699484fe66bd3d69de3347565d4cdef13268f",
+				"translationContentSha256": "3612dea7345c5a1c8a112b1bc4555321e938ff954641d3b3ef334df22e7edd6c"
 			},
-			"sourceContentSha256": "03fc8504339fe5ebc2e99748d2099c8edb353b046dfa7760e781a180ba66a67b",
-			"translationContentSha256": "119aea4652bfff946d494c9426047f711c6133dbec0d65fd5222cbafc11dd93a",
-			"assessmentSha256": "06b3e68dac3e8e431b1c17bb79d186fc0a1e9529f7aa579caae9a97035a71205",
-			"sourceRevision": 1
+			"sourceContentSha256": "5b2eeb3b8baaaf24c524539d015699484fe66bd3d69de3347565d4cdef13268f",
+			"translationContentSha256": "3612dea7345c5a1c8a112b1bc4555321e938ff954641d3b3ef334df22e7edd6c",
+			"assessmentSha256": "83c432fa31c2c6cb670b29f31f1767368d72027aeef958c58e012124e7e3ea79",
+			"sourceRevision": 2
 		},
 		{
 			"publicId": "D04",
 			"ptBR": {
 				"title": "Quando a IA deve ser avaliada?",
 				"question": "Quando a IA deve avaliar objetivos e políticas?",
-				"discussion": "**Contexto**\nA sondagem contínua consome CPU enquanto o sistema está ocioso; avaliar a cada pacote pode causar tempestades de eventos e reentrância.\n\n**Recomendação atual**\nModelo híbrido reativo, com temporizadores e orçamento de trabalho limitado.\n\n**Alternativas e trade-offs**\n**Tick fixo** — Cadência previsível; consome recursos ociosos.; **Somente eventos** — Reativo; pode causar reentrância e tempestades acionadas por pacotes.; **Híbrido** — Temporizadores e agrupamento de eventos; acrescenta política de agendamento.\n\n**Evidências**\nMedir CPU ociosa, tratamento de rajadas, latência p99 de decisão e atraso de operações urgentes.; Usar relógio controlado, entradas ordenadas e sequências de eventos reproduzíveis.\n\n**Discussão**\nA proposta atual é um modelo híbrido reativo, com temporizadores e orçamento de trabalho limitado; a questão continua aberta. Como equilibrar o custo de CPU ociosa, o tratamento de rajadas e a latência p99 de decisão? Quais testes com relógio controlado e reprodução de eventos forneceriam as melhores evidências?",
-				"conclusion": "",
+				"discussion": "**Direção aprovada**\nUse um laço híbrido reativo sem tick fixo. Acorde por um evento ou pelo prazo pendente mais próximo, processe entradas enfileiradas até um limite e então avalie uma vez. O agrupamento não acrescenta atraso artificial. Sem entrada ou prazo vencido, o laço dorme. Runtime, threads e processos ficam fora desta decisão.\n\n**Alternativas históricas**\nO tick fixo paga custo de CPU ociosa; somente eventos pode causar reentrância e tempestades disparadas por pacotes. Não são escolhas abertas contra o laço aprovado por eventos e prazos.\n\n**Evidências e contrato**\nMeça CPU ociosa, espera na fila, latência p99 de decisão, rajadas e atraso de operações urgentes. Teste com relógio controlado e entradas ordenadas que possam ser reproduzidas. Não há implementação nem medições. A unidade decision-loop permanece pendente.",
+				"conclusion": "A direção aprovada é um laço híbrido acionado por eventos e pelo prazo mais próximo, sem tick fixo: processa entradas até um limite e avalia uma vez, sem atraso artificial. Tick fixo e somente eventos são alternativas históricas, não escolhas em aberto. A unidade decision-loop permanece pendente. Esta é uma aprovação arquitetural; implementação, desempenho e comportamento após suspensão ainda exigem evidências.",
 				"alternatives": [
 					{
 						"id": "D04-A1",
-						"title": "Tick fixo"
+						"title": "Histórica, não selecionada: tick fixo"
 					},
 					{
 						"id": "D04-A2",
-						"title": "Somente eventos"
+						"title": "Histórica, não selecionada: somente eventos"
 					},
 					{
 						"id": "D04-A3",
-						"title": "Híbrido"
+						"title": "Direção aprovada: híbrido"
 					}
 				]
 			},
@@ -99,22 +99,22 @@
 				"agent": "Codex GPT-6",
 				"policyVersion": "discord-embed-translation-equivalence-v1",
 				"result": "equivalent",
-				"evidence": "Exact field-by-field translation of the approved English discordCopy in architecture-editorial-review-pack.json; section order, markdown structure, alternative count/order, and empty fields preserved.",
-				"englishContentSha256": "238d93b00a3bb16f2acd7699525055d2b2c849c56e0660fc436f07c1c71b207e",
-				"translationContentSha256": "7294168ebe8055a1b20e3702dd7c4e8cc25191f5a44e2c85f2c67200267bbdff"
+				"evidence": "Field-by-field semantic translation checked against the supplied Lote 01 source and exact approved English canonical copy; headings, section order, modality, negation, and alternative IDs/order are preserved.",
+				"englishContentSha256": "5f64e99a689b2a12972ba5f7310e47333c29e9e7921caaad79f0b05da70003f5",
+				"translationContentSha256": "dccd42493d09db9af0d6574b4884caf16ccd0a73899f94ffb06d3daba83a99eb"
 			},
-			"sourceContentSha256": "238d93b00a3bb16f2acd7699525055d2b2c849c56e0660fc436f07c1c71b207e",
-			"translationContentSha256": "7294168ebe8055a1b20e3702dd7c4e8cc25191f5a44e2c85f2c67200267bbdff",
-			"assessmentSha256": "43b5404e090ad034b62ae194ab8fa9c0f2a0219d7d728698a6c4130dc782d969",
-			"sourceRevision": 4
+			"sourceContentSha256": "5f64e99a689b2a12972ba5f7310e47333c29e9e7921caaad79f0b05da70003f5",
+			"translationContentSha256": "dccd42493d09db9af0d6574b4884caf16ccd0a73899f94ffb06d3daba83a99eb",
+			"assessmentSha256": "b3a8b35af05a6bb23c005f735fbc7d735dd7ad6fb50348ed55b1f58d857d69f2",
+			"sourceRevision": 5
 		},
 		{
 			"publicId": "D05",
 			"ptBR": {
 				"title": "Evidências, novas tentativas e cancelamento",
-				"question": "Qual deve ser o contrato para evidências, novas tentativas e cancelamento? Uma confirmação não equivale a um efeito.",
-				"discussion": "",
-				"conclusion": "",
+				"question": "Qual é o contrato de evidências, novas tentativas e cancelamento? Uma confirmação não equivale a um efeito.",
+				"discussion": "**Direção aprovada**\nAcompanhe separadamente intenção, aceite, despacho comprometido, escrita, observação e conclusão. Uma operação termina em sucesso, falha ou estado desconhecido. Não repita às cegas uma operação não idempotente incerta. Permita no máximo uma operação incerta por recurso quando o identificador local não puder aparecer na resposta; reconcilie resultados desconhecidos com o estado observado, dentro de um prazo.\n\n**Consumíveis**\nUm consumível é considerado despachado quando o pacote é escrito na conexão; isso libera a próxima decisão, mas não comprova o uso. Respeite o intervalo mínimo do perfil do servidor mais uma margem, salvo evidência do perfil de que um intervalo menor é aceito. O inventário muda apenas com evidência do servidor. Pare e avise após um número limitado de envios sem efeito observado. Acompanhe consumos pendentes e incertos separadamente: disponível = confirmado − pendente − incerto. Ao vencer o prazo, o pendente vira incerto e continua reservado até uma resposta do item ou evidência do inventário esclarecer o uso, sem desconto duplo. A variação de HP é acompanhada separadamente e não determina se o item foi usado.\n\n**Cancelamento e limites**\nCancelar impede novos passos e registra o que já saiu; não desfaz um efeito no servidor. Compras, vendas, trocas e armazém continuam aguardando evidências. A unidade operation-baseline permanece pendente. Não há código Rust nem medições.",
+				"conclusion": "A direção aprovada separa despacho de efeitos, representa resultados desconhecidos, reconcilia-os com o estado observado e contabiliza consumos pendentes e incertos em separado. Consumíveis liberam a próxima decisão no despacho, mas seguem limitados por intervalo e permanecem reservados até evidência do servidor. A unidade operation-baseline permanece pendente. Esta é uma aprovação arquitetural, não implementação, teste ou homologação.",
 				"alternatives": []
 			},
 			"assessment": {
@@ -122,14 +122,14 @@
 				"agent": "Codex GPT-6",
 				"policyVersion": "discord-embed-translation-equivalence-v1",
 				"result": "equivalent",
-				"evidence": "Exact field-by-field translation of the approved English discordCopy in architecture-editorial-review-pack.json; section order, markdown structure, alternative count/order, and empty fields preserved.",
-				"englishContentSha256": "50154d52bdd795bff4dee0256747e01f30f31b4b6037cf7d41c70d19ec25749b",
-				"translationContentSha256": "4da85df504bdef3ab50d13d027d96e36b990f5f2c3de0bfe8aed16e873d84972"
+				"evidence": "Field-by-field semantic translation checked against the supplied Lote 01 source and exact approved English canonical copy; headings, section order, modality, negation, and alternative IDs/order are preserved.",
+				"englishContentSha256": "0e511b7ec5b77c4b3682412e0ad560097c390b4308bf2a3135c0939c2f7b874b",
+				"translationContentSha256": "2d53513181ebfb785287bbf9e5649af3c449bd96dcc90456d3ee700c64e6b925"
 			},
-			"sourceContentSha256": "50154d52bdd795bff4dee0256747e01f30f31b4b6037cf7d41c70d19ec25749b",
-			"translationContentSha256": "4da85df504bdef3ab50d13d027d96e36b990f5f2c3de0bfe8aed16e873d84972",
-			"assessmentSha256": "70f2f92712319231e02713146994c48478cb975ce9b8f40eaeb54316be7deb8d",
-			"sourceRevision": 1
+			"sourceContentSha256": "0e511b7ec5b77c4b3682412e0ad560097c390b4308bf2a3135c0939c2f7b874b",
+			"translationContentSha256": "2d53513181ebfb785287bbf9e5649af3c449bd96dcc90456d3ee700c64e6b925",
+			"assessmentSha256": "96e9f97d9b0559acf22a9db550ebe43a217a7d164749d936a0e2805f3f8ae414",
+			"sourceRevision": 2
 		},
 		{
 			"publicId": "D06",
@@ -326,9 +326,9 @@
 			"publicId": "D13",
 			"ptBR": {
 				"title": "Estado, ordenação e relógios",
-				"question": "Qual contrato deve reger o tempo, a ordenação e a consistência do mundo?",
-				"discussion": "",
-				"conclusion": "",
+				"question": "Que contrato deve reger o tempo, a ordenação e a consistência do mundo?",
+				"discussion": "**Direção aprovada**\nCada sessão tem um único proprietário mutável do estado. A ordem de entrada é a ordem consumida pelo laço e recebe numeração explícita. O tempo entra no laço como dado de relógio monotônico para que o replay reproduza os prazos; o relógio civil serve apenas para registros.\n\n**Limites do replay**\nO replay inclui estado inicial, configuração, versão dos dados, eventos, tempo, resultados de cálculos assíncronos e sementes aleatórias: tudo que pode mudar uma decisão. Runtime, threads e processos ficam fora desta decisão (D08 e D09).\n\n**Evidências e contrato**\nO comportamento do tempo monotônico durante suspensão do sistema não está estabelecido pela documentação Rust e precisa de teste. A unidade session-state permanece pendente. Não há implementação Rust nem medições.",
+				"conclusion": "A direção aprovada é um único proprietário mutável do estado por sessão, ordenação explícita das entradas consumidas e replay determinístico com relógio monotônico como entrada. O replay inclui tudo que altera decisões; o relógio civil serve para logs. Runtime, processos e threads não são decididos aqui. A unidade session-state permanece pendente. Esta é uma aprovação arquitetural, não implementação, teste ou homologação.",
 				"alternatives": []
 			},
 			"assessment": {
@@ -336,14 +336,14 @@
 				"agent": "Codex GPT-6",
 				"policyVersion": "discord-embed-translation-equivalence-v1",
 				"result": "equivalent",
-				"evidence": "Exact field-by-field translation of the approved English discordCopy in architecture-editorial-review-pack.json; section order, markdown structure, alternative count/order, and empty fields preserved.",
-				"englishContentSha256": "206b214cb5538f77e7c58b05159d835be63071bb14ef79520470493a1231e167",
-				"translationContentSha256": "5fed3aff4558b2ce19c5a8221a1c73614015038df678032344e774552673a83e"
+				"evidence": "Field-by-field semantic translation checked against the supplied Lote 01 source and exact approved English canonical copy; headings, section order, modality, negation, and alternative IDs/order are preserved.",
+				"englishContentSha256": "9f8fcd3dbbef0824b507352c1e0a2b61242dcd97e257dd51c17afcf44c14b674",
+				"translationContentSha256": "1716e715b08f0915fdddc60f7069c29338c0349b696f9b0138cdfbd8b6c7665e"
 			},
-			"sourceContentSha256": "206b214cb5538f77e7c58b05159d835be63071bb14ef79520470493a1231e167",
-			"translationContentSha256": "5fed3aff4558b2ce19c5a8221a1c73614015038df678032344e774552673a83e",
-			"assessmentSha256": "672f096a5039e97ba0f46211d567e6fc797a0399fd4275a690bc6f41374f7bc1",
-			"sourceRevision": 1
+			"sourceContentSha256": "9f8fcd3dbbef0824b507352c1e0a2b61242dcd97e257dd51c17afcf44c14b674",
+			"translationContentSha256": "1716e715b08f0915fdddc60f7069c29338c0349b696f9b0138cdfbd8b6c7665e",
+			"assessmentSha256": "acbac3e711a7ccdcfadf7ebb246b5205e90aa5eb53b4e78ec8bc075e30e8bd4b",
+			"sourceRevision": 2
 		},
 		{
 			"publicId": "D14",
@@ -1282,8 +1282,8 @@
 			"ptBR": {
 				"title": "Prontidão e invalidação",
 				"question": "Como definir prontidão e invalidação de fatos do mundo para cada operação? Uma sessão conectada ainda pode ter estado incompleto.",
-				"discussion": "",
-				"conclusion": "",
+				"discussion": "**Direção aprovada**\nCada fato é desconhecido, confirmado, inferido ou desatualizado, e tem escopo de validade. A invalidação ocorre por evento, sem temporizador por fato. Trocar de mapa não invalida inventário ou HP; reconectar torna desatualizados os fatos vindos do servidor. Cada operação tem um predicado de prontidão que retorna pronta ou identifica as pré-condições faltantes; essa mesma resposta explica o bloqueio ao usuário.\n\n**Escopos de validade**\n- Posição e monstros visíveis: entrada no mapa e sessão.\n- Inventário, HP e SP: personagem e sessão.\n- Dados estáticos de itens: perfil e versão dos dados.\n- Configuração do usuário: revisão da configuração.\n\n**Estado dos contratos**\nAs unidades inventory-readiness e readiness-baseline permanecem pendentes. Não há implementação Rust nem medições.",
+				"conclusion": "A direção aprovada atribui validade e escopo a cada fato, invalida por eventos e exige pré-condições específicas por operação. As unidades inventory-readiness e readiness-baseline permanecem pendentes. Esta é uma aprovação arquitetural, não implementação, teste ou homologação.",
 				"alternatives": []
 			},
 			"assessment": {
@@ -1291,22 +1291,22 @@
 				"agent": "Codex GPT-6",
 				"policyVersion": "discord-embed-translation-equivalence-v1",
 				"result": "equivalent",
-				"evidence": "Exact field-by-field translation of the approved English discordCopy in architecture-editorial-review-pack.json; section order, markdown structure, alternative count/order, and empty fields preserved.",
-				"englishContentSha256": "2744fd2456d44de533a1ee02f9057658c57059be9c0c1e04957c6d3673a27d52",
-				"translationContentSha256": "6059b870393bfc72d9c4ca9727dbe27cbfb53d15f70077492266be659b6a6c5e"
+				"evidence": "Field-by-field semantic translation checked against the supplied Lote 01 source and exact approved English canonical copy; headings, section order, modality, negation, and alternative IDs/order are preserved.",
+				"englishContentSha256": "fa3e8ff3ca446795642c2d81f5cefeaf8125e8934e097ea12c5210c741acccee",
+				"translationContentSha256": "c6309b016462f361205ad9c00fd6703d1dabac34901f748e17b18f7b28dffb46"
 			},
-			"sourceContentSha256": "2744fd2456d44de533a1ee02f9057658c57059be9c0c1e04957c6d3673a27d52",
-			"translationContentSha256": "6059b870393bfc72d9c4ca9727dbe27cbfb53d15f70077492266be659b6a6c5e",
-			"assessmentSha256": "1fd858b6716b96260b16c7fcb675613be8eb0f924c072c2dd1e672ead51cc0ea",
-			"sourceRevision": 1
+			"sourceContentSha256": "fa3e8ff3ca446795642c2d81f5cefeaf8125e8934e097ea12c5210c741acccee",
+			"translationContentSha256": "c6309b016462f361205ad9c00fd6703d1dabac34901f748e17b18f7b28dffb46",
+			"assessmentSha256": "6d7dcba3ab69dfb668de84f46847670ed46418ef3c5b46ae462969b967df03eb",
+			"sourceRevision": 2
 		},
 		{
 			"publicId": "D60",
 			"ptBR": {
 				"title": "Garantias do scheduler",
 				"question": "Que garantias de término, deduplicação e uso de recursos o scheduler deve oferecer?",
-				"discussion": "",
-				"conclusion": "",
+				"discussion": "**Direção aprovada**\nFilas, trabalho e novas tentativas têm tetos; valores numéricos devem ser medidos, não inventados. Permita no máximo uma tarefa ativa por objetivo e alvo para impedir trabalho duplicado. A limpeza ocorre uma vez, e respostas atrasadas não reativam tarefas canceladas. Parar tem caminho próprio e não espera atrás de I/O de rede.\n\n**Justiça e evidências**\nComece pela ordem de chegada documentada dentro de cada classe de prioridade. Acrescente envelhecimento de prioridade apenas se um teste demonstrar tarefa parada. Essas garantias pressupõem processo vivo e laço de decisão não bloqueado. O perfil do servidor (D11) precisa refletir o comportamento real.\n\n**Estado do contrato**\nA unidade task-lifecycle permanece pendente. Não há implementação Rust nem medições.",
+				"conclusion": "A direção aprovada estabelece tetos para filas, trabalho e novas tentativas; no máximo uma tarefa ativa por objetivo e alvo; limpeza única; nenhuma reativação de tarefa cancelada por resposta atrasada; e um caminho de Parar independente de I/O de rede. Use ordem de chegada dentro de cada classe; considere envelhecimento de prioridade somente se um teste demonstrar tarefa parada. A unidade task-lifecycle permanece pendente. Esta é uma aprovação arquitetural, não implementação, teste ou homologação.",
 				"alternatives": []
 			},
 			"assessment": {
@@ -1314,14 +1314,14 @@
 				"agent": "Codex GPT-6",
 				"policyVersion": "discord-embed-translation-equivalence-v1",
 				"result": "equivalent",
-				"evidence": "Exact field-by-field translation of the approved English discordCopy in architecture-editorial-review-pack.json; section order, markdown structure, alternative count/order, and empty fields preserved.",
-				"englishContentSha256": "05cedded57d6e67e1f934e62d9d006b2bb53c93fe168474efa7cd6aa6cfcd209",
-				"translationContentSha256": "9677d4b0a513398eeafad95b7d57a78e8f41ffad59604eca0f26191277b75f3a"
+				"evidence": "Field-by-field semantic translation checked against the supplied Lote 01 source and exact approved English canonical copy; headings, section order, modality, negation, and alternative IDs/order are preserved.",
+				"englishContentSha256": "dbc3d4cd95e12d5b8aeba147b564ada6c0494971724f94a7cd97c2f58977becd",
+				"translationContentSha256": "75881ed6791d7b69628e04a1f92498cc539c24ae355d88bed395026a41127c27"
 			},
-			"sourceContentSha256": "05cedded57d6e67e1f934e62d9d006b2bb53c93fe168474efa7cd6aa6cfcd209",
-			"translationContentSha256": "9677d4b0a513398eeafad95b7d57a78e8f41ffad59604eca0f26191277b75f3a",
-			"assessmentSha256": "1bfc5f72072697404e91a48942a63ca94423a9b72142540e6eaa99d97a85492d",
-			"sourceRevision": 1
+			"sourceContentSha256": "dbc3d4cd95e12d5b8aeba147b564ada6c0494971724f94a7cd97c2f58977becd",
+			"translationContentSha256": "75881ed6791d7b69628e04a1f92498cc539c24ae355d88bed395026a41127c27",
+			"assessmentSha256": "3684aa8a0729e705003c7e207621d4bd380e98c46e228a28edc840c264381b78",
+			"sourceRevision": 2
 		},
 		{
 			"publicId": "D61",

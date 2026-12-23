@@ -12,6 +12,7 @@ import { architecturePublicationDigest, sha256Json } from '../integrations/disco
 import { decisionEmbed } from '../src/discord-events';
 import reviewPack from '../integrations/discord/architecture-editorial-review-pack.json';
 import translations from '../integrations/discord/architecture-publication-translations.pt-BR.json';
+import lote01Updates from '../integrations/discord/architecture-lote01-publication-updates.json';
 import worker from '../src/index';
 import { retrieveKnowledge, retrieveKnowledgeWithArchitecture } from '../src/bot/knowledge';
 import { composeSelectedEvidence } from '../src/bot/hybrid';
@@ -203,15 +204,19 @@ describe('BOT-M3 signed Discord HTTP interactions', () => {
 
 	it('renders all 53 Portuguese copies through the same embed renderer as the approved English copies', async () => {
 		const entries=(reviewPack as any).entries as any[], translated=(translations as any).entries as any[];expect(entries).toHaveLength(53);expect(translated).toHaveLength(53);
+		const updateEntries=(lote01Updates as any).entries as any[];expect(updateEntries.map((entry)=>entry.publicId).sort()).toEqual(['D02','D03','D04','D05','D13','D58','D60']);
+		const currentCopyById=new Map(updateEntries.map((entry)=>[entry.publicId,entry.discordCopy]));
 		const rendered=new Map<string,{en:any;pt:any}>();
 		for(const entry of entries){
 			const item=translated.find((candidate)=>candidate.publicId===entry.canonicalId);expect(item,entry.canonicalId).toBeDefined();
-			const copy={...entry.discordCopy,alternatives:item.ptBR.alternatives.map((alternative:any,index:number)=>({id:alternative.id,title:entry.discordCopy.alternatives[index]}))};for(const field of ['title','question','discussion','conclusion'] as const)expect((entry.discordCopy[field]??'').trim().endsWith('?'),`${entry.canonicalId} ${field} punctuation`).toBe((item.ptBR[field]??'').trim().endsWith('?'));
+			const publishedCopy=(currentCopyById.get(entry.canonicalId) as any)??entry.discordCopy;
+			const publishedAlternativeTitles=(publishedCopy.alternatives??[]).map((alternative:any)=>typeof alternative==='string'?alternative:alternative.title);
+			const copy={...publishedCopy,alternatives:item.ptBR.alternatives.map((alternative:any,index:number)=>({id:alternative.id,title:publishedAlternativeTitles[index]}))};for(const field of ['title','question','discussion','conclusion'] as const)expect((publishedCopy[field]??'').trim().endsWith('?'),`${entry.canonicalId} ${field} punctuation`).toBe((item.ptBR[field]??'').trim().endsWith('?'));
 			const copySha256=await sha256Json(copy);expect(copySha256,entry.canonicalId).toBe(item.sourceContentSha256);expect(await sha256Json(item.ptBR),entry.canonicalId).toBe(item.translationContentSha256);expect(await sha256Json(item.assessment),entry.canonicalId).toBe(item.assessmentSha256);
 			const sourceSha256='a'.repeat(64),verified=await verifyCurrentPortuguesePublication({copyJson:JSON.stringify(copy),copySha256,copyApprovalState:'approved',copySourceRevision:item.sourceRevision,copySourceSha256:sourceSha256,currentSourceSha256:sourceSha256,
 				translationLocale:'pt-BR',translationJson:JSON.stringify(item.ptBR),translationSha256:item.translationContentSha256,translationSourceRevision:item.sourceRevision,translationSourceContentSha256:copySha256,assessmentJson:JSON.stringify(item.assessment),assessmentSha256:item.assessmentSha256});
 			expect(verified,entry.canonicalId).not.toBeNull();
-			const snapshot:any={id:entry.canonicalId,publicId:entry.canonicalId,title:entry.discordCopy.title,problem:entry.discordCopy.question,discussion:entry.discordCopy.discussion,decisionClass:'C',state:'discussion',questionState:'open',conclusion:entry.discordCopy.conclusion||null,alternatives:copy.alternatives.map((alt:any)=>({...alt,advantages:[],disadvantages:[],tradeoffs:[]}))};
+			const snapshot:any={id:entry.canonicalId,publicId:entry.canonicalId,title:publishedCopy.title,problem:publishedCopy.question,discussion:publishedCopy.discussion,decisionClass:'C',state:'discussion',questionState:currentCopyById.has(entry.canonicalId)?'closed':'open',conclusion:publishedCopy.conclusion||null,alternatives:copy.alternatives.map((alt:any)=>({...alt,advantages:[],disadvantages:[],tradeoffs:[]}))};
 			const row:any={entityType:'decision',entityId:entry.canonicalId,sourceActivityId:'test',aggregateRevision:1};
 			const en=decisionEmbed(snapshot,row,{content:{...copy,problem:copy.question},footerIconUrl:null});const pt=decisionEmbed(snapshot,row,{locale:'pt-BR',content:verified!,footerIconUrl:null,rejectTruncation:true});
 			expect(pt.color,entry.canonicalId).toBe(en.color);expect(pt.footer.icon_url,entry.canonicalId).toBe(en.footer.icon_url);expect(pt.title.startsWith(`${entry.canonicalId} · `),entry.canonicalId).toBe(true);
@@ -224,9 +229,13 @@ describe('BOT-M3 signed Discord HTTP interactions', () => {
 		expect(rendered.get('D07')?.en.description).toContain('**Conventional A\\***');expect(rendered.get('D07')?.en.description).not.toContain('**Conventional A***');
 		expect(rendered.get('D07')?.pt.description).toContain('**A\\* convencional**');expect(rendered.get('D07')?.pt.description).not.toContain('**A* convencional**');
 		for(const title of ['A\\* convencional','Conectividade pré\\-computada','Cache ou hierarquia','Planejador ponderado por recursos'])expect(rendered.get('D07')?.pt.description).toContain(title);
+		expect(rendered.get('D04')?.en.description).toContain('Fixed tick and pure events are historical alternatives, not open choices');
+		expect(rendered.get('D04')?.pt.description).toContain('Tick fixo e somente eventos são alternativas históricas, não escolhas em aberto');
+		for(const [id,enText,ptText] of [['D02','task-model contract unit remains Pending','task-model permanece pendente'],['D03','action-arbitration contract remains Pending','action-arbitration permanece pendente'],['D04','decision-loop contract remains Pending','decision-loop permanece pendente'],['D05','operation-baseline contract remains Pending','operation-baseline permanece pendente'],['D13','session-state contract remains Pending','session-state permanece pendente'],['D58','inventory-readiness and readiness-baseline contract units remain Pending','inventory-readiness e readiness-baseline permanecem pendentes'],['D60','task-lifecycle contract remains Pending','task-lifecycle permanece pendente']] as const){const enPhrase=enText.replaceAll('-','\\-');const ptPhrase=ptText.replaceAll('-','\\-');expect(rendered.get(id)?.en.description,`${id} contract remains pending`).toContain(enPhrase);expect(rendered.get(id)?.pt.description,`${id} contract remains pending in Portuguese`).toContain(ptPhrase);}
 		expect(rendered.get('D14')?.pt.description).toContain('YAML restrito, TOML, JSON e uma DSL específica');expect(rendered.get('D14')?.pt.description).toContain('Esses detalhes estão fora do escopo da unidade de formato aprovada e não devem ser inferidos a partir dela\\.');expect(rendered.get('D14')?.pt.description).not.toContain('não devem ser inferidos a partir dela?');
 		expect(rendered.get('D56')?.pt.description).toContain('Que evidências mostrarão');expect(rendered.get('D56')?.pt.description).not.toMatch(/validação (está )?concluída/i);
-		const migration=sourceFiles.find(([path])=>path.endsWith('0061_discord_architecture_portuguese_publications.sql'))?.[1];expect(migration).toBeDefined();for(const item of translated){expect(migration,`${item.publicId} migration content`).toContain(JSON.stringify(item.ptBR));expect(migration,`${item.publicId} migration translation hash`).toContain(item.translationContentSha256);expect(migration,`${item.publicId} migration assessment hash`).toContain(item.assessmentSha256);}
+		for(const item of translated){const update=updateEntries.some((candidate)=>candidate.publicId===item.publicId);const migrationName=update?'0062_lote01_portuguese_publications.sql':'0061_discord_architecture_portuguese_publications.sql';const migration=sourceFiles.find(([path])=>path.endsWith(migrationName))?.[1];expect(migration,`${item.publicId} migration`).toBeDefined();expect(migration,`${item.publicId} migration content`).toContain(JSON.stringify(item.ptBR));expect(migration,`${item.publicId} migration translation hash`).toContain(item.translationContentSha256);expect(migration,`${item.publicId} migration assessment hash`).toContain(item.assessmentSha256);if(update){expect(migration,`${item.publicId} guarded English copy hash`).toContain(item.sourceContentSha256);expect(migration,`${item.publicId} source revision`).toContain(`c.source_revision=${item.sourceRevision}`);}}
+		const lote01Migration=sourceFiles.find(([path])=>path.endsWith('0062_lote01_portuguese_publications.sql'))?.[1]??'';expect(lote01Migration.match(/AND \(SELECT COUNT\(\*\)[\s\S]*?\)=7/g)??[]).toHaveLength(7);
 	});
 
 	it('rejects stale copy, source, translation, revision and assessment hashes without fallback',async()=>{
