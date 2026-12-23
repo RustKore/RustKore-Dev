@@ -16,7 +16,6 @@ import {
 	type GroundedSource,
 } from './grounded-generation';
 import { recordBotOperationalMetric } from './metrics';
-import { hasPublicTranslation, translatePublicContent } from '../../public/content-i18n.js';
 import { ARCHITECTURE_PORTUGUESE_BUTTON_ID } from '../../integrations/discord/architecture-components.js';
 import { sha256Json } from '../../integrations/discord/architecture-publication-approval.js';
 
@@ -204,6 +203,118 @@ function safeTranslationText(value: unknown, max: number): string {
 		.slice(0, max);
 }
 
+export type CurrentAlternative = { id: string; title: string };
+export type VerifiedPortugueseEditorial = { title: string; problem: string; alternatives: CurrentAlternative[] };
+
+/** A Portuguese field is usable only when the applied proposal and approved Discord copy
+ * both match the current official revision and their persisted hashes. */
+export async function verifyCurrentPortugueseEditorial(input: {
+	proposalJson: unknown;
+	proposalSha256: unknown;
+	reviewedContentSha256: unknown;
+	reviewState: unknown;
+	copyJson: unknown;
+	copySha256: unknown;
+	copyApprovalState: unknown;
+	copySourceRevision: unknown;
+	currentRevision: unknown;
+	currentTitle: unknown;
+	currentProblem: unknown;
+	currentAlternatives: CurrentAlternative[];
+}): Promise<VerifiedPortugueseEditorial | null> {
+	if (
+		typeof input.proposalJson !== 'string' ||
+		typeof input.proposalSha256 !== 'string' ||
+		input.reviewedContentSha256 !== input.proposalSha256 ||
+		!['applied', 'publication_pending', 'published'].includes(String(input.reviewState)) ||
+		typeof input.copyJson !== 'string' ||
+		typeof input.copySha256 !== 'string' ||
+		input.copyApprovalState !== 'approved' ||
+		Number(input.copySourceRevision) !== Number(input.currentRevision)
+	)
+		return null;
+	try {
+		const proposal = JSON.parse(input.proposalJson);
+		const copy = JSON.parse(input.copyJson);
+		if ((await sha256Json(proposal)) !== input.proposalSha256 || (await sha256Json(copy)) !== input.copySha256) return null;
+		const ptBR = proposal?.officialRecord?.ptBR;
+		const proposedCopy = proposal?.discordCopy;
+		if (
+			typeof ptBR?.title !== 'string' ||
+			ptBR.title !== input.currentTitle ||
+			typeof ptBR?.problem !== 'string' ||
+			ptBR.problem !== input.currentProblem ||
+			!proposedCopy ||
+			!Array.isArray(proposedCopy.alternatives) ||
+			!Array.isArray(copy.alternatives)
+		)
+			return null;
+		const expectedAlternatives = proposedCopy.alternatives.map((alternative: any) => {
+			const source = input.currentAlternatives[alternative?.sourceIndex];
+			return source && source.title === alternative.title ? { id: source.id, title: source.title } : null;
+		});
+		if (expectedAlternatives.some((alternative: CurrentAlternative | null) => !alternative)) return null;
+		const canonicalCopy = {
+			title: proposedCopy.title,
+			question: proposedCopy.question,
+			discussion: proposedCopy.discussion,
+			conclusion: proposedCopy.conclusion,
+			alternatives: expectedAlternatives,
+		};
+		if ((await sha256Json(copy)) !== (await sha256Json(canonicalCopy))) return null;
+		return { title: ptBR.title, problem: ptBR.problem, alternatives: expectedAlternatives as CurrentAlternative[] };
+	} catch {
+		return null;
+	}
+}
+
+export function composePortugueseArchitectureReply(
+	decision: Record<string, any>,
+	editorial: VerifiedPortugueseEditorial,
+	currentAlternativeCount: number,
+): string {
+	const sections: string[] = [];
+	let omitted = false;
+	const title = safeTranslationText(editorial.title, 180);
+	const question = safeTranslationText(editorial.problem, 1_200);
+	if (
+		!title ||
+		title !== editorial.title.trim() ||
+		[...title].length > 180 ||
+		!question ||
+		question !== editorial.problem.trim() ||
+		[...question].length > 1_200
+	) {
+		return 'A versão em português desta publicação não está disponível no momento.';
+	}
+	sections.push(`**${title}**`, `**Pergunta**\n${question}`);
+	const hasUntranslatedSource = Boolean(
+		(typeof decision.motivation === 'string' && decision.motivation.trim()) ||
+		(typeof decision.recommendation === 'string' && decision.recommendation.trim()) ||
+		(typeof decision.conclusion === 'string' && decision.conclusion.trim()) ||
+		decision.evidenceJson ||
+		currentAlternativeCount,
+	);
+	const alternativeNames = editorial.alternatives.map((item) => safeTranslationText(item.title, 160));
+	const alternativesAreComplete = alternativeNames.every(
+		(name, index) => name && name === editorial.alternatives[index].title.trim() && [...name].length <= 160,
+	);
+	if (editorial.alternatives.length && alternativesAreComplete) {
+		sections.push(`**Alternativas registradas (nomes oficiais)**\n${alternativeNames.map((item) => `• ${item}`).join('\n')}`);
+		omitted = true;
+	} else if (editorial.alternatives.length) omitted = true;
+	if (editorial.alternatives.length < currentAlternativeCount) omitted = true;
+	if (hasUntranslatedSource) omitted = true;
+	const note = '_Outros trechos foram omitidos porque não há versão PT-BR revisada para a revisão atual._';
+	const included = [sections[0], sections[1]];
+	for (const section of sections.slice(2)) {
+		if ([...included, section, ...(omitted ? [note] : [])].join('\n\n').length <= MAX_REPLY_CHARS) included.push(section);
+		else omitted = true;
+	}
+	if (omitted && [...included, note].join('\n\n').length <= MAX_REPLY_CHARS) included.push(note);
+	return included.join('\n\n');
+}
+
 async function architecturePortugueseReply(payload: any, env: Env, deadline: number): Promise<Response> {
 	const unavailable = 'A versão em português desta publicação não está disponível no momento.';
 	const message = payload.message;
@@ -217,10 +328,14 @@ async function architecturePortugueseReply(payload: any, env: Env, deadline: num
 		!snowflake(member?.id) ||
 		member.bot === true ||
 		!snowflake(env.DISCORD_DECISIONS_FORUM_CHANNEL_ID)
-	) return privateReply(unavailable);
+	)
+		return privateReply(unavailable);
 
 	try {
-		const linked = await awaitWithinDeadline(env.rustkore_db.prepare(`
+		const linked = await awaitWithinDeadline(
+			env.rustkore_db
+				.prepare(
+					`
 			SELECT d.id,d.title,d.problem,d.motivation,d.recommendation,d.evidence_json AS evidenceJson,d.conclusion,d.question_state AS questionState,
 			       d.revision,d.status,alt.id AS alternativeId,alt.title AS alternativeTitle,alt.position,
 			       (SELECT p.proposal_json FROM architecture_editorial_review_proposals p
@@ -228,97 +343,56 @@ async function architecturePortugueseReply(payload: any, env: Env, deadline: num
 			        ORDER BY p.updated_at DESC,p.batch_id DESC LIMIT 1) AS appliedProposalJson,
 			       (SELECT p.proposal_sha256 FROM architecture_editorial_review_proposals p
 			        WHERE p.decision_id=d.id AND p.review_state IN ('applied','publication_pending','published')
-			        ORDER BY p.updated_at DESC,p.batch_id DESC LIMIT 1) AS appliedProposalSha256
+			        ORDER BY p.updated_at DESC,p.batch_id DESC LIMIT 1) AS appliedProposalSha256,
+			       (SELECT p.reviewed_content_sha256 FROM architecture_editorial_review_proposals p
+			        WHERE p.decision_id=d.id AND p.review_state IN ('applied','publication_pending','published')
+			        ORDER BY p.updated_at DESC,p.batch_id DESC LIMIT 1) AS reviewedContentSha256,
+			       (SELECT p.review_state FROM architecture_editorial_review_proposals p
+			        WHERE p.decision_id=d.id AND p.review_state IN ('applied','publication_pending','published')
+			        ORDER BY p.updated_at DESC,p.batch_id DESC LIMIT 1) AS reviewState,
+			       copy.content_json AS publicationCopyJson,copy.content_sha256 AS publicationCopySha256,
+			       copy.approval_state AS copyApprovalState,copy.source_revision AS copySourceRevision
 			FROM discord_entity_links link
 			JOIN architecture_decisions d ON d.id=link.decision_id
+			LEFT JOIN discord_architecture_publication_copies copy ON copy.decision_id=d.id
 			LEFT JOIN architecture_alternatives alt ON alt.decision_id=d.id
 			WHERE link.entity_type='decision' AND link.destination_key='discussions' AND link.target_kind='forum_thread'
 			  AND link.guild_id=? AND link.thread_id=? AND link.starter_message_id=? AND link.channel_id=?
 			  AND d.visibility='public' AND d.status<>'draft'
-			ORDER BY alt.position,alt.id LIMIT 20`).bind(
-			OFFICIAL_GUILD,
-			payload.channel_id,
-			message.id,
-			env.DISCORD_DECISIONS_FORUM_CHANNEL_ID,
-		).all<any>(), deadline);
+			ORDER BY alt.position,alt.id LIMIT 20`,
+				)
+				.bind(OFFICIAL_GUILD, payload.channel_id, message.id, env.DISCORD_DECISIONS_FORUM_CHANNEL_ID)
+				.all<any>(),
+			deadline,
+		);
 		const rows = linked.results ?? [];
 		if (!rows.length) return privateReply(unavailable);
 		const decision = rows[0];
-		let appliedPortuguese: { title: string; problem: string } | null = null;
-		if (typeof decision.appliedProposalJson === 'string' && typeof decision.appliedProposalSha256 === 'string') {
-			try {
-				const proposal = JSON.parse(decision.appliedProposalJson);
-				const ptBR = proposal?.officialRecord?.ptBR;
-				if (
-					(await awaitWithinDeadline(sha256Json(proposal), deadline)) === decision.appliedProposalSha256 &&
-					typeof ptBR?.title === 'string' && ptBR.title === decision.title &&
-					typeof ptBR?.problem === 'string' && ptBR.problem === decision.problem
-				) appliedPortuguese = ptBR;
-			} catch (error) {
-				if (error instanceof Error && error.message === 'interaction_deadline') throw error;
-				/* An invalid or out-of-date proposal is not a translation source. */
-			}
-		}
-		const titleCandidate = translatePublicContent('decision', decision.id, 'title', decision.title, 'pt-BR');
-		const questionCandidate = translatePublicContent('decision', decision.id, 'question', decision.problem, 'pt-BR');
-		const title = safeTranslationText(appliedPortuguese?.title ?? (hasPublicTranslation('decision', decision.id, 'title', decision.title, titleCandidate) ? titleCandidate : ''), 180);
-		const question = safeTranslationText(appliedPortuguese?.problem ?? (hasPublicTranslation('decision', decision.id, 'question', decision.problem, questionCandidate) ? questionCandidate : ''), 1_200);
-		if (!title || !question) return privateReply(unavailable);
-
-		const sections = [`**${title}**`, `**Pergunta**\n${question}`];
-		const discussion: string[] = [];
-		let omittedLocalizedFields = false;
-		for (const [field, label] of [['motivation', 'Contexto'], ['recommendation', 'Direção registrada']] as const) {
-			const source = typeof decision[field] === 'string' ? decision[field].trim() : '';
-			if (!source) continue;
-			const translated = translatePublicContent('decision', decision.id, field, source, 'pt-BR');
-			if (typeof translated === 'string' && hasPublicTranslation('decision', decision.id, field, source, translated))
-				discussion.push(`**${label}**\n${safeTranslationText(translated, 650)}`);
-			else omittedLocalizedFields = true;
-		}
-		if (typeof decision.evidenceJson === 'string') {
-			try {
-				const evidence = JSON.parse(decision.evidenceJson);
-				if (Array.isArray(evidence)) {
-					const translatedEvidence = evidence.flatMap((item: unknown) => {
-						if (typeof item !== 'string') return [];
-						const translated = translatePublicContent('decision', decision.id, 'evidence', item, 'pt-BR');
-						return typeof translated === 'string' && hasPublicTranslation('decision', decision.id, 'evidence', item, translated)
-							? [safeTranslationText(translated, 360)]
-							: [];
-					});
-					if (translatedEvidence.length) discussion.push(`**Evidências registradas**\n${translatedEvidence.map((item: string) => `• ${item}`).join('\n')}`);
-					if (translatedEvidence.length < evidence.filter((item) => typeof item === 'string').length) omittedLocalizedFields = true;
-				}
-			} catch { /* Invalid source evidence is not rendered. */ }
-		}
-		if (discussion.length) sections.push(`**Discussão**\n${discussion.join('\n\n')}`);
-
-		const alternatives = rows
+		const currentAlternatives = rows
 			.filter((row: any) => typeof row.alternativeId === 'string' && typeof row.alternativeTitle === 'string')
-			.filter((row: any, index: number, all: any[]) => all.findIndex((candidate) => candidate.alternativeId === row.alternativeId) === index)
-			.map((row: any) => {
-				const source = String(row.alternativeTitle);
-				const translated = translatePublicContent('alternative', row.alternativeId, 'name', source, 'pt-BR');
-				return typeof translated === 'string' && hasPublicTranslation('alternative', row.alternativeId, 'name', source, translated)
-					? safeTranslationText(translated, 160)
-					: null;
-			})
-			.filter((value: string | null): value is string => !!value);
-		if (alternatives.length) sections.push(`**Alternativas disponíveis**\n${alternatives.map((item: string) => `• ${item}`).join('\n')}`);
-		const alternativeCount = new Set(rows.map((row: any) => row.alternativeId).filter((id: unknown) => typeof id === 'string')).size;
-		if (alternatives.length < alternativeCount) omittedLocalizedFields = true;
-		if (typeof decision.conclusion === 'string' && decision.conclusion.trim()) {
-			const translated = translatePublicContent('decision', decision.id, 'conclusion', decision.conclusion, 'pt-BR');
-			if (typeof translated === 'string' && hasPublicTranslation('decision', decision.id, 'conclusion', decision.conclusion, translated))
-				sections.push(`**Conclusão registrada**\n${safeTranslationText(translated, 500)}`);
-			else omittedLocalizedFields = true;
-		}
-		if (omittedLocalizedFields) sections.push('_Trechos sem tradução PT-BR revisada foram omitidos._');
-
-		let content = sections.join('\n\n');
-		if ([...content].length > MAX_REPLY_CHARS) content = `${limitReply(content, MAX_REPLY_CHARS - 35).trimEnd()}\n\n_(conteúdo resumido)_`;
-		return privateReply(content);
+			.filter(
+				(row: any, index: number, all: any[]) => all.findIndex((candidate) => candidate.alternativeId === row.alternativeId) === index,
+			)
+			.map((row: any) => ({ id: String(row.alternativeId), title: String(row.alternativeTitle) }));
+		const editorial = await awaitWithinDeadline(
+			verifyCurrentPortugueseEditorial({
+				proposalJson: decision.appliedProposalJson,
+				proposalSha256: decision.appliedProposalSha256,
+				reviewedContentSha256: decision.reviewedContentSha256,
+				reviewState: decision.reviewState,
+				copyJson: decision.publicationCopyJson,
+				copySha256: decision.publicationCopySha256,
+				copyApprovalState: decision.copyApprovalState,
+				copySourceRevision: decision.copySourceRevision,
+				currentRevision: decision.revision,
+				currentTitle: decision.title,
+				currentProblem: decision.problem,
+				currentAlternatives,
+			}),
+			deadline,
+		);
+		if (!editorial) return privateReply(unavailable);
+		return privateReply(composePortugueseArchitectureReply(decision, editorial, currentAlternatives.length));
 	} catch {
 		return privateReply(unavailable);
 	}
@@ -445,7 +519,13 @@ async function finishDeferredGrounded(input: {
 		);
 		if (outcome.status === 'tool_request') {
 			await ledger.finishRequest(request.requestKey, 'failed').catch(() => {});
-			recordBotOperationalMetric({ event: 'inference_failed', reason: 'gateway_repository_tools_required', inferenceMs: 0, reservedNeurons: 0, totalMs: performance.now() - startedAt });
+			recordBotOperationalMetric({
+				event: 'inference_failed',
+				reason: 'gateway_repository_tools_required',
+				inferenceMs: 0,
+				reservedNeurons: 0,
+				totalMs: performance.now() - startedAt,
+			});
 			return;
 		}
 		const deliveryWindow = reservedDeliveryWindowMs(executionDeadlineAt);
@@ -574,10 +654,8 @@ export async function handleDiscordInteraction(request: Request, env: Env, ctx?:
 		return new Response(null, { status: 400 });
 	if (payload.type === 1) return response({ type: 1 });
 	if (payload.type === 3 && payload.data?.custom_id === ARCHITECTURE_PORTUGUESE_BUTTON_ID) {
-		if (
-			payload.data.component_type !== 2 ||
-			!snowflake(env.DISCORD_DECISIONS_FORUM_CHANNEL_ID)
-		) return privateReply('A versão em português desta publicação não está disponível no momento.');
+		if (payload.data.component_type !== 2 || !snowflake(env.DISCORD_DECISIONS_FORUM_CHANNEL_ID))
+			return privateReply('A versão em português desta publicação não está disponível no momento.');
 		return architecturePortugueseReply(payload, env, deadline);
 	}
 	if (payload.type === 2 && payload.data?.type === 1 && payload.data?.name === 'architecture') {

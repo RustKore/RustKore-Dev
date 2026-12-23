@@ -1,7 +1,16 @@
 import { applyD1Migrations, env } from 'cloudflare:test';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 const sourceFiles = Object.entries(import.meta.glob<string>('../migrations/*.sql', { eager: true, query: '?raw', import: 'default' }));
-import { awaitWithinDeadline, handleDiscordInteraction, parseBotAllowedChannelIds, validateAiSelection } from '../src/bot/discord-http';
+import {
+	awaitWithinDeadline,
+	composePortugueseArchitectureReply,
+	handleDiscordInteraction,
+	parseBotAllowedChannelIds,
+	validateAiSelection,
+	verifyCurrentPortugueseEditorial,
+} from '../src/bot/discord-http';
+import { sha256Json } from '../integrations/discord/architecture-publication-approval.js';
+import reviewPack from '../integrations/discord/architecture-editorial-review-pack.json';
 import worker from '../src/index';
 import { retrieveKnowledge, retrieveKnowledgeWithArchitecture } from '../src/bot/knowledge';
 import { composeSelectedEvidence } from '../src/bot/hybrid';
@@ -115,15 +124,27 @@ const runtime = (overrides: Record<string, unknown> = {}) => ({
 afterEach(() => vi.useRealTimers());
 
 describe('BOT-M3 signed Discord HTTP interactions', () => {
-	it('returns the current public architecture question privately from its linked starter message', async () => {
+	it('does not fall back to static translations when no applied current editorial copy exists', async () => {
 		const forumId = '1578604747609481287';
 		const threadId = '1583234386122514532';
+		const outboxBefore = await db.prepare('SELECT COUNT(*) AS count FROM discord_event_outbox').first<any>();
 		const original = await db.prepare("SELECT title,problem,visibility FROM architecture_decisions WHERE id='D07'").first<any>();
-		await db.prepare("DELETE FROM discord_entity_links WHERE entity_type='decision' AND entity_id='D07' AND destination_key='discussions'").run();
-		await db.prepare(`INSERT INTO discord_entity_links(entity_type,entity_id,decision_id,destination_key,target_kind,guild_id,channel_id,thread_id,starter_message_id,source_history_id,processed_revision,created_at,updated_at)
-			VALUES('decision','D07','D07','discussions','forum_thread',?,?,?,?,'seed-D07',1,unixepoch(),unixepoch())`)
-			.bind(guildId, forumId, threadId, threadId).run();
-		const fixtureLink = await db.prepare("SELECT d.id,d.visibility,link.thread_id AS threadId,link.starter_message_id AS starterId FROM discord_entity_links link JOIN architecture_decisions d ON d.id=link.decision_id WHERE link.entity_type='decision' AND link.destination_key='discussions' AND link.target_kind='forum_thread' AND link.guild_id=? AND link.thread_id=? AND link.starter_message_id=? AND link.channel_id=? AND d.visibility='public' AND d.status<>'draft'").bind(guildId, threadId, threadId, forumId).first<any>();
+		await db
+			.prepare("DELETE FROM discord_entity_links WHERE entity_type='decision' AND entity_id='D07' AND destination_key='discussions'")
+			.run();
+		await db
+			.prepare(
+				`INSERT INTO discord_entity_links(entity_type,entity_id,decision_id,destination_key,target_kind,guild_id,channel_id,thread_id,starter_message_id,source_history_id,processed_revision,created_at,updated_at)
+			VALUES('decision','D07','D07','discussions','forum_thread',?,?,?,?,'seed-D07',1,unixepoch(),unixepoch())`,
+			)
+			.bind(guildId, forumId, threadId, threadId)
+			.run();
+		const fixtureLink = await db
+			.prepare(
+				"SELECT d.id,d.visibility,link.thread_id AS threadId,link.starter_message_id AS starterId FROM discord_entity_links link JOIN architecture_decisions d ON d.id=link.decision_id WHERE link.entity_type='decision' AND link.destination_key='discussions' AND link.target_kind='forum_thread' AND link.guild_id=? AND link.thread_id=? AND link.starter_message_id=? AND link.channel_id=? AND d.visibility='public' AND d.status<>'draft'",
+			)
+			.bind(guildId, threadId, threadId, forumId)
+			.first<any>();
 		expect(fixtureLink).toMatchObject({ id: 'D07', visibility: 'public', threadId, starterId: threadId });
 		const body = payload({
 			type: 3,
@@ -133,43 +154,182 @@ describe('BOT-M3 signed Discord HTTP interactions', () => {
 			message: { id: threadId, channel_id: threadId, author: { id: appId, bot: true }, content: '', embeds: [] },
 		});
 		try {
-			const first = await handleDiscordInteraction(await signedRequest(body), runtime({ BOT_ENABLED: 'false', DISCORD_DECISIONS_FORUM_CHANNEL_ID: forumId }) as never);
+			const first = await handleDiscordInteraction(
+				await signedRequest(body),
+				runtime({ BOT_ENABLED: 'false', DISCORD_DECISIONS_FORUM_CHANNEL_ID: forumId }) as never,
+			);
 			const translated = await first.json<any>();
 			expect(first.status).toBe(200);
 			expect(translated).toMatchObject({ type: 4, data: { flags: 64, allowed_mentions: { parse: [] } } });
-			expect(translated.data.content).toContain('**Pergunta**');
-			expect(translated.data.content).toContain('**Alternativas disponíveis**');
-			expect(translated.data.content).toContain('A* convencional');
-			expect(translated.data.content).toContain('Conectividade pré-calculada');
-			expect(translated.data.content).toContain('Cache ou hierarquia');
-			expect(translated.data.content).toContain('Planejador ponderado por recursos');
-			expect(translated.data.content).not.toContain('Conventional A*');
-			expect(translated.data.content.length).toBeLessThanOrEqual(1_900);
-			const repeated = await handleDiscordInteraction(await signedRequest(body), runtime({ BOT_ENABLED: 'false', DISCORD_DECISIONS_FORUM_CHANNEL_ID: forumId }) as never);
+			expect(translated.data.content).toBe('A versão em português desta publicação não está disponível no momento.');
+			const repeated = await handleDiscordInteraction(
+				await signedRequest(body),
+				runtime({ BOT_ENABLED: 'false', DISCORD_DECISIONS_FORUM_CHANNEL_ID: forumId }) as never,
+			);
 			expect(await repeated.json()).toEqual(translated);
 			await db.prepare("UPDATE architecture_decisions SET visibility='private' WHERE id='D07'").run();
-			const privateResponse = await handleDiscordInteraction(await signedRequest(body), runtime({ DISCORD_DECISIONS_FORUM_CHANNEL_ID: forumId }) as never);
-			expect((await privateResponse.json<any>()).data.content).toBe('A versão em português desta publicação não está disponível no momento.');
-			await db.prepare("UPDATE architecture_decisions SET visibility=?,title=?,problem=? WHERE id='D07'").bind(original.visibility, original.title, original.problem).run();
+			const privateResponse = await handleDiscordInteraction(
+				await signedRequest(body),
+				runtime({ DISCORD_DECISIONS_FORUM_CHANNEL_ID: forumId }) as never,
+			);
+			expect((await privateResponse.json<any>()).data.content).toBe(
+				'A versão em português desta publicação não está disponível no momento.',
+			);
+			await db
+				.prepare("UPDATE architecture_decisions SET visibility=?,title=?,problem=? WHERE id='D07'")
+				.bind(original.visibility, original.title, original.problem)
+				.run();
 			await db.prepare("UPDATE architecture_decisions SET title='Uncatalogued title',problem='Uncatalogued question' WHERE id='D07'").run();
-			const missingTranslation = await handleDiscordInteraction(await signedRequest(body), runtime({ DISCORD_DECISIONS_FORUM_CHANNEL_ID: forumId }) as never);
-			expect((await missingTranslation.json<any>()).data.content).toBe('A versão em português desta publicação não está disponível no momento.');
+			const missingTranslation = await handleDiscordInteraction(
+				await signedRequest(body),
+				runtime({ DISCORD_DECISIONS_FORUM_CHANNEL_ID: forumId }) as never,
+			);
+			expect((await missingTranslation.json<any>()).data.content).toBe(
+				'A versão em português desta publicação não está disponível no momento.',
+			);
+			expect(await db.prepare('SELECT COUNT(*) AS count FROM discord_event_outbox').first<any>()).toEqual(outboxBefore);
 		} finally {
-			if (original) await db.prepare("UPDATE architecture_decisions SET visibility=?,title=?,problem=? WHERE id='D07'").bind(original.visibility, original.title, original.problem).run();
-			await db.prepare("DELETE FROM discord_entity_links WHERE entity_type='decision' AND entity_id='D07' AND destination_key='discussions'").run();
+			if (original)
+				await db
+					.prepare("UPDATE architecture_decisions SET visibility=?,title=?,problem=? WHERE id='D07'")
+					.bind(original.visibility, original.title, original.problem)
+					.run();
+			await db
+				.prepare("DELETE FROM discord_entity_links WHERE entity_type='decision' AND entity_id='D07' AND destination_key='discussions'")
+				.run();
 		}
+	});
+
+	it('uses only the applied, hash-valid bilingual proposal and preserves the 53 package copies without stale static fields', async () => {
+		const entries = (reviewPack as any).entries as any[];
+		expect(entries).toHaveLength(53);
+		const rendered = new Map<string, string>();
+		for (const entry of entries) {
+			const currentAlternatives = (entry.discordCopy.alternatives as string[]).map((title, index) => ({
+				id: `${entry.canonicalId}-alt-${index}`,
+				title,
+			}));
+			const proposal = {
+				officialRecord: entry.officialProposal,
+				discordCopy: {
+					...entry.discordCopy,
+					alternatives: (entry.discordCopy.alternatives as string[]).map((title, sourceIndex) => ({ sourceIndex, title })),
+				},
+			};
+			const proposalJson = JSON.stringify(proposal);
+			const proposalSha256 = await sha256Json(proposal);
+			const copy = {
+				...entry.discordCopy,
+				alternatives: currentAlternatives.map(({ id, title }) => ({ id, title })),
+			};
+			const copyJson = JSON.stringify(copy);
+			const copySha256 = await sha256Json(copy);
+			const verified = await verifyCurrentPortugueseEditorial({
+				proposalJson,
+				proposalSha256,
+				reviewedContentSha256: proposalSha256,
+				reviewState: 'published',
+				copyJson,
+				copySha256,
+				copyApprovalState: 'approved',
+				copySourceRevision: 8,
+				currentRevision: 8,
+				currentTitle: entry.officialProposal.ptBR.title,
+				currentProblem: entry.officialProposal.ptBR.problem,
+				currentAlternatives,
+			});
+			expect(verified, entry.canonicalId).not.toBeNull();
+			const content = composePortugueseArchitectureReply(
+				{
+					motivation: entry.sourceSnapshot.motivation === 'not recorded' ? '' : entry.sourceSnapshot.motivation,
+					recommendation: entry.sourceSnapshot.recommendation === 'not recorded' ? '' : entry.sourceSnapshot.recommendation,
+					evidenceJson: JSON.stringify(entry.evidence),
+					conclusion: '',
+				},
+				verified!,
+				currentAlternatives.length,
+			);
+			expect([...content].length, entry.canonicalId).toBeLessThanOrEqual(1_900);
+			expect(content).not.toContain('Direção registrada');
+			expect(content).not.toContain('Alternativas disponíveis');
+			rendered.set(entry.canonicalId, content);
+		}
+		expect(rendered.get('D01')).toContain('Sem essas fronteiras, o escopo e os critérios de aceite podem divergir.');
+		expect(rendered.get('D01')).not.toContain('**Discussão**');
+		for (const name of ['Conventional A*', 'Precomputed connectivity', 'Cache or hierarchy', 'Resource-weighted planner'])
+			expect(rendered.get('D07')).toContain(name);
+		expect(rendered.get('D07')).toContain('Alternativas registradas (nomes oficiais)');
+		expect(rendered.get('D14')).toContain('YAML foi aprovado como formato nativo');
+		for (const old of ['Restricted YAML', 'TOML', 'Purpose-built DSL', 'Direção registrada'])
+			expect(rendered.get('D14')).not.toContain(old);
+		expect(rendered.get('D56')).toContain('Que evidências demonstrariam');
+		expect(rendered.get('D56')).not.toMatch(/validação (está )?concluída/i);
+	});
+
+	it('rejects stale proposal, copy hash, approval state, or source revision rather than falling back to an older translation', async () => {
+		const base = {
+			proposalJson: JSON.stringify({
+				officialRecord: {
+					ptBR: { title: 'Título atual', problem: 'Pergunta atual' },
+					en: { title: 'Current title', problem: 'Current question' },
+				},
+				discordCopy: { title: 'Current title', question: 'Current question', discussion: '', conclusion: '', alternatives: [] },
+			}),
+			proposalSha256: '',
+			reviewedContentSha256: '',
+			reviewState: 'published',
+			copyJson: JSON.stringify({ title: 'Current title', question: 'Current question', discussion: '', conclusion: '', alternatives: [] }),
+			copySha256: '',
+			copyApprovalState: 'approved',
+			copySourceRevision: 4,
+			currentRevision: 4,
+			currentTitle: 'Título atual',
+			currentProblem: 'Pergunta atual',
+			currentAlternatives: [],
+		};
+		base.proposalSha256 = await sha256Json(JSON.parse(base.proposalJson));
+		base.reviewedContentSha256 = base.proposalSha256;
+		base.copySha256 = await sha256Json(JSON.parse(base.copyJson));
+		expect(await verifyCurrentPortugueseEditorial(base)).not.toBeNull();
+		expect(await verifyCurrentPortugueseEditorial({ ...base, proposalSha256: '0'.repeat(64) })).toBeNull();
+		expect(await verifyCurrentPortugueseEditorial({ ...base, copySha256: '1'.repeat(64) })).toBeNull();
+		expect(await verifyCurrentPortugueseEditorial({ ...base, reviewState: 'pending' })).toBeNull();
+		expect(await verifyCurrentPortugueseEditorial({ ...base, copyApprovalState: 'draft' })).toBeNull();
+		expect(await verifyCurrentPortugueseEditorial({ ...base, currentRevision: 5 })).toBeNull();
+		expect(await verifyCurrentPortugueseEditorial({ ...base, currentProblem: 'Pergunta alterada' })).toBeNull();
+	});
+
+	it('omits complete sections at the Discord limit instead of truncating their meaning', async () => {
+		const content = composePortugueseArchitectureReply(
+			{ motivation: 'Source has discussion', recommendation: '', evidenceJson: '', conclusion: '' },
+			{
+				title: 'Título',
+				problem: 'Pergunta '.repeat(125),
+				alternatives: Array.from({ length: 20 }, (_, index) => ({
+					id: `alternative-${index}`,
+					title: `Official alternative ${index} `.repeat(5),
+				})),
+			},
+			20,
+		);
+		expect([...content].length).toBeLessThanOrEqual(1_900);
+		expect(content).not.toContain('conteúdo resumido');
+		expect(content).not.toContain('Alternativas registradas (nomes oficiais)');
+		expect(content).toContain('Outros trechos foram omitidos');
 	});
 
 	it('does not reveal content for a non-starter or non-public decision interaction', async () => {
 		const forumId = '1578604747609481287';
 		const response = await handleDiscordInteraction(
-			await signedRequest(payload({
-				type: 3,
-				channel_id: '1583234386122514532',
-				channel: { id: '1583234386122514532', type: 11 },
-				data: { component_type: 2, custom_id: ARCHITECTURE_PORTUGUESE_BUTTON_ID },
-				message: { id: '1583234386122514533', channel_id: '1583234386122514532', author: { id: appId, bot: true } },
-			})),
+			await signedRequest(
+				payload({
+					type: 3,
+					channel_id: '1583234386122514532',
+					channel: { id: '1583234386122514532', type: 11 },
+					data: { component_type: 2, custom_id: ARCHITECTURE_PORTUGUESE_BUTTON_ID },
+					message: { id: '1583234386122514533', channel_id: '1583234386122514532', author: { id: appId, bot: true } },
+				}),
+			),
 			runtime({ DISCORD_DECISIONS_FORUM_CHANNEL_ID: forumId }) as never,
 		);
 		const result = await response.json<any>();
@@ -181,16 +341,21 @@ describe('BOT-M3 signed Discord HTTP interactions', () => {
 
 	it('returns an ephemeral unavailable response when the linked-record lookup exhausts the HTTP deadline', async () => {
 		const forumId = '1578604747609481287';
-		const request = await signedRequest(payload({
-			type: 3,
-			channel_id: '1583234386122514532',
-			channel: { id: '1583234386122514532', type: 11 },
-			data: { component_type: 2, custom_id: ARCHITECTURE_PORTUGUESE_BUTTON_ID },
-			message: { id: '1583234386122514532', channel_id: '1583234386122514532', author: { id: appId, bot: true } },
-		}));
+		const request = await signedRequest(
+			payload({
+				type: 3,
+				channel_id: '1583234386122514532',
+				channel: { id: '1583234386122514532', type: 11 },
+				data: { component_type: 2, custom_id: ARCHITECTURE_PORTUGUESE_BUTTON_ID },
+				message: { id: '1583234386122514532', channel_id: '1583234386122514532', author: { id: appId, bot: true } },
+			}),
+		);
 		vi.useFakeTimers();
 		const slowDb = { prepare: () => ({ bind: () => ({ all: () => new Promise<never>(() => {}) }) }) };
-		const pending = handleDiscordInteraction(request, runtime({ rustkore_db: slowDb, DISCORD_DECISIONS_FORUM_CHANNEL_ID: forumId }) as never);
+		const pending = handleDiscordInteraction(
+			request,
+			runtime({ rustkore_db: slowDb, DISCORD_DECISIONS_FORUM_CHANNEL_ID: forumId }) as never,
+		);
 		await vi.advanceTimersByTimeAsync(2_700);
 		const result = await (await pending).json<any>();
 		expect(result.type).toBe(4);
