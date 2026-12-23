@@ -215,7 +215,8 @@ describe('BOT-M3 signed Discord HTTP interactions', () => {
 			const row:any={entityType:'decision',entityId:entry.canonicalId,sourceActivityId:'test',aggregateRevision:1};
 			const en=decisionEmbed(snapshot,row,{content:{...copy,problem:copy.question},footerIconUrl:null});const pt=decisionEmbed(snapshot,row,{locale:'pt-BR',content:verified!,footerIconUrl:null,rejectTruncation:true});
 			expect(pt.color,entry.canonicalId).toBe(en.color);expect(pt.footer.icon_url,entry.canonicalId).toBe(en.footer.icon_url);expect(pt.title.startsWith(`${entry.canonicalId} · `),entry.canonicalId).toBe(true);
-			expect(pt.description.match(/\*\*/g)?.length,entry.canonicalId).toBe(en.description.match(/\*\*/g)?.length);expect(pt.description.match(/\n/g)?.length??0,entry.canonicalId).toBe(en.description.match(/\n/g)?.length??0);expect([...pt.description].length,entry.canonicalId).toBeLessThanOrEqual(3900);
+			expect(pt.description.match(/\n/g)?.length??0,entry.canonicalId).toBe(en.description.match(/\n/g)?.length??0);expect([...pt.description].length,entry.canonicalId).toBeLessThanOrEqual(3900);
+			for(const section of [['Question','Pergunta'],['Options under consideration','Opções em discussão'],['Conclusion','Conclusão'],['Discussion','Discussão'],['Status','Estado']] as const){expect(en.description.includes(`**${section[0]}**`),`${entry.canonicalId} English ${section[0]} section`).toBe(pt.description.includes(`**${section[1]}**`));}
 			rendered.set(entry.canonicalId,{en,pt});
 		}
 		expect(rendered.get('D01')?.pt.description).toContain('**Discussão**');expect(rendered.get('D07')?.pt.description.match(/• /g)).toHaveLength(4);

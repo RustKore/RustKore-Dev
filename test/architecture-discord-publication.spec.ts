@@ -51,4 +51,36 @@ describe("official architecture Discord publication", () => {
 		expect(reviewedAlternativeSubsetIsValid([{ id: "yaml", title: "YAML" }, { id: "yaml", title: "Duplicate" }], ids)).toBe(false);
 		expect(reviewedAlternativeSubsetIsValid([{ id: "not-official", title: "Invented" }], ids)).toBe(false);
 	});
+	it("preserves only the approved Markdown subset in English and Portuguese discussions", () => {
+		const snapshot = {
+			id: row.entityId, publicId: "D07", title: "Navigation", problem: "Which route?", decisionClass: "B",
+			state: "discussion", questionState: "open", conclusion: null, alternatives: [],
+			discussion: "**Context** uses `safe_inline`.\n- First option\n* Second option\n1. Third option\n[link](https://untrusted.example) ||spoiler|| ~~strike~~ # heading > quote @everyone <@12345678901234567>\n***triple emphasis*** and ```fenced code```",
+		} as any;
+		const english = decisionEmbed(snapshot, row);
+		const portuguese = decisionEmbed(snapshot, row, {
+			locale: "pt-BR",
+			content: { title: "Navegação", problem: "Qual rota?", discussion: "**Contexto** usa `safe_inline`.\n- Primeira opção\n* Segunda opção\n1. Terceira opção\n[link](https://untrusted.example) ||spoiler|| ~~strike~~ # título > citação @everyone <@12345678901234567>\n***ênfase tripla*** e ```código cercado```", conclusion: null, alternatives: [] },
+		});
+		for (const [embed, heading, bullet, headingText, quoteText] of [[english, "**Context**", "- First option", "heading", "quote"], [portuguese, "**Contexto**", "- Primeira opção", "título", "citação"]] as const) {
+			expect(embed.description).toContain(heading);
+			expect(embed.description).toContain("`safe_inline`");
+			expect(embed.description).toContain(bullet);
+			expect(embed.description).toContain("\\[link\\]\\(https://untrusted\\.example\\)");
+			expect(embed.description).toContain("\\|\\|spoiler\\|\\|");
+			expect(embed.description).toContain("\\~\\~strike\\~\\~");
+			expect(embed.description).toContain(`\\# ${headingText}`);
+			expect(embed.description).toContain(`\\> ${quoteText}`);
+			expect(embed.description).toContain("@\u200beveryone");
+			expect(embed.description).toContain("@\u200b12345678901234567");
+			expect(embed.description).not.toContain("**triple emphasis**");
+			expect(embed.description).not.toContain("**ênfase tripla**");
+			expect(embed.description).not.toContain("```fenced code```");
+			expect(embed.description).not.toContain("```código cercado```");
+		}
+		expect(english.description).toContain("* Second option");
+		expect(english.description).toContain("1. Third option");
+		expect(portuguese.description).toContain("* Segunda opção");
+		expect(portuguese.description).toContain("1. Terceira opção");
+	});
 });
