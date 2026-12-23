@@ -2,6 +2,7 @@ import { taskDashboardStateSql } from "./task-state.js";
 import channelConfig from "../integrations/discord/channels.json";
 import { sha256Json } from "../integrations/discord/architecture-publication-approval.js";
 import { architectureEditorialReviewApi } from "./architecture-editorial-review.js";
+import { decisionEmbed } from "./discord-events.js";
 
 type ArchitectureSession = { collaboratorId: string; githubLogin: string; sessionHash: string };
 type ArchitectureHooks = {
@@ -42,6 +43,38 @@ const definitionStates = ["agreed", "proposed", "recommended", "hypothesis", "fu
 const implementationStates = ["not_implemented", "in_progress", "implemented", "unknown", "not_applicable"];
 const relationshipKinds = ["structural", "operational", "contract", "dependency"];
 const relationshipStages = ["external", "facts", "decisions", "shared"];
+export const architectureQuestionDiscordThemes = ["ai_runtime", "navigation", "configuration", "network_protocol", "gameplay", "data_resources", "security_safety", "quality_testing", "platform_distribution", "product_ux"] as const;
+type ArchitectureQuestionDiscordTheme = typeof architectureQuestionDiscordThemes[number];
+const validQuestionTheme = (value: unknown): ArchitectureQuestionDiscordTheme => {
+	if (typeof value !== "string" || !(architectureQuestionDiscordThemes as readonly string[]).includes(value)) throw new Error("Select a supported primary Discord theme");
+	return value as ArchitectureQuestionDiscordTheme;
+};
+const optionalQuestionTheme = (value: unknown, primary: ArchitectureQuestionDiscordTheme): ArchitectureQuestionDiscordTheme | null => {
+	if (value == null || value === "") return null;
+	const theme = validQuestionTheme(value);
+	if (theme === primary) throw new Error("Primary and secondary Discord themes must differ");
+	return theme;
+};
+const normalizeQuestionPublicationTranslation = (input: Record<string, unknown>, englishAlternatives: Array<{ id: string; title: string }>) => {
+	if (!Array.isArray(input.alternatives)) throw new Error("Portuguese alternatives must map to the approved English alternatives");
+	const alternatives = input.alternatives.map((item: any) => {
+		if (!isRecord(item) || typeof item.id !== "string") throw new Error("Each Portuguese alternative must map to an official alternative");
+		return { id: item.id, title: validText(item.title, "Portuguese alternative title", 200) };
+	});
+	if (alternatives.length !== englishAlternatives.length || alternatives.some((item, index) => item.id !== englishAlternatives[index]?.id)) throw new Error("Portuguese alternatives must match the approved English alternatives in the same order");
+	return { title: validText(input.title, "Portuguese publication title", 200), question: validText(input.question, "Portuguese publication question", 2000), discussion: validText(input.discussion, "Portuguese discussion", 4000, true), conclusion: validText(input.conclusion ?? "", "Portuguese conclusion", 2000, true), alternatives };
+};
+const translationAssessmentMatches = (assessment: any, sourceContentSha256: string, translationContentSha256: string) => {
+	if (assessment?.result !== "equivalent" || assessment.translationContentSha256 !== translationContentSha256) return false;
+	if (assessment.kind === "automated_semantic") return assessment.englishContentSha256 === sourceContentSha256;
+	if (assessment.kind === "human_editorial_review") return assessment.sourceContentSha256 === sourceContentSha256;
+	return false;
+};
+const validatePortugueseDiscordEmbed = (source: any, english: any, portuguese: any, questionState: "open" | "closed" | null) => {
+	const id = String(source.id ?? "editorial-validation"), state = String(source.status ?? (questionState === "closed" ? "applied" : "discussion"));
+	const content = { ...portuguese, problem: portuguese.question };
+	decisionEmbed({ id, publicId: typeof source.publicId === "string" ? source.publicId : null, sourceSha256: "", discordTopicUrl: null, title: english.title, problem: english.question, discussion: english.discussion, decisionClass: String(source.decisionClass ?? "C"), state, questionState, conclusion: english.conclusion || null, primaryTheme: null, secondaryTheme: null, alternatives: english.alternatives.map((item: any) => ({ id: item.id, title: item.title, advantages: [], disadvantages: [], tradeoffs: [] })) }, { entityType: "decision", entityId: id, sourceActivityId: "editorial-validation", aggregateRevision: 1 }, { locale: "pt-BR", content, footerIconUrl: null, rejectTruncation: true });
+};
 
 function planChangeSet(patch: unknown, elementRows: any[], relationshipRows: any[]) {
 	if (!isRecord(patch) || !Array.isArray(patch.elements) || !Array.isArray(patch.relationships) || patch.elements.length > 50 || patch.relationships.length > 100) throw new Error("Architectural changes must contain bounded element and relationship lists");
@@ -153,7 +186,7 @@ function planChangeSet(patch: unknown, elementRows: any[], relationshipRows: any
 export async function readPublicArchitectureQuestions(db: D1Database, canReview = false, limit?: number) {
 	const limitSql = limit === undefined ? "" : " LIMIT ?";
 	const relatedLimitSql = limit === undefined ? "" : " LIMIT 10";
-	const statement = db.prepare(`SELECT d.id,identity.canonical_id AS canonicalId,d.title,d.problem AS description,d.question_state AS state,d.discord_topic_url AS discordTopicUrl,d.conclusion,d.revision,d.updated_at AS updatedAt,
+	const statement = db.prepare(`SELECT d.id,identity.canonical_id AS canonicalId,d.title,d.problem AS description,d.question_state AS state,d.discord_topic_url AS discordTopicUrl,d.conclusion,d.revision,d.updated_at AS updatedAt,classification.primary_theme AS primaryTheme,classification.secondary_theme AS secondaryTheme,
 		(SELECT json_object('en',json_object('title',t.title,'description',t.problem,'sourceRevision',t.source_revision)) FROM architecture_decision_translations t WHERE t.decision_id=d.id AND t.locale='en' AND t.source_revision=d.revision) AS translationsJson,
 		(SELECT json_group_array(json_object('id',component_id,'name',component_name)) FROM (SELECT e.id AS component_id,e.name AS component_name FROM architecture_decision_elements de JOIN architecture_elements e ON e.id=de.element_id WHERE de.decision_id=d.id AND e.archived_at IS NULL ORDER BY e.name,e.id${relatedLimitSql})) AS componentsJson,
 		(SELECT json_group_array(json_object('key',closure_key,'version',contract_version,'state',state)) FROM decision_contract_revisions WHERE decision_id=d.id) AS contractsJson,
@@ -167,7 +200,7 @@ export async function readPublicArchitectureQuestions(db: D1Database, canReview 
           ORDER BY t.id,r.closure_key LIMIT 100
         )) AS blockingTasksJson,
         (SELECT json_group_array(json_object('id',task_id,'title',task_title)) FROM (SELECT t.id AS task_id,t.title AS task_title FROM architecture_work_links w JOIN tasks t ON t.id=w.task_id WHERE w.decision_id=d.id ORDER BY t.created_at,t.id${relatedLimitSql})) AS tasksJson
-		FROM architecture_decisions d LEFT JOIN decision_identity_associations identity ON identity.decision_id=d.id
+		FROM architecture_decisions d LEFT JOIN decision_identity_associations identity ON identity.decision_id=d.id LEFT JOIN architecture_question_discord_classification classification ON classification.decision_id=d.id
 		WHERE (d.visibility='public' OR (?=1 AND d.visibility='private')) AND d.question_state IS NOT NULL ORDER BY CASE d.question_state WHEN 'open' THEN 0 ELSE 1 END,d.updated_at DESC,d.id${limitSql}`);
 	const rows = await (limit === undefined ? statement.bind(canReview ? 1 : 0) : statement.bind(canReview ? 1 : 0, Math.max(1, Math.min(50, Math.trunc(limit) || 1)))).all<any>();
 	return rows.results.map((row: any) => ({ ...row, translations: parse(row.translationsJson, {}), components: parse(row.componentsJson), tasks: parse(row.tasksJson), contracts: parse(row.contractsJson), blockingTasks: parse(row.blockingTasksJson), translationsJson: undefined, contractsJson: undefined, blockingTasksJson: undefined, componentsJson: undefined, tasksJson: undefined }));
@@ -238,7 +271,7 @@ export async function architectureApi(request: Request, env: { rustkore_db: D1Da
 		const canApproveCopy = await hooks.authorize(identity, "review").then(() => true, () => false);
 		const loadSource = async () => {
 			const [decision, alternatives] = await Promise.all([
-				db.prepare("SELECT id,title,problem,decision_class AS decisionClass,conclusion,revision FROM architecture_decisions WHERE id=? AND visibility='public'").bind(decisionId).first<any>(),
+				db.prepare("SELECT id,title,problem,decision_class AS decisionClass,conclusion,status,question_state AS questionState,revision FROM architecture_decisions WHERE id=? AND visibility='public'").bind(decisionId).first<any>(),
 				db.prepare("SELECT id,title FROM architecture_alternatives WHERE decision_id=? ORDER BY position,id").bind(decisionId).all<any>(),
 			]);
 			if (!decision) return null;
@@ -248,13 +281,16 @@ export async function architectureApi(request: Request, env: { rustkore_db: D1Da
 		if (request.method === "GET") {
 			if (!canMaintainCopy && !canApproveCopy) return response({ error: "Forbidden" }, 403);
 			const current = await loadSource(); if (!current) return response({ error: "Decision not found" }, 404);
-			const [saved, audit] = await Promise.all([
+			const [saved, translationRow, audit] = await Promise.all([
 				db.prepare("SELECT source_revision AS sourceRevision,source_sha256 AS sourceSha256,content_json AS contentJson,content_sha256 AS contentSha256,approval_state AS approvalState,updated_by AS updatedBy,reviewed_by AS reviewedBy,reviewed_at AS reviewedAt FROM discord_architecture_publication_copies WHERE decision_id=?").bind(decisionId).first<any>(),
+				db.prepare("SELECT source_revision AS sourceRevision,source_content_sha256 AS sourceContentSha256,content_json AS contentJson,content_sha256 AS contentSha256,assessment_json AS assessmentJson,assessment_sha256 AS assessmentSha256 FROM discord_architecture_publication_translations WHERE decision_id=? AND locale='pt-BR'").bind(decisionId).first<any>(),
 				db.prepare("SELECT h.action,h.source_revision AS sourceRevision,h.source_sha256 AS sourceSha256,h.content_sha256 AS contentSha256,h.authorization_reference AS authorizationReference,h.created_at AS createdAt,COALESCE(c.github_login,c.name,'Collaborator') AS actor FROM discord_architecture_publication_review_history h JOIN collaborators c ON c.id=h.actor_id WHERE h.decision_id=? ORDER BY h.rowid LIMIT 100").bind(decisionId).all<any>(),
 			]);
 			let copy: unknown = null; try { copy = saved ? JSON.parse(saved.contentJson) : null; } catch { /* invalid content is never exposed as approved */ }
+			let translation: unknown = null, translationAssessment: any = null; try { translation = translationRow ? JSON.parse(translationRow.contentJson) : null; translationAssessment = translationRow ? JSON.parse(translationRow.assessmentJson) : null; } catch { /* invalid translation is never treated as current */ }
 			const legacySourceStillMatches = saved ? await sha256Json({ ...current.editorialSource, revision: Number(saved.sourceRevision) }) === saved.sourceSha256 : false;
-			return response({ source: current.source, sourceSha256: current.sourceSha256, copy, review: saved ? { sourceRevision: saved.sourceRevision, sourceSha256: saved.sourceSha256, contentSha256: saved.contentSha256, approvalState: saved.approvalState, updatedBy: saved.updatedBy, reviewedBy: saved.reviewedBy, reviewedAt: saved.reviewedAt, stale: saved.sourceSha256 !== current.sourceSha256 && !legacySourceStillMatches } : null, reviewHistory: audit.results });
+			const translationCurrent = Boolean(translationRow && translation && saved && translationRow.sourceContentSha256 === saved.contentSha256 && Number(translationRow.sourceRevision) === Number(saved.sourceRevision) && translationAssessmentMatches(translationAssessment,saved.contentSha256,translationRow.contentSha256));
+			return response({ source: current.source, sourceSha256: current.sourceSha256, copy, translation, translationReview: translationRow ? { sourceRevision: translationRow.sourceRevision, sourceContentSha256: translationRow.sourceContentSha256, contentSha256: translationRow.contentSha256, assessment: translationAssessment, current: translationCurrent } : null, review: saved ? { sourceRevision: saved.sourceRevision, sourceSha256: saved.sourceSha256, contentSha256: saved.contentSha256, approvalState: saved.approvalState, updatedBy: saved.updatedBy, reviewedBy: saved.reviewedBy, reviewedAt: saved.reviewedAt, stale: saved.sourceSha256 !== current.sourceSha256 && !legacySourceStillMatches } : null, reviewHistory: audit.results });
 		}
 		if (request.method !== "PUT") return response({ error: "Method not allowed" }, 405);
 		let body: any; try { body = await request.json(); } catch { return response({ error: "Invalid JSON" }, 400); }
@@ -277,13 +313,26 @@ export async function architectureApi(request: Request, env: { rustkore_db: D1Da
 				if (!isRecord(item) || typeof item.id !== "string" || !official.has(item.id) || seen.has(item.id)) throw new Error("Each English alternative must map to one official alternative");
 				seen.add(item.id); return { id: item.id, title: validText(item.title, "alternative title", 200) };
 			});
-			const copy = { title, question, discussion, conclusion, alternatives }, contentSha256 = await sha256Json(copy), approved = action === "approve", eventId = randomId(), ts = epoch();
+				const copy = { title, question, discussion, conclusion, alternatives }, translationInput = body.translation;
+				if (!isRecord(translationInput) || !Array.isArray(translationInput.alternatives) || translationInput.alternatives.length !== alternatives.length) throw new Error("A Portuguese publication matching the English fields and alternative order is required");
+				const translationAlternatives = translationInput.alternatives.map((item: any, index: number) => {
+					if (!isRecord(item) || item.id !== alternatives[index]?.id) throw new Error("Portuguese alternatives must match the English alternatives in the same order");
+					return { id: item.id, title: validText(item.title, "Portuguese alternative title", 200) };
+				});
+				const translation = { title: validText(translationInput.title, "Portuguese publication title", 200), question: validText(translationInput.question, "Portuguese publication question", 2000), discussion: validText(translationInput.discussion, "Portuguese discussion", 4000, true), conclusion: validText(translationInput.conclusion ?? "", "Portuguese conclusion", 2000, true), alternatives: translationAlternatives };
+				validatePortugueseDiscordEmbed(current.decision, copy, translation, current.decision.questionState === "open" || current.decision.questionState === "closed" ? current.decision.questionState : null);
+				const copySha256 = await sha256Json(copy), translationSha256 = await sha256Json(translation), approved = action === "approve", eventId = randomId(), ts = epoch();
+				const translationAssessment = approved ? { kind: "human_editorial_review", result: "equivalent", reviewerId: identity.collaboratorId, reviewedAt: ts, authorizationReference, sourceContentSha256: copySha256, translationContentSha256: translationSha256 } : { kind: "pending_human_editorial_review", result: "requires_review", sourceContentSha256: copySha256, translationContentSha256: translationSha256 };
+				const translationAssessmentSha256 = await sha256Json(translationAssessment);
+				const contentSha256 = copySha256;
 			const refreshPublishedSnapshot = approved && (!priorApproval || priorApproval.sourceSha256 !== current.sourceSha256 || priorApproval.contentSha256 !== contentSha256);
 			const result = await db.batch([
 				db.prepare(`INSERT INTO discord_architecture_publication_copies(decision_id,source_revision,source_sha256,content_json,content_sha256,approval_state,updated_by,reviewed_by,reviewed_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)
 					ON CONFLICT(decision_id) DO UPDATE SET source_revision=excluded.source_revision,source_sha256=excluded.source_sha256,content_json=excluded.content_json,content_sha256=excluded.content_sha256,approval_state=excluded.approval_state,updated_by=excluded.updated_by,reviewed_by=excluded.reviewed_by,reviewed_at=excluded.reviewed_at,updated_at=excluded.updated_at`)
 					.bind(decisionId, current.source.revision, current.sourceSha256, JSON.stringify(copy), contentSha256, approved ? "approved" : "draft", identity.collaboratorId, approved ? identity.collaboratorId : null, approved ? ts : null, ts, ts),
 				db.prepare("INSERT INTO discord_architecture_publication_review_history(id,decision_id,action,source_revision,source_sha256,content_sha256,content_json,actor_id,created_at,authorization_reference) VALUES(?,?,?,?,?,?,?,?,?,?)").bind(eventId, decisionId, approved ? "approved" : "draft_saved", current.source.revision, current.sourceSha256, contentSha256, JSON.stringify(copy), identity.collaboratorId, ts, authorizationReference),
+				db.prepare(`INSERT INTO discord_architecture_publication_translations(decision_id,locale,source_revision,source_content_sha256,content_json,content_sha256,assessment_json,assessment_sha256) VALUES(?,'pt-BR',?,?,?,?,?,?)
+					ON CONFLICT(decision_id,locale) DO UPDATE SET source_revision=excluded.source_revision,source_content_sha256=excluded.source_content_sha256,content_json=excluded.content_json,content_sha256=excluded.content_sha256,assessment_json=excluded.assessment_json,assessment_sha256=excluded.assessment_sha256`).bind(decisionId,current.source.revision,contentSha256,JSON.stringify(translation),translationSha256,JSON.stringify(translationAssessment),translationAssessmentSha256),
 				...(approved ? [db.prepare("UPDATE discord_event_outbox SET status='pending',attempts=0,next_attempt_at=unixepoch(),last_error_code=NULL,publication_block_reason=NULL,updated_at=unixepoch() WHERE entity_type='decision' AND entity_id=? AND destination_key='discussions' AND status='blocked' AND (publication_block_reason='architecture_copy_not_reviewed' OR (last_error_code='destination_mismatch' AND EXISTS(SELECT 1 FROM architecture_decisions d WHERE d.id=discord_event_outbox.entity_id AND d.visibility='public' AND d.status<>'draft' AND d.discord_topic_url IS NOT NULL)))").bind(decisionId)] : []),
 				...(refreshPublishedSnapshot ? [db.prepare(`UPDATE discord_event_outbox SET aggregate_revision=CASE WHEN status IN ('pending','uncertain') THEN aggregate_revision ELSE (SELECT COALESCE(MAX(revision.aggregate_revision),0)+1 FROM discord_event_outbox revision WHERE revision.entity_type='decision' AND revision.entity_id=? AND revision.destination_key='discussions') END,status='pending',attempts=0,next_attempt_at=unixepoch(),lease_token=NULL,lease_until=NULL,reconcile_required=0,last_error_code=NULL,publication_block_reason=NULL,published_at=NULL,notification_required=CASE WHEN status IN ('pending','uncertain') THEN notification_required ELSE 0 END,snapshot_completed=0,notification_completed=CASE WHEN status IN ('pending','uncertain') THEN notification_completed ELSE 1 END,notification_reconcile_required=CASE WHEN status IN ('pending','uncertain') THEN notification_reconcile_required ELSE 0 END,updated_at=unixepoch()
 					WHERE id=(SELECT refresh.id FROM discord_event_outbox refresh WHERE refresh.entity_type='decision' AND refresh.entity_id=? AND refresh.destination_key='discussions' AND refresh.status IN ('published','pending','uncertain') ORDER BY refresh.aggregate_revision DESC LIMIT 1)
@@ -293,8 +342,8 @@ export async function architectureApi(request: Request, env: { rustkore_db: D1Da
 					ON CONFLICT(decision_id) DO UPDATE SET publication_refresh_requested=1,updated_at=unixepoch()`).bind(decisionId,decisionId,decisionId)] : []),
 			]);
 			if ((result[0].meta.changes ?? 0) !== 1) return response({ error: "Copy could not be saved" }, 409);
-			const resumedEvents = approved ? (result[2]?.meta.changes ?? 0) + (result[3]?.meta.changes ?? 0) + (result[4]?.meta.changes ?? 0) : 0;
-			return response({ saved: true, approved, contentSha256, resumedEvents });
+				const resumedEvents = approved ? (result[3]?.meta.changes ?? 0) + (result[4]?.meta.changes ?? 0) + (result[5]?.meta.changes ?? 0) : 0;
+				return response({ saved: true, approved, contentSha256, translationSha256, translationReview: approved ? "human_editorial_review" : "requires_review", resumedEvents });
 		} catch (error) { if (/Forbidden|session|authoriz/i.test(error instanceof Error ? error.message : "")) return response({ error: "Forbidden" }, 403); return response({ error: error instanceof Error ? error.message : "Copy could not be saved" }, 400); }
 	}
 
@@ -319,27 +368,36 @@ export async function architectureApi(request: Request, env: { rustkore_db: D1Da
 			try { await hooks.authorize(actor, "review"); } catch { return response({ error: "A reviewer must approve the English Discord copy before a question can be made public" }, 403); }
 			if (topic && !officialDiscordTopic(topic)) return response({ error: "A topic URL in the official RustKore Discord server is required" }, 400);
 			const components = list(body.componentIds, "componentIds", 30), tasks = list(body.taskIds, "taskIds", 30), state = body.state ?? "open", conclusion = validText(body.conclusion ?? "", "conclusion", 1000, true);
+			const primaryTheme = validQuestionTheme(body.primaryTheme), secondaryTheme = optionalQuestionTheme(body.secondaryTheme, primaryTheme);
 			if (state !== "open" && state !== "closed") return response({ error: "state must be open or closed" }, 400);
 			if (state === "closed" && !conclusion) return response({ error: "A conclusion is required to close a question" }, 400);
 			const editorial = body.publicationCopy;
 			if (!isRecord(editorial)) return response({ error: "An approved English publicationCopy is required before a question can become public" }, 400);
+			const portugueseEditorial = body.publicationTranslation;
+			if (!isRecord(portugueseEditorial)) return response({ error: "A reviewed Portuguese publicationTranslation is required before a question can become public" }, 400);
 			const authorizationReference = validText(body.authorizationReference, "authorizationReference", 500);
+			const id = `question-${randomId()}`;
 			const copy = { title: validText(editorial.title, "publication title", 200), question: validText(editorial.question, "publication question", 2000), discussion: validText(editorial.discussion, "discussion prompt", 2000), conclusion: validText(editorial.conclusion ?? "", "publication conclusion", 2000, true), alternatives: [] as Array<{id:string;title:string}> };
+			const translation = normalizeQuestionPublicationTranslation(portugueseEditorial, copy.alternatives);
+			validatePortugueseDiscordEmbed({ id, status: state === "open" ? "discussion" : "applied" }, copy, translation, state);
 			if (state === "closed" && !copy.conclusion) return response({ error: "An English conclusion is required before publishing a closed question" }, 400);
 			const check = await db.batch([
 				db.prepare(`SELECT COUNT(*) AS count FROM architecture_elements WHERE archived_at IS NULL AND id IN (${components.map(() => "?").join(",") || "NULL"})`).bind(...components),
 				db.prepare(`SELECT COUNT(*) AS count FROM tasks WHERE id IN (${tasks.map(() => "?").join(",") || "NULL"})`).bind(...tasks),
 			]);
 			if (Number((check[0].results?.[0] as any)?.count) !== components.length || Number((check[1].results?.[0] as any)?.count) !== tasks.length) return response({ error: "Unknown component or task" }, 400);
-			const id = `question-${randomId()}`, ts = epoch(), rev = 1, historyId = randomId(), sourceSha256 = await sha256Json({ id, title, problem: description, decisionClass: "C", conclusion: conclusion || null, alternatives: [] }), contentSha256 = await sha256Json(copy), statements: D1PreparedStatement[] = [
+			const ts = epoch(), rev = 1, historyId = randomId(), sourceSha256 = await sha256Json({ id, title, problem: description, decisionClass: "C", conclusion: conclusion || null, alternatives: [] }), contentSha256 = await sha256Json(copy), translationSha256 = await sha256Json(translation), translationAssessment = { kind: "human_editorial_review", result: "equivalent", reviewerId: actor.collaboratorId, reviewedAt: ts, authorizationReference, sourceContentSha256: contentSha256, translationContentSha256: translationSha256 }, translationAssessmentSha256 = await sha256Json(translationAssessment), statements: D1PreparedStatement[] = [
 				db.prepare(`INSERT INTO architecture_decisions(id,title,decision_class,problem,status,visibility,conclusion,revision,author_id,owner_id,created_at,updated_at,published_at,question_state,discord_topic_url) SELECT ?,?,'C',?,'discussion','public',?,?,?, ?,?,?,? ,?,? WHERE EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL)`).bind(id,title,description,conclusion || null,rev,actor.collaboratorId,actor.collaboratorId,ts,ts,ts,state,topic || null,actor.sessionHash,actor.collaboratorId),
 				db.prepare(`INSERT INTO architecture_apply_assertions(decision_id,assertion_ok) SELECT ?,CASE WHEN EXISTS(SELECT 1 FROM architecture_decisions d WHERE d.id=? AND d.revision=1 AND d.question_state=? AND d.author_id=? AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL)) THEN 1 ELSE 0 END WHERE EXISTS(SELECT 1 FROM architecture_decisions WHERE id=?)`).bind(id,id,state,actor.collaboratorId,actor.sessionHash,actor.collaboratorId,id),
 			];
+			statements.push(db.prepare(`INSERT INTO architecture_question_discord_classification(decision_id,primary_theme,secondary_theme,updated_by,updated_at) SELECT ?,?,?,?,? WHERE EXISTS(SELECT 1 FROM architecture_decisions WHERE id=? AND visibility='public')`).bind(id,primaryTheme,secondaryTheme,actor.collaboratorId,ts,id));
 			for (const componentId of components) statements.push(db.prepare(`INSERT INTO architecture_decision_elements(decision_id,element_id) SELECT ?,? WHERE EXISTS(SELECT 1 FROM architecture_apply_assertions WHERE decision_id=?) AND EXISTS(SELECT 1 FROM architecture_elements WHERE id=? AND archived_at IS NULL)`).bind(id,componentId,id,componentId));
 			for (const taskId of tasks) statements.push(db.prepare(`INSERT INTO architecture_work_links(id,decision_id,task_id,link_kind,created_by) SELECT ?,?,?, 'tracks',? WHERE EXISTS(SELECT 1 FROM architecture_apply_assertions WHERE decision_id=?) AND EXISTS(SELECT 1 FROM tasks WHERE id=?)`).bind(randomId(),id,taskId,actor.collaboratorId,id,taskId));
 			statements.push(db.prepare(`INSERT INTO architecture_history(id,entity_type,entity_id,revision,actor_id,operation,reason,snapshot_json,created_at,visibility) SELECT ?,'decision',?,?,?,?,?,?,?,'public' WHERE EXISTS(SELECT 1 FROM architecture_decisions WHERE id=?) AND EXISTS(SELECT 1 FROM architecture_apply_assertions WHERE decision_id=?)`).bind(historyId,id,rev,actor.collaboratorId,"question_recorded","",JSON.stringify({title,description,state,discordTopicUrl:topic}),ts,id,id));
 			statements.push(db.prepare(`INSERT INTO discord_architecture_publication_copies(decision_id,source_revision,source_sha256,content_json,content_sha256,approval_state,updated_by,reviewed_by,reviewed_at,created_at,updated_at)
 				SELECT ?,1,?,?,?,'approved',?,?,?, ?,? WHERE EXISTS(SELECT 1 FROM architecture_history WHERE id=? AND visibility='public')`).bind(id,sourceSha256,JSON.stringify(copy),contentSha256,actor.collaboratorId,actor.collaboratorId,ts,ts,ts,historyId));
+			statements.push(db.prepare(`INSERT INTO discord_architecture_publication_translations(decision_id,locale,source_revision,source_content_sha256,content_json,content_sha256,assessment_json,assessment_sha256)
+				SELECT ?,'pt-BR',1,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM discord_architecture_publication_copies WHERE decision_id=? AND approval_state='approved' AND content_sha256=?)`).bind(id,contentSha256,JSON.stringify(translation),translationSha256,JSON.stringify(translationAssessment),translationAssessmentSha256,id,contentSha256));
 			statements.push(db.prepare("INSERT INTO discord_architecture_publication_review_history(id,decision_id,action,source_revision,source_sha256,content_sha256,content_json,actor_id,created_at,authorization_reference) SELECT ?,?,'approved',1,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM discord_architecture_publication_copies WHERE decision_id=? AND approval_state='approved')").bind(randomId(),id,sourceSha256,contentSha256,JSON.stringify(copy),actor.collaboratorId,ts,authorizationReference,id));
 			statements.push(db.prepare(`UPDATE architecture_sequences SET next_value=next_value+1 WHERE name='model_revision' AND EXISTS(SELECT 1 FROM architecture_history WHERE id=?) AND EXISTS(SELECT 1 FROM architecture_apply_assertions WHERE decision_id=?) AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL)`).bind(historyId,id,actor.sessionHash,actor.collaboratorId));
 			statements.push(db.prepare(`UPDATE architecture_apply_assertions SET assertion_ok=CASE WHEN changes()=1 AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL) AND (SELECT COUNT(*) FROM architecture_decision_elements WHERE decision_id=?)=? AND (SELECT COUNT(*) FROM architecture_work_links WHERE decision_id=? AND link_kind='tracks')=? THEN 1 ELSE 0 END WHERE decision_id=?`).bind(actor.sessionHash,actor.collaboratorId,id,components.length,id,tasks.length,id));
@@ -348,7 +406,7 @@ export async function architectureApi(request: Request, env: { rustkore_db: D1Da
 			try {
 				const result = await db.batch(statements);
 				if (result[0].meta.changes !== 1) return response({ error: "Write authorization expired" }, 403);
-				return response({ id, revision: rev }, 201);
+					return response({ id, revision: rev, primaryTheme, secondaryTheme, bilingualPublication: true }, 201);
 			} catch (error) {
 				if (isMutationConflict(error)) return response({ error: "Question creation conflicted with an expired or changed authorization" }, 409);
 				throw error;
@@ -363,6 +421,8 @@ export async function architectureApi(request: Request, env: { rustkore_db: D1Da
 			if (Object.prototype.hasOwnProperty.call(body, "visibility")) return response({ error: "Question visibility cannot be changed through this update path; private/public transitions need a separate privacy review" }, 409);
 			if (!Number.isSafeInteger(expected) || expected < 1) return response({ error: "expectedRevision is required" }, 400);
 			const title = validText(body.title, "title", 200), description = validText(body.description, "description", 1000), topic = validText(body.discordTopicUrl, "discordTopicUrl", 150, true);
+			const existingClassification = await db.prepare("SELECT primary_theme AS primaryTheme,secondary_theme AS secondaryTheme FROM architecture_question_discord_classification WHERE decision_id=?").bind(id).first<any>();
+			const primaryTheme = validQuestionTheme(body.primaryTheme ?? existingClassification?.primaryTheme), secondaryTheme = optionalQuestionTheme(body.secondaryTheme === undefined ? existingClassification?.secondaryTheme : body.secondaryTheme, primaryTheme);
 			if (topic && !officialDiscordTopic(topic)) return response({ error: "A topic URL in the official RustKore Discord server is required" }, 400);
 			const components = list(body.componentIds, "componentIds", 30), tasks = list(body.taskIds, "taskIds", 30), state = body.state, conclusion = validText(body.conclusion ?? "", "conclusion", 1000, true);
 			if ((state !== "open" && state !== "closed") || (state === "closed" && !conclusion)) return response({ error: "Use open or closed; closing requires a conclusion" }, 400);
@@ -376,12 +436,13 @@ export async function architectureApi(request: Request, env: { rustkore_db: D1Da
 				db.prepare(`UPDATE architecture_decision_translations SET source_revision=? WHERE decision_id=? AND locale='en' AND source_revision=? AND EXISTS(SELECT 1 FROM architecture_apply_assertions WHERE decision_id=? AND assertion_ok=1) AND EXISTS(SELECT 1 FROM architecture_decisions d WHERE d.id=? AND d.revision=? AND d.title=? AND d.problem=?)`).bind(next,id,expected,id,id,expected,title,description),
 				db.prepare(`UPDATE architecture_decisions SET title=?,problem=?,question_state=?,discord_topic_url=?,conclusion=?,revision=revision+1,updated_at=? WHERE id=? AND visibility='public' AND question_state IS NOT NULL AND revision=? AND EXISTS(SELECT 1 FROM architecture_apply_assertions WHERE decision_id=?) AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL)`).bind(title,description,state,topic||null,conclusion||null,ts,id,expected,id,actor.sessionHash,actor.collaboratorId),
 				db.prepare(`UPDATE architecture_apply_assertions SET assertion_ok=CASE WHEN changes()=1 AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL) THEN 1 ELSE 0 END WHERE decision_id=?`).bind(actor.sessionHash,actor.collaboratorId,id),
+				db.prepare(`INSERT INTO architecture_question_discord_classification(decision_id,primary_theme,secondary_theme,updated_by,updated_at) SELECT ?,?,?,?,? WHERE EXISTS(SELECT 1 FROM architecture_apply_assertions WHERE decision_id=? AND assertion_ok=1) ON CONFLICT(decision_id) DO UPDATE SET primary_theme=excluded.primary_theme,secondary_theme=excluded.secondary_theme,updated_by=excluded.updated_by,updated_at=excluded.updated_at`).bind(id,primaryTheme,secondaryTheme,actor.collaboratorId,ts,id),
 				db.prepare(`DELETE FROM architecture_decision_elements WHERE decision_id=? AND EXISTS(SELECT 1 FROM architecture_apply_assertions WHERE decision_id=?)`).bind(id,id),
 				db.prepare(`DELETE FROM architecture_work_links WHERE decision_id=? AND link_kind='tracks' AND EXISTS(SELECT 1 FROM architecture_apply_assertions WHERE decision_id=?)`).bind(id,id),
 			];
 			for (const componentId of components) statements.push(db.prepare(`INSERT INTO architecture_decision_elements(decision_id,element_id) SELECT ?,? WHERE EXISTS(SELECT 1 FROM architecture_apply_assertions WHERE decision_id=?) AND EXISTS(SELECT 1 FROM architecture_elements WHERE id=? AND archived_at IS NULL)`).bind(id,componentId,id,componentId));
 			for (const taskId of tasks) statements.push(db.prepare(`INSERT INTO architecture_work_links(id,decision_id,task_id,link_kind,created_by) SELECT ?,?,?, 'tracks',? WHERE EXISTS(SELECT 1 FROM architecture_apply_assertions WHERE decision_id=?) AND EXISTS(SELECT 1 FROM tasks WHERE id=?)`).bind(randomId(),id,taskId,actor.collaboratorId,id,taskId));
-			statements.push(db.prepare(`INSERT INTO architecture_history(id,entity_type,entity_id,revision,actor_id,operation,reason,snapshot_json,created_at,visibility) SELECT ?,'decision',?,?,?,?,?,?,?,'public' FROM architecture_decisions d WHERE d.id=? AND d.revision=? AND EXISTS(SELECT 1 FROM architecture_apply_assertions WHERE decision_id=?) AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL)`).bind(historyId,id,next,actor.collaboratorId,"question_updated","",JSON.stringify({title,description,state,discordTopicUrl:topic,conclusion}),ts,id,next,id,actor.sessionHash,actor.collaboratorId));
+			statements.push(db.prepare(`INSERT INTO architecture_history(id,entity_type,entity_id,revision,actor_id,operation,reason,snapshot_json,created_at,visibility) SELECT ?,'decision',?,?,?,?,?,?,?,'public' FROM architecture_decisions d WHERE d.id=? AND d.revision=? AND EXISTS(SELECT 1 FROM architecture_question_discord_classification c WHERE c.decision_id=d.id AND c.primary_theme=? AND c.secondary_theme IS ?) AND EXISTS(SELECT 1 FROM architecture_apply_assertions WHERE decision_id=?) AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL)`).bind(historyId,id,next,actor.collaboratorId,"question_updated","",JSON.stringify({title,description,state,discordTopicUrl:topic,conclusion,primaryTheme,secondaryTheme}),ts,id,next,primaryTheme,secondaryTheme,id,actor.sessionHash,actor.collaboratorId));
 			statements.push(db.prepare(`UPDATE architecture_sequences SET next_value=next_value+1 WHERE name='model_revision' AND EXISTS(SELECT 1 FROM architecture_history WHERE id=?) AND EXISTS(SELECT 1 FROM architecture_apply_assertions WHERE decision_id=?) AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL)`).bind(historyId,id,actor.sessionHash,actor.collaboratorId));
 			statements.push(db.prepare(`UPDATE architecture_apply_assertions SET assertion_ok=CASE WHEN changes()=1 AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL) AND (SELECT COUNT(*) FROM architecture_decision_elements WHERE decision_id=?)=? AND (SELECT COUNT(*) FROM architecture_work_links WHERE decision_id=? AND link_kind='tracks')=? THEN 1 ELSE 0 END WHERE decision_id=?`).bind(actor.sessionHash,actor.collaboratorId,id,components.length,id,tasks.length,id));
 			statements.push(db.prepare(`DELETE FROM architecture_apply_assertions WHERE decision_id=?`).bind(id));
@@ -389,7 +450,7 @@ export async function architectureApi(request: Request, env: { rustkore_db: D1Da
 			try {
 				const result = await db.batch(statements);
 				if (result[2].meta.changes !== 1) return response({ error: "Question changed or write authorization expired" }, 409);
-				return response({ id, revision: next });
+					return response({ id, revision: next, primaryTheme, secondaryTheme });
 			} catch (error) {
 				if (isMutationConflict(error)) return response({ error: "Question changed or write authorization expired" }, 409);
 				throw error;

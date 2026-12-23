@@ -394,7 +394,7 @@ test('question publication-copy editor preserves intentional omissions of source
 	const editor = page.locator('.question-editorial');
 	await editor.locator('summary').click();
 	await expect(editor.locator('form')).toBeVisible();
-	const alternativeInputs = editor.locator('form label').filter({ hasText: 'Alternative' }).locator('input');
+	const alternativeInputs = editor.locator('form label').filter({ hasText: /^English alternative/ }).locator('input');
 	await expect(alternativeInputs).toHaveCount(2);
 	await expect(alternativeInputs.nth(0)).toHaveValue('YAML is the native configuration format.');
 	await expect(alternativeInputs.nth(1)).toHaveValue('');

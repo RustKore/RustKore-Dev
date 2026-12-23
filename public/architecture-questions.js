@@ -194,6 +194,8 @@ function renderDetail() {
   const header = safe('header', 'question-detail-header');
   const identity = safe('div', 'question-detail-identity');
   identity.append(safe('span', 'question-id mono', question.canonicalId ?? question.id), safe('span', `question-state question-state-${question.state}`, t(question.state === 'open' ? 'questions.open' : 'questions.closed')));
+  if (question.primaryTheme) identity.append(safe('span', 'question-theme', t(`questions.theme.${question.primaryTheme}`)));
+  if (question.secondaryTheme) identity.append(safe('span', 'question-theme question-theme-secondary', t(`questions.theme.${question.secondaryTheme}`)));
   if (question.blockingTasks?.length) identity.append(safe('span', 'question-blocking-label', t('questions.blocksCount', { count: window.RustKoreI18n.number(question.blockingTasks.length) })));
   identity.append(safe('span', 'topic-state', t(validTopic(question) ? 'questions.topicAvailable' : 'questions.topicMissing')));
   header.append(identity, safe('h2', '', localizedQuestion(question, 'title')));
@@ -279,6 +281,7 @@ async function loadEditorial(id, panel, disclosure) {
     }
     const form = document.createElement('form'); form.className = 'discussion-form';
     const copy = result.copy ?? { title: '', question: '', discussion: '', conclusion: '', alternatives: [] };
+    const translation = result.translation ?? { title: '', question: '', discussion: '', conclusion: '', alternatives: [] };
     const inputs = {};
     for (const [key, label, max] of [['title', 'editorial.titleField', 200], ['question', 'editorial.questionField', 2000], ['discussion', 'editorial.discussionField', 2000], ['conclusion', 'editorial.conclusionField', 2000]]) {
       const wrap = safe('label', 'field'), control = key === 'title' ? document.createElement('input') : document.createElement('textarea');
@@ -291,6 +294,20 @@ async function loadEditorial(id, panel, disclosure) {
       wrap.append(safe('span', '', `${t('editorial.alternativeField')} · ${option.title}`), control); form.append(wrap);
       return { id: option.id, control };
     });
+    panel.append(safe('h4', '', t('editorial.portugueseCopy')));
+    const translationInputs = {};
+    for (const [key, label, max] of [['title', 'editorial.ptTitleField', 200], ['question', 'editorial.ptQuestionField', 2000], ['discussion', 'editorial.ptDiscussionField', 4000], ['conclusion', 'editorial.ptConclusionField', 2000]]) {
+      const wrap = safe('label', 'field'), control = key === 'title' ? document.createElement('input') : document.createElement('textarea');
+      control.maxLength = max; control.value = translation[key] ?? ''; translationInputs[key] = control;
+      wrap.append(safe('span', '', t(label)), control); form.append(wrap);
+    }
+    const translationAlternatives = result.source.alternatives.map((option) => {
+      const wrap = safe('label', 'field'), control = document.createElement('input'); control.maxLength = 200;
+      control.value = translation.alternatives?.find((entry) => entry.id === option.id)?.title ?? '';
+      wrap.append(safe('span', '', `${t('editorial.ptAlternativeField')} · ${option.title}`), control); form.append(wrap);
+      return { id: option.id, control };
+    });
+    panel.append(safe('p', 'field-help', result.translationReview?.current ? t('editorial.translationCurrent') : t('editorial.translationNeedsReview')));
     const approvalWrap = safe('label', 'field'), approvalReference = document.createElement('input');
     approvalReference.maxLength = 500;
     approvalReference.value = [...(result.reviewHistory ?? [])].reverse().find((entry) => entry.action === 'approved')?.authorizationReference ?? '';
@@ -305,7 +322,7 @@ async function loadEditorial(id, panel, disclosure) {
       try {
         const session = await window.RustKoreUI.getSession({ refresh: true });
         if (action === 'approve' && !approvalReference.value.trim()) throw new Error(t('editorial.authorizationReferenceRequired'));
-        const body = { action, sourceRevision: result.source.revision, authorizationReference: action === 'approve' ? approvalReference.value.trim() : '', copy: { title: inputs.title.value, question: inputs.question.value, discussion: inputs.discussion.value, conclusion: inputs.conclusion.value, alternatives: alternatives.filter((entry) => entry.control.value.trim()).map((entry) => ({ id: entry.id, title: entry.control.value.trim() })) } };
+        const body = { action, sourceRevision: result.source.revision, authorizationReference: action === 'approve' ? approvalReference.value.trim() : '', copy: { title: inputs.title.value, question: inputs.question.value, discussion: inputs.discussion.value, conclusion: inputs.conclusion.value, alternatives: alternatives.filter((entry) => entry.control.value.trim()).map((entry) => ({ id: entry.id, title: entry.control.value.trim() })) }, translation: { title: translationInputs.title.value, question: translationInputs.question.value, discussion: translationInputs.discussion.value, conclusion: translationInputs.conclusion.value, alternatives: translationAlternatives.filter((entry) => entry.control.value.trim()).map((entry) => ({ id: entry.id, title: entry.control.value.trim() })) } };
         const saved = await window.RustKoreUI.request(`/api/architecture/publication-copies/${encodeURIComponent(id)}`, { method: 'PUT', credentials: 'same-origin', body: JSON.stringify(body) }, { csrfToken: session?.csrfToken ?? '', csrfHeader: 'x-csrf-token' });
         formStatus.textContent = action === 'approve' ? t('editorial.approvedDone', { count: saved.resumedEvents ?? 0 }) : t('editorial.draftSaved');
         disclosure.dataset.loaded = ''; loadEditorial(id, panel, disclosure);
@@ -338,7 +355,11 @@ function openForm(question = null) {
   form.reset();
   const publicationFields = form.querySelector('[data-question-publication-copy]');
   publicationFields.hidden = Boolean(question);
-  for (const name of ['publicationTitle', 'publicationQuestion', 'publicationDiscussion', 'authorizationReference']) form.elements[name].required = !question;
+  for (const name of ['publicationTitle', 'publicationQuestion', 'publicationDiscussion', 'publicationPtTitle', 'publicationPtQuestion', 'authorizationReference']) form.elements[name].required = !question;
+  form.elements.primaryTheme.value = question?.primaryTheme ?? 'product_ux';
+  form.elements.secondaryTheme.value = question?.secondaryTheme ?? '';
+  for (const name of ['publicationPtTitle', 'publicationPtQuestion', 'publicationPtDiscussion', 'publicationPtConclusion']) form.elements[name].value = '';
+  form.querySelector('[data-question-publication-translation]').hidden = Boolean(question);
   form.elements.publicationConclusion.required = !question && form.elements.state.value === 'closed';
   form.elements.id.value = question?.id ?? '';
   form.elements.expectedRevision.value = question?.revision ?? '';
@@ -372,11 +393,12 @@ backButton?.addEventListener('click', () => {
 document.querySelectorAll('[data-question-close]').forEach((button) => button.addEventListener('click', () => dialog.close()));
 form?.addEventListener('submit', async (event) => {
   event.preventDefault();
-  const payload = { title: form.elements.title.value, description: form.elements.description.value, discordTopicUrl: form.elements.discordTopicUrl.value, componentIds: values(form.elements.componentIds.value), taskIds: values(form.elements.taskIds.value), state: form.elements.state.value, conclusion: form.elements.conclusion.value };
+  const payload = { title: form.elements.title.value, description: form.elements.description.value, discordTopicUrl: form.elements.discordTopicUrl.value, componentIds: values(form.elements.componentIds.value), taskIds: values(form.elements.taskIds.value), state: form.elements.state.value, conclusion: form.elements.conclusion.value, primaryTheme: form.elements.primaryTheme.value, secondaryTheme: form.elements.secondaryTheme.value || null };
   const id = form.elements.id.value;
   if (id) payload.expectedRevision = Number(form.elements.expectedRevision.value);
   else {
     payload.publicationCopy = { title: form.elements.publicationTitle.value, question: form.elements.publicationQuestion.value, discussion: form.elements.publicationDiscussion.value, conclusion: form.elements.publicationConclusion.value, alternatives: [] };
+    payload.publicationTranslation = { title: form.elements.publicationPtTitle.value, question: form.elements.publicationPtQuestion.value, discussion: form.elements.publicationPtDiscussion.value, conclusion: form.elements.publicationPtConclusion.value, alternatives: [] };
     payload.authorizationReference = form.elements.authorizationReference.value;
   }
   try {
