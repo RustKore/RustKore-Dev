@@ -99,10 +99,47 @@ function safeTopicText(value: unknown, max: number) {
 	const clean = String(value ?? "").replace(/[\u0000-\u001f\u007f]/g, " ").replace(/@(everyone|here)/gi, "@\u200b$1").replace(/<@([!&]?\d+)>/g, "@\u200b$1").trim();
 	return [...clean].slice(0, max).join("") || "Task";
 }
-function safeDiscordText(value: unknown, max: number, preserveNewlines = false) {
+const DISCORD_MARKDOWN_SPECIAL = new Set(["\\", "`", "*", "_", "{", "}", "[", "]", "(", ")", "#", "+", "-", ".", "!", "|", ">", "~"]);
+function escapeDiscordMarkdownText(value: string) {
+	return [...value].map((character) => DISCORD_MARKDOWN_SPECIAL.has(character) ? `\\${character}` : character).join("");
+}
+// Discussion copies are reviewed content; allow only bold, inline code, and list prefixes.
+// All other Markdown syntax stays escaped, and mention neutralization runs before parsing.
+function preserveApprovedDiscussionMarkdown(value: string) {
+	return value.split("\n").map((line) => {
+		const listPrefix = line.match(/^(\s*(?:[-*]\s+|•\s+|\d{1,3}\.\s+))/)?.[0] ?? "";
+		const text = line.slice(listPrefix.length);
+		let rendered = listPrefix;
+		for (let index = 0; index < text.length;) {
+			if (text.startsWith("**", index) && text[index - 1] !== "*" && text[index + 2] !== "*") {
+				const end = text.indexOf("**", index + 2);
+				const content = end > index + 2 ? text.slice(index + 2, end) : "";
+				if (content && !content.includes("*") && text[end - 1] !== "*" && text[end + 2] !== "*") {
+					rendered += `**${escapeDiscordMarkdownText(content)}**`;
+					index = end + 2;
+					continue;
+				}
+			}
+			if (text[index] === "`" && text[index - 1] !== "`" && text[index + 1] !== "`") {
+				const end = text.indexOf("`", index + 1);
+				const content = end > index + 1 ? text.slice(index + 1, end) : "";
+				if (content && text[end - 1] !== "`" && text[end + 1] !== "`") {
+					rendered += `\`${content}\``;
+					index = end + 1;
+					continue;
+				}
+			}
+			rendered += escapeDiscordMarkdownText(text[index]);
+			index += 1;
+		}
+		return rendered;
+	}).join("\n");
+}
+function safeDiscordText(value: unknown, max: number, preserveNewlines = false, preserveApprovedMarkdown = false) {
 	const controls = preserveNewlines ? /[\u0000-\u0009\u000b\u000c\u000e-\u001f\u007f]/g : /[\u0000-\u001f\u007f]/g;
-	const clean = String(value ?? "").replace(/\r\n?/g,"\n").replace(controls, " ").replace(/@(everyone|here)/gi, "@\u200b$1").replace(/<@([!&]?\d+)>/g, "@\u200b$1").replace(/([\\`*_{}\[\]()#+\-.!|>~])/g, "\\$1").trim();
-	return [...clean].slice(0, max).join("") || "—";
+	const clean = String(value ?? "").replace(/\r\n?/g,"\n").replace(controls, " ").replace(/@(everyone|here)/gi, "@\u200b$1").replace(/<@([!&]?\d+)>/g, "@\u200b$1").trim();
+	const safe = preserveApprovedMarkdown ? preserveApprovedDiscussionMarkdown(clean) : escapeDiscordMarkdownText(clean);
+	return [...safe].slice(0, max).join("") || "—";
 }
 function markerFor(row: Pick<ClaimedEvent, "entityId" | "entityType">) { return row.entityType === "decision" ? `rk-decision:${row.entityId}` : row.entityType === "issue" ? `rk-issue:${row.entityId}` : row.entityType === "pull_request" ? `rk-pull-request:${row.entityId}` : row.entityType === "release" ? `rk-release:${row.entityId}` : `rk-task:${row.entityId}`; }
 function friendlyFooter(row: Pick<ClaimedEvent, "entityType">) { return row.entityType === "decision" ? "RustKore · Architecture" : row.entityType === "issue" ? "RustKore · GitHub Issues" : row.entityType === "pull_request" ? "RustKore · Pull Requests" : row.entityType === "release" ? "RustKore · Releases" : "RustKore · Development Tasks"; }
@@ -558,7 +595,7 @@ export type DecisionEmbedLocale = "en" | "pt-BR";
 export type DecisionEmbedContent = { title:string; problem:string; discussion?:string; conclusion:string|null; alternatives:Array<{id:string;title:string}> };
 export function decisionEmbed(snapshot: DecisionSnapshot, row: DiscordCorrelationIdentity, options: {locale?:DecisionEmbedLocale;content?:DecisionEmbedContent;footerIconUrl?:string|null;rejectTruncation?:boolean} = {}) {
 	const locale=options.locale??"en",content=options.content??snapshot;
-	const renderText=(value:unknown,max:number)=>{const rendered=options.rejectTruncation?safeDiscordText(value,10_000,true):safeDiscordText(value,max,true);if(options.rejectTruncation&&[...rendered].length>max)throw new Error("translated_embed_exceeds_discord_limit");return [...rendered].slice(0,max).join("");};
+	const renderText=(value:unknown,max:number,preserveApprovedMarkdown=false)=>{const rendered=options.rejectTruncation?safeDiscordText(value,10_000,true,preserveApprovedMarkdown):safeDiscordText(value,max,true,preserveApprovedMarkdown);if(options.rejectTruncation&&[...rendered].length>max)throw new Error("translated_embed_exceeds_discord_limit");return [...rendered].slice(0,max).join("");};
 	const state = snapshot.state.toLowerCase();
 	const discussionOpen = snapshot.questionState === "closed" ? false : snapshot.questionState === "open" || ["discussion","proposed","under_review"].includes(state);
 	const labels=locale==="pt-BR"?{question:"Pergunta",alternatives:"Opções em discussão",conclusion:"Conclusão",discussion:"Discussão",status:"Estado",defaultDiscussion:"Compartilhe evidências ou argumentos relacionados a esta questão."}:{question:"Question",alternatives:"Options under consideration",conclusion:"Conclusion",discussion:"Discussion",status:"Status",defaultDiscussion:"Share evidence or reasoning related to this question."};
@@ -570,7 +607,7 @@ export function decisionEmbed(snapshot: DecisionSnapshot, row: DiscordCorrelatio
 	const sections = [`**${labels.question}**\n${renderText(content.problem,900)}`];
 	if (alternatives.length) sections.push(`**${labels.alternatives}**\n${alternatives.slice(0,8).join("\n")}`);
 	if(content.conclusion)sections.push(`**${labels.conclusion}**\n${renderText(content.conclusion,900)}`);
-	if (discussionOpen) sections.push(`**${labels.discussion}**\n${renderText(content.discussion ?? labels.defaultDiscussion,2000)}`);
+	if (discussionOpen) sections.push(`**${labels.discussion}**\n${renderText(content.discussion ?? labels.defaultDiscussion,2000,true)}`);
 	sections.push(`**${labels.status}**\n${status}`);
 	const fullDescription=sections.join("\n\n");if(options.rejectTruncation&&[...fullDescription].length>3900)throw new Error("translated_embed_exceeds_discord_limit");
 	const description = [...fullDescription].slice(0,3900).join("");
