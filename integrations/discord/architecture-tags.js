@@ -7,7 +7,7 @@ export const architectureThemeTagLabels = Object.freeze({
 	data_resources: "Data & Resources",
 	security_safety: "Security & Safety",
 	quality_testing: "Quality & Testing",
-	platform_distribution: "Platform & Distribution",
+	platform_distribution: "Platform & Delivery",
 	product_ux: "Product & UX",
 });
 

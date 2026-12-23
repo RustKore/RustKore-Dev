@@ -515,7 +515,7 @@ beforeAll(async () => {
 	]);
 });
 
-const decisionForumTagFixtures = ["AI & Runtime","Navigation","Configuration","Network & Protocol","Gameplay","Data & Resources","Security & Safety","Quality & Testing","Platform & Distribution","Product & UX","Pending","Investigating","Blocking","Resolved","Cancelled"].map((name,index)=>({id:String(1578604700000000000n+BigInt(index+1)),name,moderated:false}));
+const decisionForumTagFixtures = ["AI & Runtime","Navigation","Configuration","Network & Protocol","Gameplay","Data & Resources","Security & Safety","Quality & Testing","Platform & Delivery","Product & UX","Pending","Investigating","Blocking","Resolved","Cancelled"].map((name,index)=>({id:String(1578604700000000000n+BigInt(index+1)),name,moderated:false}));
 
 describe("M3.4 GitHub event schema and discovery", () => {
 	it("records public GitHub snapshots as non-attributable external data in the privacy contract", () => {

@@ -16,29 +16,29 @@ Migration `0063_architecture_discord_classification.sql` stores one primary and 
 | D06 | Navigation | — |
 | D07 | Navigation | Quality & Testing |
 | D08 | Network & Protocol | — |
-| D09 | AI & Runtime | Platform & Distribution |
+| D09 | AI & Runtime | Platform & Delivery |
 | D10 | AI & Runtime | Quality & Testing |
-| D11 | Platform & Distribution | Network & Protocol |
+| D11 | Platform & Delivery | Network & Protocol |
 | D12 | Network & Protocol | Security & Safety |
 | D13 | AI & Runtime | Quality & Testing |
 | D14 | Configuration | — |
 | D15 | Product & UX | AI & Runtime |
-| D16 | AI & Runtime | Platform & Distribution |
+| D16 | AI & Runtime | Platform & Delivery |
 | D17 | Product & UX | AI & Runtime |
 | D18 | Product & UX | — |
-| D19 | Configuration | Platform & Distribution |
-| D20 | Configuration | Platform & Distribution |
-| D21 | Platform & Distribution | — |
-| D22 | Platform & Distribution | Quality & Testing |
+| D19 | Configuration | Platform & Delivery |
+| D20 | Configuration | Platform & Delivery |
+| D21 | Platform & Delivery | — |
+| D22 | Platform & Delivery | Quality & Testing |
 | D23 | Quality & Testing | — |
 | D26 | Quality & Testing | AI & Runtime |
 | D27 | Data & Resources | Navigation |
-| D28 | Platform & Distribution | — |
+| D28 | Platform & Delivery | — |
 | D29 | Quality & Testing | AI & Runtime |
 | D30 | Network & Protocol | Quality & Testing |
 | D31 | Product & UX | — |
 | D32 | Product & UX | Quality & Testing |
-| D34 | Platform & Distribution | Security & Safety |
+| D34 | Platform & Delivery | Security & Safety |
 | D37 | Data & Resources | Security & Safety |
 | D38 | Network & Protocol | Gameplay |
 | D41 | Gameplay | AI & Runtime |
@@ -48,19 +48,19 @@ Migration `0063_architecture_discord_classification.sql` stores one primary and 
 | D45 | Gameplay | Network & Protocol |
 | D46 | Network & Protocol | Data & Resources |
 | D47 | Security & Safety | AI & Runtime |
-| D48 | Quality & Testing | Platform & Distribution |
+| D48 | Quality & Testing | Platform & Delivery |
 | D49 | Configuration | — |
 | D50 | Configuration | Product & UX |
 | D51 | Configuration | — |
 | D52 | Configuration | AI & Runtime |
 | D53 | Configuration | Product & UX |
-| D54 | Configuration | Platform & Distribution |
+| D54 | Configuration | Platform & Delivery |
 | D55 | Product & UX | Configuration |
 | D56 | Quality & Testing | Product & UX |
 | D58 | Security & Safety | AI & Runtime |
 | D60 | AI & Runtime | Quality & Testing |
 | D61 | Quality & Testing | Product & UX |
-| D62 | Quality & Testing | Platform & Distribution |
+| D62 | Quality & Testing | Platform & Delivery |
 
 The inventory intentionally excludes the four private drafts. Primary and complementary values are stored against the internal decision ID and resolved to the existing `Dxx` identity association for display and editorial review.
 
@@ -86,4 +86,4 @@ The Discord publisher continues to use the existing English approved copy for th
 
 Required environment variables are `DISCORD_BOT_TOKEN` and `DISCORD_DECISIONS_FORUM_CHANNEL_ID`. The command does not print the token. To target a staging RustKore-DEV API, set `RUSTKORE_API_BASE`.
 
-The current `#decisions` forum configuration known to the project includes the `AI & Runtime`, `Navigation`, and `Configuration` theme tags and the state tags. Before enabling full delivery for the new classifications, the remaining theme tags (`Network & Protocol`, `Gameplay`, `Data & Resources`, `Security & Safety`, `Quality & Testing`, `Platform & Distribution`, and `Product & UX`) must exist in the forum. This change does not create or modify Discord tags or permissions. Until configured, the publisher blocks only records that require a missing tag and records the specific block reason. The read-only dry-run identifies these cases before any rollout.
+The current `#decisions` forum configuration known to the project includes the `AI & Runtime`, `Navigation`, and `Configuration` theme tags and the state tags. Before enabling full delivery for the new classifications, the remaining theme tags (`Network & Protocol`, `Gameplay`, `Data & Resources`, `Security & Safety`, `Quality & Testing`, `Platform & Delivery`, and `Product & UX`) must exist in the forum. This change does not create or modify Discord tags or permissions. Until configured, the publisher blocks only records that require a missing tag and records the specific block reason. The read-only dry-run identifies these cases before any rollout.
