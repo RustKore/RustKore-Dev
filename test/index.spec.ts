@@ -929,6 +929,18 @@ describe("persistent architecture workspace", () => {
 		expect(await db.prepare("SELECT status,last_error_code AS code FROM discord_event_outbox WHERE id=?").bind(unlinkedHistory).first<any>()).toEqual({status:"blocked",code:"destination_mismatch"});
 		await db.batch([db.prepare("DELETE FROM discord_event_outbox WHERE entity_id IN (?,?)").bind(officialId,unlinkedId),db.prepare("DELETE FROM architecture_history WHERE entity_id IN (?,?)").bind(officialId,unlinkedId),db.prepare("DELETE FROM architecture_decisions WHERE id IN (?,?)").bind(officialId,unlinkedId)]);
 	});
+	it("recognizes the existing automated Portuguese assessment for the exact approved English copy", async () => {
+		const maintainer=await webMember(`migrated-portuguese-assessment-${crypto.randomUUID()}`,"Maintainers"),created=await responseJson<any>(await webRequest("/api/architecture/questions","POST",maintainer.session,approvedQuestionPayload({title:"Automated assessment fixture",description:"The current English copy remains the assessment source.",state:"open",componentIds:[],taskIds:[]})));
+		const copy=await db.prepare("SELECT source_revision AS sourceRevision,content_sha256 AS contentSha256 FROM discord_architecture_publication_copies WHERE decision_id=?").bind(created.id).first<any>(),existingTranslation=await db.prepare("SELECT source_revision AS sourceRevision,source_content_sha256 AS sourceContentSha256,content_json AS contentJson,content_sha256 AS contentSha256 FROM discord_architecture_publication_translations WHERE decision_id=? AND locale='pt-BR'").bind(created.id).first<any>(),translation=JSON.parse(existingTranslation.contentJson),translationContentSha256=existingTranslation.contentSha256,assessment={kind:"automated_semantic",agent:"test fixture",policyVersion:"discord-embed-translation-equivalence-v1",result:"equivalent",evidence:"Exact synthetic source and translation hashes used by this regression test.",englishContentSha256:copy.contentSha256,translationContentSha256};
+		expect(existingTranslation.sourceContentSha256).toBe(copy.contentSha256);
+		await db.prepare("UPDATE discord_architecture_publication_translations SET assessment_json=?,assessment_sha256=? WHERE decision_id=? AND locale='pt-BR'").bind(JSON.stringify(assessment),await sha256Json(assessment),created.id).run();
+		const response=await webRequest(`/api/architecture/publication-copies/${encodeURIComponent(created.id)}`,"GET",maintainer.session);
+		expect(response.status).toBe(200);
+		const detail=await responseJson<any>(response);
+		expect(detail.review.approvalState).toBe("approved");
+		expect(detail.translationReview).toMatchObject({current:true,assessment:{kind:"automated_semantic",result:"equivalent"}});
+		await db.batch([db.prepare("DELETE FROM discord_architecture_publication_translations WHERE decision_id=?").bind(created.id),db.prepare("DELETE FROM discord_architecture_publication_copies WHERE decision_id=?").bind(created.id),db.prepare("DELETE FROM architecture_history WHERE entity_id=?").bind(created.id),db.prepare("DELETE FROM architecture_decisions WHERE id=?").bind(created.id)]);
+	});
 	it("claims an approved migrated public question while formal deliberation stays disabled", async () => {
 		const maintainer=await webMember(`migrated-question-author-${crypto.randomUUID()}`,"Maintainers"),reviewer=await webMember(`migrated-question-reviewer-${crypto.randomUUID()}`,"Maintainers"),id=`question-${crypto.randomUUID()}`,historyId=crypto.randomUUID(),alternativeId=crypto.randomUUID(),now=Math.floor(Date.now()/1000),forum="1578496956666666666";
 		await db.batch([
@@ -5785,7 +5797,6 @@ describe("Discord transactional task outbox", () => {
 		await db.prepare("UPDATE discord_event_outbox SET status='blocked',last_error_code='upstream_uncertain' WHERE entity_type='decision' AND entity_id<>? AND destination_key='discussions' AND status IN ('pending','uncertain')").bind(draft.id).run();
 		const later=await deliver(draft.id);expect(later.result,JSON.stringify({event:await db.prepare("SELECT entity_type,entity_id,destination_key,status,source_history_id FROM discord_event_outbox WHERE entity_id=?").bind(draft.id).first<any>(),forum,deliveryEnv})).toEqual({processed:true,reason:"published"});expect(later.body.name).toBe("Still private");expect(later.body.message.content).toBe("");expect(JSON.stringify(later.body.message.embeds)).not.toContain(privateMarker);
 	});
-
 	it("keeps one architecture question topic through close and reopen while preserving community replies", async () => {
 		await db.prepare("UPDATE discord_event_outbox SET status='blocked',last_error_code='upstream_uncertain' WHERE status IN ('pending','uncertain')").run();
 		const name=`question-discord-${crypto.randomUUID().slice(0,8)}`,maintainer=await credential(name,"collaborator"),login=name.toLowerCase().replaceAll(" ","-");orgMemberships.set(login,"member");organizationTeams.set(login,new Set(["Maintainers"]));const session=await createWebSession(maintainer.collaboratorId),forum="1578496956666666666",reply={id:"1581705193479741597",author:{id:"1581705193479741500",bot:false},content:"Keep this architecture discussion intact."};

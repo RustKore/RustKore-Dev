@@ -63,6 +63,12 @@ const normalizeQuestionPublicationTranslation = (input: Record<string, unknown>,
 	if (alternatives.length !== englishAlternatives.length || alternatives.some((item, index) => item.id !== englishAlternatives[index]?.id)) throw new Error("Portuguese alternatives must match the approved English alternatives in the same order");
 	return { title: validText(input.title, "Portuguese publication title", 200), question: validText(input.question, "Portuguese publication question", 2000), discussion: validText(input.discussion, "Portuguese discussion", 4000, true), conclusion: validText(input.conclusion ?? "", "Portuguese conclusion", 2000, true), alternatives };
 };
+const translationAssessmentMatches = (assessment: any, sourceContentSha256: string, translationContentSha256: string) => {
+	if (assessment?.result !== "equivalent" || assessment.translationContentSha256 !== translationContentSha256) return false;
+	if (assessment.kind === "automated_semantic") return assessment.englishContentSha256 === sourceContentSha256;
+	if (assessment.kind === "human_editorial_review") return assessment.sourceContentSha256 === sourceContentSha256;
+	return false;
+};
 
 function planChangeSet(patch: unknown, elementRows: any[], relationshipRows: any[]) {
 	if (!isRecord(patch) || !Array.isArray(patch.elements) || !Array.isArray(patch.relationships) || patch.elements.length > 50 || patch.relationships.length > 100) throw new Error("Architectural changes must contain bounded element and relationship lists");
@@ -277,7 +283,7 @@ export async function architectureApi(request: Request, env: { rustkore_db: D1Da
 			let copy: unknown = null; try { copy = saved ? JSON.parse(saved.contentJson) : null; } catch { /* invalid content is never exposed as approved */ }
 			let translation: unknown = null, translationAssessment: any = null; try { translation = translationRow ? JSON.parse(translationRow.contentJson) : null; translationAssessment = translationRow ? JSON.parse(translationRow.assessmentJson) : null; } catch { /* invalid translation is never treated as current */ }
 			const legacySourceStillMatches = saved ? await sha256Json({ ...current.editorialSource, revision: Number(saved.sourceRevision) }) === saved.sourceSha256 : false;
-			const translationCurrent = Boolean(translationRow && translation && translationAssessment?.result === "equivalent" && translationRow.sourceContentSha256 === saved?.contentSha256 && translationAssessment.sourceContentSha256 === saved?.contentSha256 && translationAssessment.translationContentSha256 === translationRow.contentSha256);
+			const translationCurrent = Boolean(translationRow && translation && saved && translationRow.sourceContentSha256 === saved.contentSha256 && Number(translationRow.sourceRevision) === Number(saved.sourceRevision) && translationAssessmentMatches(translationAssessment,saved.contentSha256,translationRow.contentSha256));
 			return response({ source: current.source, sourceSha256: current.sourceSha256, copy, translation, translationReview: translationRow ? { sourceRevision: translationRow.sourceRevision, sourceContentSha256: translationRow.sourceContentSha256, contentSha256: translationRow.contentSha256, assessment: translationAssessment, current: translationCurrent } : null, review: saved ? { sourceRevision: saved.sourceRevision, sourceSha256: saved.sourceSha256, contentSha256: saved.contentSha256, approvalState: saved.approvalState, updatedBy: saved.updatedBy, reviewedBy: saved.reviewedBy, reviewedAt: saved.reviewedAt, stale: saved.sourceSha256 !== current.sourceSha256 && !legacySourceStillMatches } : null, reviewHistory: audit.results });
 		}
 		if (request.method !== "PUT") return response({ error: "Method not allowed" }, 405);
