@@ -1,7 +1,17 @@
 import { applyD1Migrations, env } from 'cloudflare:test';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 const sourceFiles = Object.entries(import.meta.glob<string>('../migrations/*.sql', { eager: true, query: '?raw', import: 'default' }));
-import { awaitWithinDeadline, handleDiscordInteraction, parseBotAllowedChannelIds, validateAiSelection } from '../src/bot/discord-http';
+import {
+	awaitWithinDeadline,
+	handleDiscordInteraction,
+	parseBotAllowedChannelIds,
+	validateAiSelection,
+	verifyCurrentPortuguesePublication,
+} from '../src/bot/discord-http';
+import { architecturePublicationDigest, sha256Json } from '../integrations/discord/architecture-publication-approval.js';
+import { decisionEmbed } from '../src/discord-events';
+import reviewPack from '../integrations/discord/architecture-editorial-review-pack.json';
+import translations from '../integrations/discord/architecture-publication-translations.pt-BR.json';
 import worker from '../src/index';
 import { retrieveKnowledge, retrieveKnowledgeWithArchitecture } from '../src/bot/knowledge';
 import { composeSelectedEvidence } from '../src/bot/hybrid';
@@ -115,15 +125,27 @@ const runtime = (overrides: Record<string, unknown> = {}) => ({
 afterEach(() => vi.useRealTimers());
 
 describe('BOT-M3 signed Discord HTTP interactions', () => {
-	it('returns the current public architecture question privately from its linked starter message', async () => {
+	it('does not fall back to static translations when no applied current editorial copy exists', async () => {
 		const forumId = '1578604747609481287';
 		const threadId = '1583234386122514532';
+		const outboxBefore = await db.prepare('SELECT COUNT(*) AS count FROM discord_event_outbox').first<any>();
 		const original = await db.prepare("SELECT title,problem,visibility FROM architecture_decisions WHERE id='D07'").first<any>();
-		await db.prepare("DELETE FROM discord_entity_links WHERE entity_type='decision' AND entity_id='D07' AND destination_key='discussions'").run();
-		await db.prepare(`INSERT INTO discord_entity_links(entity_type,entity_id,decision_id,destination_key,target_kind,guild_id,channel_id,thread_id,starter_message_id,source_history_id,processed_revision,created_at,updated_at)
-			VALUES('decision','D07','D07','discussions','forum_thread',?,?,?,?,'seed-D07',1,unixepoch(),unixepoch())`)
-			.bind(guildId, forumId, threadId, threadId).run();
-		const fixtureLink = await db.prepare("SELECT d.id,d.visibility,link.thread_id AS threadId,link.starter_message_id AS starterId FROM discord_entity_links link JOIN architecture_decisions d ON d.id=link.decision_id WHERE link.entity_type='decision' AND link.destination_key='discussions' AND link.target_kind='forum_thread' AND link.guild_id=? AND link.thread_id=? AND link.starter_message_id=? AND link.channel_id=? AND d.visibility='public' AND d.status<>'draft'").bind(guildId, threadId, threadId, forumId).first<any>();
+		await db
+			.prepare("DELETE FROM discord_entity_links WHERE entity_type='decision' AND entity_id='D07' AND destination_key='discussions'")
+			.run();
+		await db
+			.prepare(
+				`INSERT INTO discord_entity_links(entity_type,entity_id,decision_id,destination_key,target_kind,guild_id,channel_id,thread_id,starter_message_id,source_history_id,processed_revision,created_at,updated_at)
+			VALUES('decision','D07','D07','discussions','forum_thread',?,?,?,?,'seed-D07',1,unixepoch(),unixepoch())`,
+			)
+			.bind(guildId, forumId, threadId, threadId)
+			.run();
+		const fixtureLink = await db
+			.prepare(
+				"SELECT d.id,d.visibility,link.thread_id AS threadId,link.starter_message_id AS starterId FROM discord_entity_links link JOIN architecture_decisions d ON d.id=link.decision_id WHERE link.entity_type='decision' AND link.destination_key='discussions' AND link.target_kind='forum_thread' AND link.guild_id=? AND link.thread_id=? AND link.starter_message_id=? AND link.channel_id=? AND d.visibility='public' AND d.status<>'draft'",
+			)
+			.bind(guildId, threadId, threadId, forumId)
+			.first<any>();
 		expect(fixtureLink).toMatchObject({ id: 'D07', visibility: 'public', threadId, starterId: threadId });
 		const body = payload({
 			type: 3,
@@ -133,43 +155,113 @@ describe('BOT-M3 signed Discord HTTP interactions', () => {
 			message: { id: threadId, channel_id: threadId, author: { id: appId, bot: true }, content: '', embeds: [] },
 		});
 		try {
-			const first = await handleDiscordInteraction(await signedRequest(body), runtime({ BOT_ENABLED: 'false', DISCORD_DECISIONS_FORUM_CHANNEL_ID: forumId }) as never);
+			const first = await handleDiscordInteraction(
+				await signedRequest(body),
+				runtime({ BOT_ENABLED: 'false', DISCORD_DECISIONS_FORUM_CHANNEL_ID: forumId }) as never,
+			);
 			const translated = await first.json<any>();
 			expect(first.status).toBe(200);
 			expect(translated).toMatchObject({ type: 4, data: { flags: 64, allowed_mentions: { parse: [] } } });
-			expect(translated.data.content).toContain('**Pergunta**');
-			expect(translated.data.content).toContain('**Alternativas disponíveis**');
-			expect(translated.data.content).toContain('A* convencional');
-			expect(translated.data.content).toContain('Conectividade pré-calculada');
-			expect(translated.data.content).toContain('Cache ou hierarquia');
-			expect(translated.data.content).toContain('Planejador ponderado por recursos');
-			expect(translated.data.content).not.toContain('Conventional A*');
-			expect(translated.data.content.length).toBeLessThanOrEqual(1_900);
-			const repeated = await handleDiscordInteraction(await signedRequest(body), runtime({ BOT_ENABLED: 'false', DISCORD_DECISIONS_FORUM_CHANNEL_ID: forumId }) as never);
+			expect(translated.data.content).toBe('A versão em português desta publicação não está disponível no momento.');
+			const repeated = await handleDiscordInteraction(
+				await signedRequest(body),
+				runtime({ BOT_ENABLED: 'false', DISCORD_DECISIONS_FORUM_CHANNEL_ID: forumId }) as never,
+			);
 			expect(await repeated.json()).toEqual(translated);
 			await db.prepare("UPDATE architecture_decisions SET visibility='private' WHERE id='D07'").run();
-			const privateResponse = await handleDiscordInteraction(await signedRequest(body), runtime({ DISCORD_DECISIONS_FORUM_CHANNEL_ID: forumId }) as never);
-			expect((await privateResponse.json<any>()).data.content).toBe('A versão em português desta publicação não está disponível no momento.');
-			await db.prepare("UPDATE architecture_decisions SET visibility=?,title=?,problem=? WHERE id='D07'").bind(original.visibility, original.title, original.problem).run();
+			const privateResponse = await handleDiscordInteraction(
+				await signedRequest(body),
+				runtime({ DISCORD_DECISIONS_FORUM_CHANNEL_ID: forumId }) as never,
+			);
+			expect((await privateResponse.json<any>()).data.content).toBe(
+				'A versão em português desta publicação não está disponível no momento.',
+			);
+			await db
+				.prepare("UPDATE architecture_decisions SET visibility=?,title=?,problem=? WHERE id='D07'")
+				.bind(original.visibility, original.title, original.problem)
+				.run();
 			await db.prepare("UPDATE architecture_decisions SET title='Uncatalogued title',problem='Uncatalogued question' WHERE id='D07'").run();
-			const missingTranslation = await handleDiscordInteraction(await signedRequest(body), runtime({ DISCORD_DECISIONS_FORUM_CHANNEL_ID: forumId }) as never);
-			expect((await missingTranslation.json<any>()).data.content).toBe('A versão em português desta publicação não está disponível no momento.');
+			const missingTranslation = await handleDiscordInteraction(
+				await signedRequest(body),
+				runtime({ DISCORD_DECISIONS_FORUM_CHANNEL_ID: forumId }) as never,
+			);
+			expect((await missingTranslation.json<any>()).data.content).toBe(
+				'A versão em português desta publicação não está disponível no momento.',
+			);
+			expect(await db.prepare('SELECT COUNT(*) AS count FROM discord_event_outbox').first<any>()).toEqual(outboxBefore);
 		} finally {
-			if (original) await db.prepare("UPDATE architecture_decisions SET visibility=?,title=?,problem=? WHERE id='D07'").bind(original.visibility, original.title, original.problem).run();
-			await db.prepare("DELETE FROM discord_entity_links WHERE entity_type='decision' AND entity_id='D07' AND destination_key='discussions'").run();
+			if (original)
+				await db
+					.prepare("UPDATE architecture_decisions SET visibility=?,title=?,problem=? WHERE id='D07'")
+					.bind(original.visibility, original.title, original.problem)
+					.run();
+			await db
+				.prepare("DELETE FROM discord_entity_links WHERE entity_type='decision' AND entity_id='D07' AND destination_key='discussions'")
+				.run();
 		}
 	});
+
+	it('renders all 53 Portuguese copies through the same embed renderer as the approved English copies', async () => {
+		const entries=(reviewPack as any).entries as any[], translated=(translations as any).entries as any[];expect(entries).toHaveLength(53);expect(translated).toHaveLength(53);
+		const rendered=new Map<string,{en:any;pt:any}>();
+		for(const entry of entries){
+			const item=translated.find((candidate)=>candidate.publicId===entry.canonicalId);expect(item,entry.canonicalId).toBeDefined();
+			const copy={...entry.discordCopy,alternatives:item.ptBR.alternatives.map((alternative:any,index:number)=>({id:alternative.id,title:entry.discordCopy.alternatives[index]}))};for(const field of ['title','question','discussion','conclusion'] as const)expect((entry.discordCopy[field]??'').trim().endsWith('?'),`${entry.canonicalId} ${field} punctuation`).toBe((item.ptBR[field]??'').trim().endsWith('?'));
+			const copySha256=await sha256Json(copy);expect(copySha256,entry.canonicalId).toBe(item.sourceContentSha256);expect(await sha256Json(item.ptBR),entry.canonicalId).toBe(item.translationContentSha256);expect(await sha256Json(item.assessment),entry.canonicalId).toBe(item.assessmentSha256);
+			const sourceSha256='a'.repeat(64),verified=await verifyCurrentPortuguesePublication({copyJson:JSON.stringify(copy),copySha256,copyApprovalState:'approved',copySourceRevision:item.sourceRevision,copySourceSha256:sourceSha256,currentSourceSha256:sourceSha256,
+				translationLocale:'pt-BR',translationJson:JSON.stringify(item.ptBR),translationSha256:item.translationContentSha256,translationSourceRevision:item.sourceRevision,translationSourceContentSha256:copySha256,assessmentJson:JSON.stringify(item.assessment),assessmentSha256:item.assessmentSha256});
+			expect(verified,entry.canonicalId).not.toBeNull();
+			const snapshot:any={id:entry.canonicalId,publicId:entry.canonicalId,title:entry.discordCopy.title,problem:entry.discordCopy.question,discussion:entry.discordCopy.discussion,decisionClass:'C',state:'discussion',questionState:'open',conclusion:entry.discordCopy.conclusion||null,alternatives:copy.alternatives.map((alt:any)=>({...alt,advantages:[],disadvantages:[],tradeoffs:[]}))};
+			const row:any={entityType:'decision',entityId:entry.canonicalId,sourceActivityId:'test',aggregateRevision:1};
+			const en=decisionEmbed(snapshot,row,{content:{...copy,problem:copy.question},footerIconUrl:null});const pt=decisionEmbed(snapshot,row,{locale:'pt-BR',content:verified!,footerIconUrl:null,rejectTruncation:true});
+			expect(pt.color,entry.canonicalId).toBe(en.color);expect(pt.footer.icon_url,entry.canonicalId).toBe(en.footer.icon_url);expect(pt.title.startsWith(`${entry.canonicalId} · `),entry.canonicalId).toBe(true);
+			expect(pt.description.match(/\*\*/g)?.length,entry.canonicalId).toBe(en.description.match(/\*\*/g)?.length);expect(pt.description.match(/\n/g)?.length??0,entry.canonicalId).toBe(en.description.match(/\n/g)?.length??0);expect([...pt.description].length,entry.canonicalId).toBeLessThanOrEqual(3900);
+			rendered.set(entry.canonicalId,{en,pt});
+		}
+		expect(rendered.get('D01')?.pt.description).toContain('**Discussão**');expect(rendered.get('D07')?.pt.description.match(/• /g)).toHaveLength(4);
+		for(const title of ['A\\* convencional','Conectividade pré\\-computada','Cache ou hierarquia','Planejador ponderado por recursos'])expect(rendered.get('D07')?.pt.description).toContain(title);
+		expect(rendered.get('D14')?.pt.description).toContain('YAML restrito, TOML, JSON e uma DSL específica');expect(rendered.get('D14')?.pt.description).toContain('Esses detalhes estão fora do escopo da unidade de formato aprovada e não devem ser inferidos a partir dela\\.');expect(rendered.get('D14')?.pt.description).not.toContain('não devem ser inferidos a partir dela?');
+		expect(rendered.get('D56')?.pt.description).toContain('Que evidências mostrarão');expect(rendered.get('D56')?.pt.description).not.toMatch(/validação (está )?concluída/i);
+		const migration=sourceFiles.find(([path])=>path.endsWith('0061_discord_architecture_portuguese_publications.sql'))?.[1];expect(migration).toBeDefined();for(const item of translated){expect(migration,`${item.publicId} migration content`).toContain(JSON.stringify(item.ptBR));expect(migration,`${item.publicId} migration translation hash`).toContain(item.translationContentSha256);expect(migration,`${item.publicId} migration assessment hash`).toContain(item.assessmentSha256);}
+	});
+
+	it('rejects stale copy, source, translation, revision and assessment hashes without fallback',async()=>{
+		const en={title:'Current title',question:'Current question',discussion:'',conclusion:'',alternatives:[]},pt={title:'Título atual',question:'Pergunta atual',discussion:'',conclusion:'',alternatives:[]};
+		const assessment={kind:'automated_semantic',result:'equivalent',agent:'Codex GPT-6',policyVersion:'v1',evidence:'Field-by-field translation assessment.',englishContentSha256:await sha256Json(en),translationContentSha256:await sha256Json(pt)};
+		const base={copyJson:JSON.stringify(en),copySha256:await sha256Json(en),copyApprovalState:'approved',copySourceRevision:4,copySourceSha256:'a'.repeat(64),currentSourceSha256:'a'.repeat(64),translationLocale:'pt-BR',translationJson:JSON.stringify(pt),translationSha256:await sha256Json(pt),translationSourceRevision:4,translationSourceContentSha256:await sha256Json(en),assessmentJson:JSON.stringify(assessment),assessmentSha256:await sha256Json(assessment)};
+		expect(await verifyCurrentPortuguesePublication(base)).not.toBeNull();expect(await verifyCurrentPortuguesePublication({...base,copySha256:'0'.repeat(64)})).toBeNull();expect(await verifyCurrentPortuguesePublication({...base,currentSourceSha256:'b'.repeat(64)})).toBeNull();
+		expect(await verifyCurrentPortuguesePublication({...base,translationSourceRevision:5})).toBeNull();expect(await verifyCurrentPortuguesePublication({...base,translationSourceContentSha256:'c'.repeat(64)})).toBeNull();expect(await verifyCurrentPortuguesePublication({...base,translationSha256:'d'.repeat(64)})).toBeNull();
+		expect(await verifyCurrentPortuguesePublication({...base,copyApprovalState:'draft'})).toBeNull();expect(await verifyCurrentPortuguesePublication({...base,translationLocale:'en'})).toBeNull();expect(await verifyCurrentPortuguesePublication({...base,assessmentSha256:'e'.repeat(64)})).toBeNull();
+	});
+
+	it('returns one ephemeral translated D07 embed and performs no database write',async()=>{
+		const source=(reviewPack as any).entries.find((entry:any)=>entry.canonicalId==='D07'),item=(translations as any).entries.find((entry:any)=>entry.publicId==='D07');
+		const en={...source.discordCopy,alternatives:item.ptBR.alternatives.map((alt:any,index:number)=>({id:alt.id,title:source.discordCopy.alternatives[index]}))};
+		const alternatives=en.alternatives.map((alt:any)=>({id:alt.id,title:alt.title}));const sourceSha256=await architecturePublicationDigest({id:'D07',title:source.officialProposal.en.title,problem:source.officialProposal.en.problem,decisionClass:'C',conclusion:null,alternatives});
+		const row={id:'D07',publicId:'D07',title:source.officialProposal.en.title,problem:source.officialProposal.en.problem,decisionClass:'C',status:'discussion',questionState:'open',conclusion:null,revision:4,discordTopicUrl:'https://discord.com/channels/1578496950393639105/1581095422204846294',
+			publicationCopyJson:JSON.stringify(en),publicationCopySha256:item.sourceContentSha256,copySourceRevision:item.sourceRevision,copySourceSha256:sourceSha256,copyApprovalState:'approved',translationLocale:'pt-BR',translationJson:JSON.stringify(item.ptBR),translationSha256:item.translationContentSha256,
+			translationSourceRevision:item.sourceRevision,translationSourceContentSha256:item.sourceContentSha256,translationAssessmentJson:JSON.stringify(item.assessment),translationAssessmentSha256:item.assessmentSha256};
+		const rows=en.alternatives.map((alt:any,position:number)=>({...row,alternativeId:alt.id,alternativeTitle:alt.title,position}));let writes=0;
+		const readOnlyDb={prepare:()=>({bind:()=>({all:async()=>({results:rows}),run:async()=>{writes++;throw Error('unexpected write');}})})};const forumId='1578604747609481287';
+		const requestPayload=payload({type:3,channel_id:forumId,channel:{id:forumId,type:11},data:{component_type:2,custom_id:ARCHITECTURE_PORTUGUESE_BUTTON_ID},message:{id:'1581095422204846294',channel_id:forumId,author:{id:appId,bot:true},embeds:[{footer:{text:'RustKore · Architecture',icon_url:'https://rustkore.dev/favicon.ico'}}]}});
+		const result=await handleDiscordInteraction(await signedRequest(requestPayload),runtime({rustkore_db:readOnlyDb,DISCORD_DECISIONS_FORUM_CHANNEL_ID:forumId}) as never),body=await result.json<any>();
+		expect(body).toMatchObject({type:4,data:{flags:64,allowed_mentions:{parse:[]}}});expect(body.data.content).toBeUndefined();expect(body.data.embeds).toHaveLength(1);expect(body.data.embeds[0].title).toBe('D07 · Quais dados de mapa, custos e algoritmos de navegação são necessários?');
+		expect(body.data.embeds[0].description).toContain('**Pergunta**');expect(body.data.embeds[0].description.match(/• /g)).toHaveLength(4);expect(body.data.embeds[0].footer).toEqual({text:'RustKore · Arquitetura',icon_url:'https://rustkore.dev/favicon.ico'});expect(writes).toBe(0);
+	});
+	it('rejects oversized translated embeds rather than silently truncating meaning',()=>{const snapshot:any={id:'DXX',publicId:'DXX',title:'Title',problem:'Question',decisionClass:'C',state:'discussion',questionState:'open',conclusion:null,alternatives:[]};const content:any={title:'Título',problem:'Pergunta',discussion:'texto '.repeat(500),conclusion:null,alternatives:[]};const row:any={entityType:'decision',entityId:'DXX',sourceActivityId:'test',aggregateRevision:1};expect(()=>decisionEmbed(snapshot,row,{locale:'pt-BR',content,footerIconUrl:null,rejectTruncation:true})).toThrow('translated_embed_exceeds_discord_limit');expect(()=>decisionEmbed(snapshot,row,{locale:'pt-BR',content:{...content,discussion:'ok',alternatives:Array.from({length:9},(_,index)=>({id:String(index),title:'Opção'}))},footerIconUrl:null,rejectTruncation:true})).toThrow('translated_embed_exceeds_discord_limit');});
 
 	it('does not reveal content for a non-starter or non-public decision interaction', async () => {
 		const forumId = '1578604747609481287';
 		const response = await handleDiscordInteraction(
-			await signedRequest(payload({
-				type: 3,
-				channel_id: '1583234386122514532',
-				channel: { id: '1583234386122514532', type: 11 },
-				data: { component_type: 2, custom_id: ARCHITECTURE_PORTUGUESE_BUTTON_ID },
-				message: { id: '1583234386122514533', channel_id: '1583234386122514532', author: { id: appId, bot: true } },
-			})),
+			await signedRequest(
+				payload({
+					type: 3,
+					channel_id: '1583234386122514532',
+					channel: { id: '1583234386122514532', type: 11 },
+					data: { component_type: 2, custom_id: ARCHITECTURE_PORTUGUESE_BUTTON_ID },
+					message: { id: '1583234386122514533', channel_id: '1583234386122514532', author: { id: appId, bot: true } },
+				}),
+			),
 			runtime({ DISCORD_DECISIONS_FORUM_CHANNEL_ID: forumId }) as never,
 		);
 		const result = await response.json<any>();
@@ -181,16 +273,21 @@ describe('BOT-M3 signed Discord HTTP interactions', () => {
 
 	it('returns an ephemeral unavailable response when the linked-record lookup exhausts the HTTP deadline', async () => {
 		const forumId = '1578604747609481287';
-		const request = await signedRequest(payload({
-			type: 3,
-			channel_id: '1583234386122514532',
-			channel: { id: '1583234386122514532', type: 11 },
-			data: { component_type: 2, custom_id: ARCHITECTURE_PORTUGUESE_BUTTON_ID },
-			message: { id: '1583234386122514532', channel_id: '1583234386122514532', author: { id: appId, bot: true } },
-		}));
+		const request = await signedRequest(
+			payload({
+				type: 3,
+				channel_id: '1583234386122514532',
+				channel: { id: '1583234386122514532', type: 11 },
+				data: { component_type: 2, custom_id: ARCHITECTURE_PORTUGUESE_BUTTON_ID },
+				message: { id: '1583234386122514532', channel_id: '1583234386122514532', author: { id: appId, bot: true } },
+			}),
+		);
 		vi.useFakeTimers();
 		const slowDb = { prepare: () => ({ bind: () => ({ all: () => new Promise<never>(() => {}) }) }) };
-		const pending = handleDiscordInteraction(request, runtime({ rustkore_db: slowDb, DISCORD_DECISIONS_FORUM_CHANNEL_ID: forumId }) as never);
+		const pending = handleDiscordInteraction(
+			request,
+			runtime({ rustkore_db: slowDb, DISCORD_DECISIONS_FORUM_CHANNEL_ID: forumId }) as never,
+		);
 		await vi.advanceTimersByTimeAsync(2_700);
 		const result = await (await pending).json<any>();
 		expect(result.type).toBe(4);
