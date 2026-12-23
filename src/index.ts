@@ -1948,7 +1948,7 @@ async function dashboardApi(request: Request, env: Env) {
 	}
 	if (path === "/api/admin/discord/architecture-tags/reconcile" && request.method === "POST") {
 		try {
-			const result = await reconcileArchitectureTagBatch(db, env, await request.json<any>());
+			const result = await reconcileArchitectureTagBatch(db, env, await request.json<any>(), requestCommitGuard);
 			return json(result, 200, { "cache-control": "no-store" });
 		} catch (error) {
 			const message = error instanceof Error ? error.message : "Architecture tag reconciliation failed";

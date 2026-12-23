@@ -84,39 +84,43 @@ async function readDiscordPlan(db: Database, env: TagReconciliationEnv, dIds: st
 	});
 	const snapshot = dIds.map((dId) => {
 		const question = byDId.get(dId) as any, topic = topicByDId.get(dId) as any, link = links.get(question.id);
-		return { dId, sourceRevision: question.revision, state: question.state, primaryTheme: question.primaryTheme, secondaryTheme: question.secondaryTheme,
+		return { dId, decisionId: question.id, sourceRevision: question.revision, state: question.state, primaryTheme: question.primaryTheme, secondaryTheme: question.secondaryTheme,
 			topicId: topic?.id ?? null, currentTagIds: Array.isArray(topic?.applied_tags) ? [...topic.applied_tags].sort() : null,
 			archived: topic?.thread_metadata?.archived ?? null, locked: topic?.thread_metadata?.locked ?? null,
 			link: link ? { guildId: link.guildId, channelId: link.channelId, threadId: link.threadId, starterMessageId: link.starterMessageId, processedRevision: link.processedRevision, latestRevision: link.latestRevision, latestOutboxState: link.latestOutboxState, archiveState: link.archiveState, archiveTimestamp: link.archiveTimestamp } : null };
 	});
 	const planSha256 = await sha256Json({ dIds, plan, snapshot });
-	return { plan, planSha256, d1Queries: 2, discordRequests: calls };
+	return { plan, snapshot, planSha256, d1Queries: 2, discordRequests: calls };
 }
 
-export async function enqueueArchitectureTagRefreshes(db: Database, questions: Array<{ id: string }>) {
-	if (!questions.length) return { queued: 0, alreadyQueued: 0 };
-	const ids = questions.map((question) => question.id);
-	const placeholders = ids.map(() => "?").join(",");
-	const eligibility = `entity_type='decision' AND destination_key='discussions' AND entity_id IN (${placeholders})
-		AND aggregate_revision=(SELECT MAX(latest.aggregate_revision) FROM discord_event_outbox latest WHERE latest.entity_type='decision' AND latest.entity_id=discord_event_outbox.entity_id AND latest.destination_key='discussions')
-		AND EXISTS(SELECT 1 FROM architecture_decisions d WHERE d.id=discord_event_outbox.entity_id AND d.visibility='public' AND d.status<>'draft' AND d.question_state IN ('open','closed'))
-		AND EXISTS(SELECT 1 FROM architecture_question_discord_classification c WHERE c.decision_id=discord_event_outbox.entity_id AND c.primary_theme IS NOT NULL)
-		AND EXISTS(SELECT 1 FROM discord_entity_links l WHERE l.entity_type='decision' AND l.entity_id=discord_event_outbox.entity_id AND l.destination_key='discussions')`;
-	const update = await db.prepare(`UPDATE discord_event_outbox SET
+export async function enqueueArchitectureTagRefreshes(db: Database, snapshots: any[], guard: { sql: string; bindings: unknown[] }) {
+	if (!snapshots.length) return { queued: 0, alreadyQueued: 0 };
+	const values = snapshots.map(() => "(?,?,?,?,?,?,?,?,?,?,?,?,?,?)").join(",");
+	const expectedBindings = snapshots.flatMap((snapshot) => [snapshot.decisionId, snapshot.sourceRevision, snapshot.state, snapshot.primaryTheme, snapshot.secondaryTheme,
+		snapshot.link.guildId, snapshot.link.channelId, snapshot.link.threadId, snapshot.link.starterMessageId, snapshot.link.processedRevision, snapshot.link.latestRevision,
+		snapshot.link.latestOutboxState, snapshot.link.archiveState, snapshot.link.archiveTimestamp]);
+	const expectedRows = `expected(decision_id,source_revision,question_state,primary_theme,secondary_theme,guild_id,channel_id,thread_id,starter_message_id,processed_revision,latest_revision,latest_outbox_state,archive_state,archive_timestamp) AS (VALUES ${values})`;
+	const validExpected = `SELECT COUNT(*) FROM expected e JOIN architecture_decisions d ON d.id=e.decision_id
+		JOIN architecture_question_discord_classification c ON c.decision_id=e.decision_id
+		JOIN discord_entity_links l ON l.entity_type='decision' AND l.entity_id=e.decision_id AND l.destination_key='discussions'
+		JOIN discord_event_outbox q ON q.entity_type='decision' AND q.entity_id=e.decision_id AND q.destination_key='discussions' AND q.aggregate_revision=e.latest_revision
+		WHERE d.visibility='public' AND d.status<>'draft' AND d.revision=e.source_revision AND d.question_state=e.question_state
+		AND c.primary_theme=e.primary_theme AND c.secondary_theme IS e.secondary_theme AND e.primary_theme IS NOT NULL
+		AND l.guild_id=e.guild_id AND l.channel_id=e.channel_id AND l.thread_id=e.thread_id AND l.starter_message_id=e.starter_message_id
+		AND l.processed_revision=e.processed_revision AND q.status='published' AND e.latest_outbox_state='published'
+		AND e.latest_revision=(SELECT MAX(latest.aggregate_revision) FROM discord_event_outbox latest WHERE latest.entity_type='decision' AND latest.entity_id=e.decision_id AND latest.destination_key='discussions')`;
+	const update = await db.prepare(`WITH ${expectedRows}
+		UPDATE discord_event_outbox SET
 		aggregate_revision=(SELECT COALESCE(MAX(revision.aggregate_revision),0)+1 FROM discord_event_outbox revision WHERE revision.entity_type='decision' AND revision.entity_id=discord_event_outbox.entity_id AND revision.destination_key='discussions'),
 		status='pending',attempts=0,next_attempt_at=unixepoch(),lease_token=NULL,lease_until=NULL,reconcile_required=0,last_error_code=NULL,publication_block_reason=NULL,published_at=NULL,
 		notification_required=0,snapshot_completed=0,notification_completed=1,notification_reconcile_required=0,updated_at=unixepoch()
-		WHERE ${eligibility} AND status='published'
-		AND (SELECT COUNT(*) FROM discord_event_outbox target WHERE target.entity_type='decision' AND target.destination_key='discussions' AND target.entity_id IN (${placeholders})
-			AND target.aggregate_revision=(SELECT MAX(latest.aggregate_revision) FROM discord_event_outbox latest WHERE latest.entity_type='decision' AND latest.entity_id=target.entity_id AND latest.destination_key='discussions')
-			AND target.status='published'
-			AND EXISTS(SELECT 1 FROM architecture_decisions d WHERE d.id=target.entity_id AND d.visibility='public' AND d.status<>'draft' AND d.question_state IN ('open','closed'))
-			AND EXISTS(SELECT 1 FROM architecture_question_discord_classification c WHERE c.decision_id=target.entity_id AND c.primary_theme IS NOT NULL)
-			AND EXISTS(SELECT 1 FROM discord_entity_links l WHERE l.entity_type='decision' AND l.entity_id=target.entity_id AND l.destination_key='discussions'))=${ids.length}`)
-		.bind(...ids, ...ids).run();
+		WHERE entity_type='decision' AND destination_key='discussions' AND status='published'
+		AND EXISTS(SELECT 1 FROM expected e WHERE e.decision_id=discord_event_outbox.entity_id AND e.latest_revision=discord_event_outbox.aggregate_revision)
+		AND (${validExpected})=${snapshots.length} AND (${guard.sql})`).bind(...expectedBindings, ...guard.bindings).run();
 	const changed = update.meta.changes ?? 0;
-	if (changed === ids.length) return { queued: changed, alreadyQueued: 0 };
+	if (changed === snapshots.length) return { queued: changed, alreadyQueued: 0 };
 	if (changed !== 0) throw new Error("Outbox refresh batch changed only part of its selection; inspect before retrying");
+	const ids = snapshots.map((snapshot) => snapshot.decisionId), placeholders = ids.map(() => "?").join(",");
 	const states = await db.prepare(`SELECT q.entity_id AS entityId,q.status,q.aggregate_revision AS revision,l.processed_revision AS processedRevision
 		FROM discord_event_outbox q JOIN discord_entity_links l ON l.entity_type='decision' AND l.entity_id=q.entity_id AND l.destination_key='discussions'
 		WHERE q.entity_type='decision' AND q.destination_key='discussions' AND q.entity_id IN (${placeholders})
@@ -126,7 +130,7 @@ export async function enqueueArchitectureTagRefreshes(db: Database, questions: A
 	throw new Error("One or more selected decisions have an active, blocked, unpublished, or missing outbox association");
 }
 
-export async function reconcileArchitectureTagBatch(db: Database, env: TagReconciliationEnv, body: any) {
+export async function reconcileArchitectureTagBatch(db: Database, env: TagReconciliationEnv, body: any, guard: { sql: string; bindings: unknown[] }) {
 	if (!body || typeof body !== "object" || Array.isArray(body)) throw new Error("Invalid reconciliation request");
 	if (Object.keys(body).some((key) => !["action", "dIds", "planSha256"].includes(key))) throw new Error("Unsupported reconciliation request field");
 	const dIds = normalizeIds(body.dIds);
@@ -138,8 +142,8 @@ export async function reconcileArchitectureTagBatch(db: Database, env: TagReconc
 	if (typeof body.planSha256 !== "string" || !/^[a-f0-9]{64}$/.test(body.planSha256) || body.planSha256 !== verified.planSha256) throw new Error("Discord state changed since dry-run; run dry_run again");
 	const eligible = verified.plan.filter((item: any) => item.result === "planned");
 	if (!eligible.length) return { mode: "outbox_enqueue", queued: 0, alreadyQueued: 0, conflicts, counts, planSha256: verified.planSha256 };
-	const questions = await readPublicArchitectureQuestions(db, false);
-	const byDId = new Map(questions.map((question: any) => [question.canonicalId, question]));
-	const result = await enqueueArchitectureTagRefreshes(db, eligible.map((item: any) => byDId.get(item.dId)));
+	const eligibleDIds = new Set(eligible.map((item: any) => item.dId));
+	const verifiedSnapshots = verified.snapshot.filter((snapshot: any) => eligibleDIds.has(snapshot.dId));
+	const result = await enqueueArchitectureTagRefreshes(db, verifiedSnapshots, guard);
 	return { mode: "outbox_enqueue", ...result, conflicts, counts, planSha256: verified.planSha256, dIds: eligible.map((item: any) => item.dId) };
 }

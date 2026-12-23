@@ -788,6 +788,7 @@ describe("M3.4 GitHub event schema and discovery", () => {
 	it("queues published architecture tag refreshes without architecture history and refuses partial batches", async () => {
 		const now = Math.floor(Date.now() / 1000), suffix = crypto.randomUUID();
 		const rows = ["published", "blocked"].map((status, index) => ({ id: `tag-refresh-${suffix}-${index}`, historyId: crypto.randomUUID(), status }));
+		const expected = (row: typeof rows[number], index: number) => ({ decisionId: row.id, sourceRevision: 1, state: "open", primaryTheme: "quality_testing", secondaryTheme: null, link: { guildId: "1578496950393639105", channelId: "1578604680479641600", threadId: `1581${String(index).padStart(13, "0")}`, starterMessageId: `1581${String(index).padStart(13, "0")}`, processedRevision: 4, latestRevision: 4, latestOutboxState: row.status, archiveState: null, archiveTimestamp: null } });
 		await db.batch(rows.flatMap((row, index) => [
 			db.prepare("INSERT INTO architecture_decisions(id,title,decision_class,problem,status,visibility,revision,question_state,created_at,updated_at) VALUES(?,?,'C',?,'discussion','public',1,'open',?,?)").bind(row.id, `Tag refresh ${index}`, "Classification refresh test.", now, now),
 			db.prepare("INSERT INTO architecture_question_discord_classification(decision_id,primary_theme) VALUES(?,'quality_testing')").bind(row.id),
@@ -796,12 +797,14 @@ describe("M3.4 GitHub event schema and discovery", () => {
 			db.prepare("INSERT INTO discord_entity_links(entity_type,entity_id,decision_id,destination_key,target_kind,guild_id,channel_id,thread_id,starter_message_id,source_history_id,processed_revision,created_at,updated_at) VALUES('decision',?,?,'discussions','forum_thread','1578496950393639105','1578604680479641600',?,?,?,4,?,?)").bind(row.id, row.id, `1581${String(index).padStart(13, "0")}`, `1581${String(index).padStart(13, "0")}`, row.historyId, now, now),
 		]));
 		try {
-			await expect(enqueueArchitectureTagRefreshes(db, rows.map(({ id }) => ({ id })))).rejects.toThrow(/active, blocked/);
+			await expect(enqueueArchitectureTagRefreshes(db, rows.map(expected), { sql: "1=1", bindings: [] })).rejects.toThrow(/active, blocked/);
 			expect(await db.prepare("SELECT status,aggregate_revision AS revision FROM discord_event_outbox WHERE entity_id=?").bind(rows[0].id).first<any>()).toEqual({ status: "published", revision: 4 });
-			const first = await enqueueArchitectureTagRefreshes(db, [{ id: rows[0].id }]);
+			await expect(enqueueArchitectureTagRefreshes(db, [expected(rows[0], 0)], { sql: "0=1", bindings: [] })).rejects.toThrow(/active, blocked/);
+			await expect(enqueueArchitectureTagRefreshes(db, [{ ...expected(rows[0], 0), sourceRevision: 2 }], { sql: "1=1", bindings: [] })).rejects.toThrow(/active, blocked/);
+			const first = await enqueueArchitectureTagRefreshes(db, [expected(rows[0], 0)], { sql: "1=1", bindings: [] });
 			expect(first).toEqual({ queued: 1, alreadyQueued: 0 });
 			expect(await db.prepare("SELECT status,aggregate_revision AS revision,snapshot_completed AS snapshotCompleted,notification_required AS notificationRequired FROM discord_event_outbox WHERE entity_id=?").bind(rows[0].id).first<any>()).toEqual({ status: "pending", revision: 5, snapshotCompleted: 0, notificationRequired: 0 });
-			expect(await enqueueArchitectureTagRefreshes(db, [{ id: rows[0].id }])).toEqual({ queued: 0, alreadyQueued: 1 });
+			expect(await enqueueArchitectureTagRefreshes(db, [expected(rows[0], 0)], { sql: "1=1", bindings: [] })).toEqual({ queued: 0, alreadyQueued: 1 });
 			expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_history WHERE entity_id=?").bind(rows[0].id).first<any>()).count)).toBe(1);
 		} finally {
 			await db.batch([db.prepare("DELETE FROM discord_entity_links WHERE entity_id IN (?,?)").bind(...rows.map(({ id }) => id)), db.prepare("DELETE FROM discord_event_outbox WHERE entity_id IN (?,?)").bind(...rows.map(({ id }) => id)), db.prepare("DELETE FROM architecture_history WHERE entity_id IN (?,?)").bind(...rows.map(({ id }) => id)), db.prepare("DELETE FROM architecture_question_discord_classification WHERE decision_id IN (?,?)").bind(...rows.map(({ id }) => id)), db.prepare("DELETE FROM architecture_decisions WHERE id IN (?,?)").bind(...rows.map(({ id }) => id))]);
