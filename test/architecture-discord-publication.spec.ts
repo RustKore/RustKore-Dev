@@ -83,4 +83,41 @@ describe("official architecture Discord publication", () => {
 		expect(portuguese.description).toContain("* Segunda opção");
 		expect(portuguese.description).toContain("1. Terceira opção");
 	});
+
+	it("keeps literal technical asterisks inside approved bold spans without widening Markdown", () => {
+		const snapshot = {
+			id: row.entityId,
+			publicId: "D07",
+			title: "Navigation",
+			problem: "Which algorithm?",
+			decisionClass: "B",
+			state: "discussion",
+			questionState: "open",
+			conclusion: null,
+			alternatives: [],
+			discussion: "**A* conventional**\n**Conventional A***\n**Context** uses `yaml-format`.\n- First item\n\\*literal escaped star\\*\n**malformed * emphasis",
+		} as any;
+		const description = decisionEmbed(snapshot, row).description;
+		const portuguese = decisionEmbed(snapshot, row, {
+			locale: "pt-BR",
+			content: {
+				title: "Navegação",
+				problem: "Qual algoritmo?",
+				discussion: "**A* convencional**\n**Conventional A***\n**Context** usa `yaml-format`.\n- Primeiro item\n\\*asterisco escapado literal\\*\n**ênfase * malformada",
+				conclusion: null,
+				alternatives: [],
+			},
+		});
+
+		expect(description).toContain("**A\\* conventional**");
+		expect(description).toContain("**Conventional A\\***");
+		expect(description).toContain("**Context** uses `yaml-format`\\.");
+		expect(description).toContain("- First item");
+		expect(description).toContain("\\*literal escaped star\\*");
+		expect(description).toContain("\\*\\*malformed \\* emphasis");
+		expect(description).not.toContain("**Conventional A***");
+		expect(portuguese.description).toContain("**A\\* convencional**");
+		expect(portuguese.description).toContain("**Conventional A\\***");
+		expect(portuguese.description).toContain("**Context** usa `yaml-format`\\.");
+	});
 });

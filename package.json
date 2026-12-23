@@ -24,6 +24,7 @@
     "privacy:local": "node scripts/privacy-local.mjs",
 		"discord": "node integrations/discord/publish.ts",
 		"discord:architecture-components": "node scripts/discord-architecture-components.mjs",
+		"discord:architecture-embeds": "esbuild scripts/discord-architecture-embeds.mjs --bundle --platform=node --format=esm --target=node22 --outfile=node_modules/.rustkore-discord-architecture-embeds.mjs && node node_modules/.rustkore-discord-architecture-embeds.mjs",
     "discord:lab": "node scripts/discord-lab.mjs",
     "architecture:spec-drift": "node scripts/architecture-spec-drift.mjs"
   },
@@ -33,6 +34,7 @@
     "@playwright/test": "^1.66.0",
     "@types/node": "^26.6.12",
     "@vitest/coverage-istanbul": "~5.1.2",
+    "esbuild": "^0.28.2",
     "eslint": "^10.17.0",
     "prettier": "^3.10.3",
     "typescript": "^5.9.3",
