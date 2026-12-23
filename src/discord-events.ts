@@ -1090,10 +1090,6 @@ async function processDecisionEvent(db: Database, env: EventEnv, row: ClaimedEve
 		let thread=linkedTopic?.thread??await client.get<ForumThread>(`/channels/${link.threadId}`);
 		if(thread.id!==link.threadId||thread.parent_id!==forumId||thread.guild_id!==GUILD_ID||thread.type!==11||thread.owner_id!==botId||thread.thread_metadata?.locked){await finishFailure(db,row,"blocked","destination_mismatch");return {processed:true,reason:"topic_unavailable_or_moderated"};}
 		let desiredTagPlan:ReturnType<typeof planDecisionForumTags>;try{desiredTagPlan=planDecisionForumTags(snapshot,thread.applied_tags??[],statusTags,themeTags);}catch(error){const tagReason=error instanceof Error&&error.message==="discord_tag_limit_exceeded"?"discord_tag_limit_exceeded":"architecture_discord_tag_not_configured";await finishFailure(db,row,"blocked","destination_mismatch",{publicationBlockReason:tagReason});return {processed:true,reason:tagReason};}
-		if(desiredTagPlan.managed&&desiredTagPlan.tagIds.join(",")!==[...new Set(thread.applied_tags??[])].join(",")){
-			if(!await taskEventIsStillPublic(db,row))throw new Error("destination_mismatch");await assertLease(db,row);const wasArchived=thread.thread_metadata?.archived===true;thread=await client.patch<ForumThread>(`/channels/${link.threadId}`,{applied_tags:desiredTagPlan.tagIds});
-			if(desiredTagPlan.tagIds.some((tag)=>!thread.applied_tags?.includes(tag))||thread.thread_metadata?.archived!==wasArchived)throw new Error("invalid_response");
-		}
 		let starter=linkedTopic?.message??await client.get<ForumMessage>(`/channels/${link.threadId}/messages/${link.starterMessageId}`);
 		adoptedLegacyTopic ||= row.entityType==="decision"&&officialThreadId===link.threadId&&readEmbedCorrelation(starter.embeds).state==="absent"&&messageCorrelationUrls(starter).length===0&&!hasLegacyEntityFooterMarker(starter);
 		if(starter.id!==link.starterMessageId||starter.channel_id!==link.threadId||starter.author?.id!==botId||(!adoptedLegacyTopic&&!starterHasTaskMarker(starter,row,link.sourceActivityId))){await finishFailure(db,row,"blocked","destination_mismatch");return {processed:true,reason:"topic_correlation_invalid"};}
@@ -1118,6 +1114,10 @@ async function processDecisionEvent(db: Database, env: EventEnv, row: ClaimedEve
 			// A pending archive only records intent. If the Discord response was lost, the archive
 			// could have been performed by a moderator; without a persisted timestamp, never reopen.
 			await finishFailure(db,row,"blocked","destination_mismatch");return {processed:true,reason:"moderator_archive_preserved"};
+		}
+		if(desiredTagPlan.managed&&desiredTagPlan.tagIds.join(",")!==[...new Set(thread.applied_tags??[])].join(",")){
+			if(!await taskEventIsStillPublic(db,row))throw new Error("destination_mismatch");await assertLease(db,row);const wasArchived=thread.thread_metadata?.archived===true;thread=await client.patch<ForumThread>(`/channels/${link.threadId}`,{applied_tags:desiredTagPlan.tagIds});
+			if(desiredTagPlan.tagIds.some((tag)=>!thread.applied_tags?.includes(tag))||thread.thread_metadata?.archived!==wasArchived)throw new Error("invalid_response");
 		}
 		const desiredName=decisionTopicTitle(snapshot);if(thread.name!==desiredName){if(!await taskEventIsStillPublic(db,row))throw new Error("destination_mismatch");await assertLease(db,row);thread=await client.patch<ForumThread>(`/channels/${link.threadId}`,{name:desiredName});}
 		if(!row.snapshotCompleted){

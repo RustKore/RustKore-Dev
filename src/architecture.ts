@@ -2,6 +2,7 @@ import { taskDashboardStateSql } from "./task-state.js";
 import channelConfig from "../integrations/discord/channels.json";
 import { sha256Json } from "../integrations/discord/architecture-publication-approval.js";
 import { architectureEditorialReviewApi } from "./architecture-editorial-review.js";
+import { decisionEmbed } from "./discord-events.js";
 
 type ArchitectureSession = { collaboratorId: string; githubLogin: string; sessionHash: string };
 type ArchitectureHooks = {
@@ -68,6 +69,11 @@ const translationAssessmentMatches = (assessment: any, sourceContentSha256: stri
 	if (assessment.kind === "automated_semantic") return assessment.englishContentSha256 === sourceContentSha256;
 	if (assessment.kind === "human_editorial_review") return assessment.sourceContentSha256 === sourceContentSha256;
 	return false;
+};
+const validatePortugueseDiscordEmbed = (source: any, english: any, portuguese: any, questionState: "open" | "closed" | null) => {
+	const id = String(source.id ?? "editorial-validation"), state = String(source.status ?? (questionState === "closed" ? "applied" : "discussion"));
+	const content = { ...portuguese, problem: portuguese.question };
+	decisionEmbed({ id, publicId: typeof source.publicId === "string" ? source.publicId : null, sourceSha256: "", discordTopicUrl: null, title: english.title, problem: english.question, discussion: english.discussion, decisionClass: String(source.decisionClass ?? "C"), state, questionState, conclusion: english.conclusion || null, primaryTheme: null, secondaryTheme: null, alternatives: english.alternatives.map((item: any) => ({ id: item.id, title: item.title, advantages: [], disadvantages: [], tradeoffs: [] })) }, { entityType: "decision", entityId: id, sourceActivityId: "editorial-validation", aggregateRevision: 1 }, { locale: "pt-BR", content, footerIconUrl: null, rejectTruncation: true });
 };
 
 function planChangeSet(patch: unknown, elementRows: any[], relationshipRows: any[]) {
@@ -265,7 +271,7 @@ export async function architectureApi(request: Request, env: { rustkore_db: D1Da
 		const canApproveCopy = await hooks.authorize(identity, "review").then(() => true, () => false);
 		const loadSource = async () => {
 			const [decision, alternatives] = await Promise.all([
-				db.prepare("SELECT id,title,problem,decision_class AS decisionClass,conclusion,revision FROM architecture_decisions WHERE id=? AND visibility='public'").bind(decisionId).first<any>(),
+				db.prepare("SELECT id,title,problem,decision_class AS decisionClass,conclusion,status,question_state AS questionState,revision FROM architecture_decisions WHERE id=? AND visibility='public'").bind(decisionId).first<any>(),
 				db.prepare("SELECT id,title FROM architecture_alternatives WHERE decision_id=? ORDER BY position,id").bind(decisionId).all<any>(),
 			]);
 			if (!decision) return null;
@@ -314,6 +320,7 @@ export async function architectureApi(request: Request, env: { rustkore_db: D1Da
 					return { id: item.id, title: validText(item.title, "Portuguese alternative title", 200) };
 				});
 				const translation = { title: validText(translationInput.title, "Portuguese publication title", 200), question: validText(translationInput.question, "Portuguese publication question", 2000), discussion: validText(translationInput.discussion, "Portuguese discussion", 4000, true), conclusion: validText(translationInput.conclusion ?? "", "Portuguese conclusion", 2000, true), alternatives: translationAlternatives };
+				validatePortugueseDiscordEmbed(current.decision, copy, translation, current.decision.questionState === "open" || current.decision.questionState === "closed" ? current.decision.questionState : null);
 				const copySha256 = await sha256Json(copy), translationSha256 = await sha256Json(translation), approved = action === "approve", eventId = randomId(), ts = epoch();
 				const translationAssessment = approved ? { kind: "human_editorial_review", result: "equivalent", reviewerId: identity.collaboratorId, reviewedAt: ts, authorizationReference, sourceContentSha256: copySha256, translationContentSha256: translationSha256 } : { kind: "pending_human_editorial_review", result: "requires_review", sourceContentSha256: copySha256, translationContentSha256: translationSha256 };
 				const translationAssessmentSha256 = await sha256Json(translationAssessment);
@@ -369,15 +376,17 @@ export async function architectureApi(request: Request, env: { rustkore_db: D1Da
 			const portugueseEditorial = body.publicationTranslation;
 			if (!isRecord(portugueseEditorial)) return response({ error: "A reviewed Portuguese publicationTranslation is required before a question can become public" }, 400);
 			const authorizationReference = validText(body.authorizationReference, "authorizationReference", 500);
+			const id = `question-${randomId()}`;
 			const copy = { title: validText(editorial.title, "publication title", 200), question: validText(editorial.question, "publication question", 2000), discussion: validText(editorial.discussion, "discussion prompt", 2000), conclusion: validText(editorial.conclusion ?? "", "publication conclusion", 2000, true), alternatives: [] as Array<{id:string;title:string}> };
 			const translation = normalizeQuestionPublicationTranslation(portugueseEditorial, copy.alternatives);
+			validatePortugueseDiscordEmbed({ id, status: state === "open" ? "discussion" : "applied" }, copy, translation, state);
 			if (state === "closed" && !copy.conclusion) return response({ error: "An English conclusion is required before publishing a closed question" }, 400);
 			const check = await db.batch([
 				db.prepare(`SELECT COUNT(*) AS count FROM architecture_elements WHERE archived_at IS NULL AND id IN (${components.map(() => "?").join(",") || "NULL"})`).bind(...components),
 				db.prepare(`SELECT COUNT(*) AS count FROM tasks WHERE id IN (${tasks.map(() => "?").join(",") || "NULL"})`).bind(...tasks),
 			]);
 			if (Number((check[0].results?.[0] as any)?.count) !== components.length || Number((check[1].results?.[0] as any)?.count) !== tasks.length) return response({ error: "Unknown component or task" }, 400);
-			const id = `question-${randomId()}`, ts = epoch(), rev = 1, historyId = randomId(), sourceSha256 = await sha256Json({ id, title, problem: description, decisionClass: "C", conclusion: conclusion || null, alternatives: [] }), contentSha256 = await sha256Json(copy), translationSha256 = await sha256Json(translation), translationAssessment = { kind: "human_editorial_review", result: "equivalent", reviewerId: actor.collaboratorId, reviewedAt: ts, authorizationReference, sourceContentSha256: contentSha256, translationContentSha256: translationSha256 }, translationAssessmentSha256 = await sha256Json(translationAssessment), statements: D1PreparedStatement[] = [
+			const ts = epoch(), rev = 1, historyId = randomId(), sourceSha256 = await sha256Json({ id, title, problem: description, decisionClass: "C", conclusion: conclusion || null, alternatives: [] }), contentSha256 = await sha256Json(copy), translationSha256 = await sha256Json(translation), translationAssessment = { kind: "human_editorial_review", result: "equivalent", reviewerId: actor.collaboratorId, reviewedAt: ts, authorizationReference, sourceContentSha256: contentSha256, translationContentSha256: translationSha256 }, translationAssessmentSha256 = await sha256Json(translationAssessment), statements: D1PreparedStatement[] = [
 				db.prepare(`INSERT INTO architecture_decisions(id,title,decision_class,problem,status,visibility,conclusion,revision,author_id,owner_id,created_at,updated_at,published_at,question_state,discord_topic_url) SELECT ?,?,'C',?,'discussion','public',?,?,?, ?,?,?,? ,?,? WHERE EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL)`).bind(id,title,description,conclusion || null,rev,actor.collaboratorId,actor.collaboratorId,ts,ts,ts,state,topic || null,actor.sessionHash,actor.collaboratorId),
 				db.prepare(`INSERT INTO architecture_apply_assertions(decision_id,assertion_ok) SELECT ?,CASE WHEN EXISTS(SELECT 1 FROM architecture_decisions d WHERE d.id=? AND d.revision=1 AND d.question_state=? AND d.author_id=? AND EXISTS(SELECT 1 FROM web_sessions s JOIN collaborators c ON c.id=s.collaborator_id WHERE s.session_hash=? AND c.id=? AND s.expires_at>unixepoch() AND c.suspended_at IS NULL)) THEN 1 ELSE 0 END WHERE EXISTS(SELECT 1 FROM architecture_decisions WHERE id=?)`).bind(id,id,state,actor.collaboratorId,actor.sessionHash,actor.collaboratorId,id),
 			];
