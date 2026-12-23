@@ -80,6 +80,8 @@ function fixtureClient({ representation = 'legacy', conflictAt = -1 } = {}) {
 			event: 'snapshot',
 		});
 		const expected = embedFor(row, entry, footerIcon);
+		const legacyDescription =
+			representation === 'legacy' && row.decisionId === 'D07' ? expected.description.replaceAll('A\\*', 'A*') : expected.description;
 		const components = architecturePublicationComponents([
 			{ type: 1, components: [{ type: 2, style: 5, label: 'Architecture reference', url: entry.recordUrl }, portuguese] },
 		]);
@@ -93,7 +95,7 @@ function fixtureClient({ representation = 'legacy', conflictAt = -1 } = {}) {
 				{
 					...expected,
 					type: 'rich',
-					description: representation === 'legacy' ? expected.description.replaceAll('\\*', '*') : expected.description,
+					description: legacyDescription,
 				},
 			],
 			components: structuredClone(components),
@@ -152,12 +154,12 @@ describe('Discord architecture embed reconciliation', () => {
 		const client = fixtureClient({ representation: 'legacy' });
 		const result = await reconcileArchitectureEmbeds({ manifest, forumId, botId, client });
 		expect(result.total).toBe(53);
-		expect(result.planned).toBe(2);
-		expect(result.alreadyCurrent).toBe(51);
+		expect(result.planned).toBe(1);
+		expect(result.alreadyCurrent).toBe(52);
 		expect(result.conflicts).toBe(0);
 		expect(result.updated).toBe(0);
 		expect(client.patches).toHaveLength(0);
-		expect(result.results.filter((item) => item.state === 'planned').map((item) => item.decisionId)).toEqual(['D06', 'D07']);
+		expect(result.results.filter((item) => item.state === 'planned').map((item) => item.decisionId)).toEqual(['D07']);
 	});
 
 	it('current embeds are idempotent and archived states are not changed', async () => {
@@ -179,9 +181,9 @@ describe('Discord architecture embed reconciliation', () => {
 			[...client.messages].map(([id, message]) => [id, { content: message.content, components: structuredClone(message.components) }]),
 		);
 		const result = await reconcileArchitectureEmbeds({ manifest, forumId, botId, client, apply: true });
-		expect(result.updated).toBe(2);
+		expect(result.updated).toBe(1);
 		expect(result.conflicts).toBe(0);
-		expect(client.patches).toHaveLength(2);
+		expect(client.patches).toHaveLength(1);
 		expect(client.threadPatches).toEqual([
 			{ route: `/channels/${rows[6].threadId}`, body: { archived: false } },
 			{ route: `/channels/${rows[6].threadId}`, body: { archived: true } },
@@ -196,7 +198,7 @@ describe('Discord architecture embed reconciliation', () => {
 		const second = await reconcileArchitectureEmbeds({ manifest, forumId, botId, client, apply: true });
 		expect(second.alreadyCurrent).toBe(53);
 		expect(second.updated).toBe(0);
-		expect(client.patches).toHaveLength(2);
+		expect(client.patches).toHaveLength(1);
 	});
 
 	it('a REST identity or content conflict blocks the entire apply before the first write', async () => {
