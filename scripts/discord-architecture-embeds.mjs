@@ -35,6 +35,7 @@ const stableComponents = (value) =>
 	);
 const withoutDescription = (embed) => {
 	const { description: _description, ...rest } = embed;
+	if (rest.type === 'rich') delete rest.type;
 	if (rest.footer && typeof rest.footer === 'object') {
 		const { proxy_icon_url: _proxyIconUrl, ...footer } = rest.footer;
 		rest.footer = footer;
@@ -188,6 +189,19 @@ async function inspectOne(row, entry, { forumId, botId, client }) {
 	return { thread, message, expected, state: current.description === expected.description ? 'already_current' : 'planned' };
 }
 
+async function verifyThreadArchiveState(row, { forumId, client }, archived, locked) {
+	const thread = await client.get(`/channels/${row.threadId}`);
+	if (
+		thread?.id !== row.threadId ||
+		thread?.guild_id !== channels.guildId ||
+		thread?.parent_id !== forumId ||
+		thread?.thread_metadata?.archived !== archived ||
+		thread?.thread_metadata?.locked !== locked
+	)
+		throw new Error(`archive_state_changed:${row.decisionId}`);
+	return thread;
+}
+
 export async function reconcileArchitectureEmbeds({
 	manifest,
 	pack = reviewPack,
@@ -259,8 +273,13 @@ export async function reconcileArchitectureEmbeds({
 			continue;
 		}
 		const entry = entries.get(item.row.decisionId);
+		let operationError = null;
+		let restorationError = null;
+		let archiveTransitionAttempted = false;
+		let initialLocked = false;
 		try {
 			const current = await inspectOne(item.row, entry, { forumId, botId, client });
+			initialLocked = current.thread.thread_metadata?.locked === true;
 			if (
 				current.thread.thread_metadata?.archived !== item.result.archived ||
 				current.message.content !== item.result.originalContent ||
@@ -271,6 +290,11 @@ export async function reconcileArchitectureEmbeds({
 				item.result = { ...item.result, state: 'already_current' };
 				onResult(item.result);
 				continue;
+			}
+			if (item.result.archived) {
+				archiveTransitionAttempted = true;
+				await client.patch(`/channels/${item.row.threadId}`, { archived: false });
+				await verifyThreadArchiveState(item.row, { forumId, client }, false, current.thread.thread_metadata?.locked === true);
 			}
 			const patched = await client.patch(`/channels/${item.row.threadId}/messages/${item.row.starterMessageId}`, {
 				embeds: [current.expected],
@@ -284,17 +308,38 @@ export async function reconcileArchitectureEmbeds({
 				patched?.embeds?.[0]?.description !== current.expected.description
 			)
 				throw new Error(`post_patch_verification_failed:${item.row.decisionId}`);
-			const latestThread = await client.get(`/channels/${item.row.threadId}`);
-			if (latestThread?.thread_metadata?.archived !== item.result.archived || latestThread?.thread_metadata?.locked === true)
-				throw new Error(`archive_state_changed:${item.row.decisionId}`);
-			item.result = { ...item.result, state: 'updated' };
-			updated++;
-			onResult(item.result);
+			if (!item.result.archived) await verifyThreadArchiveState(item.row, { forumId, client }, false, initialLocked);
 		} catch (error) {
-			item.result = { ...item.result, state: 'conflict', code: error instanceof Error ? error.message : 'update_failed' };
+			operationError = error instanceof Error ? error.message : 'update_failed';
+		} finally {
+			if (archiveTransitionAttempted) {
+				try {
+					const latestThread = await client.get(`/channels/${item.row.threadId}`);
+					if (latestThread?.thread_metadata?.archived !== item.result.archived) {
+						await client.patch(`/channels/${item.row.threadId}`, { archived: item.result.archived });
+					}
+					await verifyThreadArchiveState(item.row, { forumId, client }, item.result.archived, initialLocked);
+				} catch (error) {
+					try {
+						await verifyThreadArchiveState(item.row, { forumId, client }, item.result.archived, initialLocked);
+					} catch {
+						restorationError = error instanceof Error ? error.message : 'archive_restore_failed';
+					}
+				}
+			}
+		}
+		if (restorationError || operationError) {
+			item.result = {
+				...item.result,
+				state: 'conflict',
+				code: restorationError ? `archive_restore_failed:${restorationError}` : operationError,
+			};
 			onResult(item.result);
 			break;
 		}
+		item.result = { ...item.result, state: 'updated' };
+		updated++;
+		onResult(item.result);
 	}
 	return {
 		total: inspected.length,

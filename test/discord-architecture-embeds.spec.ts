@@ -90,7 +90,11 @@ function fixtureClient({ representation = 'legacy', conflictAt = -1 } = {}) {
 			author: { id: botId, bot: true },
 			content: '',
 			embeds: [
-				{ ...expected, description: representation === 'legacy' ? expected.description.replaceAll('\\*', '*') : expected.description },
+				{
+					...expected,
+					type: 'rich',
+					description: representation === 'legacy' ? expected.description.replaceAll('\\*', '*') : expected.description,
+				},
 			],
 			components: structuredClone(components),
 		});
@@ -98,6 +102,7 @@ function fixtureClient({ representation = 'legacy', conflictAt = -1 } = {}) {
 	}
 	return {
 		patches,
+		threadPatches: [],
 		messages,
 		archiveStates,
 		getCalls: 0,
@@ -118,10 +123,25 @@ function fixtureClient({ representation = 'legacy', conflictAt = -1 } = {}) {
 			throw new Error('unexpected_get');
 		},
 		async patch(route, body) {
+			const thread = /^\/channels\/(\d{17,20})$/.exec(route);
+			if (thread) {
+				this.threadPatches.push({ route, body: structuredClone(body) });
+				archiveStates.set(thread[1], body.archived);
+				return {
+					id: thread[1],
+					guild_id: guildId,
+					parent_id: forumId,
+					type: 11,
+					owner_id: botId,
+					thread_metadata: { archived: body.archived, locked: false },
+				};
+			}
+			const starter = /^\/channels\/(\d{17,20})\/messages\/(\d{17,20})$/.exec(route);
+			if (!starter) throw new Error('unexpected_patch');
+			if (archiveStates.get(starter[1])) throw new Error('cannot_edit_archived_thread');
 			patches.push({ route, body: structuredClone(body) });
-			const id = route.split('/').at(-1);
-			const message = messages.get(id);
-			message.embeds = structuredClone(body.embeds);
+			const message = messages.get(starter[2]);
+			message.embeds = body.embeds.map((embed) => ({ ...structuredClone(embed), type: 'rich' }));
 			return structuredClone(message);
 		},
 	};
@@ -162,6 +182,10 @@ describe('Discord architecture embed reconciliation', () => {
 		expect(result.updated).toBe(2);
 		expect(result.conflicts).toBe(0);
 		expect(client.patches).toHaveLength(2);
+		expect(client.threadPatches).toEqual([
+			{ route: `/channels/${rows[6].threadId}`, body: { archived: false } },
+			{ route: `/channels/${rows[6].threadId}`, body: { archived: true } },
+		]);
 		for (const patch of client.patches) expect(Object.keys(patch.body)).toEqual(['embeds']);
 		for (const row of rows) {
 			const message = client.messages.get(row.starterMessageId);
