@@ -5,6 +5,7 @@ import worker from "../src/index";
 import { buildEntityNavigationUrl, enqueueExpiredTaskEvents, processDiscordEventBatch, processOneDiscordEvent, enqueueInitialTaskBackfill, enqueuePublicArchitectureQuestionEvents, taskEventOutboxStatement, taskEventsForReleasedLeaseStatement, PUBLIC_DECISION_HISTORY_OPERATIONS } from "../src/discord-events";
 import { ARCHITECTURE_PORTUGUESE_BUTTON_ID } from "../integrations/discord/architecture-components.js";
 import { discoverPublicGitHubEvents } from "../src/github-events";
+import { enqueueArchitectureTagRefreshes } from "../src/discord-tag-reconciliation";
 import { buildPrivacyInventory, inspectPrivacyQueryPlans, validatePrivacyCoverage } from "../src/privacy";
 import { applyPrivacyTreatment, buildPrivacyTreatmentPlan, validatePrivacyTreatmentCoverage, verifyPrivacyTreatment } from "../src/privacy-treatment";
 import { PRIVACY_EXCLUDED_SOURCES } from "../src/privacy-coverage";
@@ -782,6 +783,28 @@ describe("M3.4 GitHub event schema and discovery", () => {
 		} finally {
 			if (clockAdvanced) vi.useRealTimers();
 			await db.batch([db.prepare("DELETE FROM discord_event_outbox WHERE entity_type IN ('issue','release')"), db.prepare("DELETE FROM discord_github_events"), db.prepare("DELETE FROM discord_github_entities"), db.prepare("DELETE FROM discord_github_reconciliation_scans"),db.prepare("DELETE FROM discord_github_poll_sources")]);
+		}
+	});
+	it("queues published architecture tag refreshes without architecture history and refuses partial batches", async () => {
+		const now = Math.floor(Date.now() / 1000), suffix = crypto.randomUUID();
+		const rows = ["published", "blocked"].map((status, index) => ({ id: `tag-refresh-${suffix}-${index}`, historyId: crypto.randomUUID(), status }));
+		await db.batch(rows.flatMap((row, index) => [
+			db.prepare("INSERT INTO architecture_decisions(id,title,decision_class,problem,status,visibility,revision,question_state,created_at,updated_at) VALUES(?,?,'C',?,'discussion','public',1,'open',?,?)").bind(row.id, `Tag refresh ${index}`, "Classification refresh test.", now, now),
+			db.prepare("INSERT INTO architecture_question_discord_classification(decision_id,primary_theme) VALUES(?,'quality_testing')").bind(row.id),
+			db.prepare("INSERT INTO architecture_history(id,entity_type,entity_id,revision,operation,snapshot_json,created_at,visibility) VALUES(?,'decision',?,1,'question_updated','{}',?,'public')").bind(row.historyId, row.id, now),
+			db.prepare("INSERT INTO discord_event_outbox(id,source_history_id,entity_type,entity_id,decision_id,destination_key,aggregate_revision,status,attempts,next_attempt_at,created_at,updated_at,snapshot_completed,notification_required,notification_completed) VALUES(?,?, 'decision',?,?,'discussions',4,?,0,?,?,?,1,0,1)").bind(`event-${row.historyId}`, row.historyId, row.id, row.id, row.status, now, now, now),
+			db.prepare("INSERT INTO discord_entity_links(entity_type,entity_id,decision_id,destination_key,target_kind,guild_id,channel_id,thread_id,starter_message_id,source_history_id,processed_revision,created_at,updated_at) VALUES('decision',?,?,'discussions','forum_thread','1578496950393639105','1578604680479641600',?,?,?,4,?,?)").bind(row.id, row.id, `1581${String(index).padStart(13, "0")}`, `1581${String(index).padStart(13, "0")}`, row.historyId, now, now),
+		]));
+		try {
+			await expect(enqueueArchitectureTagRefreshes(db, rows.map(({ id }) => ({ id })))).rejects.toThrow(/active, blocked/);
+			expect(await db.prepare("SELECT status,aggregate_revision AS revision FROM discord_event_outbox WHERE entity_id=?").bind(rows[0].id).first<any>()).toEqual({ status: "published", revision: 4 });
+			const first = await enqueueArchitectureTagRefreshes(db, [{ id: rows[0].id }]);
+			expect(first).toEqual({ queued: 1, alreadyQueued: 0 });
+			expect(await db.prepare("SELECT status,aggregate_revision AS revision,snapshot_completed AS snapshotCompleted,notification_required AS notificationRequired FROM discord_event_outbox WHERE entity_id=?").bind(rows[0].id).first<any>()).toEqual({ status: "pending", revision: 5, snapshotCompleted: 0, notificationRequired: 0 });
+			expect(await enqueueArchitectureTagRefreshes(db, [{ id: rows[0].id }])).toEqual({ queued: 0, alreadyQueued: 1 });
+			expect(Number((await db.prepare("SELECT COUNT(*) AS count FROM architecture_history WHERE entity_id=?").bind(rows[0].id).first<any>()).count)).toBe(1);
+		} finally {
+			await db.batch([db.prepare("DELETE FROM discord_entity_links WHERE entity_id IN (?,?)").bind(...rows.map(({ id }) => id)), db.prepare("DELETE FROM discord_event_outbox WHERE entity_id IN (?,?)").bind(...rows.map(({ id }) => id)), db.prepare("DELETE FROM architecture_history WHERE entity_id IN (?,?)").bind(...rows.map(({ id }) => id)), db.prepare("DELETE FROM architecture_question_discord_classification WHERE decision_id IN (?,?)").bind(...rows.map(({ id }) => id)), db.prepare("DELETE FROM architecture_decisions WHERE id IN (?,?)").bind(...rows.map(({ id }) => id))]);
 		}
 	});
 });
@@ -6817,6 +6840,20 @@ describe("Discord transactional task outbox", () => {
 		expect(configured.status).toBe(200); expect(body.deliveryEnabled).toBe(true); expect(body.forumConfigured).toBe(true); expect(body.outboundRequests).toBe(0); expect(body.dryRun).toBe(true);
 		expect(body.destinationConfigured).toEqual({ tasks: true, discussions: false, issues: false, pull_requests: false, releases: false });
 		expect(body.inspectable.some((row: any) => row.entityId === created.body.id)).toBe(true); expect(body.wouldProcess.some((row: any) => row.entityId === created.body.id)).toBe(true); expect(discordRequests).toBe(0);
+	});
+
+	it("restricts architecture tag reconciliation to authenticated administrators before any Discord read", async () => {
+		const login = `tag-reconciliation-maintainer-${crypto.randomUUID()}`, member = await credential(login, "collaborator", `tag-reconciliation-${crypto.randomUUID()}`);
+		orgMemberships.set(login, "member"); organizationTeams.set(login, new Set(["Maintainers"]));
+		await db.prepare("UPDATE collaborators SET github_login=? WHERE id=?").bind(login, member.collaboratorId).run();
+		const session = await createWebSession(member.collaboratorId);
+		let discordRequests = 0;
+		const result = await webRequest("/api/admin/discord/architecture-tags/reconcile", "POST", session, { action: "dry_run", dIds: ["D01"] }, {
+			...runtimeEnv, DISCORD_EVENT_DELIVERY_ENABLED: "true", DISCORD_BOT_TOKEN: "synthetic-bot-secret", DISCORD_APPLICATION_ID: "1578496955555555555", DISCORD_DECISIONS_FORUM_CHANNEL_ID: "1578604680479641600",
+			discord_api: { async fetch() { discordRequests++; return response({}); } },
+		});
+		expect(result.status).toBe(403);
+		expect(discordRequests).toBe(0);
 	});
 
 	it("processes tasks, decisions, issues and releases through the shared, budgeted dispatcher", async () => {
