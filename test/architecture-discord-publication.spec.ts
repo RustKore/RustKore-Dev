@@ -1,10 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { decisionEmbed, resolveDecisionTopicCorrelation, reviewedAlternativeSubsetIsValid } from "../src/discord-events.js";
+import { decisionEmbed, desiredDecisionForumTags, resolveDecisionTopicCorrelation, reviewedAlternativeSubsetIsValid } from "../src/discord-events.js";
 import { architecturePublicationDigest, architecturePublicationIsApproved } from "../integrations/discord/architecture-publication-approval.js";
 
 const row = { entityType: "decision", entityId: "decision-11111111-1111-4111-8111-111111111111", aggregateRevision: 2, sourceActivityId: "22222222-2222-4222-8222-222222222222" } as any;
 
 describe("official architecture Discord publication", () => {
+	it("replaces only managed theme and state tags and maps the canonical question lifecycle", () => {
+		const statusTags = { pending:"p",investigating:"i",blocking:"b",resolved:"r",cancelled:"c" }, themeTags = { configuration:"cfg",quality_testing:"qa",navigation:"nav" };
+		expect(desiredDecisionForumTags({questionState:"open",primaryTheme:"configuration",secondaryTheme:"quality_testing"},["manual","p","nav"],statusTags,themeTags)).toEqual(["manual","p","cfg","qa"]);
+		expect(desiredDecisionForumTags({questionState:"closed",primaryTheme:"navigation",secondaryTheme:null},["manual","p","cfg"],statusTags,themeTags)).toEqual(["manual","r","nav"]);
+		expect(()=>desiredDecisionForumTags({questionState:"open",primaryTheme:"gameplay",secondaryTheme:null},[],statusTags,themeTags)).toThrow("architecture_tag_not_configured");
+	});
 	it("does not treat URL and database correlations as independent permission to duplicate", () => {
 		const url = "https://discord.com/channels/1578496950393639105/1580297512810717385";
 		expect(resolveDecisionTopicCorrelation(null, null)).toEqual({ action: "create", threadId: null });
