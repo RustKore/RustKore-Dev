@@ -95,11 +95,22 @@ async function readDiscordPlan(db: Database, env: TagReconciliationEnv, dIds: st
 
 export async function enqueueArchitectureTagRefreshes(db: Database, snapshots: any[], guard: { sql: string; bindings: unknown[] }) {
 	if (!snapshots.length) return { queued: 0, alreadyQueued: 0 };
-	const values = snapshots.map(() => "(?,?,?,?,?,?,?,?,?,?,?,?,?,?)").join(",");
-	const expectedBindings = snapshots.flatMap((snapshot) => [snapshot.decisionId, snapshot.sourceRevision, snapshot.state, snapshot.primaryTheme, snapshot.secondaryTheme,
-		snapshot.link.guildId, snapshot.link.channelId, snapshot.link.threadId, snapshot.link.starterMessageId, snapshot.link.processedRevision, snapshot.link.latestRevision,
-		snapshot.link.latestOutboxState, snapshot.link.archiveState, snapshot.link.archiveTimestamp]);
-	const expectedRows = `expected(decision_id,source_revision,question_state,primary_theme,secondary_theme,guild_id,channel_id,thread_id,starter_message_id,processed_revision,latest_revision,latest_outbox_state,archive_state,archive_timestamp) AS (VALUES ${values})`;
+	const expectedRows = `expected AS (SELECT
+		json_extract(value,'$.decisionId') AS decision_id,
+		json_extract(value,'$.sourceRevision') AS source_revision,
+		json_extract(value,'$.state') AS question_state,
+		json_extract(value,'$.primaryTheme') AS primary_theme,
+		json_extract(value,'$.secondaryTheme') AS secondary_theme,
+		json_extract(value,'$.link.guildId') AS guild_id,
+		json_extract(value,'$.link.channelId') AS channel_id,
+		json_extract(value,'$.link.threadId') AS thread_id,
+		json_extract(value,'$.link.starterMessageId') AS starter_message_id,
+		json_extract(value,'$.link.processedRevision') AS processed_revision,
+		json_extract(value,'$.link.latestRevision') AS latest_revision,
+		json_extract(value,'$.link.latestOutboxState') AS latest_outbox_state,
+		json_extract(value,'$.link.archiveState') AS archive_state,
+		json_extract(value,'$.link.archiveTimestamp') AS archive_timestamp
+		FROM json_each(?))`;
 	const validExpected = `SELECT COUNT(*) FROM expected e JOIN architecture_decisions d ON d.id=e.decision_id
 		JOIN architecture_question_discord_classification c ON c.decision_id=e.decision_id
 		JOIN discord_entity_links l ON l.entity_type='decision' AND l.entity_id=e.decision_id AND l.destination_key='discussions'
@@ -116,7 +127,7 @@ export async function enqueueArchitectureTagRefreshes(db: Database, snapshots: a
 		notification_required=0,snapshot_completed=0,notification_completed=1,notification_reconcile_required=0,updated_at=unixepoch()
 		WHERE entity_type='decision' AND destination_key='discussions' AND status='published'
 		AND EXISTS(SELECT 1 FROM expected e WHERE e.decision_id=discord_event_outbox.entity_id AND e.latest_revision=discord_event_outbox.aggregate_revision)
-		AND (${validExpected})=${snapshots.length} AND (${guard.sql})`).bind(...expectedBindings, ...guard.bindings).run();
+		AND (${validExpected})=${snapshots.length} AND (${guard.sql})`).bind(JSON.stringify(snapshots), ...guard.bindings).run();
 	const changed = update.meta.changes ?? 0;
 	if (changed === snapshots.length) return { queued: changed, alreadyQueued: 0 };
 	if (changed !== 0) throw new Error("Outbox refresh batch changed only part of its selection; inspect before retrying");
