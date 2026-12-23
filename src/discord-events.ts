@@ -99,8 +99,9 @@ function safeTopicText(value: unknown, max: number) {
 	const clean = String(value ?? "").replace(/[\u0000-\u001f\u007f]/g, " ").replace(/@(everyone|here)/gi, "@\u200b$1").replace(/<@([!&]?\d+)>/g, "@\u200b$1").trim();
 	return [...clean].slice(0, max).join("") || "Task";
 }
-function safeDiscordText(value: unknown, max: number) {
-	const clean = String(value ?? "").replace(/[\u0000-\u001f\u007f]/g, " ").replace(/@(everyone|here)/gi, "@\u200b$1").replace(/<@([!&]?\d+)>/g, "@\u200b$1").replace(/([\\`*_{}\[\]()#+\-.!|>~])/g, "\\$1").trim();
+function safeDiscordText(value: unknown, max: number, preserveNewlines = false) {
+	const controls = preserveNewlines ? /[\u0000-\u0009\u000b\u000c\u000e-\u001f\u007f]/g : /[\u0000-\u001f\u007f]/g;
+	const clean = String(value ?? "").replace(/\r\n?/g,"\n").replace(controls, " ").replace(/@(everyone|here)/gi, "@\u200b$1").replace(/<@([!&]?\d+)>/g, "@\u200b$1").replace(/([\\`*_{}\[\]()#+\-.!|>~])/g, "\\$1").trim();
 	return [...clean].slice(0, max).join("") || "—";
 }
 function markerFor(row: Pick<ClaimedEvent, "entityId" | "entityType">) { return row.entityType === "decision" ? `rk-decision:${row.entityId}` : row.entityType === "issue" ? `rk-issue:${row.entityId}` : row.entityType === "pull_request" ? `rk-pull-request:${row.entityId}` : row.entityType === "release" ? `rk-release:${row.entityId}` : `rk-task:${row.entityId}`; }
@@ -502,7 +503,7 @@ async function taskSnapshot(db: Database, taskId: string): Promise<TaskSnapshot 
 	return { ...task, dependencies: dependencies.results } as TaskSnapshot;
 }
 
-type DecisionSnapshot = { id:string; publicId:string|null; sourceSha256:string; discordTopicUrl:string|null; title:string; problem:string; discussion?:string; decisionClass:string; state:string; questionState:"open"|"closed"|null; conclusion:string|null; alternatives:Array<{id:string;title:string;advantages:string[];disadvantages:string[];tradeoffs:string[]}> };
+export type DecisionSnapshot = { id:string; publicId:string|null; sourceSha256:string; discordTopicUrl:string|null; title:string; problem:string; discussion?:string; decisionClass:string; state:string; questionState:"open"|"closed"|null; conclusion:string|null; alternatives:Array<{id:string;title:string;advantages:string[];disadvantages:string[];tradeoffs:string[]}> };
 type DecisionSnapshotResult = DecisionSnapshot | { unpublishable:true } | null;
 export function reviewedAlternativeSubsetIsValid(reviewed: unknown, sourceAlternativeIds: readonly string[]): reviewed is Array<{ id: string; title: string }> {
 	if (!Array.isArray(reviewed) || reviewed.length > sourceAlternativeIds.length) return false;
@@ -553,21 +554,29 @@ async function adoptOfficialDecisionTopic(db:Database,client:DiscordClient,row:C
 	return {thread,message};
 }
 
-export function decisionEmbed(snapshot: DecisionSnapshot, row: ClaimedEvent) {
+export type DecisionEmbedLocale = "en" | "pt-BR";
+export type DecisionEmbedContent = { title:string; problem:string; discussion?:string; conclusion:string|null; alternatives:Array<{id:string;title:string}> };
+export function decisionEmbed(snapshot: DecisionSnapshot, row: DiscordCorrelationIdentity, options: {locale?:DecisionEmbedLocale;content?:DecisionEmbedContent;footerIconUrl?:string|null;rejectTruncation?:boolean} = {}) {
+	const locale=options.locale??"en",content=options.content??snapshot;
+	const renderText=(value:unknown,max:number)=>{const rendered=options.rejectTruncation?safeDiscordText(value,10_000,true):safeDiscordText(value,max,true);if(options.rejectTruncation&&[...rendered].length>max)throw new Error("translated_embed_exceeds_discord_limit");return [...rendered].slice(0,max).join("");};
 	const state = snapshot.state.toLowerCase();
 	const discussionOpen = snapshot.questionState === "closed" ? false : snapshot.questionState === "open" || ["discussion","proposed","under_review"].includes(state);
-	const statuses:Record<string,string>={discussion:"Discussion",proposed:"Proposed",under_review:"Under review",approved:"Approved",applied:"Applied",rejected:"Rejected",deferred:"Deferred",superseded:"Superseded"};
-	const status = snapshot.questionState === "closed" ? "Closed" : snapshot.questionState === "open" ? "Open" : statuses[state] ?? "Unspecified";
+	const labels=locale==="pt-BR"?{question:"Pergunta",alternatives:"Opções em discussão",conclusion:"Conclusão",discussion:"Discussão",status:"Estado",defaultDiscussion:"Compartilhe evidências ou argumentos relacionados a esta questão."}:{question:"Question",alternatives:"Options under consideration",conclusion:"Conclusion",discussion:"Discussion",status:"Status",defaultDiscussion:"Share evidence or reasoning related to this question."};
+	const statuses:Record<string,string>=locale==="pt-BR"?{discussion:"Discussão",proposed:"Proposta",under_review:"Em revisão",approved:"Aprovada",applied:"Aplicada",rejected:"Rejeitada",deferred:"Adiada",superseded:"Substituída"}:{discussion:"Discussion",proposed:"Proposed",under_review:"Under review",approved:"Approved",applied:"Applied",rejected:"Rejected",deferred:"Deferred",superseded:"Superseded"};
+	const status = snapshot.questionState === "closed" ? (locale==="pt-BR"?"Encerrada":"Closed") : snapshot.questionState === "open" ? (locale==="pt-BR"?"Aberta":"Open") : statuses[state] ?? (locale==="pt-BR"?"Não especificado":"Unspecified");
 	const color = state === "approved" || state === "applied" ? EVENT_COLORS.success : state === "rejected" ? EVENT_COLORS.rejection : snapshot.questionState === "open" || state === "proposed" || state === "under_review" || state === "discussion" ? EVENT_COLORS.discussion : EVENT_COLORS.neutral;
-	const alternatives = discussionOpen ? snapshot.alternatives.map((alternative) => `• ${safeDiscordText(alternative.title,100)}`).filter(Boolean) : [];
-	const sections = [`**Question**\n${safeDiscordText(snapshot.problem,900)}`];
-	if (alternatives.length) sections.push(`**Options under consideration**\n${alternatives.slice(0,8).join("\n")}`);
-	if(snapshot.conclusion)sections.push(`**Conclusion**\n${safeDiscordText(snapshot.conclusion,900)}`);
-	if (discussionOpen) sections.push(`**Discussion**\n${safeDiscordText(snapshot.discussion ?? "Share evidence or reasoning related to this question.",2000)}`);
-	sections.push(`**Status**\n${status}`);
-	const description = sections.join("\n\n").slice(0,3900);
-	const title=`${snapshot.publicId?`${snapshot.publicId} · `:""}${snapshot.title}`;
-	return {title:safeDiscordText(title,256),description,color,footer:{text:friendlyFooter(row),icon_url:eventCorrelationIcon(row,"snapshot")}};
+	if (options.rejectTruncation && discussionOpen && content.alternatives.length > 8) throw new Error("translated_embed_exceeds_discord_limit");
+	const alternatives = discussionOpen ? content.alternatives.map((alternative) => `• ${renderText(alternative.title,100)}`).filter(Boolean) : [];
+	const sections = [`**${labels.question}**\n${renderText(content.problem,900)}`];
+	if (alternatives.length) sections.push(`**${labels.alternatives}**\n${alternatives.slice(0,8).join("\n")}`);
+	if(content.conclusion)sections.push(`**${labels.conclusion}**\n${renderText(content.conclusion,900)}`);
+	if (discussionOpen) sections.push(`**${labels.discussion}**\n${renderText(content.discussion ?? labels.defaultDiscussion,2000)}`);
+	sections.push(`**${labels.status}**\n${status}`);
+	const fullDescription=sections.join("\n\n");if(options.rejectTruncation&&[...fullDescription].length>3900)throw new Error("translated_embed_exceeds_discord_limit");
+	const description = [...fullDescription].slice(0,3900).join("");
+	const title=`${snapshot.publicId?`${snapshot.publicId} · `:""}${content.title}`;
+	const footer:any={text:locale==="pt-BR"?"RustKore · Arquitetura":friendlyFooter(row)};const icon=options.footerIconUrl!==undefined?options.footerIconUrl:eventCorrelationIcon(row,"snapshot");if(icon)footer.icon_url=icon;
+	return {title:renderText(title,256),description,color,footer};
 }
 
 function decisionNotificationEmbed(row: ClaimedEvent, operation: string, snapshot: DecisionSnapshot) {

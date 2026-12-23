@@ -3,14 +3,15 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 const sourceFiles = Object.entries(import.meta.glob<string>('../migrations/*.sql', { eager: true, query: '?raw', import: 'default' }));
 import {
 	awaitWithinDeadline,
-	composePortugueseArchitectureReply,
 	handleDiscordInteraction,
 	parseBotAllowedChannelIds,
 	validateAiSelection,
-	verifyCurrentPortugueseEditorial,
+	verifyCurrentPortuguesePublication,
 } from '../src/bot/discord-http';
-import { sha256Json } from '../integrations/discord/architecture-publication-approval.js';
+import { architecturePublicationDigest, sha256Json } from '../integrations/discord/architecture-publication-approval.js';
+import { decisionEmbed } from '../src/discord-events';
 import reviewPack from '../integrations/discord/architecture-editorial-review-pack.json';
+import translations from '../integrations/discord/architecture-publication-translations.pt-BR.json';
 import worker from '../src/index';
 import { retrieveKnowledge, retrieveKnowledgeWithArchitecture } from '../src/bot/knowledge';
 import { composeSelectedEvidence } from '../src/bot/hybrid';
@@ -200,123 +201,53 @@ describe('BOT-M3 signed Discord HTTP interactions', () => {
 		}
 	});
 
-	it('uses only the applied, hash-valid bilingual proposal and preserves the 53 package copies without stale static fields', async () => {
-		const entries = (reviewPack as any).entries as any[];
-		expect(entries).toHaveLength(53);
-		const rendered = new Map<string, string>();
-		for (const entry of entries) {
-			const currentAlternatives = (entry.discordCopy.alternatives as string[]).map((title, index) => ({
-				id: `${entry.canonicalId}-alt-${index}`,
-				title,
-			}));
-			const proposal = {
-				officialRecord: entry.officialProposal,
-				discordCopy: {
-					...entry.discordCopy,
-					alternatives: (entry.discordCopy.alternatives as string[]).map((title, sourceIndex) => ({ sourceIndex, title })),
-				},
-			};
-			const proposalJson = JSON.stringify(proposal);
-			const proposalSha256 = await sha256Json(proposal);
-			const copy = {
-				...entry.discordCopy,
-				alternatives: currentAlternatives.map(({ id, title }) => ({ id, title })),
-			};
-			const copyJson = JSON.stringify(copy);
-			const copySha256 = await sha256Json(copy);
-			const verified = await verifyCurrentPortugueseEditorial({
-				proposalJson,
-				proposalSha256,
-				reviewedContentSha256: proposalSha256,
-				reviewState: 'published',
-				copyJson,
-				copySha256,
-				copyApprovalState: 'approved',
-				copySourceRevision: 8,
-				currentRevision: 8,
-				currentTitle: entry.officialProposal.ptBR.title,
-				currentProblem: entry.officialProposal.ptBR.problem,
-				currentAlternatives,
-			});
-			expect(verified, entry.canonicalId).not.toBeNull();
-			const content = composePortugueseArchitectureReply(
-				{
-					motivation: entry.sourceSnapshot.motivation === 'not recorded' ? '' : entry.sourceSnapshot.motivation,
-					recommendation: entry.sourceSnapshot.recommendation === 'not recorded' ? '' : entry.sourceSnapshot.recommendation,
-					evidenceJson: JSON.stringify(entry.evidence),
-					conclusion: '',
-				},
-				verified!,
-				currentAlternatives.length,
-			);
-			expect([...content].length, entry.canonicalId).toBeLessThanOrEqual(1_900);
-			expect(content).not.toContain('Direção registrada');
-			expect(content).not.toContain('Alternativas disponíveis');
-			rendered.set(entry.canonicalId, content);
+	it('renders all 53 Portuguese copies through the same embed renderer as the approved English copies', async () => {
+		const entries=(reviewPack as any).entries as any[], translated=(translations as any).entries as any[];expect(entries).toHaveLength(53);expect(translated).toHaveLength(53);
+		const rendered=new Map<string,{en:any;pt:any}>();
+		for(const entry of entries){
+			const item=translated.find((candidate)=>candidate.publicId===entry.canonicalId);expect(item,entry.canonicalId).toBeDefined();
+			const copy={...entry.discordCopy,alternatives:item.ptBR.alternatives.map((alternative:any,index:number)=>({id:alternative.id,title:entry.discordCopy.alternatives[index]}))};
+			const copySha256=await sha256Json(copy);expect(copySha256,entry.canonicalId).toBe(item.sourceContentSha256);expect(await sha256Json(item.ptBR),entry.canonicalId).toBe(item.translationContentSha256);expect(await sha256Json(item.assessment),entry.canonicalId).toBe(item.assessmentSha256);
+			const sourceSha256='a'.repeat(64),verified=await verifyCurrentPortuguesePublication({copyJson:JSON.stringify(copy),copySha256,copyApprovalState:'approved',copySourceRevision:item.sourceRevision,copySourceSha256:sourceSha256,currentSourceSha256:sourceSha256,
+				translationLocale:'pt-BR',translationJson:JSON.stringify(item.ptBR),translationSha256:item.translationContentSha256,translationSourceRevision:item.sourceRevision,translationSourceContentSha256:copySha256,assessmentJson:JSON.stringify(item.assessment),assessmentSha256:item.assessmentSha256});
+			expect(verified,entry.canonicalId).not.toBeNull();
+			const snapshot:any={id:entry.canonicalId,publicId:entry.canonicalId,title:entry.discordCopy.title,problem:entry.discordCopy.question,discussion:entry.discordCopy.discussion,decisionClass:'C',state:'discussion',questionState:'open',conclusion:entry.discordCopy.conclusion||null,alternatives:copy.alternatives.map((alt:any)=>({...alt,advantages:[],disadvantages:[],tradeoffs:[]}))};
+			const row:any={entityType:'decision',entityId:entry.canonicalId,sourceActivityId:'test',aggregateRevision:1};
+			const en=decisionEmbed(snapshot,row,{content:{...copy,problem:copy.question},footerIconUrl:null});const pt=decisionEmbed(snapshot,row,{locale:'pt-BR',content:verified!,footerIconUrl:null,rejectTruncation:true});
+			expect(pt.color,entry.canonicalId).toBe(en.color);expect(pt.footer.icon_url,entry.canonicalId).toBe(en.footer.icon_url);expect(pt.title.startsWith(`${entry.canonicalId} · `),entry.canonicalId).toBe(true);
+			expect(pt.description.match(/\*\*/g)?.length,entry.canonicalId).toBe(en.description.match(/\*\*/g)?.length);expect(pt.description.match(/\n/g)?.length??0,entry.canonicalId).toBe(en.description.match(/\n/g)?.length??0);expect([...pt.description].length,entry.canonicalId).toBeLessThanOrEqual(3900);
+			rendered.set(entry.canonicalId,{en,pt});
 		}
-		expect(rendered.get('D01')).toContain('Sem essas fronteiras, o escopo e os critérios de aceite podem divergir.');
-		expect(rendered.get('D01')).not.toContain('**Discussão**');
-		for (const name of ['Conventional A*', 'Precomputed connectivity', 'Cache or hierarchy', 'Resource-weighted planner'])
-			expect(rendered.get('D07')).toContain(name);
-		expect(rendered.get('D07')).toContain('Alternativas registradas (nomes oficiais)');
-		expect(rendered.get('D14')).toContain('YAML foi aprovado como formato nativo');
-		for (const old of ['Restricted YAML', 'TOML', 'Purpose-built DSL', 'Direção registrada'])
-			expect(rendered.get('D14')).not.toContain(old);
-		expect(rendered.get('D56')).toContain('Que evidências demonstrariam');
-		expect(rendered.get('D56')).not.toMatch(/validação (está )?concluída/i);
+		expect(rendered.get('D01')?.pt.description).toContain('**Discussão**');expect(rendered.get('D07')?.pt.description.match(/• /g)).toHaveLength(4);
+		for(const title of ['A\\* convencional','Conectividade pré\\-computada','Cache ou hierarquia','Planejador ponderado por recursos'])expect(rendered.get('D07')?.pt.description).toContain(title);
+		expect(rendered.get('D14')?.pt.description).toContain('YAML restrito, TOML, JSON e uma DSL específica');expect(rendered.get('D14')?.pt.description).toContain('histórico da decisão, não como comparação ativa');
+		expect(rendered.get('D56')?.pt.description).toContain('Que evidências mostrarão');expect(rendered.get('D56')?.pt.description).not.toMatch(/validação (está )?concluída/i);
 	});
 
-	it('rejects stale proposal, copy hash, approval state, or source revision rather than falling back to an older translation', async () => {
-		const base = {
-			proposalJson: JSON.stringify({
-				officialRecord: {
-					ptBR: { title: 'Título atual', problem: 'Pergunta atual' },
-					en: { title: 'Current title', problem: 'Current question' },
-				},
-				discordCopy: { title: 'Current title', question: 'Current question', discussion: '', conclusion: '', alternatives: [] },
-			}),
-			proposalSha256: '',
-			reviewedContentSha256: '',
-			reviewState: 'published',
-			copyJson: JSON.stringify({ title: 'Current title', question: 'Current question', discussion: '', conclusion: '', alternatives: [] }),
-			copySha256: '',
-			copyApprovalState: 'approved',
-			copySourceRevision: 4,
-			currentRevision: 4,
-			currentTitle: 'Título atual',
-			currentProblem: 'Pergunta atual',
-			currentAlternatives: [],
-		};
-		base.proposalSha256 = await sha256Json(JSON.parse(base.proposalJson));
-		base.reviewedContentSha256 = base.proposalSha256;
-		base.copySha256 = await sha256Json(JSON.parse(base.copyJson));
-		expect(await verifyCurrentPortugueseEditorial(base)).not.toBeNull();
-		expect(await verifyCurrentPortugueseEditorial({ ...base, proposalSha256: '0'.repeat(64) })).toBeNull();
-		expect(await verifyCurrentPortugueseEditorial({ ...base, copySha256: '1'.repeat(64) })).toBeNull();
-		expect(await verifyCurrentPortugueseEditorial({ ...base, reviewState: 'pending' })).toBeNull();
-		expect(await verifyCurrentPortugueseEditorial({ ...base, copyApprovalState: 'draft' })).toBeNull();
-		expect(await verifyCurrentPortugueseEditorial({ ...base, currentRevision: 5 })).toBeNull();
-		expect(await verifyCurrentPortugueseEditorial({ ...base, currentProblem: 'Pergunta alterada' })).toBeNull();
+	it('rejects stale copy, source, translation, revision and assessment hashes without fallback',async()=>{
+		const en={title:'Current title',question:'Current question',discussion:'',conclusion:'',alternatives:[]},pt={title:'Título atual',question:'Pergunta atual',discussion:'',conclusion:'',alternatives:[]};
+		const assessment={kind:'automated_semantic',result:'equivalent',agent:'Codex GPT-6',policyVersion:'v1',evidence:'Field-by-field translation assessment.',englishContentSha256:await sha256Json(en),translationContentSha256:await sha256Json(pt)};
+		const base={copyJson:JSON.stringify(en),copySha256:await sha256Json(en),copyApprovalState:'approved',copySourceRevision:4,copySourceSha256:'a'.repeat(64),currentSourceSha256:'a'.repeat(64),translationLocale:'pt-BR',translationJson:JSON.stringify(pt),translationSha256:await sha256Json(pt),translationSourceRevision:4,translationSourceContentSha256:await sha256Json(en),assessmentJson:JSON.stringify(assessment),assessmentSha256:await sha256Json(assessment)};
+		expect(await verifyCurrentPortuguesePublication(base)).not.toBeNull();expect(await verifyCurrentPortuguesePublication({...base,copySha256:'0'.repeat(64)})).toBeNull();expect(await verifyCurrentPortuguesePublication({...base,currentSourceSha256:'b'.repeat(64)})).toBeNull();
+		expect(await verifyCurrentPortuguesePublication({...base,translationSourceRevision:5})).toBeNull();expect(await verifyCurrentPortuguesePublication({...base,translationSourceContentSha256:'c'.repeat(64)})).toBeNull();expect(await verifyCurrentPortuguesePublication({...base,translationSha256:'d'.repeat(64)})).toBeNull();
+		expect(await verifyCurrentPortuguesePublication({...base,copyApprovalState:'draft'})).toBeNull();expect(await verifyCurrentPortuguesePublication({...base,translationLocale:'en'})).toBeNull();expect(await verifyCurrentPortuguesePublication({...base,assessmentSha256:'e'.repeat(64)})).toBeNull();
 	});
 
-	it('omits complete sections at the Discord limit instead of truncating their meaning', async () => {
-		const content = composePortugueseArchitectureReply(
-			{ motivation: 'Source has discussion', recommendation: '', evidenceJson: '', conclusion: '' },
-			{
-				title: 'Título',
-				problem: 'Pergunta '.repeat(125),
-				alternatives: Array.from({ length: 20 }, (_, index) => ({
-					id: `alternative-${index}`,
-					title: `Official alternative ${index} `.repeat(5),
-				})),
-			},
-			20,
-		);
-		expect([...content].length).toBeLessThanOrEqual(1_900);
-		expect(content).not.toContain('conteúdo resumido');
-		expect(content).not.toContain('Alternativas registradas (nomes oficiais)');
-		expect(content).toContain('Outros trechos foram omitidos');
+	it('returns one ephemeral translated D07 embed and performs no database write',async()=>{
+		const source=(reviewPack as any).entries.find((entry:any)=>entry.canonicalId==='D07'),item=(translations as any).entries.find((entry:any)=>entry.publicId==='D07');
+		const en={...source.discordCopy,alternatives:item.ptBR.alternatives.map((alt:any,index:number)=>({id:alt.id,title:source.discordCopy.alternatives[index]}))};
+		const alternatives=en.alternatives.map((alt:any)=>({id:alt.id,title:alt.title}));const sourceSha256=await architecturePublicationDigest({id:'D07',title:source.officialProposal.en.title,problem:source.officialProposal.en.problem,decisionClass:'C',conclusion:null,alternatives});
+		const row={id:'D07',publicId:'D07',title:source.officialProposal.en.title,problem:source.officialProposal.en.problem,decisionClass:'C',status:'discussion',questionState:'open',conclusion:null,revision:4,discordTopicUrl:'https://discord.com/channels/1578496950393639105/1581095422204846294',
+			publicationCopyJson:JSON.stringify(en),publicationCopySha256:item.sourceContentSha256,copySourceRevision:item.sourceRevision,copySourceSha256:sourceSha256,copyApprovalState:'approved',translationLocale:'pt-BR',translationJson:JSON.stringify(item.ptBR),translationSha256:item.translationContentSha256,
+			translationSourceRevision:item.sourceRevision,translationSourceContentSha256:item.sourceContentSha256,translationAssessmentJson:JSON.stringify(item.assessment),translationAssessmentSha256:item.assessmentSha256};
+		const rows=en.alternatives.map((alt:any,position:number)=>({...row,alternativeId:alt.id,alternativeTitle:alt.title,position}));let writes=0;
+		const readOnlyDb={prepare:()=>({bind:()=>({all:async()=>({results:rows}),run:async()=>{writes++;throw Error('unexpected write');}})})};const forumId='1578604747609481287';
+		const requestPayload=payload({type:3,channel_id:forumId,channel:{id:forumId,type:11},data:{component_type:2,custom_id:ARCHITECTURE_PORTUGUESE_BUTTON_ID},message:{id:'1581095422204846294',channel_id:forumId,author:{id:appId,bot:true},embeds:[{footer:{text:'RustKore · Architecture',icon_url:'https://rustkore.dev/favicon.ico'}}]}});
+		const result=await handleDiscordInteraction(await signedRequest(requestPayload),runtime({rustkore_db:readOnlyDb,DISCORD_DECISIONS_FORUM_CHANNEL_ID:forumId}) as never),body=await result.json<any>();
+		expect(body).toMatchObject({type:4,data:{flags:64,allowed_mentions:{parse:[]}}});expect(body.data.content).toBeUndefined();expect(body.data.embeds).toHaveLength(1);expect(body.data.embeds[0].title).toBe('D07 · Quais dados de mapa, custos e algoritmos de navegação são necessários?');
+		expect(body.data.embeds[0].description).toContain('**Pergunta**');expect(body.data.embeds[0].description.match(/• /g)).toHaveLength(4);expect(body.data.embeds[0].footer).toEqual({text:'RustKore · Arquitetura',icon_url:'https://rustkore.dev/favicon.ico'});expect(writes).toBe(0);
 	});
+	it('rejects oversized translated embeds rather than silently truncating meaning',()=>{const snapshot:any={id:'DXX',publicId:'DXX',title:'Title',problem:'Question',decisionClass:'C',state:'discussion',questionState:'open',conclusion:null,alternatives:[]};const content:any={title:'Título',problem:'Pergunta',discussion:'texto '.repeat(500),conclusion:null,alternatives:[]};const row:any={entityType:'decision',entityId:'DXX',sourceActivityId:'test',aggregateRevision:1};expect(()=>decisionEmbed(snapshot,row,{locale:'pt-BR',content,footerIconUrl:null,rejectTruncation:true})).toThrow('translated_embed_exceeds_discord_limit');expect(()=>decisionEmbed(snapshot,row,{locale:'pt-BR',content:{...content,discussion:'ok',alternatives:Array.from({length:9},(_,index)=>({id:String(index),title:'Opção'}))},footerIconUrl:null,rejectTruncation:true})).toThrow('translated_embed_exceeds_discord_limit');});
 
 	it('does not reveal content for a non-starter or non-public decision interaction', async () => {
 		const forumId = '1578604747609481287';
