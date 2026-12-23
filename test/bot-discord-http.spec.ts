@@ -216,10 +216,13 @@ describe('BOT-M3 signed Discord HTTP interactions', () => {
 			const en=decisionEmbed(snapshot,row,{content:{...copy,problem:copy.question},footerIconUrl:null});const pt=decisionEmbed(snapshot,row,{locale:'pt-BR',content:verified!,footerIconUrl:null,rejectTruncation:true});
 			expect(pt.color,entry.canonicalId).toBe(en.color);expect(pt.footer.icon_url,entry.canonicalId).toBe(en.footer.icon_url);expect(pt.title.startsWith(`${entry.canonicalId} · `),entry.canonicalId).toBe(true);
 			expect(pt.description.match(/\n/g)?.length??0,entry.canonicalId).toBe(en.description.match(/\n/g)?.length??0);expect([...pt.description].length,entry.canonicalId).toBeLessThanOrEqual(3900);
+			for(const [locale,description] of [['EN',en.description],['PT-BR',pt.description]] as const){expect((description.match(/(?<!\\)\*\*/g)??[]).length%2,`${entry.canonicalId} ${locale} bold delimiters`).toBe(0);expect((description.match(/(?<!\\)`/g)??[]).length%2,`${entry.canonicalId} ${locale} inline-code delimiters`).toBe(0);}
 			for(const section of [['Question','Pergunta'],['Options under consideration','Opções em discussão'],['Conclusion','Conclusão'],['Discussion','Discussão'],['Status','Estado']] as const){expect(en.description.includes(`**${section[0]}**`),`${entry.canonicalId} English ${section[0]} section`).toBe(pt.description.includes(`**${section[1]}**`));}
 			rendered.set(entry.canonicalId,{en,pt});
 		}
 		expect(rendered.get('D01')?.pt.description).toContain('**Discussão**');expect(rendered.get('D07')?.pt.description.match(/• /g)).toHaveLength(4);
+		expect(rendered.get('D07')?.en.description).toContain('**Conventional A\\***');expect(rendered.get('D07')?.en.description).not.toContain('**Conventional A***');
+		expect(rendered.get('D07')?.pt.description).toContain('**A\\* convencional**');expect(rendered.get('D07')?.pt.description).not.toContain('**A* convencional**');
 		for(const title of ['A\\* convencional','Conectividade pré\\-computada','Cache ou hierarquia','Planejador ponderado por recursos'])expect(rendered.get('D07')?.pt.description).toContain(title);
 		expect(rendered.get('D14')?.pt.description).toContain('YAML restrito, TOML, JSON e uma DSL específica');expect(rendered.get('D14')?.pt.description).toContain('Esses detalhes estão fora do escopo da unidade de formato aprovada e não devem ser inferidos a partir dela\\.');expect(rendered.get('D14')?.pt.description).not.toContain('não devem ser inferidos a partir dela?');
 		expect(rendered.get('D56')?.pt.description).toContain('Que evidências mostrarão');expect(rendered.get('D56')?.pt.description).not.toMatch(/validação (está )?concluída/i);

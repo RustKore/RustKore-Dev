@@ -103,6 +103,33 @@ const DISCORD_MARKDOWN_SPECIAL = new Set(["\\", "`", "*", "_", "{", "}", "[", "]
 function escapeDiscordMarkdownText(value: string) {
 	return [...value].map((character) => DISCORD_MARKDOWN_SPECIAL.has(character) ? `\\${character}` : character).join("");
 }
+function escapeApprovedMarkdownLiteral(value: string) {
+	let rendered = "";
+	for (let index = 0; index < value.length; index++) {
+		const character = value[index];
+		const next = value[index + 1];
+		if (character === "\\" && next && DISCORD_MARKDOWN_SPECIAL.has(next)) {
+			rendered += `\\${next}`;
+			index++;
+			continue;
+		}
+		rendered += DISCORD_MARKDOWN_SPECIAL.has(character) ? `\\${character}` : character;
+	}
+	return rendered;
+}
+function approvedBoldClosingDelimiter(value: string, from: number) {
+	let close = value.indexOf("**", from);
+	while (close >= 0) {
+		if (value[close - 1] !== "*") {
+			// In a form such as **Conventional A***, the first star is part of the
+			// technical name and the final two stars close the approved bold span.
+			if (value[close + 2] === "*") return { close: close + 1, end: close + 3 };
+			return { close, end: close + 2 };
+		}
+		close = value.indexOf("**", close + 2);
+	}
+	return null;
+}
 // Discussion copies are reviewed content; allow only bold, inline code, and list prefixes.
 // All other Markdown syntax stays escaped, and mention neutralization runs before parsing.
 function preserveApprovedDiscussionMarkdown(value: string) {
@@ -112,11 +139,11 @@ function preserveApprovedDiscussionMarkdown(value: string) {
 		let rendered = listPrefix;
 		for (let index = 0; index < text.length;) {
 			if (text.startsWith("**", index) && text[index - 1] !== "*" && text[index + 2] !== "*") {
-				const end = text.indexOf("**", index + 2);
-				const content = end > index + 2 ? text.slice(index + 2, end) : "";
-				if (content && !content.includes("*") && text[end - 1] !== "*" && text[end + 2] !== "*") {
-					rendered += `**${escapeDiscordMarkdownText(content)}**`;
-					index = end + 2;
+				const delimiter = approvedBoldClosingDelimiter(text, index + 2);
+				const content = delimiter && delimiter.close > index + 2 ? text.slice(index + 2, delimiter.close) : "";
+				if (delimiter && content) {
+					rendered += `**${escapeApprovedMarkdownLiteral(content)}**`;
+					index = delimiter.end;
 					continue;
 				}
 			}
@@ -129,8 +156,9 @@ function preserveApprovedDiscussionMarkdown(value: string) {
 					continue;
 				}
 			}
-			rendered += escapeDiscordMarkdownText(text[index]);
-			index += 1;
+			const literalEnd = text[index] === "\\" && text[index + 1] && DISCORD_MARKDOWN_SPECIAL.has(text[index + 1]) ? index + 2 : index + 1;
+			rendered += escapeApprovedMarkdownLiteral(text.slice(index, literalEnd));
+			index = literalEnd;
 		}
 		return rendered;
 	}).join("\n");
