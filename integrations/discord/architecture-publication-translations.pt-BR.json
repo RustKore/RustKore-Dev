@@ -350,7 +350,7 @@
 			"ptBR": {
 				"title": "Formato nativo de configuração YAML",
 				"question": "YAML está aprovado como formato nativo dos arquivos de configuração do RustKore. Quais detalhes de implementação continuam em aberto: parser, subconjunto suportado, schema, valores padrão, precedência, composição, validação e edição visual?",
-				"discussion": "**Contexto**\nA edição manual deve continuar simples, inclusive para listas de regras.\n\n**Direção estabelecida**\nA unidade `yaml-format` aprovada escolhe YAML como formato nativo dos arquivos de configuração. Ela não escolhe uma biblioteca de parser, um subconjunto suportado nem um schema.\n\n**Alternativas históricas**\nO registro original lista YAML restrito, TOML, JSON e uma DSL específica. Essa lista é preservada como histórico da decisão, não como comparação ativa de formatos: a unidade aprovada já escolhe YAML. Se o RustKore deve oferecer um subconjunto restrito de YAML continua sendo uma questão de implementação.\n\n**Discussão**\nQuais detalhes de parser, subconjunto de YAML suportado, schema, valores padrão, precedência, composição de arquivos, validação e edição visual devem ser tratados a seguir? Eles estão fora da unidade de formato aprovada e não devem ser inferidos a partir dela?",
+				"discussion": "**Contexto**\nA edição manual deve continuar simples, inclusive para listas de regras.\n\n**Direção estabelecida**\nA unidade `yaml-format` aprovada escolhe YAML como formato nativo dos arquivos de configuração. Ela não escolhe uma biblioteca de parser, um subconjunto suportado nem um schema.\n\n**Alternativas históricas**\nO registro original lista YAML restrito, TOML, JSON e uma DSL específica. Essa lista é preservada como histórico da decisão, não como comparação ativa de formatos: a unidade aprovada já escolhe YAML. Se o RustKore deve oferecer um subconjunto restrito de YAML continua sendo uma questão de implementação.\n\n**Discussão**\nQuais detalhes de parser, subconjunto de YAML suportado, schema, valores padrão, precedência, composição de arquivos, validação e edição visual devem ser tratados a seguir? Esses detalhes estão fora do escopo da unidade de formato aprovada e não devem ser inferidos a partir dela.",
 				"conclusion": "",
 				"alternatives": []
 			},
@@ -361,11 +361,11 @@
 				"result": "equivalent",
 				"evidence": "Exact field-by-field translation of the approved English discordCopy in architecture-editorial-review-pack.json; section order, markdown structure, alternative count/order, and empty fields preserved.",
 				"englishContentSha256": "7eec427014e973aa037fb4be335bdccc6e7b65814d8e49f7d00b66c8ac340d91",
-				"translationContentSha256": "3effdbefc049a9c8aa6a5b9301f7dbafb02f2a2f2d886fa5e84d225f2d35dbb7"
+				"translationContentSha256": "a0f009005a66c2f13d746561316900a9984d91659fc62c36699dfb960e99fdc3"
 			},
 			"sourceContentSha256": "7eec427014e973aa037fb4be335bdccc6e7b65814d8e49f7d00b66c8ac340d91",
-			"translationContentSha256": "3effdbefc049a9c8aa6a5b9301f7dbafb02f2a2f2d886fa5e84d225f2d35dbb7",
-			"assessmentSha256": "08b137f84c5d8095ffb30be5eff9ec9dac1692e520f6d2a9f5dbf5d7208fd213",
+			"translationContentSha256": "a0f009005a66c2f13d746561316900a9984d91659fc62c36699dfb960e99fdc3",
+			"assessmentSha256": "486dfd3ca721379d7416768442e2ca733d889a1bb48ae10c7edd83b100bd8d72",
 			"sourceRevision": 4
 		},
 		{

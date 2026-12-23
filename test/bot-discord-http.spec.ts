@@ -206,7 +206,7 @@ describe('BOT-M3 signed Discord HTTP interactions', () => {
 		const rendered=new Map<string,{en:any;pt:any}>();
 		for(const entry of entries){
 			const item=translated.find((candidate)=>candidate.publicId===entry.canonicalId);expect(item,entry.canonicalId).toBeDefined();
-			const copy={...entry.discordCopy,alternatives:item.ptBR.alternatives.map((alternative:any,index:number)=>({id:alternative.id,title:entry.discordCopy.alternatives[index]}))};
+			const copy={...entry.discordCopy,alternatives:item.ptBR.alternatives.map((alternative:any,index:number)=>({id:alternative.id,title:entry.discordCopy.alternatives[index]}))};for(const field of ['title','question','discussion','conclusion'] as const)expect((entry.discordCopy[field]??'').trim().endsWith('?'),`${entry.canonicalId} ${field} punctuation`).toBe((item.ptBR[field]??'').trim().endsWith('?'));
 			const copySha256=await sha256Json(copy);expect(copySha256,entry.canonicalId).toBe(item.sourceContentSha256);expect(await sha256Json(item.ptBR),entry.canonicalId).toBe(item.translationContentSha256);expect(await sha256Json(item.assessment),entry.canonicalId).toBe(item.assessmentSha256);
 			const sourceSha256='a'.repeat(64),verified=await verifyCurrentPortuguesePublication({copyJson:JSON.stringify(copy),copySha256,copyApprovalState:'approved',copySourceRevision:item.sourceRevision,copySourceSha256:sourceSha256,currentSourceSha256:sourceSha256,
 				translationLocale:'pt-BR',translationJson:JSON.stringify(item.ptBR),translationSha256:item.translationContentSha256,translationSourceRevision:item.sourceRevision,translationSourceContentSha256:copySha256,assessmentJson:JSON.stringify(item.assessment),assessmentSha256:item.assessmentSha256});
@@ -220,8 +220,9 @@ describe('BOT-M3 signed Discord HTTP interactions', () => {
 		}
 		expect(rendered.get('D01')?.pt.description).toContain('**Discussão**');expect(rendered.get('D07')?.pt.description.match(/• /g)).toHaveLength(4);
 		for(const title of ['A\\* convencional','Conectividade pré\\-computada','Cache ou hierarquia','Planejador ponderado por recursos'])expect(rendered.get('D07')?.pt.description).toContain(title);
-		expect(rendered.get('D14')?.pt.description).toContain('YAML restrito, TOML, JSON e uma DSL específica');expect(rendered.get('D14')?.pt.description).toContain('histórico da decisão, não como comparação ativa');
+		expect(rendered.get('D14')?.pt.description).toContain('YAML restrito, TOML, JSON e uma DSL específica');expect(rendered.get('D14')?.pt.description).toContain('Esses detalhes estão fora do escopo da unidade de formato aprovada e não devem ser inferidos a partir dela\\.');expect(rendered.get('D14')?.pt.description).not.toContain('não devem ser inferidos a partir dela?');
 		expect(rendered.get('D56')?.pt.description).toContain('Que evidências mostrarão');expect(rendered.get('D56')?.pt.description).not.toMatch(/validação (está )?concluída/i);
+		const migration=sourceFiles.find(([path])=>path.endsWith('0061_discord_architecture_portuguese_publications.sql'))?.[1];expect(migration).toBeDefined();for(const item of translated){expect(migration,`${item.publicId} migration content`).toContain(JSON.stringify(item.ptBR));expect(migration,`${item.publicId} migration translation hash`).toContain(item.translationContentSha256);expect(migration,`${item.publicId} migration assessment hash`).toContain(item.assessmentSha256);}
 	});
 
 	it('rejects stale copy, source, translation, revision and assessment hashes without fallback',async()=>{
