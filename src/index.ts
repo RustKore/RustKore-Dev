@@ -11,6 +11,8 @@ import { buildPrivacyInventory } from "./privacy.js";
 import { applyPrivacyTreatment, buildPrivacyTreatmentPlan, verifyPrivacyTreatment } from "./privacy-treatment.js";
 import { enqueueExpiredTaskEvents, enqueueInitialTaskBackfill, enqueuePublicArchitectureQuestionEvents, inspectDiscordOutbox, processDiscordEventBatch, taskCreatedOutboxStatement, taskEventByActivityStatement, taskEventFromSubmissionStatement, taskEventOutboxStatement, taskEventsForDependencyIntegrationStatement, taskEventsForReleasedLeaseStatement } from "./discord-events.js";
 import { discoverPublicGitHubEvents } from "./github-events.js";
+import { reconcileArchitectureTagBatch } from "./discord-tag-reconciliation.js";
+import { DiscordApiError } from "../integrations/discord/client.js";
 import { patchAdminTask, updateAdminContext } from "./admin-mutations.js";
 import { taskClaimEligibleSql, taskDashboardStateSql, taskReleaseRequirementsSatisfiedSql } from "./task-state.js";
 import { readTaskReleaseReasons, publicTaskReleaseReasonsJsonSql } from "./task-release.js";
@@ -1943,6 +1945,18 @@ async function dashboardApi(request: Request, env: Env) {
 			releases: env.DISCORD_RELEASES_CHANNEL_ID,
 		}), 200, { "cache-control": "no-store" }); }
 		catch { return json({ error: "Outbox inspection is temporarily unavailable" }, 503, { "cache-control": "no-store", "retry-after": "30" }); }
+	}
+	if (path === "/api/admin/discord/architecture-tags/reconcile" && request.method === "POST") {
+		try {
+			const result = await reconcileArchitectureTagBatch(db, env, await request.json<any>(), requestCommitGuard);
+			return json(result, 200, { "cache-control": "no-store" });
+		} catch (error) {
+			const message = error instanceof Error ? error.message : "Architecture tag reconciliation failed";
+			const status = error instanceof DiscordApiError ? error.status === 429 ? 429 : error.status >= 500 ? 503 : 502
+				: /changed since dry-run|active, blocked|association mismatch|moderator_|partial/.test(message) ? 409 : /configuration|disabled|budget|Discord publisher/.test(message) ? 503 : 400;
+			const retryAfter = error instanceof DiscordApiError && error.retryAfterMs !== undefined ? Math.max(1, Math.ceil(error.retryAfterMs / 1000)) : 30;
+			return json({ error: error instanceof DiscordApiError ? "Discord verification is temporarily unavailable" : message }, status, status >= 500 || status === 429 ? { "retry-after": String(retryAfter), "cache-control": "no-store" } : { "cache-control": "no-store" });
+		}
 	}
 	if (path === "/api/admin/roadmap/catalog" && request.method === "GET") {
 		const row = await db.prepare(`SELECT catalog_version AS catalogVersion,source_revision AS sourceRevision,imported_at AS importedAt,feature_count AS totalRequirements

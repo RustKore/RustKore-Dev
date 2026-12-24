@@ -391,7 +391,8 @@ body[data-architecture-view="decisions"] .architecture-questions:not([hidden]) {
 .question-id { color: var(--accent-soft); font-size: 11px; }
 .question-row-title { font-size: 13px; font-weight: 580; line-height: 1.35; }
 .question-row-meta { color: var(--dim); font-size: 11px; }
-.question-state,.topic-state,.question-blocking-label { display: inline-flex; min-height: 23px; align-items: center; padding: 2px 7px; border: 1px solid var(--line-strong); border-radius: 2px; color: var(--muted); font-size: 11px; line-height: 1.25; }
+.question-state,.topic-state,.question-blocking-label,.question-theme { display: inline-flex; min-height: 23px; align-items: center; padding: 2px 7px; border: 1px solid var(--line-strong); border-radius: 2px; color: var(--muted); font-size: 11px; line-height: 1.25; }
+.question-theme { border-color: var(--line-strong); color: var(--accent-soft); }
 .question-state-open { border-color: #56765e; color: #abd1b0; }
 .question-state-closed { border-color: #555d6a; color: #b4c4da; }
 .question-blocking-label { border-color: #786744; color: var(--blocked); }

@@ -378,7 +378,11 @@ test("Architecture keeps C4 central and records questions linked to Discord", as
 	await form.locator('[name="publicationTitle"]').fill(questionTitle);
 	await form.locator('[name="publicationQuestion"]').fill("How should this architecture question be discussed?");
 	await form.locator('[name="publicationDiscussion"]').fill("Share evidence and trade-offs that help answer this question.");
+	await form.locator('[name="publicationPtTitle"]').fill(questionTitle);
+	await form.locator('[name="publicationPtQuestion"]').fill("Como esta questão arquitetural deve ser discutida?");
+	await form.locator('[name="publicationPtDiscussion"]').fill("Compartilhe evidências e trade-offs que ajudem a responder a esta questão.");
 	await form.locator('[name="authorizationReference"]').fill("Approved for the local acceptance fixture");
+	await form.locator('[name="primaryTheme"]').selectOption("ai_runtime");
 	await form.locator('[name="discordTopicUrl"]').fill("https://discord.com/channels/1578496950393639105/1580297512810717385");
 	await form.locator('[name="componentIds"]').fill("scheduler");
 	await form.locator('[name="taskIds"]').fill("");
@@ -395,6 +399,8 @@ test("Architecture keeps C4 central and records questions linked to Discord", as
 	await form.locator('[name="state"]').selectOption("closed");
 	await form.locator('[name="conclusion"]').fill("Recorded manually after the Discord discussion.");
 	const updateResponse = page.waitForResponse(response => /\/api\/architecture\/questions\//.test(response.url()) && response.request().method() === "PATCH");
+	const invalidFormFields = await form.evaluate(formElement => [...(formElement as HTMLFormElement).elements].filter((field): field is HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement => field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement || field instanceof HTMLSelectElement).filter(field => !field.checkValidity()).map(field => ({ name: field.name, value: field.value, required: field.required })));
+	expect(invalidFormFields, "question edit form must be valid before PATCH").toEqual([]);
 	await form.getByRole("button", { name: "Save" }).click();
 	expect((await updateResponse).status()).toBe(200);
 	await expect(detail).toContainText("Recorded manually after the Discord discussion.");
