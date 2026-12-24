@@ -1,9 +1,9 @@
 import { architectureThemeTagLabels, desiredArchitectureForumTags, resolveArchitectureTagIds } from "./architecture-tags.js";
 
-export function buildArchitectureTagPlan(questions, availableTags, topics, { guildId, forumId, botId }) {
+export function buildArchitectureTagPlan(questions, availableTags, topics, { guildId, forumId, botId, expectedQuestionCount = 53 }) {
 	if (!Array.isArray(questions) || !Array.isArray(availableTags) || !Array.isArray(topics)) throw new Error("invalid_manifest");
 	const ids = questions.map((question) => question.canonicalId ?? question.id);
-	if (questions.length !== 53 || ids.some((id) => typeof id !== "string" || !/^D\d{2}$/.test(id)) || new Set(ids).size !== 53) throw new Error("invalid_public_question_inventory");
+	if (!Number.isInteger(expectedQuestionCount) || questions.length !== expectedQuestionCount || ids.some((id) => typeof id !== "string" || !/^D\d{2}$/.test(id)) || new Set(ids).size !== expectedQuestionCount) throw new Error("invalid_public_question_inventory");
 	const tagIds = resolveArchitectureTagIds(availableTags), tagNameById = new Map(availableTags.map((tag) => [tag.id, tag.name]));
 	const topicById = new Map(topics.map((topic) => [topic.id, topic]));
 	return questions.map((question, index) => {

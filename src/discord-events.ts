@@ -10,7 +10,7 @@ import { taskDashboardStateSql } from "./task-state.js";
 import { GITHUB_PUBLIC_REPOSITORIES, validatePublicGitHubEntity } from "./github-events.js";
 
 type Database = D1Database;
-type EventEnv = {
+export type EventEnv = {
 	DISCORD_EVENT_DELIVERY_ENABLED?: string;
 	ARCHITECTURE_DELIBERATION_ENABLED?: string;
 	DISCORD_BOT_TOKEN?: string;
@@ -479,7 +479,7 @@ function clientFor(env: EventEnv, deadline: number, forumId: string, beforeReque
 
 type TagMapKey = "tasks" | "issues" | "pull_requests" | "decisions" | null;
 function configuredTagMap(env:EventEnv,key:TagMapKey){return key==="tasks"?env.DISCORD_TASKS_TAGS:key==="issues"?env.DISCORD_ISSUES_TAGS:key==="pull_requests"?env.DISCORD_PULL_REQUESTS_TAGS:undefined;}
-async function preflight(client: DiscordClient, env: EventEnv, forumId: string, tagMapKey:TagMapKey = "tasks", verifyCommunityAcl = true): Promise<{ botId: string; forum: ForumChannel; statusTags: Record<string, string>; themeTags:Record<string,string> }> {
+export async function preflight(client: DiscordClient, env: EventEnv, forumId: string, tagMapKey:TagMapKey = "tasks", verifyCommunityAcl = true): Promise<{ botId: string; forum: ForumChannel; statusTags: Record<string, string>; themeTags:Record<string,string> }> {
 	const tagMap = configuredTagMap(env,tagMapKey);
 	const key = JSON.stringify([env.DISCORD_APPLICATION_ID, forumId, tagMapKey, tagMap ?? "", verifyCommunityAcl]);
 	if (cachedPreflight?.key === key && cachedPreflight.api === env.discord_api && cachedPreflight.expiresAt > Date.now()) return cachedPreflight.result;

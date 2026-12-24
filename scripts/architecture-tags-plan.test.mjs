@@ -21,6 +21,14 @@ test("plans 53 read-only tag updates, maps canonical states, and preserves manua
 	assert.equal(plan[1].archived, true);
 });
 
+test("supports bounded Worker previews without weakening the full-inventory CLI default", () => {
+	const batch = rows.slice(0, 10);
+	const plan = buildArchitectureTagPlan(batch.map((row) => row.question), availableTags, batch.map((row) => row.topic), { guildId, forumId, botId, expectedQuestionCount: 10 });
+	assert.equal(plan.length, 10);
+	assert.equal(plan.every((item) => item.result === "planned"), true);
+	assert.throws(() => buildArchitectureTagPlan(batch.map((row) => row.question), availableTags, batch.map((row) => row.topic), { guildId, forumId, botId }), /invalid_public_question_inventory/);
+});
+
 test("reports missing theme tags, unsupported states, and invalid authorship as conflicts", () => {
 	const subset = rows.slice(0, 53).map((row) => ({ ...row.topic, starter: row.topic.starter }));
 	const questions = rows.map((row) => ({ ...row.question }));
