@@ -1,4 +1,5 @@
-import { DiscordApiError, DiscordClient, DiscordRequestUncertainError } from "../integrations/discord/client.js";
+import { syncDecisionApproval, markApprovalArchived, assertDecisionCopiesCurrent } from "./discord-decision-approvals.js";
+import { DiscordApiError, DiscordClient, DiscordRequestUncertainError, DiscordRequestNotIssuedError } from "../integrations/discord/client.js";
 import { correlationIconUrl, readEmbedCorrelation } from "../integrations/discord/correlation.js";
 import channelConfig from "../integrations/discord/channels.json";
 import publicationApprovals from "../integrations/discord/architecture-publication-approvals.json";
@@ -36,8 +37,8 @@ type ClaimedEvent = {
 };
 export type DiscordCorrelationIdentity = Pick<ClaimedEvent, "entityType" | "entityId" | "sourceActivityId" | "aggregateRevision">;
 type ForumChannel = { id?: string; guild_id?: string; type?: number; flags?: number; available_tags?: Array<{ id?: string; name?: string; moderated?: boolean }>; permission_overwrites?: Array<{id?:string;type?:number;allow?:string;deny?:string}> };
-type ForumThread = { id?: string; guild_id?: string; parent_id?: string; type?: number; name?: string; owner_id?: string; applied_tags?: string[]; thread_metadata?: { archive_timestamp?: string; archived?: boolean; locked?: boolean } };
-type ForumMessage = { id?: string; channel_id?: string; author?: { id?: string }; content?: string; components?: Array<{ components?: Array<{ type?: number; style?: number; url?: string; custom_id?: string; label?: string }> }>; embeds?: Array<{ footer?: { text?: string; icon_url?: string; proxy_icon_url?: string } }> };
+type ForumThread = { last_message_id?:string|null; id?: string; guild_id?: string; parent_id?: string; type?: number; name?: string; owner_id?: string; applied_tags?: string[]; thread_metadata?: { archive_timestamp?: string; archived?: boolean; locked?: boolean } };
+type ForumMessage = { pinned?:boolean; id?: string; channel_id?: string; author?: { id?: string }; content?: string; components?: Array<{ components?: Array<{ type?: number; style?: number; url?: string; custom_id?: string; label?: string }> }>; embeds?: Array<{ description?:string; footer?: { text?: string; icon_url?: string; proxy_icon_url?: string } }> };
 type PublicGitHubSnapshot = { repository:string; repositoryId:string; remoteId:string; issueNumber?:number; tagName?:string; pullRequest?:boolean; draft?:boolean; headSha?:string; reviewState?:string; requestedReviewers?:number; checkState?:string; checksPassed?:number; checksFailed?:number; checksPending?:number; title:string; body:string; state:string; labels:string[]; url:string; createdAt:string; updatedAt:string; publishedAt:string|null; prerelease:boolean; downloads:Array<{name:string;url:string}> };
 type TaskSnapshot = { id: string; title: string; description: string; module: string; priority: number; complexity: string | null; state: string; agentName: string | null; dependencies: Array<{ id: string; title: string }> };
 
@@ -81,7 +82,7 @@ const requiredPermissions = Object.values(permissions).reduce((all, permission) 
 const ADMINISTRATOR = 1n << 3n;
 const FORBIDDEN_BOT_PERMISSIONS = ADMINISTRATOR | (1n << 4n) | (1n << 28n); // Manage Channels and Manage Roles.
 const REQUIRE_TAG_FLAG = 1 << 4;
-const safeCodes = new Set(["configuration", "identity_mismatch", "destination_mismatch", "permissions", "rate_limited", "upstream_rejected", "upstream_uncertain", "invalid_response", "link_too_long", "storage"]);
+const safeCodes = new Set(["configuration", "identity_mismatch", "destination_mismatch", "permissions", "rate_limited", "upstream_rejected", "upstream_uncertain", "invalid_response", "link_too_long", "storage", "architecture_approval_unverified", "architecture_translation_not_reviewed", "approval_delivery_uncertain"]);
 const EVENT_COLORS = { brand: 0xc67446, info: 0x4f8bd6, success: 0x3d9b72, rejection: 0xc94b4b, discussion: 0x8a63c7, neutral: 0x747f8d } as const;
 
 function cleanCode(value: string) { return safeCodes.has(value) ? value : "storage"; }
@@ -308,7 +309,7 @@ function topicNameFor(row: Pick<ClaimedEvent, "entityId" | "entityType">, title 
 
 const NOTIFICATION_ACTIONS = new Set(["task.submitted", "submission.accepted", "submission.rejected", "task.integrated"]);
 const PREFLIGHT_CACHE_MS = 120_000;
-let cachedPreflight: { key: string; api?: EventEnv["discord_api"]; expiresAt: number; result: Promise<{ botId: string; forum: ForumChannel; statusTags: Record<string, string>; themeTags:Record<string,string> }> } | null = null;
+let cachedPreflight: { key: string; api?: EventEnv["discord_api"]; expiresAt: number; result: Promise<{ botId: string; forum: ForumChannel; statusTags: Record<string, string>; themeTags:Record<string,string>; canPin:boolean }> } | null = null;
 
 export function taskEventOutboxStatement(db: Database, taskId: string, sourceActivityId: string) {
 	return db.prepare(`INSERT INTO discord_event_outbox(id,source_activity_id,entity_type,entity_id,task_id,destination_key,aggregate_revision,
@@ -460,10 +461,10 @@ function clientFor(env: EventEnv, deadline: number, forumId: string, beforeReque
 	if (!env.DISCORD_BOT_TOKEN || !/^\d{17,20}$/.test(env.DISCORD_APPLICATION_ID ?? "") || !validSnowflake(forumId)) throw new Error("configuration");
 	let calls = 0, writeMayHaveBeenSent = false;
 	const fetcher: typeof fetch = async (input, init) => {
-		if (calls >= MAX_REST_CALLS_PER_DELIVERY) throw new Error("budget_exhausted");
+		if (calls >= MAX_REST_CALLS_PER_DELIVERY) throw new DiscordRequestNotIssuedError("budget_exhausted");
 		const remaining = deadline - performance.now();
 		const timeoutMs = Math.floor(Math.min(MAX_REST_CALL_MS, remaining - FINALIZE_RESERVE_MS));
-		if (!Number.isFinite(timeoutMs) || timeoutMs < MIN_REST_CALL_MS) throw new Error("budget_exhausted");
+		if (!Number.isFinite(timeoutMs) || timeoutMs < MIN_REST_CALL_MS) throw new DiscordRequestNotIssuedError("budget_exhausted");
 		const method = init?.method ?? (input instanceof Request ? input.method : "GET");
 		if (beforeRequest && (!validateBeforeWritesOnly || method.toUpperCase() !== "GET") && !await beforeRequest()) throw new Error("decision_private");
 		const signal = AbortSignal.timeout(timeoutMs);
@@ -479,7 +480,7 @@ function clientFor(env: EventEnv, deadline: number, forumId: string, beforeReque
 
 type TagMapKey = "tasks" | "issues" | "pull_requests" | "decisions" | null;
 function configuredTagMap(env:EventEnv,key:TagMapKey){return key==="tasks"?env.DISCORD_TASKS_TAGS:key==="issues"?env.DISCORD_ISSUES_TAGS:key==="pull_requests"?env.DISCORD_PULL_REQUESTS_TAGS:undefined;}
-export async function preflight(client: DiscordClient, env: EventEnv, forumId: string, tagMapKey:TagMapKey = "tasks", verifyCommunityAcl = true): Promise<{ botId: string; forum: ForumChannel; statusTags: Record<string, string>; themeTags:Record<string,string> }> {
+export async function preflight(client: DiscordClient, env: EventEnv, forumId: string, tagMapKey:TagMapKey = "tasks", verifyCommunityAcl = true): Promise<{ botId: string; forum: ForumChannel; statusTags: Record<string, string>; themeTags:Record<string,string>; canPin:boolean }> {
 	const tagMap = configuredTagMap(env,tagMapKey);
 	const key = JSON.stringify([env.DISCORD_APPLICATION_ID, forumId, tagMapKey, tagMap ?? "", verifyCommunityAcl]);
 	if (cachedPreflight?.key === key && cachedPreflight.api === env.discord_api && cachedPreflight.expiresAt > Date.now()) return cachedPreflight.result;
@@ -532,7 +533,7 @@ export async function preflight(client: DiscordClient, env: EventEnv, forumId: s
 			// expose community posts. Public forums must explicitly allow replies.
 			if ((everyonePermissions & permissions.SEND_MESSAGES) !== 0n || everyoneCanView && (everyonePermissions & permissions.SEND_MESSAGES_IN_THREADS) === 0n) throw new Error("permissions");
 		}
-		return { botId: bot.id, forum, statusTags, themeTags };
+		return { botId: bot.id, forum, statusTags, themeTags, canPin:(effectivePermissions & (1n<<51n))!==0n };
 	})();
 	cachedPreflight = { key, api: env.discord_api, expiresAt: Date.now() + PREFLIGHT_CACHE_MS, result };
 	try { return await result; }
@@ -578,7 +579,7 @@ async function taskSnapshot(db: Database, taskId: string): Promise<TaskSnapshot 
 	return { ...task, dependencies: dependencies.results } as TaskSnapshot;
 }
 
-export type DecisionSnapshot = { id:string; publicId:string|null; sourceSha256:string; discordTopicUrl:string|null; title:string; problem:string; discussion?:string; decisionClass:string; state:string; questionState:"open"|"closed"|null; conclusion:string|null; primaryTheme:string|null; secondaryTheme:string|null; alternatives:Array<{id:string;title:string;advantages:string[];disadvantages:string[];tradeoffs:string[]}> };
+export type DecisionSnapshot = { revision?:number; id:string; publicId:string|null; sourceSha256:string; discordTopicUrl:string|null; title:string; problem:string; discussion?:string; decisionClass:string; state:string; questionState:"open"|"closed"|null; conclusion:string|null; primaryTheme:string|null; secondaryTheme:string|null; alternatives:Array<{id:string;title:string;advantages:string[];disadvantages:string[];tradeoffs:string[]}> };
 type DecisionSnapshotResult = DecisionSnapshot | { unpublishable:true; reason?:string } | null;
 export function reviewedAlternativeSubsetIsValid(reviewed: unknown, sourceAlternativeIds: readonly string[]): reviewed is Array<{ id: string; title: string }> {
 	if (!Array.isArray(reviewed) || reviewed.length > sourceAlternativeIds.length) return false;
@@ -592,7 +593,7 @@ export function reviewedAlternativeSubsetIsValid(reviewed: unknown, sourceAltern
 		return true;
 	});
 }
-async function decisionSnapshot(db: Database, decisionId: string, approvals = publicationApprovals): Promise<DecisionSnapshotResult> {
+export async function decisionSnapshot(db: Database, decisionId: string, approvals = publicationApprovals): Promise<DecisionSnapshotResult> {
 	const d = await db.prepare(`SELECT d.id,d.title,d.problem,d.decision_class AS decisionClass,d.status AS state,d.question_state AS questionState,d.conclusion,d.revision,d.discord_topic_url AS discordTopicUrl,classification.primary_theme AS primaryTheme,classification.secondary_theme AS secondaryTheme,
 		COALESCE((SELECT canonical_id FROM decision_identity_associations a WHERE a.decision_id=d.id LIMIT 1),CASE WHEN d.id GLOB 'D[0-9][0-9]' THEN d.id END) AS publicId
 		FROM architecture_decisions d LEFT JOIN architecture_question_discord_classification classification ON classification.decision_id=d.id WHERE d.id=? AND d.visibility='public' AND d.status<>'draft'`).bind(decisionId).first<any>();
@@ -632,22 +633,30 @@ async function adoptOfficialDecisionTopic(db:Database,client:DiscordClient,row:C
 
 export type DecisionEmbedLocale = "en" | "pt-BR";
 export type DecisionEmbedContent = { title:string; problem:string; discussion?:string; conclusion:string|null; alternatives:Array<{id:string;title:string}> };
-export function decisionEmbed(snapshot: DecisionSnapshot, row: DiscordCorrelationIdentity, options: {locale?:DecisionEmbedLocale;content?:DecisionEmbedContent;footerIconUrl?:string|null;rejectTruncation?:boolean} = {}) {
+export function decisionEmbed(snapshot: DecisionSnapshot, row: DiscordCorrelationIdentity, options: {locale?:DecisionEmbedLocale;content?:DecisionEmbedContent;footerIconUrl?:string|null;rejectTruncation?:boolean;approvalRevision?:number;currentDecisionUrl?:string|null;officialRecordUrl?:string|null} = {}) {
 	const locale=options.locale??"en",content=options.content??snapshot;
 	const renderText=(value:unknown,max:number,preserveApprovedMarkdown=false)=>{const rendered=options.rejectTruncation?safeDiscordText(value,10_000,true,preserveApprovedMarkdown):safeDiscordText(value,max,true,preserveApprovedMarkdown);if(options.rejectTruncation&&[...rendered].length>max)throw new Error("translated_embed_exceeds_discord_limit");return [...rendered].slice(0,max).join("");};
 	const state = snapshot.state.toLowerCase();
-	const discussionOpen = snapshot.questionState === "closed" ? false : snapshot.questionState === "open" || ["discussion","proposed","under_review"].includes(state);
+	const discussionOpen = options.approvalRevision ? false : snapshot.questionState === "closed" ? false : snapshot.questionState === "open" || ["discussion","proposed","under_review"].includes(state);
 	const labels=locale==="pt-BR"?{question:"Pergunta",alternatives:"Opções em discussão",conclusion:"Conclusão",discussion:"Discussão",status:"Estado",defaultDiscussion:"Compartilhe evidências ou argumentos relacionados a esta questão."}:{question:"Question",alternatives:"Options under consideration",conclusion:"Conclusion",discussion:"Discussion",status:"Status",defaultDiscussion:"Share evidence or reasoning related to this question."};
 	const statuses:Record<string,string>=locale==="pt-BR"?{discussion:"Discussão",proposed:"Proposta",under_review:"Em revisão",approved:"Aprovada",applied:"Aplicada",rejected:"Rejeitada",deferred:"Adiada",superseded:"Substituída"}:{discussion:"Discussion",proposed:"Proposed",under_review:"Under review",approved:"Approved",applied:"Applied",rejected:"Rejected",deferred:"Deferred",superseded:"Superseded"};
 	const status = snapshot.questionState === "closed" ? (locale==="pt-BR"?"Encerrada":"Closed") : snapshot.questionState === "open" ? (locale==="pt-BR"?"Aberta":"Open") : statuses[state] ?? (locale==="pt-BR"?"Não especificado":"Unspecified");
-	const color = state === "approved" || state === "applied" ? EVENT_COLORS.success : state === "rejected" ? EVENT_COLORS.rejection : snapshot.questionState === "open" || state === "proposed" || state === "under_review" || state === "discussion" ? EVENT_COLORS.discussion : EVENT_COLORS.neutral;
+	const color = options.approvalRevision ? EVENT_COLORS.success : state === "approved" || state === "applied" ? EVENT_COLORS.success : state === "rejected" ? EVENT_COLORS.rejection : snapshot.questionState === "open" || state === "proposed" || state === "under_review" || state === "discussion" ? EVENT_COLORS.discussion : EVENT_COLORS.neutral;
 	if (options.rejectTruncation && discussionOpen && content.alternatives.length > 8) throw new Error("translated_embed_exceeds_discord_limit");
 	const alternatives = discussionOpen ? content.alternatives.map((alternative) => `• ${renderText(alternative.title,100)}`).filter(Boolean) : [];
 	const sections = [`**${labels.question}**\n${renderText(content.problem,900)}`];
 	if (alternatives.length) sections.push(`**${labels.alternatives}**\n${alternatives.slice(0,8).join("\n")}`);
-	if(content.conclusion)sections.push(`**${labels.conclusion}**\n${renderText(content.conclusion,900)}`);
+	if(content.conclusion&&snapshot.questionState!=="open")sections.push(`**${labels.conclusion}**\n${renderText(content.conclusion,900)}`);
 	if (discussionOpen) sections.push(`**${labels.discussion}**\n${renderText(content.discussion ?? labels.defaultDiscussion,2000,true)}`);
 	sections.push(`**${labels.status}**\n${status}`);
+	if(options.approvalRevision) {
+		sections.splice(0,sections.length,
+			`**${locale==="pt-BR"?"Decisão":"Decision"}**\n${renderText(content.conclusion,1200,true)}`,
+			`**${locale==="pt-BR"?"Contexto técnico":"Technical context"}**\n${renderText(content.discussion??"",2000,true)}`,
+			`**${locale==="pt-BR"?"Revisão aprovada":"Approved revision"}**\n${options.approvalRevision}`);
+	}
+	if(options.officialRecordUrl) sections.push(`[${locale==="pt-BR"?"Registro oficial":"Official record"}](${options.officialRecordUrl})`);
+	if(options.currentDecisionUrl) sections.push(`[${locale==="pt-BR"?"Decisão vigente":"Current decision"}](${options.currentDecisionUrl})`);
 	const fullDescription=sections.join("\n\n");if(options.rejectTruncation&&[...fullDescription].length>3900)throw new Error("translated_embed_exceeds_discord_limit");
 	const description = [...fullDescription].slice(0,3900).join("");
 	const title=`${snapshot.publicId?`${snapshot.publicId} · `:""}${content.title}`;
@@ -1051,7 +1060,7 @@ async function processDecisionEvent(db: Database, env: EventEnv, row: ClaimedEve
 	try {
 		if(!await taskEventIsStillPublic(db,row)){await finishFailure(db,row,"blocked","destination_mismatch");return {processed:true,reason:"decision_not_public"};}
 		const context=clientFor(env,deadline,forumId,()=>taskEventIsStillPublic(db,row),usage?()=>{usage.restCalls++;}:undefined),client=context.client;writeStatus=context.writeMayHaveBeenSent;
-		const {botId,forum,statusTags,themeTags}=await preflight(client,env,forumId,"decisions",false),snapshot=await decisionSnapshot(db,row.entityId,env.architecture_publication_approvals??publicationApprovals);
+		const {botId,forum,statusTags,themeTags,canPin}=await preflight(client,env,forumId,"decisions",false),snapshot=await decisionSnapshot(db,row.entityId,env.architecture_publication_approvals??publicationApprovals);
 		if(!snapshot){await finishFailure(db,row,"blocked","destination_mismatch");return {processed:true,reason:"decision_not_public"};}
 		if("unpublishable" in snapshot){const reason=snapshot.reason??"architecture_copy_not_reviewed";await finishFailure(db,row,"blocked","destination_mismatch",{publicationBlockReason:reason});return {processed:true,reason};}
 		let initialTagPlan:ReturnType<typeof planDecisionForumTags>;try{initialTagPlan=planDecisionForumTags(snapshot,[],statusTags,themeTags);}catch(error){const tagReason=error instanceof Error&&error.message==="discord_tag_limit_exceeded"?"discord_tag_limit_exceeded":"architecture_discord_tag_not_configured";await finishFailure(db,row,"blocked","destination_mismatch",{publicationBlockReason:tagReason});return {processed:true,reason:tagReason};}
@@ -1097,32 +1106,55 @@ async function processDecisionEvent(db: Database, env: EventEnv, row: ClaimedEve
 			const stored=await db.prepare(`UPDATE architecture_decisions SET discord_topic_url='https://discord.com/channels/'||?||'/'||?,updated_at=unixepoch() WHERE id=? AND visibility='public' AND (discord_topic_url IS NULL OR discord_topic_url='https://discord.com/channels/'||?||'/'||?) AND EXISTS(SELECT 1 FROM discord_entity_links l WHERE l.entity_type='decision' AND l.entity_id=? AND l.destination_key='discussions' AND l.guild_id=? AND l.channel_id=? AND l.thread_id=? AND l.starter_message_id=?)`).bind(GUILD_ID,link.threadId,row.entityId,GUILD_ID,link.threadId,row.entityId,GUILD_ID,forumId,link.threadId,link.starterMessageId).run();
 			if((stored.meta.changes??0)!==1)throw new Error("destination_mismatch");
 		}
-		const lifecycle=await db.prepare("SELECT pending_action AS pendingAction,archive_timestamp AS archiveTimestamp FROM discord_decision_topic_lifecycle WHERE decision_id=?").bind(row.entityId).first<any>();
-		if(thread.thread_metadata?.archived && link.archiveState === "closed_by_bot"){
+		const lifecycle=await db.prepare("SELECT pending_action AS pendingAction,archive_timestamp AS archiveTimestamp,restore_after_refresh AS restoreAfterRefresh,restore_last_message_id AS restoreLastMessageId FROM discord_decision_topic_lifecycle WHERE decision_id=?").bind(row.entityId).first<any>();
+		let restoreBotArchive=false;
+		if(thread.thread_metadata?.archived) {
 			const timestamp=thread.thread_metadata.archive_timestamp??null;
-			if(!timestamp||!sameArchiveInstant(timestamp,lifecycle?.archiveTimestamp)){await finishFailure(db,row,"blocked","destination_mismatch");return {processed:true,reason:"moderator_archive_preserved"};}
-			// Reopen a verified bot archive while refreshing its starter. Closed records are archived again below.
-			await db.batch([db.prepare("UPDATE discord_decision_topic_lifecycle SET pending_action='reopen',updated_at=unixepoch() WHERE decision_id=?").bind(row.entityId)]);
-			if(!await taskEventIsStillPublic(db,row))throw new Error("destination_mismatch");await assertLease(db,row);thread=await client.patch<ForumThread>(`/channels/${link.threadId}`,{archived:false});if(thread.thread_metadata?.locked||thread.thread_metadata?.archived)throw new Error("destination_mismatch");
-			await db.batch([db.prepare("UPDATE discord_entity_links SET archive_state=NULL,updated_at=unixepoch() WHERE entity_type='decision' AND entity_id=? AND destination_key='discussions' AND thread_id=? AND archive_state='closed_by_bot'").bind(row.entityId,link.threadId),db.prepare("UPDATE discord_decision_topic_lifecycle SET pending_action=NULL,archive_timestamp=NULL,updated_at=unixepoch() WHERE decision_id=? AND pending_action='reopen'").bind(row.entityId)]);
-		}
-		if(!thread.thread_metadata?.archived&&lifecycle?.pendingAction==="reopen"){
-			await db.batch([db.prepare("UPDATE discord_entity_links SET archive_state=NULL,updated_at=unixepoch() WHERE entity_type='decision' AND entity_id=? AND destination_key='discussions' AND thread_id=? AND archive_state='closed_by_bot'").bind(row.entityId,link.threadId),db.prepare("UPDATE discord_decision_topic_lifecycle SET pending_action=NULL,archive_timestamp=NULL,updated_at=unixepoch() WHERE decision_id=? AND pending_action='reopen'").bind(row.entityId)]);
-			link.archiveState=null;
-		}
-		if(thread.thread_metadata?.archived && snapshot.questionState === "open"){
-			// A pending archive only records intent. If the Discord response was lost, the archive
-			// could have been performed by a moderator; without a persisted timestamp, never reopen.
-			await finishFailure(db,row,"blocked","destination_mismatch");return {processed:true,reason:"moderator_archive_preserved"};
+			if(link.archiveState!=="closed_by_bot"||!timestamp||!sameArchiveInstant(timestamp,lifecycle?.archiveTimestamp)) {
+				await finishFailure(db,row,"blocked","destination_mismatch");return {processed:true,reason:"moderator_archive_preserved"};
+			}
+			// Only a verified bot archive may be temporarily reopened for a refresh.
+			restoreBotArchive=snapshot.questionState==="closed";
+			if(restoreBotArchive) {
+				await db.prepare("UPDATE discord_decision_topic_lifecycle SET restore_after_refresh=1,restore_last_message_id=?,pending_action='archive',updated_at=unixepoch() WHERE decision_id=?").bind(thread.last_message_id??null,row.entityId).run();
+			}
+			if(!await taskEventIsStillPublic(db,row))throw new Error("destination_mismatch");await assertLease(db,row);
+			thread=await client.patch<ForumThread>(`/channels/${link.threadId}`,{archived:false});
+			if(thread.thread_metadata?.locked||thread.thread_metadata?.archived)throw new Error("destination_mismatch");
+			if(!restoreBotArchive) {
+				await db.batch([db.prepare("UPDATE discord_entity_links SET archive_state=NULL,updated_at=unixepoch() WHERE entity_type='decision' AND entity_id=? AND destination_key='discussions' AND thread_id=? AND archive_state='closed_by_bot'").bind(row.entityId,link.threadId),
+					db.prepare("UPDATE discord_decision_topic_lifecycle SET pending_action=NULL,archive_timestamp=NULL,restore_after_refresh=0,restore_last_message_id=NULL,updated_at=unixepoch() WHERE decision_id=?").bind(row.entityId)]);
+			}
+		} else if(link.archiveState==="closed_by_bot") {
+			restoreBotArchive=snapshot.questionState==="closed"&&lifecycle?.restoreAfterRefresh===1&&
+				typeof lifecycle.restoreLastMessageId==="string"&&thread.last_message_id===lifecycle.restoreLastMessageId;
+			if(!restoreBotArchive) {
+				// Community activity or an unconfirmed reopen relinquishes ownership.
+				await db.batch([db.prepare("UPDATE discord_entity_links SET archive_state=NULL,updated_at=unixepoch() WHERE entity_type='decision' AND entity_id=? AND destination_key='discussions' AND thread_id=?").bind(row.entityId,link.threadId),
+					db.prepare("UPDATE discord_decision_topic_lifecycle SET pending_action=NULL,archive_timestamp=NULL,restore_after_refresh=0,restore_last_message_id=NULL,updated_at=unixepoch() WHERE decision_id=?").bind(row.entityId)]);
+			}
 		}
 		if(desiredTagPlan.managed&&desiredTagPlan.tagIds.join(",")!==[...new Set(thread.applied_tags??[])].join(",")){
 			if(!await taskEventIsStillPublic(db,row))throw new Error("destination_mismatch");await assertLease(db,row);const wasArchived=thread.thread_metadata?.archived===true;thread=await client.patch<ForumThread>(`/channels/${link.threadId}`,{applied_tags:desiredTagPlan.tagIds});
 			if(desiredTagPlan.tagIds.some((tag)=>!thread.applied_tags?.includes(tag))||thread.thread_metadata?.archived!==wasArchived)throw new Error("invalid_response");
 		}
 		const desiredName=decisionTopicTitle(snapshot);if(thread.name!==desiredName){if(!await taskEventIsStillPublic(db,row))throw new Error("destination_mismatch");await assertLease(db,row);thread=await client.patch<ForumThread>(`/channels/${link.threadId}`,{name:desiredName});}
-		if(!row.snapshotCompleted){
+		const assertCurrent=async()=>{
+			await assertLease(db,row);
+			const current=await db.prepare("SELECT revision,question_state AS state FROM architecture_decisions WHERE id=? AND visibility='public' AND status<>'draft'").bind(row.entityId).first<any>();
+			if(!current||current.revision!==snapshot.revision||current.state!==snapshot.questionState)throw new Error("destination_mismatch");
+		};
+		const approval=await syncDecisionApproval({db,client,snapshot,thread:link.threadId,guild:GUILD_ID,bot:botId,canPin,
+			remaining:()=>MAX_REST_CALLS_PER_DELIVERY-context.requestCount(),assertWrite:assertCurrent,
+			render:(content,locale,revision,icon)=>decisionEmbed(snapshot,row,{content,locale,approvalRevision:revision,footerIconUrl:icon,rejectTruncation:true,officialRecordUrl:decisionPageUrl(snapshot.id,snapshot.questionState)}),
+			components:decisionPublicationButtons(row,snapshot)});
+		const assertApprovalCurrent=async()=>{
+			await assertCurrent();
+			if(approval.sourceSha&&approval.copySha&&approval.translationSha)await assertDecisionCopiesCurrent(db,snapshot.id,approval.sourceSha,approval.copySha,approval.translationSha);
+		};
+		if(!row.snapshotCompleted || (approval.url&&!starter.embeds?.[0]?.description?.includes(approval.url))){
 			// The starter is refreshed before the snapshot is marked complete, so a lost update is retried on the same topic.
-			if(!await taskEventIsStillPublic(db,row))throw new Error("destination_mismatch");await assertLease(db,row);const label=decisionSnapshotLabel(snapshot),embed=decisionEmbed(snapshot,row);starter=await client.patch<ForumMessage>(`/channels/${link.threadId}/messages/${link.starterMessageId}`,{content:label,embeds:[embed],components:decisionPublicationButtons(row,snapshot),allowed_mentions:{parse:[]}});
+			await assertApprovalCurrent();const label=decisionSnapshotLabel(snapshot),embed=decisionEmbed(snapshot,row,{currentDecisionUrl:approval.url});starter=await client.patch<ForumMessage>(`/channels/${link.threadId}/messages/${link.starterMessageId}`,{content:label,embeds:[embed],components:decisionPublicationButtons(row,snapshot),allowed_mentions:{parse:[]}});
 			if(starter.id!==link.starterMessageId||starter.channel_id!==link.threadId||starter.author?.id!==botId||!starterHasTaskMarker(starter,row,link.sourceActivityId))throw new Error("invalid_response");
 			await markSnapshotComplete(db,row,forumId,link.threadId,link.starterMessageId);
 		}
@@ -1133,6 +1165,32 @@ async function processDecisionEvent(db: Database, env: EventEnv, row: ClaimedEve
 				if(!await taskEventIsStillPublic(db,row))throw new Error("destination_mismatch");if(!row.notificationReconcileRequired)await markNotificationCheckpoint(db,row);
 				const presentation=decisionNotificationEmbed(row,history.operation,snapshot);const before=context.requestCount();let sent:ForumMessage;try{sent=await client.post<ForumMessage>(`/channels/${link.threadId}/messages`,{content:presentation.content,embeds:[presentation.embed],components:entityButton(row,decisionPageUrl(row.entityId,snapshot.questionState),"Architecture reference"),allowed_mentions:{parse:[]}});}catch(error){if(error instanceof DiscordApiError&&error.status===429){await finishNotificationNotSent(db,row,"rate_limited",error.retryAfterMs);return {processed:true,reason:"rate_limited"};}if(context.requestCount()===before){const code=error instanceof Error&&safeCodes.has(error.message)?error.message:"upstream_uncertain";await finishNotificationNotSent(db,row,code);return {processed:true,reason:code};}throw error;}
 				if(sent.channel_id!==link.threadId||sent.author?.id!==botId||!hasCorrelation(sent,row,"event",history.operation))throw new Error("invalid_response");await markNotificationComplete(db,row);
+			}
+		}
+		if(approval.archive && approval.approvalId && (restoreBotArchive || !thread.thread_metadata?.archived)) {
+			await assertApprovalCurrent();
+			const live=await client.get<ForumThread>(`/channels/${link.threadId}`);
+			if(live.id!==link.threadId||live.parent_id!==forumId||live.guild_id!==GUILD_ID||live.owner_id!==botId||live.thread_metadata?.locked||live.thread_metadata?.archived)throw new Error("destination_mismatch");
+			// Archive only after the decision, pin, starter link and tags have succeeded.
+			await db.prepare("INSERT INTO discord_decision_topic_lifecycle(decision_id,pending_action) VALUES(?,'archive') ON CONFLICT(decision_id) DO UPDATE SET pending_action='archive',updated_at=unixepoch()").bind(row.entityId).run();
+			thread=await client.patch<ForumThread>(`/channels/${link.threadId}`,{archived:true});
+			if(!thread.thread_metadata?.archived||thread.thread_metadata.locked||!thread.thread_metadata.archive_timestamp)throw new Error("invalid_response");
+			await db.prepare("UPDATE discord_entity_links SET archive_state='closed_by_bot',updated_at=unixepoch() WHERE entity_type='decision' AND entity_id=? AND destination_key='discussions' AND thread_id=?").bind(row.entityId,link.threadId).run();
+			await markApprovalArchived(db,approval.approvalId,thread.thread_metadata.archive_timestamp);
+		} else if(restoreBotArchive && !approval.archive) {
+			// A previously archived bot-owned topic needed a refresh, not a new approval.
+			// Restore only the archive we deliberately opened in this delivery.
+			await assertApprovalCurrent();
+			const live=await client.get<ForumThread>(`/channels/${link.threadId}`),restore=await db.prepare("SELECT restore_last_message_id AS lastId FROM discord_decision_topic_lifecycle WHERE decision_id=?").bind(row.entityId).first<{lastId:string|null}>();
+			if(live.id!==link.threadId||live.parent_id!==forumId||live.guild_id!==GUILD_ID||live.owner_id!==botId||live.thread_metadata?.locked||live.thread_metadata?.archived)throw new Error("destination_mismatch");
+			if(restore?.lastId&&live.last_message_id!==restore.lastId) {
+				await db.batch([db.prepare("UPDATE discord_entity_links SET archive_state=NULL,updated_at=unixepoch() WHERE entity_type='decision' AND entity_id=? AND destination_key='discussions'").bind(row.entityId),
+					db.prepare("UPDATE discord_decision_topic_lifecycle SET pending_action=NULL,restore_after_refresh=0,restore_last_message_id=NULL,archive_timestamp=NULL,updated_at=unixepoch() WHERE decision_id=?").bind(row.entityId)]);
+			} else {
+			thread=await client.patch<ForumThread>(`/channels/${link.threadId}`,{archived:true});
+			if(!thread.thread_metadata?.archived||thread.thread_metadata.locked||!thread.thread_metadata.archive_timestamp)throw new Error("invalid_response");
+			await db.prepare("UPDATE discord_entity_links SET archive_state='closed_by_bot',updated_at=unixepoch() WHERE entity_type='decision' AND entity_id=? AND destination_key='discussions' AND thread_id=?").bind(row.entityId,link.threadId).run();
+			if(approval.approvalId)await markApprovalArchived(db,approval.approvalId,thread.thread_metadata.archive_timestamp);
 			}
 		}
 		await finishPublished(db,row);return {processed:true,reason:"published"};

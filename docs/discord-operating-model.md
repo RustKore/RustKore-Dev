@@ -18,7 +18,7 @@ Discord OAuth account linking remains an identity feature. It does not grant tec
 | Record | Authoritative source | Discord destination | Update behavior |
 | --- | --- | --- | --- |
 | Tasks and official task states | RustKore-DEV | `#tasks` | One associated post per task; updates reuse it. |
-| Public architecture questions and approved editorial snapshots | RustKore-DEV | `#decisions` | Every public question has one associated post. Editorial review is required before an English snapshot is published; a pending copy is shown as awaiting publication. Closed questions archive the associated post and reopening reuses it. |
+| Public architecture questions and approved editorial snapshots | RustKore-DEV | `#decisions` | One associated topic per question. An official closure publishes and pins a separate approval message; reopening reuses the topic and retains decision history. |
 | Human-intervention requests | RustKore-DEV, when represented by an eligible official record | `#decision-requests` | Informational routing only. No independent request entity or publisher exists yet; manual moderator triage is not authoritative. |
 | Issues | GitHub | `#issues` | One associated topic per issue; close archives it and reopening reuses it. |
 | Pull requests | GitHub | `#pull-requests` | One associated topic per PR; draft/review/check state is summarized, close or merge archives it, and reopening reuses it. |
@@ -29,6 +29,18 @@ Automated technical content is canonical English. Posts link directly to source 
 ## Discussion preservation and lifecycle
 
 Bot posts are edited in place and linked to source identities. Outbox delivery, association records, checkpoints, bounded reconciliation, retries, and idempotency protect publication. Topic closure follows official source state. Reopening reuses a bot-associated topic. The publisher does not delete topics, starter posts, or community replies, and it holds ambiguous or moderator-managed topics for review.
+
+For architectural questions, a transition to `closed` with an official conclusion creates an approval identity from the existing architecture history. The publisher freezes the approved English and Portuguese copies against that identity, posts the decision in the existing topic, pins it, updates the starter link and `Resolved` tag, then archives without locking. The shared embed renderer and the existing Portuguese interaction serve the corresponding revision. The content is limited to the approved copy: missing conclusions or translations are not synthesized. A closed question's normative conclusion must be changed by reopening and recording a new closure. Editorial corrections update the same approval message; a later closure gets a new message. Previous messages and replies remain, and only a verified bot-managed pin is removed.
+
+An archived topic reactivated by a member remains active; the `closed` state alone does not trigger another archive. A verified bot-owned archive may be temporarily opened to refresh it. Restoration is limited to that archive and is skipped when new discussion appeared. Locked or unrecognized moderator archives are held for review. The publisher never locks a topic or removes unrelated pins. Discord's normal auto-archive configuration is unchanged.
+
+### Approval delivery and existing closures
+
+Migration `0064_discord_decision_approval_messages.sql` adds delivery checkpoints and bilingual snapshots linked to existing architecture history. It does not create architectural approvals or change contracts. The `sending` checkpoint is persisted before posting. A lost response is recovered using the bot's correlation marker; if the bounded search cannot establish identity, delivery stops rather than posting again. Pending stages remain in the existing outbox and resume on later runs. Historical staged approvals are delivered in order and never pinned as current.
+
+The bot needs the existing forum permissions plus effective **Pin Messages** in `#decisions`; check it in the forum's effective permissions. No administrator permission or channel changes are required by the code. The publisher reports `permissions` if pinning is unavailable. A missing approved bilingual copy or unverified closure history blocks the affected record, not the entire catalog.
+
+After an authorized migration and deployment, use an authorized same-origin admin session with CSRF protection to POST to `/api/admin/discord/architecture/approvals/reconcile`. Start with `{"action":"dry_run","dIds":["D02","D03","D04","D05","D13","D58","D60"]}`. The response lists `planned`, `already_current` and `conflict` per ID and a `planSha256`. Review conflicts and the plan before sending `{"action":"enqueue","dIds":[...],"planSha256":"..."}` with the same IDs and hash. Batches contain at most ten IDs. A changed plan must be read again. This queues existing records through the existing outbox; it does not approve decisions or contracts. Inspect the outbox and repeat the read-only plan after delivery. Verify the decision message, pin, starter link, tags and archive directly in Discord. Do not clear checkpoints or replay unrelated records. No production action is performed by the dry-run.
 
 Discord replies are independent community discussions. No Discord message is imported into RustKore-DEV or GitHub; no site or GitHub comment is copied to Discord. Historical imported rows and their migrations remain in D1 for archival compatibility, but the active Worker has no comment-sync route or Cron processor.
 

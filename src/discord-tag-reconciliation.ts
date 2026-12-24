@@ -158,3 +158,56 @@ export async function reconcileArchitectureTagBatch(db: Database, env: TagReconc
 	const result = await enqueueArchitectureTagRefreshes(db, verifiedSnapshots, guard);
 	return { mode: "outbox_enqueue", ...result, conflicts, counts, planSha256: verified.planSha256, dIds: eligible.map((item: any) => item.dId) };
 }
+
+// The same bounded, authenticated reconciliation and outbox refresh used for tags.
+// A plan never creates an approval or edits an architectural record.
+export async function reconcileDecisionApprovals(db:Database,env:TagReconciliationEnv,body:any,guard:{sql:string;bindings:unknown[]}) {
+	const { currentDecisionApproval, approvedDecisionCopies, matchesApprovalMessage, approvalMessageUrl }=await import("./discord-decision-approvals.js");
+	const { decisionSnapshot }=await import("./discord-events.js");
+	if(!body||typeof body!=="object"||Array.isArray(body)||Object.keys(body).some(k=>!["action","dIds","planSha256"].includes(k)))throw new Error("Invalid reconciliation request");
+	const dIds=normalizeIds(body.dIds);
+	if(body.action!=="dry_run"&&body.action!=="enqueue")throw new Error("action must be dry_run or enqueue");
+	const verified=await readDiscordPlan(db,env,dIds);
+	const client=new DiscordClient({token:env.DISCORD_BOT_TOKEN!,maxRetries:0,timeoutMs:5000,fetcher:(input,init)=>{
+		const request=input instanceof Request?input:new Request(input,init);
+		return env.discord_api?env.discord_api.fetch(request):fetch(request);
+	}});
+	const checked=await preflight(client,env,env.DISCORD_DECISIONS_FORUM_CHANNEL_ID!,"decisions",false);
+	const plan:any[]=[];
+	for(const item of verified.snapshot) {
+		const base=verified.plan.find((p:any)=>p.dId===item.dId);
+		if(!base||!item.link){plan.push({dId:item.dId,result:"conflict",reason:"official_discord_association_mismatch"});continue;}
+		if(base.result==="conflict"){plan.push({dId:item.dId,result:"conflict",reason:base.reason});continue;}
+		if(item.state!=="closed"){plan.push({dId:item.dId,result:"conflict",reason:"question_not_closed"});continue;}
+		if(!checked.canPin){plan.push({dId:item.dId,result:"conflict",reason:"pin_messages_permission_missing"});continue;}
+		const source=await db.prepare("SELECT conclusion FROM architecture_decisions WHERE id=? AND visibility='public' AND question_state='closed'").bind(item.decisionId).first<{conclusion:string|null}>();
+		const approval=await currentDecisionApproval(db,item.decisionId,source?.conclusion??null);
+		const snapshot=await decisionSnapshot(db,item.decisionId,env.architecture_publication_approvals);
+		if(!approval||!snapshot||"unpublishable" in snapshot){plan.push({dId:item.dId,result:"conflict",reason:"architecture_approval_unverified"});continue;}
+		const copies=await approvedDecisionCopies(db,snapshot);
+		if(!copies){plan.push({dId:item.dId,result:"conflict",reason:"architecture_translation_not_reviewed"});continue;}
+		const delivery=await db.prepare("SELECT * FROM discord_decision_approval_messages WHERE approval_history_id=?").bind(approval.id).first<any>();
+		const identity={approvalId:approval.id,revision:approval.revision,copySha:copies.copySha,translationSha:copies.translationSha,
+			messageId:delivery?.message_id??null,deliveryState:delivery?.delivery_state??null,archiveCompleted:delivery?.archive_completed??0};
+		if(delivery?.delivery_state==="sending"){plan.push({dId:item.dId,result:"conflict",reason:"approval_delivery_uncertain",...identity});continue;}
+		let current=false;
+		if(delivery?.message_id) {
+			try {
+				const m=await client.get<any>(`/channels/${item.topicId}/messages/${delivery.message_id}`);
+				if(delivery.thread_id!==item.topicId||!matchesApprovalMessage(m,item.decisionId,approval,item.topicId,checked.botId))throw new Error("mismatch");
+				const starter=await client.get<any>(`/channels/${item.topicId}/messages/${item.link.starterMessageId}`);
+				const url=approvalMessageUrl("1578496950393639105",item.topicId,delivery.message_id);
+				current=m.pinned===true&&delivery.archive_completed===1&&delivery.copy_sha256===copies.copySha&&delivery.translation_sha256===copies.translationSha&&
+					typeof starter.embeds?.[0]?.description==="string"&&starter.embeds[0].description.includes(url)&&base.result==="already_current";
+			} catch {plan.push({dId:item.dId,result:"conflict",reason:"approval_message_unverified",...identity});continue;}
+		}
+		plan.push({dId:item.dId,result:current?"already_current":"planned",...identity});
+	}
+	const planSha256=await sha256Json({dIds,plan,snapshot:verified.snapshot});
+	const counts={planned:plan.filter(p=>p.result==="planned").length,alreadyCurrent:plan.filter(p=>p.result==="already_current").length,conflicts:plan.filter(p=>p.result==="conflict").length};
+	if(body.action==="dry_run")return {mode:"read_only",dIds,plan,counts,planSha256};
+	if(body.planSha256!==planSha256)throw new Error("Discord state changed since dry-run; run dry_run again");
+	const selected=new Set(plan.filter(p=>p.result==="planned").map(p=>p.dId));
+	const result=await enqueueArchitectureTagRefreshes(db,verified.snapshot.filter((s:any)=>selected.has(s.dId)),guard);
+	return {mode:"outbox_enqueue",...result,counts,planSha256};
+}
