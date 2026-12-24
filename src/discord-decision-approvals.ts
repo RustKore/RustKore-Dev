@@ -1,6 +1,7 @@
 import { DiscordApiError, type DiscordClient } from "../integrations/discord/client.js";
 import { correlationIconUrl, readEmbedCorrelation } from "../integrations/discord/correlation.js";
 import { sha256Json } from "../integrations/discord/architecture-publication-approval.js";
+import legacyApprovals from "../integrations/discord/architecture-lote01-legacy-approvals.json";
 import { verifyCurrentPortuguesePublication } from "./discord-publication-translation.js";
 import type { DecisionEmbedContent, DecisionSnapshot } from "./discord-events.js";
 
@@ -10,7 +11,55 @@ type Message = { id?:string; channel_id?:string; author?:{id?:string}; pinned?:b
 const snowflake = (v:unknown):v is string => typeof v==="string" && /^\d{17,20}$/.test(v);
 function fail(reason:string):never { throw new Error(reason); }
 
-// A closed question is an approval only when the official history proves a transition.
+// These six reviewed Lote 01 records have no preceding open snapshot. Their
+// question_updated snapshots contain the approved direction but no preceding
+// open snapshot. The allowlist binds the official history identity and exact
+// conclusion to the versioned approval evidence. It is not a general rule for
+// closed questions or for editorial approvals.
+async function legacyDecisionApproval(db:D1Database,id:string,conclusion:string):Promise<Approval|null> {
+  const evidence=await db.prepare(`SELECT h.id,h.revision,a.canonical_id AS publicId
+    FROM architecture_history h JOIN architecture_decisions d ON d.id=h.entity_id
+    JOIN decision_identity_associations a ON a.decision_id=d.id
+    WHERE d.id=? AND d.visibility='public' AND d.question_state='closed' AND d.conclusion=?
+      AND h.entity_type='decision' AND h.visibility='public' AND h.operation='question_updated'
+      AND h.id IN (SELECT value FROM json_each(?))
+      AND h.actor_id IS NOT NULL AND json_extract(h.snapshot_json,'$.state')='closed'
+      AND json_extract(h.snapshot_json,'$.conclusion')=d.conclusion
+      AND NOT EXISTS (SELECT 1 FROM architecture_history n WHERE n.entity_type='decision'
+        AND n.entity_id=d.id AND n.visibility='public' AND n.operation IN ('question_recorded','question_updated')
+        AND (n.revision>h.revision OR (n.revision=h.revision AND n.rowid>h.rowid))
+        AND (json_extract(n.snapshot_json,'$.state')='open' OR
+          (json_extract(n.snapshot_json,'$.state')='closed' AND json_extract(n.snapshot_json,'$.conclusion') IS NOT d.conclusion)))
+    ORDER BY h.revision DESC,h.rowid DESC LIMIT 1`).bind(id,conclusion,JSON.stringify(legacyApprovals.entries.map(e=>e.historyId)))
+    .first<{id:string;revision:number;publicId:string}>();
+  if(!evidence)return null;
+  const reviewed=legacyApprovals.entries.find(entry=>entry.publicId===evidence.publicId &&
+    entry.historyId===evidence.id && entry.revision===evidence.revision);
+  if(!reviewed||await sha256Json(conclusion)!==reviewed.conclusionSha256)return null;
+  return {id:evidence.id,revision:evidence.revision,conclusion};
+}
+
+// The authorized creation endpoint can create a closed question and stage its
+// approval in the same transaction. Require that durable staging record rather
+// than treating an arbitrary closed creation as an approval.
+async function stagedCreationApproval(db:D1Database,id:string,conclusion:string):Promise<Approval|null> {
+  const row=await db.prepare(`SELECT h.id,h.revision FROM architecture_history h
+    JOIN architecture_decisions d ON d.id=h.entity_id
+    JOIN discord_decision_approval_messages m ON m.approval_history_id=h.id
+      AND m.decision_id=d.id AND m.approval_revision=h.revision
+    WHERE d.id=? AND d.visibility='public' AND d.question_state='closed' AND d.conclusion=?
+      AND h.entity_type='decision' AND h.visibility='public' AND h.operation='question_recorded'
+      AND h.revision=1 AND h.actor_id IS NOT NULL AND json_extract(h.snapshot_json,'$.state')='closed'
+      AND json_extract(h.snapshot_json,'$.conclusion')=d.conclusion
+      AND NOT EXISTS (SELECT 1 FROM architecture_history n WHERE n.entity_type='decision'
+        AND n.entity_id=d.id AND n.visibility='public' AND n.operation IN ('question_recorded','question_updated')
+        AND (n.revision>h.revision OR (n.revision=h.revision AND n.rowid>h.rowid))
+        AND (json_extract(n.snapshot_json,'$.state')='open' OR
+          (json_extract(n.snapshot_json,'$.state')='closed' AND json_extract(n.snapshot_json,'$.conclusion') IS NOT d.conclusion)))
+    LIMIT 1`).bind(id,conclusion).first<{id:string;revision:number}>();
+  return row?{...row,conclusion}:null;
+}
+
 // Subsequent edits while closed do not create a new approval.
 export async function currentDecisionApproval(db:D1Database,id:string,conclusion:string|null):Promise<Approval|null> {
   if (!conclusion?.trim()) return null;
@@ -24,15 +73,10 @@ export async function currentDecisionApproval(db:D1Database,id:string,conclusion
   ) SELECT id,revision,conclusion,operation,
       (SELECT COUNT(*) FROM states newer WHERE newer.revision>states.revision) AS laterStates FROM states
     WHERE state='closed' AND (SELECT state FROM states ORDER BY revision DESC LIMIT 1)='closed'
-      AND (previous='open' OR (previous IS NULL AND operation='question_recorded'))
+      AND previous='open'
     ORDER BY revision DESC LIMIT 1`).bind(id).first<{id:string;revision:number;conclusion:string|null;operation:string;laterStates:number}>();
-  if(!row)return null;
-  if(row.conclusion===conclusion)return {...row,conclusion};
-  // Older creation snapshots omitted the conclusion. Accept only an initially
-  // closed record with no later question revision; the current source and its
-  // approved bilingual copy are independently verified before publication.
-  if(row.conclusion===null&&row.operation==="question_recorded"&&row.laterStates===0)return {...row,conclusion};
-  return null;
+  if(!row)return (await stagedCreationApproval(db,id,conclusion))??legacyDecisionApproval(db,id,conclusion);
+  return row.conclusion===conclusion?{id:row.id,revision:row.revision,conclusion}:null;
 }
 
 export async function approvedDecisionCopies(db:D1Database,snapshot:Pick<DecisionSnapshot,"id"|"sourceSha256">) {

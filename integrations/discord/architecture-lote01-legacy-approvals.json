@@ -1,0 +1,55 @@
+{
+  "version": 1,
+  "sourceDocument": "RustKore Lote 01 núcleo de automação.md",
+  "authorizationReference": "Lote 01 formal architectural approval of D02, D03, D04, D05, D13, D58 and D60; recorded in the versioned Lote 01 publication pack.",
+  "entries": [
+    {
+      "publicId": "D02",
+      "historyId": "adb46c54-0389-4d67-ab21-551bc650ac6e",
+      "revision": 2,
+      "conclusionSha256": "0533391b326d8bc1efd0e5c6ca473f9ca93d50b5443df027884c5a60f4dbf5fe",
+      "originalCopySha256": "d3f0edab4b5e4df9c23d4e7cd1088fdf7d37fbbd9c598388d60e05ff9af0c06f",
+      "originalTranslationSha256": "58373fda3ba0bed74e3992562d81a61b8a1cb672fbe4011744db6e870950f0b7"
+    },
+    {
+      "publicId": "D03",
+      "historyId": "058c8e53-29d3-49d5-b091-4304ee851da7",
+      "revision": 2,
+      "conclusionSha256": "2a9ee582149358435b573904180f8063083256e35eaf60246ca72716c8c4f93d",
+      "originalCopySha256": "5b2eeb3b8baaaf24c524539d015699484fe66bd3d69de3347565d4cdef13268f",
+      "originalTranslationSha256": "3612dea7345c5a1c8a112b1bc4555321e938ff954641d3b3ef334df22e7edd6c"
+    },
+    {
+      "publicId": "D05",
+      "historyId": "e6b07ffa-f904-45c6-b11e-56f33619c02f",
+      "revision": 2,
+      "conclusionSha256": "7f7862b35ae2bbc1d7e353a8fc7f9ed25efffb351e27e2736b4a1e1f7fd3ee7e",
+      "originalCopySha256": "0e511b7ec5b77c4b3682412e0ad560097c390b4308bf2a3135c0939c2f7b874b",
+      "originalTranslationSha256": "2d53513181ebfb785287bbf9e5649af3c449bd96dcc90456d3ee700c64e6b925"
+    },
+    {
+      "publicId": "D13",
+      "historyId": "47bdd627-2baa-4d42-a8ac-71571be503f8",
+      "revision": 2,
+      "conclusionSha256": "ebf771f2bb0044beb32f314ca631f752eb1f1ed6fc09ffb42c556f341d82de77",
+      "originalCopySha256": "9f8fcd3dbbef0824b507352c1e0a2b61242dcd97e257dd51c17afcf44c14b674",
+      "originalTranslationSha256": "1716e715b08f0915fdddc60f7069c29338c0349b696f9b0138cdfbd8b6c7665e"
+    },
+    {
+      "publicId": "D58",
+      "historyId": "c4bf7602-7399-4902-818a-21b9300bf9a6",
+      "revision": 2,
+      "conclusionSha256": "957850177da0cdab3418094ac29266ebc44f102147796480f42d98520b36e8b6",
+      "originalCopySha256": "fa3e8ff3ca446795642c2d81f5cefeaf8125e8934e097ea12c5210c741acccee",
+      "originalTranslationSha256": "c6309b016462f361205ad9c00fd6703d1dabac34901f748e17b18f7b28dffb46"
+    },
+    {
+      "publicId": "D60",
+      "historyId": "d38877a4-117a-496a-b3cd-3ffd342a6893",
+      "revision": 2,
+      "conclusionSha256": "aa01ae96c45ed63a97e7ae6d00af6f73ecec4c1e4cfb6b6f9c8aa0a3c9571924",
+      "originalCopySha256": "dbc3d4cd95e12d5b8aeba147b564ada6c0494971724f94a7cd97c2f58977becd",
+      "originalTranslationSha256": "75881ed6791d7b69628e04a1f92498cc539c24ae355d88bed395026a41127c27"
+    }
+  ]
+}
