@@ -82,6 +82,9 @@ export class DiscordRequestUncertainError extends Error {
 	}
 }
 
+// A local guard rejected the request before the transport was invoked.
+export class DiscordRequestNotIssuedError extends Error {}
+
 const defaultSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 function retrySeconds(value: unknown): number | undefined {
@@ -143,6 +146,7 @@ export class DiscordClient {
 					...(body === undefined ? {} : { body: JSON.stringify(body) }),
 				});
 			} catch (error) {
+				if (error instanceof DiscordRequestNotIssuedError) throw error;
 				if (retryable && attempt < this.maxRetries) {
 					await this.sleep(250 * 2 ** attempt++);
 					continue;

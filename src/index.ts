@@ -11,7 +11,7 @@ import { buildPrivacyInventory } from "./privacy.js";
 import { applyPrivacyTreatment, buildPrivacyTreatmentPlan, verifyPrivacyTreatment } from "./privacy-treatment.js";
 import { enqueueExpiredTaskEvents, enqueueInitialTaskBackfill, enqueuePublicArchitectureQuestionEvents, inspectDiscordOutbox, processDiscordEventBatch, taskCreatedOutboxStatement, taskEventByActivityStatement, taskEventFromSubmissionStatement, taskEventOutboxStatement, taskEventsForDependencyIntegrationStatement, taskEventsForReleasedLeaseStatement } from "./discord-events.js";
 import { discoverPublicGitHubEvents } from "./github-events.js";
-import { reconcileArchitectureTagBatch } from "./discord-tag-reconciliation.js";
+import { reconcileArchitectureTagBatch, reconcileDecisionApprovals } from "./discord-tag-reconciliation.js";
 import { DiscordApiError } from "../integrations/discord/client.js";
 import { patchAdminTask, updateAdminContext } from "./admin-mutations.js";
 import { taskClaimEligibleSql, taskDashboardStateSql, taskReleaseRequirementsSatisfiedSql } from "./task-state.js";
@@ -1945,6 +1945,11 @@ async function dashboardApi(request: Request, env: Env) {
 			releases: env.DISCORD_RELEASES_CHANNEL_ID,
 		}), 200, { "cache-control": "no-store" }); }
 		catch { return json({ error: "Outbox inspection is temporarily unavailable" }, 503, { "cache-control": "no-store", "retry-after": "30" }); }
+	}
+	if (path === "/api/admin/discord/architecture/approvals/reconcile" && request.method === "POST") {
+		try { return json(await reconcileDecisionApprovals(db,env,await request.json<any>(),requestCommitGuard),200,{"cache-control":"no-store"}); }
+		catch(error) { return json({error:error instanceof DiscordApiError?"Discord verification is temporarily unavailable":error instanceof Error?error.message:"Approval reconciliation failed"},
+			error instanceof DiscordApiError?503:409,{"cache-control":"no-store"}); }
 	}
 	if (path === "/api/admin/discord/architecture-tags/reconcile" && request.method === "POST") {
 		try {

@@ -1,3 +1,6 @@
+import { readApprovalTranslation } from '../discord-decision-approvals';
+export { verifyCurrentPortuguesePublication } from '../discord-publication-translation';
+import { verifyCurrentPortuguesePublication } from '../discord-publication-translation';
 import { BOT_GROUNDED_BUDGET, readBotAdmissionLimits, readBotKillSwitches } from './config';
 import { deriveLedgerKey, normalizeRequest, type AuthorizedContext, type BotRequest } from './contracts';
 import { BotBudgetLedger, type D1DatabaseLike } from './budget';
@@ -16,9 +19,9 @@ import {
 	type GroundedSource,
 } from './grounded-generation';
 import { recordBotOperationalMetric } from './metrics';
-import { decisionEmbed, type DecisionEmbedContent, type DecisionSnapshot } from '../discord-events';
+import { decisionEmbed, type DecisionSnapshot } from '../discord-events';
 import { ARCHITECTURE_PORTUGUESE_BUTTON_ID } from '../../integrations/discord/architecture-components.js';
-import { architecturePublicationDigest, sha256Json } from '../../integrations/discord/architecture-publication-approval.js';
+import { architecturePublicationDigest } from '../../integrations/discord/architecture-publication-approval.js';
 
 export const DISCORD_INTERACTION_PATH = '/api/bot/interactions';
 export const DISCORD_BODY_LIMIT = 16 * 1024;
@@ -196,42 +199,21 @@ function messageFor(payload: any, pt: string, en: string) {
 	return localeOf(payload).toLowerCase().startsWith('pt') ? pt : en;
 }
 
-export type VerifiedPortuguesePublication = DecisionEmbedContent & { sourceContentSha256: string; sourceRevision: number };
-const exactObjectKeys = (value: unknown, keys: readonly string[]) => !!value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).sort().join('|') === [...keys].sort().join('|');
-
-/** A translation is usable only for the exact approved English publication copy and copy revision assessed. */
-export async function verifyCurrentPortuguesePublication(input: {
-	copyJson: unknown; copySha256: unknown; copyApprovalState: unknown; copySourceRevision: unknown; copySourceSha256: unknown; currentSourceSha256: unknown;
-	translationLocale: unknown; translationJson: unknown; translationSha256: unknown; translationSourceRevision: unknown; translationSourceContentSha256: unknown;
-	assessmentJson: unknown; assessmentSha256: unknown;
-}): Promise<VerifiedPortuguesePublication | null> {
-	if (typeof input.copyJson !== 'string' || typeof input.copySha256 !== 'string' || input.copyApprovalState !== 'approved' ||
-		typeof input.copySourceSha256 !== 'string' || typeof input.currentSourceSha256 !== 'string' || input.copySourceSha256 !== input.currentSourceSha256 ||
-		input.translationLocale !== 'pt-BR' || typeof input.translationJson !== 'string' || typeof input.translationSha256 !== 'string' ||
-		input.translationSourceContentSha256 !== input.copySha256 || Number(input.translationSourceRevision) !== Number(input.copySourceRevision) ||
-		typeof input.assessmentJson !== 'string' || typeof input.assessmentSha256 !== 'string') return null;
-	try {
-		const copy = JSON.parse(input.copyJson), translated = JSON.parse(input.translationJson), assessment = JSON.parse(input.assessmentJson);
-		if (await sha256Json(copy) !== input.copySha256 || await sha256Json(translated) !== input.translationSha256 || await sha256Json(assessment) !== input.assessmentSha256) return null;
-		const keys = ['title','question','discussion','conclusion','alternatives'];
-		if (!exactObjectKeys(copy,keys) || !exactObjectKeys(translated,keys) ||
-			![copy,translated].every((item:any)=>typeof item.title==='string'&&typeof item.question==='string'&&typeof item.discussion==='string'&&typeof item.conclusion==='string'&&Array.isArray(item.alternatives)) ||
-			translated.alternatives.length !== copy.alternatives.length) return null;
-		if (!copy.alternatives.every((item:any)=>exactObjectKeys(item,['id','title'])&&typeof item.id==='string'&&item.id&&typeof item.title==='string'&&item.title.trim()) ||
-			!translated.alternatives.every((item:any,index:number)=>exactObjectKeys(item,['id','title'])&&typeof item.id==='string'&&typeof item.title==='string'&&item.title.trim()&&item.id===copy.alternatives[index].id)) return null;
-		const automatedAssessment=assessment?.kind==='automated_semantic'&&assessment?.result==='equivalent'&&typeof assessment?.agent==='string'&&Boolean(assessment.agent)&&typeof assessment?.policyVersion==='string'&&typeof assessment?.evidence==='string'&&Boolean(assessment.evidence.trim())&&assessment.englishContentSha256===input.copySha256&&assessment.translationContentSha256===input.translationSha256;
-		const humanAssessment=assessment?.kind==='human_editorial_review'&&assessment?.result==='equivalent'&&typeof assessment?.reviewerId==='string'&&Boolean(assessment.reviewerId)&&Number.isSafeInteger(assessment?.reviewedAt)&&typeof assessment?.authorizationReference==='string'&&Boolean(assessment.authorizationReference.trim())&&assessment.sourceContentSha256===input.copySha256&&assessment.translationContentSha256===input.translationSha256;
-		if (!automatedAssessment&&!humanAssessment) return null;
-		return {title:translated.title,problem:translated.question,discussion:translated.discussion,conclusion:translated.conclusion||null,
-			alternatives:translated.alternatives.map((item:any)=>({id:item.id,title:item.title})),sourceContentSha256:input.copySha256,sourceRevision:Number(input.copySourceRevision)};
-	} catch { return null; }
-}
-
 async function architecturePortugueseReply(payload: any, env: Env, deadline: number): Promise<Response> {
 	const unavailable = 'A versão em português desta publicação não está disponível no momento.';
 	const message = payload.message, member = payload.member?.user ?? payload.user;
-	if (payload.guild_id!==OFFICIAL_GUILD||!snowflake(payload.channel_id)||!snowflake(message?.id)||message.channel_id!==payload.channel_id||message.author?.bot!==true||!snowflake(member?.id)||member.bot===true||!snowflake(env.DISCORD_DECISIONS_FORUM_CHANNEL_ID)) return privateReply(unavailable);
+	if (payload.guild_id!==OFFICIAL_GUILD||!snowflake(payload.channel_id)||!snowflake(message?.id)||message.channel_id!==payload.channel_id||message.author?.bot!==true||message.author?.id!==env.DISCORD_APPLICATION_ID||!snowflake(member?.id)||member.bot===true||!snowflake(env.DISCORD_DECISIONS_FORUM_CHANNEL_ID)) return privateReply(unavailable);
 	try {
+		const approval=await awaitWithinDeadline(readApprovalTranslation(env.rustkore_db,{guild:OFFICIAL_GUILD,forum:env.DISCORD_DECISIONS_FORUM_CHANNEL_ID,
+			thread:payload.channel_id,message:message.id,icon:message.embeds?.[0]?.footer?.icon_url}),deadline);
+		if(approval) {
+			const snapshot:DecisionSnapshot={id:approval.id,publicId:approval.publicId,sourceSha256:"",discordTopicUrl:null,
+				title:approval.content.title,problem:approval.content.problem,decisionClass:"C",state:"approved",questionState:"closed",
+				conclusion:approval.content.conclusion,primaryTheme:null,secondaryTheme:null,alternatives:[]};
+			return privateEmbedReply(decisionEmbed(snapshot,{entityType:"decision",entityId:approval.id,sourceActivityId:"translation",aggregateRevision:approval.revision},
+				{locale:"pt-BR",content:approval.content,approvalRevision:approval.revision,footerIconUrl:message.embeds[0].footer.icon_url,rejectTruncation:true,
+					officialRecordUrl:`https://rustkore.dev/architecture.html?view=decisions#question=${encodeURIComponent(approval.id)}`}));
+		}
 		const linked=await awaitWithinDeadline(env.rustkore_db.prepare(`SELECT d.id,d.title,d.problem,d.decision_class AS decisionClass,d.status,d.question_state AS questionState,d.conclusion,d.revision,d.discord_topic_url AS discordTopicUrl,
 			COALESCE((SELECT canonical_id FROM decision_identity_associations a WHERE a.decision_id=d.id LIMIT 1),d.id) AS publicId,alt.id AS alternativeId,alt.title AS alternativeTitle,alt.position,
 			classification.primary_theme AS primaryTheme,classification.secondary_theme AS secondaryTheme,
@@ -256,7 +238,10 @@ async function architecturePortugueseReply(payload: any, env: Env, deadline: num
 		const snapshot:DecisionSnapshot={id:String(decision.id),publicId:String(decision.publicId),sourceSha256,discordTopicUrl:decision.discordTopicUrl??null,title:String(decision.title),problem:String(decision.problem),discussion:'',decisionClass:String(decision.decisionClass),primaryTheme:String(decision.primaryTheme??""),secondaryTheme:typeof decision.secondaryTheme==="string"?decision.secondaryTheme:null,
 			state:String(decision.status),questionState:decision.questionState==='open'||decision.questionState==='closed'?decision.questionState:null,conclusion:typeof decision.conclusion==='string'?decision.conclusion:null,
 			alternatives:currentAlternatives.map((alternative)=>({...alternative,advantages:[],disadvantages:[],tradeoffs:[]}))};
-		const embed=decisionEmbed(snapshot,{entityType:'decision',entityId:snapshot.id,sourceActivityId:'translation',aggregateRevision:Number(decision.revision)},{locale:'pt-BR',content:editorial,footerIconUrl:message.embeds?.[0]?.footer?.icon_url??null,rejectTruncation:true});
+		const current=snapshot.questionState==="closed"?await awaitWithinDeadline(env.rustkore_db.prepare(`SELECT m.message_id,m.thread_id FROM discord_decision_approval_messages m
+			JOIN architecture_history h ON h.id=m.approval_history_id WHERE m.decision_id=? AND m.delivery_state='sent'
+			ORDER BY m.approval_revision DESC LIMIT 1`).bind(snapshot.id).first<{message_id:string;thread_id:string}>(),deadline):null;
+		const embed=decisionEmbed(snapshot,{entityType:'decision',entityId:snapshot.id,sourceActivityId:'translation',aggregateRevision:Number(decision.revision)},{locale:'pt-BR',content:editorial,footerIconUrl:message.embeds?.[0]?.footer?.icon_url??null,rejectTruncation:true,currentDecisionUrl:current?`https://discord.com/channels/${OFFICIAL_GUILD}/${current.thread_id}/${current.message_id}`:null});
 		return privateEmbedReply(embed);
 	} catch { return privateReply(unavailable); }
 }
