@@ -39,6 +39,27 @@ async function legacyDecisionApproval(db:D1Database,id:string,conclusion:string)
   return {id:evidence.id,revision:evidence.revision,conclusion};
 }
 
+// The authorized creation endpoint can create a closed question and stage its
+// approval in the same transaction. Require that durable staging record rather
+// than treating an arbitrary closed creation as an approval.
+async function stagedCreationApproval(db:D1Database,id:string,conclusion:string):Promise<Approval|null> {
+  const row=await db.prepare(`SELECT h.id,h.revision FROM architecture_history h
+    JOIN architecture_decisions d ON d.id=h.entity_id
+    JOIN discord_decision_approval_messages m ON m.approval_history_id=h.id
+      AND m.decision_id=d.id AND m.approval_revision=h.revision
+    WHERE d.id=? AND d.visibility='public' AND d.question_state='closed' AND d.conclusion=?
+      AND h.entity_type='decision' AND h.visibility='public' AND h.operation='question_recorded'
+      AND h.revision=1 AND h.actor_id IS NOT NULL AND json_extract(h.snapshot_json,'$.state')='closed'
+      AND json_extract(h.snapshot_json,'$.conclusion')=d.conclusion
+      AND NOT EXISTS (SELECT 1 FROM architecture_history n WHERE n.entity_type='decision'
+        AND n.entity_id=d.id AND n.visibility='public' AND n.operation IN ('question_recorded','question_updated')
+        AND (n.revision>h.revision OR (n.revision=h.revision AND n.rowid>h.rowid))
+        AND (json_extract(n.snapshot_json,'$.state')='open' OR
+          (json_extract(n.snapshot_json,'$.state')='closed' AND json_extract(n.snapshot_json,'$.conclusion') IS NOT d.conclusion)))
+    LIMIT 1`).bind(id,conclusion).first<{id:string;revision:number}>();
+  return row?{...row,conclusion}:null;
+}
+
 // Subsequent edits while closed do not create a new approval.
 export async function currentDecisionApproval(db:D1Database,id:string,conclusion:string|null):Promise<Approval|null> {
   if (!conclusion?.trim()) return null;
@@ -54,7 +75,7 @@ export async function currentDecisionApproval(db:D1Database,id:string,conclusion
     WHERE state='closed' AND (SELECT state FROM states ORDER BY revision DESC LIMIT 1)='closed'
       AND previous='open'
     ORDER BY revision DESC LIMIT 1`).bind(id).first<{id:string;revision:number;conclusion:string|null;operation:string;laterStates:number}>();
-  if(!row)return legacyDecisionApproval(db,id,conclusion);
+  if(!row)return (await stagedCreationApproval(db,id,conclusion))??legacyDecisionApproval(db,id,conclusion);
   return row.conclusion===conclusion?{id:row.id,revision:row.revision,conclusion}:null;
 }
 

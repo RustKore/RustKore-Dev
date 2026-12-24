@@ -114,6 +114,34 @@ describe("architectural approval delivery",()=>{
     expect(await currentDecisionApproval(db,"D03","Changed direction")).toBeNull();
     await db.batch([db.prepare("DELETE FROM architecture_history WHERE entity_id='D03'"),db.prepare("DELETE FROM architecture_decisions WHERE id='D03'")]);
   });
+  it("recognizes an authorized closed creation only after its approval was staged",async()=>{
+    const id="fixture-closed-creation",history="10000000-0000-4000-8000-000000000008";
+    const copy=await db.prepare("SELECT * FROM discord_architecture_publication_copies WHERE decision_id='D02'").first<any>();
+    const pt=await db.prepare("SELECT * FROM discord_architecture_publication_translations WHERE decision_id='D02'").first<any>();
+    await db.batch([
+      db.prepare("INSERT INTO architecture_decisions VALUES(?,'public','discussion','closed','Use typed tasks','Question','Why?','C')").bind(id),
+      db.prepare("INSERT INTO architecture_history(id,entity_type,entity_id,revision,operation,snapshot_json,visibility) VALUES(?,'decision',?,1,'question_recorded',?,'public')")
+        .bind(history,id,JSON.stringify({state:"closed",conclusion:"Use typed tasks"})),
+      db.prepare("INSERT INTO discord_architecture_publication_copies VALUES(?,?,?,'approved',1,?)")
+        .bind(id,copy.content_json,copy.content_sha256,sourceHash),
+      db.prepare("INSERT INTO discord_architecture_publication_translations VALUES(?,'pt-BR',?,?,1,?,?,?)")
+        .bind(id,pt.content_json,pt.content_sha256,copy.content_sha256,pt.assessment_json,pt.assessment_sha256)
+    ]);
+    try {
+      expect(await currentDecisionApproval(db,id,"Use typed tasks")).toBeNull();
+      await stageDecisionApproval(db,{id,historyId:history,revision:1,sourceSha:sourceHash,
+        copySha:copy.content_sha256,translationSha:pt.content_sha256,copyJson:copy.content_json,translationJson:pt.content_json}).run();
+      expect(await currentDecisionApproval(db,id,"Use typed tasks")).toEqual({id:history,revision:1,conclusion:"Use typed tasks"});
+    } finally {
+      await db.batch([
+        db.prepare("DELETE FROM discord_decision_approval_messages WHERE approval_history_id=?").bind(history),
+        db.prepare("DELETE FROM discord_architecture_publication_translations WHERE decision_id=?").bind(id),
+        db.prepare("DELETE FROM discord_architecture_publication_copies WHERE decision_id=?").bind(id),
+        db.prepare("DELETE FROM architecture_history WHERE id=?").bind(history),
+        db.prepare("DELETE FROM architecture_decisions WHERE id=?").bind(id)
+      ]);
+    }
+  });
   it("retries a POST rejected before transport without treating it as an uncertain send",async()=>{
     const f=fixture();f.rejectPost();await expect(f.sync()).rejects.toThrow("budget_exhausted");
     expect(f.posts()).toBe(0);
