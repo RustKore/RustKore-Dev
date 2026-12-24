@@ -59,7 +59,7 @@ const panelBody = el("div", "guidance-body");
 const toolbar = el("div", "guidance-toolbar");
 const backButton = el("button", "button button-quiet button-small guidance-back", text.back); backButton.type = "button"; backButton.hidden = true;
 const searchLabel = el("label", "guidance-search-label", text.search);
-const search = el("input", "guidance-search"); search.type = "search"; search.placeholder = text.searchPlaceholder; search.autocomplete = "off"; search.setAttribute("aria-label", text.search);
+const search = el("input", "guidance-search"); search.type = "search"; search.name = "guidanceSearch"; search.placeholder = text.searchPlaceholder; search.autocomplete = "off"; search.setAttribute("aria-label", text.search);
 searchLabel.append(search);
 toolbar.append(backButton, searchLabel);
 const categoryNav = el("nav", "guidance-categories"); categoryNav.setAttribute("aria-label", text.categories);

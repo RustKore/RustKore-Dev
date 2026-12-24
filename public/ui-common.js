@@ -231,7 +231,7 @@
 	  const inputs = {};
 	  (options.fields || []).forEach(field => {
 	   const label = document.createElement("label"); label.className = "app-dialog-field"; const text = document.createElement("span"); text.textContent = field.label;
-	   const input = document.createElement("input"); input.type = field.type || "text"; input.name = field.name; if (field.value !== undefined) input.value = field.value;
+	   const input = document.createElement("input"); input.type = field.type || "text"; input.name = field.name; if (!["checkbox", "radio", "file", "hidden"].includes(input.type)) input.autocomplete = field.autocomplete || "off"; if (field.value !== undefined) input.value = field.value;
 	   if (field.min !== undefined) input.min = field.min; if (field.max !== undefined) input.max = field.max; if (field.maxLength) input.maxLength = field.maxLength; if (field.required) input.required = true;
 	   label.append(text, input); form.append(label); inputs[field.name] = { input, field };
 	  });

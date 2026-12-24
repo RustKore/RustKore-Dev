@@ -79,6 +79,12 @@ test('architecture editorial queue filters and reviews a selected batch without 
 	await expect(page.getByText('Prepared as: Codex (automated editorial preparation; human review pending)')).toBeVisible();
 	await expect(page.getByRole('link', { name: 'Open existing Discord topic' })).toHaveAttribute('href', /1581095428458283019/);
 	await expect(page.locator('.editorial-review-diff-side')).toHaveCount(12);
+	const controls = await page.locator('.editorial-review-edit-form input, .editorial-review-edit-form textarea, .editorial-review-row input').evaluateAll(fields =>
+		fields.map(field => ({ name: (field as HTMLInputElement).name, autocomplete: field.getAttribute('autocomplete'), type: (field as HTMLInputElement).type })),
+	);
+	expect(controls.length).toBeGreaterThan(0);
+	expect(controls.filter(field => !field.name || (field.type !== 'checkbox' && !field.autocomplete))).toEqual([]);
+
 
 	await page.locator('#editorial-review-search').fill('D49');
 	await expect(page.locator('.editorial-review-row')).toHaveCount(1);
