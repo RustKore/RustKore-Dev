@@ -72,7 +72,7 @@
     <div class="acceptance-editor-fields">
      <label data-i18n="roadmap.state">State<select id="acceptance-editor-state" name="state"><option value="planned" data-i18n="state.planned">Planned</option><option value="testing" data-i18n="state.testing">Testing</option><option value="verified" data-i18n="state.verified">Verified</option></select></label>
      <label data-i18n="roadmap.publicEvidence">Public evidence URL<input id="acceptance-editor-evidence" name="evidenceUrl" type="url" maxlength="2048" autocomplete="url"></label>
-     <label class="acceptance-editor-reason" data-i18n="roadmap.reason">Reason<textarea id="acceptance-editor-reason" name="reason" maxlength="800" rows="4" required></textarea></label>
+     <label class="acceptance-editor-reason" data-i18n="roadmap.reason">Reason<textarea id="acceptance-editor-reason" name="reason" maxlength="800" rows="4" required autocomplete="off"></textarea></label>
     </div>
     <p id="acceptance-editor-error" class="roadmap-form-error" role="alert" hidden></p>
     <footer class="acceptance-editor-actions"><button id="acceptance-editor-cancel" class="button button-quiet" type="button" data-i18n="common.cancel">Cancel</button><button id="acceptance-editor-save" class="button" type="submit" data-i18n="roadmap.saveChanges">Save changes</button></footer>

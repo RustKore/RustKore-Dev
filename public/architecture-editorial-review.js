@@ -564,6 +564,8 @@ function renderList() {
 		const row = el('div', 'editorial-review-row');
 		const checkbox = document.createElement('input');
 		checkbox.type = 'checkbox';
+		checkbox.name = 'selectedProposal';
+		checkbox.value = keyOf(item);
 		checkbox.checked = selectedIds.has(keyOf(item));
 		checkbox.setAttribute('aria-label', `${t('include')} ${item.canonicalId}`);
 		checkbox.disabled = item.stale || (!permissions.review && !permissions.maintain);
@@ -665,7 +667,7 @@ function renderLinks(item, target) {
 	target.append(links);
 }
 
-function editorGroup(title, data, values) {
+function editorGroup(title, data, values, prefix) {
 	const group = el('fieldset', 'editorial-review-compare-group');
 	group.append(el('legend', '', title));
 	for (const [key, label, max] of values) {
@@ -673,6 +675,8 @@ function editorGroup(title, data, values) {
 			control = document.createElement(key === 'title' ? 'input' : 'textarea');
 		if (key === 'title') control.maxLength = max;
 		else control.maxLength = max;
+		control.name = `${prefix}-${key}`;
+		control.autocomplete = 'off';
 		control.value = safeText(data[key]);
 		control.dataset.field = key;
 		wrap.append(control);
@@ -849,13 +853,13 @@ function renderDetail(item) {
 			editorGroup(t('officialPt'), item.officialRecordProposed.ptBR, [
 				['title', t('sourcePtTitle'), 200],
 				['problem', t('sourcePtProblem'), 4000],
-			]),
+			], 'official-pt-BR'),
 		);
 		official.append(
 			editorGroup(t('officialEn'), item.officialRecordProposed.en, [
 				['title', t('sourceEnTitle'), 200],
 				['problem', t('sourceEnProblem'), 4000],
-			]),
+			], 'official-en'),
 		);
 		const discord = el('div', 'editorial-review-comparison');
 		discord.append(
@@ -864,11 +868,13 @@ function renderDetail(item) {
 				['question', t('discordQuestion'), 2000],
 				['discussion', t('discordDiscussion'), 4000],
 				['conclusion', t('discordConclusion'), 2000],
-			]),
+			], 'discord-en'),
 		);
 		const altGroup = el('fieldset', 'editorial-review-compare-group'),
 			altLegend = el('legend', '', t('alternatives')),
 			alternatives = document.createElement('textarea');
+		alternatives.name = 'alternatives';
+		alternatives.autocomplete = 'off';
 		alternatives.value = alternativesEditorText(item);
 		alternatives.maxLength = 4000;
 		alternatives.dataset.field = 'alternatives';
@@ -876,6 +882,8 @@ function renderDetail(item) {
 		discord.append(altGroup);
 		form.append(official, discord);
 		const evidence = document.createElement('textarea');
+		evidence.name = 'evidence';
+		evidence.autocomplete = 'off';
 		evidence.value = (item.evidence ?? []).join('\n');
 		evidence.maxLength = 12000;
 		evidence.setAttribute('aria-label', t('evidence'));
@@ -883,18 +891,24 @@ function renderDetail(item) {
 		evidenceLabel.append(evidence);
 		form.append(evidenceLabel);
 		const horizon = document.createElement('input');
+		horizon.name = 'horizon';
+		horizon.autocomplete = 'off';
 		horizon.value = item.horizon ?? '';
 		horizon.maxLength = 160;
 		const horizonLabel = el('label', '', t('horizon'));
 		horizonLabel.append(horizon);
 		form.append(horizonLabel);
 		const formalUnits = document.createElement('input');
+		formalUnits.name = 'formalUnits';
+		formalUnits.autocomplete = 'off';
 		formalUnits.value = item.formalUnits ?? '';
 		formalUnits.maxLength = 1000;
 		const unitLabel = el('label', '', t('units'));
 		unitLabel.append(formalUnits);
 		form.append(unitLabel);
 		const rationale = document.createElement('textarea');
+		rationale.name = 'rationale';
+		rationale.autocomplete = 'off';
 		rationale.value = item.rationale ?? '';
 		rationale.maxLength = 2000;
 		const rationaleLabel = el('label', 'editorial-review-edit-wide', t('changeRationale'));
@@ -996,6 +1010,8 @@ function showConfirmation(action, selected, includedKeys = null) {
 		const label = el('label');
 		const include = document.createElement('input');
 		include.type = 'checkbox';
+		include.name = 'includedProposal';
+		include.value = keyOf(item);
 		include.checked = included.has(keyOf(item));
 		include.dataset.key = keyOf(item);
 		const changes = [

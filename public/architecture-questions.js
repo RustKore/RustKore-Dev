@@ -285,11 +285,11 @@ async function loadEditorial(id, panel, disclosure) {
     const inputs = {};
     for (const [key, label, max] of [['title', 'editorial.titleField', 200], ['question', 'editorial.questionField', 2000], ['discussion', 'editorial.discussionField', 2000], ['conclusion', 'editorial.conclusionField', 2000]]) {
       const wrap = safe('label', 'field'), control = key === 'title' ? document.createElement('input') : document.createElement('textarea');
-      control.maxLength = max; control.value = copy[key] ?? ''; inputs[key] = control;
+      control.name = `en-${key}`; control.autocomplete = 'off'; control.maxLength = max; control.value = copy[key] ?? ''; inputs[key] = control;
       wrap.append(safe('span', '', t(label)), control); form.append(wrap);
     }
     const alternatives = result.source.alternatives.map((option) => {
-      const wrap = safe('label', 'field'), control = document.createElement('input'); control.maxLength = 200;
+      const wrap = safe('label', 'field'), control = document.createElement('input'); control.name = `en-alternative-${option.id}`; control.autocomplete = 'off'; control.maxLength = 200;
       control.value = copy.alternatives?.find((entry) => entry.id === option.id)?.title ?? '';
       wrap.append(safe('span', '', `${t('editorial.alternativeField')} · ${option.title}`), control); form.append(wrap);
       return { id: option.id, control };
@@ -298,18 +298,18 @@ async function loadEditorial(id, panel, disclosure) {
     const translationInputs = {};
     for (const [key, label, max] of [['title', 'editorial.ptTitleField', 200], ['question', 'editorial.ptQuestionField', 2000], ['discussion', 'editorial.ptDiscussionField', 4000], ['conclusion', 'editorial.ptConclusionField', 2000]]) {
       const wrap = safe('label', 'field'), control = key === 'title' ? document.createElement('input') : document.createElement('textarea');
-      control.maxLength = max; control.value = translation[key] ?? ''; translationInputs[key] = control;
+      control.name = `pt-BR-${key}`; control.autocomplete = 'off'; control.maxLength = max; control.value = translation[key] ?? ''; translationInputs[key] = control;
       wrap.append(safe('span', '', t(label)), control); form.append(wrap);
     }
     const translationAlternatives = result.source.alternatives.map((option) => {
-      const wrap = safe('label', 'field'), control = document.createElement('input'); control.maxLength = 200;
+      const wrap = safe('label', 'field'), control = document.createElement('input'); control.name = `pt-BR-alternative-${option.id}`; control.autocomplete = 'off'; control.maxLength = 200;
       control.value = translation.alternatives?.find((entry) => entry.id === option.id)?.title ?? '';
       wrap.append(safe('span', '', `${t('editorial.ptAlternativeField')} · ${option.title}`), control); form.append(wrap);
       return { id: option.id, control };
     });
     panel.append(safe('p', 'field-help', result.translationReview?.current ? t('editorial.translationCurrent') : t('editorial.translationNeedsReview')));
     const approvalWrap = safe('label', 'field'), approvalReference = document.createElement('input');
-    approvalReference.maxLength = 500;
+    approvalReference.name = 'authorizationReference'; approvalReference.autocomplete = 'off'; approvalReference.maxLength = 500;
     approvalReference.value = [...(result.reviewHistory ?? [])].reverse().find((entry) => entry.action === 'approved')?.authorizationReference ?? '';
     approvalWrap.append(safe('span', '', t('editorial.authorizationReference')), approvalReference); form.append(approvalWrap);
     const formStatus = safe('p', 'field-help'), buttons = safe('div', 'button-row');
