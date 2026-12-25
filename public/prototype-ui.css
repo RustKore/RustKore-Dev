@@ -681,3 +681,6 @@ body.architecture-page .architecture-heading-actions > .guidance-inline-link { w
 .tasks-section .section-aside-group > .guidance-inline-link { margin:0; }
 @media(min-width:761px) and (max-width:1199px) { .site-header nav { margin-inline:0; padding-inline:0; } }
 .site-header nav a:first-child { margin-left:0; }
+/* Translated titles wrap to two lines on the narrowest phones; reserve them so nothing jumps. */
+@media(max-width:340px) { body[data-page-view="tasks"] #tasks .section-heading h2 { min-height:2.16em; } }
+@media(min-width:681px) and (max-width:840px) { body[data-page-view="tasks"] #tasks .section-aside { min-height:3em; } }
