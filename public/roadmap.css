@@ -100,7 +100,7 @@
 .roadmap-filters label{position:relative;display:grid;min-width:0;gap:6px;color:var(--muted);font-size:12px}
 .roadmap-search-filter{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:end;gap:10px;min-width:0}
 .roadmap-search-filter>.roadmap-feature-search{min-width:0}
-.roadmap-filters select{width:100%;min-width:0;min-height:42px;padding:8px 10px;border:1px solid var(--line-strong);border-radius:var(--radius);background-color:var(--surface);color:var(--text);font:inherit}
+.roadmap-filters input,.roadmap-filters select{width:100%;min-width:0;min-height:42px;padding:8px 10px;border:1px solid var(--line-strong);border-radius:var(--radius);background-color:var(--surface);color:var(--text);font:inherit}
 .roadmap-filters .button{min-height:42px;white-space:nowrap}
 .roadmap-search-filter .button{width:auto}
 .table-scroll{max-width:100%;overflow:auto;border:1px solid var(--line);border-radius:var(--radius);background:var(--surface);overscroll-behavior-x:contain;scrollbar-color:var(--line-strong) var(--surface)}
