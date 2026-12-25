@@ -677,6 +677,7 @@ body.architecture-page .architecture-heading-actions > .guidance-inline-link { w
 /* Signed-out account view */
 .account-guest .section-aside { margin-top:12px !important; }
 .account-guest > .button { display:inline-flex; width:fit-content; }
-.tasks-section .section-aside-group > .guidance-inline-link { margin:0; align-self:flex-start; }
+.tasks-section .section-aside-group { justify-items:start; }
+.tasks-section .section-aside-group > .guidance-inline-link { margin:0; }
 @media(min-width:761px) and (max-width:1199px) { .site-header nav { margin-inline:0; padding-inline:0; } }
 .site-header nav a:first-child { margin-left:0; }
