@@ -681,6 +681,15 @@ body.architecture-page .architecture-heading-actions > .guidance-inline-link { w
 .tasks-section .section-aside-group > .guidance-inline-link { margin:0; }
 @media(min-width:761px) and (max-width:1199px) { .site-header nav { margin-inline:0; padding-inline:0; } }
 .site-header nav a:first-child { margin-left:0; }
-/* Translated titles wrap to two lines on the narrowest phones; reserve them so nothing jumps. */
-@media(max-width:340px) { body[data-page-view="tasks"] #tasks .section-heading h2 { min-height:2.16em; } }
+/* Text is translated after first paint: reserve the taller language so nothing below jumps.
+   Sizes were measured with fallback fonts, which are wider than Inter. */
+@media(max-width:520px) { body[data-page-view="tasks"] #tasks .section-heading h2 { min-height:2.16em; } }
+@media(max-width:460px) { body[data-page-view="tasks"] #tasks .section-aside { min-height:70px; } }
 @media(min-width:681px) and (max-width:840px) { body[data-page-view="tasks"] #tasks .section-aside { min-height:3em; } }
+@media(max-width:330px) { body.architecture-page .architecture-heading>div>p:last-child { min-height:150px; } }
+@media(min-width:681px) and (max-width:800px) { body.architecture-page .architecture-heading>div>p:last-child { min-height:75px; } }
+@media(min-width:681px) { body[data-page-view="onboarding"] #get-started .section-heading .section-aside { min-height:47px; } }
+@media(max-width:365px) { body[data-page-view="onboarding"] #get-started .section-heading .section-aside { min-height:93px; } }
+@media(max-width:400px) { body.architecture-page .architecture-heading h1 { min-height:69px; } }
+/* Fixed halves: a longer translated label wraps inside its cell instead of moving to another row. */
+@media(max-width:760px) { body.architecture-page .question-summary>div { flex:0 0 50%; min-width:0; box-sizing:border-box; min-height:69px; align-content:start; } }
