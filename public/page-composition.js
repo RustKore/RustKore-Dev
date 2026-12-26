@@ -4,7 +4,7 @@ function pageViewForHash(hash) {
   if (homeViews.has(hash)) return "home";
   if (hash === "#contributors" || hash.startsWith("#contributor/")) return "community";
   if (hash === "#tasks" || hash.startsWith("#task/")) return "tasks";
-  if (hash === "#get-started") return "onboarding";
+  if (hash === "#get-started" || hash === "#get-started-credential") return "onboarding";
   if (hash === "#account") return "account";
   if (hash === "#administration") return "admin";
   if (hash === "#project-map") return "project-map";

@@ -76,7 +76,7 @@
 		else if (path === "/architecture" || path.endsWith("/architecture.html")) current = anchors.find((link) => link.getAttribute("href") === "/architecture.html");
 		else {
 			const hash = location.hash.replace(/^#/, "").split("/")[0];
-			const area = ["account", "administration"].includes(hash) ? "" : hash === "tasks" || hash === "task" ? "tasks" : ["community", "contributors", "contributor", "get-started", "activity-history", "contribution-history"].includes(hash) ? "community" : "overview";
+			const area = ["account", "administration"].includes(hash) ? "" : hash === "tasks" || hash === "task" ? "tasks" : ["community", "contributors", "contributor", "get-started", "get-started-credential", "activity-history", "contribution-history"].includes(hash) ? "community" : "overview";
 			current = area ? anchors.find((link) => link.hash === `#${area}`) : null;
 		}
 		for (const link of anchors) {
