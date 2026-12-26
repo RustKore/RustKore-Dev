@@ -561,11 +561,12 @@ async function loadSession({ refresh = true } = {}) {
  if (context.status !== "ready" || !session?.authenticated) {
   if (context.status === "unavailable") retryDiscordSessionRecovery(recoveryGeneration, 0);
   account = null; csrf = ""; if (displayedTask && $("#task-dialog").open) renderTaskDetail(displayedTask); $("#account").dataset.guidanceContextStatus = context.status; $("#account").dataset.guidanceActiveCredentialCount = "0"; $("#login-link").hidden = context.status !== "visitor"; $("#logout-button").hidden = true; $("#account-label").textContent = t(context.status === "unavailable" ? "nav.sessionUnavailable" : "nav.publicWorkspace"); window.dispatchEvent(new CustomEvent("rustkore:accountcontextchange", { detail: { status: context.status, session: null } }));
-  $("#account-nav").hidden = true; $("#admin-nav").hidden = true; $("#account").hidden = true;
+  $("#account-nav").hidden = true; $("#admin-nav").hidden = true; $("#account").hidden = true; $("#account-guest").hidden = context.status !== "visitor";
   const administration = $("#administration"); administration.hidden = true; administration.setAttribute("inert", ""); administration.setAttribute("aria-hidden", "true");
   if (location.hash === "#administration") location.hash = "#overview";
   return;
  }
+ $("#account-guest").hidden = true;
  account = session; csrf = session.csrfToken; if (displayedTask && $("#task-dialog").open) renderTaskDetail(displayedTask); $("#login-link").hidden = true; $("#logout-button").hidden = false; $("#account-label").textContent = `@${session.githubLogin}`;
  renderAccount(session);
 	if (session.discordLinkBusy || session.discordLinkProcessing) pollDiscordSession(recoveryGeneration, 0);

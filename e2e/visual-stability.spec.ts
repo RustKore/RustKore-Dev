@@ -648,3 +648,44 @@ test("small-screen header controls never overlap and the account view stays stab
 		}
 	}
 });
+
+test("layout standard holds for tasks and the signed-out account view, including slow and failed sessions", async ({ browser }) => {
+	test.setTimeout(240_000);
+	for (const width of widths) {
+		for (const locale of ["en", "pt-BR"]) {
+			for (const [hash, session] of [["#tasks", "visitor"], ["#account", "visitor"], ["#account", "delayed"], ["#account", "failed"]] as const) {
+				const label = `${hash} ${session} ${locale} ${width}px`;
+				const context = await browser.newContext({ viewport: { width, height: 844 } });
+				await context.addInitScript(localeValue => {
+					localStorage.setItem("rustkore.locale", localeValue);
+					window.__layoutShifts = [];
+					new PerformanceObserver(list => {
+						for (const entry of list.getEntries() as any[]) if (!entry.hadRecentInput) window.__layoutShifts.push({ value: entry.value, time: entry.startTime });
+					}).observe({ type: "layout-shift", buffered: true });
+				}, locale);
+				const page = await context.newPage();
+				if (session !== "visitor") await page.route("**/api/me", async route => {
+					if (session === "failed") return route.fulfill({ status: 503, json: { error: "unavailable" } });
+					await new Promise(resolve => setTimeout(resolve, 600));
+					return route.fulfill({ json: { authenticated: false } });
+				});
+				await page.goto(`/${hash}`, { waitUntil: "load" });
+				await expect(page.locator(".account-menu")).not.toHaveAttribute("aria-busy", "true");
+				if (hash === "#account") await expect(page.locator("#account-guest"))[session === "failed" ? "toBeHidden" : "toBeVisible"]();
+				else await expect(page.locator("#task-rows tr").first()).toBeVisible();
+				await page.waitForTimeout(250);
+				const geometry = await page.evaluate(() => {
+					const left = (selector: string) => Math.round(document.querySelector(selector)!.getBoundingClientRect().left);
+					const row = document.querySelector("#task-rows tr")?.getBoundingClientRect();
+					const cell = document.querySelector("#task-rows td:nth-child(2)")?.getBoundingClientRect();
+					return { document: document.documentElement.scrollWidth, brand: left(".site-header .brand"), main: left("main.page-shell"), cellShare: row?.width && cell ? cell.width / row.width : null };
+				});
+				expect(geometry.document, label).toBeLessThanOrEqual(width);
+				expect(geometry.brand, `${label} header and content share one edge`).toBe(geometry.main);
+				if (hash === "#tasks" && width <= 760) expect(geometry.cellShare!, `${label} stacked task cells use the row`).toBeGreaterThan(0.8);
+				expect(maxLayoutShiftSession(await page.evaluate(() => window.__layoutShifts)), `${label} CLS`).toBeLessThanOrEqual(0.02);
+				await context.close();
+			}
+		}
+	}
+});
