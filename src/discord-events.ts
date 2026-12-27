@@ -1,4 +1,5 @@
-import { syncDecisionApproval, markApprovalArchived, assertDecisionCopiesCurrent } from "./discord-decision-approvals.js";
+import { archiveDecisionTopic, decisionArchiveRecovery, validDecisionThread, sameDecisionArchiveInstant } from "./discord-decision-archive.js";
+import { syncDecisionApproval, assertDecisionCopiesCurrent } from "./discord-decision-approvals.js";
 import { DiscordApiError, DiscordClient, DiscordRequestUncertainError, DiscordRequestNotIssuedError } from "../integrations/discord/client.js";
 import { correlationIconUrl, readEmbedCorrelation } from "../integrations/discord/correlation.js";
 import channelConfig from "../integrations/discord/channels.json";
@@ -82,7 +83,7 @@ const requiredPermissions = Object.values(permissions).reduce((all, permission) 
 const ADMINISTRATOR = 1n << 3n;
 const FORBIDDEN_BOT_PERMISSIONS = ADMINISTRATOR | (1n << 4n) | (1n << 28n); // Manage Channels and Manage Roles.
 const REQUIRE_TAG_FLAG = 1 << 4;
-const safeCodes = new Set(["configuration", "identity_mismatch", "destination_mismatch", "permissions", "rate_limited", "upstream_rejected", "upstream_uncertain", "invalid_response", "link_too_long", "storage", "architecture_approval_unverified", "architecture_translation_not_reviewed", "approval_delivery_uncertain"]);
+const safeCodes = new Set(["configuration", "identity_mismatch", "destination_mismatch", "permissions", "rate_limited", "upstream_rejected", "upstream_uncertain", "invalid_response", "link_too_long", "storage", "architecture_approval_unverified", "architecture_translation_not_reviewed", "approval_delivery_uncertain", "archive_verification_pending", "pin_verification_pending", "archive_intervention"]);
 const EVENT_COLORS = { brand: 0xc67446, info: 0x4f8bd6, success: 0x3d9b72, rejection: 0xc94b4b, discussion: 0x8a63c7, neutral: 0x747f8d } as const;
 
 function cleanCode(value: string) { return safeCodes.has(value) ? value : "storage"; }
@@ -1016,6 +1017,10 @@ async function finishPublished(db: Database, row: ClaimedEvent) {
 }
 
 function upstreamFailure(error: unknown, writeMayHaveBeenSent: boolean, priorReconciliationRequired: boolean) {
+  if(error instanceof Error && (error.message==="archive_verification_pending"||error.message==="pin_verification_pending"))
+    return {status:"pending" as const,code:error.message,reconcileRequired:false};
+  if(error instanceof Error && error.message==="archive_intervention")
+    return {status:"blocked" as const,code:"archive_intervention",reconcileRequired:false};
 	if (error instanceof Error && error.message === "rate_limited") {
 		const retry = Number((error as Error & { retryAfter?: number }).retryAfter);
 		return { status: priorReconciliationRequired ? "uncertain" as const : "pending" as const, code: "rate_limited", retryAfterMs: Number.isFinite(retry) ? Math.max(1000,retry*1000) : undefined, reconcileRequired: priorReconciliationRequired };
@@ -1106,8 +1111,28 @@ async function processDecisionEvent(db: Database, env: EventEnv, row: ClaimedEve
 			const stored=await db.prepare(`UPDATE architecture_decisions SET discord_topic_url='https://discord.com/channels/'||?||'/'||?,updated_at=unixepoch() WHERE id=? AND visibility='public' AND (discord_topic_url IS NULL OR discord_topic_url='https://discord.com/channels/'||?||'/'||?) AND EXISTS(SELECT 1 FROM discord_entity_links l WHERE l.entity_type='decision' AND l.entity_id=? AND l.destination_key='discussions' AND l.guild_id=? AND l.channel_id=? AND l.thread_id=? AND l.starter_message_id=?)`).bind(GUILD_ID,link.threadId,row.entityId,GUILD_ID,link.threadId,row.entityId,GUILD_ID,forumId,link.threadId,link.starterMessageId).run();
 			if((stored.meta.changes??0)!==1)throw new Error("destination_mismatch");
 		}
-		const lifecycle=await db.prepare("SELECT pending_action AS pendingAction,archive_timestamp AS archiveTimestamp,restore_after_refresh AS restoreAfterRefresh,restore_last_message_id AS restoreLastMessageId FROM discord_decision_topic_lifecycle WHERE decision_id=?").bind(row.entityId).first<any>();
-		let restoreBotArchive=false;
+		const lifecycle=await db.prepare("SELECT pending_action AS pendingAction,archive_timestamp AS archiveTimestamp,restore_after_refresh AS restoreAfterRefresh,restore_last_message_id AS restoreLastMessageId,archive_approval_id AS archiveApprovalId,archive_attempt_timestamp AS attemptTimestamp,archive_attempt_last_message_id AS lastMessageId,archive_response_timestamp AS responseTimestamp FROM discord_decision_topic_lifecycle WHERE decision_id=?").bind(row.entityId).first<any>();
+		// A persisted archive attempt can finish after a lost PATCH response. Its
+		// checkpoint was written only after the starter, pin and tags were verified.
+		if(lifecycle?.pendingAction==="archive"&&lifecycle.archiveApprovalId&&thread.thread_metadata?.archived) {
+			const current=await db.prepare("SELECT conclusion,revision,question_state AS state FROM architecture_decisions WHERE id=? AND visibility='public' AND status<>'draft'").bind(row.entityId).first<any>();
+			const {currentDecisionApproval}=await import("./discord-decision-approvals.js");
+			const official=current?.state==="closed"?await currentDecisionApproval(db,row.entityId,current.conclusion):null;
+			const sameApproval=official?.id===lifecycle.archiveApprovalId;
+			const responseOwned= sameArchiveInstant(thread.thread_metadata.archive_timestamp,lifecycle.responseTimestamp);
+			if((sameApproval||responseOwned)&&decisionArchiveRecovery(thread,lifecycle,lifecycle.archiveApprovalId)==="verify") {
+				const recovered=await archiveDecisionTopic({db,client,destination:{thread:link.threadId,guild:GUILD_ID,forum:forumId,bot:botId},decisionId:row.entityId,approvalId:lifecycle.archiveApprovalId,
+					assertCurrent:async()=>{await assertLease(db,row);const latest=await db.prepare("SELECT revision,question_state AS state FROM architecture_decisions WHERE id=? AND visibility='public' AND status<>'draft'").bind(row.entityId).first<any>();
+						if(!await taskEventIsStillPublic(db,row)||latest?.revision!==snapshot.revision||latest?.state!==snapshot.questionState)throw new Error("destination_mismatch");}});
+				if(sameApproval){await finishPublished(db,row);return {processed:true,reason:"published"};}
+				// Restore the verified ownership in this delivery before processing the
+				// newer official state. The original in-memory checkpoint is stale.
+				thread={...thread,...recovered.thread};
+				link.archiveState=recovered.owned?"closed_by_bot":null;lifecycle.archiveTimestamp=recovered.thread.thread_metadata?.archive_timestamp??null;
+				lifecycle.pendingAction=null;lifecycle.archiveApprovalId=null;
+			}
+		}
+		let restoreBotArchive=false,restoreLastMessageId:string|null=lifecycle?.restoreLastMessageId??null;
 		if(thread.thread_metadata?.archived) {
 			const timestamp=thread.thread_metadata.archive_timestamp??null;
 			if(link.archiveState!=="closed_by_bot"||!timestamp||!sameArchiveInstant(timestamp,lifecycle?.archiveTimestamp)) {
@@ -1116,7 +1141,8 @@ async function processDecisionEvent(db: Database, env: EventEnv, row: ClaimedEve
 			// Only a verified bot archive may be temporarily reopened for a refresh.
 			restoreBotArchive=snapshot.questionState==="closed";
 			if(restoreBotArchive) {
-				await db.prepare("UPDATE discord_decision_topic_lifecycle SET restore_after_refresh=1,restore_last_message_id=?,pending_action='archive',updated_at=unixepoch() WHERE decision_id=?").bind(thread.last_message_id??null,row.entityId).run();
+				restoreLastMessageId=thread.last_message_id??null;
+				await db.prepare("UPDATE discord_decision_topic_lifecycle SET restore_after_refresh=1,restore_last_message_id=?,pending_action='archive',updated_at=unixepoch() WHERE decision_id=?").bind(restoreLastMessageId,row.entityId).run();
 			}
 			if(!await taskEventIsStillPublic(db,row))throw new Error("destination_mismatch");await assertLease(db,row);
 			thread=await client.patch<ForumThread>(`/channels/${link.threadId}`,{archived:false});
@@ -1125,6 +1151,8 @@ async function processDecisionEvent(db: Database, env: EventEnv, row: ClaimedEve
 				await db.batch([db.prepare("UPDATE discord_entity_links SET archive_state=NULL,updated_at=unixepoch() WHERE entity_type='decision' AND entity_id=? AND destination_key='discussions' AND thread_id=? AND archive_state='closed_by_bot'").bind(row.entityId,link.threadId),
 					db.prepare("UPDATE discord_decision_topic_lifecycle SET pending_action=NULL,archive_timestamp=NULL,restore_after_refresh=0,restore_last_message_id=NULL,updated_at=unixepoch() WHERE decision_id=?").bind(row.entityId)]);
 			}
+		} else if(lifecycle?.pendingAction==="archive"&&lifecycle.archiveApprovalId) {
+			// Keep the durable attempt intact until the archive reconciler checks it.
 		} else if(link.archiveState==="closed_by_bot") {
 			restoreBotArchive=snapshot.questionState==="closed"&&lifecycle?.restoreAfterRefresh===1&&
 				typeof lifecycle.restoreLastMessageId==="string"&&thread.last_message_id===lifecycle.restoreLastMessageId;
@@ -1155,7 +1183,8 @@ async function processDecisionEvent(db: Database, env: EventEnv, row: ClaimedEve
 		if(!row.snapshotCompleted || (approval.url&&!starter.embeds?.[0]?.description?.includes(approval.url))){
 			// The starter is refreshed before the snapshot is marked complete, so a lost update is retried on the same topic.
 			await assertApprovalCurrent();const label=decisionSnapshotLabel(snapshot),embed=decisionEmbed(snapshot,row,{currentDecisionUrl:approval.url});starter=await client.patch<ForumMessage>(`/channels/${link.threadId}/messages/${link.starterMessageId}`,{content:label,embeds:[embed],components:decisionPublicationButtons(row,snapshot),allowed_mentions:{parse:[]}});
-			if(starter.id!==link.starterMessageId||starter.channel_id!==link.threadId||starter.author?.id!==botId||!starterHasTaskMarker(starter,row,link.sourceActivityId))throw new Error("invalid_response");
+      if(starter.id!==link.starterMessageId||starter.channel_id!==link.threadId||starter.author?.id!==botId||!starterHasTaskMarker(starter,row,link.sourceActivityId)||
+        (approval.url&&!starter.embeds?.[0]?.description?.includes(approval.url)))throw new Error("invalid_response");
 			await markSnapshotComplete(db,row,forumId,link.threadId,link.starterMessageId);
 		}
 		if(row.notificationRequired&&!row.notificationCompleted){
@@ -1167,31 +1196,11 @@ async function processDecisionEvent(db: Database, env: EventEnv, row: ClaimedEve
 				if(sent.channel_id!==link.threadId||sent.author?.id!==botId||!hasCorrelation(sent,row,"event",history.operation))throw new Error("invalid_response");await markNotificationComplete(db,row);
 			}
 		}
-		if(approval.archive && approval.approvalId && (restoreBotArchive || !thread.thread_metadata?.archived)) {
-			await assertApprovalCurrent();
-			const live=await client.get<ForumThread>(`/channels/${link.threadId}`);
-			if(live.id!==link.threadId||live.parent_id!==forumId||live.guild_id!==GUILD_ID||live.owner_id!==botId||live.thread_metadata?.locked||live.thread_metadata?.archived)throw new Error("destination_mismatch");
-			// Archive only after the decision, pin, starter link and tags have succeeded.
-			await db.prepare("INSERT INTO discord_decision_topic_lifecycle(decision_id,pending_action) VALUES(?,'archive') ON CONFLICT(decision_id) DO UPDATE SET pending_action='archive',updated_at=unixepoch()").bind(row.entityId).run();
-			thread=await client.patch<ForumThread>(`/channels/${link.threadId}`,{archived:true});
-			if(!thread.thread_metadata?.archived||thread.thread_metadata.locked||!thread.thread_metadata.archive_timestamp)throw new Error("invalid_response");
-			await db.prepare("UPDATE discord_entity_links SET archive_state='closed_by_bot',updated_at=unixepoch() WHERE entity_type='decision' AND entity_id=? AND destination_key='discussions' AND thread_id=?").bind(row.entityId,link.threadId).run();
-			await markApprovalArchived(db,approval.approvalId,thread.thread_metadata.archive_timestamp);
-		} else if(restoreBotArchive && !approval.archive) {
-			// A previously archived bot-owned topic needed a refresh, not a new approval.
-			// Restore only the archive we deliberately opened in this delivery.
-			await assertApprovalCurrent();
-			const live=await client.get<ForumThread>(`/channels/${link.threadId}`),restore=await db.prepare("SELECT restore_last_message_id AS lastId FROM discord_decision_topic_lifecycle WHERE decision_id=?").bind(row.entityId).first<{lastId:string|null}>();
-			if(live.id!==link.threadId||live.parent_id!==forumId||live.guild_id!==GUILD_ID||live.owner_id!==botId||live.thread_metadata?.locked||live.thread_metadata?.archived)throw new Error("destination_mismatch");
-			if(restore?.lastId&&live.last_message_id!==restore.lastId) {
-				await db.batch([db.prepare("UPDATE discord_entity_links SET archive_state=NULL,updated_at=unixepoch() WHERE entity_type='decision' AND entity_id=? AND destination_key='discussions'").bind(row.entityId),
-					db.prepare("UPDATE discord_decision_topic_lifecycle SET pending_action=NULL,restore_after_refresh=0,restore_last_message_id=NULL,archive_timestamp=NULL,updated_at=unixepoch() WHERE decision_id=?").bind(row.entityId)]);
-			} else {
-			thread=await client.patch<ForumThread>(`/channels/${link.threadId}`,{archived:true});
-			if(!thread.thread_metadata?.archived||thread.thread_metadata.locked||!thread.thread_metadata.archive_timestamp)throw new Error("invalid_response");
-			await db.prepare("UPDATE discord_entity_links SET archive_state='closed_by_bot',updated_at=unixepoch() WHERE entity_type='decision' AND entity_id=? AND destination_key='discussions' AND thread_id=?").bind(row.entityId,link.threadId).run();
-			if(approval.approvalId)await markApprovalArchived(db,approval.approvalId,thread.thread_metadata.archive_timestamp);
-			}
+		if(approval.approvalId&&(approval.archive||restoreBotArchive||lifecycle?.pendingAction==="archive"&&lifecycle.archiveApprovalId===approval.approvalId)) {
+			await archiveDecisionTopic({db,client,destination:{thread:link.threadId,guild:GUILD_ID,forum:forumId,bot:botId},
+				decisionId:row.entityId,approvalId:approval.approvalId,assertCurrent:assertApprovalCurrent,
+				...(restoreBotArchive?{restoreLastMessageId,approvalMessageId:approval.url?.split("/").at(-1),
+					isManagedActivity:(message:ForumMessage)=>Boolean(row.notificationRequired&&hasCorrelation(message,row,"event"))}:{})});
 		}
 		await finishPublished(db,row);return {processed:true,reason:"published"};
 	}catch(error){writeMayHaveBeenSent||=writeStatus();if(error instanceof Error&&error.message==="lease_lost")return {processed:false,reason:"lease_lost"};if(error instanceof Error&&error.message==="decision_private"){try{await finishFailure(db,row,"blocked","destination_mismatch");}catch{}return {processed:true,reason:"decision_not_public"};}const failure=upstreamFailure(error,creatingTopic&&writeMayHaveBeenSent,row.reconcileRequired===1);try{await finishFailure(db,row,failure.status,failure.code,{retryAfterMs:failure.retryAfterMs,reconcileRequired:failure.reconcileRequired});}catch{}return {processed:true,reason:failure.code};}
@@ -1542,4 +1551,80 @@ export async function processDiscordEventBatch(db: Database, env: EventEnv, opti
 		if (!result.processed || safeCodes.has(result.reason) || result.reason.startsWith("budget_exhausted")) break;
 	}
 	return { results, restCalls: usage.restCalls, d1Queries: usage.d1Queries };
+}
+
+// Extend the existing scheduled reconciliation with one bounded, read-only
+// observation at a time. Repairs use the existing outbox and lifecycle checkpoint.
+export async function reconcileDecisionArchiveChecks(db:Database,env:EventEnv) {
+  const usage:DeliveryUsage={restCalls:0,d1Queries:0};
+  const counted=countingDatabase(db,usage);
+  const result=()=>({restCalls:usage.restCalls,d1Queries:usage.d1Queries});
+  if(env.DISCORD_EVENT_DELIVERY_ENABLED!=="true"||!env.DISCORD_BOT_TOKEN||!validSnowflake(env.DISCORD_DECISIONS_FORUM_CHANNEL_ID))return result();
+  const candidate=await counted.prepare(`SELECT life.decision_id AS decisionId,life.archive_timestamp AS timestamp,
+    life.verified_last_message_id AS lastMessageId,l.thread_id AS threadId,d.revision,d.conclusion,
+    m.approval_history_id AS approvalId,q.id AS outboxId,q.aggregate_revision AS outboxRevision
+    FROM discord_decision_topic_lifecycle life JOIN architecture_decisions d ON d.id=life.decision_id
+    JOIN discord_entity_links l ON l.entity_type='decision' AND l.entity_id=d.id AND l.destination_key='discussions'
+    JOIN discord_decision_approval_messages m ON m.decision_id=d.id AND m.thread_id=l.thread_id
+      AND m.archive_completed=1 AND m.delivery_state='sent'
+    JOIN discord_event_outbox q ON q.entity_type='decision' AND q.entity_id=d.id AND q.destination_key='discussions'
+    WHERE d.visibility='public' AND d.status<>'draft' AND d.question_state='closed'
+      AND life.pending_action IS NULL AND life.archive_timestamp IS NOT NULL AND l.archive_state='closed_by_bot'
+      AND l.guild_id=? AND l.channel_id=? AND (life.last_archive_check_at IS NULL OR life.last_archive_check_at<=unixepoch()-86400)
+      AND m.approval_revision=(SELECT MAX(x.approval_revision) FROM discord_decision_approval_messages x WHERE x.decision_id=d.id)
+      AND q.aggregate_revision=(SELECT MAX(x.aggregate_revision) FROM discord_event_outbox x WHERE x.entity_type='decision' AND x.entity_id=d.id AND x.destination_key='discussions')
+      AND q.status='published'
+    ORDER BY life.last_archive_check_at,life.decision_id LIMIT 1`)
+    .bind(GUILD_ID,env.DISCORD_DECISIONS_FORUM_CHANNEL_ID).first<{decisionId:string;timestamp:string;lastMessageId:string|null;threadId:string;revision:number;conclusion:string;approvalId:string;outboxId:string;outboxRevision:number}>();
+  if(!candidate)return result();
+  const client=new DiscordClient({token:env.DISCORD_BOT_TOKEN,maxRetries:0,timeoutMs:5000,fetcher:(input,init)=>{
+    usage.restCalls++;
+    const request=input instanceof Request?input:new Request(input,init);
+    return env.discord_api?env.discord_api.fetch(request):fetch(request);
+  }});
+  try {
+    const bot=await client.get<{id:string}>("/users/@me");
+    const thread=await client.get<ForumThread>(`/channels/${candidate.threadId}`);
+    if(!validDecisionThread(thread,{thread:candidate.threadId,guild:GUILD_ID,forum:env.DISCORD_DECISIONS_FORUM_CHANNEL_ID,bot:bot.id})) {
+      await counted.prepare("UPDATE discord_decision_topic_lifecycle SET last_archive_check_at=unixepoch(),archive_observation='external_or_unknown' WHERE decision_id=? AND pending_action IS NULL").bind(candidate.decisionId).run();
+      return result();
+    }
+    const same=sameDecisionArchiveInstant(thread.thread_metadata?.archive_timestamp,candidate.timestamp);
+    if(thread.thread_metadata?.archived===true&&same) {
+      await counted.prepare("UPDATE discord_decision_topic_lifecycle SET last_archive_check_at=unixepoch(),archive_observation='verified' WHERE decision_id=? AND pending_action IS NULL").bind(candidate.decisionId).run();
+      return result();
+    }
+    // A changed timestamp, new message, or missing legacy baseline is ambiguous.
+    // Preserve community and moderator reactivation, including silent reactivation.
+    if(thread.thread_metadata?.archived!==false||!same||!candidate.lastMessageId||thread.last_message_id!==candidate.lastMessageId) {
+      await counted.prepare("UPDATE discord_decision_topic_lifecycle SET last_archive_check_at=unixepoch(),archive_observation='external_or_unknown' WHERE decision_id=? AND pending_action IS NULL").bind(candidate.decisionId).run();
+      return result();
+    }
+    const {currentDecisionApproval}=await import("./discord-decision-approvals.js");
+    const approval=await currentDecisionApproval(counted,candidate.decisionId,candidate.conclusion);
+    if(approval?.id!==candidate.approvalId) {
+      await counted.prepare("UPDATE discord_decision_topic_lifecycle SET last_archive_check_at=unixepoch(),archive_observation='external_or_unknown' WHERE decision_id=? AND pending_action IS NULL").bind(candidate.decisionId).run();
+      return result();
+    }
+    // Reuse the last published event. Conditional writes protect against a new
+    // official revision or another worker acquiring work in the meantime.
+    await counted.batch([
+      counted.prepare(`UPDATE discord_event_outbox SET aggregate_revision=aggregate_revision+1,status='pending',attempts=0,
+        next_attempt_at=unixepoch(),published_at=NULL,notification_required=0,snapshot_completed=0,
+        notification_completed=1,notification_reconcile_required=0,reconcile_required=0,last_error_code=NULL,updated_at=unixepoch()
+        WHERE id=? AND status='published' AND aggregate_revision=?
+          AND EXISTS(SELECT 1 FROM architecture_decisions d WHERE d.id=? AND d.visibility='public' AND d.question_state='closed' AND d.revision=?)
+          AND EXISTS(SELECT 1 FROM discord_decision_topic_lifecycle l WHERE l.decision_id=? AND l.pending_action IS NULL AND l.archive_timestamp=? AND l.verified_last_message_id=?)
+          AND NOT EXISTS(SELECT 1 FROM discord_event_outbox x WHERE x.entity_type='decision' AND x.entity_id=? AND x.destination_key='discussions' AND x.status NOT IN ('published','disabled'))`)
+        .bind(candidate.outboxId,candidate.outboxRevision,candidate.decisionId,candidate.revision,candidate.decisionId,candidate.timestamp,candidate.lastMessageId,candidate.decisionId),
+      counted.prepare(`UPDATE discord_decision_topic_lifecycle SET pending_action='archive',archive_approval_id=?,
+        archive_attempt_timestamp=?,archive_attempt_last_message_id=?,last_archive_check_at=unixepoch(),
+        archive_observation='external_or_unknown',updated_at=unixepoch()
+        WHERE decision_id=? AND pending_action IS NULL AND EXISTS(SELECT 1 FROM discord_event_outbox q WHERE q.id=? AND q.status='pending' AND q.aggregate_revision=?)`)
+        .bind(candidate.approvalId,candidate.timestamp,candidate.lastMessageId,candidate.decisionId,candidate.outboxId,candidate.outboxRevision+1)
+    ]);
+  } catch {
+    await counted.prepare("UPDATE discord_decision_topic_lifecycle SET last_archive_check_at=unixepoch()-86100,archive_observation='unavailable' WHERE decision_id=? AND pending_action IS NULL").bind(candidate.decisionId).run();
+  }
+  return result();
 }
