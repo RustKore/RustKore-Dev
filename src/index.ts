@@ -9,7 +9,7 @@ type WebIdentity = { collaboratorId: string; githubUserId: number; githubLogin: 
 import { architectureApi } from "./architecture.js";
 import { buildPrivacyInventory } from "./privacy.js";
 import { applyPrivacyTreatment, buildPrivacyTreatmentPlan, verifyPrivacyTreatment } from "./privacy-treatment.js";
-import { enqueueExpiredTaskEvents, enqueueInitialTaskBackfill, enqueuePublicArchitectureQuestionEvents, inspectDiscordOutbox, processDiscordEventBatch, taskCreatedOutboxStatement, taskEventByActivityStatement, taskEventFromSubmissionStatement, taskEventOutboxStatement, taskEventsForDependencyIntegrationStatement, taskEventsForReleasedLeaseStatement } from "./discord-events.js";
+import { enqueueExpiredTaskEvents, enqueueInitialTaskBackfill, enqueuePublicArchitectureQuestionEvents, reconcileDecisionArchiveChecks, inspectDiscordOutbox, processDiscordEventBatch, taskCreatedOutboxStatement, taskEventByActivityStatement, taskEventFromSubmissionStatement, taskEventOutboxStatement, taskEventsForDependencyIntegrationStatement, taskEventsForReleasedLeaseStatement } from "./discord-events.js";
 import { discoverPublicGitHubEvents } from "./github-events.js";
 import { reconcileArchitectureTagBatch, reconcileDecisionApprovals } from "./discord-tag-reconciliation.js";
 import { DiscordApiError } from "../integrations/discord/client.js";
@@ -2563,6 +2563,10 @@ export default {
 			const { results, restCalls, d1Queries } = await processDiscordEventBatch(env.rustkore_db, env, { d1QueriesAlreadyUsed: usage.d1Queries, restCallBudget: 40, d1QueryBudget: 50, wallBudgetMs: 40_000 });
 			usage.restCalls = restCalls; usage.d1Queries = d1Queries;
 			for (const result of results) if (result.processed && result.reason !== "published") console.log(JSON.stringify({ event: "discord.outbox", outcome: result.reason }));
+      if(usage.restCalls<=40&&usage.d1Queries<=42) {
+        const checks=await reconcileDecisionArchiveChecks(env.rustkore_db,env);
+        usage.restCalls+=checks.restCalls;usage.d1Queries+=checks.d1Queries;
+      }
 			const github = await discoverPublicGitHubEvents(env.rustkore_db, env, usage, { restCallBudget: 44, d1QueryBudget: 50, wallDeadline: cronStarted + 55_000 });
 			if (github.processed && github.reason !== "polled") console.log(JSON.stringify({ event: "github.discovery", outcome: github.reason }));
 		}

@@ -287,10 +287,15 @@ export async function syncDecisionApproval(input:{
       await db.prepare(`UPDATE discord_decision_approval_messages SET copy_sha256=?,translation_sha256=?,copy_json=?,translation_json=?,updated_at=unixepoch()
         WHERE approval_history_id=?`).bind(copies.copySha,copies.translationSha,copies.copyJson,copies.translationJson,approval.id).run();
     }
-    if(!message.pinned||delivery.pin_pending) {await assertCurrentCopy();
+    if(!message.pinned) {await assertCurrentCopy();
       await db.prepare("UPDATE discord_decision_approval_messages SET pin_pending=1 WHERE approval_history_id=?").bind(approval.id).run();
       await client.put(`/channels/${thread}/messages/pins/${delivery.message_id}`);
-      await db.prepare("UPDATE discord_decision_approval_messages SET managed_pin=1,pin_pending=0 WHERE approval_history_id=?").bind(approval.id).run();}
+      const pinned=await client.get<Message>(`/channels/${thread}/messages/${delivery.message_id}`);
+      if(!matchesApprovalMessage(pinned,s.id,approval,thread,bot)||pinned.pinned!==true)fail("pin_verification_pending");
+      await db.prepare("UPDATE discord_decision_approval_messages SET managed_pin=1,pin_pending=0 WHERE approval_history_id=?").bind(approval.id).run();
+    } else if(delivery.pin_pending) {
+      await db.prepare("UPDATE discord_decision_approval_messages SET managed_pin=1,pin_pending=0 WHERE approval_history_id=? AND pin_pending=1").bind(approval.id).run();
+    }
   }
   // Never unpin by searching general pins: only our own persisted, verified messages.
   const previous=await db.prepare(`SELECT * FROM discord_decision_approval_messages WHERE decision_id=? AND delivery_state='sent'
@@ -305,15 +310,6 @@ export async function syncDecisionApproval(input:{
   return {url:approval&&delivery?.message_id?approvalMessageUrl(guild,thread,delivery.message_id):null,
     archive:!!approval&&!!delivery&&!delivery.archive_completed,approvalId:approval?.id??null,created,
     sourceSha:copies?.sourceSha??null,copySha:copies?.copySha??null,translationSha:copies?.translationSha??null};
-}
-
-export async function markApprovalArchived(db:D1Database,approvalId:string,timestamp:string) {
-  await db.batch([
-    db.prepare("UPDATE discord_decision_approval_messages SET archive_completed=1,updated_at=unixepoch() WHERE approval_history_id=? AND delivery_state='sent'").bind(approvalId),
-    db.prepare(`INSERT INTO discord_decision_topic_lifecycle(decision_id,archive_timestamp,updated_at)
-      SELECT decision_id,?,unixepoch() FROM discord_decision_approval_messages WHERE approval_history_id=?
-      ON CONFLICT(decision_id) DO UPDATE SET archive_timestamp=excluded.archive_timestamp,pending_action=NULL,restore_after_refresh=0,restore_last_message_id=NULL,updated_at=unixepoch()`).bind(timestamp,approvalId)
-  ]);
 }
 
 /** Read only a verified, previously published bilingual approval snapshot. */

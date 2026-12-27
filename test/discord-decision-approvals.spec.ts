@@ -2,7 +2,7 @@ import { env } from "cloudflare:test";
 import { beforeAll, describe, expect, it } from "vitest";
 import { DiscordClient, DiscordRequestNotIssuedError } from "../integrations/discord/client.js";
 import { sha256Json } from "../integrations/discord/architecture-publication-approval.js";
-import { currentDecisionApproval, approvedDecisionCopies, readApprovalTranslation, syncDecisionApproval, markApprovalArchived, stageDecisionApproval } from "../src/discord-decision-approvals";
+import { currentDecisionApproval, approvedDecisionCopies, readApprovalTranslation, syncDecisionApproval, stageDecisionApproval } from "../src/discord-decision-approvals";
 import { decisionEmbed, type DecisionSnapshot } from "../src/discord-events";
 import migration from "../migrations/0064_discord_decision_approval_messages.sql?raw";
 import legacyApprovals from "../integrations/discord/architecture-lote01-legacy-approvals.json";
@@ -41,7 +41,7 @@ beforeAll(async()=>{
   ]);
 });
 function fixture(){
-  const messages=new Map<string,any>();let posts=0,lose=false,losePin=false,rejectPost=false;const calls:string[]=[];
+  const messages=new Map<string,any>();let posts=0,lose=false,losePin=false,rejectPost=false,ignorePin=false;const calls:string[]=[];
   const client=new DiscordClient({token:"fixture",maxRetries:0,fetcher:async(input,init)=>{
     const req=input instanceof Request?input:new Request(input,init),url=new URL(req.url),path=url.pathname.replace("/api/v10",""),method=req.method;
     calls.push(method+" "+path);
@@ -54,13 +54,13 @@ function fixture(){
     if(path.endsWith("/messages"))return Response.json([...messages.values()].reverse());
     const id=path.split("/").at(-1)!,m=messages.get(id);
     if(!m)return new Response(null,{status:404});
-    if(path.includes("/pins/")){m.pinned=method==="PUT";if(losePin){losePin=false;throw new Error("lost pin response");}return new Response(null,{status:204});}
+    if(path.includes("/pins/")){if(!ignorePin)m.pinned=method==="PUT";if(losePin){losePin=false;throw new Error("lost pin response");}return new Response(null,{status:204});}
     if(method==="PATCH"){Object.assign(m,await req.json());return Response.json(m);}
     return Response.json(m);
   }});
   const sync=(s:DecisionSnapshot=snapshot,canPin=true)=>syncDecisionApproval({db,client,snapshot:s,thread,guild,bot,canPin,remaining:()=>20,assertWrite:async()=>{},
     render:(content,locale,revision,icon)=>decisionEmbed(s,{entityType:"decision",entityId:s.id,sourceActivityId:history1,aggregateRevision:1},{content,locale,approvalRevision:revision,footerIconUrl:icon,rejectTruncation:true}),components:[]});
-  return {sync,messages,calls,posts:()=>posts,lose:()=>{lose=true;},losePin:()=>{losePin=true;},rejectPost:()=>{rejectPost=true;}};
+  return {sync,messages,calls,posts:()=>posts,lose:()=>{lose=true;},losePin:()=>{losePin=true;},ignorePin:()=>{ignorePin=true;},rejectPost:()=>{rejectPost=true;}};
 }
 describe("architectural approval delivery",()=>{
   it.each(legacyApprovals.entries)("recognizes only the evidenced legacy approval for $publicId",async(entry)=>{
@@ -163,6 +163,12 @@ describe("architectural approval delivery",()=>{
   it("does not publish a current decision without pin permission",async()=>{
     const f=fixture();await expect(f.sync(snapshot,false)).rejects.toThrow("permissions");expect(f.posts()).toBe(0);
   });
+  it("does not treat a successful pin request as a verified pin",async()=>{
+    const f=fixture();f.ignorePin();await expect(f.sync()).rejects.toThrow("pin_verification_pending");
+    expect(await db.prepare("SELECT managed_pin,pin_pending,archive_completed FROM discord_decision_approval_messages WHERE approval_history_id=?")
+      .bind(history1).first()).toEqual({managed_pin:0,pin_pending:1,archive_completed:0});
+    await db.prepare("DELETE FROM discord_decision_approval_messages").run();
+  });
   it("accepts an exact legacy source digest but rejects a changed source",async()=>{
     const legacy=await sha256Json({id:"D02",title:"Question",problem:"Why?",decisionClass:"C",conclusion:"Use typed tasks",alternatives:[],revision:2});
     await db.prepare("UPDATE discord_architecture_publication_copies SET source_sha256=?").bind(legacy).run();
@@ -186,7 +192,7 @@ describe("architectural approval delivery",()=>{
   it("publishes once, pins, retains history on reopen and publishes a new approval",async()=>{
     const f=fixture(),first=await f.sync();expect(first.archive).toBe(true);expect(f.posts()).toBe(1);
     const message=[...f.messages.values()][0];expect(message.pinned).toBe(true);
-    await markApprovalArchived(db,history1,"2026-12-20T00:00:00.000Z");
+    await db.prepare("UPDATE discord_decision_approval_messages SET archive_completed=1 WHERE approval_history_id=?").bind(history1).run();
     expect((await f.sync()).archive).toBe(false);expect(f.posts()).toBe(1);
     const icon=message.embeds[0].footer.icon_url;
     expect((await readApprovalTranslation(db,{guild,forum,thread,message:message.id,icon}))?.content.conclusion).toBe("Usar tarefas tipadas");
