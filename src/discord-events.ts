@@ -1111,17 +1111,24 @@ async function processDecisionEvent(db: Database, env: EventEnv, row: ClaimedEve
 			const stored=await db.prepare(`UPDATE architecture_decisions SET discord_topic_url='https://discord.com/channels/'||?||'/'||?,updated_at=unixepoch() WHERE id=? AND visibility='public' AND (discord_topic_url IS NULL OR discord_topic_url='https://discord.com/channels/'||?||'/'||?) AND EXISTS(SELECT 1 FROM discord_entity_links l WHERE l.entity_type='decision' AND l.entity_id=? AND l.destination_key='discussions' AND l.guild_id=? AND l.channel_id=? AND l.thread_id=? AND l.starter_message_id=?)`).bind(GUILD_ID,link.threadId,row.entityId,GUILD_ID,link.threadId,row.entityId,GUILD_ID,forumId,link.threadId,link.starterMessageId).run();
 			if((stored.meta.changes??0)!==1)throw new Error("destination_mismatch");
 		}
-		const lifecycle=await db.prepare("SELECT pending_action AS pendingAction,archive_timestamp AS archiveTimestamp,restore_after_refresh AS restoreAfterRefresh,restore_last_message_id AS restoreLastMessageId,archive_approval_id AS archiveApprovalId,archive_attempt_timestamp AS attemptTimestamp,archive_attempt_last_message_id AS lastMessageId FROM discord_decision_topic_lifecycle WHERE decision_id=?").bind(row.entityId).first<any>();
+		const lifecycle=await db.prepare("SELECT pending_action AS pendingAction,archive_timestamp AS archiveTimestamp,restore_after_refresh AS restoreAfterRefresh,restore_last_message_id AS restoreLastMessageId,archive_approval_id AS archiveApprovalId,archive_attempt_timestamp AS attemptTimestamp,archive_attempt_last_message_id AS lastMessageId,archive_response_timestamp AS responseTimestamp FROM discord_decision_topic_lifecycle WHERE decision_id=?").bind(row.entityId).first<any>();
 		// A persisted archive attempt can finish after a lost PATCH response. Its
 		// checkpoint was written only after the starter, pin and tags were verified.
 		if(lifecycle?.pendingAction==="archive"&&lifecycle.archiveApprovalId&&thread.thread_metadata?.archived) {
 			const current=await db.prepare("SELECT conclusion,revision,question_state AS state FROM architecture_decisions WHERE id=? AND visibility='public' AND status<>'draft'").bind(row.entityId).first<any>();
 			const {currentDecisionApproval}=await import("./discord-decision-approvals.js");
 			const official=current?.state==="closed"?await currentDecisionApproval(db,row.entityId,current.conclusion):null;
-			if(official&&official.id===lifecycle.archiveApprovalId&&decisionArchiveRecovery(thread,lifecycle,official.id)==="verify") {
-				await archiveDecisionTopic({db,client,destination:{thread:link.threadId,guild:GUILD_ID,forum:forumId,bot:botId},decisionId:row.entityId,approvalId:official.id,
-					assertCurrent:async()=>{await assertLease(db,row);if(!await taskEventIsStillPublic(db,row))throw new Error("destination_mismatch");}});
-				await finishPublished(db,row);return {processed:true,reason:"published"};
+			const sameApproval=official?.id===lifecycle.archiveApprovalId;
+			const responseOwned= sameArchiveInstant(thread.thread_metadata.archive_timestamp,lifecycle.responseTimestamp);
+			if((sameApproval||responseOwned)&&decisionArchiveRecovery(thread,lifecycle,lifecycle.archiveApprovalId)==="verify") {
+				await archiveDecisionTopic({db,client,destination:{thread:link.threadId,guild:GUILD_ID,forum:forumId,bot:botId},decisionId:row.entityId,approvalId:lifecycle.archiveApprovalId,
+					assertCurrent:async()=>{await assertLease(db,row);const latest=await db.prepare("SELECT revision,question_state AS state FROM architecture_decisions WHERE id=? AND visibility='public' AND status<>'draft'").bind(row.entityId).first<any>();
+						if(!await taskEventIsStillPublic(db,row)||latest?.revision!==snapshot.revision||latest?.state!==snapshot.questionState)throw new Error("destination_mismatch");}});
+				if(sameApproval){await finishPublished(db,row);return {processed:true,reason:"published"};}
+				// Restore the verified ownership in this delivery before processing the
+				// newer official state. The original in-memory checkpoint is stale.
+				link.archiveState="closed_by_bot";lifecycle.archiveTimestamp=thread.thread_metadata.archive_timestamp;
+				lifecycle.pendingAction=null;lifecycle.archiveApprovalId=null;
 			}
 		}
 		let restoreBotArchive=false,restoreLastMessageId:string|null=lifecycle?.restoreLastMessageId??null;
