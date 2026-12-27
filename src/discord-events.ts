@@ -1121,13 +1121,14 @@ async function processDecisionEvent(db: Database, env: EventEnv, row: ClaimedEve
 			const sameApproval=official?.id===lifecycle.archiveApprovalId;
 			const responseOwned= sameArchiveInstant(thread.thread_metadata.archive_timestamp,lifecycle.responseTimestamp);
 			if((sameApproval||responseOwned)&&decisionArchiveRecovery(thread,lifecycle,lifecycle.archiveApprovalId)==="verify") {
-				await archiveDecisionTopic({db,client,destination:{thread:link.threadId,guild:GUILD_ID,forum:forumId,bot:botId},decisionId:row.entityId,approvalId:lifecycle.archiveApprovalId,
+				const recovered=await archiveDecisionTopic({db,client,destination:{thread:link.threadId,guild:GUILD_ID,forum:forumId,bot:botId},decisionId:row.entityId,approvalId:lifecycle.archiveApprovalId,
 					assertCurrent:async()=>{await assertLease(db,row);const latest=await db.prepare("SELECT revision,question_state AS state FROM architecture_decisions WHERE id=? AND visibility='public' AND status<>'draft'").bind(row.entityId).first<any>();
 						if(!await taskEventIsStillPublic(db,row)||latest?.revision!==snapshot.revision||latest?.state!==snapshot.questionState)throw new Error("destination_mismatch");}});
 				if(sameApproval){await finishPublished(db,row);return {processed:true,reason:"published"};}
 				// Restore the verified ownership in this delivery before processing the
 				// newer official state. The original in-memory checkpoint is stale.
-				link.archiveState="closed_by_bot";lifecycle.archiveTimestamp=thread.thread_metadata.archive_timestamp;
+				thread={...thread,...recovered.thread};
+				link.archiveState=recovered.owned?"closed_by_bot":null;lifecycle.archiveTimestamp=recovered.thread.thread_metadata?.archive_timestamp??null;
 				lifecycle.pendingAction=null;lifecycle.archiveApprovalId=null;
 			}
 		}

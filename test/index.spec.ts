@@ -5865,7 +5865,7 @@ describe("Discord transactional task outbox", () => {
 		const session=await createWebSession(member.collaboratorId),deliveryEnv={...runtimeEnv,DISCORD_EVENT_DELIVERY_ENABLED:"true"};
 		const created=await webRequest("/api/architecture/questions","POST",session,approvedQuestionPayload({title:"Approval lifecycle",description:"A test question",state:"open",componentIds:[],taskIds:[]} as any),deliveryEnv);
 		expect(created.status).toBe(201);const record=await created.json<any>();
-		const forum="1578496956666666666";let thread:any,starter:any,threadId="",posts=0,failArchiveOnce=false,failVerification=false;
+		const forum="1578496956666666666";let thread:any,starter:any,threadId="",posts=0,failArchiveOnce=false,failVerification=false,moderatorArchiveOnRead=0;
 		const messages=new Map<string,any>(),operations:string[]=[];
 		const api=baseDiscordApi({forumId:forum,permissionBits:String(BigInt(permissions)|(1n<<51n)),
 			onCreate:async(request,row)=>{const body=await request.json<any>();threadId=nextId();thread={...forumThread(record.id,row.sourceActivityId,threadId,{entityType:"decision",forumId:forum,name:body.name}),applied_tags:body.applied_tags,last_message_id:threadId};
@@ -5876,6 +5876,9 @@ describe("Discord transactional task outbox", () => {
 				if(!threadId)return null;
 				if(path===`/channels/${threadId}`){
 					if(request.method==="GET"&&failVerification){failVerification=false;return response({},503);}
+                    if(request.method==="GET"&&moderatorArchiveOnRead>0&&--moderatorArchiveOnRead===0){
+                        thread.thread_metadata.archive_timestamp=new Date(Date.parse(thread.thread_metadata.archive_timestamp)+10000).toISOString();
+                    }
 					if(request.method==="PATCH"){const b=await request.json<any>();operations.push("thread:"+JSON.stringify(b));thread={...thread,...b,thread_metadata:{...thread.thread_metadata,...(b.archived!==undefined?{archived:b.archived,archive_timestamp:new Date().toISOString()}:{})}};
 						if(b.archived===true&&failArchiveOnce){failArchiveOnce=false;failVerification=true;}}
 					return response(thread);
@@ -5958,6 +5961,23 @@ describe("Discord transactional task outbox", () => {
 		expect((await change("open",10)).status).toBe(200);await copyFor("open");await deliver();
 		expect(threadId).toBe(original);expect(thread.thread_metadata).toMatchObject({archived:false,locked:false});
 		expect([...messages.values()].filter(m=>m.author.id===botId&&m.pinned)).toHaveLength(0);
+        // A moderator can rearchive between the initial GET and recovery GET.
+        // The recovered state must not be treated as a bot-owned archive.
+        expect((await change("closed",11)).status).toBe(200);await copyFor("closed");failArchiveOnce=true;
+        for(let i=0;i<8&&failArchiveOnce;i++){
+            await db.prepare("UPDATE discord_event_outbox SET next_attempt_at=unixepoch() WHERE entity_id=? AND status IN ('pending','uncertain')").bind(record.id).run();
+            await processOneDiscordEvent(db,envOverride as any);
+        }
+        expect(failArchiveOnce).toBe(false);
+        expect((await change("open",12)).status).toBe(200);await copyFor("open");
+        const reopenWrites=operations.filter(x=>x.includes('"archived":false')).length;
+        moderatorArchiveOnRead=2;
+        await db.prepare("UPDATE discord_event_outbox SET next_attempt_at=unixepoch() WHERE entity_id=? AND status IN ('pending','uncertain')").bind(record.id).run();
+        await processOneDiscordEvent(db,envOverride as any);
+        expect(moderatorArchiveOnRead).toBe(0);
+        expect(thread.thread_metadata.archived).toBe(true);
+        expect(operations.filter(x=>x.includes('"archived":false'))).toHaveLength(reopenWrites);
+        expect((await db.prepare("SELECT archive_state AS state FROM discord_entity_links WHERE entity_type='decision' AND entity_id=? AND destination_key='discussions'").bind(record.id).first<any>()).state).toBeNull();
 	});
 	it("adopts official topics without skipping the starter update and repairs missing official URLs from validated links", async () => {
 		const login=`topic-adoption-${crypto.randomUUID()}`,member=await credential(login,"collaborator"),maintainerSession=await createWebSession(member.collaboratorId);orgMemberships.set(login,"member");organizationTeams.set(login,new Set(["Maintainers"]));

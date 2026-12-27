@@ -62,7 +62,7 @@ export async function archiveDecisionTopic(input:{
           archive_observation='verified',last_archive_check_at=unixepoch(),updated_at=unixepoch()
           WHERE decision_id=? AND archive_approval_id=?`).bind(live.thread_metadata?.archive_timestamp??null,owned?live.last_message_id??null:null,decisionId,approvalId)
       ]);
-      return;
+      return {thread:live,owned};
     }
     await db.prepare("UPDATE discord_decision_topic_lifecycle SET archive_response_timestamp=NULL WHERE decision_id=? AND archive_approval_id=? AND pending_action='archive'")
       .bind(decisionId,approvalId).run();
@@ -111,4 +111,5 @@ export async function archiveDecisionTopic(input:{
       WHERE decision_id=? AND archive_approval_id=?`).bind(verified.thread_metadata.archive_timestamp,verified.last_message_id??null,decisionId,approvalId)
   ]);
   if(result.some(r=>r.meta.changes!==1))throw new Error("storage");
+  return {thread:verified,owned:true};
 }
