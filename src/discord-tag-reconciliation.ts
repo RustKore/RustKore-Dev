@@ -188,8 +188,13 @@ export async function reconcileDecisionApprovals(db:Database,env:TagReconciliati
 		if(!copies){plan.push({dId:item.dId,result:"conflict",reason:"architecture_translation_not_reviewed"});continue;}
 		const delivery=await db.prepare("SELECT * FROM discord_decision_approval_messages WHERE approval_history_id=?").bind(approval.id).first<any>();
 		const identity={approvalId:approval.id,revision:approval.revision,copySha:copies.copySha,translationSha:copies.translationSha,
-			messageId:delivery?.message_id??null,deliveryState:delivery?.delivery_state??null,archiveCompleted:delivery?.archive_completed??0};
+			messageId:delivery?.message_id??null,deliveryState:delivery?.delivery_state??null,archiveCompleted:delivery?.archive_completed??0,archived:item.archived};
 		if(delivery?.delivery_state==="sending"){plan.push({dId:item.dId,result:"conflict",reason:"approval_delivery_uncertain",...identity});continue;}
+		if(delivery?.archive_completed===1&&item.archived!==true) {
+			// An active topic may have been deliberately reopened. Do not enqueue an
+			// archive merely because a historical delivery was marked complete.
+			plan.push({dId:item.dId,result:"conflict",reason:"active_after_archive_preserved",...identity});continue;
+		}
 		let current=false;
 		if(delivery?.message_id) {
 			try {

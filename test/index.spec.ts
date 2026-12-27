@@ -61,6 +61,7 @@ import architectureEditorialSemanticApprovalMigration from "../migrations/0060_e
 import discordArchitecturePortuguesePublicationMigration from "../migrations/0061_discord_architecture_portuguese_publications.sql?raw";
 import lote01PortuguesePublicationMigration from "../migrations/0062_lote01_portuguese_publications.sql?raw";
 import discordDecisionApprovalMessagesMigration from "../migrations/0064_discord_decision_approval_messages.sql?raw";
+import discordDecisionArchiveVerificationMigration from "../migrations/0065_discord_decision_archive_verification.sql?raw";
 import architectureDiscordClassificationMigration from "../migrations/0063_architecture_discord_classification.sql?raw";
 import desktopC4Migration from "../migrations/0048_candidate_desktop_c4.sql?raw";
 import candidateC4Migration from "../migrations/0047_candidate_c4_baseline.sql?raw";
@@ -479,6 +480,7 @@ beforeAll(async () => {
 	await applyD1Migrations(db,[{name:"0062_lote01_portuguese_publications.sql",queries:migrationQueries(lote01PortuguesePublicationMigration)}]);
 	await applyD1Migrations(db,[{name:"0063_architecture_discord_classification.sql",queries:migrationQueries(architectureDiscordClassificationMigration)}]);
 	await applyD1Migrations(db,[{name:"0064_discord_decision_approval_messages.sql",queries:migrationQueries(discordDecisionApprovalMessagesMigration)}]);
+	await applyD1Migrations(db,[{name:"0065_discord_decision_archive_verification.sql",queries:migrationQueries(discordDecisionArchiveVerificationMigration)}]);
 	expect(await db.prepare("SELECT review_method AS reviewMethod FROM architecture_editorial_review_proposals WHERE batch_id=? AND decision_id=?").bind(legacyProvenanceBatch,legacyProvenanceDecision).first<any>()).toEqual({reviewMethod:"legacy_unknown"});
 	expect(await db.prepare("SELECT approval_mode AS approvalMode FROM architecture_editorial_review_operations WHERE id=?").bind(legacyProvenanceOperation).first<any>()).toEqual({approvalMode:"legacy_unknown"});
 	expect(await db.prepare("SELECT approval_state AS state,reviewed_by AS reviewer FROM discord_architecture_publication_copies WHERE decision_id=?").bind(legacyProvenanceDecision).first<any>()).toEqual({state:"approved",reviewer:legacyProvenanceActor});
@@ -5863,21 +5865,30 @@ describe("Discord transactional task outbox", () => {
 		const session=await createWebSession(member.collaboratorId),deliveryEnv={...runtimeEnv,DISCORD_EVENT_DELIVERY_ENABLED:"true"};
 		const created=await webRequest("/api/architecture/questions","POST",session,approvedQuestionPayload({title:"Approval lifecycle",description:"A test question",state:"open",componentIds:[],taskIds:[]} as any),deliveryEnv);
 		expect(created.status).toBe(201);const record=await created.json<any>();
-		const forum="1578496956666666666";let thread:any,starter:any,threadId="",posts=0;
+		const forum="1578496956666666666";let thread:any,starter:any,threadId="",posts=0,failArchiveOnce=false,failVerification=false,moderatorArchiveOnRead=0;
 		const messages=new Map<string,any>(),operations:string[]=[];
 		const api=baseDiscordApi({forumId:forum,permissionBits:String(BigInt(permissions)|(1n<<51n)),
 			onCreate:async(request,row)=>{const body=await request.json<any>();threadId=nextId();thread={...forumThread(record.id,row.sourceActivityId,threadId,{entityType:"decision",forumId:forum,name:body.name}),applied_tags:body.applied_tags,last_message_id:threadId};
+				thread.thread_metadata.archive_timestamp=new Date().toISOString();
 				starter={id:threadId,channel_id:threadId,author:{id:botId},embeds:body.message.embeds,components:body.message.components};return response({...thread,message:starter});},
 			extra:async(request,url)=>{
 				const path=url.pathname.replace("/api/v10","");
 				if(!threadId)return null;
 				if(path===`/channels/${threadId}`){
-					if(request.method==="PATCH"){const b=await request.json<any>();operations.push("thread:"+JSON.stringify(b));thread={...thread,...b,thread_metadata:{...thread.thread_metadata,...(b.archived!==undefined?{archived:b.archived,archive_timestamp:b.archived?new Date().toISOString():null}:{})}};}
+					if(request.method==="GET"&&failVerification){failVerification=false;return response({},503);}
+                    if(request.method==="GET"&&moderatorArchiveOnRead>0&&--moderatorArchiveOnRead===0){
+                        thread.thread_metadata.archive_timestamp=new Date(Date.parse(thread.thread_metadata.archive_timestamp)+10000).toISOString();
+                    }
+					if(request.method==="PATCH"){const b=await request.json<any>();operations.push("thread:"+JSON.stringify(b));thread={...thread,...b,thread_metadata:{...thread.thread_metadata,...(b.archived!==undefined?{archived:b.archived,archive_timestamp:new Date().toISOString()}:{})}};
+						if(b.archived===true&&failArchiveOnce){failArchiveOnce=false;failVerification=true;}}
 					return response(thread);
 				}
 				if(path===`/channels/${threadId}/messages/${threadId}`){if(request.method==="PATCH"){operations.push("starter");starter={...starter,...await request.json<any>()};}return response(starter);}
 				if(path===`/channels/${threadId}/messages`&&request.method==="POST"){
 					const body=await request.json<any>(),id=nextId();posts++;operations.push("post");const m={id,channel_id:threadId,author:{id:botId},pinned:false,...body};messages.set(id,m);thread.last_message_id=id;return response(m);
+				}
+				if(path===`/channels/${threadId}/messages`&&request.method==="GET") {
+					const after=url.searchParams.get("after");return response([...messages.values()].filter(m=>!after||BigInt(m.id)>BigInt(after)));
 				}
 				const pin=path.match(new RegExp(`^/channels/${threadId}/messages/pins/(\\d+)$`));
 				if(pin){const m=messages.get(pin[1]);if(!m)return response({},404);m.pinned=request.method==="PUT";operations.push(m.pinned?"pin":"unpin");return new Response(null,{status:204});}
@@ -5913,6 +5924,11 @@ describe("Discord transactional task outbox", () => {
 		expect(operations.indexOf("post")).toBeLessThan(operations.indexOf("pin"));
 		expect(operations.indexOf("pin")).toBeLessThan(operations.findIndex(x=>x.includes('"archived":true')));
 		const first=[...messages.values()][0];expect(first.pinned).toBe(true);expect(starter.embeds[0].description).toContain(first.id);
+		// A refresh temporarily opens a bot-owned archive and restores it using
+		// the checkpoint written during this delivery.
+		await db.prepare("UPDATE discord_event_outbox SET status='pending',next_attempt_at=unixepoch() WHERE entity_id=?").bind(record.id).run();
+		await deliver();expect(thread.thread_metadata).toMatchObject({archived:true,locked:false});expect(posts).toBe(1);
+		expect(operations.filter(x=>x.includes('"archived":false'))).toHaveLength(1);
 		const manual={id:nextId(),pinned:true,author:{id:"1578496955555555555"},content:"Community note"};messages.set(manual.id,manual);
 		// A community reply naturally reactivates the topic. An editorial refresh must not archive it again.
 		thread.thread_metadata.archived=false;thread.last_message_id=manual.id;
@@ -5923,6 +5939,45 @@ describe("Discord transactional task outbox", () => {
 		expect((await change("closed",3)).status).toBe(200);await copyFor("closed");await deliver();
 		expect(posts).toBe(2);expect(threadId).toBe(original);expect(first.pinned).toBe(false);expect(manual.pinned).toBe(true);
 		expect(thread.thread_metadata.archived).toBe(true);expect([...messages.values()].filter(m=>m.author.id===botId)).toHaveLength(2);
+		expect((await change("open",4)).status).toBe(200);await copyFor("open");await deliver();
+		expect(threadId).toBe(original);expect(thread.thread_metadata).toMatchObject({archived:false,locked:false});
+		expect(thread.applied_tags).toContain(decisionForumTagFixtures.find(tag=>tag.name==="Pending")!.id);
+		expect(manual.pinned).toBe(true);expect([...messages.values()].filter(m=>m.author.id===botId)).toHaveLength(2);
+		// Reopen and close officially before delivery. The new approval is a
+		// verified bot message and must not be mistaken for community activity.
+		expect((await change("closed",5)).status).toBe(200);await copyFor("closed");await deliver();
+		expect((await change("open",6)).status).toBe(200);
+		expect((await change("closed",7)).status).toBe(200);await copyFor("closed");await deliver();
+		expect(threadId).toBe(original);expect(thread.thread_metadata.archived).toBe(true);expect(posts).toBe(4);
+		// An official reopen can arrive after PATCH succeeded but its verification
+		// GET failed. Recover the recorded bot ownership before reopening.
+		expect((await change("open",8)).status).toBe(200);await copyFor("open");await deliver();
+		expect((await change("closed",9)).status).toBe(200);await copyFor("closed");failArchiveOnce=true;
+		for(let i=0;i<8&&failArchiveOnce;i++) {
+			await db.prepare("UPDATE discord_event_outbox SET next_attempt_at=unixepoch() WHERE entity_id=? AND status IN ('pending','uncertain')").bind(record.id).run();
+			await processOneDiscordEvent(db,envOverride as any);
+		}
+		expect(failArchiveOnce).toBe(false);expect(thread.thread_metadata.archived).toBe(true);
+		expect((await change("open",10)).status).toBe(200);await copyFor("open");await deliver();
+		expect(threadId).toBe(original);expect(thread.thread_metadata).toMatchObject({archived:false,locked:false});
+		expect([...messages.values()].filter(m=>m.author.id===botId&&m.pinned)).toHaveLength(0);
+        // A moderator can rearchive between the initial GET and recovery GET.
+        // The recovered state must not be treated as a bot-owned archive.
+        expect((await change("closed",11)).status).toBe(200);await copyFor("closed");failArchiveOnce=true;
+        for(let i=0;i<8&&failArchiveOnce;i++){
+            await db.prepare("UPDATE discord_event_outbox SET next_attempt_at=unixepoch() WHERE entity_id=? AND status IN ('pending','uncertain')").bind(record.id).run();
+            await processOneDiscordEvent(db,envOverride as any);
+        }
+        expect(failArchiveOnce).toBe(false);
+        expect((await change("open",12)).status).toBe(200);await copyFor("open");
+        const reopenWrites=operations.filter(x=>x.includes('"archived":false')).length;
+        moderatorArchiveOnRead=2;
+        await db.prepare("UPDATE discord_event_outbox SET next_attempt_at=unixepoch() WHERE entity_id=? AND status IN ('pending','uncertain')").bind(record.id).run();
+        await processOneDiscordEvent(db,envOverride as any);
+        expect(moderatorArchiveOnRead).toBe(0);
+        expect(thread.thread_metadata.archived).toBe(true);
+        expect(operations.filter(x=>x.includes('"archived":false'))).toHaveLength(reopenWrites);
+        expect((await db.prepare("SELECT archive_state AS state FROM discord_entity_links WHERE entity_type='decision' AND entity_id=? AND destination_key='discussions'").bind(record.id).first<any>()).state).toBeNull();
 	});
 	it("adopts official topics without skipping the starter update and repairs missing official URLs from validated links", async () => {
 		const login=`topic-adoption-${crypto.randomUUID()}`,member=await credential(login,"collaborator"),maintainerSession=await createWebSession(member.collaboratorId);orgMemberships.set(login,"member");organizationTeams.set(login,new Set(["Maintainers"]));
