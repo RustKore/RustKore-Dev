@@ -5916,6 +5916,11 @@ describe("Discord transactional task outbox", () => {
 		expect(operations.indexOf("post")).toBeLessThan(operations.indexOf("pin"));
 		expect(operations.indexOf("pin")).toBeLessThan(operations.findIndex(x=>x.includes('"archived":true')));
 		const first=[...messages.values()][0];expect(first.pinned).toBe(true);expect(starter.embeds[0].description).toContain(first.id);
+		// A refresh temporarily opens a bot-owned archive and restores it using
+		// the checkpoint written during this delivery.
+		await db.prepare("UPDATE discord_event_outbox SET status='pending',next_attempt_at=unixepoch() WHERE entity_id=?").bind(record.id).run();
+		await deliver();expect(thread.thread_metadata).toMatchObject({archived:true,locked:false});expect(posts).toBe(1);
+		expect(operations.filter(x=>x.includes('"archived":false'))).toHaveLength(1);
 		const manual={id:nextId(),pinned:true,author:{id:"1578496955555555555"},content:"Community note"};messages.set(manual.id,manual);
 		// A community reply naturally reactivates the topic. An editorial refresh must not archive it again.
 		thread.thread_metadata.archived=false;thread.last_message_id=manual.id;

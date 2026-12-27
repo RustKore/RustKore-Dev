@@ -1124,7 +1124,7 @@ async function processDecisionEvent(db: Database, env: EventEnv, row: ClaimedEve
 				await finishPublished(db,row);return {processed:true,reason:"published"};
 			}
 		}
-		let restoreBotArchive=false;
+		let restoreBotArchive=false,restoreLastMessageId:string|null=lifecycle?.restoreLastMessageId??null;
 		if(thread.thread_metadata?.archived) {
 			const timestamp=thread.thread_metadata.archive_timestamp??null;
 			if(link.archiveState!=="closed_by_bot"||!timestamp||!sameArchiveInstant(timestamp,lifecycle?.archiveTimestamp)) {
@@ -1133,7 +1133,8 @@ async function processDecisionEvent(db: Database, env: EventEnv, row: ClaimedEve
 			// Only a verified bot archive may be temporarily reopened for a refresh.
 			restoreBotArchive=snapshot.questionState==="closed";
 			if(restoreBotArchive) {
-				await db.prepare("UPDATE discord_decision_topic_lifecycle SET restore_after_refresh=1,restore_last_message_id=?,pending_action='archive',updated_at=unixepoch() WHERE decision_id=?").bind(thread.last_message_id??null,row.entityId).run();
+				restoreLastMessageId=thread.last_message_id??null;
+				await db.prepare("UPDATE discord_decision_topic_lifecycle SET restore_after_refresh=1,restore_last_message_id=?,pending_action='archive',updated_at=unixepoch() WHERE decision_id=?").bind(restoreLastMessageId,row.entityId).run();
 			}
 			if(!await taskEventIsStillPublic(db,row))throw new Error("destination_mismatch");await assertLease(db,row);
 			thread=await client.patch<ForumThread>(`/channels/${link.threadId}`,{archived:false});
@@ -1190,7 +1191,7 @@ async function processDecisionEvent(db: Database, env: EventEnv, row: ClaimedEve
 		if(approval.approvalId&&(approval.archive||restoreBotArchive||lifecycle?.pendingAction==="archive"&&lifecycle.archiveApprovalId===approval.approvalId)) {
 			await archiveDecisionTopic({db,client,destination:{thread:link.threadId,guild:GUILD_ID,forum:forumId,bot:botId},
 				decisionId:row.entityId,approvalId:approval.approvalId,assertCurrent:assertApprovalCurrent,
-				...(restoreBotArchive?{restoreLastMessageId:lifecycle?.restoreLastMessageId??null}:{})});
+				...(restoreBotArchive?{restoreLastMessageId}:{})});
 		}
 		await finishPublished(db,row);return {processed:true,reason:"published"};
 	}catch(error){writeMayHaveBeenSent||=writeStatus();if(error instanceof Error&&error.message==="lease_lost")return {processed:false,reason:"lease_lost"};if(error instanceof Error&&error.message==="decision_private"){try{await finishFailure(db,row,"blocked","destination_mismatch");}catch{}return {processed:true,reason:"decision_not_public"};}const failure=upstreamFailure(error,creatingTopic&&writeMayHaveBeenSent,row.reconcileRequired===1);try{await finishFailure(db,row,failure.status,failure.code,{retryAfterMs:failure.retryAfterMs,reconcileRequired:failure.reconcileRequired});}catch{}return {processed:true,reason:failure.code};}
