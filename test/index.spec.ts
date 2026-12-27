@@ -61,6 +61,7 @@ import architectureEditorialSemanticApprovalMigration from "../migrations/0060_e
 import discordArchitecturePortuguesePublicationMigration from "../migrations/0061_discord_architecture_portuguese_publications.sql?raw";
 import lote01PortuguesePublicationMigration from "../migrations/0062_lote01_portuguese_publications.sql?raw";
 import discordDecisionApprovalMessagesMigration from "../migrations/0064_discord_decision_approval_messages.sql?raw";
+import discordDecisionArchiveVerificationMigration from "../migrations/0065_discord_decision_archive_verification.sql?raw";
 import architectureDiscordClassificationMigration from "../migrations/0063_architecture_discord_classification.sql?raw";
 import desktopC4Migration from "../migrations/0048_candidate_desktop_c4.sql?raw";
 import candidateC4Migration from "../migrations/0047_candidate_c4_baseline.sql?raw";
@@ -479,6 +480,7 @@ beforeAll(async () => {
 	await applyD1Migrations(db,[{name:"0062_lote01_portuguese_publications.sql",queries:migrationQueries(lote01PortuguesePublicationMigration)}]);
 	await applyD1Migrations(db,[{name:"0063_architecture_discord_classification.sql",queries:migrationQueries(architectureDiscordClassificationMigration)}]);
 	await applyD1Migrations(db,[{name:"0064_discord_decision_approval_messages.sql",queries:migrationQueries(discordDecisionApprovalMessagesMigration)}]);
+	await applyD1Migrations(db,[{name:"0065_discord_decision_archive_verification.sql",queries:migrationQueries(discordDecisionArchiveVerificationMigration)}]);
 	expect(await db.prepare("SELECT review_method AS reviewMethod FROM architecture_editorial_review_proposals WHERE batch_id=? AND decision_id=?").bind(legacyProvenanceBatch,legacyProvenanceDecision).first<any>()).toEqual({reviewMethod:"legacy_unknown"});
 	expect(await db.prepare("SELECT approval_mode AS approvalMode FROM architecture_editorial_review_operations WHERE id=?").bind(legacyProvenanceOperation).first<any>()).toEqual({approvalMode:"legacy_unknown"});
 	expect(await db.prepare("SELECT approval_state AS state,reviewed_by AS reviewer FROM discord_architecture_publication_copies WHERE decision_id=?").bind(legacyProvenanceDecision).first<any>()).toEqual({state:"approved",reviewer:legacyProvenanceActor});
@@ -5867,12 +5869,13 @@ describe("Discord transactional task outbox", () => {
 		const messages=new Map<string,any>(),operations:string[]=[];
 		const api=baseDiscordApi({forumId:forum,permissionBits:String(BigInt(permissions)|(1n<<51n)),
 			onCreate:async(request,row)=>{const body=await request.json<any>();threadId=nextId();thread={...forumThread(record.id,row.sourceActivityId,threadId,{entityType:"decision",forumId:forum,name:body.name}),applied_tags:body.applied_tags,last_message_id:threadId};
+				thread.thread_metadata.archive_timestamp=new Date().toISOString();
 				starter={id:threadId,channel_id:threadId,author:{id:botId},embeds:body.message.embeds,components:body.message.components};return response({...thread,message:starter});},
 			extra:async(request,url)=>{
 				const path=url.pathname.replace("/api/v10","");
 				if(!threadId)return null;
 				if(path===`/channels/${threadId}`){
-					if(request.method==="PATCH"){const b=await request.json<any>();operations.push("thread:"+JSON.stringify(b));thread={...thread,...b,thread_metadata:{...thread.thread_metadata,...(b.archived!==undefined?{archived:b.archived,archive_timestamp:b.archived?new Date().toISOString():null}:{})}};}
+					if(request.method==="PATCH"){const b=await request.json<any>();operations.push("thread:"+JSON.stringify(b));thread={...thread,...b,thread_metadata:{...thread.thread_metadata,...(b.archived!==undefined?{archived:b.archived,archive_timestamp:new Date().toISOString()}:{})}};}
 					return response(thread);
 				}
 				if(path===`/channels/${threadId}/messages/${threadId}`){if(request.method==="PATCH"){operations.push("starter");starter={...starter,...await request.json<any>()};}return response(starter);}
@@ -5923,6 +5926,10 @@ describe("Discord transactional task outbox", () => {
 		expect((await change("closed",3)).status).toBe(200);await copyFor("closed");await deliver();
 		expect(posts).toBe(2);expect(threadId).toBe(original);expect(first.pinned).toBe(false);expect(manual.pinned).toBe(true);
 		expect(thread.thread_metadata.archived).toBe(true);expect([...messages.values()].filter(m=>m.author.id===botId)).toHaveLength(2);
+		expect((await change("open",4)).status).toBe(200);await copyFor("open");await deliver();
+		expect(threadId).toBe(original);expect(thread.thread_metadata).toMatchObject({archived:false,locked:false});
+		expect(thread.applied_tags).toContain(decisionForumTagFixtures.find(tag=>tag.name==="Pending")!.id);
+		expect(manual.pinned).toBe(true);expect([...messages.values()].filter(m=>m.author.id===botId)).toHaveLength(2);
 	});
 	it("adopts official topics without skipping the starter update and repairs missing official URLs from validated links", async () => {
 		const login=`topic-adoption-${crypto.randomUUID()}`,member=await credential(login,"collaborator"),maintainerSession=await createWebSession(member.collaboratorId);orgMemberships.set(login,"member");organizationTeams.set(login,new Set(["Maintainers"]));
