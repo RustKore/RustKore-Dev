@@ -5882,6 +5882,9 @@ describe("Discord transactional task outbox", () => {
 				if(path===`/channels/${threadId}/messages`&&request.method==="POST"){
 					const body=await request.json<any>(),id=nextId();posts++;operations.push("post");const m={id,channel_id:threadId,author:{id:botId},pinned:false,...body};messages.set(id,m);thread.last_message_id=id;return response(m);
 				}
+				if(path===`/channels/${threadId}/messages`&&request.method==="GET") {
+					const after=url.searchParams.get("after");return response([...messages.values()].filter(m=>!after||BigInt(m.id)>BigInt(after)));
+				}
 				const pin=path.match(new RegExp(`^/channels/${threadId}/messages/pins/(\\d+)$`));
 				if(pin){const m=messages.get(pin[1]);if(!m)return response({},404);m.pinned=request.method==="PUT";operations.push(m.pinned?"pin":"unpin");return new Response(null,{status:204});}
 				const msg=path.match(new RegExp(`^/channels/${threadId}/messages/(\\d+)$`));
@@ -5935,6 +5938,12 @@ describe("Discord transactional task outbox", () => {
 		expect(threadId).toBe(original);expect(thread.thread_metadata).toMatchObject({archived:false,locked:false});
 		expect(thread.applied_tags).toContain(decisionForumTagFixtures.find(tag=>tag.name==="Pending")!.id);
 		expect(manual.pinned).toBe(true);expect([...messages.values()].filter(m=>m.author.id===botId)).toHaveLength(2);
+		// Reopen and close officially before delivery. The new approval is a
+		// verified bot message and must not be mistaken for community activity.
+		expect((await change("closed",5)).status).toBe(200);await copyFor("closed");await deliver();
+		expect((await change("open",6)).status).toBe(200);
+		expect((await change("closed",7)).status).toBe(200);await copyFor("closed");await deliver();
+		expect(threadId).toBe(original);expect(thread.thread_metadata.archived).toBe(true);expect(posts).toBe(4);
 	});
 	it("adopts official topics without skipping the starter update and repairs missing official URLs from validated links", async () => {
 		const login=`topic-adoption-${crypto.randomUUID()}`,member=await credential(login,"collaborator"),maintainerSession=await createWebSession(member.collaboratorId);orgMemberships.set(login,"member");organizationTeams.set(login,new Set(["Maintainers"]));

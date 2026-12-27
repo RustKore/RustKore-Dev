@@ -7,6 +7,7 @@ export type DecisionThread = {
 };
 type Destination = {thread:string;guild:string;forum:string;bot:string};
 type Checkpoint = {archiveApprovalId:string|null;attemptTimestamp:string|null;lastMessageId:string|null;responseTimestamp?:string|null};
+type ActivityMessage = {id?:string;channel_id?:string;author?:{id?:string};type?:number;message_reference?:{message_id?:string}};
 
 export function sameDecisionArchiveInstant(a:unknown,b:unknown) {
   return typeof a==="string"&&typeof b==="string"&&Number.isFinite(Date.parse(a))&&Date.parse(a)===Date.parse(b);
@@ -30,7 +31,8 @@ export function decisionArchiveRecovery(t:DecisionThread,checkpoint:Checkpoint,a
 
 export async function archiveDecisionTopic(input:{
   db:D1Database;client:DiscordClient;destination:Destination;decisionId:string;approvalId:string;
-  assertCurrent:()=>Promise<void>; restoreLastMessageId?:string|null;
+  assertCurrent:()=>Promise<void>; restoreLastMessageId?:string|null; approvalMessageId?:string|null;
+  isManagedActivity?:(message:ActivityMessage)=>boolean;
 }) {
   const {db,client,destination:d,decisionId,approvalId,assertCurrent}=input;
   const path=`/channels/${d.thread}`;
@@ -51,8 +53,8 @@ export async function archiveDecisionTopic(input:{
       await assertCurrent();
       const owned=sameDecisionArchiveInstant(live.thread_metadata?.archive_timestamp,checkpoint?.responseTimestamp);
       await db.batch([
-        ...(owned?[db.prepare(`UPDATE discord_entity_links SET archive_state='closed_by_bot',updated_at=unixepoch()
-          WHERE entity_type='decision' AND entity_id=? AND destination_key='discussions' AND thread_id=?`).bind(decisionId,d.thread)]:[]),
+        db.prepare(`UPDATE discord_entity_links SET archive_state=?,updated_at=unixepoch()
+          WHERE entity_type='decision' AND entity_id=? AND destination_key='discussions' AND thread_id=?`).bind(owned?"closed_by_bot":null,decisionId,d.thread),
         db.prepare("UPDATE discord_decision_approval_messages SET archive_completed=1,updated_at=unixepoch() WHERE approval_history_id=? AND decision_id=? AND delivery_state='sent'").bind(approvalId,decisionId),
         db.prepare(`UPDATE discord_decision_topic_lifecycle SET pending_action=NULL,restore_after_refresh=0,
           restore_last_message_id=NULL,archive_approval_id=NULL,archive_attempt_timestamp=NULL,
@@ -66,7 +68,17 @@ export async function archiveDecisionTopic(input:{
       .bind(decisionId,approvalId).run();
   } else {
     if(live.thread_metadata?.archived||!live.thread_metadata?.archive_timestamp||!live.last_message_id)throw new Error("archive_intervention");
-    if(input.restoreLastMessageId!==undefined&&(!input.restoreLastMessageId||live.last_message_id!==input.restoreLastMessageId))throw new Error("archive_intervention");
+    if(input.restoreLastMessageId!==undefined) {
+      const baseline=input.restoreLastMessageId;
+      if(!baseline||!/^\d{17,20}$/.test(baseline))throw new Error("archive_intervention");
+      if(live.last_message_id!==baseline) {
+        const messages=await client.get<ActivityMessage[]>(`${path}/messages?after=${baseline}&limit=100`);
+        const managed=Array.isArray(messages)&&messages.length>0&&messages.length<100&&messages.some(m=>m.id===live.last_message_id)&&
+          messages.every(m=>m.channel_id===d.thread&&m.author?.id===d.bot&&typeof m.id==="string"&&/^\d{17,20}$/.test(m.id)&&BigInt(m.id)>BigInt(baseline)&&
+            (m.id===input.approvalMessageId||m.type===6&&m.message_reference?.message_id===input.approvalMessageId||input.isManagedActivity?.(m)===true));
+        if(!managed)throw new Error("archive_intervention");
+      }
+    }
     await assertCurrent();
     await db.prepare(`INSERT INTO discord_decision_topic_lifecycle
       (decision_id,pending_action,archive_approval_id,archive_attempt_timestamp,archive_attempt_last_message_id,updated_at)

@@ -1191,7 +1191,8 @@ async function processDecisionEvent(db: Database, env: EventEnv, row: ClaimedEve
 		if(approval.approvalId&&(approval.archive||restoreBotArchive||lifecycle?.pendingAction==="archive"&&lifecycle.archiveApprovalId===approval.approvalId)) {
 			await archiveDecisionTopic({db,client,destination:{thread:link.threadId,guild:GUILD_ID,forum:forumId,bot:botId},
 				decisionId:row.entityId,approvalId:approval.approvalId,assertCurrent:assertApprovalCurrent,
-				...(restoreBotArchive?{restoreLastMessageId}:{})});
+				...(restoreBotArchive?{restoreLastMessageId,approvalMessageId:approval.url?.split("/").at(-1),
+					isManagedActivity:(message:ForumMessage)=>Boolean(row.notificationRequired&&hasCorrelation(message,row,"event"))}:{})});
 		}
 		await finishPublished(db,row);return {processed:true,reason:"published"};
 	}catch(error){writeMayHaveBeenSent||=writeStatus();if(error instanceof Error&&error.message==="lease_lost")return {processed:false,reason:"lease_lost"};if(error instanceof Error&&error.message==="decision_private"){try{await finishFailure(db,row,"blocked","destination_mismatch");}catch{}return {processed:true,reason:"decision_not_public"};}const failure=upstreamFailure(error,creatingTopic&&writeMayHaveBeenSent,row.reconcileRequired===1);try{await finishFailure(db,row,failure.status,failure.code,{retryAfterMs:failure.retryAfterMs,reconcileRequired:failure.reconcileRequired});}catch{}return {processed:true,reason:failure.code};}

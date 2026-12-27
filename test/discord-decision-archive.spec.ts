@@ -37,9 +37,10 @@ beforeEach(async()=>{
   ]);
 });
 function fixture() {
-  let live=active(),patches=0,ghost=false,lose=false;
+  let live=active(),patches=0,ghost=false,lose=false,activity:unknown[]=[];
   const client=new DiscordClient({token:"fixture",maxRetries:0,fetcher:async(input,init)=>{
     const req=input instanceof Request?input:new Request(input,init);
+    if(req.url.includes("/messages?"))return Response.json(activity);
     if(req.method==="PATCH") {
       patches++;
       const archived={...live,thread_metadata:{archived:true,locked:false,archive_timestamp:after}};
@@ -51,7 +52,7 @@ function fixture() {
     return Response.json(live);
   }});
   const run=()=>archiveDecisionTopic({db,client,destination,decisionId:"D04",approvalId:approval,assertCurrent:async()=>{}});
-  return {client,run,patches:()=>patches,set:(t:ReturnType<typeof active>)=>{live=t;},ghost:()=>{ghost=true;},resume:()=>{ghost=false;},lose:()=>{lose=true;}};
+  return {client,run,patches:()=>patches,set:(t:ReturnType<typeof active>)=>{live=t;},activity:(m:unknown[])=>{activity=m;},ghost:()=>{ghost=true;},resume:()=>{ghost=false;},lose:()=>{lose=true;}};
 }
 describe("decision archive verification",()=>{
   it("requires a subsequent effective state and retries the same operation",async()=>{
@@ -68,6 +69,17 @@ describe("decision archive verification",()=>{
     const f=fixture();f.lose();await expect(f.run()).rejects.toThrow();
     await f.run();expect(f.patches()).toBe(1);
     expect(await db.prepare("SELECT pending_action FROM discord_decision_topic_lifecycle").first()).toEqual({pending_action:null});
+    expect(await db.prepare("SELECT archive_state FROM discord_entity_links").first()).toEqual({archive_state:null});
+  });
+  it("restores after verified bot approval activity but preserves intervening community messages",async()=>{
+    const f=fixture(),newId="1585696104471859220",otherId="1585696104471859219";
+    const botMessage={id:newId,channel_id:thread,author:{id:bot},type:0};
+    f.set({...active(),last_message_id:newId});
+    const restore=()=>archiveDecisionTopic({db,client:f.client,destination,decisionId:"D04",approvalId:approval,
+      assertCurrent:async()=>{},restoreLastMessageId:message,approvalMessageId:newId});
+    f.activity([{id:otherId,channel_id:thread,author:{id:"1578496955555555555"},type:0},botMessage]);
+    await expect(restore()).rejects.toThrow("archive_intervention");expect(f.patches()).toBe(0);
+    f.activity([botMessage]);await restore();expect(f.patches()).toBe(1);
   });
   it("retries a contradictory response once the effective channel can be archived",async()=>{
     const f=fixture();f.ghost();await expect(f.run()).rejects.toThrow("archive_verification_pending");
