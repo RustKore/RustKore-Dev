@@ -694,10 +694,11 @@ async function openTask(taskId) {
   else $("#dialog-close").focus({ preventScroll: true });
  }
  displayedTask = { id: taskId }; markTaskSelection();
- try { const task = await api(`/api/tasks/${encodeURIComponent(taskId)}`); if (request !== taskDetailRequest || displayedTask?.id !== taskId) return; renderTaskDetail(task); }
+ const reviewer = account?.capabilities?.includes("review"), reviewRequest = reviewer ? api(`/api/reviews/tasks/${encodeURIComponent(taskId)}`).then(data => ({ data }), error => ({ error })) : Promise.resolve(undefined);
+try { const [task, review] = await Promise.all([api(`/api/tasks/${encodeURIComponent(taskId)}`), reviewRequest]); if (request !== taskDetailRequest || displayedTask?.id !== taskId) return; renderTaskDetail(task, review); }
  catch (error) { if (request === taskDetailRequest && displayedTask?.id === taskId) content.replaceChildren(el("p", "empty-state", error.message)); }
 }
-function renderTaskDetail(task) {
+function renderTaskDetail(task, review) {
  displayedTask = task;
  $("#dialog-state").className = `status status-${task.state}`; $("#dialog-state").textContent = statusLabel(task.state);
  const root = $("#dialog-content"); root.replaceChildren();
@@ -731,7 +732,7 @@ function renderTaskDetail(task) {
   root.append(section);
  }
  if (task.state === "blocked" && (!task.releaseReasons?.length || (task.dependencies || []).some(item => item.state !== "integrated"))) { const waiting = (task.dependencies || []).filter(item => item.state !== "integrated"); root.append(el("p", "dependency-note", waiting.length ? i18n.plural("tasks.dependenciesPendingSummary", waiting.length, { dependencies: waiting.map(item => item.title).join(", ") }) : t("tasks.waitingDescription"))); }
- if (task.submissions?.length) root.append(renderSubmissions(task.submissions, task));
+ if (task.submissions?.length) root.append(renderSubmissions(task.submissions, task, review));
  if (task.activity?.length) root.append(renderTaskActivity(task.activity));
  const canMaintain = account?.capabilities?.includes("maintain") || account?.capabilities?.includes("admin");
  if (canMaintain && ["available", "blocked"].includes(task.state)) root.append(renderTaskEditor(task));
@@ -789,35 +790,35 @@ function renderTaskRelations(title, items) {
  else { items.forEach(item => { const row = el("li", "relation-row"), button = el("button", "inline-task-link", item.title); button.type = "button"; button.addEventListener("click", () => navigateToTask(item.id)); row.append(button, statusBadge(item.state)); list.append(row); }); section.append(list); }
  return section;
 }
-function renderSubmissions(items, task) {
+function renderSubmissions(items, task, review) {
  const section = el("section", "detail-section"), list = el("ol", "detail-event-list"); section.append(el("h3", "", t("tasks.contributionsReviews")));
   items.forEach(item => { const row = el("li", "detail-event"), main = el("div", "detail-event-main"); main.append(el("strong", "", `${contributionStatusLabel(item.status === "integrated" ? "integrated" : item.status)} · ${dateTime(item.createdAt)}`), el("p", "", item.summary || t("tasks.contributionSubmitted")));
   const links = el("div", "detail-links"), pr = el("a", "copy-button"); setLink(pr, safeGitHubUrl(item.pullRequestUrl), t("overview.pullRequest")); if (pr.href) links.append(pr);
   if (item.commitSha) { const commit = el("a", "copy-button"); setLink(commit, `https://github.com/RustKore/RustKore/commit/${encodeURIComponent(item.commitSha)}`, t("tasks.commit", { sha: item.commitSha.slice(0, 8) })); links.append(commit); }
   if (item.reviewDecision) main.append(el("span", "quiet-label", t("tasks.reviewedBy", { name: item.reviewer || t("tasks.reviewerFallback"), decision: item.reviewDecision }))); if (item.integratedAt) main.append(el("span", "quiet-label", t("tasks.integratedAtSha", { date: dateTime(item.integratedAt), sha: String(item.mergeCommitSha || "").slice(0, 8) }))); row.append(main, links); list.append(row);
  }); section.append(list);
- if (items.some(item => item.status === "pending")) section.append(renderReviewAccess(task));
+ if (items.some(item => item.status === "pending") || account?.capabilities?.includes("review")) section.append(renderReviewAccess(task, review));
  return section;
 }
 
-function renderReviewAccess(task) {
+function renderReviewAccess(task, review) {
  if (!account) return el("p", "field-help", t("review.signInToReview"));
  if (!account.capabilities?.includes("review")) return el("p", "field-help", t("review.notAuthorized"));
- const panel = el("div", "review-panel"); panel.setAttribute("aria-busy", "true"); panel.append(el("p", "loading", t("review.loading")));
- loadReviewPanel(task.id, panel);
+ const panel = el("div", "review-panel");
+ // openTask loads reviewer data in parallel with the task, so the panel renders at its final height without a layout shift.
+ if (review) fillReviewPanel(task.id, panel, review);
+ else { panel.setAttribute("aria-busy", "true"); panel.append(el("p", "loading", t("review.loading"))); loadReviewPanel(task.id, panel); }
  return panel;
 }
 async function loadReviewPanel(taskId, panel) {
- try {
-  const data = await api(`/api/reviews/tasks/${encodeURIComponent(taskId)}`);
-  if (!panel.isConnected) return;
-  panel.removeAttribute("aria-busy"); panel.replaceChildren(el("h4", "", t("review.heading")));
-  if (!data.submissions?.length) panel.append(el("p", "field-help", t("review.noSubmissions")));
-  (data.submissions || []).forEach(item => panel.append(renderReviewCard(taskId, item)));
- } catch (error) {
-  if (!panel.isConnected) return;
-  panel.removeAttribute("aria-busy"); panel.replaceChildren(el("p", "field-help", error.message || t("review.loadError")));
- }
+ const review = await api(`/api/reviews/tasks/${encodeURIComponent(taskId)}`).then(data => ({ data }), error => ({ error }));
+ if (panel.isConnected) fillReviewPanel(taskId, panel, review);
+}
+function fillReviewPanel(taskId, panel, review) {
+ panel.removeAttribute("aria-busy"); panel.replaceChildren(el("h4", "", t("review.heading")));
+ if (review.error) { panel.append(el("p", "field-help", review.error.message || t("review.loadError"))); return; }
+ if (!review.data.submissions?.length) panel.append(el("p", "field-help", t("review.noSubmissions")));
+ review.data.submissions.forEach(item => panel.append(renderReviewCard(taskId, item)));
 }
 function renderReviewCard(taskId, item) {
  const card = el("article", "review-card"), head = el("div", "review-card-head");
