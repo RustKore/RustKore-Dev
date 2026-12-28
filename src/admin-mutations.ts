@@ -65,6 +65,10 @@ export async function patchAdminTask(
 		}
 		dependencies = [...new Set<string>(body.dependencies.map((value: unknown) => requiredText(value, 'dependency id', 80)))];
 		if (dependencies.includes(taskId)) throw new Error('Invalid dependency: a task cannot depend on itself');
+		if (dependencies.length) {
+			const cancelled = await db.prepare(`SELECT COUNT(*) AS count FROM tasks WHERE id IN (${dependencies.map(() => '?').join(',')}) AND cancelled_at IS NOT NULL`).bind(...dependencies).first<{ count: number }>();
+			if (Number(cancelled?.count ?? 0) > 0) throw new Error('A prerequisite task is cancelled and cannot be used as a dependency');
+		}
 	}
 	if (!sets.length && dependencies === undefined) throw new Error('Provide a task field to update');
 	sets.push('updated_at=?');
@@ -87,9 +91,9 @@ export async function patchAdminTask(
 			statements.push(
 				db
 					.prepare(
-						`INSERT INTO task_dependencies (task_id,depends_on_id) SELECT ?,? WHERE EXISTS (SELECT 1 FROM tasks WHERE id=? AND status='open' AND updated_at=? AND ${guard.sql})`,
+						`INSERT INTO task_dependencies (task_id,depends_on_id) SELECT ?,? WHERE EXISTS (SELECT 1 FROM tasks WHERE id=? AND status='open' AND updated_at=? AND ${guard.sql}) AND NOT EXISTS (SELECT 1 FROM tasks p WHERE p.id=? AND p.cancelled_at IS NOT NULL)`,
 					)
-					.bind(taskId, dependency, taskId, updatedAt, ...guard.bindings),
+					.bind(taskId, dependency, taskId, updatedAt, ...guard.bindings, dependency),
 			);
 	}
 	const changedFields = Object.keys(fields)

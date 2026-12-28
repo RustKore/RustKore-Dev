@@ -927,11 +927,12 @@ async function createTask(db: D1Database, input: any, actor: Identity | WebIdent
 	const dependencies = [...new Set(dependencyInput)];
 	if (dependencies.length) {
 		const placeholders = dependencies.map(() => "?").join(",");
-		const existing = await db.prepare(`SELECT id FROM tasks WHERE id IN (${placeholders})`).bind(...dependencies).all<{ id: string }>();
+		const existing = await db.prepare(`SELECT id,cancelled_at AS cancelledAt FROM tasks WHERE id IN (${placeholders})`).bind(...dependencies).all<{ id: string; cancelledAt: number | null }>();
 		const existingIds = new Set(existing.results.map((row) => row.id));
 		if (dependencies.some((dependency) => !existingIds.has(dependency))) {
 			throw new Error("One or more prerequisite tasks could not be found. Refresh the task list and choose existing tasks.");
 		}
+		if (existing.results.some((row) => row.cancelledAt !== null)) throw new Error("A prerequisite task is cancelled and cannot be used as a dependency");
 	}
 	const taskInsert = commitGuard
 		? db.prepare(`INSERT INTO tasks (id,title,description,acceptance_criteria,priority,status,created_by,created_at,updated_at,module,complexity)
@@ -940,7 +941,7 @@ async function createTask(db: D1Database, input: any, actor: Identity | WebIdent
 			VALUES (?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?)`).bind(taskId, text(input.title, "title", 200), text(input.description, "description", 4000), text(input.acceptanceCriteria, "acceptanceCriteria", 4000), priority, typeof actor === "string" ? actor : actor.collaboratorId, now(), now(), module, complexity);
 	const stmts = [taskInsert];
 	for (const dep of dependencies) stmts.push(commitGuard
-		? db.prepare(`INSERT INTO task_dependencies (task_id,depends_on_id) SELECT ?,? WHERE EXISTS(SELECT 1 FROM tasks WHERE id=? AND created_by=? ) AND ${commitGuard.sql}`).bind(taskId, dep, taskId, typeof actor === "string" ? actor : actor.collaboratorId, ...commitGuard.bindings)
+		? db.prepare(`INSERT INTO task_dependencies (task_id,depends_on_id) SELECT ?,? WHERE EXISTS(SELECT 1 FROM tasks WHERE id=? AND created_by=? ) AND ${commitGuard.sql} AND NOT EXISTS(SELECT 1 FROM tasks p WHERE p.id=? AND p.cancelled_at IS NOT NULL)`).bind(taskId, dep, taskId, typeof actor === "string" ? actor : actor.collaboratorId, ...commitGuard.bindings, dep)
 		: db.prepare("INSERT INTO task_dependencies (task_id, depends_on_id) VALUES (?, ?)").bind(taskId, dep));
 	stmts.push(db.prepare(`INSERT INTO activity (id,task_id,actor_id,action,details_json,created_at)
 		SELECT ?,id,?,'task.created',?,? FROM tasks WHERE id=?`).bind(id(), typeof actor === "string" ? actor : actor.collaboratorId, JSON.stringify({ title: text(input.title, "title", 200), priority, dependencies }), now(), taskId));

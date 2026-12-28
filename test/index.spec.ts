@@ -5327,6 +5327,10 @@ describe("RustKore coordinator and stateless MCP", () => {
 		expect(await db.prepare("SELECT action,details_json AS details FROM activity WHERE task_id=? AND action='task.cancelled'").bind(task.id).all<any>()).toMatchObject({ results: [{ action: "task.cancelled", details: JSON.stringify({ reason: "Created for an internal adjustment" }) }] });
 		const again = await webRequest(`/api/admin/tasks/${task.id}/cancel`, "POST", adminSession, { reason: "Second attempt" });
 		expect(again.status).toBe(409);
+		const dependentOnCancelled = await webRequest("/api/admin/tasks", "POST", adminSession, { title: "Depends on a cancelled task", description: "Synthetic", acceptanceCriteria: "Synthetic", priority: 10, dependencies: [task.id], module: "General" });
+		expect(dependentOnCancelled.status).toBe(400);
+		expect((await dependentOnCancelled.json() as any).error).toContain("cancelled");
+		expect(await db.prepare("SELECT COUNT(*) AS count FROM task_dependencies WHERE depends_on_id=?").bind(task.id).first<any>()).toEqual({ count: 0 });
 
 		const reserved = await createCancellableTask("Reserved task cannot be cancelled", 10);
 		await db.prepare("UPDATE tasks SET status='claimed',assignee_agent_id=?,lease_id='synthetic-lease',lease_until=unixepoch()+600,lease_max_until=unixepoch()+3600,lease_started_at=unixepoch() WHERE id=?").bind(collaborator.agentId, reserved.id).run();
