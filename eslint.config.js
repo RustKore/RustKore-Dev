@@ -26,7 +26,15 @@ export default [
 	},
 	{
 		// Browser scripts, tests and tooling: correctness rules only.
-		files: ['public/**/*.js', 'public/**/*.mjs', 'test/**/*.ts', 'e2e/**/*.ts', 'scripts/**/*.mjs'],
+		files: [
+			'public/**/*.js',
+			'public/**/*.mjs',
+			'test/**/*.ts',
+			'test/agent-supervisor/**/*.mjs',
+			'integrations/agent-supervisor/**/*.mjs',
+			'e2e/**/*.ts',
+			'scripts/**/*.mjs',
+		],
 		languageOptions,
 		rules: correctnessRules,
 	},

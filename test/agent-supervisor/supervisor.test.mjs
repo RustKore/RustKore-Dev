@@ -1,0 +1,124 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { TurnState } from '../../integrations/agent-supervisor/runtime.mjs';
+import { LeaseSupervisor } from '../../integrations/agent-supervisor/supervisor.mjs';
+import { McpClient, McpError } from '../../integrations/agent-supervisor/mcp.mjs';
+
+test('only runtime lifecycle events establish activity', () => {
+	const codex = new TurnState('codex');
+	assert.equal(codex.accept({ type: 'item.completed', item: { text: 'turn.started' } }), 'starting');
+	codex.accept({ type: 'thread.started', thread_id: 'thread' });
+	assert.equal(codex.accept({ type: 'turn.started' }), 'active');
+	assert.equal(codex.accept({ type: 'turn.completed' }), 'ended');
+	assert.equal(codex.accept({ type: 'turn.started' }), 'ended');
+	const claude = new TurnState('claude');
+	assert.equal(claude.accept({ type: 'system', subtype: 'init', session_id: 's' }), 'starting');
+	assert.equal(
+		claude.accept({ type: 'system', subtype: 'hook_response', hook_name: 'UserPromptSubmit', outcome: 'success', session_id: 's' }),
+		'active',
+	);
+	assert.equal(claude.accept({ type: 'system', subtype: 'hook_started', hook_name: 'Stop', session_id: 'other' }), 'active');
+	assert.equal(claude.accept({ type: 'result' }), 'ended');
+});
+
+test('renewal follows server expiry and transient failures recover', async () => {
+	let time = 100000,
+		calls = 0,
+		delay;
+	const task = { id: 'task', leaseId: 'lease', leaseUntil: 300 };
+	const client = {
+		async call() {
+			if (++calls === 1) throw new McpError('temporary', { retryAfter: 2 });
+			return { id: 'task', leaseUntil: 400, renewed: true };
+		},
+	};
+	const s = new LeaseSupervisor(client, task, 30, { now: () => time, random: () => 0.5 });
+	s.active = true;
+	s.schedule = (ms) => {
+		delay = ms;
+	};
+	await s.tick();
+	assert.equal(delay, 2000);
+	time += delay;
+	await s.tick();
+	assert.equal(task.leaseUntil, 400);
+	assert.equal(delay, 22500);
+	await s.close();
+});
+
+test('definitive loss and deadline stop renewal', async () => {
+	for (const mode of ['rejected', 'expired', 'stop']) {
+		let lost = 0,
+			calls = 0;
+		const task = { id: 'task', leaseId: 'lease', leaseUntil: mode === 'expired' ? 105 : 300 };
+		const s = new LeaseSupervisor(
+			{
+				async call() {
+					calls++;
+					if (mode === 'rejected') throw new McpError('invalid', { definitive: true });
+					return { id: 'task', leaseUntil: 300, stopRequested: true };
+				},
+			},
+			task,
+			30,
+			{ now: () => 100000, onLost: () => lost++ },
+		);
+		s.active = true;
+		await s.tick();
+		assert.equal(lost, 1);
+		assert.equal(calls, mode === 'expired' ? 0 : 1);
+		await s.tick();
+		await s.close();
+	}
+});
+
+test('retry cannot extend beyond the safety margin', async () => {
+	let lost = false;
+	const s = new LeaseSupervisor(
+		{
+			async call() {
+				throw new McpError('busy', { retryAfter: 60 });
+			},
+		},
+		{ id: 't', leaseId: 'l', leaseUntil: 150 },
+		30,
+		{
+			now: () => 100000,
+			onLost: () => {
+				lost = true;
+			},
+		},
+	);
+	s.active = true;
+	await s.tick();
+	assert.equal(lost, true);
+	await s.close();
+});
+
+test('MCP rejects insecure remote endpoints and maps unauthorized responses', async () => {
+	assert.throws(() => new McpClient('http://example.org/mcp', 'secret'));
+	const client = new McpClient('http://localhost/mcp', 'secret', { fetchImpl: async () => new Response('', { status: 401 }) });
+	await assert.rejects(client.call('heartbeat'), (e) => e.definitive && !e.message.includes('secret'));
+});
+
+test('guardian terminates its child when the control channel closes', { skip: process.platform === 'win32', timeout: 10000 }, async () => {
+	const { spawn } = await import('node:child_process');
+	const { fileURLToPath } = await import('node:url');
+	const { once } = await import('node:events');
+	const guardian = spawn(process.execPath, [fileURLToPath(new URL('../../integrations/agent-supervisor/guardian.mjs', import.meta.url))], {
+		stdio: ['pipe', 'pipe', 'pipe', 'ipc'],
+	});
+	guardian.stderr.resume();
+	guardian.stdin.end(
+		JSON.stringify({
+			executable: process.execPath,
+			args: ['-e', "process.stdout.write('ready');setInterval(()=>{},1000)"],
+			prompt: '',
+		}) + '\n',
+	);
+	await once(guardian.stdout, 'data');
+	const closed = once(guardian, 'exit');
+	guardian.disconnect();
+	const [code] = await closed;
+	assert.equal(code, 1);
+});
