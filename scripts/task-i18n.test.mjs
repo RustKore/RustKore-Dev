@@ -41,3 +41,8 @@ test('missingTokens reports lost identifiers, SHAs, paths and URLs', () => {
 	assert.ok(lost.includes('https://rustkore.dev/#tasks'));
 	assert.ok(lost.includes('wrangler_dev'));
 });
+
+test('reviewed module translations survive the Portuguese-source overlay', () => {
+	assert.equal(i18n.translate('module', 'Foundation', 'pt-BR'), 'Fundação');
+	assert.equal(i18n.translate('module', 'Phase 0 — Foundation', 'pt-BR'), 'Fase 0 — Fundação');
+});

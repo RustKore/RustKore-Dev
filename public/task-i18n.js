@@ -62,7 +62,6 @@
 	// Source text already written in pt-BR: reviewed as-is, so the output equals the source.
 	const portugueseSources = [
 		['title', 'I01 — Stack e runtime: spike isolado'],
-		['module', 'Foundation'],
 		[
 			'description',
 			'Sem produção; spike privado/legal ou dados sintéticos; ausência de licença não autoriza reutilização. Não bloquear por D08/D09 ainda abertos.\nEvidence for D08:runtime-baseline, D09:session-topology, D10:bounded-runtime, D28:initial-targets, D30:engineering-contracts',
