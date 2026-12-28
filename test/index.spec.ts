@@ -3272,6 +3272,65 @@ describe("RustKore coordinator and stateless MCP", () => {
 		expect(secondTask.output.status).toBe("accepted");
 	});
 
+	it("reviews submissions from the web with the same rules as MCP and reopens rejected tasks", async () => {
+		const contributor = await credential("Web review contributor", "collaborator");
+		const outsider = await credential("Web review outsider", "collaborator");
+		const reviewer = await credential("Web independent reviewer", "reviewer");
+		const contributorSession = await createWebSession(contributor.collaboratorId), outsiderSession = await createWebSession(outsider.collaboratorId), reviewerSession = await createWebSession(reviewer.collaboratorId);
+		const task = await addTask("Web review reopen flow", 50);
+		const claim = await tool(contributor.token, "claim_task");
+		const submitted = await tool(contributor.token, "submit_task", { taskId: task.id, leaseId: claim.output.task.leaseId, commitSha: contributor.commitSha, pullRequestUrl: contributor.pullRequestUrl, summary: "Web review candidate" });
+		expect(submitted.body.result.isError).toBeFalsy();
+		const submissionId = submitted.output.submissionId as string;
+
+		const hidden = await webRequest(`/api/reviews/tasks/${task.id}`, "GET", outsiderSession);
+		expect(hidden.status).toBe(403);
+		const refused = await webRequest(`/api/reviews/submissions/${submissionId}`, "POST", outsiderSession, { decision: "accepted", comment: "not allowed", expectedCommitSha: contributor.commitSha });
+		expect(refused.status).toBe(403);
+		expect((await refused.json() as any).error).toContain("not allowed");
+
+		const queue = await webRequest(`/api/reviews/tasks/${task.id}`, "GET", reviewerSession);
+		expect(queue.status).toBe(200);
+		const queueBody = await json<any>(queue);
+		expect(queueBody.submissions[0]).toMatchObject({ id: submissionId, status: "pending", commitSha: contributor.commitSha, contributor: "web-review-contributor" });
+
+		// Self-review: the contributor gains review rights through GitHub team membership, but cannot review their own submission.
+		orgMemberships.set("web-review-contributor", "member"); organizationTeams.set("web-review-contributor", new Set(["Maintainers"]));
+		const mcpSelf = await tool(contributor.token, "review_task", { submissionId, decision: "accepted", comment: "self" });
+		expect(mcpSelf.body.result.isError).toBe(true);
+		const selfWeb = await webRequest(`/api/reviews/submissions/${submissionId}`, "POST", contributorSession, { decision: "accepted", comment: "self", expectedCommitSha: contributor.commitSha });
+		expect(selfWeb.status).toBe(403);
+		expect((await selfWeb.json() as any).error).toContain("Independent review required");
+		orgMemberships.delete("web-review-contributor"); organizationTeams.delete("web-review-contributor");
+
+		const noJustification = await webRequest(`/api/reviews/submissions/${submissionId}`, "POST", reviewerSession, { decision: "rejected", comment: "   ", expectedCommitSha: contributor.commitSha });
+		expect(noJustification.status).toBe(400);
+		const staleSha = await webRequest(`/api/reviews/submissions/${submissionId}`, "POST", reviewerSession, { decision: "rejected", comment: "Check the tests", expectedCommitSha: "f".repeat(40) });
+		expect(staleSha.status).toBe(409);
+		const missingSha = await webRequest(`/api/reviews/submissions/${submissionId}`, "POST", reviewerSession, { decision: "rejected", comment: "Check the tests" });
+		expect(missingSha.status).toBe(400);
+
+		const rejected = await webRequest(`/api/reviews/submissions/${submissionId}`, "POST", reviewerSession, { decision: "rejected", comment: "Acceptance criteria not covered", expectedCommitSha: contributor.commitSha });
+		expect(rejected.status).toBe(200);
+		expect(await json<any>(rejected)).toMatchObject({ decision: "rejected" });
+		expect(await db.prepare("SELECT status FROM tasks WHERE id=?").bind(task.id).first<any>()).toEqual({ status: "open" });
+		const afterReject = await json<any>(await webRequest(`/api/reviews/tasks/${task.id}`, "GET", reviewerSession));
+		expect(afterReject.submissions[0]).toMatchObject({ status: "rejected" });
+		expect(afterReject.submissions[0].reviews).toEqual([expect.objectContaining({ decision: "rejected", comment: "Acceptance criteria not covered", reviewer: "web-independent-reviewer" })]);
+		const decidedAgain = await webRequest(`/api/reviews/submissions/${submissionId}`, "POST", reviewerSession, { decision: "accepted", comment: "Changed my mind", expectedCommitSha: contributor.commitSha });
+		expect(decidedAgain.status).toBe(404);
+		const reclaimed = await tool(contributor.token, "claim_task");
+		expect(reclaimed.output.task.id).toBe(task.id);
+
+		const secondSha = "d".repeat(40), secondPull = 9_000_000 + contributor.githubUserId;
+		commitOwners.set(secondSha, contributor.githubUserId); pullHeads.set(secondPull, secondSha); pullAuthors.set(secondPull, contributor.githubUserId);
+		const resubmitted = await tool(contributor.token, "submit_task", { taskId: task.id, leaseId: reclaimed.output.task.leaseId, commitSha: secondSha, pullRequestUrl: `https://github.com/RustKore/RustKore/pull/${secondPull}`, summary: "Revised candidate" });
+		expect(resubmitted.body.result.isError).toBeFalsy();
+		const accepted = await webRequest(`/api/reviews/submissions/${resubmitted.output.submissionId}`, "POST", reviewerSession, { decision: "accepted", comment: "Criteria covered", expectedCommitSha: secondSha });
+		expect(accepted.status).toBe(200);
+		expect(await db.prepare("SELECT status FROM tasks WHERE id=?").bind(task.id).first<any>()).toEqual({ status: "accepted" });
+	});
+
 	it("makes concurrent repeated claims by one agent idempotent without renewing or taking a second task", async () => {
 		const client = await credential("Idempotent claim client", "collaborator", "idempotent-agent");
 		const firstTask = await addTask("Idempotent claim first", 100), secondTask = await addTask("Idempotent claim second", 90);

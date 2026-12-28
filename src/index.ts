@@ -1024,6 +1024,36 @@ function visibleActivityDetails(action: string, rawDetails: unknown): Record<str
 	}
 }
 
+/** Shared review rule for MCP and the web Contributions and reviews section: same self-review, pending-state and reopen/integrity guards. */
+async function reviewSubmission(
+	db: D1Database, env: Env, reviewerCollaboratorId: string, guard: { sql: string; bindings: unknown[] },
+	input: { submissionId: unknown; decision: unknown; comment?: unknown; expectedCommitSha?: string; requireComment?: boolean },
+) {
+	const decision = input.decision;
+	if (decision !== "accepted" && decision !== "rejected") throw new Error("decision must be accepted or rejected");
+	const submissionId = text(input.submissionId, "submissionId", 80), ts = now();
+	const comment = optText(input.comment, 4000);
+	if (input.requireComment && !comment?.trim()) throw new Error("A justification is required for this decision");
+	const submission = await db.prepare("SELECT s.id,s.task_id AS taskId,s.agent_id AS agentId,s.commit_sha AS commitSha,a.collaborator_id AS collaboratorId FROM submissions s JOIN agents a ON a.id=s.agent_id WHERE s.id=? AND s.status='pending'").bind(submissionId).first<any>();
+	if (!submission) throw new Error("Pending submission not found");
+	if (input.expectedCommitSha !== undefined && String(submission.commitSha).toLowerCase() !== String(input.expectedCommitSha).toLowerCase()) throw new Error("The submitted commit changed; reload the submission before deciding");
+	if (submission.collaboratorId === reviewerCollaboratorId) throw new Error("Independent review required: submitters cannot review their own work");
+	const reviewId = id(), reviewEventId = id();
+	const results = await db.batch([
+		db.prepare(`INSERT INTO reviews (id,submission_id,reviewer_id,decision,comment,created_at) SELECT ?,s.id,?,?,?,? FROM submissions s WHERE s.id=? AND s.status='pending' AND (?='rejected' OR EXISTS(SELECT 1 FROM tasks t WHERE t.id=s.task_id AND ${taskReleaseRequirementsSatisfiedSql('t')})) AND ${guard.sql}`)
+			.bind(reviewId, reviewerCollaboratorId, decision, comment ?? null, ts, submissionId, decision, ...guard.bindings),
+		db.prepare("UPDATE submissions SET status=? WHERE id=? AND status='pending' AND changes()=1").bind(decision, submissionId),
+		db.prepare("UPDATE tasks SET status=?,assignee_agent_id=NULL,lease_id=NULL,lease_until=NULL,lease_started_at=NULL,lease_max_until=NULL,updated_at=? WHERE id=? AND status='submitted' AND changes()=1")
+			.bind(decision === "accepted" ? "accepted" : "open", ts, submission.taskId),
+		db.prepare(`INSERT INTO activity (id,task_id,actor_id,action,details_json,created_at)
+			SELECT ?,s.task_id,?,?,?,? FROM reviews r JOIN submissions s ON s.id=r.submission_id WHERE r.id=?`).bind(reviewEventId, reviewerCollaboratorId, `submission.${decision}`, JSON.stringify({ submissionId, comment: comment ?? null }), ts, reviewId),
+		...(env.DISCORD_EVENT_DELIVERY_ENABLED === "true" ? [taskEventByActivityStatement(db, reviewEventId)] : []),
+	]);
+	if ((results[0].meta.changes ?? 0) !== 1 || (results[1].meta.changes ?? 0) !== 1) throw new Error("Submission or reviewer authorization changed before review was committed");
+	invalidateDashboard();
+	return { reviewId, decision };
+}
+
 async function callTool(name: string, args: Record<string, any>, identity: Identity, db: D1Database, env: Env) {
 	switch (name) {
 		case "list_tasks": {
@@ -1160,27 +1190,9 @@ async function callTool(name: string, args: Record<string, any>, identity: Ident
 		}
 		case "review_task": {
 			await authorizeCapability(identity, "review", env, true);
-			const decision = args.decision;
-			if (decision !== "accepted" && decision !== "rejected") throw new Error("decision must be accepted or rejected");
-			const submissionId = text(args.submissionId, "submissionId", 80), ts = now();
-			const submission = await db.prepare("SELECT s.id,s.task_id AS taskId,s.agent_id AS agentId,a.collaborator_id AS collaboratorId FROM submissions s JOIN agents a ON a.id=s.agent_id WHERE s.id=? AND s.status='pending'").bind(submissionId).first<any>();
-			if (!submission) throw new Error("Pending submission not found");
-			if (submission.collaboratorId === identity.collaboratorId) throw new Error("Independent review required: submitters cannot review their own work");
-			const reviewId = id(), reviewEventId = id();
-			const auth = credentialCommitGuard(identity);
-			const results = await db.batch([
-				db.prepare(`INSERT INTO reviews (id,submission_id,reviewer_id,decision,comment,created_at) SELECT ?,s.id,?,?,?,? FROM submissions s WHERE s.id=? AND s.status='pending' AND (?='rejected' OR EXISTS(SELECT 1 FROM tasks t WHERE t.id=s.task_id AND ${taskReleaseRequirementsSatisfiedSql('t')})) AND ${auth.sql}`)
-					.bind(reviewId, identity.collaboratorId, decision, optText(args.comment, 4000), ts, submissionId, decision, ...auth.bindings),
-				db.prepare("UPDATE submissions SET status=? WHERE id=? AND status='pending' AND changes()=1").bind(decision, submissionId),
-				db.prepare("UPDATE tasks SET status=?,assignee_agent_id=NULL,lease_id=NULL,lease_until=NULL,lease_started_at=NULL,lease_max_until=NULL,updated_at=? WHERE id=? AND status='submitted' AND changes()=1")
-					.bind(decision === "accepted" ? "accepted" : "open", ts, submission.taskId),
-				db.prepare(`INSERT INTO activity (id,task_id,actor_id,action,details_json,created_at)
-					SELECT ?,s.task_id,?,?,?,? FROM reviews r JOIN submissions s ON s.id=r.submission_id WHERE r.id=?`).bind(reviewEventId, identity.collaboratorId, `submission.${decision}`, JSON.stringify({ submissionId, comment: args.comment ?? null }), ts, reviewId),
-				...(env.DISCORD_EVENT_DELIVERY_ENABLED === "true" ? [taskEventByActivityStatement(db, reviewEventId)] : []),
-			]);
-			if ((results[0].meta.changes ?? 0) !== 1 || (results[1].meta.changes ?? 0) !== 1) throw new Error("Submission or reviewer authorization changed before review was committed");
-			invalidateDashboard();
-			return { reviewId, decision };
+			return reviewSubmission(db, env, identity.collaboratorId, credentialCommitGuard(identity), {
+				submissionId: args.submissionId, decision: args.decision, comment: args.comment,
+			});
 		}
 		case "get_progress": {
 
@@ -2338,6 +2350,44 @@ async function dashboardApi(request: Request, env: Env) {
 		const actor: Identity = { id: identity.collaboratorId, role: "admin", credentialScope: "admin", collaboratorId: identity.collaboratorId, agentId: null, name: identity.name, githubUserId: identity.githubUserId, githubLogin: identity.githubLogin, expiresAt: null };
 		try { return json(await createTask(db, await request.json<any>(), actor, () => [], requestCommitGuard, env.DISCORD_EVENT_DELIVERY_ENABLED === "true"), 201); }
 		catch (error) { return json({ error: error instanceof Error ? error.message : "Task could not be created" }, 400); }
+	}
+	const reviewFailure = (error: unknown) => {
+		if (error instanceof AuthorizationUnavailable) return json({ error: error.message }, 503, { "retry-after": "30", "cache-control": "no-store" });
+		const message = error instanceof Error ? error.message : "Review failed";
+		const status = message.startsWith("Forbidden") || message.startsWith("Independent review") ? 403 : message.startsWith("Pending submission not found") ? 404 : message.includes("changed") ? 409 : 400;
+		return json({ error: message }, status, { "cache-control": "no-store" });
+	};
+	const reviewTaskMatch = path.match(/^\/api\/reviews\/tasks\/([^/]+)$/);
+	if (reviewTaskMatch && request.method === "GET") {
+		try { await authorizeCapability(identity, "review", env, true); } catch (error) { return reviewFailure(error); }
+		const taskId = decodeURIComponent(reviewTaskMatch[1]);
+		const task = await db.prepare("SELECT id,title,status FROM tasks WHERE id=?").bind(taskId).first<any>();
+		if (!task) return json({ error: "Task not found" }, 404, { "cache-control": "no-store" });
+		const rows = await db.prepare(`SELECT s.id,s.commit_sha AS commitSha,s.pull_request_url AS pullRequestUrl,s.summary,s.status,s.created_at AS createdAt,
+			c.github_login AS contributor,a.name AS agentName,i.merge_commit_sha AS mergeCommitSha,i.integrated_at AS integratedAt,
+			(SELECT json_group_array(json_object('id',x.id,'decision',x.decision,'comment',x.comment,'reviewer',x.reviewer,'createdAt',x.created_at)) FROM
+				(SELECT r.id,r.decision,r.comment,r.created_at,rc.github_login AS reviewer FROM reviews r JOIN collaborators rc ON rc.id=r.reviewer_id WHERE r.submission_id=s.id ORDER BY r.created_at,r.id LIMIT 20) x) AS reviewsJson
+			FROM submissions s JOIN agents a ON a.id=s.agent_id JOIN collaborators c ON c.id=a.collaborator_id LEFT JOIN integrations i ON i.submission_id=s.id
+			WHERE s.task_id=? ORDER BY s.created_at DESC,s.id DESC LIMIT 25`).bind(taskId).all<any>();
+		const submissions = rows.results.map(({ reviewsJson, ...row }) => {
+			let reviews: unknown[] = [];
+			try { reviews = JSON.parse(String(reviewsJson ?? "[]")); } catch { reviews = []; }
+			return { ...row, status: row.integratedAt ? "integrated" : row.status, reviews };
+		});
+		return json({ task, submissions }, 200, { "cache-control": "no-store" });
+	}
+	const reviewSubmissionMatch = path.match(/^\/api\/reviews\/submissions\/([^/]+)$/);
+	if (reviewSubmissionMatch && request.method === "POST") {
+		try {
+			await authorizeCapability(identity, "review", env, true);
+			const body = await request.json<Record<string, unknown>>();
+			if (typeof body.expectedCommitSha !== "string" || !/^[0-9a-f]{40}$/i.test(body.expectedCommitSha)) return json({ error: "expectedCommitSha is required" }, 400, { "cache-control": "no-store" });
+			const result = await reviewSubmission(db, env, identity.collaboratorId, requestCommitGuard, {
+				submissionId: decodeURIComponent(reviewSubmissionMatch[1]), decision: body.decision, comment: body.comment,
+				expectedCommitSha: body.expectedCommitSha, requireComment: true,
+			});
+			return json(result, 200, { "cache-control": "no-store" });
+		} catch (error) { return reviewFailure(error); }
 	}
 	if (path === "/api/admin/submissions" && request.method === "GET") {
 		const rows = await db.prepare(`SELECT s.id,s.task_id AS taskId,t.title AS taskTitle,s.commit_sha AS commitSha,
