@@ -66,7 +66,10 @@ export async function patchAdminTask(
 		dependencies = [...new Set<string>(body.dependencies.map((value: unknown) => requiredText(value, 'dependency id', 80)))];
 		if (dependencies.includes(taskId)) throw new Error('Invalid dependency: a task cannot depend on itself');
 		if (dependencies.length) {
-			const cancelled = await db.prepare(`SELECT COUNT(*) AS count FROM tasks WHERE id IN (${dependencies.map(() => '?').join(',')}) AND cancelled_at IS NOT NULL`).bind(...dependencies).first<{ count: number }>();
+			const cancelled = await db
+				.prepare(`SELECT COUNT(*) AS count FROM tasks WHERE id IN (${dependencies.map(() => '?').join(',')}) AND cancelled_at IS NOT NULL`)
+				.bind(...dependencies)
+				.first<{ count: number }>();
 			if (Number(cancelled?.count ?? 0) > 0) throw new Error('A prerequisite task is cancelled and cannot be used as a dependency');
 		}
 	}
