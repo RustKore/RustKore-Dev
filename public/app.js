@@ -737,6 +737,7 @@ function renderTaskDetail(task, review) {
  const canMaintain = account?.capabilities?.includes("maintain") || account?.capabilities?.includes("admin");
  if (canMaintain && ["available", "blocked"].includes(task.state)) root.append(renderTaskEditor(task));
  if (canMaintain && task.state !== "integrated") root.append(renderReleaseManager(task));
+ if (account?.capabilities?.includes("admin") && ["available", "blocked"].includes(task.state)) root.append(renderTaskCancellation(task));
 }
 function renderReleaseManager(task) {
  const section = el("section", "detail-section admin-edit-section");
@@ -855,9 +856,24 @@ function renderDecisionForm(taskId, item) {
  accept.addEventListener("click", () => decide("accepted")); reject.addEventListener("click", () => decide("rejected"));
  actions.append(accept, reject); form.append(label, actions); return form;
 }
+function renderTaskCancellation(task) {
+ const section = el("section", "detail-section admin-edit-section"), button = el("button", "button button-quiet", t("cancel.action"));
+ button.type = "button";
+ section.append(el("h3", "", t("cancel.heading")), el("p", "field-help", t("cancel.help")), button);
+ button.addEventListener("click", async () => {
+  const values = await askDialog({ title: t("cancel.confirmTitle"), body: t("cancel.confirmBody", { title: task.title }), fields: [{ name: "reason", label: t("cancel.reason"), required: true, maxLength: 500 }], confirmLabel: t("cancel.action"), danger: true });
+  if (!values) return;
+  button.disabled = true;
+  try {
+   await api(`/api/admin/tasks/${encodeURIComponent(task.id)}/cancel`, { method: "POST", body: JSON.stringify({ reason: values.reason }) });
+   notice(t("cancel.done")); await refreshDashboard(true); await openTask(task.id);
+  } catch (error) { notice(error.message); button.disabled = false; }
+ });
+ return section;
+}
 function renderTaskActivity(items) {
  const section = el("section", "detail-section"), list = el("ol", "detail-event-list"); section.append(el("h3", "", t("tasks.taskHistory")));
- items.forEach(item => { const row = el("li", "detail-history-row"), actor = item.actor ? `@${item.actor}` : t("tasks.historyActor.system"), action = ({ "task.created": "created", "task.claimed": "reserved", "task.released": "released", "task.submitted": "submitted", "submission.accepted": "approved", "submission.rejected": "changes", "task.integrated": "integrated", "task.updated": "updated" })[item.action];
+ items.forEach(item => { const row = el("li", "detail-history-row"), actor = item.actor ? `@${item.actor}` : t("tasks.historyActor.system"), action = ({ "task.created": "created", "task.claimed": "reserved", "task.released": "released", "task.submitted": "submitted", "submission.accepted": "approved", "submission.rejected": "changes", "task.integrated": "integrated", "task.updated": "updated", "task.cancelled": "cancelled" })[item.action];
   row.append(el("span", "", `${actor} ${action ? t(`tasks.history.${action}`) : item.action}`), el("time", "", timeAgo(item.createdAt))); const link = safeGitHubUrl(item.pullRequestUrl); if (link) { const pr = el("a", "copy-button"); setLink(pr, link, t("tasks.history.PR")); row.append(pr); } else if (/^[0-9a-f]{7,40}$/i.test(item.commitSha || "")) { const commit = el("a", "copy-button"); setLink(commit, `https://github.com/RustKore/RustKore/commit/${encodeURIComponent(item.commitSha)}`, t("overview.commit")); row.append(commit); } list.append(row);
  }); section.append(list); return section;
 }

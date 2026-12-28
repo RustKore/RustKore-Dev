@@ -14,6 +14,7 @@ import { discoverPublicGitHubEvents } from "./github-events.js";
 import { reconcileArchitectureTagBatch, reconcileDecisionApprovals } from "./discord-tag-reconciliation.js";
 import { DiscordApiError } from "../integrations/discord/client.js";
 import { patchAdminTask, updateAdminContext } from "./admin-mutations.js";
+import { cancelTask, TaskCancellationError } from "./task-cancellation.js";
 import { taskClaimEligibleSql, taskDashboardStateSql, taskReleaseRequirementsSatisfiedSql } from "./task-state.js";
 import { readTaskReleaseReasons, publicTaskReleaseReasonsJsonSql } from "./task-release.js";
 import { DISCORD_INTERACTION_PATH, handleDiscordInteraction } from "./bot/discord-http.js";
@@ -1092,7 +1093,7 @@ async function callTool(name: string, args: Record<string, any>, identity: Ident
 				AND (SELECT COUNT(*) FROM tasks held JOIN agents owner ON owner.id=held.assignee_agent_id WHERE owner.collaborator_id=? AND held.status='claimed' AND held.lease_until>unixepoch())<?
 				AND ${auth.sql}
 				ORDER BY t.priority DESC,t.created_at ASC,t.id ASC LIMIT 1)
-				AND (status='open' OR (status='claimed' AND lease_until<=unixepoch())) RETURNING id,title,description,acceptance_criteria AS acceptanceCriteria,priority,lease_id AS leaseId,lease_until AS leaseUntil,lease_max_until AS leaseMaxUntil`)
+				AND cancelled_at IS NULL AND (status='open' OR (status='claimed' AND lease_until<=unixepoch())) RETURNING id,title,description,acceptance_criteria AS acceptanceCriteria,priority,lease_id AS leaseId,lease_until AS leaseUntil,lease_max_until AS leaseMaxUntil`)
 					.bind(identity.agentId, leaseId, leaseLifetimeSeconds("small", env), leaseLifetimeSeconds("medium", env), leaseLifetimeSeconds("large", env), leaseLifetimeSeconds("extra_large", env), leaseLifetimeSeconds(null, env),
 						leaseDurationSeconds, leaseLifetimeSeconds("small", env), leaseLifetimeSeconds("medium", env), leaseLifetimeSeconds("large", env), leaseLifetimeSeconds("extra_large", env), leaseLifetimeSeconds(null, env),
 						identity.agentId, identity.collaboratorId, maxReservations, ...auth.bindings),
@@ -1915,6 +1916,7 @@ async function dashboardApi(request: Request, env: Env) {
 	if (path === "/api/me/discord/cancel" && request.method === "POST") return cancelDiscordLink(request, env, identity);
 	if (path.startsWith("/api/admin/")) {
 		const capability: Capability = path.startsWith("/api/admin/roadmap/acceptance/") ? "release"
+			: /^\/api\/admin\/tasks\/[^/]+\/cancel$/.test(path) ? "admin"
 			: path.startsWith("/api/admin/roadmap/") || path.startsWith("/api/admin/tasks") || path.startsWith("/api/admin/submissions") || path.startsWith("/api/admin/reservations") ? "maintain" : "admin";
 		try { await authorizeCapability(identity, capability, env, ["POST", "PATCH", "PUT", "DELETE"].includes(request.method)); }
 		catch (error) {
@@ -2388,6 +2390,18 @@ async function dashboardApi(request: Request, env: Env) {
 			});
 			return json(result, 200, { "cache-control": "no-store" });
 		} catch (error) { return reviewFailure(error); }
+	}
+	const cancelTaskMatch = path.match(/^\/api\/admin\/tasks\/([^/]+)\/cancel$/);
+	if (cancelTaskMatch && request.method === "POST") {
+		try {
+			const body = await request.json<Record<string, unknown>>();
+			const result = await cancelTask(db, { taskId: decodeURIComponent(cancelTaskMatch[1]), reason: body.reason, actorId: identity.collaboratorId, guard: requestCommitGuard, ts: now(), eventId: id() });
+			invalidateDashboard();
+			return json(result, 200, { "cache-control": "no-store" });
+		} catch (error) {
+			if (error instanceof TaskCancellationError) return json({ error: error.message }, error.status, { "cache-control": "no-store" });
+			return json({ error: error instanceof Error ? error.message : "Task could not be cancelled" }, 400, { "cache-control": "no-store" });
+		}
 	}
 	if (path === "/api/admin/submissions" && request.method === "GET") {
 		const rows = await db.prepare(`SELECT s.id,s.task_id AS taskId,t.title AS taskTitle,s.commit_sha AS commitSha,

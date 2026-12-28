@@ -66,6 +66,7 @@ import architectureDiscordClassificationMigration from "../migrations/0063_archi
 import desktopC4Migration from "../migrations/0048_candidate_desktop_c4.sql?raw";
 import candidateC4Migration from "../migrations/0047_candidate_c4_baseline.sql?raw";
 import releaseRequirementsMigration from "../migrations/0046_task_release_requirements.sql?raw";
+import taskCancellationMigration from "../migrations/0066_task_cancellation.sql?raw";
 import architectureQuestionIndexMigration from "../migrations/0040_architecture_question_index.sql?raw";
 import { hasPublicTranslation, translatePublicContent } from "../public/content-i18n.js";
 import { architecturePublicationDigest, sha256Json } from "../integrations/discord/architecture-publication-approval.js";
@@ -481,6 +482,7 @@ beforeAll(async () => {
 	await applyD1Migrations(db,[{name:"0063_architecture_discord_classification.sql",queries:migrationQueries(architectureDiscordClassificationMigration)}]);
 	await applyD1Migrations(db,[{name:"0064_discord_decision_approval_messages.sql",queries:migrationQueries(discordDecisionApprovalMessagesMigration)}]);
 	await applyD1Migrations(db,[{name:"0065_discord_decision_archive_verification.sql",queries:migrationQueries(discordDecisionArchiveVerificationMigration)}]);
+	await applyD1Migrations(db,[{name:"0066_task_cancellation.sql",queries:migrationQueries(taskCancellationMigration)}]);
 	expect(await db.prepare("SELECT review_method AS reviewMethod FROM architecture_editorial_review_proposals WHERE batch_id=? AND decision_id=?").bind(legacyProvenanceBatch,legacyProvenanceDecision).first<any>()).toEqual({reviewMethod:"legacy_unknown"});
 	expect(await db.prepare("SELECT approval_mode AS approvalMode FROM architecture_editorial_review_operations WHERE id=?").bind(legacyProvenanceOperation).first<any>()).toEqual({approvalMode:"legacy_unknown"});
 	expect(await db.prepare("SELECT approval_state AS state,reviewed_by AS reviewer FROM discord_architecture_publication_copies WHERE decision_id=?").bind(legacyProvenanceDecision).first<any>()).toEqual({state:"approved",reviewer:legacyProvenanceActor});
@@ -3606,7 +3608,9 @@ describe("RustKore coordinator and stateless MCP", () => {
 		expect(dashboard.integrationHistory.monthly).toBeInstanceOf(Array);
 		expect(dashboard.recentActivity).toBeInstanceOf(Array);
 		expect(dashboard.summary.contributors).toBeGreaterThan(0);
-		const contributor = await json<any>(await request("/api/contributors/external-collaborator", "GET"));
+		const contributorResponse = await request("/api/contributors/external-collaborator", "GET");
+		const contributor = await json<any>(contributorResponse);
+		expect(contributorResponse.status, JSON.stringify(contributor)).toBe(200);
 		expect(contributor.integratedCount).toBe(1);
 		expect(contributor.contributions[0].pullRequestUrl).toContain("github.com/");
 	});
@@ -5292,6 +5296,53 @@ describe("RustKore coordinator and stateless MCP", () => {
 		});
 	});
 
+
+	it("cancels open tasks administratively: authorized only, refuses live or shared work, blocks claims, and keeps history", async () => {
+		const administrator = await credential("Cancel administrator", "reviewer");
+		orgMemberships.set("cancel-administrator", "admin");
+		const maintainer = await credential("Cancel maintainer", "reviewer");
+		const collaborator = await credential("Cancel collaborator", "collaborator");
+		const adminSession = await createWebSession(administrator.collaboratorId), maintainerSession = await createWebSession(maintainer.collaboratorId);
+		const createCancellableTask = async (title: string, priority = 10, dependencies?: string[]) => {
+			const created = await webRequest("/api/admin/tasks", "POST", adminSession, { title, description: `Work on ${title}`, acceptanceCriteria: "Implementation is reviewed", priority, dependencies, module: "General" });
+			expect(created.status).toBe(201);
+			return json<any>(created);
+		};
+		const task = await createCancellableTask("Mistaken internal adjustment", 10);
+
+		const denied = await webRequest(`/api/admin/tasks/${task.id}/cancel`, "POST", maintainerSession, { reason: "Maintainers cannot cancel" });
+		expect(denied.status).toBe(403);
+		const missingReason = await webRequest(`/api/admin/tasks/${task.id}/cancel`, "POST", adminSession, { reason: "   " });
+		expect(missingReason.status).toBe(400);
+		expect(await db.prepare("SELECT status,cancelled_at AS cancelledAt FROM tasks WHERE id=?").bind(task.id).first<any>()).toEqual({ status: "open", cancelledAt: null });
+
+		const cancelled = await webRequest(`/api/admin/tasks/${task.id}/cancel`, "POST", adminSession, { reason: "Created for an internal adjustment" });
+		expect(cancelled.status).toBe(200);
+		expect(await json<any>(cancelled)).toMatchObject({ taskId: task.id, status: "cancelled" });
+		const publicDetail = await json<any>(await worker.fetch(new Request(`https://rustkore.test/api/tasks/${task.id}`), runtimeEnv));
+		expect(publicDetail.state).toBe("cancelled");
+		expect(JSON.stringify(publicDetail)).not.toContain("Created for an internal adjustment");
+		const claimAttempt = await tool(collaborator.token, "claim_task");
+		expect(claimAttempt.output?.task?.id).not.toBe(task.id);
+		expect(await db.prepare("SELECT action,details_json AS details FROM activity WHERE task_id=? AND action='task.cancelled'").bind(task.id).all<any>()).toMatchObject({ results: [{ action: "task.cancelled", details: JSON.stringify({ reason: "Created for an internal adjustment" }) }] });
+		const again = await webRequest(`/api/admin/tasks/${task.id}/cancel`, "POST", adminSession, { reason: "Second attempt" });
+		expect(again.status).toBe(409);
+
+		const reserved = await createCancellableTask("Reserved task cannot be cancelled", 10);
+		await db.prepare("UPDATE tasks SET status='claimed',assignee_agent_id=?,lease_id='synthetic-lease',lease_until=unixepoch()+600,lease_max_until=unixepoch()+3600,lease_started_at=unixepoch() WHERE id=?").bind(collaborator.agentId, reserved.id).run();
+		expect((await webRequest(`/api/admin/tasks/${reserved.id}/cancel`, "POST", adminSession, { reason: "Live work" })).status).toBe(409);
+
+		const parent = await createCancellableTask("Parent with dependents", 10);
+		await createCancellableTask("Dependent work", 10, [parent.id]);
+		const blocked = await webRequest(`/api/admin/tasks/${parent.id}/cancel`, "POST", adminSession, { reason: "Parent still needed" });
+		expect(blocked.status).toBe(409);
+		expect((await blocked.json() as any).error).toContain("depend on this one");
+
+		const raced = await createCancellableTask("Claim and cancel race", 1000);
+		const [claimed, cancelRace] = await Promise.all([tool(collaborator.token, "claim_task", {}, 2), webRequest(`/api/admin/tasks/${raced.id}/cancel`, "POST", adminSession, { reason: "Race check" })]);
+		const claimedRaced = claimed.output?.task?.id === raced.id;
+		expect(claimedRaced && cancelRace.status === 200, "a claim and a cancellation must not both succeed").toBe(false);
+	});
 });
 
 describe("P3.2 local privacy treatment", () => {
