@@ -77,4 +77,40 @@ Heartbeat calls come from the supervisor. The harness checks actual workload
 completion and D1 submission state. Fault cases exercise a loopback transport
 and real expiry followed by a new claim. No production resources are used.
 
-Results pending final runs.
+The following checks ran on macOS 27.3.1, Apple M5, Node.js 26.13.1,
+Codex CLI 0.172.0 and Claude Code 2.1.358. The integration tests use real
+authenticated CLI processes and a local Worker/D1, with synthetic task data and
+GitHub verification. They do not establish production deployment behavior.
+
+| Scenario | Evidence |
+| --- | --- |
+| 1. Continuous execution beyond the lease | Both CLIs completed a 3,620-second blocking workload with repeated server renewals. |
+| 2. Blocking command beyond heartbeat interval | The same workloads ran while the independent supervisor renewed. |
+| 3. Prolonged work without model MCP calls | The workload made no MCP calls. Lifecycle supervision remained active. Model inference alone was not timed separately. |
+| 4. Transient communication failure | A loopback 503 was retried during a real Codex run. Renewal and submission succeeded. |
+| 5. Normal exit | Completed turns stopped renewal and submitted or released the lease. |
+| 6. Abrupt process death | Killing the supervisor stopped the blocking tool. The lease expired. |
+| 7. Definitive lease loss | A denied heartbeat stopped the runtime and its blocking tool. The local checkpoint remained. |
+| 8. Concurrent agents | Two Claude runs with separate identities and worktrees submitted to the same local Worker/D1. |
+| 9. Submission after prolonged execution | The 3,620-second Claude run submitted successfully. Codex validation is recorded below. |
+| 10. Authorized recovery | After both crash and denial, the old lease was rejected and a fresh claim obtained a different lease ID. |
+
+The final Codex and Claude runs each recorded 162 heartbeat responses and
+26 effective renewals. Both ended with one persisted submission and a
+`submitted` task in local D1. Codex completed 3,617 workload iterations and
+Claude completed 3,616. The runs used a 3,620-second workload and a local
+235-second effective lease. An earlier Codex run renewed successfully but
+returned empty submission fields. The fixture prompt was clarified to authorize
+its synthetic PR explicitly, and the full 3,620-second Codex run then passed.
+Empty or invalid submissions remain rejected by the supervisor.
+
+`npm run lint`, `npm run format:check`, TypeScript checking, `npm test` and
+`git diff --check` passed. The test suite included 745 Vitest tests and six
+supervisor tests. Git on this host required the Command Line Tools executable
+on PATH because the system shim reported an unaccepted Xcode license.
+
+The separate local load harness claimed and heartbeated 1, 10, 50 and 100
+distinct identities. At 100, claim took 308 ms and heartbeat took 163 ms for
+the concurrent batches. Local D1 reported 34,498 rows read and 1,500 written
+for claims, and 799 read and 400 written for heartbeats. These are local
+measurements, not production latency or billing estimates.

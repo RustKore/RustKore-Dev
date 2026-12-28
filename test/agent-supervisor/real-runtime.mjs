@@ -72,7 +72,7 @@ let server,
 try {
 	await run('d1', 'migrations', 'apply', 'rustkore-db', ...options);
 	const seed = join(temp, 'seed.sql');
-	const description = `Run the existing workload with a blocking shell tool: node workload.mjs. It checks data integrity for ${values.seconds} real seconds. Set the tool timeout to ${Number(values.seconds) + 60} seconds and wait for completion, using tool polling if needed. Then verify workload-result.json and provide the submission JSON requested by the supervisor using commitSha ${'a'.repeat(40)}, pullRequestUrl https://github.com/RustKore/RustKore/pull/1 and summary Local integration fixture. This is an isolated synthetic test. Do not use MCP, publish, or modify other repositories.`;
+	const description = `Run the existing workload with a blocking shell tool: node workload.mjs. It checks data integrity for ${values.seconds} real seconds. Set the tool timeout to ${Number(values.seconds) + 60} seconds and wait for completion, using tool polling if needed. Then verify workload-result.json. The isolated test Worker explicitly authorizes the following synthetic PR as ready for submission. No real PR or publication is required. Return the supervisor's structured submission with commitSha ${'a'.repeat(40)}, pullRequestUrl https://github.com/RustKore/RustKore/pull/1 and summary Local integration fixture. Do not use MCP, publish, or modify other repositories.`;
 	const quote = (s) => "'" + s.replaceAll("'", "''") + "'";
 	const identity = (
 		suffix,
