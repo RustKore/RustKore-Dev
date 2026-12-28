@@ -3,6 +3,7 @@ const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
 const ui = window.RustKoreUI, i18n = window.RustKoreI18n, t = (key, values) => i18n.t(key, values);
 const el = (tag, className, value) => ui.el(tag, className ? { class: className } : {}, value);
 const count = value => i18n.number(Number(value || 0));
+const taskText = (field, value) => globalThis.RustKoreTaskI18n?.translate(field, value, i18n.locale) ?? value;
 const STATE = { available: "state.available", blocked: "state.blocked", reserved: "state.reserved", in_review: "state.inReview", approved: "state.approved", integrated: "state.integrated" };
 const COMPLEXITY = { small: "complexity.small", medium: "complexity.medium", large: "complexity.large", extra_large: "complexity.extraLarge" };
 const AWARDS = { builder: "award.builder", reviewer: "award.reviewer", specialist: "award.specialist", architect: "award.architect", guardian: "award.guardian", maintainer: "award.maintainer" };
@@ -86,7 +87,7 @@ function renderModules(modules = []) {
  const selects = [$("#module-filter"), $("#ranking-module"), $("#activity-filters [name=module]"), $("#contribution-filters [name=module]")].filter(Boolean);
  const previous = selects.map(select => select.value);
  selects.forEach(select => select.replaceChildren(ui.option(t("tasks.allModules"), "")));
- modules.forEach(item => { const module = String(item.module); selects.forEach(select => select.add(ui.option(module, module))); });
+ modules.forEach(item => { const module = String(item.module); selects.forEach(select => select.add(ui.option(taskText("module", module), module))); });
  selects.forEach((select, index) => { select.value = modules.some(item => item.module === previous[index]) ? previous[index] : ""; });
 }
 function applyTaskStateQuickFilter(event) {
@@ -103,15 +104,15 @@ function renderTaskMap(tasks = []) {
  const groups = new Map();
  tasks.forEach(task => { const module = task.module || t("tasks.unassignedModule"); if (!groups.has(module)) groups.set(module, []); groups.get(module).push(task); });
  groups.forEach((items, module) => {
-  const section = el("section", "map-module"), heading = el("div", "map-module-heading"); heading.append(el("h3", "", module), el("span", "quiet-label", i18n.plural("overview.taskMapCount", items.length)));
+  const section = el("section", "map-module"), heading = el("div", "map-module-heading"); heading.append(el("h3", "", taskText("module", module)), el("span", "quiet-label", i18n.plural("overview.taskMapCount", items.length)));
   const grid = el("div", "task-map-grid");
   items.forEach(task => {
-   const displayLabel = task.reference || task.publicReference || task.title || task.id;
+   const displayLabel = task.reference || task.publicReference || taskText("title", task.title) || task.id;
    const button = el("button", `task-cell state-${task.state}`, displayLabel); button.type = "button"; button.dataset.taskId = task.id;
    button.append(el("span", "task-cell-state-label", statusLabel(task.state)));
    const complexity = complexityLabel(task.complexity);
-   button.title = `${task.title} · ${statusLabel(task.state)} · ${complexity} · ${task.id}`;
-   button.setAttribute("aria-label", t("tasks.mapItemAria", { id: task.id, title: task.title, module, state: statusLabel(task.state), complexity, priority: count(task.priority), dependencies: task.hasDependencies ? t("tasks.mapDependencies", { count: count(task.dependencyCount) }) : t("tasks.mapNoDependencies") }));
+   button.title = `${taskText("title", task.title)} · ${statusLabel(task.state)} · ${complexity} · ${task.id}`;
+   button.setAttribute("aria-label", t("tasks.mapItemAria", { id: task.id, title: taskText("title", task.title), module: taskText("module", module),state: statusLabel(task.state), complexity, priority: count(task.priority), dependencies: task.hasDependencies ? t("tasks.mapDependencies", { count: count(task.dependencyCount) }) : t("tasks.mapNoDependencies") }));
    button.addEventListener("click", () => navigateToTask(task.id)); grid.append(button);
   });
   section.append(heading, grid); root.append(section);
@@ -168,7 +169,7 @@ function renderCatalog() {
  if ([...select.options].some(option => option.value === selected)) select.value = selected;
 }
 function taskLinkButton(task) {
- const button = el("button", "task-title-button", task.title); button.type = "button"; button.dataset.taskId = task.id; button.addEventListener("click", () => navigateToTask(task.id)); return button;
+ const button = el("button", "task-title-button", taskText("title", task.title)); button.type = "button"; button.dataset.taskId = task.id; button.addEventListener("click", () => navigateToTask(task.id)); return button;
 }
 function markTaskSelection() {
  const selectedId = displayedTask?.id || "";
@@ -182,7 +183,7 @@ function renderTaskTable(tasks) {
  const rows = $("#task-rows"); rows.replaceChildren();
  if (!tasks.length) { const row = el("tr"), cell = el("td", "empty-state", t("tasks.emptyFilters")); cell.colSpan = 7; row.append(cell); rows.append(row); return; }
  tasks.forEach(task => {
-  const row = el("tr"), title = el("td", "task-title-cell"), module = el("td", "module-tag", task.module), state = el("td"), complexity = el("td", "complexity-label", complexityLabel(task.complexity)), priority = el("td", "priority", `P${String(task.priority).padStart(2, "0")}`), assignee = el("td", "assignee", task.assignee ? `@${task.assignee} · ${task.agentName || t("admin.dynamic.aiAgent")}` : t("tasks.unassigned")), deps = el("td", "task-dependencies-cell", task.hasDependencies ? t("tasks.taskDependencyCount", { count: count(task.dependencyCount) }) : t("tasks.none"));
+  const row = el("tr"), title = el("td", "task-title-cell"), module = el("td", "module-tag", taskText("module", task.module)), state = el("td"), complexity = el("td", "complexity-label", complexityLabel(task.complexity)), priority = el("td", "priority", `P${String(task.priority).padStart(2, "0")}`), assignee = el("td", "assignee", task.assignee ? `@${task.assignee} · ${task.agentName || t("admin.dynamic.aiAgent")}` : t("tasks.unassigned")), deps = el("td", "task-dependencies-cell", task.hasDependencies ? t("tasks.taskDependencyCount", { count: count(task.dependencyCount) }) : t("tasks.none"));
   row.dataset.taskId = task.id;
   [module, state, complexity, priority, assignee, deps].forEach((cell, index) => cell.dataset.label = ["tasks.moduleDescription", "tasks.statusLabel", "tasks.complexityLabel", "tasks.priorityLabel", "tasks.assigneeLabel", "tasks.dependencyLabel"].map(key => t(key))[index]);
   title.append(taskLinkButton(task), el("span", "task-id mono", task.id)); state.append(statusBadge(task.state)); row.append(title, module, state, complexity, priority, assignee, deps); rows.append(row);
@@ -362,7 +363,7 @@ function renderAccount(session) {
  const measures = [[t("account.aiAgents"), person.agents], [t("account.activeCredentials"), person.activeCredentials], [t("account.reservations"), person.reservations], [t("account.submissions"), person.submissions], [t("account.integrated"), person.integrated], [t("account.reviews"), person.reviews]], metrics = $("#personal-metrics"); metrics.replaceChildren();
  measures.forEach(([name, value]) => { const item = el("div", "personal-metric"); item.append(el("span", "", name), el("strong", "mono", count(value))); metrics.append(item); });
  renderPersonalList("#personal-reservations", person.reservationsList || [], item => `${item.title} · ${item.module}`, t("account.noReservations"), item => navigateToTask(item.id));
- renderPersonalList("#personal-submissions", person.submissionsList || [], item => `${item.title} · ${statusLabel(item.status === "pending" ? "in_review" : item.status === "accepted" ? "approved" : item.status)} · ${timeAgo(item.createdAt)}`, t("account.noSubmissions"), item => navigateToTask(item.taskId));
+ renderPersonalList("#personal-submissions", person.submissionsList || [], item => `${taskText("title", item.title)} · ${statusLabel(item.status === "pending" ? "in_review" : item.status === "accepted" ? "approved" : item.status)} · ${timeAgo(item.createdAt)}`, t("account.noSubmissions"), item => navigateToTask(item.taskId));
  (person.submissionsList || []).forEach((item, index) => { const row = $("#personal-submissions").children[index]; if (row) row.dataset.guidanceStatus = item.status; });
  const awards = $("#personal-recognitions"); awards.replaceChildren();
  if (!person.recognitions?.length) awards.append(el("li", "empty-state", t("account.recognitionsEmpty")));
@@ -701,8 +702,8 @@ function renderTaskDetail(task) {
  displayedTask = task;
  $("#dialog-state").className = `status status-${task.state}`; $("#dialog-state").textContent = statusLabel(task.state);
  const root = $("#dialog-content"); root.replaceChildren();
- const header = el("div", "detail-header"); header.append(el("p", "section-kicker", t("tasks.modulePriority", { module: task.module || t("overview.moduleFallback"), priority: `P${String(task.priority).padStart(2, "0")}` })));
- const title = el("h2", "", task.title); title.id = "dialog-title"; header.append(title);
+ const header = el("div", "detail-header"); header.append(el("p", "section-kicker", t("tasks.modulePriority", { module: taskText("module", task.module) || t("overview.moduleFallback"), priority: `P${String(task.priority).padStart(2, "0")}` })));
+ const title = el("h2", "", taskText("title", task.title)); title.id = "dialog-title"; header.append(title);
  const idRow = el("div", "task-id-row"), idCode = el("code", "mono", task.id), copyId = el("button", "copy-button", t("tasks.copyId")), share = el("button", "copy-button", t("tasks.copyLink"));
  copyId.type = "button"; share.type = "button"; copyId.addEventListener("click", () => copyText(task.id)); share.addEventListener("click", () => copyText(`${location.origin}/#task/${encodeURIComponent(task.id)}`)); idRow.append(idCode, copyId, share); header.append(idRow);
  const meta = el("div", "detail-meta"); meta.append(el("span", "", t("tasks.complexityMeta", { value: task.complexity ? complexityLabel(task.complexity) : t("tasks.complexityUnknown") })), el("span", "", t("tasks.assigneeMeta", { value: task.assignee ? `@${task.assignee} · ${task.agentName || t("overview.taskFallback")}` : t("tasks.unassigned") })), el("span", "", t("tasks.createdMeta", { date: dateTime(task.createdAt) }))); if (task.leaseUntil) meta.append(el("span", "", t("tasks.leaseMeta", { date: dateTime(task.leaseUntil) })));
@@ -714,23 +715,23 @@ function renderTaskDetail(task) {
   warning.append(el("h3", "", t("release.activeBlock")), el("p", "", t("release.activeBlockHelp")));
   root.append(warning);
  }
- const criteria = el("section", "detail-section"); criteria.append(el("h3", "", t("tasks.expectedOutcome")), el("p", "", task.acceptanceCriteria || t("tasks.noAcceptanceRecorded")));
- const description = el("section", "detail-section"); description.append(el("h3", "", t("tasks.whyNeeded")), el("p", "", task.description || t("tasks.noDescription"))); root.append(criteria, description);
+ const criteria = el("section", "detail-section"); criteria.append(el("h3", "", t("tasks.expectedOutcome")), el("p", "", taskText("acceptanceCriteria", task.acceptanceCriteria) || t("tasks.noAcceptanceRecorded")));
+ const description = el("section", "detail-section"); description.append(el("h3", "", t("tasks.whyNeeded")), el("p", "", taskText("description", task.description) || t("tasks.noDescription"))); root.append(criteria, description);
  root.append(renderTaskRelations("tasks.dependsOn", task.dependencies || []), renderTaskRelations("tasks.unlocks", task.dependents || []));
  if (task.releaseReasons?.length) {
   const section = el("section", "detail-section"); section.append(el("h3", "", t("release.reasons")));
   for (const reason of task.releaseReasons) {
-   const name = reason.decisionId ? `${t("release.decision")} ${reason.decisionId} · ${reason.closureKey} · ${reason.contractVersion}` : reason.title || t("release.informational");
+   const name = reason.decisionId ? `${t("release.decision")} ${reason.decisionId} · ${reason.closureKey} · ${reason.contractVersion}` : taskText("releaseReason", reason.title) || t("release.informational");
    const item = el("p", "dependency-note");
    if (reason.decisionId) {
     const link = el("a", "text-link", name); link.href = `/architecture.html#question-${encodeURIComponent(reason.decisionId)}`;
     item.append(link, document.createTextNode(" — " + t("release.reviewContract")));
-   } else item.textContent = `${name} — ${reason.action || ""}`;
+   } else item.textContent = `${name} — ${taskText("releaseReason", reason.action) || ""}`;
    section.append(item);
   }
   root.append(section);
  }
- if (task.state === "blocked" && (!task.releaseReasons?.length || (task.dependencies || []).some(item => item.state !== "integrated"))) { const waiting = (task.dependencies || []).filter(item => item.state !== "integrated"); root.append(el("p", "dependency-note", waiting.length ? i18n.plural("tasks.dependenciesPendingSummary", waiting.length, { dependencies: waiting.map(item => item.title).join(", ") }) : t("tasks.waitingDescription"))); }
+ if (task.state === "blocked" && (!task.releaseReasons?.length || (task.dependencies || []).some(item => item.state !== "integrated"))) { const waiting = (task.dependencies || []).filter(item => item.state !== "integrated"); root.append(el("p", "dependency-note", waiting.length ? i18n.plural("tasks.dependenciesPendingSummary", waiting.length, { dependencies: waiting.map(item => taskText("title", item.title)).join(", ") }) : t("tasks.waitingDescription"))); }
  if (task.submissions?.length) root.append(renderSubmissions(task.submissions, task));
  if (task.activity?.length) root.append(renderTaskActivity(task.activity));
  const canMaintain = account?.capabilities?.includes("maintain") || account?.capabilities?.includes("admin");
@@ -787,7 +788,7 @@ function renderReleaseManager(task) {
 function renderTaskRelations(title, items) {
  const section = el("section", "detail-section"), heading = el("h3", "", t(title)), list = el("ul", "relation-list"); section.append(heading);
  if (!items.length) section.append(el("p", "quiet-label", t("tasks.noRelations")));
- else { items.forEach(item => { const row = el("li", "relation-row"), button = el("button", "inline-task-link", item.title); button.type = "button"; button.addEventListener("click", () => navigateToTask(item.id)); row.append(button, statusBadge(item.state)); list.append(row); }); section.append(list); }
+ else { items.forEach(item => { const row = el("li", "relation-row"), button = el("button", "inline-task-link", taskText("title", item.title)); button.type = "button"; button.addEventListener("click", () => navigateToTask(item.id)); row.append(button, statusBadge(item.state)); list.append(row); }); section.append(list); }
  return section;
 }
 function renderSubmissions(items, task) {
