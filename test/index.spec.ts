@@ -5331,6 +5331,10 @@ describe("RustKore coordinator and stateless MCP", () => {
 		expect(dependentOnCancelled.status).toBe(400);
 		expect((await dependentOnCancelled.json() as any).error).toContain("cancelled");
 		expect(await db.prepare("SELECT COUNT(*) AS count FROM task_dependencies WHERE depends_on_id=?").bind(task.id).first<any>()).toEqual({ count: 0 });
+		const publicQueue = await json<any>(await worker.fetch(new Request("https://rustkore.test/api/tasks?limit=100&sort=created"), runtimeEnv));
+		expect(publicQueue.tasks.map((item: any) => item.id)).not.toContain(task.id);
+		const publicTotals = await json<any>(await worker.fetch(new Request("https://rustkore.test/api/dashboard"), runtimeEnv));
+		expect(JSON.stringify(publicTotals)).not.toContain(task.id);
 
 		const reserved = await createCancellableTask("Reserved task cannot be cancelled", 10);
 		await db.prepare("UPDATE tasks SET status='claimed',assignee_agent_id=?,lease_id='synthetic-lease',lease_until=unixepoch()+600,lease_max_until=unixepoch()+3600,lease_started_at=unixepoch() WHERE id=?").bind(collaborator.agentId, reserved.id).run();

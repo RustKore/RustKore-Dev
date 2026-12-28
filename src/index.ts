@@ -936,9 +936,9 @@ async function createTask(db: D1Database, input: any, actor: Identity | WebIdent
 	}
 	const taskInsert = commitGuard
 		? db.prepare(`INSERT INTO tasks (id,title,description,acceptance_criteria,priority,status,created_by,created_at,updated_at,module,complexity)
-			SELECT ?,?,?,?,?, 'open',?,?,?, ?,? WHERE ${commitGuard.sql}`).bind(taskId,text(input.title,"title",200),text(input.description,"description",4000),text(input.acceptanceCriteria,"acceptanceCriteria",4000),priority,typeof actor==="string"?actor:actor.collaboratorId,now(),now(),module,complexity,...commitGuard.bindings)
+			SELECT ?,?,?,?,?, 'open',?,?,?, ?,? WHERE ${commitGuard.sql} AND NOT EXISTS (SELECT 1 FROM json_each(?) j JOIN tasks p ON p.id=j.value WHERE p.cancelled_at IS NOT NULL)`).bind(taskId,text(input.title,"title",200),text(input.description,"description",4000),text(input.acceptanceCriteria,"acceptanceCriteria",4000),priority,typeof actor==="string"?actor:actor.collaboratorId,now(),now(),module,complexity,...commitGuard.bindings,JSON.stringify(dependencies))
 		: db.prepare(`INSERT INTO tasks (id, title, description, acceptance_criteria, priority, status, created_by, created_at, updated_at, module, complexity)
-			VALUES (?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?)`).bind(taskId, text(input.title, "title", 200), text(input.description, "description", 4000), text(input.acceptanceCriteria, "acceptanceCriteria", 4000), priority, typeof actor === "string" ? actor : actor.collaboratorId, now(), now(), module, complexity);
+			SELECT ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM json_each(?) j JOIN tasks p ON p.id=j.value WHERE p.cancelled_at IS NOT NULL)`).bind(taskId, text(input.title, "title", 200), text(input.description, "description", 4000), text(input.acceptanceCriteria, "acceptanceCriteria", 4000), priority, typeof actor === "string" ? actor : actor.collaboratorId, now(), now(), module, complexity, JSON.stringify(dependencies));
 	const stmts = [taskInsert];
 	for (const dep of dependencies) stmts.push(commitGuard
 		? db.prepare(`INSERT INTO task_dependencies (task_id,depends_on_id) SELECT ?,? WHERE EXISTS(SELECT 1 FROM tasks WHERE id=? AND created_by=? ) AND ${commitGuard.sql} AND NOT EXISTS(SELECT 1 FROM tasks p WHERE p.id=? AND p.cancelled_at IS NOT NULL)`).bind(taskId, dep, taskId, typeof actor === "string" ? actor : actor.collaboratorId, ...commitGuard.bindings, dep)
@@ -949,7 +949,15 @@ async function createTask(db: D1Database, input: any, actor: Identity | WebIdent
 	stmts.push(...relatedStatements(taskId));
 	try {
 		const result = await db.batch(stmts);
-		if (commitGuard && (result[0]?.meta.changes ?? 0) !== 1) throw new Error("Credential or web session was revoked, or the account became inactive");
+		if ((result[0]?.meta.changes ?? 0) !== 1) {
+			if (dependencies.length) {
+				const placeholders = dependencies.map(() => "?").join(",");
+				const cancelled = await db.prepare(`SELECT 1 AS hit FROM tasks WHERE id IN (${placeholders}) AND cancelled_at IS NOT NULL LIMIT 1`).bind(...dependencies).first();
+				if (cancelled) throw new Error("A prerequisite task is cancelled and cannot be used as a dependency");
+			}
+			if (commitGuard) throw new Error("Credential or web session was revoked, or the account became inactive");
+			throw new Error("The task could not be created. Refresh the task list and try again.");
+		}
 	}
 	catch (error) {
 		const message = error instanceof Error ? error.message : "";
@@ -1201,7 +1209,7 @@ async function callTool(name: string, args: Record<string, any>, identity: Ident
 			const state = taskDashboardStateSql("t");
 			const rows = await db.prepare(`SELECT CASE state WHEN 'available' THEN 'open' WHEN 'blocked' THEN 'open'
 				WHEN 'reserved' THEN 'claimed' WHEN 'in_review' THEN 'submitted' WHEN 'approved' THEN 'accepted' ELSE state END AS status,
-				state,COUNT(*) AS count FROM (SELECT ${state} AS state FROM tasks t) GROUP BY state`).all();
+				state,COUNT(*) AS count FROM (SELECT ${state} AS state FROM tasks t WHERE t.cancelled_at IS NULL) GROUP BY state`).all();
 			const activity = await db.prepare(`SELECT action,COUNT(*) AS count FROM (
 				SELECT action FROM activity WHERE action IN (${PUBLIC_TASK_ACTIVITY_ACTIONS.map(() => "?").join(",")})
 				ORDER BY created_at DESC,id DESC LIMIT 500
@@ -1374,7 +1382,7 @@ async function publicTaskPage(db: D1Database, url: URL) {
 	const cursorWhere = sort === "created" ? "(? IS NULL OR t.created_at>? OR (t.created_at=? AND t.id>?))"
 		: sort === "availability" ? `(? IS NULL OR ${stateRank}>? OR (${stateRank}=? AND (t.priority<? OR (t.priority=? AND t.id>?))))`
 			: `(? IS NULL OR t.priority<? OR (t.priority=? AND (${stateRank}>? OR (${stateRank}=? AND t.id>?))))`;
-	const where = ["(? IS NULL OR t.module=?)", "(? IS NULL OR state=?)", "(? IS NULL OR (?='unassessed' AND t.complexity IS NULL) OR t.complexity=?)",
+	const where = ["t.cancelled_at IS NULL", "(? IS NULL OR t.module=?)", "(? IS NULL OR state=?)", "(? IS NULL OR (?='unassessed' AND t.complexity IS NULL) OR t.complexity=?)",
 		"(? IS NULL OR (?='low' AND t.priority<40) OR (?='medium' AND t.priority BETWEEN 40 AND 69) OR (?='high' AND t.priority>=70))",
 		"(? IS NULL OR (?='all') OR (?='eligible' AND state='available') OR (?='blocked' AND state='blocked'))",
 		"(? IS NULL OR (?='any' AND EXISTS(SELECT 1 FROM task_dependencies d WHERE d.task_id=t.id)) OR (?='none' AND NOT EXISTS(SELECT 1 FROM task_dependencies d WHERE d.task_id=t.id)) OR (?='waiting' AND state='blocked'))",
@@ -1560,10 +1568,10 @@ async function buildPublicDashboard(db: D1Database, generation: number) {
 			SUM(state='reserved') AS reserved,SUM(state='in_review') AS inReview,SUM(state='approved') AS approved,
 			(SELECT COUNT(*) FROM collaborators c WHERE c.github_user_id IS NOT NULL AND c.suspended_at IS NULL AND c.operationally_closed_at IS NULL) AS contributors,
 			(SELECT COUNT(*) FROM tasks t JOIN agents a ON a.id=t.assignee_agent_id JOIN collaborators c ON c.id=a.collaborator_id WHERE t.status='claimed' AND t.lease_until>unixepoch() AND c.suspended_at IS NULL AND c.operationally_closed_at IS NULL) AS activeAgents
-			FROM (SELECT ${state} AS state FROM tasks t)`).first<any>(),
+			FROM (SELECT ${state} AS state FROM tasks t WHERE t.cancelled_at IS NULL)`).first<any>(),
 		db.prepare(`SELECT module,COUNT(*) AS total,SUM(state='integrated') AS integrated,SUM(state='available') AS available,
 			SUM(state='blocked') AS blocked,SUM(state='reserved') AS reserved,SUM(state='in_review') AS inReview,SUM(state='approved') AS approved
-			FROM (SELECT t.module,${state} AS state FROM tasks t) GROUP BY module ORDER BY integrated DESC,total DESC,module ASC LIMIT 50`).all<any>(),
+			FROM (SELECT t.module,${state} AS state FROM tasks t WHERE t.cancelled_at IS NULL) GROUP BY module ORDER BY integrated DESC,total DESC,module ASC LIMIT 50`).all<any>(),
 		db.prepare(`SELECT child.module AS module,parent.module AS dependsOnModule,COUNT(*) AS taskDependencies
 			FROM task_dependencies d JOIN tasks child ON child.id=d.task_id JOIN tasks parent ON parent.id=d.depends_on_id
 			WHERE child.module<>parent.module GROUP BY child.module,parent.module ORDER BY child.module,parent.module LIMIT 2500`).all<any>(),

@@ -79,8 +79,10 @@ export async function patchAdminTask(
 
 	const statements: D1PreparedStatement[] = [
 		db
-			.prepare(`UPDATE tasks SET ${sets.join(',')} WHERE id=? AND status='open' AND ${guard.sql} RETURNING id`)
-			.bind(...values, taskId, ...guard.bindings),
+			.prepare(
+				`UPDATE tasks SET ${sets.join(',')} WHERE id=? AND status='open' AND ${guard.sql} AND NOT EXISTS (SELECT 1 FROM json_each(?) j JOIN tasks p ON p.id=j.value WHERE p.cancelled_at IS NOT NULL) RETURNING id`,
+			)
+			.bind(...values, taskId, ...guard.bindings, JSON.stringify(dependencies ?? [])),
 	];
 	if (dependencies !== undefined) {
 		statements.push(
