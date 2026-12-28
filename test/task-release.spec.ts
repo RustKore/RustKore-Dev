@@ -28,6 +28,7 @@ beforeAll(async () => {
   ]);
   const queries = migration.split(';').map(s => s.trim()).filter(Boolean);
   await applyD1Migrations(db, [{ name: '0046_task_release_requirements.sql', queries }]);
+  await applyD1Migrations(db, [{ name: '0066_task_cancellation.sql', queries: ['ALTER TABLE tasks ADD COLUMN cancelled_at INTEGER', 'ALTER TABLE tasks ADD COLUMN cancelled_by TEXT', 'ALTER TABLE tasks ADD COLUMN cancel_reason TEXT'] }]);
 });
 
 describe('scoped release requirements on local D1', () => {
@@ -64,7 +65,7 @@ describe('scoped release requirements on local D1', () => {
   it('manages holds across active states and rejects changes after integration', async () => {
     const base = { action: 'create_hold', kind: 'operational', severity: 'hard', title: 'Fixture', actionToResolve: 'Review', ownerRole: 'maintainer' };
     for (const status of ['claimed', 'submitted', 'accepted']) {
-      await db.prepare("INSERT INTO tasks VALUES(?,?,unixepoch()+300)").bind('state-' + status, status).run();
+      await db.prepare("INSERT INTO tasks(id,status,lease_until) VALUES(?,?,unixepoch()+300)").bind('state-' + status, status).run();
       const hold = await mutate({ ...base, taskId: 'state-' + status });
       expect(hold.changed).toBe(true);
       await db.prepare('INSERT INTO integrations VALUES(?)').bind('state-' + status).run();

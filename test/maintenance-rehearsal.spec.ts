@@ -66,6 +66,7 @@ it('rehearses a frozen upgrade, identity reconciliation, rollback and release on
   await migrateFrozen('0047_candidate_c4_baseline.sql');
   await migrateFrozen('0048_candidate_desktop_c4.sql');
   await migrateFrozen('0049_decision_identity_associations.sql', ['decision_identity_associations']);
+  await migrateFrozen('0066_task_cancellation.sql');
   await verifyMaintenance(db);
   await expect(db.prepare("UPDATE tasks SET lease_until=unixepoch()+600 WHERE id='fixture-task'").run()).rejects.toThrow(/maintenance window/);
   await expect(db.prepare("INSERT INTO decision_identity_associations VALUES('D99','fixture-existing',?, 'operator',unixepoch())").bind('x'.repeat(64)).run()).rejects.toThrow(/maintenance window/);

@@ -14,6 +14,7 @@ import { discoverPublicGitHubEvents } from "./github-events.js";
 import { reconcileArchitectureTagBatch, reconcileDecisionApprovals } from "./discord-tag-reconciliation.js";
 import { DiscordApiError } from "../integrations/discord/client.js";
 import { patchAdminTask, updateAdminContext } from "./admin-mutations.js";
+import { cancelTask, TaskCancellationError } from "./task-cancellation.js";
 import { taskClaimEligibleSql, taskDashboardStateSql, taskReleaseRequirementsSatisfiedSql } from "./task-state.js";
 import { readTaskReleaseReasons, publicTaskReleaseReasonsJsonSql } from "./task-release.js";
 import { DISCORD_INTERACTION_PATH, handleDiscordInteraction } from "./bot/discord-http.js";
@@ -926,20 +927,21 @@ async function createTask(db: D1Database, input: any, actor: Identity | WebIdent
 	const dependencies = [...new Set(dependencyInput)];
 	if (dependencies.length) {
 		const placeholders = dependencies.map(() => "?").join(",");
-		const existing = await db.prepare(`SELECT id FROM tasks WHERE id IN (${placeholders})`).bind(...dependencies).all<{ id: string }>();
+		const existing = await db.prepare(`SELECT id,cancelled_at AS cancelledAt FROM tasks WHERE id IN (${placeholders})`).bind(...dependencies).all<{ id: string; cancelledAt: number | null }>();
 		const existingIds = new Set(existing.results.map((row) => row.id));
 		if (dependencies.some((dependency) => !existingIds.has(dependency))) {
 			throw new Error("One or more prerequisite tasks could not be found. Refresh the task list and choose existing tasks.");
 		}
+		if (existing.results.some((row) => row.cancelledAt !== null)) throw new Error("A prerequisite task is cancelled and cannot be used as a dependency");
 	}
 	const taskInsert = commitGuard
 		? db.prepare(`INSERT INTO tasks (id,title,description,acceptance_criteria,priority,status,created_by,created_at,updated_at,module,complexity)
-			SELECT ?,?,?,?,?, 'open',?,?,?, ?,? WHERE ${commitGuard.sql}`).bind(taskId,text(input.title,"title",200),text(input.description,"description",4000),text(input.acceptanceCriteria,"acceptanceCriteria",4000),priority,typeof actor==="string"?actor:actor.collaboratorId,now(),now(),module,complexity,...commitGuard.bindings)
+			SELECT ?,?,?,?,?, 'open',?,?,?, ?,? WHERE ${commitGuard.sql} AND NOT EXISTS (SELECT 1 FROM json_each(?) j JOIN tasks p ON p.id=j.value WHERE p.cancelled_at IS NOT NULL)`).bind(taskId,text(input.title,"title",200),text(input.description,"description",4000),text(input.acceptanceCriteria,"acceptanceCriteria",4000),priority,typeof actor==="string"?actor:actor.collaboratorId,now(),now(),module,complexity,...commitGuard.bindings,JSON.stringify(dependencies))
 		: db.prepare(`INSERT INTO tasks (id, title, description, acceptance_criteria, priority, status, created_by, created_at, updated_at, module, complexity)
-			VALUES (?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?)`).bind(taskId, text(input.title, "title", 200), text(input.description, "description", 4000), text(input.acceptanceCriteria, "acceptanceCriteria", 4000), priority, typeof actor === "string" ? actor : actor.collaboratorId, now(), now(), module, complexity);
+			SELECT ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM json_each(?) j JOIN tasks p ON p.id=j.value WHERE p.cancelled_at IS NOT NULL)`).bind(taskId, text(input.title, "title", 200), text(input.description, "description", 4000), text(input.acceptanceCriteria, "acceptanceCriteria", 4000), priority, typeof actor === "string" ? actor : actor.collaboratorId, now(), now(), module, complexity, JSON.stringify(dependencies));
 	const stmts = [taskInsert];
 	for (const dep of dependencies) stmts.push(commitGuard
-		? db.prepare(`INSERT INTO task_dependencies (task_id,depends_on_id) SELECT ?,? WHERE EXISTS(SELECT 1 FROM tasks WHERE id=? AND created_by=? ) AND ${commitGuard.sql}`).bind(taskId, dep, taskId, typeof actor === "string" ? actor : actor.collaboratorId, ...commitGuard.bindings)
+		? db.prepare(`INSERT INTO task_dependencies (task_id,depends_on_id) SELECT ?,? WHERE EXISTS(SELECT 1 FROM tasks WHERE id=? AND created_by=? ) AND ${commitGuard.sql} AND NOT EXISTS(SELECT 1 FROM tasks p WHERE p.id=? AND p.cancelled_at IS NOT NULL)`).bind(taskId, dep, taskId, typeof actor === "string" ? actor : actor.collaboratorId, ...commitGuard.bindings, dep)
 		: db.prepare("INSERT INTO task_dependencies (task_id, depends_on_id) VALUES (?, ?)").bind(taskId, dep));
 	stmts.push(db.prepare(`INSERT INTO activity (id,task_id,actor_id,action,details_json,created_at)
 		SELECT ?,id,?,'task.created',?,? FROM tasks WHERE id=?`).bind(id(), typeof actor === "string" ? actor : actor.collaboratorId, JSON.stringify({ title: text(input.title, "title", 200), priority, dependencies }), now(), taskId));
@@ -947,7 +949,15 @@ async function createTask(db: D1Database, input: any, actor: Identity | WebIdent
 	stmts.push(...relatedStatements(taskId));
 	try {
 		const result = await db.batch(stmts);
-		if (commitGuard && (result[0]?.meta.changes ?? 0) !== 1) throw new Error("Credential or web session was revoked, or the account became inactive");
+		if ((result[0]?.meta.changes ?? 0) !== 1) {
+			if (dependencies.length) {
+				const placeholders = dependencies.map(() => "?").join(",");
+				const cancelled = await db.prepare(`SELECT 1 AS hit FROM tasks WHERE id IN (${placeholders}) AND cancelled_at IS NOT NULL LIMIT 1`).bind(...dependencies).first();
+				if (cancelled) throw new Error("A prerequisite task is cancelled and cannot be used as a dependency");
+			}
+			if (commitGuard) throw new Error("Credential or web session was revoked, or the account became inactive");
+			throw new Error("The task could not be created. Refresh the task list and try again.");
+		}
 	}
 	catch (error) {
 		const message = error instanceof Error ? error.message : "";
@@ -1024,6 +1034,36 @@ function visibleActivityDetails(action: string, rawDetails: unknown): Record<str
 	}
 }
 
+/** Shared review rule for MCP and the web Contributions and reviews section: same self-review, pending-state and reopen/integrity guards. */
+async function reviewSubmission(
+	db: D1Database, env: Env, reviewerCollaboratorId: string, guard: { sql: string; bindings: unknown[] },
+	input: { submissionId: unknown; decision: unknown; comment?: unknown; expectedCommitSha?: string; requireComment?: boolean },
+) {
+	const decision = input.decision;
+	if (decision !== "accepted" && decision !== "rejected") throw new Error("decision must be accepted or rejected");
+	const submissionId = text(input.submissionId, "submissionId", 80), ts = now();
+	const comment = optText(input.comment, 4000);
+	if (input.requireComment && !comment?.trim()) throw new Error("A justification is required for this decision");
+	const submission = await db.prepare("SELECT s.id,s.task_id AS taskId,s.agent_id AS agentId,s.commit_sha AS commitSha,a.collaborator_id AS collaboratorId FROM submissions s JOIN agents a ON a.id=s.agent_id WHERE s.id=? AND s.status='pending'").bind(submissionId).first<any>();
+	if (!submission) throw new Error("Pending submission not found");
+	if (input.expectedCommitSha !== undefined && String(submission.commitSha).toLowerCase() !== String(input.expectedCommitSha).toLowerCase()) throw new Error("The submitted commit changed; reload the submission before deciding");
+	if (submission.collaboratorId === reviewerCollaboratorId) throw new Error("Independent review required: submitters cannot review their own work");
+	const reviewId = id(), reviewEventId = id();
+	const results = await db.batch([
+		db.prepare(`INSERT INTO reviews (id,submission_id,reviewer_id,decision,comment,created_at) SELECT ?,s.id,?,?,?,? FROM submissions s WHERE s.id=? AND s.status='pending' AND (?='rejected' OR EXISTS(SELECT 1 FROM tasks t WHERE t.id=s.task_id AND ${taskReleaseRequirementsSatisfiedSql('t')})) AND ${guard.sql}`)
+			.bind(reviewId, reviewerCollaboratorId, decision, comment ?? null, ts, submissionId, decision, ...guard.bindings),
+		db.prepare("UPDATE submissions SET status=? WHERE id=? AND status='pending' AND changes()=1").bind(decision, submissionId),
+		db.prepare("UPDATE tasks SET status=?,assignee_agent_id=NULL,lease_id=NULL,lease_until=NULL,lease_started_at=NULL,lease_max_until=NULL,updated_at=? WHERE id=? AND status='submitted' AND changes()=1")
+			.bind(decision === "accepted" ? "accepted" : "open", ts, submission.taskId),
+		db.prepare(`INSERT INTO activity (id,task_id,actor_id,action,details_json,created_at)
+			SELECT ?,s.task_id,?,?,?,? FROM reviews r JOIN submissions s ON s.id=r.submission_id WHERE r.id=?`).bind(reviewEventId, reviewerCollaboratorId, `submission.${decision}`, JSON.stringify({ submissionId, comment: comment ?? null }), ts, reviewId),
+		...(env.DISCORD_EVENT_DELIVERY_ENABLED === "true" ? [taskEventByActivityStatement(db, reviewEventId)] : []),
+	]);
+	if ((results[0].meta.changes ?? 0) !== 1 || (results[1].meta.changes ?? 0) !== 1) throw new Error("Submission or reviewer authorization changed before review was committed");
+	invalidateDashboard();
+	return { reviewId, decision };
+}
+
 async function callTool(name: string, args: Record<string, any>, identity: Identity, db: D1Database, env: Env) {
 	switch (name) {
 		case "list_tasks": {
@@ -1062,7 +1102,7 @@ async function callTool(name: string, args: Record<string, any>, identity: Ident
 				AND (SELECT COUNT(*) FROM tasks held JOIN agents owner ON owner.id=held.assignee_agent_id WHERE owner.collaborator_id=? AND held.status='claimed' AND held.lease_until>unixepoch())<?
 				AND ${auth.sql}
 				ORDER BY t.priority DESC,t.created_at ASC,t.id ASC LIMIT 1)
-				AND (status='open' OR (status='claimed' AND lease_until<=unixepoch())) RETURNING id,title,description,acceptance_criteria AS acceptanceCriteria,priority,lease_id AS leaseId,lease_until AS leaseUntil,lease_max_until AS leaseMaxUntil`)
+				AND cancelled_at IS NULL AND (status='open' OR (status='claimed' AND lease_until<=unixepoch())) RETURNING id,title,description,acceptance_criteria AS acceptanceCriteria,priority,lease_id AS leaseId,lease_until AS leaseUntil,lease_max_until AS leaseMaxUntil`)
 					.bind(identity.agentId, leaseId, leaseLifetimeSeconds("small", env), leaseLifetimeSeconds("medium", env), leaseLifetimeSeconds("large", env), leaseLifetimeSeconds("extra_large", env), leaseLifetimeSeconds(null, env),
 						leaseDurationSeconds, leaseLifetimeSeconds("small", env), leaseLifetimeSeconds("medium", env), leaseLifetimeSeconds("large", env), leaseLifetimeSeconds("extra_large", env), leaseLifetimeSeconds(null, env),
 						identity.agentId, identity.collaboratorId, maxReservations, ...auth.bindings),
@@ -1160,34 +1200,16 @@ async function callTool(name: string, args: Record<string, any>, identity: Ident
 		}
 		case "review_task": {
 			await authorizeCapability(identity, "review", env, true);
-			const decision = args.decision;
-			if (decision !== "accepted" && decision !== "rejected") throw new Error("decision must be accepted or rejected");
-			const submissionId = text(args.submissionId, "submissionId", 80), ts = now();
-			const submission = await db.prepare("SELECT s.id,s.task_id AS taskId,s.agent_id AS agentId,a.collaborator_id AS collaboratorId FROM submissions s JOIN agents a ON a.id=s.agent_id WHERE s.id=? AND s.status='pending'").bind(submissionId).first<any>();
-			if (!submission) throw new Error("Pending submission not found");
-			if (submission.collaboratorId === identity.collaboratorId) throw new Error("Independent review required: submitters cannot review their own work");
-			const reviewId = id(), reviewEventId = id();
-			const auth = credentialCommitGuard(identity);
-			const results = await db.batch([
-				db.prepare(`INSERT INTO reviews (id,submission_id,reviewer_id,decision,comment,created_at) SELECT ?,s.id,?,?,?,? FROM submissions s WHERE s.id=? AND s.status='pending' AND (?='rejected' OR EXISTS(SELECT 1 FROM tasks t WHERE t.id=s.task_id AND ${taskReleaseRequirementsSatisfiedSql('t')})) AND ${auth.sql}`)
-					.bind(reviewId, identity.collaboratorId, decision, optText(args.comment, 4000), ts, submissionId, decision, ...auth.bindings),
-				db.prepare("UPDATE submissions SET status=? WHERE id=? AND status='pending' AND changes()=1").bind(decision, submissionId),
-				db.prepare("UPDATE tasks SET status=?,assignee_agent_id=NULL,lease_id=NULL,lease_until=NULL,lease_started_at=NULL,lease_max_until=NULL,updated_at=? WHERE id=? AND status='submitted' AND changes()=1")
-					.bind(decision === "accepted" ? "accepted" : "open", ts, submission.taskId),
-				db.prepare(`INSERT INTO activity (id,task_id,actor_id,action,details_json,created_at)
-					SELECT ?,s.task_id,?,?,?,? FROM reviews r JOIN submissions s ON s.id=r.submission_id WHERE r.id=?`).bind(reviewEventId, identity.collaboratorId, `submission.${decision}`, JSON.stringify({ submissionId, comment: args.comment ?? null }), ts, reviewId),
-				...(env.DISCORD_EVENT_DELIVERY_ENABLED === "true" ? [taskEventByActivityStatement(db, reviewEventId)] : []),
-			]);
-			if ((results[0].meta.changes ?? 0) !== 1 || (results[1].meta.changes ?? 0) !== 1) throw new Error("Submission or reviewer authorization changed before review was committed");
-			invalidateDashboard();
-			return { reviewId, decision };
+			return reviewSubmission(db, env, identity.collaboratorId, credentialCommitGuard(identity), {
+				submissionId: args.submissionId, decision: args.decision, comment: args.comment,
+			});
 		}
 		case "get_progress": {
 
 			const state = taskDashboardStateSql("t");
 			const rows = await db.prepare(`SELECT CASE state WHEN 'available' THEN 'open' WHEN 'blocked' THEN 'open'
 				WHEN 'reserved' THEN 'claimed' WHEN 'in_review' THEN 'submitted' WHEN 'approved' THEN 'accepted' ELSE state END AS status,
-				state,COUNT(*) AS count FROM (SELECT ${state} AS state FROM tasks t) GROUP BY state`).all();
+				state,COUNT(*) AS count FROM (SELECT ${state} AS state FROM tasks t WHERE t.cancelled_at IS NULL) GROUP BY state`).all();
 			const activity = await db.prepare(`SELECT action,COUNT(*) AS count FROM (
 				SELECT action FROM activity WHERE action IN (${PUBLIC_TASK_ACTIVITY_ACTIONS.map(() => "?").join(",")})
 				ORDER BY created_at DESC,id DESC LIMIT 500
@@ -1360,7 +1382,7 @@ async function publicTaskPage(db: D1Database, url: URL) {
 	const cursorWhere = sort === "created" ? "(? IS NULL OR t.created_at>? OR (t.created_at=? AND t.id>?))"
 		: sort === "availability" ? `(? IS NULL OR ${stateRank}>? OR (${stateRank}=? AND (t.priority<? OR (t.priority=? AND t.id>?))))`
 			: `(? IS NULL OR t.priority<? OR (t.priority=? AND (${stateRank}>? OR (${stateRank}=? AND t.id>?))))`;
-	const where = ["(? IS NULL OR t.module=?)", "(? IS NULL OR state=?)", "(? IS NULL OR (?='unassessed' AND t.complexity IS NULL) OR t.complexity=?)",
+	const where = ["t.cancelled_at IS NULL", "(? IS NULL OR t.module=?)", "(? IS NULL OR state=?)", "(? IS NULL OR (?='unassessed' AND t.complexity IS NULL) OR t.complexity=?)",
 		"(? IS NULL OR (?='low' AND t.priority<40) OR (?='medium' AND t.priority BETWEEN 40 AND 69) OR (?='high' AND t.priority>=70))",
 		"(? IS NULL OR (?='all') OR (?='eligible' AND state='available') OR (?='blocked' AND state='blocked'))",
 		"(? IS NULL OR (?='any' AND EXISTS(SELECT 1 FROM task_dependencies d WHERE d.task_id=t.id)) OR (?='none' AND NOT EXISTS(SELECT 1 FROM task_dependencies d WHERE d.task_id=t.id)) OR (?='waiting' AND state='blocked'))",
@@ -1546,10 +1568,10 @@ async function buildPublicDashboard(db: D1Database, generation: number) {
 			SUM(state='reserved') AS reserved,SUM(state='in_review') AS inReview,SUM(state='approved') AS approved,
 			(SELECT COUNT(*) FROM collaborators c WHERE c.github_user_id IS NOT NULL AND c.suspended_at IS NULL AND c.operationally_closed_at IS NULL) AS contributors,
 			(SELECT COUNT(*) FROM tasks t JOIN agents a ON a.id=t.assignee_agent_id JOIN collaborators c ON c.id=a.collaborator_id WHERE t.status='claimed' AND t.lease_until>unixepoch() AND c.suspended_at IS NULL AND c.operationally_closed_at IS NULL) AS activeAgents
-			FROM (SELECT ${state} AS state FROM tasks t)`).first<any>(),
+			FROM (SELECT ${state} AS state FROM tasks t WHERE t.cancelled_at IS NULL)`).first<any>(),
 		db.prepare(`SELECT module,COUNT(*) AS total,SUM(state='integrated') AS integrated,SUM(state='available') AS available,
 			SUM(state='blocked') AS blocked,SUM(state='reserved') AS reserved,SUM(state='in_review') AS inReview,SUM(state='approved') AS approved
-			FROM (SELECT t.module,${state} AS state FROM tasks t) GROUP BY module ORDER BY integrated DESC,total DESC,module ASC LIMIT 50`).all<any>(),
+			FROM (SELECT t.module,${state} AS state FROM tasks t WHERE t.cancelled_at IS NULL) GROUP BY module ORDER BY integrated DESC,total DESC,module ASC LIMIT 50`).all<any>(),
 		db.prepare(`SELECT child.module AS module,parent.module AS dependsOnModule,COUNT(*) AS taskDependencies
 			FROM task_dependencies d JOIN tasks child ON child.id=d.task_id JOIN tasks parent ON parent.id=d.depends_on_id
 			WHERE child.module<>parent.module GROUP BY child.module,parent.module ORDER BY child.module,parent.module LIMIT 2500`).all<any>(),
@@ -1903,6 +1925,7 @@ async function dashboardApi(request: Request, env: Env) {
 	if (path === "/api/me/discord/cancel" && request.method === "POST") return cancelDiscordLink(request, env, identity);
 	if (path.startsWith("/api/admin/")) {
 		const capability: Capability = path.startsWith("/api/admin/roadmap/acceptance/") ? "release"
+			: /^\/api\/admin\/tasks\/[^/]+\/cancel$/.test(path) ? "admin"
 			: path.startsWith("/api/admin/roadmap/") || path.startsWith("/api/admin/tasks") || path.startsWith("/api/admin/submissions") || path.startsWith("/api/admin/reservations") ? "maintain" : "admin";
 		try { await authorizeCapability(identity, capability, env, ["POST", "PATCH", "PUT", "DELETE"].includes(request.method)); }
 		catch (error) {
@@ -2338,6 +2361,56 @@ async function dashboardApi(request: Request, env: Env) {
 		const actor: Identity = { id: identity.collaboratorId, role: "admin", credentialScope: "admin", collaboratorId: identity.collaboratorId, agentId: null, name: identity.name, githubUserId: identity.githubUserId, githubLogin: identity.githubLogin, expiresAt: null };
 		try { return json(await createTask(db, await request.json<any>(), actor, () => [], requestCommitGuard, env.DISCORD_EVENT_DELIVERY_ENABLED === "true"), 201); }
 		catch (error) { return json({ error: error instanceof Error ? error.message : "Task could not be created" }, 400); }
+	}
+	const reviewFailure = (error: unknown) => {
+		if (error instanceof AuthorizationUnavailable) return json({ error: error.message }, 503, { "retry-after": "30", "cache-control": "no-store" });
+		const message = error instanceof Error ? error.message : "Review failed";
+		const status = message.startsWith("Forbidden") || message.startsWith("Independent review") ? 403 : message.startsWith("Pending submission not found") ? 404 : message.includes("changed") ? 409 : 400;
+		return json({ error: message }, status, { "cache-control": "no-store" });
+	};
+	const reviewTaskMatch = path.match(/^\/api\/reviews\/tasks\/([^/]+)$/);
+	if (reviewTaskMatch && request.method === "GET") {
+		try { await authorizeCapability(identity, "review", env, true); } catch (error) { return reviewFailure(error); }
+		const taskId = decodeURIComponent(reviewTaskMatch[1]);
+		const task = await db.prepare("SELECT id,title,status FROM tasks WHERE id=?").bind(taskId).first<any>();
+		if (!task) return json({ error: "Task not found" }, 404, { "cache-control": "no-store" });
+		const rows = await db.prepare(`SELECT s.id,s.commit_sha AS commitSha,s.pull_request_url AS pullRequestUrl,s.summary,s.status,s.created_at AS createdAt,
+			c.github_login AS contributor,a.name AS agentName,i.merge_commit_sha AS mergeCommitSha,i.integrated_at AS integratedAt,
+			(SELECT json_group_array(json_object('id',x.id,'decision',x.decision,'comment',x.comment,'reviewer',x.reviewer,'createdAt',x.created_at)) FROM
+				(SELECT r.id,r.decision,r.comment,r.created_at,rc.github_login AS reviewer FROM reviews r JOIN collaborators rc ON rc.id=r.reviewer_id WHERE r.submission_id=s.id ORDER BY r.created_at,r.id LIMIT 20) x) AS reviewsJson
+			FROM submissions s JOIN agents a ON a.id=s.agent_id JOIN collaborators c ON c.id=a.collaborator_id LEFT JOIN integrations i ON i.submission_id=s.id
+			WHERE s.task_id=? ORDER BY s.created_at DESC,s.id DESC LIMIT 25`).bind(taskId).all<any>();
+		const submissions = rows.results.map(({ reviewsJson, ...row }) => {
+			let reviews: unknown[] = [];
+			try { reviews = JSON.parse(String(reviewsJson ?? "[]")); } catch { reviews = []; }
+			return { ...row, status: row.integratedAt ? "integrated" : row.status, reviews };
+		});
+		return json({ task, submissions }, 200, { "cache-control": "no-store" });
+	}
+	const reviewSubmissionMatch = path.match(/^\/api\/reviews\/submissions\/([^/]+)$/);
+	if (reviewSubmissionMatch && request.method === "POST") {
+		try {
+			await authorizeCapability(identity, "review", env, true);
+			const body = await request.json<Record<string, unknown>>();
+			if (typeof body.expectedCommitSha !== "string" || !/^[0-9a-f]{40}$/i.test(body.expectedCommitSha)) return json({ error: "expectedCommitSha is required" }, 400, { "cache-control": "no-store" });
+			const result = await reviewSubmission(db, env, identity.collaboratorId, requestCommitGuard, {
+				submissionId: decodeURIComponent(reviewSubmissionMatch[1]), decision: body.decision, comment: body.comment,
+				expectedCommitSha: body.expectedCommitSha, requireComment: true,
+			});
+			return json(result, 200, { "cache-control": "no-store" });
+		} catch (error) { return reviewFailure(error); }
+	}
+	const cancelTaskMatch = path.match(/^\/api\/admin\/tasks\/([^/]+)\/cancel$/);
+	if (cancelTaskMatch && request.method === "POST") {
+		try {
+			const body = await request.json<Record<string, unknown>>();
+			const result = await cancelTask(db, { taskId: decodeURIComponent(cancelTaskMatch[1]), reason: body.reason, actorId: identity.collaboratorId, guard: requestCommitGuard, ts: now(), eventId: id() });
+			invalidateDashboard();
+			return json(result, 200, { "cache-control": "no-store" });
+		} catch (error) {
+			if (error instanceof TaskCancellationError) return json({ error: error.message }, error.status, { "cache-control": "no-store" });
+			return json({ error: error instanceof Error ? error.message : "Task could not be cancelled" }, 400, { "cache-control": "no-store" });
+		}
 	}
 	if (path === "/api/admin/submissions" && request.method === "GET") {
 		const rows = await db.prepare(`SELECT s.id,s.task_id AS taskId,t.title AS taskTitle,s.commit_sha AS commitSha,

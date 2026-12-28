@@ -66,6 +66,7 @@ import architectureDiscordClassificationMigration from "../migrations/0063_archi
 import desktopC4Migration from "../migrations/0048_candidate_desktop_c4.sql?raw";
 import candidateC4Migration from "../migrations/0047_candidate_c4_baseline.sql?raw";
 import releaseRequirementsMigration from "../migrations/0046_task_release_requirements.sql?raw";
+import taskCancellationMigration from "../migrations/0066_task_cancellation.sql?raw";
 import architectureQuestionIndexMigration from "../migrations/0040_architecture_question_index.sql?raw";
 import { hasPublicTranslation, translatePublicContent } from "../public/content-i18n.js";
 import { architecturePublicationDigest, sha256Json } from "../integrations/discord/architecture-publication-approval.js";
@@ -481,6 +482,7 @@ beforeAll(async () => {
 	await applyD1Migrations(db,[{name:"0063_architecture_discord_classification.sql",queries:migrationQueries(architectureDiscordClassificationMigration)}]);
 	await applyD1Migrations(db,[{name:"0064_discord_decision_approval_messages.sql",queries:migrationQueries(discordDecisionApprovalMessagesMigration)}]);
 	await applyD1Migrations(db,[{name:"0065_discord_decision_archive_verification.sql",queries:migrationQueries(discordDecisionArchiveVerificationMigration)}]);
+	await applyD1Migrations(db,[{name:"0066_task_cancellation.sql",queries:migrationQueries(taskCancellationMigration)}]);
 	expect(await db.prepare("SELECT review_method AS reviewMethod FROM architecture_editorial_review_proposals WHERE batch_id=? AND decision_id=?").bind(legacyProvenanceBatch,legacyProvenanceDecision).first<any>()).toEqual({reviewMethod:"legacy_unknown"});
 	expect(await db.prepare("SELECT approval_mode AS approvalMode FROM architecture_editorial_review_operations WHERE id=?").bind(legacyProvenanceOperation).first<any>()).toEqual({approvalMode:"legacy_unknown"});
 	expect(await db.prepare("SELECT approval_state AS state,reviewed_by AS reviewer FROM discord_architecture_publication_copies WHERE decision_id=?").bind(legacyProvenanceDecision).first<any>()).toEqual({state:"approved",reviewer:legacyProvenanceActor});
@@ -3272,6 +3274,65 @@ describe("RustKore coordinator and stateless MCP", () => {
 		expect(secondTask.output.status).toBe("accepted");
 	});
 
+	it("reviews submissions from the web with the same rules as MCP and reopens rejected tasks", async () => {
+		const contributor = await credential("Web review contributor", "collaborator");
+		const outsider = await credential("Web review outsider", "collaborator");
+		const reviewer = await credential("Web independent reviewer", "reviewer");
+		const contributorSession = await createWebSession(contributor.collaboratorId), outsiderSession = await createWebSession(outsider.collaboratorId), reviewerSession = await createWebSession(reviewer.collaboratorId);
+		const task = await addTask("Web review reopen flow", 50);
+		const claim = await tool(contributor.token, "claim_task");
+		const submitted = await tool(contributor.token, "submit_task", { taskId: task.id, leaseId: claim.output.task.leaseId, commitSha: contributor.commitSha, pullRequestUrl: contributor.pullRequestUrl, summary: "Web review candidate" });
+		expect(submitted.body.result.isError).toBeFalsy();
+		const submissionId = submitted.output.submissionId as string;
+
+		const hidden = await webRequest(`/api/reviews/tasks/${task.id}`, "GET", outsiderSession);
+		expect(hidden.status).toBe(403);
+		const refused = await webRequest(`/api/reviews/submissions/${submissionId}`, "POST", outsiderSession, { decision: "accepted", comment: "not allowed", expectedCommitSha: contributor.commitSha });
+		expect(refused.status).toBe(403);
+		expect((await refused.json() as any).error).toContain("not allowed");
+
+		const queue = await webRequest(`/api/reviews/tasks/${task.id}`, "GET", reviewerSession);
+		expect(queue.status).toBe(200);
+		const queueBody = await json<any>(queue);
+		expect(queueBody.submissions[0]).toMatchObject({ id: submissionId, status: "pending", commitSha: contributor.commitSha, contributor: "web-review-contributor" });
+
+		// Self-review: the contributor gains review rights through GitHub team membership, but cannot review their own submission.
+		orgMemberships.set("web-review-contributor", "member"); organizationTeams.set("web-review-contributor", new Set(["Maintainers"]));
+		const mcpSelf = await tool(contributor.token, "review_task", { submissionId, decision: "accepted", comment: "self" });
+		expect(mcpSelf.body.result.isError).toBe(true);
+		const selfWeb = await webRequest(`/api/reviews/submissions/${submissionId}`, "POST", contributorSession, { decision: "accepted", comment: "self", expectedCommitSha: contributor.commitSha });
+		expect(selfWeb.status).toBe(403);
+		expect((await selfWeb.json() as any).error).toContain("Independent review required");
+		orgMemberships.delete("web-review-contributor"); organizationTeams.delete("web-review-contributor");
+
+		const noJustification = await webRequest(`/api/reviews/submissions/${submissionId}`, "POST", reviewerSession, { decision: "rejected", comment: "   ", expectedCommitSha: contributor.commitSha });
+		expect(noJustification.status).toBe(400);
+		const staleSha = await webRequest(`/api/reviews/submissions/${submissionId}`, "POST", reviewerSession, { decision: "rejected", comment: "Check the tests", expectedCommitSha: "f".repeat(40) });
+		expect(staleSha.status).toBe(409);
+		const missingSha = await webRequest(`/api/reviews/submissions/${submissionId}`, "POST", reviewerSession, { decision: "rejected", comment: "Check the tests" });
+		expect(missingSha.status).toBe(400);
+
+		const rejected = await webRequest(`/api/reviews/submissions/${submissionId}`, "POST", reviewerSession, { decision: "rejected", comment: "Acceptance criteria not covered", expectedCommitSha: contributor.commitSha });
+		expect(rejected.status).toBe(200);
+		expect(await json<any>(rejected)).toMatchObject({ decision: "rejected" });
+		expect(await db.prepare("SELECT status FROM tasks WHERE id=?").bind(task.id).first<any>()).toEqual({ status: "open" });
+		const afterReject = await json<any>(await webRequest(`/api/reviews/tasks/${task.id}`, "GET", reviewerSession));
+		expect(afterReject.submissions[0]).toMatchObject({ status: "rejected" });
+		expect(afterReject.submissions[0].reviews).toEqual([expect.objectContaining({ decision: "rejected", comment: "Acceptance criteria not covered", reviewer: "web-independent-reviewer" })]);
+		const decidedAgain = await webRequest(`/api/reviews/submissions/${submissionId}`, "POST", reviewerSession, { decision: "accepted", comment: "Changed my mind", expectedCommitSha: contributor.commitSha });
+		expect(decidedAgain.status).toBe(404);
+		const reclaimed = await tool(contributor.token, "claim_task");
+		expect(reclaimed.output.task.id).toBe(task.id);
+
+		const secondSha = "d".repeat(40), secondPull = 9_000_000 + contributor.githubUserId;
+		commitOwners.set(secondSha, contributor.githubUserId); pullHeads.set(secondPull, secondSha); pullAuthors.set(secondPull, contributor.githubUserId);
+		const resubmitted = await tool(contributor.token, "submit_task", { taskId: task.id, leaseId: reclaimed.output.task.leaseId, commitSha: secondSha, pullRequestUrl: `https://github.com/RustKore/RustKore/pull/${secondPull}`, summary: "Revised candidate" });
+		expect(resubmitted.body.result.isError).toBeFalsy();
+		const accepted = await webRequest(`/api/reviews/submissions/${resubmitted.output.submissionId}`, "POST", reviewerSession, { decision: "accepted", comment: "Criteria covered", expectedCommitSha: secondSha });
+		expect(accepted.status).toBe(200);
+		expect(await db.prepare("SELECT status FROM tasks WHERE id=?").bind(task.id).first<any>()).toEqual({ status: "accepted" });
+	});
+
 	it("makes concurrent repeated claims by one agent idempotent without renewing or taking a second task", async () => {
 		const client = await credential("Idempotent claim client", "collaborator", "idempotent-agent");
 		const firstTask = await addTask("Idempotent claim first", 100), secondTask = await addTask("Idempotent claim second", 90);
@@ -3547,7 +3608,9 @@ describe("RustKore coordinator and stateless MCP", () => {
 		expect(dashboard.integrationHistory.monthly).toBeInstanceOf(Array);
 		expect(dashboard.recentActivity).toBeInstanceOf(Array);
 		expect(dashboard.summary.contributors).toBeGreaterThan(0);
-		const contributor = await json<any>(await request("/api/contributors/external-collaborator", "GET"));
+		const contributorResponse = await request("/api/contributors/external-collaborator", "GET");
+		const contributor = await json<any>(contributorResponse);
+		expect(contributorResponse.status, JSON.stringify(contributor)).toBe(200);
 		expect(contributor.integratedCount).toBe(1);
 		expect(contributor.contributions[0].pullRequestUrl).toContain("github.com/");
 	});
@@ -5233,6 +5296,61 @@ describe("RustKore coordinator and stateless MCP", () => {
 		});
 	});
 
+
+	it("cancels open tasks administratively: authorized only, refuses live or shared work, blocks claims, and keeps history", async () => {
+		const administrator = await credential("Cancel administrator", "reviewer");
+		orgMemberships.set("cancel-administrator", "admin");
+		const maintainer = await credential("Cancel maintainer", "reviewer");
+		const collaborator = await credential("Cancel collaborator", "collaborator");
+		const adminSession = await createWebSession(administrator.collaboratorId), maintainerSession = await createWebSession(maintainer.collaboratorId);
+		const createCancellableTask = async (title: string, priority = 10, dependencies?: string[]) => {
+			const created = await webRequest("/api/admin/tasks", "POST", adminSession, { title, description: `Work on ${title}`, acceptanceCriteria: "Implementation is reviewed", priority, dependencies, module: "General" });
+			expect(created.status).toBe(201);
+			return json<any>(created);
+		};
+		const task = await createCancellableTask("Mistaken internal adjustment", 10);
+
+		const denied = await webRequest(`/api/admin/tasks/${task.id}/cancel`, "POST", maintainerSession, { reason: "Maintainers cannot cancel" });
+		expect(denied.status).toBe(403);
+		const missingReason = await webRequest(`/api/admin/tasks/${task.id}/cancel`, "POST", adminSession, { reason: "   " });
+		expect(missingReason.status).toBe(400);
+		expect(await db.prepare("SELECT status,cancelled_at AS cancelledAt FROM tasks WHERE id=?").bind(task.id).first<any>()).toEqual({ status: "open", cancelledAt: null });
+
+		const cancelled = await webRequest(`/api/admin/tasks/${task.id}/cancel`, "POST", adminSession, { reason: "Created for an internal adjustment" });
+		expect(cancelled.status).toBe(200);
+		expect(await json<any>(cancelled)).toMatchObject({ taskId: task.id, status: "cancelled" });
+		const publicDetail = await json<any>(await worker.fetch(new Request(`https://rustkore.test/api/tasks/${task.id}`), runtimeEnv));
+		expect(publicDetail.state).toBe("cancelled");
+		expect(JSON.stringify(publicDetail)).not.toContain("Created for an internal adjustment");
+		const claimAttempt = await tool(collaborator.token, "claim_task");
+		expect(claimAttempt.output?.task?.id).not.toBe(task.id);
+		expect(await db.prepare("SELECT action,details_json AS details FROM activity WHERE task_id=? AND action='task.cancelled'").bind(task.id).all<any>()).toMatchObject({ results: [{ action: "task.cancelled", details: JSON.stringify({ reason: "Created for an internal adjustment" }) }] });
+		const again = await webRequest(`/api/admin/tasks/${task.id}/cancel`, "POST", adminSession, { reason: "Second attempt" });
+		expect(again.status).toBe(409);
+		const dependentOnCancelled = await webRequest("/api/admin/tasks", "POST", adminSession, { title: "Depends on a cancelled task", description: "Synthetic", acceptanceCriteria: "Synthetic", priority: 10, dependencies: [task.id], module: "General" });
+		expect(dependentOnCancelled.status).toBe(400);
+		expect((await dependentOnCancelled.json() as any).error).toContain("cancelled");
+		expect(await db.prepare("SELECT COUNT(*) AS count FROM task_dependencies WHERE depends_on_id=?").bind(task.id).first<any>()).toEqual({ count: 0 });
+		const publicQueue = await json<any>(await worker.fetch(new Request("https://rustkore.test/api/tasks?limit=100&sort=created"), runtimeEnv));
+		expect(publicQueue.tasks.map((item: any) => item.id)).not.toContain(task.id);
+		const publicTotals = await json<any>(await worker.fetch(new Request("https://rustkore.test/api/dashboard"), runtimeEnv));
+		expect(JSON.stringify(publicTotals)).not.toContain(task.id);
+
+		const reserved = await createCancellableTask("Reserved task cannot be cancelled", 10);
+		await db.prepare("UPDATE tasks SET status='claimed',assignee_agent_id=?,lease_id='synthetic-lease',lease_until=unixepoch()+600,lease_max_until=unixepoch()+3600,lease_started_at=unixepoch() WHERE id=?").bind(collaborator.agentId, reserved.id).run();
+		expect((await webRequest(`/api/admin/tasks/${reserved.id}/cancel`, "POST", adminSession, { reason: "Live work" })).status).toBe(409);
+
+		const parent = await createCancellableTask("Parent with dependents", 10);
+		await createCancellableTask("Dependent work", 10, [parent.id]);
+		const blocked = await webRequest(`/api/admin/tasks/${parent.id}/cancel`, "POST", adminSession, { reason: "Parent still needed" });
+		expect(blocked.status).toBe(409);
+		expect((await blocked.json() as any).error).toContain("depend on this one");
+
+		const raced = await createCancellableTask("Claim and cancel race", 1000);
+		const [claimed, cancelRace] = await Promise.all([tool(collaborator.token, "claim_task", {}, 2), webRequest(`/api/admin/tasks/${raced.id}/cancel`, "POST", adminSession, { reason: "Race check" })]);
+		const claimedRaced = claimed.output?.task?.id === raced.id;
+		expect(claimedRaced && cancelRace.status === 200, "a claim and a cancellation must not both succeed").toBe(false);
+	});
 });
 
 describe("P3.2 local privacy treatment", () => {

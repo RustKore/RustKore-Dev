@@ -693,3 +693,16 @@ body.architecture-page .architecture-heading-actions > .guidance-inline-link { w
 @media(max-width:400px) { body.architecture-page .architecture-heading h1 { min-height:69px; } }
 /* Fixed halves: a longer translated label wraps inside its cell instead of moving to another row. */
 @media(max-width:760px) { body.architecture-page .question-summary>div { flex:0 0 50%; min-width:0; box-sizing:border-box; min-height:69px; align-content:start; } }
+/* Contributions and reviews: reviewer decision cards reuse the task detail tokens and stack on narrow screens. */
+.review-panel { display:grid; gap:12px; margin-top:12px; }
+.review-panel h4 { margin:0; font-size:1rem; }
+.review-card { display:grid; gap:8px; padding:14px; border:1px solid var(--line); border-radius:8px; background:var(--surface); min-width:0; }
+.review-card h5 { margin:4px 0 0; font-size:.95rem; }
+.review-card-head { display:flex; justify-content:space-between; align-items:baseline; gap:12px; flex-wrap:wrap; }
+.review-card p { overflow-wrap:anywhere; }
+.review-form { display:grid; gap:10px; }
+.review-form textarea { width:100%; min-height:76px; box-sizing:border-box; }
+.review-form .admin-actions { display:flex; gap:8px; flex-wrap:wrap; }
+@media(max-width:680px) { .review-form .admin-actions .button { flex:1 1 100%; } }
+.review-panel[aria-busy="true"] { min-height:14rem; }
+@media(max-width:680px) { .review-panel[aria-busy="true"] { min-height:18rem; } }
