@@ -2346,6 +2346,59 @@ describe("RustKore coordinator and stateless MCP", () => {
 		expect((await db.prepare("SELECT COUNT(*) AS n FROM submissions WHERE task_id=?").bind(task.id).first<any>()).n).toBe(0);
 	});
 
+	it("applies independent quality review to representative task deliveries", async () => {
+		// Synthetic reviewer judgments exercise the real MCP transitions. Semantic
+		// assessment remains the reviewer's responsibility.
+		await db.prepare("UPDATE tasks SET priority=0 WHERE status='open'").run();
+		const reviewer = await credential("Quality reviewer", "reviewer");
+		const qualityAdmin = await isolatedAdminCredential("Quality fixture owner");
+		const cases = [
+			{ name: "Technical investigation", objective: "Map entry points and dispatch with source evidence", artifact: "Entry points and dispatch mapped with revision and symbols", decision: "accepted", reason: "Both paths and source references inspected." },
+			{ name: "F01 regression", objective: "Map architecture and cross-module dependencies", artifact: "AI queue and task classes listed; TaskManager scheduling and actor lifecycle unverified", decision: "rejected", reason: "F01 omits TaskManager scheduling and mutexes, actor lifecycle verification and identity mapping. Trace receive handlers and reconcile source counts." },
+			{ name: "Passing tests incomplete", objective: "Handle cancellation and disconnect", artifact: "Tests pass for cancellation only", decision: "rejected", reason: "Disconnect handling and its regression test are absent despite passing tests." },
+			{ name: "Documentation", objective: "Document recovery procedure", artifact: "Procedure includes prerequisites, recovery and verification", decision: "accepted", reason: "Verified the procedure against the fixture and recovery outcome." },
+			{ name: "Small task", objective: "Correct the help label", artifact: "Help label matches the requested text", decision: "accepted", reason: "Compared the changed label with the requested text." },
+		];
+		for (const item of cases) {
+			const executor = await credential("Quality " + item.name, "collaborator");
+			const response = await request("/admin/tasks", "POST", qualityAdmin, { title: item.name, description: item.objective, acceptanceCriteria: item.objective, priority: 100 });
+			expect(response.status).toBe(201);
+			const task = await json<any>(response);
+			const claim = await tool(executor.token, "claim_task");
+			expect(claim.output.task.id).toBe(task.id);
+			expect(claim.output.task.qualityInstructions).toContain("Explicit criteria are the minimum");
+			const original = await tool(reviewer.token, "get_task", { taskId: task.id });
+			expect(original.output.description).toBe(item.objective);
+			const submitted = await tool(executor.token, "submit_task", { taskId: task.id, leaseId: claim.output.task.leaseId, commitSha: executor.commitSha, pullRequestUrl: executor.pullRequestUrl, summary: item.artifact + ". Checks passed." });
+			expect(submitted.output.status).toBe("pending");
+			const submissionId = submitted.output.submissionId;
+			const missingReason = await tool(reviewer.token, "review_task", { submissionId, decision: "accepted", comment: "  " });
+			expect(missingReason.body.result.isError).toBe(true);
+			if (item.name === "F01 regression") {
+				const pullNumber = Number(new URL(executor.pullRequestUrl).pathname.split("/").at(-1));
+				pullHeads.set(pullNumber, "f".repeat(40));
+				try {
+					const stale = await tool(reviewer.token, "review_task", { submissionId, decision: "accepted", comment: "Stale artifact must not be accepted." });
+					expect(stale.body.result.isError).toBe(true);
+					expect((await db.prepare("SELECT status FROM submissions WHERE id=?").bind(submissionId).first<any>()).status).toBe("pending");
+				} finally { pullHeads.set(pullNumber, executor.commitSha); }
+			}
+			const review = await tool(reviewer.token, "review_task", { submissionId, decision: item.decision, comment: item.reason });
+			expect(review.output.decision).toBe(item.decision);
+			const state = await db.prepare("SELECT status FROM tasks WHERE id=?").bind(task.id).first<any>();
+			expect(state.status).toBe(item.decision === "accepted" ? "accepted" : "open");
+			// Even accepted work cannot unlock dependents before integration.
+			expect(await db.prepare("SELECT 1 FROM integrations WHERE task_id=?").bind(task.id).first()).toBeNull();
+			await db.prepare("UPDATE tasks SET priority=0 WHERE id=?").bind(task.id).run();
+		}
+		const parent = await addTask("External prerequisite", 0, undefined, "General", qualityAdmin);
+		const blocked = await addTask("Blocked by external dependency", 100, [parent.id], "General", qualityAdmin);
+		const state = await tool(reviewer.token, "get_task", { taskId: blocked.id });
+		expect(state.output.dependencies).toContain(parent.id);
+		expect(await db.prepare("SELECT 1 FROM tasks t WHERE t.id=? AND " + taskClaimEligibleSql("t")).bind(blocked.id).first()).toBeNull();
+		expect(await db.prepare("SELECT 1 FROM submissions WHERE task_id=?").bind(blocked.id).first()).toBeNull();
+	});
+
 	it("publishes reservation lifecycle guidance through MCP discovery, tools, and project context", async () => {
 		const requiredInstructions = [
 			"Claiming a task makes this agent responsible for maintaining and finalizing that reservation.",
@@ -3059,14 +3112,14 @@ describe("RustKore coordinator and stateless MCP", () => {
 		const submitted = await tool(issued.token, "submit_task", { taskId: integrationTask.id, leaseId: claim.output.task.leaseId, commitSha: integrationSha, pullRequestUrl: pullUrl, summary: "Verified implementation" });
 		expect(submitted.body.result.isError).toBeFalsy();
 		const independentReviewer = await credential("OAuth flow reviewer", "reviewer");
-		const reviewed = await tool(independentReviewer.token, "review_task", { submissionId: submitted.output.submissionId, decision: "accepted" });
+		const reviewed = await tool(independentReviewer.token, "review_task", { submissionId: submitted.output.submissionId, decision: "accepted", comment: "Synthetic artifact and acceptance evidence inspected." });
 		expect(reviewed.output?.decision, JSON.stringify({ status: reviewed.response.status, body: reviewed.body })).toBe("accepted");
 		const integrated = await worker.fetch(new Request(`https://rustkore.test/api/admin/submissions/${submitted.output.submissionId}/integrate`, { method: "POST", headers: { cookie: cookieHeader, origin: "https://rustkore.test", "content-type": "application/json", "x-csrf-token": csrf } }), oauthEnv as any);
 		expect(integrated.status).toBe(200);
 		const unmergedSha = (75001).toString(16).padStart(40, "0"), unmergedTask = await addTask("Reject an unmerged pull request", 100), unmergedClaim = await tool(issued.token, "claim_task");
 		commitOwners.set(unmergedSha, 75000); pullHeads.set(75001, unmergedSha); pullAuthors.set(75001, 75000);
 		const unmergedSubmission = await tool(issued.token, "submit_task", { taskId: unmergedTask.id, leaseId: unmergedClaim.output.task.leaseId, commitSha: unmergedSha, pullRequestUrl: "https://github.com/RustKore/RustKore/pull/75001", summary: "Awaiting a merge" });
-		const unmergedReview = await tool(independentReviewer.token, "review_task", { submissionId: unmergedSubmission.output.submissionId, decision: "accepted" });
+		const unmergedReview = await tool(independentReviewer.token, "review_task", { submissionId: unmergedSubmission.output.submissionId, decision: "accepted", comment: "Synthetic artifact and acceptance evidence inspected." });
 		expect(unmergedReview.output.decision).toBe("accepted");
 		pullHeads.set(75001, "e".repeat(40));
 		const mismatchedIntegration = await worker.fetch(new Request(`https://rustkore.test/api/admin/submissions/${unmergedSubmission.output.submissionId}/integrate`, { method: "POST", headers: { cookie: cookieHeader, origin: "https://rustkore.test", "content-type": "application/json", "x-csrf-token": csrf } }), oauthEnv as any);
@@ -3183,7 +3236,7 @@ describe("RustKore coordinator and stateless MCP", () => {
 		expect((await db.prepare("SELECT COUNT(*) AS n FROM submissions WHERE task_id=?").bind(task.id).first<any>()).n).toBe(0);
 		const submission = await tool(contributor.token, "submit_task", { taskId: task.id, leaseId: claim.output.task.leaseId, commitSha: contributor.commitSha, pullRequestUrl: contributor.pullRequestUrl, summary: "atomic" });
 		await db.prepare("CREATE TRIGGER fail_review_activity BEFORE INSERT ON activity WHEN NEW.action='submission.accepted' BEGIN SELECT RAISE(ABORT,'forced write failure'); END").run();
-		const failedReview = await tool(reviewer.token, "review_task", { submissionId: submission.output.submissionId, decision: "accepted" });
+		const failedReview = await tool(reviewer.token, "review_task", { submissionId: submission.output.submissionId, decision: "accepted", comment: "Synthetic artifact and acceptance evidence inspected." });
 		await db.prepare("DROP TRIGGER fail_review_activity").run();
 		expect(failedReview.response.status).toBe(503);
 		expect((await db.prepare("SELECT status FROM submissions WHERE id=?").bind(submission.output.submissionId).first<any>()).status).toBe("pending");
@@ -3246,7 +3299,7 @@ describe("RustKore coordinator and stateless MCP", () => {
 		const duplicateRace = await Promise.all([1, 2].map(() => tool(ownerToken, "submit_task", { taskId: owner.task.id, leaseId: owner.task.leaseId, commitSha: ownerCollaborator.commitSha, pullRequestUrl: ownerCollaborator.pullRequestUrl, summary: "Completed implementation" })));
 		expect(duplicateRace.filter((item) => !item.body.result.isError)).toHaveLength(1);
 		const submission = duplicateRace.find((item) => !item.body.result.isError)!;
-		const forbiddenReview = await tool(owner === claims[0].output ? first.token : second.token, "review_task", { submissionId: submission.output.submissionId, decision: "accepted" });
+		const forbiddenReview = await tool(owner === claims[0].output ? first.token : second.token, "review_task", { submissionId: submission.output.submissionId, decision: "accepted", comment: "Synthetic artifact and acceptance evidence inspected." });
 		expect(forbiddenReview.body.result.isError).toBe(true);
 		const reviewerTwo = await credential("Independent reviewer two", "reviewer");
 		const reviewRace = await Promise.all([
@@ -3254,6 +3307,7 @@ describe("RustKore coordinator and stateless MCP", () => {
 			tool(reviewerTwo.token, "review_task", { submissionId: submission.output.submissionId, decision: "rejected", comment: "Concurrent opposing review" }),
 		]);
 		expect(reviewRace.filter((item) => !item.body.result.isError)).toHaveLength(1);
+		const winningDecision = reviewRace.find((item) => !item.body.result.isError)!.output.decision;
 		const other = claimed[1], otherToken = owner === claims[0].output ? second.token : first.token;
 		const shortenedLease = Math.floor(Date.now() / 1000) + 30;
 		await db.prepare("UPDATE tasks SET lease_until=? WHERE id=?").bind(shortenedLease, other.task.id).run();
@@ -3269,7 +3323,7 @@ describe("RustKore coordinator and stateless MCP", () => {
 		const progress = await tool(reviewer.token, "get_progress");
 		expect(progress.body.result.isError).toBeFalsy();
 		const task = await tool(reviewer.token, "get_task", { taskId: owner.task.id });
-		expect(task.output.status).toBe("accepted");
+		expect(task.output.status).toBe(winningDecision === "accepted" ? "accepted" : "open");
 		const secondTask = await tool(reviewer.token, "get_task", { taskId: other.task.id });
 		expect(secondTask.output.status).toBe("accepted");
 	});
@@ -3280,6 +3334,8 @@ describe("RustKore coordinator and stateless MCP", () => {
 		const reviewer = await credential("Web independent reviewer", "reviewer");
 		const contributorSession = await createWebSession(contributor.collaboratorId), outsiderSession = await createWebSession(outsider.collaboratorId), reviewerSession = await createWebSession(reviewer.collaboratorId);
 		const task = await addTask("Web review reopen flow", 50);
+		// Other tests may leave higher-priority tasks in the shared queue.
+		await db.prepare("UPDATE tasks SET priority=CASE WHEN id=? THEN 100 ELSE 0 END").bind(task.id).run();
 		const claim = await tool(contributor.token, "claim_task");
 		const submitted = await tool(contributor.token, "submit_task", { taskId: task.id, leaseId: claim.output.task.leaseId, commitSha: contributor.commitSha, pullRequestUrl: contributor.pullRequestUrl, summary: "Web review candidate" });
 		expect(submitted.body.result.isError).toBeFalsy();
@@ -3862,7 +3918,7 @@ describe("RustKore coordinator and stateless MCP", () => {
 			}, agent.ip);
 			const submission = await db.prepare("SELECT id FROM submissions WHERE task_id=? ORDER BY created_at DESC LIMIT 1").bind(agent.lease.id).first<any>();
 			if (submission) await measure("review", async (requestEnv, ip) => {
-				const result = await tool(reviewer.token, "review_task", { submissionId: submission.id, decision: "accepted", rationale: "Controlled mixed workload review." }, 72, requestEnv, ip);
+				const result = await tool(reviewer.token, "review_task", { submissionId: submission.id, decision: "accepted", comment: "Controlled mixed workload review." }, 72, requestEnv, ip);
 				return { status: result.response.status, retryable: result.response.status === 429 || result.response.status >= 500, rejected: Boolean(result.body.result?.isError), detail: result.body.result?.content?.[0]?.text };
 			}, reviewerIp);
 		}
