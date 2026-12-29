@@ -1,5 +1,14 @@
 /** Single source of truth for MCP discovery and command guidance. */
+export const taskQualityInstructions = [
+  'Own the complete task objective. Explicit criteria are the minimum. Identify indispensable implicit work within the authorized scope without taking over dependent tasks.',
+  'Deliver a concrete, usable artifact. Compare it with the objective and criteria, check omissions and inconsistencies, and provide evidence proportionate to the work. Record limitations, uncertainty and actual blockers.',
+  'Before submission, verify the artifact and its evidence at the submitted commit. A commit, PR, passing tests or automated review alone does not establish completion.',
+  'Independent reviewers must compare the actual artifact with the original objective and criteria, actively seek missing work and unsupported claims, and record the evidence and reasons for acceptance or rejection. Reject incomplete work with actionable findings.',
+  'Use judgment appropriate to the task. Automated checks establish only their stated properties and cannot guarantee semantic correctness.',
+].join('\n');
+
 export const mcpLifecycleInstructions = [
+  taskQualityInstructions,
 	'Reservation lifecycle:',
 	'Claiming a task makes this agent responsible for maintaining and finalizing that reservation.',
 	'Before permanently ending work, confirm submit_task succeeded or successfully call release_task while the lease is valid. If no pull request is authorized and you are abandoning the work, release the reservation instead of inventing or publishing a pull request.',
@@ -21,7 +30,7 @@ export const mcpToolDefinitions = [
 	{
 		name: 'claim_task',
 		description:
-			"Atomically reserve the highest-priority eligible task, or return this agent's active reservation without extending it. One active reservation per agent and one per collaborator account by default, for new and established accounts alike. Do not poll concurrently while this agent holds a lease. Heartbeat near the returned heartbeatIntervalSeconds. After claiming, follow the server reservation lifecycle instructions: renew only for active work or a genuine continuation; before permanently stopping, confirm submit_task succeeded or release the lease. A turn ending alone is not finalization. Empty results distinguish queue_empty, dependencies_blocked, architecture_or_operational_blocked, collaborator_reservation_limit and claim_race; pass nextBackoffAttempt for bounded exponential backoff with jitter. On HTTP 429, wait the Retry-After header before retrying and retain the last backoffAttempt; do not retry in a tight loop.",
+			"Read the objective and criteria, identify indispensable work within scope, and verify the complete artifact before submission. Atomically reserve the highest-priority eligible task, or return this agent's active reservation without extending it. One active reservation per agent and one per collaborator account by default, for new and established accounts alike. Do not poll concurrently while this agent holds a lease. Heartbeat near the returned heartbeatIntervalSeconds. After claiming, follow the server reservation lifecycle instructions: renew only for active work or a genuine continuation; before permanently stopping, confirm submit_task succeeded or release the lease. A turn ending alone is not finalization. Empty results distinguish queue_empty, dependencies_blocked, architecture_or_operational_blocked, collaborator_reservation_limit and claim_race; pass nextBackoffAttempt for bounded exponential backoff with jitter. On HTTP 429, wait the Retry-After header before retrying and retain the last backoffAttempt; do not retry in a tight loop.",
 		inputSchema: {
 			type: 'object',
 			properties: { backoffAttempt: { type: 'integer', minimum: 0, maximum: 10 } },
@@ -56,7 +65,7 @@ export const mcpToolDefinitions = [
 	{
 		name: 'submit_task',
 		description:
-			'Submit an authorized commit and pull request targeting the main branch for independent review. A transient submission error is not automatic abandonment: honor Retry-After and retry only while the reservation remains valid if work continues. If no pull request is authorized and you are stopping, release the lease instead of inventing or publishing a PR.',
+			'Submit the verified artifact at an authorized commit and pull request targeting main for independent review. In summary, identify evidence, limitations and how the objective was met. A transient submission error is not automatic abandonment: honor Retry-After and retry only while the reservation remains valid if work continues. If no pull request is authorized and you are stopping, release the lease instead of inventing or publishing a PR.',
 		inputSchema: {
 			type: 'object',
 			properties: {
@@ -71,15 +80,15 @@ export const mcpToolDefinitions = [
 	},
 	{
 		name: 'review_task',
-		description: 'Independently accept or reject a pending submission.',
+		description: 'Independently assess the artifact against the original objective and criteria. Record evidence, omissions checked and reasons in comment before accepting or rejecting.',
 		inputSchema: {
 			type: 'object',
 			properties: {
 				submissionId: { type: 'string' },
 				decision: { type: 'string', enum: ['accepted', 'rejected'] },
-				comment: { type: 'string' },
+				comment: { type: 'string', minLength: 1, maxLength: 4000 },
 			},
-			required: ['submissionId', 'decision'],
+			required: ['submissionId', 'decision', 'comment'],
 		},
 	},
 	{

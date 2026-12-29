@@ -1,3 +1,4 @@
+import { mcpLifecycleInstructions, mcpToolDefinitions, taskQualityInstructions } from "./mcp-tools.js";
 import { mutateReleaseRequirement } from "./admin-release.js";
 type Role = "admin" | "collaborator" | "reviewer";
 type CredentialScope = "collaborate" | "review" | "maintain" | "release" | "admin";
@@ -45,16 +46,6 @@ let contextGeneration = 0, dashboardGeneration = 0, roadmapGeneration = 0;
 const organizationPermissionCache = new Map<number, OrganizationPermissions>();
 const lastUseWrites = new Map<string, number>();
 const githubValidationInflight = new Map<string, Promise<any>>();
-
-const mcpLifecycleInstructions = [
-	"Reservation lifecycle:",
-	"Claiming a task makes this agent responsible for maintaining and finalizing that reservation.",
-	"Before permanently ending work, confirm submit_task succeeded or successfully call release_task while the lease is valid. If no pull request is authorized and you are abandoning the work, release the reservation instead of inventing or publishing a pull request.",
-	"A transient submit_task error is not automatic abandonment. If work is still active or a genuine continuation is planned, honor Retry-After, keep the lease valid, and retry. If you are stopping, release the reservation.",
-	"A model turn ending is not necessarily task finalization. Renew only while work is actively progressing or a real continuation is planned; do not renew an idle reservation just to hold a slot.",
-	"After a definitive missing, expired, or foreign-reservation error, stop every operation that depends on that reservation. Do not reuse stale task or lease IDs.",
-	"These instructions and an MCP credential do not grant GitHub write permission or authorize publication, privilege changes, or other external side effects. Follow explicit task and user authorization.",
-].join("\n");
 
 function projectContextWithMcpInstructions(context: { content: string; updatedAt: number | null }) {
 	const releaseGuidance = "Read the canonical client architecture specification and the current task releaseReasons. A closed question does not approve a contract unit. Investigations may proceed independently of the decision they investigate. Stop and release an active lease when stopRequested is returned. Request authorized review for unresolved contracts; never bypass a hard hold.";
@@ -1044,10 +1035,11 @@ async function reviewSubmission(
 	const submissionId = text(input.submissionId, "submissionId", 80), ts = now();
 	const comment = optText(input.comment, 4000);
 	if (input.requireComment && !comment?.trim()) throw new Error("A justification is required for this decision");
-	const submission = await db.prepare("SELECT s.id,s.task_id AS taskId,s.agent_id AS agentId,s.commit_sha AS commitSha,a.collaborator_id AS collaboratorId FROM submissions s JOIN agents a ON a.id=s.agent_id WHERE s.id=? AND s.status='pending'").bind(submissionId).first<any>();
+	const submission = await db.prepare("SELECT s.id,s.task_id AS taskId,s.agent_id AS agentId,s.commit_sha AS commitSha,s.pull_request_url AS pullRequestUrl,s.submitted_github_user_id AS githubUserId,a.collaborator_id AS collaboratorId FROM submissions s JOIN agents a ON a.id=s.agent_id WHERE s.id=? AND s.status='pending'").bind(submissionId).first<any>();
 	if (!submission) throw new Error("Pending submission not found");
 	if (input.expectedCommitSha !== undefined && String(submission.commitSha).toLowerCase() !== String(input.expectedCommitSha).toLowerCase()) throw new Error("The submitted commit changed; reload the submission before deciding");
 	if (submission.collaboratorId === reviewerCollaboratorId) throw new Error("Independent review required: submitters cannot review their own work");
+	if (decision === "accepted") await verifyGitHubSubmission(submission.commitSha, submission.pullRequestUrl, submission.githubUserId, env, true);
 	const reviewId = id(), reviewEventId = id();
 	const results = await db.batch([
 		db.prepare(`INSERT INTO reviews (id,submission_id,reviewer_id,decision,comment,created_at) SELECT ?,s.id,?,?,?,? FROM submissions s WHERE s.id=? AND s.status='pending' AND (?='rejected' OR EXISTS(SELECT 1 FROM tasks t WHERE t.id=s.task_id AND ${taskReleaseRequirementsSatisfiedSql('t')})) AND ${guard.sql}`)
@@ -1133,7 +1125,7 @@ async function callTool(name: string, args: Record<string, any>, identity: Ident
 			if (newlyClaimed) invalidateDashboard();
 			const releaseReasons = await readTaskReleaseReasons(db, row.id);
       const mustStop = releaseReasons.some(reason => reason.severity === "hard");
-      return { task: { ...row, releaseReasons, ...(mustStop ? { stopRequested: true, instruction: "Checkpoint and release this lease. A required contract is blocked." } : {}), heartbeatIntervalSeconds: jitteredHeartbeatInterval(heartbeatIntervalSeconds) }, alreadyReserved: !newlyClaimed };
+      return { task: { ...row, releaseReasons, ...(mustStop ? { stopRequested: true, instruction: "Checkpoint and release this lease. A required contract is blocked." } : { qualityInstructions: taskQualityInstructions }), heartbeatIntervalSeconds: jitteredHeartbeatInterval(heartbeatIntervalSeconds) }, alreadyReserved: !newlyClaimed };
 		}
 		case "get_task":  return getTask(db, text(args.taskId, "taskId", 80));
 		case "heartbeat": {
@@ -1201,7 +1193,7 @@ async function callTool(name: string, args: Record<string, any>, identity: Ident
 		case "review_task": {
 			await authorizeCapability(identity, "review", env, true);
 			return reviewSubmission(db, env, identity.collaboratorId, credentialCommitGuard(identity), {
-				submissionId: args.submissionId, decision: args.decision, comment: args.comment,
+				submissionId: args.submissionId, decision: args.decision, comment: args.comment, requireComment: true,
 			});
 		}
 		case "get_progress": {
@@ -1247,19 +1239,6 @@ async function callTool(name: string, args: Record<string, any>, identity: Ident
 		default: throw new Error(`Unknown tool: ${name}`);
 	}
 }
-
-const toolDefinitions = [
-	{ name: "list_tasks", description: "List tasks ordered by priority. Use nextCursor for the next page.", inputSchema: { type: "object", properties: { status: { type: "string" }, limit: { type: "integer", minimum: 1, maximum: 100 }, cursor: { type: "string" } } } },
-	{ name: "claim_task", description: "Atomically reserve the highest-priority eligible task, or return this agent's active reservation without extending it. One active reservation per agent and one per collaborator account by default, for new and established accounts alike. Do not poll concurrently while this agent holds a lease. Heartbeat near the returned heartbeatIntervalSeconds. After claiming, follow the server reservation lifecycle instructions: renew only for active work or a genuine continuation; before permanently stopping, confirm submit_task succeeded or release the lease. A turn ending alone is not finalization. Empty results distinguish queue_empty, dependencies_blocked, architecture_or_operational_blocked, collaborator_reservation_limit and claim_race; pass nextBackoffAttempt for bounded exponential backoff with jitter. On HTTP 429, wait the Retry-After header before retrying and retain the last backoffAttempt; do not retry in a tight loop.", inputSchema: { type: "object", properties: { backoffAttempt: { type: "integer", minimum: 0, maximum: 10 } }, additionalProperties: false } },
-	{ name: "get_task", description: "Get task details, dependencies, and submissions.", inputSchema: { type: "object", properties: { taskId: { type: "string" } }, required: ["taskId"] } },
-	{ name: "heartbeat", description: "Confirm communication and renew a current task lease up to its complexity-based maximum lifetime. Renew only for active work or a genuine continuation, not just to hold a slot. Use the heartbeatIntervalSeconds returned by claim_task; when HTTP 429 is returned, honor Retry-After and retry only while leaseUntil is still in the future. A definitive 'Lease is missing, expired, or belongs to another agent' error means stop every operation that depends on this reservation; heartbeats never bypass expiry or the maximum lifetime. Heartbeats do not prove development progress.", inputSchema: { type: "object", properties: { taskId: { type: "string" }, leaseId: { type: "string" } }, required: ["taskId", "leaseId"] } },
-	{ name: "release_task", description: "Release a task held by your current lease. Call when abandoning work, including when no pull request is authorized, or when permanently ending without a successful submission. Do not release merely because a model turn ended if task work will genuinely continue.", inputSchema: { type: "object", properties: { taskId: { type: "string" }, leaseId: { type: "string" } }, required: ["taskId", "leaseId"] } },
-	{ name: "submit_task", description: "Submit an authorized commit and pull request targeting the main branch for independent review. A transient submission error is not automatic abandonment: honor Retry-After and retry only while the reservation remains valid if work continues. If no pull request is authorized and you are stopping, release the lease instead of inventing or publishing a PR.", inputSchema: { type: "object", properties: { taskId: { type: "string" }, leaseId: { type: "string" }, commitSha: { type: "string" }, pullRequestUrl: { type: "string" }, summary: { type: "string" } }, required: ["taskId", "leaseId", "commitSha", "pullRequestUrl", "summary"] } },
-	{ name: "review_task", description: "Independently accept or reject a pending submission.", inputSchema: { type: "object", properties: { submissionId: { type: "string" }, decision: { type: "string", enum: ["accepted", "rejected"] }, comment: { type: "string" } }, required: ["submissionId", "decision"] } },
-	{ name: "get_progress", description: "Summarize task states and activity.", inputSchema: { type: "object", properties: {}, additionalProperties: false } },
-	{ name: "get_activity", description: "Read paginated task or project activity history.", inputSchema: { type: "object", properties: { taskId: { type: "string" }, limit: { type: "integer", minimum: 1, maximum: 100 }, cursor: { type: "string" } } } },
-	{ name: "get_project_context", description: "Read the shared project context and reservation lifecycle instructions before requesting work or continuing a task.", inputSchema: { type: "object", properties: {}, additionalProperties: false } },
-];
 
 function validateToolInput(name: string, args: Record<string, any>) {
 	const limits: Record<string, Record<string, number>> = {
@@ -1329,7 +1308,7 @@ async function mcp(request: Request, env: Env) {
 			}
 			if (method === "tools/list") {
 				const retryAfter = await rateLimited(identity, method, env); if (retryAfter) return json({ jsonrpc: "2.0", id: requestId ?? null, error: { code: -32029, message: `Rate limit exceeded; retry after ${retryAfter} seconds`, data: { retryAfterSeconds: retryAfter } } }, 429, { "retry-after": String(retryAfter) });
-				result = { ...(modern ? { resultType: "complete", ttlMs: 300_000, cacheScope: "private" } : {}), tools: toolDefinitions };
+				result = { ...(modern ? { resultType: "complete", ttlMs: 300_000, cacheScope: "private" } : {}), tools: mcpToolDefinitions };
 			}
 			else if (method === "tools/call") {
 				const paramsObj = obj(params), name = text(paramsObj.name, "tool name", 80);
