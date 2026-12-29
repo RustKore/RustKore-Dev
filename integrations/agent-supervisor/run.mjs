@@ -83,7 +83,13 @@ async function main() {
 			await atomicWrite(join(lock, 'owner.json'), { host: hostname(), pid: process.pid });
 			// Never resurrect an expired lease. This checks exact ownership at the server.
 			const check = await client.call('heartbeat', { taskId: task.id, leaseId: task.leaseId });
-			if (check.stopRequested || check.maxLifetimeReached || check.id !== task.id) throw new Error('Lease cannot be resumed');
+			if (
+				check.stopRequested ||
+				check.id !== task.id ||
+				!Number.isFinite(check.leaseUntil) ||
+				check.leaseUntil * 1000 <= Date.now() + 10000
+			)
+				throw new Error('Lease cannot be resumed');
 			task.leaseUntil = check.leaseUntil;
 			owned = true;
 		} else {

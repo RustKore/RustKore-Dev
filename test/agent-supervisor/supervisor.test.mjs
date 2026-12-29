@@ -95,6 +95,31 @@ test('retry cannot extend beyond the safety margin', async () => {
 	await s.close();
 });
 
+test('a capped lease remains active until its expiry margin', async () => {
+	let lost = false;
+	const task = { id: 't', leaseId: 'l', leaseUntil: 300 };
+	const supervisor = new LeaseSupervisor(
+		{
+			async call() {
+				return { id: 't', leaseUntil: 400, maxLifetimeReached: true };
+			},
+		},
+		task,
+		30,
+		{
+			now: () => 100000,
+			onLost: () => {
+				lost = true;
+			},
+		},
+	);
+	supervisor.active = true;
+	await supervisor.tick();
+	assert.equal(lost, false);
+	assert.equal(task.leaseUntil, 400);
+	await supervisor.close();
+});
+
 test('MCP rejects insecure remote endpoints and maps unauthorized responses', async () => {
 	assert.throws(() => new McpClient('http://example.org/mcp', 'secret'));
 	const client = new McpClient('http://localhost/mcp', 'secret', { fetchImpl: async () => new Response('', { status: 401 }) });

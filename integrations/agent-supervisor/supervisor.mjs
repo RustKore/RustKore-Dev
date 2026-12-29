@@ -61,7 +61,8 @@ export class LeaseSupervisor {
 			this.attempt = 0;
 			this.log('heartbeat', { renewed: result.renewed === true, leaseUntil: result.leaseUntil });
 			if (result.stopRequested) return this.lose('server requested stop');
-			if (result.maxLifetimeReached) return this.lose('maximum lifetime reached');
+			// The cap can be reached before the lease expires. The watchdog
+			// enforces the returned deadline even when no further extension is possible.
 			this.schedule(Math.max(1, Math.min(this.interval * 750, remaining() / 3)));
 		} catch (error) {
 			if (!this.active || this.closed) return;
