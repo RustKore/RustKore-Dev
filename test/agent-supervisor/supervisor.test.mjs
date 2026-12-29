@@ -131,20 +131,12 @@ test(
 		const { tmpdir } = await import('node:os');
 		const { join } = await import('node:path');
 		const dir = await mkdtemp(join(tmpdir(), 'rk-guardian-'));
-		const cli = join(dir, 'cli.cjs');
+		const { fileURLToPath } = await import('node:url');
+		const cli = fileURLToPath(new URL('./fixtures/runtime-cli.mjs', import.meta.url));
 		const marker = join(dir, 'tool-marker');
 		let runner;
 		try {
-			const tool = `const fs=require('node:fs');const tick=()=>fs.writeFileSync(${JSON.stringify(marker)},process.pid+':'+Date.now());tick();setInterval(tick,30);`;
-			await writeFile(
-				cli,
-				`#!/usr/bin/env node
-const {spawn}=require('node:child_process');const fs=require('node:fs');
-spawn(process.execPath,['-e',${JSON.stringify(tool)}],{stdio:'ignore'}).unref();
-const poll=setInterval(()=>{if(fs.existsSync(${JSON.stringify(marker)})){clearInterval(poll);process.exit(0)}},20);
-`,
-				{ mode: 0o700 },
-			);
+			await writeFile(join(dir, 'mode'), 'background');
 			runner = launch('codex', dir, '', () => {}, { executable: cli });
 			assert.equal((await runner.done).code, 0);
 			const stopped = await readFile(marker, 'utf8');
@@ -165,17 +157,11 @@ test('exception cleanup waits for a live runtime before release', { skip: proces
 	const { tmpdir } = await import('node:os');
 	const { join } = await import('node:path');
 	const dir = await mkdtemp(join(tmpdir(), 'rk-exception-'));
-	const cli = join(dir, 'cli.cjs');
+	const { fileURLToPath } = await import('node:url');
+	const cli = fileURLToPath(new URL('./fixtures/runtime-cli.mjs', import.meta.url));
 	let runner;
 	try {
-		await writeFile(
-			cli,
-			`#!/usr/bin/env node
-console.log(JSON.stringify({type:'thread.started',thread_id:'test'}));
-console.log(JSON.stringify({type:'turn.started'}));setInterval(()=>{},1000);
-`,
-			{ mode: 0o700 },
-		);
+		await writeFile(join(dir, 'mode'), 'live');
 		let active;
 		const ready = new Promise((r) => {
 			active = r;
