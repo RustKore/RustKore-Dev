@@ -5,8 +5,11 @@ Investigation date 2026-12-28 UTC. Scope and acceptance are tracked in
 [#97](https://github.com/RustKore/RustKore-Dev/issues/97). Both were open at
 investigation time. The documentation-only [PR 95](https://github.com/RustKore/RustKore-Dev/pull/95)
 was closed without merging. Its head was `091c97580223de0bf03d3bbc7deb082f2412330e`.
-The inspected coordinator baseline was RustKore/RustKore-Dev `main` at
-`b9933e9088738e90c45bd80da8d39649ffd4b4c5`.
+The initial coordinator baseline was RustKore/RustKore-Dev `main` at
+`b9933e9088738e90c45bd80da8d39649ffd4b4c5`. During validation, `main`
+advanced to `cb541b64d873f74b89cc9574876caecc60dfda51`. The commits were
+rebased on that revision, and the real-runtime scenarios and automated checks
+were repeated against the updated Worker and migrations.
 
 ## Findings
 
@@ -95,14 +98,14 @@ GitHub verification. They do not establish production deployment behavior.
 | 9. Submission after prolonged execution | The 3,620-second Claude run submitted successfully. Codex validation is recorded below. |
 | 10. Authorized recovery | After both crash and denial, the old lease was rejected and a fresh claim obtained a different lease ID. |
 
-The final Codex and Claude runs each recorded 162 heartbeat responses and
-26 effective renewals. Both ended with one persisted submission and a
-`submitted` task in local D1. Codex completed 3,617 workload iterations and
-Claude completed 3,616. The runs used a 3,620-second workload and a local
-235-second effective lease. An earlier Codex run renewed successfully but
-returned empty submission fields. The fixture prompt was clarified to authorize
-its synthetic PR explicitly, and the full 3,620-second Codex run then passed.
-Empty or invalid submissions remain rejected by the supervisor.
+On the updated base, the final Codex run recorded 162 heartbeat responses and
+26 effective renewals. Claude recorded 152 responses and 30 effective renewals.
+Both ended with one persisted submission and a `submitted` task in local D1.
+Each completed 3,613 workload iterations. The runs used a 3,620-second workload
+and a local 235-second effective lease. An earlier Codex run renewed successfully
+but returned empty submission fields. The fixture prompt was clarified to
+authorize its synthetic PR explicitly, and the full 3,620-second Codex run then
+passed. Empty or invalid submissions remain rejected by the supervisor.
 
 `npm run lint`, `npm run format:check`, TypeScript checking, `npm test` and
 `git diff --check` passed. The test suite included 745 Vitest tests and six
