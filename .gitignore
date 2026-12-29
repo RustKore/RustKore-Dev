@@ -171,3 +171,6 @@ artifacts/acceptance/
 test-results/
 playwright-report/
 .DS_Store
+
+# Local agent checkpoints (may contain lease identifiers)
+.rustkore-agent/
