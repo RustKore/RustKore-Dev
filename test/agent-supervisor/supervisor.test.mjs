@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { TurnState } from '../../integrations/agent-supervisor/runtime.mjs';
+import { TurnState, launch, stopUnsettledRuntime } from '../../integrations/agent-supervisor/runtime.mjs';
 import { LeaseSupervisor } from '../../integrations/agent-supervisor/supervisor.mjs';
 import { McpClient, McpError } from '../../integrations/agent-supervisor/mcp.mjs';
 
@@ -121,4 +121,87 @@ test('guardian terminates its child when the control channel closes', { skip: pr
 	guardian.disconnect();
 	const [code] = await closed;
 	assert.equal(code, 1);
+});
+
+test(
+	'normal runtime exit cleans up background tools with redirected stdio',
+	{ skip: process.platform === 'win32', timeout: 10000 },
+	async () => {
+		const { mkdtemp, writeFile, readFile, rm } = await import('node:fs/promises');
+		const { tmpdir } = await import('node:os');
+		const { join } = await import('node:path');
+		const dir = await mkdtemp(join(tmpdir(), 'rk-guardian-'));
+		const cli = join(dir, 'cli.cjs');
+		const marker = join(dir, 'tool-marker');
+		let runner;
+		try {
+			const tool = `const fs=require('node:fs');const tick=()=>fs.writeFileSync(${JSON.stringify(marker)},process.pid+':'+Date.now());tick();setInterval(tick,30);`;
+			await writeFile(
+				cli,
+				`#!/usr/bin/env node
+const {spawn}=require('node:child_process');const fs=require('node:fs');
+spawn(process.execPath,['-e',${JSON.stringify(tool)}],{stdio:'ignore'}).unref();
+const poll=setInterval(()=>{if(fs.existsSync(${JSON.stringify(marker)})){clearInterval(poll);process.exit(0)}},20);
+`,
+				{ mode: 0o700 },
+			);
+			runner = launch('codex', dir, '', () => {}, { executable: cli });
+			assert.equal((await runner.done).code, 0);
+			const stopped = await readFile(marker, 'utf8');
+			await new Promise((r) => setTimeout(r, 250));
+			assert.equal(await readFile(marker, 'utf8'), stopped);
+		} finally {
+			runner?.stop();
+			try {
+				process.kill(Number((await readFile(marker, 'utf8')).split(':')[0]), 'SIGKILL');
+			} catch {}
+			await rm(dir, { recursive: true, force: true });
+		}
+	},
+);
+
+test('exception cleanup waits for a live runtime before release', { skip: process.platform === 'win32', timeout: 10000 }, async () => {
+	const { mkdtemp, writeFile, rm } = await import('node:fs/promises');
+	const { tmpdir } = await import('node:os');
+	const { join } = await import('node:path');
+	const dir = await mkdtemp(join(tmpdir(), 'rk-exception-'));
+	const cli = join(dir, 'cli.cjs');
+	let runner;
+	try {
+		await writeFile(
+			cli,
+			`#!/usr/bin/env node
+console.log(JSON.stringify({type:'thread.started',thread_id:'test'}));
+console.log(JSON.stringify({type:'turn.started'}));setInterval(()=>{},1000);
+`,
+			{ mode: 0o700 },
+		);
+		let active;
+		const ready = new Promise((r) => {
+			active = r;
+		});
+		runner = launch(
+			'codex',
+			dir,
+			'',
+			(state) => {
+				if (state === 'active') active();
+			},
+			{ executable: cli },
+		);
+		await ready;
+		const failure = new Error('checkpoint write failed');
+		await assert.rejects(async () => {
+			try {
+				throw failure;
+			} finally {
+				await stopUnsettledRuntime(runner, false);
+			}
+		}, failure);
+		assert.equal((await runner.done).code, 1);
+		assert.notEqual(runner.child.exitCode, null);
+	} finally {
+		runner?.stop();
+		await rm(dir, { recursive: true, force: true });
+	}
 });

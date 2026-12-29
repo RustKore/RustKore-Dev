@@ -6,7 +6,7 @@ import { hostname } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { McpClient, McpError } from './mcp.mjs';
 import { LeaseSupervisor } from './supervisor.mjs';
-import { launch } from './runtime.mjs';
+import { launch, stopUnsettledRuntime } from './runtime.mjs';
 
 const usage =
 	'Usage: node run.mjs --provider codex|claude [--cwd DIR] [--state-dir DIR] [--expect-task ID] [--resume CHECKPOINT] [--submit]';
@@ -47,6 +47,7 @@ async function main() {
 		timer,
 		startup,
 		started = false,
+		runtimeSettled = false,
 		interrupted = false,
 		lost = false,
 		releaseOnStop = false,
@@ -172,6 +173,7 @@ async function main() {
 			}
 		}, 90000);
 		const outcome = await runner.done;
+		runtimeSettled = true;
 		clearTimeout(startup);
 		clearTimeout(timer);
 		clearTimeout(startup);
@@ -208,6 +210,10 @@ async function main() {
 		}
 	} finally {
 		clearTimeout(timer);
+		clearTimeout(startup);
+		// A failure after launch (for example a checkpoint write failure) must
+		// never release ownership while the runtime can still modify the worktree.
+		await stopUnsettledRuntime(runner, runtimeSettled);
 		await supervisor?.close();
 		if (owned && !submitted && (!lost || releaseOnStop) && !uncertain) {
 			try {

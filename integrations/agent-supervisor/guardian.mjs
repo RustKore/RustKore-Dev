@@ -6,27 +6,25 @@ import { createInterface } from 'node:readline';
 
 let agent,
 	stopping = false,
-	finished = false;
+	finished = false,
+	cleanup;
 const exec = promisify(execFile);
 const signal = (pid, name) => {
 	try {
 		process.kill(pid, name);
 	} catch {}
 };
-async function stop() {
-	if (stopping || finished) return;
-	stopping = true;
+async function terminateTree(rootExited = false) {
 	if (!agent?.pid) {
-		process.exitCode = 1;
-		process.exit();
+		return;
 	}
 	if (process.platform === 'win32') {
-		await exec('taskkill', ['/PID', String(agent.pid), '/T', '/F'], { windowsHide: true }).catch(() => {});
+		if (!rootExited) await exec('taskkill', ['/PID', String(agent.pid), '/T', '/F'], { windowsHide: true }).catch(() => {});
 		return;
 	}
 	// CLI tool runners can create separate process groups. Freeze the root before
 	// taking a process-tree snapshot, then terminate descendants before the root.
-	signal(agent.pid, 'SIGSTOP');
+	if (!rootExited) signal(agent.pid, 'SIGSTOP');
 	const descendants = [];
 	try {
 		const { stdout } = await exec('/bin/ps', ['-axo', 'pid=,ppid='], { timeout: 2000, maxBuffer: 4_000_000 });
@@ -47,11 +45,24 @@ async function stop() {
 	}
 	for (const pid of descendants) signal(pid, 'SIGTERM');
 	signal(-agent.pid, 'SIGTERM');
-	signal(agent.pid, 'SIGCONT');
+	if (!rootExited) signal(agent.pid, 'SIGCONT');
+	// The root may have exited while ordinary children still occupy its group.
+	// Avoid delaying normal exits when the group and all descendants are gone.
+	try {
+		process.kill(-agent.pid, 0);
+	} catch {
+		if (!descendants.length) return;
+	}
 	// Keep the guardian alive until detached tool processes have been terminated.
 	await new Promise((resolve) => setTimeout(resolve, 1000));
 	for (const pid of descendants) signal(pid, 'SIGKILL');
 	signal(-agent.pid, 'SIGKILL');
+}
+function stop() {
+	if (finished) return;
+	if (!agent?.pid) process.exit(1);
+	stopping = true;
+	cleanup ??= terminateTree();
 }
 process.on('disconnect', stop);
 process.on('message', (message) => {
@@ -82,7 +93,13 @@ input.once('line', (line) => {
 		process.exitCode = 1;
 		if (process.connected) process.disconnect();
 	});
-	agent.once('close', (code) => {
+	agent.once('exit', () => {
+		// `exit` precedes `close`, which can wait on inherited stdio. Always
+		// clean the process group before the guardian reports completion.
+		cleanup ??= terminateTree(true);
+	});
+	agent.once('close', async (code) => {
+		await (cleanup ??= terminateTree(true));
 		finished = true;
 		process.exitCode = stopping ? 1 : (code ?? 1);
 		if (process.connected) process.disconnect();

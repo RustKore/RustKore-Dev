@@ -126,3 +126,10 @@ export function launch(
 	}
 	return { child, done, stop };
 }
+
+// The caller must await this before releasing ownership on every exit path.
+export async function stopUnsettledRuntime(runner, settled) {
+	if (!runner || settled) return;
+	runner.stop();
+	await runner.done;
+}
