@@ -1,4 +1,20 @@
-# Cloudflare Workers
+# RustKore-DEV agent instructions
+
+## Institutional responsibilities
+
+- Own the complete assigned objective. Treat explicit criteria as the minimum and identify indispensable implicit work within the authorized scope. Do not take over dependent tasks.
+- Deliver a concrete, verifiable artifact usable by downstream work. Match evidence to the nature and risk of the work. Record limitations, uncertainty and real blockers.
+- Before submission, compare the delivered artifact with the objective and criteria. Check for omissions, inconsistencies and unsupported claims.
+- Independent reviewers assess the artifact against the original objective, actively seek missing work and record evidence and reasons for their decision. Reject incomplete work with actionable findings.
+- Follow the Definition of Done and the applicable authorization and governance rules. Commits, PRs, passing tests and automated reviews alone do not establish completion.
+- Protect credentials and private data. Respect authorized scope, approvals and security boundaries throughout development, release, production and maintenance.
+
+## Sources and responsibilities
+
+- This file contains permanent engineering and contribution rules. Architectural documents and decisions define technical contracts.
+- RustKore-DEV and its MCP coordinate RustKore software tasks, dependencies, leases, submissions and reviews. Follow the repository-specific workflow below.
+- Individual configuration supplies credentials and local tools. Keep secrets outside version control and do not use local preferences to override project rules.
+
 
 ## Repository scope and workflow
 
