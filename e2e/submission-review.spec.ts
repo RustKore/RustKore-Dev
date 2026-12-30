@@ -39,7 +39,7 @@ async function mockReviews(page: Page, viewer: Viewer, posted: Decision[], optio
         mergeCommitSha: null, integratedAt: null, reviews,
       }] } });
     }
-    if (path === '/api/reviews/submissions/sub-1/head') return route.fulfill({ json: { headSha: sha, related: true, approvedCommitSha: null } });
+    if (path === '/api/reviews/submissions/sub-1/head') return route.fulfill({ json: { headSha: sha, related: true, approvedCommitSha: decided?.decision === 'accepted' ? sha : null } });
     if (path === '/api/reviews/submissions/sub-1' && request.method() === 'POST') {
       const body = JSON.parse(request.postData() || '{}') as Decision;
       posted.push(body);
