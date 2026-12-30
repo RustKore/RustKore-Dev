@@ -4,7 +4,7 @@ import { expect, test, type Page, type Route } from '@playwright/test';
 const sha = 'a'.repeat(40);
 const prUrl = 'https://github.com/RustKore/RustKore/pull/1';
 type Viewer = 'reviewer' | 'contributor' | 'outsider' | 'signed-out';
-type Options = { delayMs?: number; failLoad?: boolean };
+type Options = { delayMs?: number; failLoad?: boolean; headDelayMs?: number; failHead?: boolean; rewritten?: boolean };
 type Decision = { decision: string; comment: string };
 
 async function mockReviews(page: Page, viewer: Viewer, posted: Decision[], options: Options = {}) {
@@ -39,7 +39,11 @@ async function mockReviews(page: Page, viewer: Viewer, posted: Decision[], optio
         mergeCommitSha: null, integratedAt: null, reviews,
       }] } });
     }
-    if (path === '/api/reviews/submissions/sub-1/head') return route.fulfill({ json: { headSha: sha, related: true, approvedCommitSha: decided?.decision === 'accepted' ? sha : null } });
+    if (path === '/api/reviews/submissions/sub-1/head') {
+      if (options.headDelayMs) await new Promise(resolve => setTimeout(resolve, options.headDelayMs));
+      if (options.failHead) return route.fulfill({ status: 502, json: { error: 'GitHub verification unavailable' } });
+      return route.fulfill({ json: { headSha: sha, related: !options.rewritten, approvedCommitSha: decided?.decision === 'accepted' ? sha : null } });
+    }
     if (path === '/api/reviews/submissions/sub-1' && request.method() === 'POST') {
       const body = JSON.parse(request.postData() || '{}') as Decision;
       posted.push(body);
@@ -105,12 +109,25 @@ test('signed-out visitors are asked to sign in to review', async ({ page }) => {
   await expect(section(page).getByRole('button', { name: 'Accept' })).toHaveCount(0);
 });
 
+test('reviewer can request changes when PR verification fails', async ({ page }) => {
+  const posted: Decision[] = [];
+  await mockReviews(page, 'reviewer', posted, { failHead: true });
+  await page.goto('/#task/fixture-task');
+  await expect(section(page).getByRole('button', { name: 'Retry loading PR commit' })).toBeVisible();
+  await expect(section(page).getByRole('button', { name: 'Accept' })).toBeDisabled();
+  await section(page).getByLabel('Justification (required)').fill('The pull request was closed.');
+  await section(page).getByRole('button', { name: 'Request changes' }).click();
+  await page.getByRole('dialog', { name: 'Request changes and reopen the task?' }).getByRole('button', { name: 'Request changes' }).click();
+  await expect.poll(() => posted.length).toBe(1);
+  expect(posted[0]).toMatchObject({ decision: 'rejected', comment: 'The pull request was closed.' });
+});
+
 // AGENTS.md: loading or page-geometry changes need CLS <= 0.02 and no horizontal overflow across these viewports and languages.
 const matrix = [
   { lang: 'en', label: 'Contributions and reviews', loading: 'Loading submissions for review' },
   { lang: 'pt-BR', label: 'Contribuições e revisões', loading: 'Carregando envios para revisão' },
 ] as const;
-for (const { lang, label } of matrix) for (const width of [320, 390, 768, 1280, 1470]) for (const state of ['ok', 'delayed', 'failed'] as const) {
+for (const { lang, label } of matrix) for (const width of [320, 390, 768, 1280, 1470]) for (const state of ['ok', 'delayed', 'failed', 'head-delayed', 'head-failed', 'head-rewritten'] as const) {
   test(`review panel is stable at ${width}px in ${lang} when ${state}`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });
     await page.addInitScript((locale) => {
@@ -120,12 +137,17 @@ for (const { lang, label } of matrix) for (const width of [320, 390, 768, 1280, 
       new PerformanceObserver(list => { for (const entry of list.getEntries() as unknown as { value: number; hadRecentInput: boolean }[]) if (!entry.hadRecentInput) w.__cls += entry.value; })
         .observe({ type: 'layout-shift', buffered: true });
     }, lang);
-    await mockReviews(page, 'reviewer', [], { delayMs: state === 'delayed' ? 800 : 0, failLoad: state === 'failed' });
+    await mockReviews(page, 'reviewer', [], { delayMs: state === 'delayed' ? 800 : 0, failLoad: state === 'failed', headDelayMs: state.startsWith('head-') ? 800 : 0, failHead: state === 'head-failed', rewritten: state === 'head-rewritten' });
     await page.goto('/#task/fixture-task');
     const panel = page.locator('#task-dialog section', { has: page.getByRole('heading', { name: label }) });
     await expect(panel).toBeVisible();
     if (state === 'failed') await expect(panel.locator('p.field-help').first()).toBeVisible();
-    else await expect(panel.getByText('Earlier synthetic feedback')).toBeVisible();
+    else {
+      await expect(panel.getByText('Earlier synthetic feedback')).toBeVisible();
+      await expect(panel.locator('.review-head')).not.toHaveAttribute('aria-busy', 'true');
+      if (state === 'head-failed') await expect(panel.getByRole('button', { name: lang === 'en' ? 'Accept' : 'Aceitar' })).toBeDisabled();
+      else await expect(panel.locator('.review-head-link')).toBeVisible();
+    }
     await page.waitForTimeout(300);
     const cls = await page.evaluate(() => (window as unknown as { __cls: number }).__cls);
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);

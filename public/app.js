@@ -839,21 +839,38 @@ function renderReviewCard(taskId, item, approvals) {
  if ((item.status === "pending" || item.status === "accepted") && !item.integratedAt) {
   if (item.contributor && item.contributor === account?.githubLogin) card.append(el("p", "field-help", t("review.ownSubmission")));
   else {
-   const details = el("div", "review-head");
+   const details = el("div", "review-head"), slot = el("div", "review-head-slot");
+   const snapshot = { headSha: null, related: true };
+   const approvedSlot = item.status === "accepted" ? el("p", "field-help review-approved-slot") : null;
+   if (approvedSlot) approvedSlot.textContent = t("review.approvedHead");
+   const form = item.status === "pending" ? renderDecisionForm(taskId, item, snapshot) : null;
+   const revalidate = el("button", "button button-quiet", t("review.revalidate")); revalidate.type = "button";
+   revalidate.disabled = true;
+   revalidate.addEventListener("click", () => {
+    if (!snapshot.headSha) return;
+    revalidate.replaceWith(renderDecisionForm(taskId, item, snapshot));
+   });
    const loadHead = async () => {
-    details.replaceChildren(el("p", "field-help", t("review.loading")));
+    details.setAttribute("aria-busy", "true");
+    const placeholder = el("span", "review-head-placeholder"); placeholder.setAttribute("aria-hidden", "true");
+    slot.replaceChildren(placeholder);
     try {
-     const snapshot = await api(`/api/reviews/submissions/${encodeURIComponent(item.id)}/head`);
-     const link = el("a", "copy-button"); setLink(link, `https://github.com/RustKore/RustKore/commit/${snapshot.headSha}`, snapshot.headSha);
-     details.replaceChildren(el("p", "field-help", t("review.currentHead")), link);
-     if (snapshot.approvedCommitSha) details.append(el("p", "field-help", `${t("review.approvedHead")} ${snapshot.approvedCommitSha}`));
-     if (snapshot.approvedCommitSha !== snapshot.headSha || item.status === "pending") details.append(renderDecisionForm(taskId, item, snapshot));
+     const result = await api(`/api/reviews/submissions/${encodeURIComponent(item.id)}/head`);
+     snapshot.headSha = result.headSha; snapshot.related = result.related;
+     const link = el("a", "review-head-link"); setLink(link, `https://github.com/RustKore/RustKore/commit/${result.headSha}`, result.headSha);
+     slot.replaceChildren(link);
+     if (approvedSlot && result.approvedCommitSha) approvedSlot.textContent = `${t("review.approvedHead")} ${result.approvedCommitSha}`;
+     if (form) form.updateSnapshot();
+     else if (result.approvedCommitSha !== result.headSha) revalidate.disabled = false;
     } catch (error) {
      const retry = el("button", "button button-quiet", t("review.retryHead")); retry.type = "button";
-     retry.addEventListener("click", loadHead); details.replaceChildren(el("p", "field-help", error.message), retry);
-    }
+     retry.addEventListener("click", loadHead);
+     slot.replaceChildren(el("span", "field-help", error.message), retry);
+    } finally { details.removeAttribute("aria-busy"); }
    };
-   card.append(details); loadHead();
+   details.append(el("p", "field-help", t("review.currentHead")), slot);
+   if (approvedSlot) details.append(approvedSlot);
+   card.append(details, form || revalidate); loadHead();
   }
  }
  return card;
@@ -865,24 +882,31 @@ function renderDecisionForm(taskId, item, snapshot) {
  const actions = el("div", "admin-actions"), accept = el("button", "button", t("review.accept")), reject = el("button", "button button-quiet", t("review.requestChanges"));
  accept.type = "button"; reject.type = "button";
  const regularize = document.createElement("input"); regularize.type = "checkbox";
- if (!snapshot.related) {
-  const historyLabel = el("label", "field-help"); historyLabel.append(regularize, document.createTextNode(t("review.regularize"))); form.append(historyLabel);
- }
+ const historyLabel = el("label", "field-help review-history-option");
+ historyLabel.append(regularize, document.createTextNode(t("review.regularize")));
+ historyLabel.style.visibility = "hidden"; historyLabel.setAttribute("aria-hidden", "true"); regularize.disabled = true;
+ const updateSnapshot = () => {
+  accept.disabled = !snapshot.headSha;
+  const rewritten = Boolean(snapshot.headSha && !snapshot.related);
+  historyLabel.style.visibility = rewritten ? "" : "hidden";
+  historyLabel.setAttribute("aria-hidden", String(!rewritten)); regularize.disabled = !rewritten;
+ };
+ updateSnapshot(); form.updateSnapshot = updateSnapshot;
  const decide = async decision => {
   const comment = field.value.trim();
   if (!comment) { field.setAttribute("aria-invalid", "true"); field.focus(); notice(t("review.justificationRequired")); return; }
   field.removeAttribute("aria-invalid");
-  const confirmed = await askDialog({ title: decision === "accepted" ? t("review.confirmAcceptTitle") : t("review.confirmRejectTitle"), body: t("review.confirmBody", { sha: String(snapshot.headSha).slice(0, 8) }), fields: [], confirmLabel: decision === "accepted" ? t("review.accept") : t("review.requestChanges"), danger: decision === "rejected" });
+  const confirmed = await askDialog({ title: decision === "accepted" ? t("review.confirmAcceptTitle") : t("review.confirmRejectTitle"), body: t("review.confirmBody", { sha: String(snapshot.headSha || item.commitSha).slice(0, 8) }), fields: [], confirmLabel: decision === "accepted" ? t("review.accept") : t("review.requestChanges"), danger: decision === "rejected" });
   if (confirmed === null) return;
   accept.disabled = true; reject.disabled = true;
   try {
-   await api(`/api/reviews/submissions/${encodeURIComponent(item.id)}`, { method: "POST", body: JSON.stringify({ decision, comment, expectedCommitSha: item.commitSha, reviewedCommitSha: snapshot.headSha, regularizeHistory: regularize.checked }) });
+   await api(`/api/reviews/submissions/${encodeURIComponent(item.id)}`, { method: "POST", body: JSON.stringify({ decision, comment, expectedCommitSha: item.commitSha, reviewedCommitSha: snapshot.headSha || undefined, regularizeHistory: regularize.checked }) });
    notice(decision === "accepted" ? t("review.accepted") : t("review.changesRequested")); await refreshDashboard(true); await openTask(taskId);
-  } catch (error) { notice(error.message); accept.disabled = false; reject.disabled = false; }
+  } catch (error) { notice(error.message); updateSnapshot(); reject.disabled = false; }
  };
  accept.addEventListener("click", () => decide("accepted")); reject.addEventListener("click", () => decide("rejected"));
  if (item.status === "accepted") reject.hidden = true;
- actions.append(accept, reject); form.append(label, actions); return form;
+ actions.append(accept, reject); form.append(label, historyLabel, actions); return form;
 }
 function renderTaskCancellation(task) {
  const section = el("section", "detail-section admin-edit-section"), button = el("button", "button button-quiet", t("cancel.action"));
