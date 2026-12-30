@@ -559,7 +559,7 @@ test("deterministic MCP contribution is independently reviewed, integrated, and 
 	const maintainerTokenResult = await maintainerTokenResponse.json();
 	expect(maintainerTokenResponse.status(), JSON.stringify(maintainerTokenResult)).toBe(201);
 	const maintainerToken = (await page.locator(".new-token-value").textContent())!;
-	const review = await mcpCall(page, maintainerToken, "tools/call", { name: "review_task", arguments: { submissionId, decision: "accepted", comment: "Independent deterministic acceptance review." } }, 6);
+	const review = await mcpCall(page, maintainerToken, "tools/call", { name: "review_task", arguments: { submissionId, decision: "accepted", reviewedCommitSha: commitSha, comment: "Independent deterministic acceptance review." } }, 6);
 	expect(review.body.result.isError).not.toBe(true);
 	expect(review.body.result.structuredContent.decision).toBe("accepted");
 

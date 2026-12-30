@@ -39,6 +39,7 @@ async function mockReviews(page: Page, viewer: Viewer, posted: Decision[], optio
         mergeCommitSha: null, integratedAt: null, reviews,
       }] } });
     }
+    if (path === '/api/reviews/submissions/sub-1/head') return route.fulfill({ json: { headSha: sha, related: true, approvedCommitSha: null } });
     if (path === '/api/reviews/submissions/sub-1' && request.method() === 'POST') {
       const body = JSON.parse(request.postData() || '{}') as Decision;
       posted.push(body);
@@ -65,7 +66,7 @@ test('authorized reviewer sees the decision form, requires a justification, and 
   await section(page).getByRole('button', { name: 'Accept' }).click();
   await page.getByRole('dialog', { name: 'Accept this submission?' }).getByRole('button', { name: 'Accept' }).click();
   await expect.poll(() => posted.length).toBe(1);
-  expect(posted[0]).toEqual({ decision: 'accepted', comment: 'Acceptance criteria covered by the synthetic PR', expectedCommitSha: sha });
+  expect(posted[0]).toEqual({ decision: 'accepted', comment: 'Acceptance criteria covered by the synthetic PR', expectedCommitSha: sha, reviewedCommitSha: sha, regularizeHistory: false });
   // The decision stays visible in history after the task is refreshed and the submission is no longer pending.
   await expect(section(page).getByText('Acceptance criteria covered by the synthetic PR')).toBeVisible();
   await expect(section(page).getByRole('button', { name: 'Accept' })).toHaveCount(0);

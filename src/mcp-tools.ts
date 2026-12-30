@@ -3,6 +3,7 @@ export const taskQualityInstructions = [
   'Own the complete task objective. Explicit criteria are the minimum. Identify indispensable implicit work within the authorized scope without taking over dependent tasks.',
   'Deliver a concrete, usable artifact. Compare it with the objective and criteria, check omissions and inconsistencies, and provide evidence proportionate to the work. Record limitations, uncertainty and actual blockers.',
   'Before submission, verify the artifact and its evidence at the submitted commit. A commit, PR, passing tests or automated review alone does not establish completion.',
+  'For approval, inspect the current PR head and pass its full SHA as reviewedCommitSha. A descendant may be reviewed without resubmission. If history was rewritten, explicitly set regularizeHistory only after reviewing the rewritten artifact and explain the decision. Revalidate an updated approved PR before recording integration.',
   'Independent reviewers must compare the actual artifact with the original objective and criteria, actively seek missing work and unsupported claims, and record the evidence and reasons for acceptance or rejection. Reject incomplete work with actionable findings.',
   'Use judgment appropriate to the task. Automated checks establish only their stated properties and cannot guarantee semantic correctness.',
 ].join('\n');
@@ -87,6 +88,8 @@ export const mcpToolDefinitions = [
 				submissionId: { type: 'string' },
 				decision: { type: 'string', enum: ['accepted', 'rejected'] },
 				comment: { type: 'string', minLength: 1, maxLength: 4000 },
+				reviewedCommitSha: { type: 'string', description: 'Full SHA of the PR commit actually reviewed. Required for acceptance.' },
+				regularizeHistory: { type: 'boolean', description: 'Explicitly authorize a reviewed history rewrite with justification.' },
 			},
 			required: ['submissionId', 'decision', 'comment'],
 		},

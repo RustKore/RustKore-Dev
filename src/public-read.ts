@@ -7,6 +7,7 @@ export const PUBLIC_TASK_ACTIVITY_ACTIONS = [
 	'task.released',
 	'task.submitted',
 	'submission.accepted',
+	'submission.revalidated',
 	'submission.rejected',
 	'task.integrated',
 	'task.updated',
@@ -16,6 +17,7 @@ export const PUBLIC_TIMELINE_ACTIVITY_ACTIONS = [
 	'task.claimed',
 	'task.submitted',
 	'submission.accepted',
+	'submission.revalidated',
 	'submission.rejected',
 	'task.integrated',
 ] as const;
