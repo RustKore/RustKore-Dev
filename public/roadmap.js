@@ -515,7 +515,7 @@ function renderAdminControls(feature) {
 				throw new Error(t("roadmap.validationRequired"));
 			}
 			form.setAttribute("aria-busy", "true");
-			await ui.withSubmitButton(button, async () => { await action(); ui.clearFormState(form); await refresh(); await refreshFeatureDetails(feature); });
+			await ui.withSubmitButton(button, async () => { const message = await action(); ui.clearFormState(form); form.reset(); await ui.preserveFormState(async () => { await refresh(); await refreshFeatureDetails(feature); }); notice(message); });
 		}
 		catch (error) { errorSlot.textContent = error.message; errorSlot.hidden = false; }
 		finally { button.disabled = false; form.removeAttribute("aria-busy"); }
@@ -525,17 +525,17 @@ function renderAdminControls(feature) {
 	select.name = "state"; stateOrder.forEach((state) => select.append(ui.option(stateName(state), state))); select.value = feature.state; stateLabel.append(select);
 	const reasonLabel = node("label", "", t("roadmap.reason")), reason = document.createElement("input"); reason.autocomplete = "off"; reason.name = "reason"; reason.maxLength = 800; reason.minLength = 8; reason.required = true; reason.placeholder = t("roadmap.reasonPlaceholder"); reasonLabel.append(reason);
 	const save = node("button", "button", t("roadmap.saveState")); save.type = "submit"; const stateError = node("p", "roadmap-form-error"); stateError.setAttribute("role", "alert"); stateError.hidden = true;
-	stateForm.append(stateLabel, reasonLabel, save, stateError); bindAdminForm(stateForm, save, async () => { if (reason.value.trim().length < 8) throw new Error(t("roadmap.reasonRequired")); await request(`/api/admin/roadmap/features/${encodeURIComponent(feature.id)}`, { method: "PATCH", body: JSON.stringify({ state: select.value, reason: reason.value }) }); notice(t("roadmap.stateUpdated")); });
+	stateForm.append(stateLabel, reasonLabel, save, stateError); bindAdminForm(stateForm, save, async () => { if (reason.value.trim().length < 8) throw new Error(t("roadmap.reasonRequired")); await request(`/api/admin/roadmap/features/${encodeURIComponent(feature.id)}`, { method: "PATCH", body: JSON.stringify({ state: select.value, reason: reason.value }) }); return t("roadmap.stateUpdated"); });
 	const evidenceForm = node("form", "roadmap-admin-form feature-evidence-form"), urlLabel = node("label", "", t("roadmap.validationEvidenceUrl")), url = document.createElement("input"); url.type = "url"; url.autocomplete = "off"; url.name = "url"; url.maxLength = 2048; url.required = true; url.placeholder = "https://…"; urlLabel.append(url);
 	evidenceForm.dataset.uiFormStateKey = `roadmap:feature-evidence:${feature.id}`;
 	const evidenceLabel = node("label", "", t("roadmap.evidenceLabel")), evidenceTitle = document.createElement("input"); evidenceTitle.autocomplete = "off"; evidenceTitle.name = "label"; evidenceTitle.maxLength = 160; evidenceTitle.required = true; evidenceLabel.append(evidenceTitle);
 	const descriptionLabel = node("label", "", t("architecture.description")), description = document.createElement("input"); description.autocomplete = "off"; description.name = "description"; description.maxLength = 800; description.required = true; descriptionLabel.append(description);
 	const addEvidence = node("button", "button button-quiet", t("roadmap.addEvidence")); addEvidence.type = "submit"; const evidenceError = node("p", "roadmap-form-error"); evidenceError.setAttribute("role", "alert"); evidenceError.hidden = true;
-	evidenceForm.append(urlLabel, evidenceLabel, descriptionLabel, addEvidence, evidenceError); bindAdminForm(evidenceForm, addEvidence, async () => { if (!isPublicHttpsUrl(url.value)) throw new Error(t("roadmap.evidenceUrlInvalid")); await request(`/api/admin/roadmap/features/${encodeURIComponent(feature.id)}/evidence`, { method: "POST", body: JSON.stringify({ url: url.value, label: evidenceTitle.value, description: description.value }) }); notice(t("roadmap.evidenceAdded")); });
+	evidenceForm.append(urlLabel, evidenceLabel, descriptionLabel, addEvidence, evidenceError); bindAdminForm(evidenceForm, addEvidence, async () => { if (!isPublicHttpsUrl(url.value)) throw new Error(t("roadmap.evidenceUrlInvalid")); await request(`/api/admin/roadmap/features/${encodeURIComponent(feature.id)}/evidence`, { method: "POST", body: JSON.stringify({ url: url.value, label: evidenceTitle.value, description: description.value }) }); return t("roadmap.evidenceAdded"); });
 	const taskForm = node("form", "roadmap-admin-form feature-task-form"), taskLabel = node("label", "", t("roadmap.linkTaskId")), task = document.createElement("input"); task.autocomplete = "off"; task.name = "taskId"; task.maxLength = 100; task.required = true; task.placeholder = t("roadmap.existingTaskId"); taskLabel.append(task);
 	taskForm.dataset.uiFormStateKey = `roadmap:feature-task:${feature.id}`;
 	const link = node("button", "button button-quiet", t("architecture.linkTask")); link.type = "submit"; const taskError = node("p", "roadmap-form-error"); taskError.setAttribute("role", "alert"); taskError.hidden = true;
-	taskForm.append(taskLabel, link, taskError); bindAdminForm(taskForm, link, async () => { await request(`/api/admin/roadmap/features/${encodeURIComponent(feature.id)}/tasks`, { method: "POST", body: JSON.stringify({ taskId: task.value }) }); notice(t("roadmap.taskLinked")); });
+	taskForm.append(taskLabel, link, taskError); bindAdminForm(taskForm, link, async () => { await request(`/api/admin/roadmap/features/${encodeURIComponent(feature.id)}/tasks`, { method: "POST", body: JSON.stringify({ taskId: task.value }) }); return t("roadmap.taskLinked"); });
 	box.append(stateForm, evidenceForm, taskForm); return box;
 }
 

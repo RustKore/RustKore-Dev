@@ -20,7 +20,7 @@ describe("shared control indicators", () => {
 	});
 
 	it("refreshes the selected Roadmap feature after state, evidence, and link submissions", () => {
-		expect(roadmapScript).toMatch(/ui\.clearFormState\(form\); await refresh\(\); await refreshFeatureDetails\(feature\);/);
+		expect(roadmapScript).toMatch(/ui\.clearFormState\(form\); form\.reset\(\); await ui\.preserveFormState\(async \(\) => \{ await refresh\(\); await refreshFeatureDetails\(feature\); \}\); notice\(message\);/);
 	});
 
 	it("bypasses cached Roadmap GET responses when reloading state after mutations", () => {
