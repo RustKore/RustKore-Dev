@@ -487,6 +487,7 @@ test("maintainer imports roadmap catalog and persists requirement state, evidenc
 	expect((await stateResponse).ok()).toBeTruthy();
 	await expect(stateForm).not.toHaveAttribute("aria-busy", "true");
 	await expect(page.locator("#roadmap-notice")).toContainText(/updated/i);
+	await expect(stateForm.locator('[name="state"]')).toHaveValue("testing");
 	const evidenceForm = feature.locator(".feature-evidence-form");
 	await evidenceForm.locator('[name="url"]').fill("https://example.com/acceptance-evidence");
 	await expect(evidenceForm.locator('[name="url"]')).toHaveValue("https://example.com/acceptance-evidence");

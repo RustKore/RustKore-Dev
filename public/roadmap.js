@@ -515,7 +515,7 @@ function renderAdminControls(feature) {
 				throw new Error(t("roadmap.validationRequired"));
 			}
 			form.setAttribute("aria-busy", "true");
-			await ui.withSubmitButton(button, async () => { const message = await action(); ui.clearFormState(form); form.reset(); await ui.preserveFormState(async () => { await refresh(); await refreshFeatureDetails(feature); }); notice(message); });
+			await ui.withSubmitButton(button, async () => { const message = await action(); ui.clearFormState(form); form.reset(); delete form.dataset.uiFormStateKey; await ui.preserveFormState(async () => { await refresh(); await refreshFeatureDetails(feature); }); notice(message); });
 		}
 		catch (error) { errorSlot.textContent = error.message; errorSlot.hidden = false; }
 		finally { button.disabled = false; form.removeAttribute("aria-busy"); }
