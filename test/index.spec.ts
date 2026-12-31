@@ -114,6 +114,9 @@ function expectSourceMatchedPublicTranslation(kind: string, id: string, field: s
 	}
 }
 let githubPullOverrides: Record<string, unknown> = {};
+const githubAncestors = new Map<string, Set<string>>();
+let githubCompareFailure: number | null = null;
+let githubHeadSequence: string[] = [];
 let githubValidationOverride: { status: number; body: string; headers?: Record<string, string> } | null = null;
 const orgMemberships = new Map<string, "member" | "admin">();
 const organizationTeams = new Map<string, Set<string>>();
@@ -167,7 +170,13 @@ const runtimeEnv = { ...(env as any), ARCHITECTURE_DELIBERATION_ENABLED: "true",
   if (!team || (!organizationTeams.get(login)?.has(team.name) && !inheritedOrganizationTeams.get(login)?.has(team.name) && !pendingTeams.get(login)?.has(team.name))) return new Response("{}", { status: 404 });
   return new Response(JSON.stringify({ url: `https://api.github.com/teams/${teamId}/memberships/${login}`, role: "member", state: pendingTeams.get(login)?.has(team.name) ? "pending" : "active" }), { status: 200 });
  }
- if (url.pathname.includes("/pulls/")) return new Response(JSON.stringify({ user: { id: pullAuthors.get(Number(value)) ?? Number(value) }, base: { ref: "main", repo: { id: 1472554035, full_name: "RustKore/RustKore" } }, head: { sha: githubHeadSha ?? pullHeads.get(Number(value)) ?? "" }, merged: true, merge_commit_sha: "f".repeat(40), ...githubPullOverrides }), { status: 200 });
+ if (url.pathname.includes("/compare/")) {
+  if (githubCompareFailure) return new Response("{}", { status: githubCompareFailure });
+  const [base, head] = value.split("...");
+  const ahead = githubAncestors.get(head)?.has(base) ?? false;
+  return new Response(JSON.stringify({ status: base === head ? "identical" : ahead ? "ahead" : "diverged", merge_base_commit: { sha: ahead || base === head ? base : "0".repeat(40) } }), { status: 200 });
+ }
+ if (url.pathname.includes("/pulls/")) return new Response(JSON.stringify({ user: { id: pullAuthors.get(Number(value)) ?? Number(value) }, base: { ref: "main", repo: { id: 1472554035, full_name: "RustKore/RustKore" } }, head: { sha: githubHeadSequence.shift() ?? githubHeadSha ?? pullHeads.get(Number(value)) ?? "" }, merged: true, merge_commit_sha: "f".repeat(40), ...githubPullOverrides }), { status: 200 });
  return new Response(JSON.stringify({ sha: value, author: { id: commitOwners.get(value.toLowerCase()) ?? 1 } }), { status: 200 });
 } } };
 orgMemberships.set("test-admin", "admin");
@@ -193,7 +202,14 @@ async function rpc(token: string, method: string, params: any = {}, requestId = 
 	const body = await json<any>(response);
 	return { response, body, output: body.result?.structuredContent ?? body.result?.content?.[0]?.text };
 }
-async function tool(token: string, name: string, args: any = {}, requestId = 1, requestEnv: any = runtimeEnv, requestIp?: string) { return rpc(token, "tools/call", { name, arguments: args }, requestId, requestEnv, requestIp); }
+async function tool(token: string, name: string, args: any = {}, requestId = 1, requestEnv: any = runtimeEnv, requestIp?: string) {
+ // Existing test reviewers examine the original commit unless a test supplies a specific reviewed SHA.
+ if (name === "review_task" && args.decision === "accepted" && !("reviewedCommitSha" in args)) {
+  const submission = await db.prepare("SELECT commit_sha FROM submissions WHERE id=?").bind(args.submissionId).first<any>();
+  args = { ...args, reviewedCommitSha: submission?.commit_sha ?? "0".repeat(40) };
+ }
+ return rpc(token, "tools/call", { name, arguments: args }, requestId, requestEnv, requestIp);
+}
 async function credential(name: string, role: "collaborator" | "reviewer", agentName?: string) {
 	const githubUserId = nextGithubId++, collaboratorId = crypto.randomUUID(), agentId = role === "collaborator" ? crypto.randomUUID() : null;
 	const tokenId = crypto.randomUUID(), token = `local-agent-token-${crypto.randomUUID()}`, digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token));
@@ -3217,6 +3233,68 @@ describe("RustKore coordinator and stateless MCP", () => {
 		expect((await db.prepare("SELECT COUNT(*) AS n FROM submissions WHERE task_id=?").bind(task.id).first<any>()).n).toBe(0);
 	});
 
+	it("keeps the F01 submission through updates and binds each independent approval to the inspected head", async () => {
+		const contributor = await credential("F01 contributor", "collaborator", "f01-agent");
+		const reviewer = await credential("F01 reviewer", "reviewer");
+		const session = await createWebSession(reviewer.collaboratorId);
+		const original = "9ede603ce4659629f63029f81b3dc56ec83e2835";
+		const corrected = "301d62fd3eb0e5eebbd1a6277a7c6fcb3731c7c4";
+		const next = "a".repeat(40), later = "b".repeat(40), rewritten = "c".repeat(40);
+		const number = contributor.githubUserId;
+		commitOwners.set(original, contributor.githubUserId);
+		githubAncestors.set(corrected, new Set([original]));
+		githubAncestors.set(next, new Set([original, corrected]));
+		githubAncestors.set(later, new Set([original, corrected, next]));
+		pullHeads.set(number, corrected);
+		const task = await addTask("F01 evolving PR", 100), claim = await tool(contributor.token, "claim_task");
+		const submitted = await tool(contributor.token, "submit_task", { taskId: task.id, leaseId: claim.output.task.leaseId, commitSha: original, pullRequestUrl: contributor.pullRequestUrl, summary: "F01 original" });
+		expect(submitted.body.result.isError).toBeFalsy();
+		const submissionId = submitted.output.submissionId;
+		const decide = (sha: string, regularizeHistory = false) => tool(reviewer.token, "review_task", { submissionId, decision: "accepted", reviewedCommitSha: sha, regularizeHistory, comment: "Inspected changes and acceptance evidence." });
+		expect((await tool(contributor.token, "review_task", { submissionId, decision: "accepted", reviewedCommitSha: corrected, comment: "Self review" })).body.result.isError).toBe(true);
+		// Corrections after feedback do not require a new lease or submission.
+		pullHeads.set(number, rewritten);
+		githubPullOverrides = { base: { ref: "main", repo: { id: 42, full_name: "Other/Repo" } } };
+		expect((await decide(rewritten, true)).body.result.isError).toBe(true);
+		githubPullOverrides = {};
+		expect((await decide(rewritten)).body.result.isError).toBe(true);
+		pullHeads.set(number, next);
+		const missingSha = await rpc(reviewer.token, "tools/call", { name: "review_task", arguments: { submissionId, decision: "accepted", comment: "Missing reviewed SHA" } });
+		expect(missingSha.body.result.isError).toBe(true);
+		const preview = await webRequest(`/api/reviews/submissions/${submissionId}/head`, "GET", session);
+		expect(await preview.json()).toMatchObject({ headSha: next, related: true });
+		expect((await decide(corrected)).body.result.isError).toBe(true);
+		githubHeadSequence = [next, later];
+		expect((await decide(next)).body.result.isError).toBe(true);
+		githubHeadSequence = [];
+		expect((await decide(next)).output.reviewedCommitSha).toBe(next);
+		pullHeads.set(number, later);
+		const integrate = () => webRequest(`/api/admin/submissions/${submissionId}/integrate`, "POST", session, {});
+		expect((await integrate()).status).toBe(409);
+		const webReview = await webRequest(`/api/reviews/submissions/${submissionId}`, "POST", session, {
+			decision: "accepted", expectedCommitSha: original, reviewedCommitSha: later, comment: "Reviewed follow-up corrections."
+		});
+		expect(webReview.status).toBe(200);
+		// A rewrite is never accepted implicitly, but a reviewer can explicitly regularize it.
+		pullHeads.set(number, rewritten);
+		expect((await decide(rewritten)).body.result.isError).toBe(true);
+		githubCompareFailure = 503;
+		expect((await decide(rewritten, true)).response.status).toBe(502);
+		githubCompareFailure = null;
+		expect((await decide(rewritten, true)).output.reviewedCommitSha).toBe(rewritten);
+		const afterRewrite = "e".repeat(40);
+		githubAncestors.set(afterRewrite, new Set([rewritten]));
+		pullHeads.set(number, afterRewrite);
+		expect((await decide(afterRewrite)).output.reviewedCommitSha).toBe(afterRewrite);
+		githubPullOverrides = { merge_commit_sha: crypto.randomUUID().replaceAll("-", "").padEnd(40, "0") };
+		expect((await integrate()).status).toBe(200);
+		githubPullOverrides = {};
+		expect((await db.prepare("SELECT commit_sha,status FROM submissions WHERE id=?").bind(submissionId).first<any>())).toEqual({ commit_sha: original, status: "accepted" });
+		const events = await db.prepare("SELECT details_json AS details FROM activity WHERE task_id=? AND action IN ('submission.accepted','submission.revalidated') ORDER BY rowid").bind(task.id).all<any>();
+		expect(events.results.map(event => JSON.parse(event.details).reviewedCommitSha)).toEqual([next, later, rewritten, afterRewrite]);
+		githubAncestors.clear(); githubHeadSequence = []; githubCompareFailure = null;
+	});
+
 	it("rolls back claims, submissions, and reviews when their activity write fails", async () => {
 		await db.prepare("UPDATE tasks SET status='accepted',assignee_agent_id=NULL,lease_id=NULL,lease_until=NULL WHERE status!='accepted'").run();
 		const contributor = await credential("Atomic contributor", "collaborator", "atomic-agent");
@@ -3343,7 +3421,7 @@ describe("RustKore coordinator and stateless MCP", () => {
 
 		const hidden = await webRequest(`/api/reviews/tasks/${task.id}`, "GET", outsiderSession);
 		expect(hidden.status).toBe(403);
-		const refused = await webRequest(`/api/reviews/submissions/${submissionId}`, "POST", outsiderSession, { decision: "accepted", comment: "not allowed", expectedCommitSha: contributor.commitSha });
+		const refused = await webRequest(`/api/reviews/submissions/${submissionId}`, "POST", outsiderSession, { decision: "accepted", comment: "not allowed", expectedCommitSha: contributor.commitSha, reviewedCommitSha: contributor.commitSha });
 		expect(refused.status).toBe(403);
 		expect((await refused.json() as any).error).toContain("not allowed");
 
@@ -3356,26 +3434,26 @@ describe("RustKore coordinator and stateless MCP", () => {
 		orgMemberships.set("web-review-contributor", "member"); organizationTeams.set("web-review-contributor", new Set(["Maintainers"]));
 		const mcpSelf = await tool(contributor.token, "review_task", { submissionId, decision: "accepted", comment: "self" });
 		expect(mcpSelf.body.result.isError).toBe(true);
-		const selfWeb = await webRequest(`/api/reviews/submissions/${submissionId}`, "POST", contributorSession, { decision: "accepted", comment: "self", expectedCommitSha: contributor.commitSha });
+		const selfWeb = await webRequest(`/api/reviews/submissions/${submissionId}`, "POST", contributorSession, { decision: "accepted", comment: "self", expectedCommitSha: contributor.commitSha, reviewedCommitSha: contributor.commitSha });
 		expect(selfWeb.status).toBe(403);
 		expect((await selfWeb.json() as any).error).toContain("Independent review required");
 		orgMemberships.delete("web-review-contributor"); organizationTeams.delete("web-review-contributor");
 
-		const noJustification = await webRequest(`/api/reviews/submissions/${submissionId}`, "POST", reviewerSession, { decision: "rejected", comment: "   ", expectedCommitSha: contributor.commitSha });
+		const noJustification = await webRequest(`/api/reviews/submissions/${submissionId}`, "POST", reviewerSession, { decision: "rejected", comment: "   ", expectedCommitSha: contributor.commitSha, reviewedCommitSha: contributor.commitSha });
 		expect(noJustification.status).toBe(400);
 		const staleSha = await webRequest(`/api/reviews/submissions/${submissionId}`, "POST", reviewerSession, { decision: "rejected", comment: "Check the tests", expectedCommitSha: "f".repeat(40) });
 		expect(staleSha.status).toBe(409);
 		const missingSha = await webRequest(`/api/reviews/submissions/${submissionId}`, "POST", reviewerSession, { decision: "rejected", comment: "Check the tests" });
 		expect(missingSha.status).toBe(400);
 
-		const rejected = await webRequest(`/api/reviews/submissions/${submissionId}`, "POST", reviewerSession, { decision: "rejected", comment: "Acceptance criteria not covered", expectedCommitSha: contributor.commitSha });
+		const rejected = await webRequest(`/api/reviews/submissions/${submissionId}`, "POST", reviewerSession, { decision: "rejected", comment: "Acceptance criteria not covered", expectedCommitSha: contributor.commitSha, reviewedCommitSha: contributor.commitSha });
 		expect(rejected.status).toBe(200);
 		expect(await json<any>(rejected)).toMatchObject({ decision: "rejected" });
 		expect(await db.prepare("SELECT status FROM tasks WHERE id=?").bind(task.id).first<any>()).toEqual({ status: "open" });
 		const afterReject = await json<any>(await webRequest(`/api/reviews/tasks/${task.id}`, "GET", reviewerSession));
 		expect(afterReject.submissions[0]).toMatchObject({ status: "rejected" });
 		expect(afterReject.submissions[0].reviews).toEqual([expect.objectContaining({ decision: "rejected", comment: "Acceptance criteria not covered", reviewer: "web-independent-reviewer" })]);
-		const decidedAgain = await webRequest(`/api/reviews/submissions/${submissionId}`, "POST", reviewerSession, { decision: "accepted", comment: "Changed my mind", expectedCommitSha: contributor.commitSha });
+		const decidedAgain = await webRequest(`/api/reviews/submissions/${submissionId}`, "POST", reviewerSession, { decision: "accepted", comment: "Changed my mind", expectedCommitSha: contributor.commitSha, reviewedCommitSha: contributor.commitSha });
 		expect(decidedAgain.status).toBe(404);
 		const reclaimed = await tool(contributor.token, "claim_task");
 		expect(reclaimed.output.task.id).toBe(task.id);
@@ -3384,7 +3462,7 @@ describe("RustKore coordinator and stateless MCP", () => {
 		commitOwners.set(secondSha, contributor.githubUserId); pullHeads.set(secondPull, secondSha); pullAuthors.set(secondPull, contributor.githubUserId);
 		const resubmitted = await tool(contributor.token, "submit_task", { taskId: task.id, leaseId: reclaimed.output.task.leaseId, commitSha: secondSha, pullRequestUrl: `https://github.com/RustKore/RustKore/pull/${secondPull}`, summary: "Revised candidate" });
 		expect(resubmitted.body.result.isError).toBeFalsy();
-		const accepted = await webRequest(`/api/reviews/submissions/${resubmitted.output.submissionId}`, "POST", reviewerSession, { decision: "accepted", comment: "Criteria covered", expectedCommitSha: secondSha });
+		const accepted = await webRequest(`/api/reviews/submissions/${resubmitted.output.submissionId}`, "POST", reviewerSession, { decision: "accepted", comment: "Criteria covered", expectedCommitSha: secondSha, reviewedCommitSha: secondSha });
 		expect(accepted.status).toBe(200);
 		expect(await db.prepare("SELECT status FROM tasks WHERE id=?").bind(task.id).first<any>()).toEqual({ status: "accepted" });
 	});

@@ -7,7 +7,7 @@ const taskText = (field, value) => globalThis.RustKoreTaskI18n?.translate(field,
 const STATE = { available: "state.available", blocked: "state.blocked", reserved: "state.reserved", in_review: "state.inReview", approved: "state.approved", integrated: "state.integrated" };
 const COMPLEXITY = { small: "complexity.small", medium: "complexity.medium", large: "complexity.large", extra_large: "complexity.extraLarge" };
 const AWARDS = { builder: "award.builder", reviewer: "award.reviewer", specialist: "award.specialist", architect: "award.architect", guardian: "award.guardian", maintainer: "award.maintainer" };
-const ACTIVITY = { "task.claimed": "overview.reservedTask", "task.submitted": "overview.submittedContribution", "submission.accepted": "overview.approvedContribution", "submission.rejected": "overview.requestedChanges", "task.integrated": "overview.integratedContribution" };
+const ACTIVITY = { "task.claimed": "overview.reservedTask", "task.submitted": "overview.submittedContribution", "submission.accepted": "overview.approvedContribution", "submission.revalidated": "overview.approvedContribution", "submission.rejected": "overview.requestedChanges", "task.integrated": "overview.integratedContribution" };
 
 function updateOnboardingNextAction(detail = {}) {
 	const card = $("#onboarding-next"); if (!card) return;
@@ -274,7 +274,7 @@ function renderActivity(items=[]) {
  const list=$("#activity-list");list.replaceChildren();if(!items.length){list.append(el("li","empty-state",t("overview.noActivity")));return;}
  let previousDay="";items.slice(0,10).forEach(item=>{
   const day=eventDay(item.createdAt);if(day!==previousDay){list.append(el("li","activity-day-label",day));previousDay=day;}
-  const actionKey=ACTIVITY[item.action],row=el("li","activity-row"),icon={"task.claimed":"↗","task.submitted":"↑","submission.accepted":"✓","submission.rejected":"↺","task.integrated":"◆"}[item.action]||"•",mark=el("span",`activity-mark mark-${String(item.action).replaceAll(".","-")}`,icon);mark.setAttribute("aria-hidden","true");const body=el("div","activity-main"),first=el("p","activity-copy");first.append(el("strong","",`@${item.actor||"contributor"}`),document.createTextNode(` ${t(actionKey||"overview.updatedWork")} · `));const task=el("button","inline-task-link",item.title||t("overview.taskFallback"));task.type="button";task.addEventListener("click",()=>navigateToTask(item.taskId));first.append(task);body.append(first,el("span","activity-meta",`${item.module||t("overview.moduleFallback")}${item.agentName?` · ${item.agentName}`:""}`));const time=el("time","activity-time",timeAgo(item.createdAt));time.dateTime=new Date(Number(item.createdAt)*1000).toISOString();row.append(mark,body,time);list.append(row);
+  const actionKey=ACTIVITY[item.action],row=el("li","activity-row"),icon={"task.claimed":"↗","task.submitted":"↑","submission.accepted":"✓","submission.revalidated":"✓","submission.rejected":"↺","task.integrated":"◆"}[item.action]||"•",mark=el("span",`activity-mark mark-${String(item.action).replaceAll(".","-")}`,icon);mark.setAttribute("aria-hidden","true");const body=el("div","activity-main"),first=el("p","activity-copy");first.append(el("strong","",`@${item.actor||"contributor"}`),document.createTextNode(` ${t(actionKey||"overview.updatedWork")} · `));const task=el("button","inline-task-link",item.title||t("overview.taskFallback"));task.type="button";task.addEventListener("click",()=>navigateToTask(item.taskId));first.append(task);body.append(first,el("span","activity-meta",`${item.module||t("overview.moduleFallback")}${item.agentName?` · ${item.agentName}`:""}`));const time=el("time","activity-time",timeAgo(item.createdAt));time.dateTime=new Date(Number(item.createdAt)*1000).toISOString();row.append(mark,body,time);list.append(row);
  });
 }
 function renderHistory(items=[]) {
@@ -818,9 +818,9 @@ function fillReviewPanel(taskId, panel, review) {
  panel.removeAttribute("aria-busy"); panel.replaceChildren(el("h4", "", t("review.heading")));
  if (review.error) { panel.append(el("p", "field-help", review.error.message || t("review.loadError"))); return; }
  if (!review.data.submissions?.length) panel.append(el("p", "field-help", t("review.noSubmissions")));
- review.data.submissions.forEach(item => panel.append(renderReviewCard(taskId, item)));
+ review.data.submissions.forEach(item => panel.append(renderReviewCard(taskId, item, review.data.approvalHistory || [])));
 }
-function renderReviewCard(taskId, item) {
+function renderReviewCard(taskId, item, approvals) {
  const card = el("article", "review-card"), head = el("div", "review-card-head");
  head.append(el("strong", "", contributionStatusLabel(item.status)), el("span", "quiet-label", dateTime(item.createdAt)));
  const refs = el("div", "detail-links"), pr = el("a", "copy-button"); setLink(pr, safeGitHubUrl(item.pullRequestUrl), t("overview.pullRequest")); if (pr.href) refs.append(pr);
@@ -831,29 +831,82 @@ function renderReviewCard(taskId, item) {
  if (!(item.reviews || []).length) history.append(el("li", "empty-state", t("review.noHistory")));
  (item.reviews || []).forEach(review => { const row = el("li", "detail-event"), main = el("div", "detail-event-main"); main.append(el("strong", "", `${review.decision === "accepted" ? t("review.decisionAccepted") : t("review.decisionRejected")} · @${review.reviewer}`), el("span", "quiet-label", dateTime(review.createdAt))); if (review.comment) main.append(el("p", "", review.comment)); row.append(main); history.append(row); });
  card.append(el("h5", "", t("review.history")), history);
- if (item.status === "pending") card.append(item.contributor && item.contributor === account?.githubLogin ? el("p", "field-help", t("review.ownSubmission")) : renderDecisionForm(taskId, item));
+ approvals.filter(event => event.submissionId === item.id && event.reviewedCommitSha).forEach(event => {
+  const row = el("p", "field-help", `@${event.reviewer || "—"} · ${dateTime(event.createdAt)} · `);
+  const link = el("a", "", event.reviewedCommitSha); setLink(link, `https://github.com/RustKore/RustKore/commit/${event.reviewedCommitSha}`, event.reviewedCommitSha);
+  row.append(link); if (event.comment) row.append(document.createTextNode(` · ${event.comment}`)); card.append(row);
+ });
+ if ((item.status === "pending" || item.status === "accepted") && !item.integratedAt) {
+  if (item.contributor && item.contributor === account?.githubLogin) card.append(el("p", "field-help", t("review.ownSubmission")));
+  else {
+   const details = el("div", "review-head"), slot = el("div", "review-head-slot");
+   const snapshot = { headSha: null, related: true };
+   const approvedSlot = item.status === "accepted" ? el("p", "field-help review-approved-slot") : null;
+   if (approvedSlot) approvedSlot.textContent = t("review.approvedHead");
+   const form = item.status === "pending" ? renderDecisionForm(taskId, item, snapshot) : null;
+   const revalidate = el("button", "button button-quiet", t("review.revalidate")); revalidate.type = "button";
+   revalidate.disabled = true;
+   revalidate.addEventListener("click", () => {
+    if (!snapshot.headSha) return;
+    revalidate.replaceWith(renderDecisionForm(taskId, item, snapshot));
+   });
+   const loadHead = async () => {
+    details.setAttribute("aria-busy", "true");
+    const placeholder = el("span", "review-head-placeholder"); placeholder.setAttribute("aria-hidden", "true");
+    slot.replaceChildren(placeholder);
+    try {
+     const result = await api(`/api/reviews/submissions/${encodeURIComponent(item.id)}/head`);
+     snapshot.headSha = result.headSha; snapshot.related = result.related;
+     const link = el("a", "review-head-link"); setLink(link, `https://github.com/RustKore/RustKore/commit/${result.headSha}`, result.headSha);
+     slot.replaceChildren(link);
+     if (approvedSlot && result.approvedCommitSha) approvedSlot.textContent = `${t("review.approvedHead")} ${result.approvedCommitSha}`;
+     if (form) form.updateSnapshot();
+     else if (result.approvedCommitSha !== result.headSha) revalidate.disabled = false;
+    } catch (error) {
+     const retry = el("button", "button button-quiet", t("review.retryHead")); retry.type = "button";
+     retry.addEventListener("click", loadHead);
+     slot.replaceChildren(el("span", "field-help", error.message), retry);
+    } finally { details.removeAttribute("aria-busy"); }
+   };
+   details.append(el("p", "field-help", t("review.currentHead")), slot);
+   if (approvedSlot) details.append(approvedSlot);
+   card.append(details, form || revalidate); loadHead();
+  }
+ }
  return card;
 }
-function renderDecisionForm(taskId, item) {
+function renderDecisionForm(taskId, item, snapshot) {
  const form = document.createElement("form"); form.className = "review-form"; form.noValidate = true;
  const label = el("label", "wide-field", t("review.justification")), field = document.createElement("textarea");
  field.name = "comment"; field.maxLength = 4000; field.rows = 3; field.autocomplete = "off"; label.append(field, el("span", "field-help", t("review.justificationHelp")));
  const actions = el("div", "admin-actions"), accept = el("button", "button", t("review.accept")), reject = el("button", "button button-quiet", t("review.requestChanges"));
  accept.type = "button"; reject.type = "button";
+ const regularize = document.createElement("input"); regularize.type = "checkbox";
+ const historyLabel = el("label", "field-help review-history-option");
+ historyLabel.append(regularize, document.createTextNode(t("review.regularize")));
+ historyLabel.style.visibility = "hidden"; historyLabel.setAttribute("aria-hidden", "true"); regularize.disabled = true;
+ const updateSnapshot = () => {
+  accept.disabled = !snapshot.headSha;
+  const rewritten = Boolean(snapshot.headSha && !snapshot.related);
+  historyLabel.style.visibility = rewritten ? "" : "hidden";
+  historyLabel.setAttribute("aria-hidden", String(!rewritten)); regularize.disabled = !rewritten;
+ };
+ updateSnapshot(); form.updateSnapshot = updateSnapshot;
  const decide = async decision => {
   const comment = field.value.trim();
   if (!comment) { field.setAttribute("aria-invalid", "true"); field.focus(); notice(t("review.justificationRequired")); return; }
   field.removeAttribute("aria-invalid");
-  const confirmed = await askDialog({ title: decision === "accepted" ? t("review.confirmAcceptTitle") : t("review.confirmRejectTitle"), body: t("review.confirmBody", { sha: String(item.commitSha).slice(0, 8) }), fields: [], confirmLabel: decision === "accepted" ? t("review.accept") : t("review.requestChanges"), danger: decision === "rejected" });
+  const confirmed = await askDialog({ title: decision === "accepted" ? t("review.confirmAcceptTitle") : t("review.confirmRejectTitle"), body: t("review.confirmBody", { sha: String(snapshot.headSha || item.commitSha).slice(0, 8) }), fields: [], confirmLabel: decision === "accepted" ? t("review.accept") : t("review.requestChanges"), danger: decision === "rejected" });
   if (confirmed === null) return;
   accept.disabled = true; reject.disabled = true;
   try {
-   await api(`/api/reviews/submissions/${encodeURIComponent(item.id)}`, { method: "POST", body: JSON.stringify({ decision, comment, expectedCommitSha: item.commitSha }) });
+   await api(`/api/reviews/submissions/${encodeURIComponent(item.id)}`, { method: "POST", body: JSON.stringify({ decision, comment, expectedCommitSha: item.commitSha, reviewedCommitSha: snapshot.headSha || undefined, regularizeHistory: regularize.checked }) });
    notice(decision === "accepted" ? t("review.accepted") : t("review.changesRequested")); await refreshDashboard(true); await openTask(taskId);
-  } catch (error) { notice(error.message); accept.disabled = false; reject.disabled = false; }
+  } catch (error) { notice(error.message); updateSnapshot(); reject.disabled = false; }
  };
  accept.addEventListener("click", () => decide("accepted")); reject.addEventListener("click", () => decide("rejected"));
- actions.append(accept, reject); form.append(label, actions); return form;
+ if (item.status === "accepted") reject.hidden = true;
+ actions.append(accept, reject); form.append(label, historyLabel, actions); return form;
 }
 function renderTaskCancellation(task) {
  const section = el("section", "detail-section admin-edit-section"), button = el("button", "button button-quiet", t("cancel.action"));

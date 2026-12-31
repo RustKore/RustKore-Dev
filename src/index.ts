@@ -28,10 +28,10 @@ const DEFAULT_RESERVATIONS_PER_COLLABORATOR = 1;
 const DEFAULT_LEASE_SECONDS = 600;
 const PUBLIC_TASK_ACTIVITY_ACTIONS = [
 	"task.created", "task.claimed", "task.released", "task.submitted",
-	"submission.accepted", "submission.rejected", "task.integrated", "task.updated",
+	"submission.accepted", "submission.revalidated", "submission.rejected", "task.integrated", "task.updated",
 ] as const;
 const PUBLIC_TIMELINE_ACTIVITY_ACTIONS = [
-	"task.claimed", "task.submitted", "submission.accepted", "submission.rejected", "task.integrated",
+	"task.claimed", "task.submitted", "submission.accepted", "submission.revalidated", "submission.rejected", "task.integrated",
 ] as const;
 const LEGACY_PROTOCOLS = ["2025-11-25", "2025-06-18", "2025-03-26"];
 const MODERN_PROTOCOL = "2026-07-28";
@@ -845,10 +845,9 @@ function configuredGitHubRepository(env: Env) {
 	return { repository, repositoryId };
 }
 
-function assertPullRequestRepository(pull: any, identity: { repository: string; repositoryId: string }, commitSha: string) {
+function assertPullRequestRepository(pull: any, identity: { repository: string; repositoryId: string }) {
 	if (String(pull.base?.repo?.id ?? "") !== identity.repositoryId || String(pull.base?.repo?.full_name ?? "").toLowerCase() !== identity.repository.toLowerCase()) throw new SubmissionValidationError("Pull request base repository identity does not match the configured software repository");
 	if (pull.base?.ref !== "main") throw new SubmissionValidationError("Pull request must target the main branch of the configured software repository");
-	if (String(pull.head?.sha ?? "").toLowerCase() !== commitSha.toLowerCase()) throw new SubmissionValidationError("Pull request head SHA does not match the submitted commit SHA");
 }
 
 async function githubRepositoryPath(path: string, env: Env) {
@@ -866,23 +865,24 @@ async function requestGitHubRepository(path: string, env: Env) {
 	const request = new Request(`https://api.github.com/repos/${repository}${path}`, { headers, signal: AbortSignal.timeout(5000) });
 	const response = await githubFetch(request, env);
 	if (!response.ok) {
-		if (response.status === 404) throw new SubmissionValidationError("Commit or pull request does not exist in the configured repository");
+		if (response.status === 404 && !path.startsWith("/compare/")) throw new SubmissionValidationError("Commit or pull request does not exist in the configured repository");
+		if (response.status === 404) throw new RetryableServiceError("GitHub could not verify commit ancestry; retry or check repository access", 30, 502);
 		if (response.status === 403 || response.status === 429 || response.status >= 500) {
 			const retryHeader = response.headers.get("retry-after"), reset = Number(response.headers.get("x-ratelimit-reset"));
 			const retryAfter = retryHeader && /^\d+$/.test(retryHeader) ? Number(retryHeader) : Number.isFinite(reset) && reset > now() ? reset - now() : 60;
 			throw new RetryableServiceError("GitHub validation is temporarily unavailable; retry later", Math.max(1, Math.min(3600, retryAfter)), 502);
 		}
-		throw new Error("GitHub could not validate the commit or pull request");
+		throw new RetryableServiceError("GitHub could not validate the commit or pull request; retry or check repository access", 30, 502);
 	}
 	try { return await response.json<any>(); } catch { throw new RetryableServiceError("GitHub returned an invalid validation response; retry later", 30, 502); }
 }
 
-async function verifyGitHubSubmission(commitSha: string, pullRequestUrl: string | null, githubUserId: number | null, env: Env, rejectClosedPullRequest = false) {
+async function verifyGitHubSubmission(commitSha: string, pullRequestUrl: string | null, githubUserId: number | null, env: Env, rejectClosedPullRequest = false, anchorSha = commitSha, allowRewritten = false) {
 	const identity = configuredGitHubRepository(env), repository = identity.repository;
 	if (!githubUserId) throw new SubmissionValidationError("Link this MCP credential to a GitHub account before submitting work");
 	if (!pullRequestUrl) throw new SubmissionValidationError("A pull request in the configured repository is required");
 	const commit = await githubRepositoryPath(`/commits/${commitSha}`, env);
-	if (String(commit.sha).toLowerCase() !== commitSha.toLowerCase()) throw new Error("GitHub commit SHA does not match the submitted commit");
+	if (String(commit.sha).toLowerCase() !== commitSha.toLowerCase()) throw new RetryableServiceError("GitHub returned an unexpected commit SHA; retry later", 30, 502);
 	let parsed: URL;
 	try { parsed = new URL(pullRequestUrl); } catch { throw new SubmissionValidationError("pullRequestUrl must be a GitHub pull request URL"); }
 	const match = parsed.hostname === "github.com" && parsed.protocol === "https:" &&
@@ -890,12 +890,23 @@ async function verifyGitHubSubmission(commitSha: string, pullRequestUrl: string 
 	if (!match || parsed.search || parsed.hash || parsed.username || parsed.password) throw new SubmissionValidationError("pullRequestUrl must point to a pull request in the configured repository");
 	const pullNumber = Number(match[1]);
 	const pull = await githubRepositoryPath(`/pulls/${pullNumber}`, env);
-	assertPullRequestRepository(pull, identity, commitSha);
+	assertPullRequestRepository(pull, identity);
+	const headSha = String(pull.head?.sha ?? "").toLowerCase();
+	if (!/^[0-9a-f]{40}$/.test(headSha)) throw new RetryableServiceError("GitHub returned an invalid pull request head; retry later", 30, 502);
+	let related = headSha === anchorSha.toLowerCase();
+	if (!related) {
+		const comparison = await githubRepositoryPath(`/compare/${anchorSha}...${headSha}`, env);
+		if (!["ahead", "behind", "diverged", "identical"].includes(comparison.status) || !/^[0-9a-f]{40}$/i.test(comparison.merge_base_commit?.sha ?? "")) {
+			throw new RetryableServiceError("GitHub returned an invalid commit comparison; retry later", 30, 502);
+		}
+		related = comparison.status === "ahead" && String(comparison.merge_base_commit.sha).toLowerCase() === anchorSha.toLowerCase();
+	}
+	if (!related && !allowRewritten) throw new SubmissionValidationError("Pull request history no longer contains the submitted or regularized commit; independent review with explicit history regularization is required");
 	// A new submission needs a live pull request; one closed without merging cannot be integrated later.
 	if (rejectClosedPullRequest && pull.state === "closed" && pull.merged !== true) throw new SubmissionValidationError("The pull request was closed without being merged; reopen it or submit another pull request");
 	if (Number(pull.user?.id) !== githubUserId) throw new SubmissionValidationError("The pull request must be opened by the GitHub account linked to this MCP credential");
 	if (Number(commit.author?.id) !== githubUserId) throw new SubmissionValidationError("The submitted commit must be authored by the GitHub account linked to this MCP credential");
-	return { pullRequestUrl: `https://github.com/${repository}/pull/${pullNumber}`, commitAuthorId: Number(commit.author.id) };
+	return { pullRequestUrl: `https://github.com/${repository}/pull/${pullNumber}`, commitAuthorId: Number(commit.author.id), headSha, related, pull };
 }
 
 async function verifyGitHubSubmissionCoalesced(commitSha: string, pullRequestUrl: string, githubUserId: number, env: Env) {
@@ -974,7 +985,7 @@ async function getTask(db: D1Database, taskId: string) {
 	const reclaimed = task.status === "claimed" && task.effective_status === "open";
 		return { ...task, status: task.effective_status, assignee_name: reclaimed ? null : task.assignee_name,
 		lease_until: reclaimed ? null : task.lease_until,
-		releaseReasons: await readTaskReleaseReasons(db, taskId), dependencies: dependencies.results.map((r) => r.depends_on_id), submissions: submissionRows.results.slice(0, 50), submissionHistoryTruncated: submissionRows.results.length > 50 };
+		releaseReasons: await readTaskReleaseReasons(db, taskId), dependencies: dependencies.results.map((r) => r.depends_on_id), approvalHistory: await readApprovalHistory(db, taskId), submissions: submissionRows.results.slice(0, 50), submissionHistoryTruncated: submissionRows.results.length > 50 };
 }
 
 function requireAgent(identity: Identity) {
@@ -999,10 +1010,12 @@ function visibleActivityDetails(action: string, rawDetails: unknown): Record<str
 				...(typeof details.pullRequestUrl === "string" && /^https:\/\/github\.com\/[^/]+\/[^/]+\/pull\/\d+\/?$/i.test(details.pullRequestUrl) ? { pullRequestUrl: details.pullRequestUrl } : {}),
 			};
 		case "submission.accepted":
+		case "submission.revalidated":
 		case "submission.rejected":
 			return {
 				...(typeof details.submissionId === "string" ? { submissionId: details.submissionId } : {}),
 				...(typeof details.comment === "string" ? { comment: details.comment.slice(0, 4000) } : {}),
+				...(typeof details.reviewedCommitSha === "string" && /^[0-9a-f]{40}$/i.test(details.reviewedCommitSha) ? { reviewedCommitSha: details.reviewedCommitSha } : {}),
 			};
 		case "task.integrated":
 			return {
@@ -1025,21 +1038,74 @@ function visibleActivityDetails(action: string, rawDetails: unknown): Record<str
 	}
 }
 
+async function readApprovalHistory(db: D1Database, taskId: string) {
+	const rows = await db.prepare(`SELECT a.id,a.actor_id AS reviewerId,c.github_login AS reviewer,a.created_at AS createdAt,
+		json_extract(a.details_json,'$.submissionId') AS submissionId,
+		COALESCE(json_extract(a.details_json,'$.reviewedCommitSha'),s.commit_sha) AS reviewedCommitSha,
+		json_extract(a.details_json,'$.comment') AS comment,a.action
+		FROM activity a LEFT JOIN collaborators c ON c.id=a.actor_id LEFT JOIN submissions s ON s.id=json_extract(a.details_json,'$.submissionId')
+		WHERE a.task_id=? AND a.action IN ('submission.accepted','submission.revalidated')
+		ORDER BY a.rowid DESC LIMIT 100`).bind(taskId).all<any>();
+	return rows.results;
+}
+
+// Review events are immutable. Older approvals verified the original submission SHA.
+async function latestApproval(db: D1Database, taskId: string, submissionId: string, originalSha: string) {
+	const event = await db.prepare(`SELECT id,details_json AS details FROM activity WHERE task_id=? AND action IN ('submission.accepted','submission.revalidated')
+		AND json_extract(details_json,'$.submissionId')=? ORDER BY rowid DESC LIMIT 1`).bind(taskId, submissionId).first<any>();
+	const details = event ? JSON.parse(event.details) : {};
+	return { eventId: event?.id ?? null, reviewedSha: details.reviewedCommitSha ?? originalSha, anchorSha: details.anchorSha ?? originalSha };
+}
+
+const approvalEventGuard = `(SELECT id FROM activity WHERE task_id=? AND action IN ('submission.accepted','submission.revalidated')
+	AND json_extract(details_json,'$.submissionId')=? ORDER BY rowid DESC LIMIT 1) IS ?`;
+
 /** Shared review rule for MCP and the web Contributions and reviews section: same self-review, pending-state and reopen/integrity guards. */
 async function reviewSubmission(
 	db: D1Database, env: Env, reviewerCollaboratorId: string, guard: { sql: string; bindings: unknown[] },
-	input: { submissionId: unknown; decision: unknown; comment?: unknown; expectedCommitSha?: string; requireComment?: boolean },
+	input: { submissionId: unknown; decision: unknown; comment?: unknown; expectedCommitSha?: string; reviewedCommitSha?: unknown; regularizeHistory?: unknown; requireComment?: boolean },
 ) {
 	const decision = input.decision;
 	if (decision !== "accepted" && decision !== "rejected") throw new Error("decision must be accepted or rejected");
 	const submissionId = text(input.submissionId, "submissionId", 80), ts = now();
 	const comment = optText(input.comment, 4000);
 	if (input.requireComment && !comment?.trim()) throw new Error("A justification is required for this decision");
-	const submission = await db.prepare("SELECT s.id,s.task_id AS taskId,s.agent_id AS agentId,s.commit_sha AS commitSha,s.pull_request_url AS pullRequestUrl,s.submitted_github_user_id AS githubUserId,a.collaborator_id AS collaboratorId FROM submissions s JOIN agents a ON a.id=s.agent_id WHERE s.id=? AND s.status='pending'").bind(submissionId).first<any>();
+	const submission = await db.prepare("SELECT s.id,s.task_id AS taskId,s.agent_id AS agentId,s.commit_sha AS commitSha,s.pull_request_url AS pullRequestUrl,s.submitted_github_user_id AS githubUserId,s.status,a.collaborator_id AS collaboratorId FROM submissions s JOIN agents a ON a.id=s.agent_id WHERE s.id=? AND s.status IN ('pending','accepted') AND NOT EXISTS(SELECT 1 FROM integrations i WHERE i.submission_id=s.id)").bind(submissionId).first<any>();
 	if (!submission) throw new Error("Pending submission not found");
 	if (input.expectedCommitSha !== undefined && String(submission.commitSha).toLowerCase() !== String(input.expectedCommitSha).toLowerCase()) throw new Error("The submitted commit changed; reload the submission before deciding");
 	if (submission.collaboratorId === reviewerCollaboratorId) throw new Error("Independent review required: submitters cannot review their own work");
-	if (decision === "accepted") await verifyGitHubSubmission(submission.commitSha, submission.pullRequestUrl, submission.githubUserId, env, true);
+	const previous = await latestApproval(db, submission.taskId, submissionId, submission.commitSha);
+	if (submission.status === "accepted" && decision !== "accepted") throw new Error("Only an updated version can be revalidated");
+	let reviewedSha = submission.commitSha, anchorSha = previous.anchorSha;
+	if (decision === "accepted") {
+		if (typeof input.reviewedCommitSha !== "string" || !/^[0-9a-f]{40}$/i.test(input.reviewedCommitSha)) throw new Error("reviewedCommitSha is required for approval");
+		reviewedSha = input.reviewedCommitSha.toLowerCase();
+		const proof = await verifyGitHubSubmission(submission.commitSha, submission.pullRequestUrl, submission.githubUserId, env, true, previous.anchorSha, input.regularizeHistory === true);
+		if (proof.headSha !== reviewedSha) throw new Error("Pull request head changed; review the current commit before approving");
+		if (!proof.related) {
+			if (!comment?.trim()) throw new Error("History regularization requires a review justification");
+			anchorSha = reviewedSha;
+		}
+		// Read again without coalescing to detect updates during verification.
+		const number = Number(new URL(proof.pullRequestUrl).pathname.split("/").at(-1));
+		const fresh = await requestGitHubRepository(`/pulls/${number}`, env);
+		assertPullRequestRepository(fresh, configuredGitHubRepository(env));
+		if (fresh.state === "closed" && fresh.merged !== true) throw new Error("Pull request changed to closed without merge; reopen it before review");
+		if (String(fresh.head?.sha ?? "").toLowerCase() !== reviewedSha || Number(fresh.user?.id) !== submission.githubUserId) throw new Error("Pull request head or identity changed; review the current commit before approving");
+	}
+	if (submission.status === "accepted") {
+		if (previous.reviewedSha === reviewedSha) throw new Error("This commit is already approved");
+		const eventId = id();
+		const result = await db.prepare(`INSERT INTO activity(id,task_id,actor_id,action,details_json,created_at)
+			SELECT ?,s.task_id,?,'submission.revalidated',?,? FROM submissions s
+			WHERE s.id=? AND s.status='accepted' AND NOT EXISTS(SELECT 1 FROM integrations i WHERE i.submission_id=s.id)
+			AND ${approvalEventGuard} AND ${guard.sql} AND EXISTS(SELECT 1 FROM tasks t WHERE t.id=s.task_id AND ${taskReleaseRequirementsSatisfiedSql('t')}) RETURNING id`)
+			.bind(eventId, reviewerCollaboratorId, JSON.stringify({ submissionId, reviewedCommitSha: reviewedSha, anchorSha, comment }), ts,
+				submissionId, submission.taskId, submissionId, previous.eventId, ...guard.bindings).first();
+		if (!result) throw new Error("Approval or authorization changed; reload before reviewing");
+		invalidateDashboard();
+		return { reviewId: eventId, decision, reviewedCommitSha: reviewedSha };
+	}
 	const reviewId = id(), reviewEventId = id();
 	const results = await db.batch([
 		db.prepare(`INSERT INTO reviews (id,submission_id,reviewer_id,decision,comment,created_at) SELECT ?,s.id,?,?,?,? FROM submissions s WHERE s.id=? AND s.status='pending' AND (?='rejected' OR EXISTS(SELECT 1 FROM tasks t WHERE t.id=s.task_id AND ${taskReleaseRequirementsSatisfiedSql('t')})) AND ${guard.sql}`)
@@ -1048,12 +1114,12 @@ async function reviewSubmission(
 		db.prepare("UPDATE tasks SET status=?,assignee_agent_id=NULL,lease_id=NULL,lease_until=NULL,lease_started_at=NULL,lease_max_until=NULL,updated_at=? WHERE id=? AND status='submitted' AND changes()=1")
 			.bind(decision === "accepted" ? "accepted" : "open", ts, submission.taskId),
 		db.prepare(`INSERT INTO activity (id,task_id,actor_id,action,details_json,created_at)
-			SELECT ?,s.task_id,?,?,?,? FROM reviews r JOIN submissions s ON s.id=r.submission_id WHERE r.id=?`).bind(reviewEventId, reviewerCollaboratorId, `submission.${decision}`, JSON.stringify({ submissionId, comment: comment ?? null }), ts, reviewId),
+			SELECT ?,s.task_id,?,?,?,? FROM reviews r JOIN submissions s ON s.id=r.submission_id WHERE r.id=?`).bind(reviewEventId, reviewerCollaboratorId, `submission.${decision}`, JSON.stringify({ submissionId, comment: comment ?? null, ...(decision === "accepted" ? { reviewedCommitSha: reviewedSha, anchorSha } : {}) }), ts, reviewId),
 		...(env.DISCORD_EVENT_DELIVERY_ENABLED === "true" ? [taskEventByActivityStatement(db, reviewEventId)] : []),
 	]);
 	if ((results[0].meta.changes ?? 0) !== 1 || (results[1].meta.changes ?? 0) !== 1) throw new Error("Submission or reviewer authorization changed before review was committed");
 	invalidateDashboard();
-	return { reviewId, decision };
+	return { reviewId, decision, ...(decision === "accepted" ? { reviewedCommitSha: reviewedSha } : {}) };
 }
 
 async function callTool(name: string, args: Record<string, any>, identity: Identity, db: D1Database, env: Env) {
@@ -1193,7 +1259,7 @@ async function callTool(name: string, args: Record<string, any>, identity: Ident
 		case "review_task": {
 			await authorizeCapability(identity, "review", env, true);
 			return reviewSubmission(db, env, identity.collaboratorId, credentialCommitGuard(identity), {
-				submissionId: args.submissionId, decision: args.decision, comment: args.comment, requireComment: true,
+				submissionId: args.submissionId, decision: args.decision, comment: args.comment, reviewedCommitSha: args.reviewedCommitSha, regularizeHistory: args.regularizeHistory, requireComment: true,
 			});
 		}
 		case "get_progress": {
@@ -1244,7 +1310,7 @@ function validateToolInput(name: string, args: Record<string, any>) {
 	const limits: Record<string, Record<string, number>> = {
 		list_tasks: { status: 32, cursor: 2048 }, claim_task: {}, get_task: { taskId: 80 }, heartbeat: { taskId: 80, leaseId: 80 },
 		release_task: { taskId: 80, leaseId: 80 }, submit_task: { taskId: 80, leaseId: 80, commitSha: 40, pullRequestUrl: 1000, summary: 2000 },
-		review_task: { submissionId: 80, decision: 20, comment: 4000 }, get_activity: { taskId: 80, cursor: 2048 }, get_progress: {}, get_project_context: {},
+		review_task: { submissionId: 80, decision: 20, comment: 4000, reviewedCommitSha: 40 }, get_activity: { taskId: 80, cursor: 2048 }, get_progress: {}, get_project_context: {},
 	};
 	const fields = limits[name]; if (!fields) return `Unknown tool: ${name}`;
 	const strictFields: Record<string, string[]> = {
@@ -1254,6 +1320,7 @@ function validateToolInput(name: string, args: Record<string, any>) {
 	if (allowedFields && Object.keys(args).some(key => !allowedFields.includes(key))) return "Unexpected tool argument";
 	for (const [key, max] of Object.entries(fields)) if (args[key] !== undefined && (typeof args[key] !== "string" || args[key].length > max)) return `${key} must be a string up to ${max} characters`;
 	for (const key of ["taskId", "leaseId", "submissionId"]) if (args[key] !== undefined && !args[key].trim()) return `${key} must not be empty`;
+	if (args.regularizeHistory !== undefined && typeof args.regularizeHistory !== "boolean") return "regularizeHistory must be a boolean";
 	if (args.limit !== undefined && (!Number.isInteger(args.limit) || args.limit < 1 || args.limit > 100)) return "limit must be an integer from 1 to 100";
 	if (args.backoffAttempt !== undefined && (!Number.isInteger(args.backoffAttempt) || args.backoffAttempt < 0 || args.backoffAttempt > 10)) return "backoffAttempt must be an integer from 0 to 10";
 	return null;
@@ -2343,6 +2410,7 @@ async function dashboardApi(request: Request, env: Env) {
 	}
 	const reviewFailure = (error: unknown) => {
 		if (error instanceof AuthorizationUnavailable) return json({ error: error.message }, 503, { "retry-after": "30", "cache-control": "no-store" });
+		if (error instanceof RetryableServiceError) return json({ error: error.message }, error.status, { "retry-after": String(error.retryAfterSeconds), "cache-control": "no-store" });
 		const message = error instanceof Error ? error.message : "Review failed";
 		const status = message.startsWith("Forbidden") || message.startsWith("Independent review") ? 403 : message.startsWith("Pending submission not found") ? 404 : message.includes("changed") ? 409 : 400;
 		return json({ error: message }, status, { "cache-control": "no-store" });
@@ -2364,7 +2432,20 @@ async function dashboardApi(request: Request, env: Env) {
 			try { reviews = JSON.parse(String(reviewsJson ?? "[]")); } catch { reviews = []; }
 			return { ...row, status: row.integratedAt ? "integrated" : row.status, reviews };
 		});
-		return json({ task, submissions }, 200, { "cache-control": "no-store" });
+		return json({ task, submissions, approvalHistory: await readApprovalHistory(db, taskId) }, 200, { "cache-control": "no-store" });
+	}
+	const reviewHeadMatch = path.match(/^\/api\/reviews\/submissions\/([^/]+)\/head$/);
+	if (reviewHeadMatch && request.method === "GET") {
+		try {
+			await authorizeCapability(identity, "review", env, true);
+			const submissionId = decodeURIComponent(reviewHeadMatch[1]);
+			const submission = await db.prepare(`SELECT s.task_id AS taskId,s.commit_sha AS commitSha,s.pull_request_url AS pullRequestUrl, s.status,
+				s.submitted_github_user_id AS githubUserId FROM submissions s WHERE s.id=? AND s.status IN ('pending','accepted')`).bind(submissionId).first<any>();
+			if (!submission) return json({ error: "Pending submission not found" }, 404);
+			const previous = await latestApproval(db, submission.taskId, submissionId, submission.commitSha);
+			const proof = await verifyGitHubSubmission(submission.commitSha, submission.pullRequestUrl, submission.githubUserId, env, true, previous.anchorSha, true);
+			return json({ headSha: proof.headSha, related: proof.related, approvedCommitSha: submission.status === "accepted" ? previous.reviewedSha : null }, 200, { "cache-control": "no-store" });
+		} catch (error) { return reviewFailure(error); }
 	}
 	const reviewSubmissionMatch = path.match(/^\/api\/reviews\/submissions\/([^/]+)$/);
 	if (reviewSubmissionMatch && request.method === "POST") {
@@ -2374,7 +2455,7 @@ async function dashboardApi(request: Request, env: Env) {
 			if (typeof body.expectedCommitSha !== "string" || !/^[0-9a-f]{40}$/i.test(body.expectedCommitSha)) return json({ error: "expectedCommitSha is required" }, 400, { "cache-control": "no-store" });
 			const result = await reviewSubmission(db, env, identity.collaboratorId, requestCommitGuard, {
 				submissionId: decodeURIComponent(reviewSubmissionMatch[1]), decision: body.decision, comment: body.comment,
-				expectedCommitSha: body.expectedCommitSha, requireComment: true,
+				expectedCommitSha: body.expectedCommitSha, reviewedCommitSha: body.reviewedCommitSha, regularizeHistory: body.regularizeHistory, requireComment: true,
 			});
 			return json(result, 200, { "cache-control": "no-store" });
 		} catch (error) { return reviewFailure(error); }
@@ -2419,12 +2500,12 @@ async function dashboardApi(request: Request, env: Env) {
 			s.submitted_github_user_id AS githubUserId FROM submissions s WHERE s.id=? AND s.status='accepted' AND s.pull_request_url IS NOT NULL`)
 			.bind(submissionId).first<any>();
 		if (!submission) return json({ error: "Only an approved submission with a pull request can be integrated" }, 409);
-		let pull: any;
+		let pull: any, approval: Awaited<ReturnType<typeof latestApproval>>;
 		try {
-			await verifyGitHubSubmission(submission.commitSha, submission.pullRequestUrl, submission.githubUserId, env);
-			const pullNumber = Number(new URL(submission.pullRequestUrl).pathname.split("/").at(-1));
-			pull = await githubRepositoryPath(`/pulls/${pullNumber}`, env);
-			assertPullRequestRepository(pull, configuredGitHubRepository(env), submission.commitSha);
+			approval = await latestApproval(db, submission.taskId, submissionId, submission.commitSha);
+			const proof = await verifyGitHubSubmission(submission.commitSha, submission.pullRequestUrl, submission.githubUserId, env, false, approval.anchorSha);
+			if (proof.headSha !== approval.reviewedSha) return json({ error: "Pull request head changed after approval; independent revalidation is required", code: "review_stale" }, 409);
+			pull = proof.pull;
 		} catch (error) {
 			if (error instanceof SubmissionValidationError) return json({ error: error.message, code: "github_validation_failed" }, 409);
 			if (error instanceof RetryableServiceError) return json({ error: error.message }, error.status, { "retry-after": String(error.retryAfterSeconds) });
@@ -2433,8 +2514,11 @@ async function dashboardApi(request: Request, env: Env) {
 		if (pull.merged !== true || !/^[0-9a-f]{40}$/i.test(pull.merge_commit_sha ?? "")) return json({ error: "The approved pull request is not merged at the verified commit", code: "github_validation_failed" }, 409);
 		const integrationId = id();
 		const integrationStatements = [db.prepare(`INSERT INTO integrations (id,task_id,submission_id,submitted_commit_sha,merge_commit_sha,integrated_by,integrated_at)
-			SELECT ?,s.task_id,s.id,s.commit_sha,?,?,unixepoch() FROM submissions s WHERE s.id=? AND s.status='accepted' AND s.commit_sha=? AND s.pull_request_url=? AND EXISTS(SELECT 1 FROM tasks t WHERE t.id=s.task_id AND ${taskReleaseRequirementsSatisfiedSql('t')}) AND ${requestCommitGuard.sql} RETURNING id`)
-			.bind(integrationId, pull.merge_commit_sha.toLowerCase(), identity.collaboratorId, submissionId, submission.commitSha, submission.pullRequestUrl, ...requestCommitGuard.bindings)];
+			SELECT ?,s.task_id,s.id,s.commit_sha,?,?,unixepoch() FROM submissions s WHERE s.id=? AND s.status='accepted' AND s.commit_sha=? AND s.pull_request_url=? AND EXISTS(SELECT 1 FROM tasks t WHERE t.id=s.task_id AND ${taskReleaseRequirementsSatisfiedSql('t')}) AND ${approvalEventGuard} AND ${requestCommitGuard.sql} RETURNING id`)
+			.bind(integrationId, pull.merge_commit_sha.toLowerCase(), identity.collaboratorId, submissionId, submission.commitSha, submission.pullRequestUrl, submission.taskId, submissionId, approval.eventId, ...requestCommitGuard.bindings)];
+		integrationStatements.push(db.prepare(`INSERT INTO activity(id,task_id,actor_id,action,details_json,created_at)
+			SELECT ?,i.task_id,?,'task.integration_verified',json_object('submissionId',i.submission_id,'reviewedCommitSha',?,'mergeCommitSha',i.merge_commit_sha),unixepoch()
+			FROM integrations i WHERE i.id=?`).bind(id(), identity.collaboratorId, approval.reviewedSha, integrationId));
 		if (env.DISCORD_EVENT_DELIVERY_ENABLED === "true") integrationStatements.push(taskEventFromSubmissionStatement(db, submission.taskId, submissionId, "task.integrated"));
 		integrationStatements.push(db.prepare(`INSERT INTO activity(id,task_id,actor_id,action,details_json,created_at)
 			SELECT 'task-dependency-updated:'||?||':'||child.id,child.id,child.created_by,'task.dependency_available',json_object('reason','dependency_available','integrationId',?),unixepoch()

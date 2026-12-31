@@ -706,3 +706,13 @@ body.architecture-page .architecture-heading-actions > .guidance-inline-link { w
 @media(max-width:680px) { .review-form .admin-actions .button { flex:1 1 100%; } }
 .review-panel[aria-busy="true"] { min-height:14rem; }
 @media(max-width:680px) { .review-panel[aria-busy="true"] { min-height:18rem; } }
+
+/* Keep the head and decision controls in place while GitHub is checked. */
+.review-head { display:grid; gap:6px; min-width:0; }
+.review-head-slot { display:flex; flex-wrap:wrap; align-items:center; gap:6px; min-height:3.5rem; min-width:0; }
+.review-head-placeholder { display:block; width:min(100%, 24rem); height:2.5rem; border-radius:5px; background:var(--elevated); }
+.review-head-link { overflow-wrap:anywhere; min-width:0; max-width:100%; }
+.review-approved-slot { min-height:3.5em; overflow-wrap:anywhere; }
+.review-history-option { display:flex; align-items:flex-start; gap:8px; }
+.review-history-option input { flex:none; }
+@media(max-width:680px) { .review-head-slot { min-height:5rem; } }

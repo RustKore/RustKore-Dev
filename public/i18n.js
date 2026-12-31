@@ -418,6 +418,10 @@ Object.assign(dictionaries.en, {"review.heading": "Review submissions", "review.
 	Object.assign(dictionaries["pt-BR"], {"state.cancelled": "Cancelada", "cancel.action": "Cancelar task", "cancel.heading": "Cancelamento administrativo", "cancel.help": "Remove a task da fila pública. O registro e o histórico são mantidos. Use apenas para tarefas criadas por engano ou que não são mais necessárias.", "cancel.confirmTitle": "Cancelar esta task?", "cancel.confirmBody": "\"{title}\" sairá da fila pública. O registro e o histórico são mantidos.", "cancel.reason": "Justificativa (obrigatória)", "cancel.done": "Task cancelada."});
 	Object.assign(dictionaries.en, {"tasks.history.cancelled": "cancelled"});
 	Object.assign(dictionaries["pt-BR"], {"tasks.history.cancelled": "cancelada"});
+
+Object.assign(dictionaries.en, {"review.revalidate":"Review updated commit", "review.retryHead":"Retry loading PR commit","review.currentHead":"Current PR commit to review","review.approvedHead":"Previously approved commit","review.regularize":"I reviewed the rewritten history and authorize using this commit as the new reference."});
+Object.assign(dictionaries["pt-BR"], {"review.revalidate":"Revisar commit atualizado", "review.retryHead":"Tentar carregar o commit da PR novamente","review.currentHead":"Commit atual da PR para revisão","review.approvedHead":"Commit aprovado anteriormente","review.regularize":"Revisei o histórico reescrito e autorizo este commit como nova referência."});
+
 	window.RustKoreI18n = { t, apply, setLocale, get locale() { return locale; }, number, date, dateTime, relativeTime, duration, plural, status, complexity, bindSelect, catalog: dictionaries, supportedLocales: [...supported] };
 	if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", () => { apply(); bindSelect(); }, { once: true });
 	else { apply(); bindSelect(); }

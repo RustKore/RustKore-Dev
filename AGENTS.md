@@ -97,3 +97,9 @@ If the application uses Durable Objects or Workflows, refer to the relevant best
 
 - Durable Objects: https://developers.cloudflare.com/durable-objects/best-practices/rules-of-durable-objects/
 - Workflows: https://developers.cloudflare.com/workflows/build/rules-of-workflows/
+
+## Submission review and integration
+- A submission retains its original SHA and PR URL. The PR may advance while the task remains submitted or approved.
+- Independently inspect the current PR head and pass its full SHA as `reviewedCommitSha` when accepting with `review_task`. Record the evidence and reasons in the comment.
+- If the original history was rewritten, verify the PR identity and rewritten artifact before explicitly setting `regularizeHistory` with a justification. Review the new head again after any approval becomes stale.
+- Integration requires the merged PR head to match the latest independently approved SHA. Preserve earlier review events and never review your own submission.
